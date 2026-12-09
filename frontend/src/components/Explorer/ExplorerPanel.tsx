@@ -1,0 +1,616 @@
+import { listen } from "@tauri-apps/api/event";
+import {
+  ChevronDown,
+  ChevronRight,
+  ChevronsDownUp,
+  Columns2,
+  Copy,
+  ExternalLink,
+  FilePlus,
+  FolderPlus,
+  Loader2,
+  Pencil,
+  RefreshCw,
+  Sparkles,
+  SquareTerminal,
+  Trash2,
+} from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
+import type { DirEntry } from "../../../../types/git";
+import type { FsChanged } from "../../../../types/workbench";
+import { attachToAgent } from "../../lib/agent-context";
+import { cn } from "../../lib/cn";
+import { statusMark } from "../../lib/file-status";
+import { listDirectory } from "../../lib/git-client";
+import { NEW_FILE_EVENT } from "../../lib/editor-actions";
+import { disposeDocument, renameDocument } from "../../lib/monaco/documents";
+import { dirName, fileName, joinPath, projectKey, relativeTo, sameProject } from "../../lib/paths";
+import { useAgents } from "../../lib/stores/agents";
+import { activeTabOf, useEditor } from "../../lib/stores/editor";
+import { domId, messageOf } from "../../lib/tree";
+import type { Workspace } from "../../lib/use-git-ui";
+import { createFile, createFolder, deleteProjectPath, renameProjectPath } from "../../lib/workbench-client";
+import { readState, writeState } from "../../lib/workspace-state";
+import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "../ContextMenu";
+import { ActionConfirmDialog } from "../Dialogs/ActionConfirmDialog";
+import { FileIcon } from "../Editor/FileIcon";
+
+const HIDDEN = new Set([".git"]);
+const DRAG_TYPE = "application/x-ce-ade-path";
+
+type Draft = { mode: "file" | "folder" | "rename"; parent: string; target: string | null; value: string };
+
+type Props = {
+  project: string;
+  projectName: string;
+  workspace: Workspace;
+  /** Path to expand to and select, with a nonce so the same path can be revealed twice. */
+  reveal: { path: string; nonce: number } | null;
+  onOpenTerminal: (cwd: string) => void;
+};
+
+function parentsOf(path: string) {
+  const parts = path.split("/").filter(Boolean);
+  return parts.slice(0, -1).map((_, index) => parts.slice(0, index + 1).join("/"));
+}
+
+export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenTerminal }: Props) {
+  const stateKey = `explorer:${projectKey(project)}`;
+  const [entries, setEntries] = useState<Record<string, DirEntry[]>>({});
+  const [expanded, setExpanded] = useState<Record<string, boolean>>(() => readState<Record<string, boolean>>(stateKey, {}));
+  const [loading, setLoading] = useState<Record<string, boolean>>({});
+  const [error, setError] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [menu, setMenu] = useState<{ path: string; folder: boolean; x: number; y: number } | null>(null);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<{ path: string; folder: boolean } | null>(null);
+  const [dropTarget, setDropTarget] = useState<string | null>(null);
+  const treeRef = useRef<HTMLDivElement>(null);
+  const expandedRef = useRef(expanded);
+  expandedRef.current = expanded;
+  const activePath = useEditor((state) => {
+    const tab = activeTabOf(state);
+    return tab?.kind === "file" ? tab.path : null;
+  });
+  const agentChanged = useAgents((state) => state.changed);
+
+  const load = useCallback(
+    async (dir: string) => {
+      setLoading((current) => ({ ...current, [dir]: true }));
+      try {
+        const rows = await listDirectory(project, dir);
+        setEntries((current) => ({ ...current, [dir]: rows.filter((row) => !HIDDEN.has(row.name)) }));
+        if (dir === "") setError(null);
+      } catch (caught) {
+        if (dir === "") setError(messageOf(caught));
+        setEntries((current) => {
+          const next = { ...current };
+          delete next[dir];
+          return next;
+        });
+      } finally {
+        setLoading((current) => ({ ...current, [dir]: false }));
+      }
+    },
+    [project],
+  );
+
+  const reloadOpen = useCallback(() => {
+    void load("");
+    for (const [dir, open] of Object.entries(expandedRef.current)) {
+      if (open) void load(dir);
+    }
+  }, [load]);
+
+  useEffect(() => {
+    setEntries({});
+    setSelected(null);
+    setDraft(null);
+    setExpanded(readState<Record<string, boolean>>(stateKey, {}));
+    void load("");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project]);
+
+  useEffect(() => {
+    for (const [dir, open] of Object.entries(expanded)) {
+      if (open && !entries[dir] && !loading[dir]) void load(dir);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [expanded]);
+
+  useEffect(() => {
+    const stop = listen<FsChanged>("fs-changed", (event) => {
+      if (!sameProject(event.payload.project, project)) return;
+      if (event.payload.overflow) {
+        reloadOpen();
+        return;
+      }
+      const dirs = new Set(event.payload.paths.map((path) => dirName(path)));
+      for (const dir of dirs) {
+        if (dir === "" || expandedRef.current[dir]) void load(dir);
+      }
+    });
+    return () => {
+      void stop.then((unlisten) => unlisten());
+    };
+  }, [project, load, reloadOpen]);
+
+  const setOpen = (dir: string, open: boolean) => {
+    setExpanded((current) => {
+      const next = { ...current };
+      if (open) next[dir] = true;
+      else delete next[dir];
+      writeState(stateKey, next);
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    if (!reveal) return;
+    const parents = parentsOf(reveal.path);
+    setExpanded((current) => {
+      const next = { ...current };
+      for (const parent of parents) next[parent] = true;
+      writeState(stateKey, next);
+      return next;
+    });
+    setSelected(reveal.path || null);
+    window.setTimeout(() => {
+      document.getElementById(domId("explorer-row", reveal.path))?.scrollIntoView({ block: "nearest" });
+    }, 120);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reveal?.nonce]);
+
+  useEffect(() => {
+    if (activePath) setSelected(activePath);
+  }, [activePath]);
+
+  const gitMarks = useMemo(() => {
+    const marks = new Map<string, string>();
+    const folders = new Map<string, string>();
+    const repo = workspace.activePath;
+    if (!repo) return { marks, folders };
+    for (const file of workspace.diff?.files ?? []) {
+      const relative = relativeTo(project, joinPath(repo, file.path));
+      if (relative === null) continue;
+      marks.set(relative, file.status);
+      for (const parent of parentsOf(relative)) {
+        if (!folders.has(parent) || file.status === "unmerged") folders.set(parent, file.status);
+      }
+    }
+    return { marks, folders };
+  }, [workspace.activePath, workspace.diff, project]);
+
+  const visibleRows = useMemo(() => {
+    const rows: { entry: DirEntry; depth: number }[] = [];
+    const walk = (dir: string, depth: number) => {
+      for (const entry of entries[dir] ?? []) {
+        rows.push({ entry, depth });
+        if (entry.kind === "folder" && expanded[entry.relativePath]) walk(entry.relativePath, depth + 1);
+      }
+    };
+    walk("", 0);
+    return rows;
+  }, [entries, expanded]);
+
+  const startDraft = (mode: Draft["mode"], base: string | null, folder: boolean) => {
+    setMenu(null);
+    if (mode === "rename" && base) {
+      setDraft({ mode, parent: dirName(base), target: base, value: fileName(base) });
+      return;
+    }
+    const parent = base === null ? "" : folder ? base : dirName(base);
+    if (parent) setOpen(parent, true);
+    setDraft({ mode, parent, target: null, value: "" });
+  };
+
+  const startDraftRef = useRef(startDraft);
+  startDraftRef.current = startDraft;
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
+  useEffect(() => {
+    const onNew = (event: Event) => {
+      const folder = (event as CustomEvent<{ folder?: boolean } | null>).detail?.folder === true;
+      const base = selectedRef.current;
+      const baseIsFolder = base !== null && Object.values(entries).some((list) => list.some((entry) => entry.relativePath === base && entry.kind === "folder"));
+      startDraftRef.current(folder ? "folder" : "file", base, baseIsFolder);
+    };
+    window.addEventListener(NEW_FILE_EVENT, onNew);
+    return () => window.removeEventListener(NEW_FILE_EVENT, onNew);
+  }, [entries]);
+
+  const commitDraft = async () => {
+    const current = draft;
+    if (!current) return;
+    const name = current.value.trim();
+    setDraft(null);
+    if (!name || name.includes("..")) return;
+    const path = current.parent ? `${current.parent}/${name.replaceAll("\\", "/")}` : name.replaceAll("\\", "/");
+    try {
+      if (current.mode === "file") {
+        await createFile(project, path);
+        await load(current.parent);
+        useEditor.getState().openFile(path);
+      } else if (current.mode === "folder") {
+        await createFolder(project, path);
+        await load(current.parent);
+        setOpen(path, true);
+      } else if (current.target && current.target !== path) {
+        await renameProjectPath(project, current.target, path);
+        useEditor.getState().renamePath(current.target, path);
+        renameDocument(project, current.target, path);
+        await load(current.parent);
+        if (dirName(path) !== current.parent) await load(dirName(path));
+      }
+      setSelected(path);
+    } catch (caught) {
+      workspace.reportError(messageOf(caught));
+    }
+  };
+
+  const confirmDelete = async () => {
+    const target = pendingDelete;
+    setPendingDelete(null);
+    if (!target) return;
+    const state = useEditor.getState();
+    const inside = (path: string) => path === target.path || path.startsWith(`${target.path}/`);
+    const tabIds = Object.values(state.tabs)
+      .filter((tab) => tab.kind === "file" && inside(tab.path))
+      .map((tab) => tab.id);
+    if (tabIds.length > 0) {
+      state.closeTabs(tabIds);
+    }
+    for (const path of Object.keys(state.docs)) {
+      if (inside(path)) disposeDocument(project, path);
+    }
+    try {
+      await deleteProjectPath(project, target.path);
+      await load(dirName(target.path));
+    } catch (caught) {
+      workspace.reportError(messageOf(caught));
+    }
+  };
+
+  const movePath = async (from: string, toFolder: string) => {
+    const to = toFolder ? `${toFolder}/${fileName(from)}` : fileName(from);
+    if (to === from || toFolder === from || toFolder.startsWith(`${from}/`)) return;
+    try {
+      await renameProjectPath(project, from, to);
+      useEditor.getState().renamePath(from, to);
+      renameDocument(project, from, to);
+      await load(dirName(from));
+      await load(toFolder);
+      setOpen(toFolder, true);
+    } catch (caught) {
+      workspace.reportError(messageOf(caught));
+    }
+  };
+
+  const open = (entry: DirEntry, preview: boolean) => {
+    setSelected(entry.relativePath);
+    if (entry.kind === "folder") {
+      setOpen(entry.relativePath, !expanded[entry.relativePath]);
+      return;
+    }
+    useEditor.getState().openFile(entry.relativePath, { preview });
+  };
+
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (draft) return;
+    const index = visibleRows.findIndex((row) => row.entry.relativePath === selected);
+    const row = index >= 0 ? visibleRows[index] : null;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const next = visibleRows[Math.min(visibleRows.length - 1, Math.max(0, index + (event.key === "ArrowDown" ? 1 : -1)))];
+      if (next) {
+        setSelected(next.entry.relativePath);
+        document.getElementById(domId("explorer-row", next.entry.relativePath))?.scrollIntoView({ block: "nearest" });
+      }
+    } else if (event.key === "ArrowRight" && row?.entry.kind === "folder") {
+      event.preventDefault();
+      setOpen(row.entry.relativePath, true);
+    } else if (event.key === "ArrowLeft" && row) {
+      event.preventDefault();
+      if (row.entry.kind === "folder" && expanded[row.entry.relativePath]) setOpen(row.entry.relativePath, false);
+      else if (dirName(row.entry.relativePath)) setSelected(dirName(row.entry.relativePath));
+    } else if (event.key === "Enter" && row) {
+      event.preventDefault();
+      open(row.entry, false);
+    } else if (event.key === "F2" && row) {
+      event.preventDefault();
+      startDraft("rename", row.entry.relativePath, row.entry.kind === "folder");
+    } else if (event.key === "Delete" && row) {
+      event.preventDefault();
+      setPendingDelete({ path: row.entry.relativePath, folder: row.entry.kind === "folder" });
+    }
+  };
+
+  const draftRow = (parent: string, depth: number) =>
+    draft && draft.mode !== "rename" && draft.parent === parent ? (
+      <div id="explorer-draft-row" className="flex h-[22px] items-center gap-1 pr-2" style={{ paddingLeft: 8 + depth * 12 }}>
+        <span id="explorer-draft-spacer" className="w-3.5 shrink-0" />
+        <FileIcon id="explorer-draft-icon" path={draft.value || "new"} folder={draft.mode === "folder"} />
+        <DraftInput draft={draft} onChange={(value) => setDraft({ ...draft, value })} onCommit={() => void commitDraft()} onCancel={() => setDraft(null)} />
+      </div>
+    ) : null;
+
+  const renderDir = (dir: string, depth: number): ReactNode => {
+    const rows = entries[dir];
+    return (
+      <>
+        {draftRow(dir, depth)}
+        {(rows ?? []).map((entry) => {
+          const path = entry.relativePath;
+          const folder = entry.kind === "folder";
+          const isOpen = folder && Boolean(expanded[path]);
+          const status = folder ? gitMarks.folders.get(path) : gitMarks.marks.get(path);
+          const mark = status ? statusMark(status) : null;
+          const agentTouched = !folder && agentChanged[path] !== undefined;
+          const renaming = draft?.mode === "rename" && draft.target === path;
+          return (
+            <div id={domId("explorer-node", path)} key={path} role="none">
+              <div
+                id={domId("explorer-row", path)}
+                role="treeitem"
+                aria-expanded={folder ? isOpen : undefined}
+                aria-selected={selected === path}
+                draggable={!renaming}
+                onDragStart={(event: DragEvent) => {
+                  event.dataTransfer.setData(DRAG_TYPE, path);
+                  event.dataTransfer.setData("text/plain", path);
+                  event.dataTransfer.effectAllowed = "move";
+                }}
+                onDragOver={(event: DragEvent) => {
+                  if (!folder || !event.dataTransfer.types.includes(DRAG_TYPE)) return;
+                  event.preventDefault();
+                  setDropTarget(path);
+                }}
+                onDragLeave={() => setDropTarget((current) => (current === path ? null : current))}
+                onDrop={(event: DragEvent) => {
+                  const from = event.dataTransfer.getData(DRAG_TYPE);
+                  setDropTarget(null);
+                  if (!folder || !from) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  void movePath(from, path);
+                }}
+                onClick={() => open(entry, true)}
+                onDoubleClick={() => {
+                  if (!folder) useEditor.getState().openFile(path, { preview: false });
+                }}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  setSelected(path);
+                  setMenu({ path, folder, x: event.clientX, y: event.clientY });
+                }}
+                className={cn(
+                  "group flex h-[22px] cursor-pointer items-center gap-1 pr-2 text-[13px] select-none",
+                  selected === path ? "row-selected text-zinc-100" : "text-zinc-300 hover:bg-zinc-800/60",
+                  dropTarget === path && "bg-sky-500/20",
+                )}
+                style={{ paddingLeft: 8 + depth * 12 }}
+                title={path}
+              >
+                <span id={domId("explorer-chevron", path)} className="flex w-3.5 shrink-0 items-center justify-center text-zinc-500">
+                  {folder ? (
+                    loading[path] ? (
+                      <Loader2 size={12} className="animate-spin" />
+                    ) : isOpen ? (
+                      <ChevronDown size={13} />
+                    ) : (
+                      <ChevronRight size={13} />
+                    )
+                  ) : null}
+                </span>
+                <FileIcon id={domId("explorer-icon", path)} path={path} folder={folder} open={isOpen} />
+                {renaming && draft ? (
+                  <DraftInput draft={draft} onChange={(value) => setDraft({ ...draft, value })} onCommit={() => void commitDraft()} onCancel={() => setDraft(null)} />
+                ) : (
+                  <span id={domId("explorer-name", path)} className={cn("min-w-0 flex-1 truncate", mark?.className)}>
+                    {entry.name}
+                  </span>
+                )}
+                {agentTouched ? (
+                  <Sparkles id={domId("explorer-agent", path)} size={11} className="shrink-0 text-violet-300" aria-label="Changed by the agent" />
+                ) : null}
+                {mark && !renaming ? (
+                  folder ? (
+                    <span id={domId("explorer-dot", path)} className={cn("size-1.5 shrink-0 rounded-full bg-current", mark.className)} />
+                  ) : (
+                    <span id={domId("explorer-mark", path)} className={cn("w-3 shrink-0 text-center text-[10px] font-semibold", mark.className)} title={mark.label}>
+                      {mark.letter}
+                    </span>
+                  )
+                ) : null}
+              </div>
+              {isOpen ? (
+                <div id={domId("explorer-children", path)} role="group">
+                  {renderDir(path, depth + 1)}
+                </div>
+              ) : null}
+            </div>
+          );
+        })}
+      </>
+    );
+  };
+
+  const run = (work: () => void) => () => {
+    setMenu(null);
+    work();
+  };
+
+  return (
+    <div id="explorer-panel" className="flex min-h-0 flex-1 flex-col">
+      <div id="explorer-header" className="flex h-8 shrink-0 items-center gap-1 px-3">
+        <span id="explorer-title" className="min-w-0 flex-1 truncate text-[11px] font-semibold tracking-wide text-zinc-400 uppercase" title={project}>
+          {projectName}
+        </span>
+        <HeaderButton id="explorer-new-file" label="New file" onClick={() => startDraft("file", selected, Boolean(selected && entries[selected]))}>
+          <FilePlus size={14} />
+        </HeaderButton>
+        <HeaderButton id="explorer-new-folder" label="New folder" onClick={() => startDraft("folder", selected, Boolean(selected && entries[selected]))}>
+          <FolderPlus size={14} />
+        </HeaderButton>
+        <HeaderButton id="explorer-refresh" label="Refresh" onClick={reloadOpen}>
+          <RefreshCw size={13} />
+        </HeaderButton>
+        <HeaderButton
+          id="explorer-collapse"
+          label="Collapse all folders"
+          onClick={() => {
+            setExpanded({});
+            writeState(stateKey, {});
+          }}
+        >
+          <ChevronsDownUp size={14} />
+        </HeaderButton>
+      </div>
+      <div
+        id="explorer-tree"
+        ref={treeRef}
+        role="tree"
+        aria-label="Files"
+        tabIndex={0}
+        onKeyDown={onKeyDown}
+        onContextMenu={(event) => {
+          if (event.target === event.currentTarget) {
+            event.preventDefault();
+            setMenu({ path: "", folder: true, x: event.clientX, y: event.clientY });
+          }
+        }}
+        onDragOver={(event) => {
+          if (event.dataTransfer.types.includes(DRAG_TYPE)) event.preventDefault();
+        }}
+        onDrop={(event) => {
+          const from = event.dataTransfer.getData(DRAG_TYPE);
+          if (from && event.target === event.currentTarget) {
+            event.preventDefault();
+            void movePath(from, "");
+          }
+        }}
+        className="min-h-0 flex-1 overflow-auto pb-6 outline-none"
+      >
+        {error ? (
+          <p id="explorer-error" className="px-3 py-2 text-xs text-red-300">
+            {error}
+          </p>
+        ) : !entries[""] && loading[""] ? (
+          <p id="explorer-loading" className="px-3 py-2 text-xs text-zinc-500">
+            Loading…
+          </p>
+        ) : (
+          renderDir("", 0)
+        )}
+      </div>
+      {menu ? (
+        <ContextMenu id="explorer-menu" label="File actions" x={menu.x} y={menu.y} onClose={() => setMenu(null)} scrollParentId="explorer-tree">
+          <ContextMenuItem id="explorer-menu-new-file" icon={<FilePlus />} label="New file…" onClick={() => startDraft("file", menu.path || null, menu.folder)} />
+          <ContextMenuItem id="explorer-menu-new-folder" icon={<FolderPlus />} label="New folder…" onClick={() => startDraft("folder", menu.path || null, menu.folder)} />
+          {menu.path ? (
+            <>
+              <ContextMenuSeparator id="explorer-menu-separator-1" />
+              {!menu.folder ? (
+                <ContextMenuItem
+                  id="explorer-menu-open-side"
+                  icon={<Columns2 />}
+                  label="Open to the side"
+                  onClick={run(() => {
+                    const state = useEditor.getState();
+                    if (state.groups.length < 2) {
+                      state.openFile(menu.path);
+                      state.splitRight();
+                    } else {
+                      const other = state.groups.find((group) => group.id !== state.activeGroup);
+                      state.openFile(menu.path, { group: other?.id });
+                    }
+                  })}
+                />
+              ) : null}
+              <ContextMenuItem
+                id="explorer-menu-agent"
+                icon={<Sparkles />}
+                label="Add to agent context"
+                onClick={run(() => attachToAgent({ path: menu.path, startLine: null, endLine: null, text: null, language: "" }))}
+              />
+              <ContextMenuItem
+                id="explorer-menu-terminal"
+                icon={<SquareTerminal />}
+                label="Open in terminal"
+                onClick={run(() => onOpenTerminal(joinPath(project, menu.folder ? menu.path : dirName(menu.path))))}
+              />
+              <ContextMenuItem id="explorer-menu-reveal" icon={<ExternalLink />} label="Reveal in file manager" onClick={run(() => void workspace.revealChange(project, menu.path))} />
+              <ContextMenuSeparator id="explorer-menu-separator-2" />
+              <ContextMenuItem id="explorer-menu-copy-path" icon={<Copy />} label="Copy path" onClick={run(() => void navigator.clipboard.writeText(joinPath(project, menu.path)))} />
+              <ContextMenuItem id="explorer-menu-copy-relative" icon={<Copy />} label="Copy relative path" onClick={run(() => void navigator.clipboard.writeText(menu.path))} />
+              <ContextMenuSeparator id="explorer-menu-separator-3" />
+              <ContextMenuItem id="explorer-menu-rename" icon={<Pencil />} label="Rename…" trailing={<span id="explorer-menu-rename-key" className="text-[10px] text-zinc-500">F2</span>} onClick={() => startDraft("rename", menu.path, menu.folder)} />
+              <ContextMenuItem
+                id="explorer-menu-delete"
+                icon={<Trash2 />}
+                label="Delete"
+                danger
+                onClick={run(() => setPendingDelete({ path: menu.path, folder: menu.folder }))}
+              />
+            </>
+          ) : (
+            <ContextMenuItem id="explorer-menu-terminal-root" icon={<SquareTerminal />} label="Open in terminal" onClick={run(() => onOpenTerminal(project))} />
+          )}
+        </ContextMenu>
+      ) : null}
+      <ActionConfirmDialog
+        id="explorer-delete-dialog"
+        title={pendingDelete?.folder ? "Delete folder" : "Delete file"}
+        copy={
+          pendingDelete
+            ? `Delete ${pendingDelete.path}${pendingDelete.folder ? " and everything inside it" : ""}? It moves to the recycle bin when the system supports it.`
+            : ""
+        }
+        confirmLabel="Delete"
+        confirmTone="destructive"
+        open={pendingDelete !== null}
+        onClose={() => setPendingDelete(null)}
+        onConfirm={() => void confirmDelete()}
+      />
+    </div>
+  );
+}
+
+function HeaderButton({ id, label, onClick, children }: { id: string; label: string; onClick: () => void; children: ReactNode }) {
+  return (
+    <button id={id} type="button" title={label} aria-label={label} onClick={onClick} className="flex size-6 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200">
+      {children}
+    </button>
+  );
+}
+
+function DraftInput({ draft, onChange, onCommit, onCancel }: { draft: Draft; onChange: (value: string) => void; onCommit: () => void; onCancel: () => void }) {
+  const ref = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const input = ref.current;
+    if (!input) return;
+    input.focus();
+    if (draft.mode === "rename") {
+      const dot = draft.value.lastIndexOf(".");
+      input.setSelectionRange(0, dot > 0 ? dot : draft.value.length);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  return (
+    <input
+      id="explorer-draft-input"
+      ref={ref}
+      value={draft.value}
+      spellCheck={false}
+      placeholder={draft.mode === "folder" ? "Folder name" : draft.mode === "file" ? "File name" : ""}
+      onChange={(event) => onChange(event.target.value)}
+      onKeyDown={(event) => {
+        event.stopPropagation();
+        if (event.key === "Enter") onCommit();
+        if (event.key === "Escape") onCancel();
+      }}
+      onBlur={onCommit}
+      className="h-[20px] min-w-0 flex-1 rounded-sm border border-sky-500 bg-zinc-950 px-1 text-[13px] text-zinc-100 outline-none"
+    />
+  );
+}

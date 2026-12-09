@@ -1,0 +1,621 @@
+import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
+import type { FsChanged, IndexStatus } from "../../../types/workbench";
+import { AgentPanel } from "../components/Agent/AgentPanel";
+import { focusedCodeEditor } from "../components/Editor/CodeEditor";
+import { EditorArea } from "../components/Editor/EditorArea";
+import { EditorPrompts } from "../components/Editor/EditorPrompts";
+import { InternetDownBar } from "../components/InternetDownBar";
+import { QuickOpen } from "../components/QuickOpen/QuickOpen";
+import { GitDialogs } from "../components/SourceControl/GitDialogs";
+import { ActivityRail } from "../components/Workbench/ActivityRail";
+import { BottomPanel } from "../components/Workbench/BottomPanel";
+import { SidePanel } from "../components/Workbench/SidePanel";
+import { Splitter } from "../components/Workbench/Splitter";
+import { TopBar } from "../components/Workbench/TopBar";
+import { WelcomeView } from "../components/Workbench/WelcomeView";
+import { WorkbenchStatusBar } from "../components/Workbench/WorkbenchStatusBar";
+import { AGENT_CONTEXT_EVENT, type AgentContext } from "../lib/agent-context";
+import { useKeybindings, type Command } from "../lib/commands";
+import { useDevFeedback, type DevWorkbench } from "../lib/dev-feedback";
+import {
+  closeActiveTab,
+  closeAllTabs,
+  closeSavedTabs,
+  confirmLeaveProject,
+  cycleTab,
+  requestNewFile,
+  revertActive,
+  saveActive,
+  saveAll,
+} from "../lib/editor-actions";
+import { documentsChangedOnDisk, switchDocumentsProject } from "../lib/monaco/documents";
+import { watchMonacoTheme } from "../lib/monaco/theme";
+import { projectKey, repoForPath, sameProject } from "../lib/paths";
+import { startAgentEventPump, useActiveSession, useAgents } from "../lib/stores/agents";
+import { activeTabOf, dirtyPaths, tabTitle, useEditor } from "../lib/stores/editor";
+import { LAYOUT_LIMITS, useLayout } from "../lib/stores/layout";
+import { useActiveProject, useProjects } from "../lib/stores/projects";
+import { useSettings } from "../lib/stores/settings";
+import { useTerminals } from "../lib/stores/terminals";
+import { messageOf } from "../lib/tree";
+import { useAppUpdate } from "../lib/use-app-update";
+import { useGitUi } from "../lib/use-git-ui";
+import { useWorkspace } from "../lib/use-workspace";
+import { indexProject, unwatchProject, watchProject } from "../lib/workbench-client";
+import { flushWorkspaceState, loadWorkspaceState } from "../lib/workspace-state";
+
+type QuickOpenState = { open: boolean; initial: string; nonce: number };
+
+/** The physical Control key. On Windows and Linux that is `Mod`. */
+const CTRL = /mac/i.test(navigator.platform) ? "Ctrl" : "Mod";
+
+function useBootstrap() {
+  const [ready, setReady] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        await loadWorkspaceState();
+        useLayout.getState().hydrate();
+        const settings = await useSettings.getState().load();
+        useProjects.getState().hydrate(settings.projects ?? []);
+      } catch (caught) {
+        if (!cancelled) setError(messageOf(caught));
+        useProjects.getState().hydrate([]);
+      } finally {
+        if (!cancelled) setReady(true);
+      }
+      await useAgents.getState().refreshRuntime();
+    })();
+    const stopPump = startAgentEventPump();
+    const stopTheme = watchMonacoTheme();
+    return () => {
+      cancelled = true;
+      stopPump();
+      stopTheme();
+    };
+  }, []);
+
+  return { ready, error };
+}
+
+export function WorkbenchPage() {
+  const boot = useBootstrap();
+  const active = useActiveProject();
+  const projectPath = active?.path ?? null;
+  const layout = useLayout();
+  const editorProject = useEditor((state) => state.project);
+  const agentSession = useActiveSession();
+  const runtimeReady = useAgents((state) => state.runtime?.ready ?? false);
+  const terminalCount = useTerminals((state) => state.terminals.length);
+  const [index, setIndex] = useState<IndexStatus | null>(null);
+  const [gitToken, setGitToken] = useState("0");
+  const [quick, setQuick] = useState<QuickOpenState>({ open: false, initial: "", nonce: 0 });
+  const [explorerReveal, setExplorerReveal] = useState<{ path: string; nonce: number } | null>(null);
+  const [searchSeed, setSearchSeed] = useState<{ text: string; nonce: number } | null>(null);
+  const [agentFocus, setAgentFocus] = useState(0);
+  const [sideWidth, setSideWidth] = useState(layout.sideWidth);
+  const [agentWidth, setAgentWidth] = useState(layout.agentWidth);
+  const [bottomHeight, setBottomHeight] = useState(layout.bottomHeight);
+
+  const roots = useMemo(() => (projectPath ? [projectPath] : []), [projectPath]);
+  const addProject = useCallback(async (path: string) => {
+    const current = useProjects.getState();
+    const existing = current.projects.find((project) => sameProject(project.path, path));
+    if (existing && existing.id === current.activeId) return;
+    if (!(await confirmLeaveProject())) return;
+    await useProjects.getState().add(path);
+  }, []);
+  const workspace = useWorkspace({ roots, onAddProject: addProject });
+  const ui = useGitUi(workspace);
+  const updates = useAppUpdate();
+
+  useEffect(() => setSideWidth(layout.sideWidth), [layout.sideWidth]);
+  useEffect(() => setAgentWidth(layout.agentWidth), [layout.agentWidth]);
+  useEffect(() => setBottomHeight(layout.bottomHeight), [layout.bottomHeight]);
+
+  useEffect(() => {
+    const base = active ? `ce-ade - ${active.name}` : "ce-ade";
+    document.title = import.meta.env.DEV ? `${base} (DEV MODE)` : base;
+  }, [active]);
+
+  const workspaceRef = useRef(workspace);
+  workspaceRef.current = workspace;
+
+  useEffect(() => {
+    const appWindow = getCurrentWindow();
+    const stop = appWindow.onCloseRequested(async (event) => {
+      if (dirtyPaths(useEditor.getState().docs).length > 0) {
+        event.preventDefault();
+        if (!(await confirmLeaveProject("quit ce-ade"))) return;
+        await flushWorkspaceState();
+        await appWindow.destroy();
+        return;
+      }
+      await flushWorkspaceState();
+    });
+    return () => {
+      void stop.then((unlisten) => unlisten());
+    };
+  }, []);
+
+  useEffect(() => {
+    if (boot.ready) useLayout.getState().hydrate(projectPath ? projectKey(projectPath) : null);
+  }, [boot.ready, projectPath]);
+
+  useEffect(() => {
+    switchDocumentsProject(projectPath);
+    useEditor.getState().setProject(projectPath);
+    useAgents.getState().setProject(projectPath);
+    setIndex(null);
+    if (!projectPath) return;
+    let current = true;
+    void watchProject(projectPath).catch((caught) => workspaceRef.current.reportError(messageOf(caught)));
+    void indexProject(projectPath)
+      .then((status) => {
+        if (current) setIndex(status);
+      })
+      .catch((caught) => {
+        if (current) workspaceRef.current.reportError(messageOf(caught));
+      });
+    return () => {
+      current = false;
+      void unwatchProject(projectPath).catch(() => undefined);
+    };
+  }, [projectPath]);
+
+  useEffect(() => {
+    if (!projectPath) return;
+    const key = projectKey(projectPath);
+    const onIndex = (status: IndexStatus) => {
+      if (status.project === key) setIndex(status);
+    };
+    const stops = [
+      listen<IndexStatus>("index-progress", (event) => onIndex(event.payload)),
+      listen<IndexStatus>("index-ready", (event) => onIndex(event.payload)),
+      listen<FsChanged>("fs-changed", (event) => {
+        const payload = event.payload;
+        if (!sameProject(payload.project, projectPath)) return;
+        void documentsChangedOnDisk(projectPath, payload.overflow ? null : payload.paths);
+        workspaceRef.current.checkForChanges();
+        if (payload.git || payload.overflow) setGitToken(String(Date.now()));
+      }),
+    ];
+    return () => {
+      for (const stop of stops) void stop.then((unlisten) => unlisten());
+    };
+  }, [projectPath]);
+
+  useEffect(() => {
+    if (!projectPath || workspace.activePath || workspace.repos.length === 0) return;
+    const root = workspace.repos.find((repo) => sameProject(repo.path, projectPath)) ?? workspace.repos[0];
+    workspace.selectRepo(root.path, "replace");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectPath, workspace.activePath, workspace.repos]);
+
+  useEffect(() => {
+    const onContext = (event: Event) => {
+      const detail = (event as CustomEvent<Omit<AgentContext, "id">>).detail;
+      if (!detail) return;
+      useAgents.getState().addContext(detail);
+      if (!useLayout.getState().agentOpen) useLayout.getState().toggleAgent();
+      setAgentFocus((nonce) => nonce + 1);
+    };
+    window.addEventListener(AGENT_CONTEXT_EVENT, onContext);
+    return () => window.removeEventListener(AGENT_CONTEXT_EVENT, onContext);
+  }, []);
+
+  const repoPaths = useMemo(() => workspace.repos.map((repo) => repo.path), [workspace.repos]);
+
+  const openQuick = (initial: string) => setQuick((current) => ({ open: true, initial, nonce: current.nonce + 1 }));
+  const revealInExplorer = (path: string) => {
+    useLayout.getState().showSideView("explorer");
+    setExplorerReveal((current) => ({ path, nonce: (current?.nonce ?? 0) + 1 }));
+  };
+  const searchInFiles = (text?: string) => {
+    useLayout.getState().showSideView("search");
+    let seed = text;
+    if (seed === undefined) {
+      const editor = focusedCodeEditor();
+      const selection = editor?.getSelection();
+      const model = editor?.getModel();
+      const selected = selection && model && !selection.isEmpty() ? model.getValueInRange(selection) : "";
+      seed = selected.includes("\n") ? "" : selected;
+    }
+    setSearchSeed((current) => ({ text: seed ?? "", nonce: (current?.nonce ?? 0) + 1 }));
+  };
+  const openTerminal = (cwd?: string) => {
+    if (!projectPath) return;
+    useTerminals.getState().add(projectPath, cwd);
+    const state = useLayout.getState();
+    if (!state.bottomOpen || state.bottomTab !== "terminal") state.update({ bottomOpen: true, bottomTab: "terminal", zen: false });
+  };
+  const focusAgent = () => {
+    if (!useLayout.getState().agentOpen) useLayout.getState().toggleAgent();
+    setAgentFocus((nonce) => nonce + 1);
+  };
+  const openDiffForAgent = (path: string) => {
+    if (!projectPath) return;
+    const match = repoForPath(repoPaths, projectPath, path);
+    if (match) useEditor.getState().openDiff(match.repo, { path: match.path, status: "modified" });
+    else useEditor.getState().openFile(path);
+  };
+  const switchProject = async (id: string) => {
+    if (id === useProjects.getState().activeId) return;
+    if (!(await confirmLeaveProject())) return;
+    useProjects.getState().open(id);
+  };
+  const closeProject = async () => {
+    if (!(await confirmLeaveProject("close the project"))) return;
+    useProjects.getState().close();
+  };
+  const runEditorAction = (actionId: string) => {
+    const editor = focusedCodeEditor();
+    if (!editor) return;
+    editor.focus();
+    void editor.getAction(actionId)?.run();
+  };
+
+  const busy = ui.busy;
+  const hasProject = projectPath !== null;
+  const hasActive = workspace.activePath !== null;
+  const hasRepos = workspace.repos.length > 0;
+  const hasTabs = useEditor((state) => Object.keys(state.tabs).length > 0);
+
+  const commands: Command[] = [
+    { id: "quick-open", label: "Go to file", group: "Go", keybinding: "Mod+P", global: true, disabled: !hasProject, run: () => openQuick("") },
+    { id: "command-palette", label: "Show all commands", group: "View", keybinding: "Mod+Shift+P", global: true, run: () => openQuick(">") },
+    { id: "go-to-line", label: "Go to line", group: "Go", keybinding: "Mod+G", disabled: !hasTabs, run: () => openQuick(":") },
+    { id: "go-to-symbol", label: "Go to symbol in file", group: "Go", keybinding: "Mod+Shift+O", disabled: !hasTabs, run: () => openQuick("@") },
+    { id: "next-tab", label: "Next tab", group: "Go", keybinding: `${CTRL}+Tab`, global: true, run: () => cycleTab(1) },
+    { id: "previous-tab", label: "Previous tab", group: "Go", keybinding: `${CTRL}+Shift+Tab`, global: true, run: () => cycleTab(-1) },
+    { id: "next-tab-page", label: "Next tab (page)", group: "Go", keybinding: "Mod+PageDown", global: true, run: () => cycleTab(1) },
+    { id: "previous-tab-page", label: "Previous tab (page)", group: "Go", keybinding: "Mod+PageUp", global: true, run: () => cycleTab(-1) },
+
+    { id: "new-file", label: "New file", group: "File", keybinding: "Mod+Alt+N", disabled: !hasProject, run: () => requestNewFile(false) },
+    { id: "new-folder", label: "New folder", group: "File", disabled: !hasProject, run: () => requestNewFile(true) },
+    { id: "save", label: "Save", group: "File", keybinding: "Mod+S", global: true, disabled: !hasTabs, run: () => void saveActive() },
+    { id: "save-all", label: "Save all", group: "File", keybinding: "Mod+K S", global: true, disabled: !hasTabs, run: () => void saveAll() },
+    { id: "revert", label: "Revert file", group: "File", keywords: "discard reload undo changes", disabled: !hasTabs, run: () => void revertActive() },
+    { id: "close-tab", label: "Close tab", group: "File", keybinding: "Mod+W", global: true, disabled: !hasTabs, run: closeActiveTab },
+    { id: "close-saved", label: "Close saved tabs", group: "File", keybinding: "Mod+K U", disabled: !hasTabs, run: () => void closeSavedTabs() },
+    { id: "close-all", label: "Close all tabs", group: "File", keybinding: "Mod+K W", disabled: !hasTabs, run: () => void closeAllTabs() },
+
+    { id: "format", label: "Format document", group: "Edit", keybinding: "Shift+Alt+F", disabled: !hasTabs, run: () => runEditorAction("editor.action.formatDocument") },
+    { id: "find", label: "Find in file", group: "Edit", disabled: !hasTabs, run: () => runEditorAction("actions.find") },
+    { id: "replace", label: "Replace in file", group: "Edit", disabled: !hasTabs, run: () => runEditorAction("editor.action.startFindReplaceAction") },
+    { id: "search-files", label: "Search in files", group: "Edit", keybinding: "Mod+Shift+F", global: true, disabled: !hasProject, run: () => searchInFiles() },
+    { id: "replace-files", label: "Replace in files", group: "Edit", keybinding: "Mod+Shift+H", global: true, disabled: !hasProject, run: () => searchInFiles() },
+
+    { id: "split-editor", label: "Split editor right", group: "View", keybinding: "Mod+Backslash", disabled: !hasTabs, run: () => useEditor.getState().splitRight() },
+    { id: "toggle-side", label: "Toggle side panel", group: "View", keybinding: "Mod+B", global: true, run: () => useLayout.getState().toggleSide() },
+    { id: "toggle-bottom", label: "Toggle bottom panel", group: "View", keybinding: "Mod+J", global: true, run: () => useLayout.getState().toggleBottom() },
+    { id: "toggle-agent", label: "Toggle agent panel", group: "View", keybinding: "Mod+Alt+B", global: true, run: () => useLayout.getState().toggleAgent() },
+    { id: "zen", label: "Toggle zen mode", group: "View", keywords: "focus distraction free", keybinding: "Mod+K Z", global: true, run: () => useLayout.getState().toggleZen() },
+    { id: "show-explorer", label: "Show Explorer", group: "View", keybinding: "Mod+Shift+E", global: true, run: () => useLayout.getState().toggleSideView("explorer") },
+    { id: "show-search", label: "Show Search", group: "View", run: () => useLayout.getState().showSideView("search") },
+    { id: "show-scm", label: "Show Source Control", group: "View", keybinding: "Mod+Shift+G", global: true, run: () => useLayout.getState().toggleSideView("scm") },
+    { id: "show-security", label: "Show Security", group: "View", run: () => useLayout.getState().showSideView("security") },
+    { id: "show-activity", label: "Show activity log", group: "View", run: () => useLayout.getState().toggleBottom("activity") },
+    { id: "reveal-active", label: "Reveal active file in Explorer", group: "View", disabled: !hasTabs, run: () => {
+      const tab = activeTabOf(useEditor.getState());
+      if (tab?.kind === "file") revealInExplorer(tab.path);
+    } },
+
+    { id: "add-project", label: "Add project folder", group: "Project", keywords: "open folder", disabled: busy, run: () => void workspace.chooseFolder() },
+    { id: "clone-project", label: "Clone repository", group: "Project", keywords: "git clone", disabled: busy, run: () => ui.setCloneRepoOpen(true) },
+    { id: "clone-gist", label: "Clone gist", group: "Project", disabled: busy, run: () => ui.setCloneGistOpen(true) },
+    { id: "create-repo", label: "Create repository", group: "Project", keywords: "new repo", disabled: busy, run: () => ui.setCreateRepoOpen(true) },
+    { id: "create-gist", label: "Create gist", group: "Project", disabled: busy, run: () => ui.setCreateGistOpen(true) },
+    { id: "close-project", label: "Close project", group: "Project", disabled: !hasProject, run: () => void closeProject() },
+    { id: "reindex", label: "Rebuild file index", group: "Project", keywords: "quick open refresh", disabled: !hasProject, run: () => {
+      if (projectPath) void indexProject(projectPath).then(setIndex).catch((caught) => workspace.reportError(messageOf(caught)));
+    } },
+    { id: "reveal-project", label: "Reveal project in file manager", group: "Project", disabled: !hasProject, run: () => {
+      if (projectPath) void workspace.revealInExplorer(projectPath);
+    } },
+
+    { id: "refresh", label: "Refresh repositories", group: "Git", keywords: "scan reload fetch", disabled: busy || !hasProject, run: () => void workspace.refresh() },
+    { id: "pull-active", label: "Pull", group: "Git", disabled: busy || !hasActive, run: () => workspace.requestPullActive() },
+    { id: "push-active", label: "Push", group: "Git", disabled: busy || !hasActive, run: () => workspace.requestPushActive() },
+    { id: "pull-all", label: "Pull all repositories", group: "Git", disabled: busy || !hasRepos, run: () => workspace.requestPullAll() },
+    { id: "push-all", label: "Push all repositories", group: "Git", disabled: busy || !hasRepos || ui.pushCount === 0, run: () => workspace.requestPushAll() },
+    { id: "commit", label: "Commit", group: "Git", keywords: "source control", disabled: busy || !hasActive, run: () => {
+      useLayout.getState().showSideView("scm");
+      window.setTimeout(() => document.getElementById("commit-message")?.focus(), 0);
+    } },
+    { id: "switch-branch", label: "Switch or create branch", group: "Git", keywords: "checkout", disabled: busy || !hasActive, run: () => {
+      if (workspace.activePath) ui.openBranches(workspace.activePath);
+    } },
+    { id: "commit-graph", label: "Show commit graph", group: "Git", keywords: "history log older commit", disabled: !hasActive, run: () => ui.openGraph() },
+    { id: "view-prs", label: "View pull requests", group: "Git", keywords: "github review", disabled: !hasActive || !ui.activeOnGithub, run: () => ui.openPullRequests(null) },
+    { id: "create-pr", label: "Create pull request", group: "Git", disabled: busy || !hasActive || !ui.activePrs.canCreate, run: ui.openCreatePullRequest },
+    { id: "undo-last", label: workspace.undo ? `Undo: ${workspace.undo.label}` : "Undo last git action", group: "Git", disabled: busy || !hasActive || !workspace.undo, run: () => {
+      if (workspace.activePath) void workspace.undoLast(workspace.activePath);
+    } },
+    { id: "undo-commit", label: "Undo last commit", group: "Git", keywords: "uncommit reset soft", disabled: busy || !hasActive || !workspace.headCommit?.canUncommit || workspace.headCommit.pushed, run: () => void workspace.uncommitActive() },
+    { id: "match-remote", label: "Make branch match GitHub", group: "Git", keywords: "reset hard origin", disabled: busy || !hasActive || !workspace.activeStatus?.upstream, run: () => {
+      if (workspace.activePath) ui.openMatchRemote(workspace.activePath);
+    } },
+    { id: "restore-hidden", label: "Restore hidden repositories", group: "Git", disabled: busy || workspace.hiddenItems.length === 0, run: () => ui.setRestoreOpen(true) },
+    { id: "clear-commits", label: "Clear commit messages", group: "Git", keywords: "drafts", disabled: busy, run: () => ui.setClearOpen(true) },
+    ...([1, 2, 3] as const).flatMap((slot) => {
+      const prompt = workspace.commitPrompts[slot - 1]?.trim();
+      if (!prompt) return [];
+      return [
+        {
+          id: `ai-prompt-${slot}`,
+          label: `AI commit with prompt ${slot}`,
+          group: "Git" as const,
+          keywords: prompt,
+          disabled: busy || workspace.generating || workspace.generatingBox || !hasRepos || ui.dirtyCount === 0,
+          run: () => workspace.startAiForDirty(slot),
+        },
+      ];
+    }),
+
+    { id: "agent-focus", label: "Ask the agent", group: "Agent", keybinding: "Mod+I", global: true, disabled: !hasProject, run: focusAgent },
+    { id: "agent-focus-alt", label: "Ask the agent", group: "Agent", keybinding: "Mod+Shift+A", global: true, disabled: !hasProject, run: focusAgent },
+    { id: "agent-add-selection", label: "Add selection to agent", group: "Agent", keybinding: "Mod+L", disabled: !hasTabs, run: () => runEditorAction("ce-ade.addSelectionToAgent") },
+    { id: "agent-new-chat", label: "New agent chat", group: "Agent", disabled: !hasProject || !runtimeReady, run: () => {
+      void useAgents.getState().createSession(useAgents.getState().active.agent);
+      focusAgent();
+    } },
+    { id: "agent-cancel", label: "Stop the agent", group: "Agent", disabled: !agentSession?.running, run: () => void useAgents.getState().cancel() },
+    { id: "agent-clear", label: "Clear agent transcript", group: "Agent", disabled: !agentSession || agentSession.items.length === 0, run: () => useAgents.getState().clearTranscript() },
+    { id: "agent-check", label: "Check acpx installation", group: "Agent", run: () => void useAgents.getState().refreshRuntime() },
+
+    { id: "new-terminal", label: "New terminal", group: "Terminal", keybinding: "Mod+Shift+Backquote", global: true, disabled: !hasProject, run: () => openTerminal() },
+    { id: "toggle-terminal", label: "Toggle terminal", group: "Terminal", keybinding: `${CTRL}+Backquote`, global: true, run: () => useLayout.getState().toggleBottom("terminal") },
+    { id: "clear-terminal", label: "Clear terminal", group: "Terminal", disabled: terminalCount === 0 || !projectPath, run: () => {
+      const key = projectPath ? useTerminals.getState().active[projectKey(projectPath)] : undefined;
+      if (key) useTerminals.getState().clear(key);
+    } },
+
+    { id: "settings", label: "Open settings", group: "Settings", keybinding: "Mod+Comma", global: true, disabled: busy, run: () => ui.setSettingsTab("app") },
+    { id: "settings-editor", label: "Editor settings", group: "Settings", keywords: "font tab size minimap word wrap autosave", disabled: busy, run: () => ui.setSettingsTab("editor") },
+    { id: "settings-agents", label: "Agent settings", group: "Settings", keywords: "acpx codex claude permissions", disabled: busy, run: () => ui.setSettingsTab("agents") },
+    { id: "settings-git", label: "Git settings", group: "Settings", keywords: "name email sign in", disabled: busy, run: () => ui.setSettingsTab("git") },
+    { id: "settings-ai", label: "AI commit settings", group: "Settings", keywords: "openai prompt model", disabled: busy, run: () => ui.setSettingsTab("ai") },
+    { id: "settings-ignore", label: "Ignore settings", group: "Settings", keywords: "folder ignore", disabled: busy, run: () => ui.setSettingsTab("ignore") },
+    { id: "check-updates", label: "Check for updates", group: "Settings", disabled: updates.checking || updates.installing, run: () => void updates.checkForUpdate() },
+  ];
+
+  useKeybindings(commands, boot.ready);
+
+  const editorState = useEditor(useShallow((state) => ({ groups: state.groups, tabs: state.tabs, docs: state.docs, activeGroup: state.activeGroup })));
+  const devWorkbench: DevWorkbench = {
+    project: active ? { name: active.name, path: active.path } : null,
+    layout: {
+      sideView: layout.sideView,
+      sideOpen: layout.sideOpen,
+      bottomOpen: layout.bottomOpen,
+      bottomTab: layout.bottomTab,
+      agentOpen: layout.agentOpen,
+      zen: layout.zen,
+    },
+    tabs: editorState.groups.flatMap((group) =>
+      group.tabs.flatMap((tabId) => {
+        const tab = editorState.tabs[tabId];
+        if (!tab) return [];
+        return [
+          {
+            id: tab.id,
+            kind: tab.kind,
+            title: tabTitle(tab),
+            dirty: tab.kind === "file" ? Boolean(editorState.docs[tab.path]?.dirty) : false,
+            active: group.active === tab.id,
+            group: group.id,
+          },
+        ];
+      }),
+    ),
+    activeGroup: editorState.activeGroup,
+    index: index ? { ready: index.ready, count: index.count, truncated: index.truncated } : null,
+    agent: {
+      ready: runtimeReady,
+      agent: useAgents.getState().active.agent,
+      session: useAgents.getState().active.name,
+      running: Boolean(agentSession?.running),
+      queued: agentSession?.queue.length ?? 0,
+      items: agentSession?.items.length ?? 0,
+      error: agentSession?.error ?? null,
+    },
+    terminals: terminalCount,
+  };
+
+  useDevFeedback({
+    rootPaths: workspace.rootPaths,
+    repoCount: workspace.repos.length,
+    selectedPaths: workspace.selectedPaths,
+    activePath: workspace.activePath,
+    activeStatus: workspace.activeStatus,
+    statuses: workspace.statuses,
+    busyAction: workspace.busyAction,
+    error: workspace.error,
+    discovering: workspace.discovering,
+    statusLoading: workspace.statusLoading,
+    diffLoading: workspace.diffLoading,
+    gitReady: workspace.gitReady,
+    diffFiles: workspace.diff?.files ?? [],
+    diffTruncated: workspace.diff?.truncated ?? false,
+    logs: workspace.logs,
+    dialogs: {
+      settings: ui.settingsTab,
+      createRepo: ui.createRepoOpen,
+      createGist: ui.createGistOpen,
+      cloneRepo: ui.cloneRepoOpen,
+      cloneGist: ui.cloneGistOpen,
+      restore: ui.restoreOpen,
+      clearCommits: ui.clearOpen,
+      publish: ui.publishOpen,
+      createPullRequest: ui.createPrRepo,
+      branch: ui.branchRepo,
+      matchRemote: ui.matchRepo,
+      aiReview: workspace.aiOpen,
+      pullConfirm: workspace.pullDialogOpen && workspace.pullPaths !== null,
+      pushConfirm: workspace.pushDialogOpen && workspace.pushPaths !== null,
+      update: updates.open,
+      quickOpen: quick.open ? quick.initial || "files" : null,
+    },
+    workbench: devWorkbench,
+  });
+
+  const zen = layout.zen;
+  const showSide = hasProject && layout.sideOpen && !zen;
+  const showBottom = layout.bottomOpen && !zen;
+  const showAgent = layout.agentOpen && !zen;
+  const editorReady = projectPath !== null && editorProject === projectPath;
+
+  const welcome = (
+    <WelcomeView project={active} onOpenProject={(id) => void switchProject(id)} onAddProject={() => void workspace.chooseFolder()} onCloneProject={() => ui.setCloneRepoOpen(true)} />
+  );
+
+  if (!boot.ready) {
+    return <div id="app-shell" className="flex h-full items-center justify-center bg-zinc-950 text-sm text-zinc-500" />;
+  }
+
+  return (
+    <div id="app-shell" className="flex h-full flex-col bg-zinc-950 text-zinc-100">
+      {!zen ? (
+        <TopBar
+          active={active}
+          onOpenProject={(id) => void switchProject(id)}
+          onAddProject={() => void workspace.chooseFolder()}
+          onCloneProject={() => ui.setCloneRepoOpen(true)}
+          onCloseProject={() => void closeProject()}
+          onQuickOpen={() => openQuick("")}
+          onCommands={() => openQuick(">")}
+        />
+      ) : null}
+      {boot.error ? (
+        <p id="app-boot-error" className="border-b border-red-900 bg-red-950/60 px-3 py-1.5 text-xs text-red-300">
+          Settings could not be read: {boot.error}
+        </p>
+      ) : null}
+      {workspace.error ? (
+        <p id="app-error" className="flex items-center gap-2 border-b border-red-900 bg-red-950/60 px-3 py-1.5 text-xs text-red-300">
+          <span id="app-error-text" className="min-w-0 flex-1 truncate" title={workspace.error}>
+            {workspace.error}
+          </span>
+          <button id="app-error-dismiss" type="button" onClick={() => workspace.reportError("")} className="rounded px-1.5 hover:bg-red-900/60">
+            Dismiss
+          </button>
+        </p>
+      ) : null}
+      {!workspace.gitReady ? (
+        <p id="git-missing" className="border-b border-amber-900 bg-amber-950/50 px-3 py-1.5 text-xs text-amber-200">
+          Install Git and make sure `git` is on your PATH, then restart ce-ade. Editing and agents still work.
+        </p>
+      ) : null}
+      <InternetDownBar />
+
+      <div id="workbench" className="flex min-h-0 flex-1">
+        {!zen ? <ActivityRail changedFiles={ui.changedFiles} agentBusy={Boolean(agentSession?.running)} onOpenSettings={() => ui.setSettingsTab("app")} /> : null}
+
+        {showSide && active ? (
+          <>
+            <div id="side-panel-container" className="flex min-h-0 shrink-0 flex-col border-r border-zinc-800" style={{ width: sideWidth }}>
+              <SidePanel
+                project={active.path}
+                projectName={active.name}
+                workspace={workspace}
+                ui={ui}
+                explorerReveal={explorerReveal}
+                searchSeed={searchSeed}
+                onOpenTerminal={(cwd) => openTerminal(cwd)}
+              />
+            </div>
+            <Splitter
+              id="side-splitter"
+              orientation="vertical"
+              size={sideWidth}
+              min={LAYOUT_LIMITS.side.min}
+              max={LAYOUT_LIMITS.side.max}
+              onResize={setSideWidth}
+              onCommit={(size) => useLayout.getState().update({ sideWidth: size })}
+              onReset={() => useLayout.getState().update({ sideWidth: LAYOUT_LIMITS.side.initial })}
+              label="Resize side panel"
+            />
+          </>
+        ) : null}
+
+        <main id="center-column" className="flex min-h-0 min-w-0 flex-1 flex-col">
+          {editorReady && active ? (
+            <EditorArea
+              key={active.id}
+              project={active.path}
+              projectName={active.name}
+              workspace={workspace}
+              ui={ui}
+              repos={repoPaths}
+              gitToken={gitToken}
+              onReveal={revealInExplorer}
+              welcome={welcome}
+            />
+          ) : (
+            <div id="editor-area" className="flex min-h-0 min-w-0 flex-1 flex-col bg-zinc-900">
+              {welcome}
+            </div>
+          )}
+          {showBottom ? (
+            <Splitter
+              id="bottom-splitter"
+              orientation="horizontal"
+              size={bottomHeight}
+              min={LAYOUT_LIMITS.bottom.min}
+              max={LAYOUT_LIMITS.bottom.max}
+              invert
+              onResize={setBottomHeight}
+              onCommit={(size) => useLayout.getState().update({ bottomHeight: size })}
+              onReset={() => useLayout.getState().update({ bottomHeight: LAYOUT_LIMITS.bottom.initial })}
+              label="Resize bottom panel"
+            />
+          ) : null}
+          <div id="bottom-panel-container" className={showBottom ? "flex min-h-0 shrink-0 flex-col border-t border-zinc-800" : "hidden"} style={{ height: bottomHeight }}>
+            <BottomPanel project={projectPath} visible={showBottom} logs={workspace.logs} onClearLogs={workspace.clearLogs} onError={workspace.reportError} />
+          </div>
+        </main>
+
+        {showAgent ? (
+          <>
+            <Splitter
+              id="agent-splitter"
+              orientation="vertical"
+              size={agentWidth}
+              min={LAYOUT_LIMITS.agent.min}
+              max={LAYOUT_LIMITS.agent.max}
+              invert
+              onResize={setAgentWidth}
+              onCommit={(size) => useLayout.getState().update({ agentWidth: size })}
+              onReset={() => useLayout.getState().update({ agentWidth: LAYOUT_LIMITS.agent.initial })}
+              label="Resize agent panel"
+            />
+            <div id="agent-panel-container" className="flex min-h-0 shrink-0 flex-col border-l border-zinc-800" style={{ width: agentWidth }}>
+              <AgentPanel project={projectPath} focusNonce={agentFocus} onOpenDiff={openDiffForAgent} onOpenSettings={() => ui.setSettingsTab("agents")} />
+            </div>
+          </>
+        ) : null}
+      </div>
+
+      {!zen ? <WorkbenchStatusBar workspace={workspace} ui={ui} updates={updates} index={index} hasProject={hasProject} /> : null}
+
+      <EditorPrompts />
+      <GitDialogs workspace={workspace} ui={ui} updates={updates} defaultParent={projectPath ?? ""} onSettingsSaved={(settings) => useSettings.getState().apply(settings)} />
+      <QuickOpen
+        open={quick.open}
+        initial={quick.initial}
+        nonce={quick.nonce}
+        project={projectPath}
+        commands={commands}
+        onClose={() => setQuick((current) => ({ ...current, open: false }))}
+        onSearchInFiles={(text) => searchInFiles(text)}
+      />
+    </div>
+  );
+}

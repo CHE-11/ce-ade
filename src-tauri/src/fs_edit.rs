@@ -1,0 +1,514 @@
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::Serialize;
+
+use crate::files::{display_path, is_same_path, is_strict_child, normalize_relative};
+
+const MAX_TEXT_BYTES: u64 = 10 * 1024 * 1024;
+const MAX_BINARY_BYTES: u64 = 25 * 1024 * 1024;
+const BINARY_SNIFF_BYTES: usize = 8000;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextFile {
+    pub path: String,
+    pub text: String,
+    /// `utf-8`, `utf-8-bom`, `utf-16le`, `utf-16be`, or `windows-1252`.
+    pub encoding: String,
+    /// `lf` or `crlf`.
+    pub eol: String,
+    pub mtime_ms: u64,
+    pub size: u64,
+    pub binary: bool,
+    pub too_large: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WriteResult {
+    pub mtime_ms: u64,
+    pub size: u64,
+    /// The file changed on disk after `expected_mtime_ms`. Nothing was written.
+    pub conflict: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BinaryFile {
+    pub path: String,
+    pub base64: String,
+    pub mime: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileStat {
+    pub exists: bool,
+    pub folder: bool,
+    pub mtime_ms: u64,
+    pub size: u64,
+}
+
+fn project_root(project: &Path) -> Result<PathBuf, String> {
+    if !project.is_dir() {
+        return Err(format!("Project folder does not exist: {}", project.display()));
+    }
+    project
+        .canonicalize()
+        .map_err(|error| format!("Could not open {}: {error}", project.display()))
+}
+
+fn inside(root: &Path, path: &Path) -> bool {
+    is_same_path(root, path) || is_strict_child(root, path)
+}
+
+/// Resolves a project-relative path. An existing target is canonicalized; a missing one is
+/// checked through its nearest existing ancestor so symlinks cannot point outside the project.
+pub(crate) fn resolve(project: &Path, relative: &str) -> Result<PathBuf, String> {
+    let root = project_root(project)?;
+    let relative = normalize_relative(relative)?;
+    if relative.is_empty() {
+        return Ok(root);
+    }
+    let full = root.join(&relative);
+    if full.exists() {
+        let canonical = full
+            .canonicalize()
+            .map_err(|error| format!("Could not open {}: {error}", display_path(&full).display()))?;
+        if !inside(&root, &canonical) {
+            return Err("That path is outside the project.".into());
+        }
+        return Ok(canonical);
+    }
+    let mut ancestor = full.parent();
+    while let Some(dir) = ancestor {
+        if dir.exists() {
+            let canonical = dir
+                .canonicalize()
+                .map_err(|error| format!("Could not open {}: {error}", display_path(dir).display()))?;
+            if !inside(&root, &canonical) {
+                return Err("That path is outside the project.".into());
+            }
+            let rest = full.strip_prefix(dir).map_err(|_| "That path is outside the project.")?;
+            return Ok(canonical.join(rest));
+        }
+        ancestor = dir.parent();
+    }
+    Err("That path is outside the project.".into())
+}
+
+fn mtime_ms(meta: &fs::Metadata) -> u64 {
+    meta.modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+pub fn stat(project: &Path, relative: &str) -> Result<FileStat, String> {
+    let path = resolve(project, relative)?;
+    match fs::metadata(&path) {
+        Ok(meta) => Ok(FileStat {
+            exists: true,
+            folder: meta.is_dir(),
+            mtime_ms: mtime_ms(&meta),
+            size: meta.len(),
+        }),
+        Err(_) => Ok(FileStat {
+            exists: false,
+            folder: false,
+            mtime_ms: 0,
+            size: 0,
+        }),
+    }
+}
+
+pub fn read_text_file(project: &Path, relative: &str) -> Result<TextFile, String> {
+    let path = resolve(project, relative)?;
+    let shown = display_path(&path).display().to_string();
+    let meta = fs::metadata(&path).map_err(|error| format!("Could not open {shown}: {error}"))?;
+    if meta.is_dir() {
+        return Err(format!("{shown} is a folder."));
+    }
+    let mut file = TextFile {
+        path: shown.clone(),
+        text: String::new(),
+        encoding: "utf-8".into(),
+        eol: "lf".into(),
+        mtime_ms: mtime_ms(&meta),
+        size: meta.len(),
+        binary: false,
+        too_large: false,
+    };
+    if meta.len() > MAX_TEXT_BYTES {
+        file.too_large = true;
+        return Ok(file);
+    }
+    let bytes = fs::read(&path).map_err(|error| format!("Could not read {shown}: {error}"))?;
+    match decode(&bytes) {
+        Some((text, encoding)) => {
+            file.eol = detect_eol(&text).into();
+            file.text = text;
+            file.encoding = encoding.into();
+        }
+        None => file.binary = true,
+    }
+    Ok(file)
+}
+
+/// Returns `None` for binary content.
+pub(crate) fn decode(bytes: &[u8]) -> Option<(String, &'static str)> {
+    if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        return Some((String::from_utf8_lossy(rest).into_owned(), "utf-8-bom"));
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        let (text, _, _) = encoding_rs::UTF_16LE.decode(rest);
+        return Some((text.into_owned(), "utf-16le"));
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        let (text, _, _) = encoding_rs::UTF_16BE.decode(rest);
+        return Some((text.into_owned(), "utf-16be"));
+    }
+    if bytes[..bytes.len().min(BINARY_SNIFF_BYTES)].contains(&0) {
+        return None;
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(text) => Some((text.to_string(), "utf-8")),
+        Err(_) => {
+            let (text, _, _) = encoding_rs::WINDOWS_1252.decode(bytes);
+            Some((text.into_owned(), "windows-1252"))
+        }
+    }
+}
+
+pub(crate) fn detect_eol(text: &str) -> &'static str {
+    let crlf = text.matches("\r\n").count();
+    let lf = text.matches('\n').count();
+    if crlf > 0 && crlf * 2 >= lf { "crlf" } else { "lf" }
+}
+
+pub(crate) fn encode(text: &str, encoding: &str, eol: &str) -> Vec<u8> {
+    let unix = text.replace("\r\n", "\n");
+    let normalized = if eol == "crlf" {
+        unix.replace('\n', "\r\n")
+    } else {
+        unix
+    };
+    match encoding {
+        "utf-8-bom" => {
+            let mut bytes = vec![0xEF, 0xBB, 0xBF];
+            bytes.extend_from_slice(normalized.as_bytes());
+            bytes
+        }
+        "utf-16le" => {
+            let mut bytes = vec![0xFF, 0xFE];
+            for unit in normalized.encode_utf16() {
+                bytes.extend_from_slice(&unit.to_le_bytes());
+            }
+            bytes
+        }
+        "utf-16be" => {
+            let mut bytes = vec![0xFE, 0xFF];
+            for unit in normalized.encode_utf16() {
+                bytes.extend_from_slice(&unit.to_be_bytes());
+            }
+            bytes
+        }
+        "windows-1252" => {
+            let (bytes, _, unmappable) = encoding_rs::WINDOWS_1252.encode(&normalized);
+            if unmappable {
+                normalized.into_bytes()
+            } else {
+                bytes.into_owned()
+            }
+        }
+        _ => normalized.into_bytes(),
+    }
+}
+
+/// Writes through a temporary file in the same folder, then renames it over the target.
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let shown = display_path(path).display().to_string();
+    let parent = path.parent().ok_or_else(|| format!("Could not write {shown}."))?;
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".into());
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let temp = parent.join(format!(".{name}.ce-ade-{}-{nanos}.tmp", std::process::id()));
+    let permissions = fs::metadata(path).ok().map(|meta| meta.permissions());
+    if permissions.as_ref().is_some_and(|permissions| permissions.readonly()) {
+        return Err(format!("{shown} is read-only."));
+    }
+    let result = (|| -> std::io::Result<()> {
+        let mut file = fs::File::create(&temp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        if let Some(permissions) = permissions {
+            fs::set_permissions(&temp, permissions)?;
+        }
+        fs::rename(&temp, path)
+    })();
+    if let Err(error) = result {
+        let _ = fs::remove_file(&temp);
+        return Err(format!("Could not save {shown}: {error}"));
+    }
+    Ok(())
+}
+
+pub fn write_text_file(
+    project: &Path,
+    relative: &str,
+    text: &str,
+    encoding: &str,
+    eol: &str,
+    expected_mtime_ms: Option<u64>,
+) -> Result<WriteResult, String> {
+    let path = resolve(project, relative)?;
+    if path.is_dir() {
+        return Err(format!("{} is a folder.", display_path(&path).display()));
+    }
+    if let (Some(expected), Ok(meta)) = (expected_mtime_ms, fs::metadata(&path)) {
+        let current = mtime_ms(&meta);
+        if current != expected {
+            return Ok(WriteResult {
+                mtime_ms: current,
+                size: meta.len(),
+                conflict: true,
+            });
+        }
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("Could not create {}: {error}", display_path(parent).display()))?;
+    }
+    atomic_write(&path, &encode(text, encoding, eol))?;
+    let meta = fs::metadata(&path)
+        .map_err(|error| format!("Could not read {}: {error}", display_path(&path).display()))?;
+    Ok(WriteResult {
+        mtime_ms: mtime_ms(&meta),
+        size: meta.len(),
+        conflict: false,
+    })
+}
+
+pub fn read_binary_file(project: &Path, relative: &str) -> Result<BinaryFile, String> {
+    let path = resolve(project, relative)?;
+    let shown = display_path(&path).display().to_string();
+    let meta = fs::metadata(&path).map_err(|error| format!("Could not open {shown}: {error}"))?;
+    if meta.len() > MAX_BINARY_BYTES {
+        return Err(format!("{shown} is too large to preview."));
+    }
+    let bytes = fs::read(&path).map_err(|error| format!("Could not read {shown}: {error}"))?;
+    Ok(BinaryFile {
+        path: shown,
+        base64: crate::files::base64_encode(&bytes),
+        mime: mime_for(&path).into(),
+        size: meta.len(),
+    })
+}
+
+fn mime_for(path: &Path) -> &'static str {
+    let extension = path
+        .extension()
+        .map(|value| value.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    match extension.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        "svg" => "image/svg+xml",
+        "avif" => "image/avif",
+        _ => "application/octet-stream",
+    }
+}
+
+fn check_name(relative: &str) -> Result<String, String> {
+    let relative = normalize_relative(relative)?;
+    if relative.is_empty() {
+        return Err("Enter a name.".into());
+    }
+    let invalid = ['<', '>', '"', '|', '?', '*'];
+    if relative.chars().any(|ch| invalid.contains(&ch) || ch.is_control()) {
+        return Err("Names cannot contain < > \" | ? * or control characters.".into());
+    }
+    if relative.split('/').any(|part| part.ends_with(' ') || part.ends_with('.')) {
+        return Err("Names cannot end with a space or a period.".into());
+    }
+    Ok(relative)
+}
+
+pub fn create_file(project: &Path, relative: &str) -> Result<FileStat, String> {
+    let relative = check_name(relative)?;
+    let path = resolve(project, &relative)?;
+    if path.exists() {
+        return Err(format!("{} already exists.", display_path(&path).display()));
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("Could not create {}: {error}", display_path(parent).display()))?;
+    }
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|error| format!("Could not create {}: {error}", display_path(&path).display()))?;
+    stat(project, &relative)
+}
+
+pub fn create_folder(project: &Path, relative: &str) -> Result<FileStat, String> {
+    let relative = check_name(relative)?;
+    let path = resolve(project, &relative)?;
+    if path.exists() {
+        return Err(format!("{} already exists.", display_path(&path).display()));
+    }
+    fs::create_dir_all(&path)
+        .map_err(|error| format!("Could not create {}: {error}", display_path(&path).display()))?;
+    stat(project, &relative)
+}
+
+pub fn rename_path(project: &Path, from: &str, to: &str) -> Result<FileStat, String> {
+    let root = project_root(project)?;
+    let to_relative = check_name(to)?;
+    let source = resolve(project, from)?;
+    if is_same_path(&root, &source) {
+        return Err("The project folder cannot be renamed here.".into());
+    }
+    if !source.exists() {
+        return Err(format!("{} does not exist.", display_path(&source).display()));
+    }
+    let target = resolve(project, &to_relative)?;
+    let case_only = is_same_path(&source, &target) && source != target;
+    if target.exists() && !case_only {
+        return Err(format!("{} already exists.", display_path(&target).display()));
+    }
+    if source.is_dir() && is_strict_child(&source, &target) {
+        return Err("A folder cannot be moved into itself.".into());
+    }
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("Could not create {}: {error}", display_path(parent).display()))?;
+    }
+    fs::rename(&source, &target).map_err(|error| {
+        format!(
+            "Could not rename {} to {}: {error}",
+            display_path(&source).display(),
+            display_path(&target).display()
+        )
+    })?;
+    stat(project, &to_relative)
+}
+
+pub fn delete_path(project: &Path, relative: &str) -> Result<(), String> {
+    let root = project_root(project)?;
+    let path = resolve(project, relative)?;
+    if is_same_path(&root, &path) {
+        return Err("The project folder cannot be deleted here.".into());
+    }
+    if !path.exists() {
+        return Ok(());
+    }
+    let shown = display_path(&path);
+    trash::delete(&shown)
+        .map_err(|error| format!("Could not move {} to the Recycle Bin: {error}", shown.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        create_file, create_folder, decode, delete_path, detect_eol, encode, read_text_file,
+        rename_path, resolve, write_text_file,
+    };
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn temp_project(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "ce-ade-fs-{name}-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn paths_outside_the_project_are_refused() {
+        let project = temp_project("guard");
+        assert!(resolve(&project, "../escape.txt").is_err());
+        assert!(resolve(&project, "C:/Windows/win.ini").is_err());
+        assert!(resolve(&project, "/etc/passwd").is_err());
+        assert!(resolve(&project, "a/../../b").is_err());
+        assert!(resolve(&project, "src/new/file.ts").is_ok());
+        let _ = fs::remove_dir_all(&project);
+    }
+
+    #[test]
+    fn writes_keep_the_bom_and_line_endings() {
+        let project = temp_project("bom");
+        fs::write(project.join("a.txt"), b"\xEF\xBB\xBFone\r\ntwo\r\n").unwrap();
+        let file = read_text_file(&project, "a.txt").unwrap();
+        assert_eq!(file.encoding, "utf-8-bom");
+        assert_eq!(file.eol, "crlf");
+        assert_eq!(file.text, "one\r\ntwo\r\n");
+        let saved = write_text_file(&project, "a.txt", "one\nthree\n", &file.encoding, &file.eol, Some(file.mtime_ms)).unwrap();
+        assert!(!saved.conflict);
+        assert_eq!(fs::read(project.join("a.txt")).unwrap(), b"\xEF\xBB\xBFone\r\nthree\r\n");
+        let leftovers: Vec<_> = fs::read_dir(&project)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty());
+        let _ = fs::remove_dir_all(&project);
+    }
+
+    #[test]
+    fn a_stale_mtime_is_a_conflict() {
+        let project = temp_project("conflict");
+        fs::write(project.join("b.txt"), b"first").unwrap();
+        let file = read_text_file(&project, "b.txt").unwrap();
+        let result = write_text_file(&project, "b.txt", "second", "utf-8", "lf", Some(file.mtime_ms + 5000)).unwrap();
+        assert!(result.conflict);
+        assert_eq!(fs::read_to_string(project.join("b.txt")).unwrap(), "first");
+        let _ = fs::remove_dir_all(&project);
+    }
+
+    #[test]
+    fn binary_and_large_files_are_flagged() {
+        assert!(decode(b"abc\0def").is_none());
+        assert_eq!(decode(b"plain").unwrap().1, "utf-8");
+        assert_eq!(decode(&[0x63, 0x61, 0x66, 0xE9]).unwrap().1, "windows-1252");
+        assert_eq!(decode(&[0xFF, 0xFE, b'h', 0, b'i', 0]).unwrap().0, "hi");
+        assert_eq!(detect_eol("a\nb\n"), "lf");
+        assert_eq!(detect_eol("a\r\nb\r\n"), "crlf");
+        assert_eq!(encode("a\nb", "utf-16le", "lf"), vec![0xFF, 0xFE, b'a', 0, b'\n', 0, b'b', 0]);
+    }
+
+    #[test]
+    fn create_rename_and_delete_stay_inside() {
+        let project = temp_project("crud");
+        create_folder(&project, "src").unwrap();
+        create_file(&project, "src/main.rs").unwrap();
+        assert!(create_file(&project, "src/main.rs").is_err());
+        assert!(create_file(&project, "bad?.txt").is_err());
+        rename_path(&project, "src/main.rs", "src/lib.rs").unwrap();
+        assert!(project.join("src/lib.rs").is_file());
+        assert!(rename_path(&project, "src", "src/inner").is_err());
+        assert!(delete_path(&project, "").is_err());
+        let _ = fs::remove_dir_all(&project);
+    }
+}

@@ -1,0 +1,205 @@
+import { FitAddon } from "@xterm/addon-fit";
+import { Terminal, type ITheme } from "@xterm/xterm";
+import "@xterm/xterm/css/xterm.css";
+import { listen } from "@tauri-apps/api/event";
+import { useEffect, useRef } from "react";
+import type { TerminalChunk, TerminalExit } from "../../../../types/workbench";
+import { cssColor } from "../../lib/monaco/theme";
+import { terminalKeyAction } from "../../lib/terminal-keys";
+import { messageOf } from "../../lib/tree";
+import { closeTerminal, openTerminal, resizeTerminal, writeTerminal } from "../../lib/workbench-client";
+
+function decodeChunk(data: string) {
+  const binary = atob(data);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  return bytes;
+}
+
+export function terminalTheme(): ITheme {
+  return {
+    background: cssColor("--app-zinc-950", "#09090b"),
+    foreground: cssColor("--app-zinc-200", "#e4e4e7"),
+    cursor: cssColor("--app-zinc-200", "#e4e4e7"),
+    cursorAccent: cssColor("--app-zinc-950", "#09090b"),
+    selectionBackground: cssColor("--app-zinc-700", "#3f3f46"),
+  };
+}
+
+type Props = {
+  terminalKey: string;
+  cwd: string;
+  visible: boolean;
+  /** Bumps when the terminal should take focus. */
+  focusNonce: number;
+  /** Bumps when the user asks to clear the screen. */
+  clearNonce: number;
+  onOpened: (key: string, id: number, shell: string) => void;
+  onExit: (key: string) => void;
+  onError: (message: string) => void;
+};
+
+/** One shell session. It stays mounted while hidden so the process and scrollback survive tab switches. */
+export function TerminalView({ terminalKey, cwd, visible, focusNonce, clearNonce, onOpened, onExit, onError }: Props) {
+  const hostRef = useRef<HTMLDivElement>(null);
+  const termRef = useRef<Terminal | null>(null);
+  const fitRef = useRef<FitAddon | null>(null);
+  const idRef = useRef(0);
+  const callbacks = useRef({ onOpened, onExit, onError });
+  callbacks.current = { onOpened, onExit, onError };
+
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    const term = new Terminal({
+      cursorBlink: true,
+      fontFamily: "'Cascadia Mono', 'Cascadia Code', Consolas, 'SF Mono', Menlo, monospace",
+      fontSize: 13,
+      scrollback: 10000,
+      allowProposedApi: true,
+      theme: terminalTheme(),
+    });
+    const fit = new FitAddon();
+    term.loadAddon(fit);
+    term.open(host);
+    termRef.current = term;
+    fitRef.current = fit;
+    let opened = false;
+    let disposed = false;
+    const pendingOutput: TerminalChunk[] = [];
+    const pendingInput: string[] = [];
+
+    const unlistenData = listen<TerminalChunk>("terminal-data", (event) => {
+      if (!opened) {
+        pendingOutput.push(event.payload);
+        return;
+      }
+      if (event.payload.id === idRef.current) term.write(decodeChunk(event.payload.data));
+    });
+    const unlistenExit = listen<TerminalExit>("terminal-exit", (event) => {
+      if (event.payload.id !== idRef.current || disposed) return;
+      term.write("\r\n\x1b[2m[The process exited.]\x1b[0m\r\n");
+      callbacks.current.onExit(terminalKey);
+    });
+
+    const paste = () => {
+      void navigator.clipboard
+        .readText()
+        .then((text) => {
+          if (!disposed && text) term.paste(text);
+        })
+        .catch((caught: unknown) => callbacks.current.onError(messageOf(caught)));
+    };
+    term.attachCustomKeyEventHandler((event) => {
+      if (event.type !== "keydown") return true;
+      const action = terminalKeyAction({
+        ctrl: event.ctrlKey,
+        alt: event.altKey,
+        meta: event.metaKey,
+        shift: event.shiftKey,
+        code: event.code,
+        hasSelection: term.hasSelection(),
+      });
+      if (action === "copy") {
+        const selection = term.getSelection();
+        if (selection) void navigator.clipboard.writeText(selection);
+        return false;
+      }
+      if (action === "paste") {
+        paste();
+        return false;
+      }
+      return true;
+    });
+    const onContextMenu = (event: MouseEvent) => {
+      event.preventDefault();
+      if (term.hasSelection()) {
+        void navigator.clipboard.writeText(term.getSelection());
+        term.clearSelection();
+      } else {
+        paste();
+      }
+    };
+    host.addEventListener("contextmenu", onContextMenu);
+    const input = term.onData((data) => {
+      if (!opened) {
+        pendingInput.push(data);
+        return;
+      }
+      void writeTerminal(idRef.current, data).catch(() => undefined);
+    });
+    const resize = () => {
+      if (!host.offsetParent) return;
+      fit.fit();
+      const size = fit.proposeDimensions();
+      if (opened && size && size.rows > 0 && size.cols > 0) void resizeTerminal(idRef.current, size.rows, size.cols).catch(() => undefined);
+    };
+    const observer = new ResizeObserver(resize);
+    observer.observe(host);
+    const themeObserver = new MutationObserver(() => {
+      term.options.theme = terminalTheme();
+    });
+    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-theme", "style"] });
+
+    if (host.offsetParent) fit.fit();
+    const size = fit.proposeDimensions();
+    void openTerminal(cwd, size?.rows ?? 24, size?.cols ?? 100)
+      .then((info) => {
+        if (disposed) {
+          void closeTerminal(info.id);
+          return;
+        }
+        idRef.current = info.id;
+        opened = true;
+        for (const chunk of pendingOutput) {
+          if (chunk.id === info.id) term.write(decodeChunk(chunk.data));
+        }
+        pendingOutput.length = 0;
+        const queued = pendingInput.join("");
+        pendingInput.length = 0;
+        if (queued) void writeTerminal(info.id, queued);
+        callbacks.current.onOpened(terminalKey, info.id, info.shell);
+        resize();
+      })
+      .catch((caught) => {
+        if (!disposed) {
+          term.write(`\x1b[31m${messageOf(caught)}\x1b[0m\r\n`);
+          callbacks.current.onError(messageOf(caught));
+        }
+      });
+
+    return () => {
+      disposed = true;
+      observer.disconnect();
+      themeObserver.disconnect();
+      host.removeEventListener("contextmenu", onContextMenu);
+      input.dispose();
+      void unlistenData.then((stop) => stop());
+      void unlistenExit.then((stop) => stop());
+      if (idRef.current > 0) void closeTerminal(idRef.current);
+      term.dispose();
+      termRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [terminalKey]);
+
+  useEffect(() => {
+    if (!visible) return;
+    const frame = window.requestAnimationFrame(() => {
+      fitRef.current?.fit();
+      const size = fitRef.current?.proposeDimensions();
+      if (idRef.current && size && size.rows > 0 && size.cols > 0) void resizeTerminal(idRef.current, size.rows, size.cols).catch(() => undefined);
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [visible]);
+
+  useEffect(() => {
+    if (visible && focusNonce > 0) termRef.current?.focus();
+  }, [focusNonce, visible]);
+
+  useEffect(() => {
+    if (clearNonce > 0) termRef.current?.clear();
+  }, [clearNonce]);
+
+  return <div id={`terminal-host-${terminalKey}`} ref={hostRef} className={visible ? "min-h-0 flex-1 overflow-hidden py-1 pl-2" : "hidden"} />;
+}

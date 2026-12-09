@@ -1,0 +1,19 @@
+{
+  "name": "ce-ade",
+  "private": true,
+  "version": "1.0.81",
+  "scripts": {
+    "dev": "pnpm --dir frontend dev",
+    "build": "pnpm --dir frontend build",
+    "version:bump": "node scripts/bump-version.mjs",
+    "build:exe": "node scripts/build-exe.mjs",
+    "publish:exe": "node scripts/publish-exe.mjs",
+    "build:app": "node scripts/build-macos.mjs",
+    "build:linux": "node scripts/build-linux.mjs",
+    "install:exe": "node scripts/install.mjs",
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}

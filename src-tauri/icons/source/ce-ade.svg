@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1d2029"/>
+      <stop offset="1" stop-color="#0c0d12"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.78" cy="0.22" r="0.5">
+      <stop offset="0" stop-color="#7c8cff" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#7c8cff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="200" fill="url(#tile)"/>
+  <rect x="64" y="64" width="896" height="896" rx="200" fill="url(#glow)"/>
+  <rect x="66" y="66" width="892" height="892" rx="198" fill="none" stroke="#ffffff" stroke-opacity="0.08" stroke-width="4"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="72">
+    <polyline points="370,372 236,512 370,652" stroke="#e7e9f0"/>
+    <polyline points="654,372 788,512 654,652" stroke="#e7e9f0"/>
+    <line x1="565" y1="330" x2="459" y2="694" stroke="#7c8cff"/>
+  </g>
+  <path d="M800 160 Q811 229 880 240 Q811 251 800 320 Q789 251 720 240 Q789 229 800 160 Z" fill="#7c8cff"/>
+</svg>

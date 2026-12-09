@@ -1,0 +1,230 @@
+import { Brain, ChevronDown, ChevronRight, CircleCheck, CircleDashed, Clock, Loader2, RotateCcw, ShieldAlert, ShieldCheck, TriangleAlert } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { AcpPlanEntry } from "../../../../types/agents";
+import { cn } from "../../lib/cn";
+import { TURN_LABELS, type SessionState, type TranscriptItem } from "../../lib/stores/agents";
+import { useEditor } from "../../lib/stores/editor";
+import { Button } from "../Button";
+import { AgentMarkdown } from "./AgentMarkdown";
+import { ToolCallCard } from "./ToolCallCard";
+
+const ALLOW_ALL_POLICY = JSON.stringify({ defaultAction: "approve" });
+
+type Props = {
+  session: SessionState;
+  project: string | null;
+  logs: Record<string, { stream: string; line: string }[]>;
+  onRetry: (text: string, policyOverride: string | null, context: Extract<TranscriptItem, { kind: "user" }>["context"]) => void;
+  onOpenDiff: (path: string) => void;
+};
+
+function formatDuration(ms: number) {
+  if (ms < 1000) return `${ms} ms`;
+  const seconds = Math.round(ms / 100) / 10;
+  if (seconds < 60) return `${seconds}s`;
+  return `${Math.floor(seconds / 60)}m ${Math.round(seconds % 60)}s`;
+}
+
+function Thought({ id, text, live }: { id: string; text: string; live: boolean }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div id={id} className="text-xs text-zinc-500">
+      <button id={`${id}-toggle`} type="button" onClick={() => setOpen((current) => !current)} className="flex items-center gap-1 hover:text-zinc-300">
+        {open ? <ChevronDown id={`${id}-chevron`} size={12} /> : <ChevronRight id={`${id}-chevron`} size={12} />}
+        <Brain id={`${id}-icon`} size={12} className={live ? "agent-pulse" : undefined} />
+        <span id={`${id}-label`}>{live ? "Thinking…" : "Thought"}</span>
+      </button>
+      {open ? (
+        <p id={`${id}-text`} className="mt-1 border-l border-zinc-800 pl-3 whitespace-pre-wrap text-zinc-500 italic">
+          {text}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+function Plan({ id, entries }: { id: string; entries: AcpPlanEntry[] }) {
+  const done = entries.filter((entry) => entry.status === "completed").length;
+  return (
+    <div id={id} className="rounded-md border border-zinc-800 bg-zinc-900/60 px-2.5 py-2 text-xs">
+      <p id={`${id}-title`} className="mb-1 font-medium text-zinc-300">
+        Plan · {done}/{entries.length}
+      </p>
+      <ul id={`${id}-list`} className="flex flex-col gap-0.5">
+        {entries.map((entry, index) => (
+          <li id={`${id}-entry-${index}`} key={index} className="flex items-start gap-1.5">
+            {entry.status === "completed" ? (
+              <CircleCheck id={`${id}-entry-icon-${index}`} size={12} className="mt-0.5 shrink-0 text-emerald-400" />
+            ) : entry.status === "in_progress" ? (
+              <Loader2 id={`${id}-entry-icon-${index}`} size={12} className="mt-0.5 shrink-0 animate-spin text-sky-300" />
+            ) : (
+              <CircleDashed id={`${id}-entry-icon-${index}`} size={12} className="mt-0.5 shrink-0 text-zinc-600" />
+            )}
+            <span id={`${id}-entry-text-${index}`} className={cn("text-zinc-300", entry.status === "completed" && "text-zinc-500 line-through")}>
+              {entry.content}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** The conversation for one session. Follows new output while the user is scrolled to the bottom. */
+export function AgentTranscript({ session, project, logs, onRetry, onOpenDiff }: Props) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const stickRef = useRef(true);
+  const [expandedLogs, setExpandedLogs] = useState<Record<string, boolean>>({});
+  const runningTurn = session.running?.turnId ?? null;
+
+  useLayoutEffect(() => {
+    const scroller = scrollRef.current;
+    if (scroller && stickRef.current) scroller.scrollTop = scroller.scrollHeight;
+  }, [session.items, runningTurn]);
+
+  useEffect(() => {
+    stickRef.current = true;
+  }, [session.key]);
+
+  const items = session.items;
+  const lastThoughtIndex = items.reduce((last, item, index) => (item.kind === "thought" ? index : last), -1);
+
+  return (
+    <div
+      id="agent-transcript"
+      ref={scrollRef}
+      onScroll={(event) => {
+        const target = event.currentTarget;
+        stickRef.current = target.scrollHeight - target.scrollTop - target.clientHeight < 40;
+      }}
+      className="min-h-0 flex-1 overflow-y-auto px-3 py-3"
+    >
+      {items.length === 0 && !session.running ? (
+        <div id="agent-transcript-empty" className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
+          <p id="agent-transcript-empty-title" className="text-sm font-medium text-zinc-300">
+            Ask {session.agent} about this project
+          </p>
+          <p id="agent-transcript-empty-copy" className="text-xs text-zinc-500">
+            Type @ to attach files, or press Ctrl+L in the editor to add a selection. The agent can read and edit files in this project.
+          </p>
+        </div>
+      ) : null}
+      <div id="agent-transcript-items" className="flex flex-col gap-3">
+        {items.map((item, index) => {
+          const id = `agent-item-${item.id.replace(/[^\w-]/g, "_")}`;
+          switch (item.kind) {
+            case "history":
+              return (
+                <div id={id} key={item.id} className={cn("rounded-md px-2.5 py-1.5 text-xs", item.role === "user" ? "self-end bg-zinc-800/60 text-zinc-300" : "text-zinc-500")}>
+                  <span id={`${id}-text`} className="line-clamp-4 whitespace-pre-wrap">
+                    {item.text}
+                  </span>
+                </div>
+              );
+            case "user":
+              return (
+                <div id={id} key={item.id} className="flex max-w-[92%] flex-col gap-1 self-end">
+                  {item.context.length > 0 ? (
+                    <div id={`${id}-context`} className="flex flex-wrap justify-end gap-1">
+                      {item.context.map((context) => (
+                        <button
+                          id={`${id}-context-${context.id}`}
+                          key={context.id}
+                          type="button"
+                          onClick={() => useEditor.getState().openFile(context.path, { line: context.startLine ?? undefined, column: 1, preview: true })}
+                          className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10.5px] text-sky-300 hover:bg-zinc-700"
+                        >
+                          {context.path}
+                          {context.startLine ? `:${context.startLine}${context.endLine && context.endLine !== context.startLine ? `-${context.endLine}` : ""}` : ""}
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
+                  <p id={`${id}-text`} className="rounded-lg rounded-br-sm bg-sky-600/20 px-3 py-2 text-[13px] whitespace-pre-wrap text-zinc-100">
+                    {item.text}
+                  </p>
+                </div>
+              );
+            case "message":
+              return <AgentMarkdown key={item.id} id={id} source={item.text} project={project} />;
+            case "thought":
+              return <Thought key={item.id} id={id} text={item.text} live={item.turnId === runningTurn && index === lastThoughtIndex && index === items.length - 1} />;
+            case "tool":
+              return <ToolCallCard key={item.id} item={item} project={project} onOpenDiff={onOpenDiff} />;
+            case "plan":
+              return <Plan key={item.id} id={id} entries={item.entries} />;
+            case "permission":
+              return (
+                <div id={id} key={item.id} className="flex items-center gap-1.5 text-xs text-amber-300">
+                  <ShieldAlert id={`${id}-icon`} size={13} />
+                  <span id={`${id}-text`}>{item.title} asked for permission. The current permission mode decided it.</span>
+                </div>
+              );
+            case "result": {
+              const { result } = item;
+              const ok = result.status === "done";
+              const showLogs = expandedLogs[item.id];
+              const turnLogs = logs[result.turnId] ?? [];
+              return (
+                <div id={id} key={item.id} className="flex flex-col gap-1.5">
+                  <div id={`${id}-line`} className="flex items-center gap-2 text-[11px] text-zinc-500">
+                    <span id={`${id}-rule-left`} className="h-px flex-1 bg-zinc-800" />
+                    {ok ? (
+                      <CircleCheck id={`${id}-icon`} size={11} className="text-emerald-500" />
+                    ) : result.status === "cancelled" ? (
+                      <Clock id={`${id}-icon`} size={11} />
+                    ) : (
+                      <TriangleAlert id={`${id}-icon`} size={11} className="text-amber-400" />
+                    )}
+                    <span id={`${id}-label`}>
+                      {TURN_LABELS[result.status]}
+                      {result.stopReason && result.stopReason !== "end_turn" ? ` · ${result.stopReason}` : ""} · {formatDuration(item.durationMs)}
+                    </span>
+                    <span id={`${id}-rule-right`} className="h-px flex-1 bg-zinc-800" />
+                  </div>
+                  {!ok && result.status !== "cancelled" ? (
+                    <div id={`${id}-error`} className="rounded-md border border-amber-500/30 bg-amber-500/5 px-2.5 py-2 text-xs text-amber-100">
+                      <p id={`${id}-message`} className="whitespace-pre-wrap">
+                        {result.message ?? "The agent stopped with an error."}
+                      </p>
+                      <div id={`${id}-actions`} className="mt-2 flex flex-wrap gap-1.5">
+                        {result.status === "permissionDenied" ? (
+                          <Button id={`${id}-allow`} size="xs" variant="primary" onClick={() => onRetry(item.prompt, ALLOW_ALL_POLICY, item.context)}>
+                            <ShieldCheck id={`${id}-allow-icon`} size={12} />
+                            Allow and retry
+                          </Button>
+                        ) : null}
+                        <Button id={`${id}-retry`} size="xs" onClick={() => onRetry(item.prompt, null, item.context)}>
+                          <RotateCcw id={`${id}-retry-icon`} size={12} />
+                          Retry
+                        </Button>
+                        {result.stderr || turnLogs.length > 0 ? (
+                          <Button id={`${id}-logs`} size="xs" variant="ghost" onClick={() => setExpandedLogs((current) => ({ ...current, [item.id]: !current[item.id] }))}>
+                            {showLogs ? "Hide details" : "Show details"}
+                          </Button>
+                        ) : null}
+                      </div>
+                      {showLogs ? (
+                        <pre id={`${id}-stderr`} className="mt-2 max-h-48 overflow-auto rounded bg-zinc-950 px-2 py-1.5 font-mono text-[10.5px] whitespace-pre-wrap text-zinc-400">
+                          {[result.argv.length > 0 ? `$ ${result.argv.join(" ")}` : "", result.stderr, ...turnLogs.map((log) => `[${log.stream}] ${log.line}`)]
+                            .filter(Boolean)
+                            .join("\n")}
+                        </pre>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
+              );
+            }
+          }
+        })}
+        {session.running ? (
+          <div id="agent-working" className="flex items-center gap-2 text-xs text-violet-300">
+            <Loader2 id="agent-working-icon" size={12} className="animate-spin" />
+            <span id="agent-working-label">{session.running.cancelling ? "Cancelling…" : `${session.agent} is working…`}</span>
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}

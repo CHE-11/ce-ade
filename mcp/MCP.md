@@ -1,0 +1,47 @@
+# ce-ade development MCP
+
+The ce-ade MCP gives a local AI client read-only information about the running debug window: the current workspace, visible UI elements, and recent console warnings and errors. It cannot operate the UI or change repositories. It is intended for development and is unavailable in release builds.
+
+## Connect
+
+**There is no MCP URL to add.** This server uses standard input/output (stdio), so configure your MCP client to launch Node with the server script. A client that only accepts HTTP or SSE MCP URLs cannot connect to this server as it currently exists.
+
+1. Install Node.js and pnpm, then run `pnpm install` in the repository root.
+2. Start the desktop debug app from the repository root with `pnpm tauri dev` (or the **Run Dev** task). `pnpm dev` alone starts the web page, not the desktop app or its feedback bridge.
+3. Configure your client to start `node` with the absolute path to this checkout's `mcp/dev-server.mjs`. For example, in a client using the `mcpServers` format on Windows:
+
+   ```json
+   {
+     "mcpServers": {
+       "ce-ade": {
+         "command": "node",
+         "args": ["C:/path/to/ce-ade/mcp/dev-server.mjs"]
+       }
+     }
+   }
+   ```
+
+   Replace the example path with your checkout path. Ensure `node` is on the client's PATH. The client starts the server; do not enter the script path as a URL.
+4. Enable or start **ce-ade** in the client and call `app_status` to check the connection.
+
+The repository already includes [Cursor configuration](../.cursor/mcp.json) and [VS Code configuration](../.vscode/mcp.json). In Cursor, enable **ce-ade** under Settings → MCP and reload if it is missing. In VS Code, run **MCP: List Servers** and start **ce-ade**, then enable its tools in chat. Open the repository as the workspace so the supplied paths resolve.
+
+## Available tools
+
+- `app_status`: reports whether the debug app is reachable, its PID, title, readiness, and snapshot age.
+- `workspace`: returns workspace roots, selection, active repository, dialogs, changed file names, and recent activity.
+- `ui_tree`: returns visible elements with IDs, including their tag, role, text, and disabled state. Optionally pass `idPrefix` to filter IDs.
+- `console`: returns recent console warnings, errors, and unhandled exceptions.
+
+## How it works
+
+The debug window publishes a snapshot to the Tauri app as the workspace or UI changes. The app serves the latest snapshot on a loopback-only HTTP bridge. It tries ports 47321–47330 and writes the selected port, process ID, and a generated bearer token to `src-tauri/target/ce-ade-dev.json`. The Node MCP server reads that file and requests `http://127.0.0.1:<port>/feedback` with the token when a tool is called, then returns the relevant part of the snapshot over stdio.
+
+That `/feedback` address is an internal JSON endpoint, **not an MCP URL**. The port can change between runs and access requires the token; configure the stdio command above instead. The bridge redacts values under certain secret-named keys, but workspace names, paths, visible text, and console messages can still be included in snapshots. Keep the token file private and use the server only with trusted local clients.
+
+## Troubleshooting
+
+- **App not running:** start or restart `pnpm tauri dev`; a production build does not start the bridge. Confirm dependencies are installed and the client can run Node.
+- **Snapshot not published:** wait for the debug window to load and call `app_status` again.
+- **Token rejected or bridge error:** restart the debug app so the port file and bridge token match, then retry.
+- **Server missing in the client:** open the repository as the workspace, verify the configured script path, and reload or restart the client.

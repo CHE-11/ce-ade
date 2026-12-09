@@ -1,0 +1,46 @@
+import * as monaco from "monaco-editor";
+import EditorWorker from "monaco-editor/editor/editor.worker?worker";
+import CssWorker from "monaco-editor/language/css/css.worker?worker";
+import HtmlWorker from "monaco-editor/language/html/html.worker?worker";
+import JsonWorker from "monaco-editor/language/json/json.worker?worker";
+import TsWorker from "monaco-editor/language/typescript/ts.worker?worker";
+import { applyMonacoTheme } from "./theme";
+
+let ready = false;
+
+/** Workers are bundled by Vite, so the editor never loads code from a CDN. */
+export function setupMonaco() {
+  if (ready) {
+    return monaco;
+  }
+  ready = true;
+  self.MonacoEnvironment = {
+    getWorker(_workerId: string, label: string) {
+      if (label === "json") return new JsonWorker();
+      if (label === "css" || label === "scss" || label === "less") return new CssWorker();
+      if (label === "html" || label === "handlebars" || label === "razor") return new HtmlWorker();
+      if (label === "typescript" || label === "javascript") return new TsWorker();
+      return new EditorWorker();
+    },
+  };
+  // Project files import modules the in-browser TypeScript service cannot see, so semantic errors would be noise.
+  const diagnostics = { noSemanticValidation: true, noSyntaxValidation: false };
+  monaco.typescript.typescriptDefaults.setDiagnosticsOptions(diagnostics);
+  monaco.typescript.javascriptDefaults.setDiagnosticsOptions(diagnostics);
+  const compiler = {
+    target: monaco.typescript.ScriptTarget.ESNext,
+    module: monaco.typescript.ModuleKind.ESNext,
+    moduleResolution: monaco.typescript.ModuleResolutionKind.NodeJs,
+    jsx: monaco.typescript.JsxEmit.ReactJSX,
+    allowJs: true,
+    allowNonTsExtensions: true,
+    esModuleInterop: true,
+  };
+  monaco.typescript.typescriptDefaults.setCompilerOptions(compiler);
+  monaco.typescript.javascriptDefaults.setCompilerOptions(compiler);
+  monaco.json.jsonDefaults.setDiagnosticsOptions({ validate: true, allowComments: true, trailingCommas: "ignore" });
+  applyMonacoTheme();
+  return monaco;
+}
+
+export { monaco };

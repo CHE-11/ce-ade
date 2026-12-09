@@ -1,0 +1,111 @@
+import { invoke } from "@tauri-apps/api/core";
+import type {
+  BinaryFile,
+  FileStat,
+  HeadFile,
+  IndexStatus,
+  LineEnding,
+  QuickOpenHit,
+  ReplaceSummary,
+  SearchOptions,
+  SearchSummary,
+  TerminalInfo,
+  TextEncoding,
+  TextFile,
+  WriteResult,
+} from "../../../types/workbench";
+
+export function readTextFile(project: string, path: string) {
+  return invoke<TextFile>("read_text_file", { project, path });
+}
+
+export function writeTextFile(request: {
+  project: string;
+  path: string;
+  text: string;
+  encoding: TextEncoding;
+  eol: LineEnding;
+  expectedMtimeMs: number | null;
+}) {
+  return invoke<WriteResult>("write_text_file", request);
+}
+
+export function readBinaryFile(project: string, path: string) {
+  return invoke<BinaryFile>("read_binary_file", { project, path });
+}
+
+export function statPath(project: string, path: string) {
+  return invoke<FileStat>("stat_path", { project, path });
+}
+
+export function createFile(project: string, path: string) {
+  return invoke<FileStat>("create_file", { project, path });
+}
+
+export function createFolder(project: string, path: string) {
+  return invoke<FileStat>("create_folder", { project, path });
+}
+
+export function renameProjectPath(project: string, from: string, to: string) {
+  return invoke<FileStat>("rename_project_path", { project, from, to });
+}
+
+export function deleteProjectPath(project: string, path: string) {
+  return invoke<void>("delete_project_path", { project, path });
+}
+
+export function headFile(repo: string, path: string, previousPath: string | null = null) {
+  return invoke<HeadFile>("head_file", { repo, path, previousPath });
+}
+
+export function indexProject(project: string) {
+  return invoke<IndexStatus>("index_project", { project });
+}
+
+export function indexStatus(project: string) {
+  return invoke<IndexStatus>("index_status", { project });
+}
+
+export function quickOpen(project: string, query: string, limit: number, recent: string[]) {
+  return invoke<QuickOpenHit[]>("quick_open", { project, query, limit, recent });
+}
+
+export function indexedFiles(project: string) {
+  return invoke<string[]>("indexed_files", { project });
+}
+
+export function searchText(project: string, query: string, options: SearchOptions, token: number) {
+  return invoke<SearchSummary>("search_text", { project, query, options, token });
+}
+
+export function cancelSearch(token: number) {
+  return invoke<void>("cancel_search", { token });
+}
+
+export function replaceInFiles(project: string, query: string, replacement: string, options: SearchOptions, paths: string[]) {
+  return invoke<ReplaceSummary>("replace_in_files", { project, query, replacement, options, paths });
+}
+
+export function watchProject(project: string) {
+  return invoke<void>("watch_project", { project });
+}
+
+export function unwatchProject(project: string) {
+  return invoke<void>("unwatch_project", { project });
+}
+
+export function openTerminal(cwd: string, rows: number, cols: number, shell: string | null = null) {
+  return invoke<TerminalInfo>("terminal_open", { cwd, rows, cols, shell });
+}
+
+export function writeTerminal(id: number, data: string) {
+  return invoke<void>("terminal_write", { id, data });
+}
+
+export function resizeTerminal(id: number, rows: number, cols: number) {
+  return invoke<void>("terminal_resize", { id, rows, cols });
+}
+
+export function closeTerminal(id: number) {
+  return invoke<void>("terminal_close", { id });
+}

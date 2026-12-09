@@ -1,0 +1,100 @@
+import { create } from "zustand";
+import type { Project } from "../../../../types/git";
+import { patchAppSettings } from "../git-client";
+import { fileName, newId, sameProject } from "../paths";
+import { readState, writeState } from "../workspace-state";
+
+const ACTIVE_KEY = "activeProject";
+
+type ProjectsStore = {
+  projects: Project[];
+  activeId: string | null;
+  loaded: boolean;
+  /** Takes the saved list and restores the last active project. */
+  hydrate: (projects: Project[]) => void;
+  add: (path: string) => Promise<Project>;
+  open: (id: string) => void;
+  close: () => void;
+  remove: (id: string) => Promise<void>;
+  togglePin: (id: string) => Promise<void>;
+  rename: (id: string, name: string) => Promise<void>;
+};
+
+function persist(projects: Project[]) {
+  return patchAppSettings({ projects });
+}
+
+/** Pinned first, then most recently opened. */
+export function orderedProjects(projects: readonly Project[]) {
+  return [...projects].sort((left, right) => {
+    if (left.pinned !== right.pinned) {
+      return left.pinned ? -1 : 1;
+    }
+    return right.lastOpenedAt - left.lastOpenedAt || left.name.localeCompare(right.name);
+  });
+}
+
+export const useProjects = create<ProjectsStore>((set, get) => ({
+  projects: [],
+  activeId: null,
+  loaded: false,
+  hydrate: (projects) => {
+    const saved = readState<string | null>(ACTIVE_KEY, null);
+    const active = projects.find((project) => project.id === saved) ?? null;
+    set({ projects, activeId: active?.id ?? null, loaded: true });
+  },
+  add: async (path) => {
+    const existing = get().projects.find((project) => sameProject(project.path, path));
+    if (existing) {
+      get().open(existing.id);
+      return existing;
+    }
+    const project: Project = {
+      id: newId("project"),
+      name: fileName(path),
+      path,
+      pinned: false,
+      lastOpenedAt: Date.now(),
+    };
+    const projects = [...get().projects, project];
+    set({ projects, activeId: project.id });
+    writeState(ACTIVE_KEY, project.id);
+    await persist(projects);
+    return project;
+  },
+  open: (id) => {
+    const projects = get().projects.map((project) => (project.id === id ? { ...project, lastOpenedAt: Date.now() } : project));
+    set({ projects, activeId: id });
+    writeState(ACTIVE_KEY, id);
+    void persist(projects).catch(() => undefined);
+  },
+  close: () => {
+    set({ activeId: null });
+    writeState(ACTIVE_KEY, null);
+  },
+  remove: async (id) => {
+    const projects = get().projects.filter((project) => project.id !== id);
+    const activeId = get().activeId === id ? null : get().activeId;
+    set({ projects, activeId });
+    writeState(ACTIVE_KEY, activeId);
+    await persist(projects);
+  },
+  togglePin: async (id) => {
+    const projects = get().projects.map((project) => (project.id === id ? { ...project, pinned: !project.pinned } : project));
+    set({ projects });
+    await persist(projects);
+  },
+  rename: async (id, name) => {
+    const trimmed = name.trim();
+    if (!trimmed) {
+      return;
+    }
+    const projects = get().projects.map((project) => (project.id === id ? { ...project, name: trimmed } : project));
+    set({ projects });
+    await persist(projects);
+  },
+}));
+
+export function useActiveProject() {
+  return useProjects((state) => state.projects.find((project) => project.id === state.activeId) ?? null);
+}

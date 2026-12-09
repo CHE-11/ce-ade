@@ -1,0 +1,193 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Install Deps",
+      "type": "shell",
+      "command": "pnpm install",
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "statusbar": {
+          "hide": false,
+          "color": "#8fbce1"
+        }
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "panel": "dedicated",
+        "reveal": "always"
+      }
+    },
+    {
+      "label": "Run Dev",
+      "type": "shell",
+      "command": "pnpm tauri dev",
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "statusbar": {
+          "hide": false,
+          "color": "#cef413"
+        }
+      },
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "ce-ade",
+        "pattern": {
+          "regexp": "^$"
+        },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": ".",
+          "endsPattern": "ce-ade\\.exe|Finished .*dev.* profile"
+        }
+      },
+      "presentation": {
+        "panel": "dedicated",
+        "reveal": "always"
+      }
+    },
+    {
+      "label": "Bump",
+      "type": "shell",
+      "command": "pnpm version:bump",
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "statusbar": {
+          "hide": false,
+          "color": "#c49816"
+        }
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "panel": "dedicated",
+        "reveal": "always"
+      }
+    },
+    {
+      "label": "Build",
+      "type": "shell",
+      "command": "pnpm build:exe",
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "statusbar": {
+          "hide": false,
+          "color": "#35f835"
+        }
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "panel": "dedicated",
+        "reveal": "always"
+      }
+    },
+    {
+      "label": "Publish",
+      "type": "shell",
+      "command": "pnpm publish:exe",
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "statusbar": {
+          "hide": false,
+          "color": "#c084fc"
+        }
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "panel": "dedicated",
+        "reveal": "always"
+      }
+    },
+    // macOS build is disabled for now as I use windows only for development
+    // {
+    //   "label": "Build macOS",
+    //   "type": "shell",
+    //   "command": "pnpm build:app",
+    //   "options": {
+    //     "cwd": "${workspaceFolder}",
+    //     "statusbar": {
+    //       "hide": false,
+    //       "color": "#46c227"
+    //     }
+    //   },
+    //   "problemMatcher": []
+    //   "presentation": {
+    //     "panel": "dedicated",
+    //     "reveal": "always"
+    //   }
+    // },
+    {
+      "label": "Install/Run App",
+      "type": "shell",
+      "command": "pnpm install:exe",
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "statusbar": {
+          "hide": false,
+          "color": "#1afbff"
+        }
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "panel": "dedicated",
+        "reveal": "always",
+        "close": true
+      }
+    },
+    {
+      "label": "Cargo Audit",
+      "type": "shell",
+      "command": "cargo audit --file \"${workspaceFolder}/src-tauri/Cargo.lock\"",
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "options": {
+        "cwd": "${workspaceFolder}/src-tauri",
+        "statusbar": {
+          "hide": false,
+          "color": "#ffb22d"
+        }
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "panel": "dedicated",
+        "reveal": "always",
+        "close": false
+      }
+    },
+    {
+      "label": "Cargo Clean",
+      "type": "shell",
+      "command": "cargo clean",
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "options": {
+        "cwd": "${workspaceFolder}/src-tauri",
+        "statusbar": {
+          "hide": false,
+          "color": "#ff0202"
+        }
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "panel": "dedicated",
+        "reveal": "always",
+        "close": true
+      }
+    }
+  ]
+}
