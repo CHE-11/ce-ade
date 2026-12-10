@@ -8,9 +8,9 @@ use super::command::{git, git_stdout};
 use super::diff::ensure_repo;
 use super::status::{current_branch, is_dirty};
 
-const UNDO_FILE: &str = "ce-git/undo.json";
-const PIN_PREFIX: &str = "refs/ce-git/undo/";
-const SNAPSHOT_MESSAGE: &str = "ce-git undo";
+const UNDO_FILE: &str = "ce-ade/undo.json";
+const PIN_PREFIX: &str = "refs/ce-ade/undo/";
+const SNAPSHOT_MESSAGE: &str = "ce-ade undo";
 
 /// How undo moves the branch back to `head_before`.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]

@@ -293,7 +293,7 @@ dependencies = [
 
 [[package]]
 name = "ce-ade"
-version = "1.0.81"
+version = "1.0.0"
 dependencies = [
  "drag",
  "encoding_rs",

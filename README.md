@@ -38,7 +38,7 @@ ce-ade needs `acpx` on your PATH, or Node.js so it can run `npx acpx@latest`. In
 
 ## Source Control
 
-The Source Control panel keeps every git feature from ce-git, scoped to the open project. Nested repositories are listed as a tree. Each one shows its branch, local changes, and how far it is ahead of or behind its upstream.
+The Source Control panel keeps every git feature from ce-ade, scoped to the open project. Nested repositories are listed as a tree. Each one shows its branch, local changes, and how far it is ahead of or behind its upstream.
 
 - **Pull all** fast-forwards each repository's default branch and skips dirty working trees.
 - **Push all** pushes every repository that is ahead.

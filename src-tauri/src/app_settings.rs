@@ -1928,8 +1928,8 @@ mod tests {
 
     #[test]
     fn a_folder_with_only_a_ce_git_file_is_not_read() {
-        let directory = temp_folder("no-ce-git");
-        std::fs::write(directory.join("ce-git.json"), br#"{"theme":"nord"}"#).unwrap();
+        let directory = temp_folder("no-ce-ade");
+        std::fs::write(directory.join("ce-ade.json"), br#"{"theme":"nord"}"#).unwrap();
         let loaded = super::load_folder(&directory.to_string_lossy()).unwrap();
         assert!(loaded.warning.is_some());
         assert_eq!(loaded.file.theme, "zinc");

@@ -9,7 +9,7 @@ use super::command::git;
 use super::diff::{UI_DIFF_LIMIT, ensure_repo, truncate_text};
 use super::undo::{DroppedStash, UndoRecord, record_undo};
 
-const PULL_STASH_MARK: &str = "ce-git pull";
+const PULL_STASH_MARK: &str = "ce-ade pull";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -574,7 +574,7 @@ fn merge_in_progress(repo: &Path) -> bool {
 }
 
 fn clear_pull_start(repo: &Path) {
-    let _ = git(repo, &["update-ref", "-d", "refs/ce-git/pull-start"]);
+    let _ = git(repo, &["update-ref", "-d", "refs/ce-ade/pull-start"]);
 }
 
 fn stash_message(repo: &Path, id: &str) -> Result<String, String> {
@@ -693,7 +693,7 @@ mod tests {
 
     #[test]
     fn parse_stash_list_reads_nul_records() {
-        let output = "stash@{0}\u{1f}On main: notes\u{1f}1700000000\0stash@{1}\u{1f}On main: ce-git pull\u{1f}1690000000\0";
+        let output = "stash@{0}\u{1f}On main: notes\u{1f}1700000000\0stash@{1}\u{1f}On main: ce-ade pull\u{1f}1690000000\0";
         let entries = parse_stash_list(output);
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].id, "stash@{0}");
@@ -732,7 +732,7 @@ mod tests {
         drop_stash(&root, "stash@{0}").unwrap();
         assert!(list_stashes(&root).unwrap().is_empty());
 
-        assert!(stash_paths(&root, &["old.txt".to_string()], "ce-git pull").is_err());
+        assert!(stash_paths(&root, &["old.txt".to_string()], "ce-ade pull").is_err());
         assert!(show_stash(&root, "HEAD").is_err());
         assert!(show_stash(&root, "stash@{n}").is_err());
         assert!(apply_stash(&root, "stash@{0};drop", false).is_err());
@@ -745,7 +745,7 @@ mod tests {
                 "push",
                 "--include-untracked",
                 "-m",
-                "ce-git pull",
+                "ce-ade pull",
                 "--",
                 "old.txt",
             ],
@@ -828,7 +828,7 @@ mod tests {
         run_git(&root, &["add", "notes.txt"]);
         run_git(
             &root,
-            &["stash", "push", "-m", "ce-git pull", "--", "notes.txt"],
+            &["stash", "push", "-m", "ce-ade pull", "--", "notes.txt"],
         );
 
         let before = list_stashes(&root).unwrap();

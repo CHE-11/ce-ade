@@ -11,7 +11,7 @@ const hosts = {
   arm64: { target: "aarch64-unknown-linux-gnu", arch: "aarch64" },
 };
 const host = hosts[process.arch];
-const keyFile = join(homedir(), ".tauri", "ce-git.key");
+const keyFile = join(homedir(), ".tauri", "ce-ade.key");
 
 if (process.platform !== "linux") {
   console.error("Run pnpm build:linux on Linux.");
@@ -36,8 +36,11 @@ if (!existsSync(keyFile)) {
 const env = {
   ...process.env,
   TAURI_SIGNING_PRIVATE_KEY: keyFile,
-  TAURI_SIGNING_PRIVATE_KEY_PASSWORD: process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ?? "",
 };
+// An empty password is still a password. Tauri then fails to decode a key that has none.
+if (!env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD) {
+  delete env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD;
+}
 
 const child = spawn(`pnpm tauri build --target ${host.target} --bundles appimage`, {
   cwd: root,

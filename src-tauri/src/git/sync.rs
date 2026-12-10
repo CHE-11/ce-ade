@@ -523,8 +523,8 @@ fn merge_in_progress(path: &Path) -> bool {
     git(path, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).is_ok()
 }
 
-const PULL_STASH_MESSAGE: &str = "ce-git pull";
-const PULL_START_REF: &str = "refs/ce-git/pull-start";
+const PULL_STASH_MESSAGE: &str = "ce-ade pull";
+const PULL_START_REF: &str = "refs/ce-ade/pull-start";
 
 enum StashRestore {
     Clean,

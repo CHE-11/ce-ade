@@ -35,7 +35,7 @@ export function StashChangesDialog({ files, open, onClose, onConfirm }: StashCha
       setError("Enter a stash message.");
       return;
     }
-    if (next.includes("ce-git pull")) {
+    if (next.includes("ce-ade pull")) {
       setError("That message is reserved for an in-progress pull.");
       return;
     }

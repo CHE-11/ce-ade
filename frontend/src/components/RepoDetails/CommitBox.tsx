@@ -1,4 +1,4 @@
-import { ChevronDown, EraserIcon, Sparkles, Undo2 } from "lucide-react";
+import { ChevronDown, EraserIcon, Sparkles } from "lucide-react";
 import { useState } from "react";
 import { Button } from "../Button";
 import { ActionConfirmDialog } from "../Dialogs/ActionConfirmDialog";
@@ -74,13 +74,6 @@ export function CommitBox({
   }
 
   const amendBlocked = !headCommit ? "Make a commit first." : headCommit.pushed ? PUSHED_REASON : null;
-  const uncommitBlocked = !headCommit
-    ? "Make a commit first."
-    : headCommit.pushed
-      ? PUSHED_REASON
-      : !headCommit.canUncommit
-        ? "The first commit or a merge commit can't be undone this way. Use Go back to this commit in the Commit Graph."
-        : null;
   const locked = amending ? busy : !dirty || busy;
 
   const onClearCommit = () => {
