@@ -1,5 +1,33 @@
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Files, Folder, FolderOpen, FolderPlus, Globe, Loader2, MessageSquare, MessageSquareX, Pencil, Pin, PinOff, Sparkles, SquareTerminal, Trash2, X } from "lucide-react";
+import {
+  ChevronDown,
+  ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  CircleAlert,
+  CircleCheck,
+  CircleDashed,
+  CircleSlash,
+  CircleX,
+  Files,
+  Folder,
+  FolderOpen,
+  FolderOpenDot,
+  FolderPlus,
+  Globe,
+  Loader2,
+  MessageSquare,
+  MessageSquareX,
+  Pencil,
+  Pin,
+  PinOff,
+  Sparkles,
+  Square,
+  SquareTerminal,
+  Trash2,
+  X,
+  type LucideIcon,
+} from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type MouseEvent, type ReactNode } from "react";
 import type { AgentProcessStatus, AgentSession } from "../../../../types/agents";
 import type { Project } from "../../../../types/git";
@@ -12,7 +40,7 @@ import { closeProjectTabs, confirmLeaveProject, usePrompts } from "../../lib/edi
 import { openSavedProject, openSavedProjectChat, openSavedProjectTab } from "../../lib/open-project";
 import { fileName, projectKey, sameProject } from "../../lib/paths";
 import { useAgents } from "../../lib/stores/agents";
-import { closeAgentEditorTabs, listedTabs, tabTitle, useEditor } from "../../lib/stores/editor";
+import { activeTabOf, closeAgentEditorTabs, listedTabs, tabTitle, useEditor } from "../../lib/stores/editor";
 import { sideOf, useLayout } from "../../lib/stores/layout";
 import { orderedProjects, useActiveProject, useProjects } from "../../lib/stores/projects";
 import { useSettings } from "../../lib/stores/settings";
@@ -40,9 +68,17 @@ function chatName(session: AgentSession) {
   return session.title?.trim() || session.requestSummary?.trim() || session.name || "Chat";
 }
 
-function HeaderButton({ id, label, onClick, children }: { id: string; label: string; onClick: () => void; children: ReactNode }) {
+function HeaderButton({ id, label, pressed, onClick, children }: { id: string; label: string; pressed?: boolean; onClick: () => void; children: ReactNode }) {
   return (
-    <button id={id} type="button" title={label} aria-label={label} onClick={onClick} className="flex size-6 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200">
+    <button
+      id={id}
+      type="button"
+      title={label}
+      aria-label={label}
+      aria-pressed={pressed}
+      onClick={onClick}
+      className={cn("flex size-6 items-center justify-center rounded", pressed ? "bg-sky-500/20 text-sky-300" : "text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200")}
+    >
       {children}
     </button>
   );
@@ -84,17 +120,26 @@ export function ProjectsTree({ onAddProject }: Props) {
   const customAgents = useSettings((state) => state.agents.customAgents);
   const enabledAgents = useSettings((state) => state.agents.enabledAgents);
   const agentOrder = useSettings((state) => state.agents.agentOrder);
+  const singleOpen = useSettings((state) => state.singleProjectOpen);
   const [expanded, setExpanded] = useState<Record<string, boolean>>(() => readState<Record<string, boolean>>(TREE_KEY, {}));
   const [collapsedAgents, setCollapsedAgents] = useState<Record<string, boolean>>({});
   const [chats, setChats] = useState<Record<string, ChatCache>>({});
   const [menu, setMenu] = useState<{ project: Project; x: number; y: number } | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [renaming, setRenaming] = useState<{ key: string; value: string } | null>(null);
+  const [stopping, setStopping] = useState<Record<string, boolean>>({});
   const rootRef = useRef<HTMLDivElement>(null);
   const renamingRef = useRef<{ key: string; value: string } | null>(null);
   const renameArmed = useRef(false);
   const tabStamp = useEditor((state) => state.groups.map((group) => group.tabs.join("\0")).join("|"));
   const savedRevision = useEditor((state) => state.savedRevision);
+  const focusedKey = useEditor((state) => {
+    const tab = activeTabOf(state);
+    if (!state.project || !tab) return "";
+    const root = projectKey(state.project);
+    if (tab.kind === "agent") return `agent\0${root}\0${tab.agent}\0${tab.session}`;
+    return `tab\0${root}\0${tab.id}`;
+  });
   const acceptedDrop = useRef(0);
   const loads = useRef<Record<string, number>>({});
   const ordered = useMemo(() => orderedProjects(projects), [projects]);
@@ -122,7 +167,7 @@ export function ProjectsTree({ onAddProject }: Props) {
 
   const setOpen = (key: string, open: boolean) => {
     setExpanded((current) => {
-      const next = { ...current };
+      const next: Record<string, boolean> = open && singleOpen ? {} : { ...current };
       if (open) next[key] = true;
       else delete next[key];
       writeState(TREE_KEY, next);
@@ -134,12 +179,20 @@ export function ProjectsTree({ onAddProject }: Props) {
     if (!active) return;
     const key = projectKey(active.path);
     setExpanded((current) => {
-      if (current[key]) return current;
-      const next = { ...current, [key]: true };
+      const onlyThis = Object.keys(current).every((item) => item === key);
+      if (current[key] && (!singleOpen || onlyThis)) return current;
+      const next = singleOpen ? { [key]: true } : { ...current, [key]: true };
       writeState(TREE_KEY, next);
       return next;
     });
-  }, [active?.path]);
+  }, [active?.path, singleOpen]);
+
+  const toggleSingleOpen = () => {
+    void useSettings
+      .getState()
+      .saveSingleProjectOpen(!singleOpen)
+      .catch((caught) => notice(messageOf(caught)));
+  };
 
   const loadProject = useCallback((project: Project) => {
     const key = projectKey(project.path);
@@ -234,6 +287,26 @@ export function ProjectsTree({ onAddProject }: Props) {
     const live = Boolean(liveProject && sameProject(liveProject, projectPath) && liveRunning.has(`${agent}\0${session}`));
     return chatStatus(activity[activityKey(projectPath, agent, session)], processStatus[activityKey(projectPath, agent, session)], live);
   };
+
+  const stopChats = (project: Project, agent: string, sessions: string[]) => {
+    const keys = sessions.map((session) => activityKey(project.path, agent, session));
+    if (keys.length === 0 || keys.every((key) => stopping[key])) return;
+    setStopping((current) => ({ ...current, ...Object.fromEntries(keys.map((key) => [key, true])) }));
+    void (async () => {
+      const results = await Promise.allSettled(sessions.map((session) => useAgents.getState().stopChat(project.path, agent, session)));
+      setStopping((current) => {
+        const next = { ...current };
+        for (const key of keys) delete next[key];
+        return next;
+      });
+      const failed = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
+      if (failed) notice(messageOf(failed.reason));
+      loadProject(project);
+    })();
+  };
+
+  const runningChats = (project: Project, agent: AgentChats) =>
+    agent.sessions.filter((session) => statusFor(project.path, agent.name, session.name)?.kind === "running").map((session) => session.name);
 
   const startAgent = (project: Project) => {
     void (async () => {
@@ -440,9 +513,19 @@ export function ProjectsTree({ onAddProject }: Props) {
         >
           Projects
         </div>
-        <HeaderButton id="projects-expand-all" label="Expand all" onClick={expandAll}>
-          <ChevronsUpDown id="projects-expand-all-icon" size={14} />
+        <HeaderButton
+          id="projects-single-open"
+          label={singleOpen ? "Keep one project open: on" : "Keep one project open: off"}
+          pressed={singleOpen}
+          onClick={toggleSingleOpen}
+        >
+          <FolderOpenDot id="projects-single-open-icon" size={14} />
         </HeaderButton>
+        {singleOpen ? null : (
+          <HeaderButton id="projects-expand-all" label="Expand all" onClick={expandAll}>
+            <ChevronsUpDown id="projects-expand-all-icon" size={14} />
+          </HeaderButton>
+        )}
         <HeaderButton id="projects-collapse-all" label="Collapse all" onClick={collapseAll}>
           <ChevronsDownUp id="projects-collapse-all-icon" size={14} />
         </HeaderButton>
@@ -561,6 +644,7 @@ export function ProjectsTree({ onAddProject }: Props) {
                           <div id={domId("project-tabs-list", project.id)} role="group">
                             {tabs.map((tab) => {
                               const tabKey = `${project.id}:${tab.id}`;
+                              const focused = focusedKey === `tab\0${key}\0${tab.id}`;
                               const iconPath = tab.kind === "file" || tab.kind === "diff" ? tab.path : tab.kind === "stash" ? tab.path : null;
                               const browser = tab.kind === "browser";
                               return (
@@ -568,13 +652,17 @@ export function ProjectsTree({ onAddProject }: Props) {
                                   id={domId("project-tab", tabKey)}
                                   key={tabKey}
                                   role="treeitem"
+                                  aria-selected={focused}
                                   tabIndex={0}
                                   title={tab.kind === "terminal" ? tab.cwd : tabTitle(tab)}
                                   onClick={() => void openSavedProjectTab(project, tab)}
                                   onKeyDown={(event) => {
                                     if (event.key === "Enter" && event.target === event.currentTarget) void openSavedProjectTab(project, tab);
                                   }}
-                                  className="group flex h-[22px] w-full cursor-pointer items-center gap-1 pr-2 text-left text-xs text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-200"
+                                  className={cn(
+                                    "group flex h-[22px] w-full cursor-pointer items-center gap-1 pr-2 text-left text-xs hover:bg-zinc-800/60",
+                                    focused ? "font-bold text-zinc-100" : "text-zinc-400 hover:text-zinc-200",
+                                  )}
                                   style={{ paddingLeft: 50 }}
                                 >
                                   {iconPath ? (
@@ -586,7 +674,7 @@ export function ProjectsTree({ onAddProject }: Props) {
                                   ) : (
                                     <Files id={domId("project-tab-icon", tabKey)} size={12} className="shrink-0 text-zinc-500" />
                                   )}
-                                  <span id={domId("project-tab-name", tabKey)} className="min-w-0 flex-1 truncate">
+                                  <span id={domId("project-tab-name", tabKey)} className={cn("min-w-0 flex-1 truncate", focused && "underline decoration-zinc-100 underline-offset-2")}>
                                     {tabTitle(tab)}
                                   </span>
                                   <RowAction id={domId("project-tab-close", tabKey)} label="Close tab" onClick={() => void closeProjectTabs(project.path, [tab])}>
@@ -634,7 +722,16 @@ export function ProjectsTree({ onAddProject }: Props) {
                             <span id={domId("project-agent-name", agentKey)} className="min-w-0 flex-1 truncate">
                               {agent.name}
                             </span>
-                            {agentSummary ? <StatusMark id={domId("project-agent-status", agentKey)} status={agentSummary.activity} count={agentSummary.count} /> : null}
+                            {agentSummary ? (
+                              <StatusMark
+                                id={domId("project-agent-status", agentKey)}
+                                status={agentSummary.activity}
+                                count={agentSummary.count}
+                                stopLabel={agentSummary.count > 1 ? `Stop ${agentSummary.count} running ${agent.name} chats` : `Stop running ${agent.name} chat`}
+                                stopping={agent.sessions.some((session) => stopping[activityKey(project.path, agent.name, session.name)])}
+                                onStop={() => stopChats(project, agent.name, runningChats(project, agent))}
+                              />
+                            ) : null}
                             {agent.sessions.length > 0 ? (
                               <RowAction id={domId("project-agent-close", agentKey)} label="Close chats" onClick={() => closeChats(project, agent)}>
                                 <MessageSquareX id={domId("project-agent-close-icon", agentKey)} size={12} />
@@ -651,12 +748,14 @@ export function ProjectsTree({ onAddProject }: Props) {
                                 agent.sessions.map((session) => {
                                   const chatKey = `${agentKey}:${session.name}`;
                                   const editing = renaming?.key === chatKey;
+                                  const focused = focusedKey === `agent\0${key}\0${agent.name}\0${session.name}`;
                                   const status = statusFor(project.path, agent.name, session.name);
                                   return (
                                     <div
                                       id={domId("project-chat", chatKey)}
                                       key={chatKey}
                                       role="treeitem"
+                                      aria-selected={focused}
                                       tabIndex={editing ? -1 : 0}
                                       title={editing ? undefined : chatLabel(session)}
                                       onClick={() => {
@@ -665,14 +764,13 @@ export function ProjectsTree({ onAddProject }: Props) {
                                       onKeyDown={(event) => {
                                         if (event.key === "Enter" && event.target === event.currentTarget) void openSavedProjectChat(project, agent.name, session.name);
                                       }}
-                                      className="group flex h-[22px] w-full cursor-pointer items-center gap-1 pr-2 text-left text-xs text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-200"
+                                      className={cn(
+                                        "group flex h-[22px] w-full cursor-pointer items-center gap-1 pr-2 text-left text-xs hover:bg-zinc-800/60",
+                                        focused ? "font-bold text-zinc-100" : "text-zinc-400 hover:text-zinc-200",
+                                      )}
                                       style={{ paddingLeft: 50 }}
                                     >
-                                      {status?.kind === "running" ? (
-                                        <Loader2 id={domId("project-chat-icon", chatKey)} size={12} className="shrink-0 animate-spin text-violet-300" />
-                                      ) : (
-                                        <MessageSquare id={domId("project-chat-icon", chatKey)} size={12} className="shrink-0 text-zinc-500" />
-                                      )}
+                                      <MessageSquare id={domId("project-chat-icon", chatKey)} size={12} className="shrink-0 text-zinc-500" />
                                       {editing ? (
                                         <input
                                           id={domId("project-chat-rename-input", chatKey)}
@@ -705,11 +803,19 @@ export function ProjectsTree({ onAddProject }: Props) {
                                           className="min-w-0 flex-1 bg-transparent text-xs text-zinc-100 outline-none select-text"
                                         />
                                       ) : (
-                                        <span id={domId("project-chat-name", chatKey)} className="min-w-0 flex-1 truncate">
+                                        <span id={domId("project-chat-name", chatKey)} className={cn("min-w-0 flex-1 truncate", focused && "underline decoration-zinc-100 underline-offset-2")}>
                                           {chatLabel(session)}
                                         </span>
                                       )}
-                                      {editing || !status ? null : <StatusMark id={domId("project-chat-status", chatKey)} status={status} />}
+                                      {editing || !status ? null : (
+                                        <StatusMark
+                                          id={domId("project-chat-status", chatKey)}
+                                          status={status}
+                                          stopLabel="Stop this chat"
+                                          stopping={Boolean(stopping[activityKey(project.path, agent.name, session.name)])}
+                                          onStop={() => stopChats(project, agent.name, [session.name])}
+                                        />
+                                      )}
                                       {editing ? null : (
                                         <>
                                           <RowAction id={domId("project-chat-rename", chatKey)} label="Rename chat" onClick={() => startRename(chatKey, session)}>
@@ -777,29 +883,61 @@ export function ProjectsTree({ onAddProject }: Props) {
   );
 }
 
-function StatusMark({ id, status, count }: { id: string; status: AgentActivity; count?: number }) {
-  const title = count && count > 1 ? `${count} chats · ${status.label}` : (status.detail ?? status.label);
+type StatusMarkProps = {
+  id: string;
+  status: AgentActivity;
+  count?: number;
+  /** Makes the running spinner a stop button. */
+  onStop?: () => void;
+  stopLabel?: string;
+  stopping?: boolean;
+};
+
+function StatusMark({ id, status, count, onStop, stopLabel, stopping }: StatusMarkProps) {
+  const title = count && count > 1 ? `${count} chats · ${status.label}` : status.detail ? `${status.label} · ${status.detail}` : status.label;
+  const { Icon, tone } = statusIcon(status.kind);
+  if (onStop && status.kind === "running") {
+    const label = stopping ? "Stopping…" : `${stopLabel ?? "Stop"} (${title})`;
+    return (
+      <button
+        id={id}
+        type="button"
+        title={label}
+        aria-label={label}
+        aria-disabled={stopping}
+        onClick={(event) => {
+          event.stopPropagation();
+          if (!stopping) onStop();
+        }}
+        onKeyDown={(event) => event.stopPropagation()}
+        className={cn("group/stop relative z-10 flex size-4 shrink-0 items-center justify-center rounded", stopping ? "text-zinc-500" : cn(tone, "hover:bg-zinc-800 hover:text-red-300"))}
+      >
+        <Loader2 id={`${id}-icon`} size={12} className={cn("animate-spin", !stopping && "group-hover/stop:hidden")} />
+        {stopping ? null : <Square id={`${id}-stop-icon`} size={9} className="hidden fill-current group-hover/stop:block" />}
+      </button>
+    );
+  }
   return (
-    <span id={id} title={title} className={cn("shrink-0 text-[10px] leading-none", statusTone(status.kind))}>
-      {status.label}
+    <span id={id} role="img" title={title} aria-label={title} className={cn("flex shrink-0 items-center", tone)}>
+      <Icon id={`${id}-icon`} size={12} className={cn(status.kind === "running" && "animate-spin")} />
     </span>
   );
 }
 
-function statusTone(kind: AgentActivityKind) {
+function statusIcon(kind: AgentActivityKind): { Icon: LucideIcon; tone: string } {
   switch (kind) {
     case "running":
-      return "text-violet-300 agent-pulse";
+      return { Icon: Loader2, tone: "text-violet-300" };
     case "attention":
-      return "text-amber-300";
+      return { Icon: CircleAlert, tone: "text-amber-300" };
     case "failure":
-      return "text-red-300";
+      return { Icon: CircleX, tone: "text-red-300" };
     case "cancelled":
-      return "text-zinc-500";
+      return { Icon: CircleSlash, tone: "text-zinc-500" };
     case "done":
-      return "text-emerald-400";
+      return { Icon: CircleCheck, tone: "text-emerald-400" };
     case "idle":
-      return "text-zinc-600";
+      return { Icon: CircleDashed, tone: "text-zinc-600" };
   }
 }
 

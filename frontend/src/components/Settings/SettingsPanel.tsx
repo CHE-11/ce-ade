@@ -1,4 +1,5 @@
 import { open as openFolder } from "@tauri-apps/plugin-dialog";
+import { AlertCircle, Check, Loader2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 
@@ -49,6 +50,7 @@ import { AiPrompts, AppSettings, EditorSettings, GitSettings } from "../../../..
 import { readToolbarLabels } from "../Toolbar/toolbar-labels";
 
 const AUTOSAVE_DELAY_MS = 400;
+const MIN_SAVE_SPIN_MS = 750;
 const GIT_IDENTITY_ERROR = "Enter the name and email that should appear on commits.";
 
 const SETTINGS_TABS = [
@@ -179,6 +181,7 @@ export function SettingsPanel({
   const [mcpDraft, setMcpDraft] = useState<McpServerDraft[]>(() => mcpDraftFrom(useSettings.getState().agents.mcpServers));
   const [mcpError, setMcpError] = useState<string | null>(null);
   const storedKeybindings = useSettings((state) => state.keybindings);
+  const singleProjectOpen = useSettings((state) => state.singleProjectOpen);
   const [shortcutBaseline, setShortcutBaseline] = useState<Record<string, string>>(() => ({ ...useSettings.getState().keybindings }));
   const [shortcutDraft, setShortcutDraft] = useState<Record<string, string>>(() => ({ ...useSettings.getState().keybindings }));
   const [shortcutError, setShortcutError] = useState<string | null>(null);
@@ -205,6 +208,7 @@ export function SettingsPanel({
   const persistRef = useRef<() => Promise<void>>(async () => {});
   const enqueueRef = useRef<() => void>(() => {});
   const statusGenRef = useRef(0);
+  const spinStartedRef = useRef<number | null>(null);
   const saveStatusRef = useRef<SaveStatus>("idle");
   const liveRef = useRef<LiveSettings>({
     settledFolder,
@@ -446,12 +450,35 @@ export function SettingsPanel({
   const setStatus = (status: SaveStatus) => {
     statusGenRef.current += 1;
     const gen = statusGenRef.current;
-    ifMounted(() => setSaveStatus(status));
-    if (status === "saved") {
-      window.setTimeout(() => {
-        if (statusGenRef.current === gen) ifMounted(() => setSaveStatus("idle"));
-      }, 1600);
+
+    const show = () => {
+      ifMounted(() => setSaveStatus(status));
+      if (status === "saved") {
+        window.setTimeout(() => {
+          if (statusGenRef.current === gen) ifMounted(() => setSaveStatus("idle"));
+        }, 1600);
+      }
+    };
+
+    if (status === "saving") {
+      spinStartedRef.current ??= performance.now();
+      show();
+      return;
     }
+
+    const started = spinStartedRef.current;
+    const remaining = started === null ? 0 : MIN_SAVE_SPIN_MS - (performance.now() - started);
+    if (remaining <= 0) {
+      spinStartedRef.current = null;
+      show();
+      return;
+    }
+
+    window.setTimeout(() => {
+      if (statusGenRef.current !== gen) return;
+      spinStartedRef.current = null;
+      show();
+    }, remaining);
   };
 
   const showSection = (section: SettingsTab) => {
@@ -1049,11 +1076,16 @@ export function SettingsPanel({
     }
   };
 
+  const saveStatusLabel = saveStatus === "saving" ? "Saving…" : saveStatus === "error" ? "Couldn't save" : "All changes saved";
+
   return (
     <div id="settings-editor" className="flex min-h-0 flex-1 flex-col bg-zinc-900">
       <div id="settings-editor-toolbar" className="shrink-0 border-b border-zinc-800">
         <div id="settings-editor-toolbar-inner" className="mx-auto flex w-full max-w-6xl items-center gap-3 px-4 py-2">
-          <div id="settings-tabs" className="flex h-8 min-w-0 flex-1 overflow-hidden rounded-md border border-zinc-700" role="tablist" aria-label="Settings">
+          <div style={{width: "18px"}} id='settings-tabs-left' className="flex shrink-0 items-center">
+            <button type="button" className="flex items-center justify-center w-full h-full"></button>
+          </div>
+          <div id="settings-tabs-center" className="flex h-8 min-w-0 flex-1 overflow-hidden rounded-md border border-zinc-700" role="tablist" aria-label="Settings">
             {SETTINGS_TABS.map((item) => {
               const selected = tab === item.id;
               return (
@@ -1077,172 +1109,197 @@ export function SettingsPanel({
               );
             })}
           </div>
-          <div id="settings-editor-actions" className="flex shrink-0 items-center">
-            <p id="settings-save-status" className="min-w-28 text-right text-xs text-zinc-400" aria-live="polite">
-              {saveStatus === "saving" ? "Saving…" : saveStatus === "saved" ? "Saved" : saveStatus === "error" ? "Couldn't save" : ""}
-            </p>
+          <div id="settings-tabs-right" style={{width: "18px"}} className="flex shrink-0 items-center">
+            <div
+              id="settings-save-status"
+              className="flex w-full items-center justify-center"
+              role="status"
+              aria-live="polite"
+              title={saveStatusLabel}
+            >
+              {saveStatus === "saving" ? (
+                <Loader2 id="settings-save-status-spinner" size={16} className="animate-spin text-zinc-400" aria-hidden="true" />
+              ) : saveStatus === "error" ? (
+                <AlertCircle id="settings-save-status-error" size={16} className="text-red-400" aria-hidden="true" />
+              ) : (
+                <Check id="settings-save-status-check" size={16} className="text-zinc-600" aria-hidden="true" />
+              )}
+            </div>
           </div>
         </div>
       </div>
       <div id="settings-editor-body" className="min-h-0 flex-1 overflow-auto">
-        <div id="settings-editor-content" className="mx-auto flex w-full max-w-6xl flex-col px-4 py-3">
+        {/* The tabs hard-code text-sm, which Tailwind 4 resolves through --text-sm. */}
+        <div id="settings-editor-content" className="mx-auto flex w-full max-w-6xl flex-col px-4 py-3 text-sm [--text-sm:0.8125rem]">
 
-      {loading && tab !== "editor" && tab !== "agents" && tab !== "mcp" && tab !== "shortcuts" ? <SettingsTabSkeleton tab={tab} /> : null}
+          {loading && tab !== "editor" && tab !== "agents" && tab !== "mcp" && tab !== "shortcuts" ? <SettingsTabSkeleton tab={tab} /> : null}
 
-      {tab === "editor" ? (
-        <EditorSettingsTab
-          busy={busy}
-          value={editorDraft}
-          error={editorError}
-          onChange={(patch) => {
-            setEditorDraft((current) => ({ ...current, ...patch }));
-            setEditorError(null);
-          }}
-          onReset={() => setEditorDraft({ ...DEFAULT_EDITOR_SETTINGS })}
-          onSubmit={flushSave}
-        />
-      ) : null}
+          {tab === "editor" ? (
+            <EditorSettingsTab
+              busy={busy}
+              value={editorDraft}
+              error={editorError}
+              onChange={(patch) => {
+                setEditorDraft((current) => ({ ...current, ...patch }));
+                setEditorError(null);
+              }}
+              onReset={() => setEditorDraft({ ...DEFAULT_EDITOR_SETTINGS })}
+              onSubmit={flushSave}
+            />
+          ) : null}
 
-      {tab === "agents" ? (
-        <AgentSettingsTab
-          busy={busy}
-          value={agentDraft}
-          error={agentError}
-          onChange={(patch) => {
-            setAgentDraft((current) => ({ ...current, ...patch }));
-            setAgentError(null);
-          }}
-          onSubmit={flushSave}
-        />
-      ) : null}
+          {tab === "agents" ? (
+            <AgentSettingsTab
+              busy={busy}
+              value={agentDraft}
+              error={agentError}
+              onChange={(patch) => {
+                setAgentDraft((current) => ({ ...current, ...patch }));
+                setAgentError(null);
+              }}
+              onSubmit={flushSave}
+            />
+          ) : null}
 
-      {tab === "shortcuts" ? (
-        <ShortcutsSettingsTab
-          busy={busy}
-          value={shortcutDraft}
-          error={shortcutError}
-          onChange={(next) => {
-            setShortcutDraft(next);
-            setShortcutError(null);
-          }}
-          onReset={() => {
-            setShortcutDraft(resetShortcuts(shortcutDraft));
-            setShortcutError(null);
-          }}
-          onSubmit={flushSave}
-        />
-      ) : null}
+          {tab === "shortcuts" ? (
+            <ShortcutsSettingsTab
+              busy={busy}
+              value={shortcutDraft}
+              error={shortcutError}
+              onChange={(next) => {
+                setShortcutDraft(next);
+                setShortcutError(null);
+              }}
+              onReset={() => {
+                setShortcutDraft(resetShortcuts(shortcutDraft));
+                setShortcutError(null);
+              }}
+              onSubmit={flushSave}
+            />
+          ) : null}
 
-      {tab === "mcp" ? (
-        <McpSettingsTab
-          busy={busy}
-          value={mcpDraft}
-          error={mcpError}
-          onChange={(servers) => {
-            setMcpDraft(servers);
-            setMcpError(null);
-          }}
-          onSubmit={flushSave}
-        />
-      ) : null}
+          {tab === "mcp" ? (
+            <McpSettingsTab
+              busy={busy}
+              value={mcpDraft}
+              error={mcpError}
+              onChange={(servers) => {
+                setMcpDraft(servers);
+                setMcpError(null);
+              }}
+              onSubmit={flushSave}
+            />
+          ) : null}
 
-      {!loading && tab === "app" ? (
-        <AppSettingsTab
-          busy={busy}
-          folder={folder}
-          defaultFolder={defaultFolder}
-          exePath={exePath}
-          version={version}
-          warning={warning}
-          error={appError}
-          onFolderChange={(value) => {
-            setFolder(value);
-            setWarning(null);
-            setAppError(null);
-          }}
-          onFolderCommit={() => void commitFolder(folder)}
-          onRevealExe={() => void revealExe()}
-          onCheckForUpdates={onCheckForUpdates}
-          checkingUpdates={checkingUpdates}
-          onBrowse={() => void browse()}
-          onClearFolder={() => {
-            folderPreviewRef.current += 1;
-            setFolder("");
-            setSettledFolder("");
-            setWarning(null);
-            setAppError(null);
-          }}
-          onSubmit={() => {
-            void commitFolder(folder);
-          }}
-        />
-      ) : null}
+          {!loading && tab === "app" ? (
+            <AppSettingsTab
+              busy={busy}
+              folder={folder}
+              defaultFolder={defaultFolder}
+              exePath={exePath}
+              version={version}
+              warning={warning}
+              error={appError}
+              onFolderChange={(value) => {
+                setFolder(value);
+                setWarning(null);
+                setAppError(null);
+              }}
+              onFolderCommit={() => void commitFolder(folder)}
+              onRevealExe={() => void revealExe()}
+              onCheckForUpdates={onCheckForUpdates}
+              checkingUpdates={checkingUpdates}
+              singleProjectOpen={singleProjectOpen}
+              onSingleProjectOpenChange={(next) => {
+                setAppError(null);
+                setStatus("saving");
+                void useSettings
+                  .getState()
+                  .saveSingleProjectOpen(next)
+                  .then(() => setStatus("saved"))
+                  .catch((caught) => {
+                    ifMounted(() => setAppError(messageOf(caught)));
+                    setStatus("error");
+                  });
+              }}
+              onBrowse={() => void browse()}
+              onClearFolder={() => {
+                folderPreviewRef.current += 1;
+                setFolder("");
+                setSettledFolder("");
+                setWarning(null);
+                setAppError(null);
+              }}
+              onSubmit={() => {
+                void commitFolder(folder);
+              }}
+            />
+          ) : null}
 
-      {!loading && tab === "appearance" ? (
-        <AppearanceSettingsTab
-          busy={busy}
-          folder={folder}
-          defaultFolder={defaultFolder}
-          zoom={zoom}
-          theme={theme}
-          colorMode={colorMode}
-          explorer={explorer}
-          terminal={terminal}
-          statusBar={statusBar}
-          error={appearanceError}
-          onZoomChange={(value) => setZoom(clampDialogZoom(value))}
-          onThemeChange={chooseTheme}
-          onColorModeChange={chooseColorMode}
-          onExplorerChange={chooseExplorer}
-          onTerminalChange={chooseTerminal}
-          onStatusBarChange={chooseStatusBar}
-          onOpenEditorSettings={() => showSection("editor")}
-          onSubmit={flushSave}
-        />
-      ) : null}
+          {!loading && tab === "appearance" ? (
+            <AppearanceSettingsTab
+              busy={busy}
+              folder={folder}
+              defaultFolder={defaultFolder}
+              zoom={zoom}
+              theme={theme}
+              colorMode={colorMode}
+              explorer={explorer}
+              terminal={terminal}
+              statusBar={statusBar}
+              error={appearanceError}
+              onZoomChange={(value) => setZoom(clampDialogZoom(value))}
+              onThemeChange={chooseTheme}
+              onColorModeChange={chooseColorMode}
+              onExplorerChange={chooseExplorer}
+              onTerminalChange={chooseTerminal}
+              onStatusBarChange={chooseStatusBar}
+              onOpenEditorSettings={() => showSection("editor")}
+              onSubmit={flushSave}
+            />
+          ) : null}
 
-      {!loading && tab === "git" ? (
-        <GitSettingsTab
-          gitAvailable={gitAvailable}
-          busy={busy}
-          credentialManager={credentialManager}
-          helperConfigured={helperConfigured}
-          accounts={accounts}
-          accountsError={accountsError}
-          signingIn={signingIn}
-          cancelling={cancelling}
-          signingOut={signingOut}
-          username={gitUsername}
-          name={name}
-          email={email}
-          defaultBranch={defaultBranch}
-          autocrlf={autocrlf}
-          error={gitError}
-          notice={gitNotice}
-          commitAgent={commitAgent}
-          prompts={prompts}
-          promptTab={promptTab}
-          onCommitAgentChange={setCommitAgent}
-          onPromptTabChange={setPromptTab}
-          onPromptChange={(index, value) => {
-            setPrompts((current) => {
-              const next: AiPrompts = [...current];
-              next[index] = value;
-              return next;
-            });
-          }}
-          onNameChange={setName}
-          onEmailChange={setEmail}
-          onDefaultBranchChange={setDefaultBranch}
-          onAutocrlfChange={setAutocrlf}
-          onUsernameChange={setGitUsername}
-          onSignIn={() => void signIn()}
-          onCancelSignIn={cancelSignIn}
-          onSignOut={(account) => void signOut(account)}
-          onSubmit={flushSave}
-        />
-      ) : null}
-
+          {!loading && tab === "git" ? (
+            <GitSettingsTab
+              gitAvailable={gitAvailable}
+              busy={busy}
+              credentialManager={credentialManager}
+              helperConfigured={helperConfigured}
+              accounts={accounts}
+              accountsError={accountsError}
+              signingIn={signingIn}
+              cancelling={cancelling}
+              signingOut={signingOut}
+              username={gitUsername}
+              name={name}
+              email={email}
+              defaultBranch={defaultBranch}
+              autocrlf={autocrlf}
+              error={gitError}
+              notice={gitNotice}
+              commitAgent={commitAgent}
+              prompts={prompts}
+              promptTab={promptTab}
+              onCommitAgentChange={setCommitAgent}
+              onPromptTabChange={setPromptTab}
+              onPromptChange={(index, value) => {
+                setPrompts((current) => {
+                  const next: AiPrompts = [...current];
+                  next[index] = value;
+                  return next;
+                });
+              }}
+              onNameChange={setName}
+              onEmailChange={setEmail}
+              onDefaultBranchChange={setDefaultBranch}
+              onAutocrlfChange={setAutocrlf}
+              onUsernameChange={setGitUsername}
+              onSignIn={() => void signIn()}
+              onCancelSignIn={cancelSignIn}
+              onSignOut={(account) => void signOut(account)}
+              onSubmit={flushSave}
+            />
+          ) : null}
 
         </div>
       </div>

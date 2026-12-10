@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 
 const MAX_INDEXED_FILES: usize = 250_000;
+/// How many discovered files to collect before emitting `index-progress`.
+const INDEX_PROGRESS_EVERY: usize = 200;
 const MAX_SEARCH_MATCHES: usize = 20_000;
 const MAX_SEARCH_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const HIT_BATCH: usize = 64;
@@ -210,7 +212,12 @@ fn walker(root: &Path, overrides: Option<Override>) -> WalkBuilder {
     builder
 }
 
+#[cfg(test)]
 fn walk_files(root: &Path) -> (Vec<String>, bool) {
+    walk_files_with(root, &|_| {})
+}
+
+fn walk_files_with(root: &Path, progress: &(dyn Fn(usize) + Sync)) -> (Vec<String>, bool) {
     let found = Mutex::new(Vec::new());
     let count = AtomicUsize::new(0);
     let truncated = AtomicBool::new(false);
@@ -227,10 +234,16 @@ fn walk_files(root: &Path) -> (Vec<String>, bool) {
                 return WalkState::Quit;
             }
             if let Some(relative) = relative_of(root, entry.path()) {
-                found
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .push(relative);
+                let seen = {
+                    let mut files = found
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    files.push(relative);
+                    files.len()
+                };
+                if seen.is_multiple_of(INDEX_PROGRESS_EVERY) {
+                    progress(seen);
+                }
             }
             WalkState::Continue
         })
@@ -267,7 +280,25 @@ pub fn index_project(app: &AppHandle, project: &Path) -> Result<IndexStatus, Str
             truncated: false,
         },
     );
-    let (files, truncated) = walk_files(project);
+    let progress_app = app.clone();
+    let progress_key = key.clone();
+    let (files, truncated) = walk_files_with(project, &|seen| {
+        let current = lock()
+            .get(&progress_key)
+            .is_some_and(|entry| entry.generation == generation);
+        if !current {
+            return;
+        }
+        let _ = progress_app.emit(
+            "index-progress",
+            IndexStatus {
+                project: progress_key.clone(),
+                ready: false,
+                count: seen,
+                truncated: false,
+            },
+        );
+    });
     let status = IndexStatus {
         project: key.clone(),
         ready: true,
@@ -280,7 +311,12 @@ pub fn index_project(app: &AppHandle, project: &Path) -> Result<IndexStatus, Str
             return Ok(status);
         };
         if entry.generation != generation {
-            return Ok(status);
+            return Ok(IndexStatus {
+                project: key,
+                ready: entry.ready,
+                count: entry.files.len(),
+                truncated: entry.truncated,
+            });
         }
         entry.files = files;
         invalidate_folders(entry);

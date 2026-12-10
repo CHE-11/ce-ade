@@ -4,6 +4,7 @@ import { useSettings } from "../stores/settings";
 import { isImagePath, joinPath } from "../paths";
 import { messageOf } from "../tree";
 import { readTextFile, statPath, writeTextFile } from "../workbench-client";
+import { attachModel, filesChanged, modelSaved, switchProject } from "../lsp/manager";
 import { monaco, setupMonaco } from "./setup";
 
 type Entry = {
@@ -93,6 +94,7 @@ export function loadDocument(project: string, path: string): Promise<MonacoEdito
         conflict: false,
         language: model.getLanguageId(),
       });
+      attachModel(project, model);
       return model;
     })
     .catch((caught) => {
@@ -145,6 +147,7 @@ export async function saveDocument(project: string, path: string, force = false)
       diskChanged: false,
       deleted: false,
     });
+    modelSaved(entry.model);
     return "saved";
   } catch (caught) {
     useEditor.getState().setDoc(path, { error: messageOf(caught) });
@@ -193,6 +196,7 @@ export function disposeDocument(project: string, path: string) {
 /** Drops every model that belongs to another project. */
 export function switchDocumentsProject(project: string | null) {
   currentProject = project;
+  switchProject(project);
   for (const [id, entry] of entries) {
     if (!project || !id.startsWith(`${project}\u0000`)) {
       entry.listener.dispose();
@@ -227,6 +231,7 @@ export async function documentsChangedOnDisk(project: string, paths: string[] | 
     .filter((id) => id.startsWith(`${project}\u0000`))
     .map((id) => id.slice(project.length + 1))
     .filter((path) => paths === null || paths.includes(path));
+  if (paths) filesChanged(project, paths);
   for (const path of targets) {
     const doc = useEditor.getState().docs[path];
     if (!doc) continue;

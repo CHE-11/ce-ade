@@ -17,7 +17,7 @@ import {
   Wrench,
   type LucideIcon,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import type { AcpToolContent } from "../../../../types/agents";
 import { cn } from "../../lib/cn";
 import { diffLines } from "../../lib/line-diff";
@@ -97,7 +97,7 @@ function outputText(content: AcpToolContent[]) {
     .join("\n");
 }
 
-export function ToolCallCard({ item, project, onOpenDiff }: Props) {
+export const ToolCallCard = memo(function ToolCallCard({ item, project, onOpenDiff }: Props) {
   const [open, setOpen] = useState(item.status === "failed");
   const Icon = KIND_ICONS[item.toolKind] ?? Wrench;
   const diffs = item.content.filter((content) => content.type === "diff" && content.path);
@@ -208,4 +208,4 @@ export function ToolCallCard({ item, project, onOpenDiff }: Props) {
       ) : null}
     </div>
   );
-}
+});

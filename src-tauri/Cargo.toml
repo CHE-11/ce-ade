@@ -1,6 +1,6 @@
 [package]
 name = "ce-ade"
-version = "1.0.1"
+version = "1.0.3"
 description = "Agentic development environment"
 authors = ["you"]
 edition = "2024"
@@ -36,6 +36,7 @@ tauri-plugin-clipboard-manager = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-process = "2"
+tauri-plugin-single-instance = "2"
 tauri-plugin-store = "2"
 tauri-plugin-updater = "2"
 trash = "5"

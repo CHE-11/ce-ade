@@ -150,6 +150,8 @@ pub struct AppSettings {
     pub folder_font_color: bool,
     pub folder_font_color_unique: bool,
     pub folder_indicator: bool,
+    /// Expanding a project in the Projects tree collapses every other project.
+    pub single_project_open: bool,
     /// Height of a file row in the explorer sidebar, in pixels.
     pub explorer_row_height: u32,
     /// Horizontal inset of a file row in the explorer sidebar, in pixels.
@@ -204,13 +206,64 @@ pub struct EditorSettings {
     pub auto_save: String,
     pub auto_save_delay: u32,
     pub format_on_save: bool,
+    pub language_servers_enabled: bool,
+    /// Built-in servers missing from a saved list are added back on load.
+    pub language_servers: Vec<LanguageServerConfig>,
+}
+
+/// A language server the editor starts over stdio. `command` is the program and its arguments.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LanguageServerConfig {
+    pub id: String,
+    pub label: String,
+    /// Monaco language ids this server handles.
+    pub languages: Vec<String>,
+    pub command: Vec<String>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+fn server(id: &str, label: &str, languages: &[&str], command: &[&str]) -> LanguageServerConfig {
+    LanguageServerConfig {
+        id: id.to_string(),
+        label: label.to_string(),
+        languages: languages.iter().map(|value| value.to_string()).collect(),
+        command: command.iter().map(|value| value.to_string()).collect(),
+        enabled: true,
+    }
+}
+
+pub fn default_language_servers() -> Vec<LanguageServerConfig> {
+    vec![
+        server(
+            "typescript",
+            "TypeScript / JavaScript",
+            &["typescript", "javascript"],
+            &["typescript-language-server", "--stdio"],
+        ),
+        server(
+            "python",
+            "Python (Pyright)",
+            &["python"],
+            &["pyright-langserver", "--stdio"],
+        ),
+        server(
+            "rust",
+            "Rust (rust-analyzer)",
+            &["rust"],
+            &["rust-analyzer"],
+        ),
+        server("go", "Go (gopls)", &["go"], &["gopls"]),
+        server("clangd", "C / C++ (clangd)", &["c", "cpp"], &["clangd"]),
+    ]
 }
 
 impl Default for EditorSettings {
     fn default() -> Self {
         Self {
             font_family: String::new(),
-            font_size: 13,
+            font_size: 14,
             line_height: 0,
             ligatures: true,
             tab_size: 2,
@@ -226,6 +279,8 @@ impl Default for EditorSettings {
             auto_save: "off".to_string(),
             auto_save_delay: 1000,
             format_on_save: false,
+            language_servers_enabled: true,
+            language_servers: default_language_servers(),
         }
     }
 }
@@ -368,6 +423,10 @@ pub struct AgentSettings {
     pub models: BTreeMap<String, String>,
     /// Agent name to reasoning effort. Missing agents use the adapter default.
     pub thinking: BTreeMap<String, String>,
+    /// Agent name to model ids left out of the composer model picker.
+    pub hidden_models: BTreeMap<String, Vec<String>>,
+    /// Agent name to model id to default reasoning effort. Wins over `thinking` for that model.
+    pub model_thinking: BTreeMap<String, BTreeMap<String, String>>,
     /// Agents offered in the editor and scanned for chats. `None` means every agent, so an older file stays unchanged.
     pub enabled_agents: Option<Vec<String>>,
     /// Agent names in menu order. Empty means the built-in order, so an older file stays unchanged.
@@ -388,6 +447,8 @@ impl Default for AgentSettings {
             timeout_secs: 0,
             models: BTreeMap::new(),
             thinking: BTreeMap::new(),
+            hidden_models: BTreeMap::new(),
+            model_thinking: BTreeMap::new(),
             enabled_agents: None,
             agent_order: Vec::new(),
             custom_agents: Vec::new(),
@@ -419,6 +480,7 @@ pub struct AppSettingsPatch {
     pub removed_repos: Option<Vec<String>>,
     pub last_opened_repo: Option<String>,
     pub keybindings: Option<BTreeMap<String, String>>,
+    pub single_project_open: Option<bool>,
 }
 
 impl Default for AppSettingsPatch {
@@ -434,6 +496,7 @@ impl Default for AppSettingsPatch {
             removed_repos: None,
             last_opened_repo: None,
             keybindings: None,
+            single_project_open: None,
         }
     }
 }
@@ -457,6 +520,7 @@ struct PortableFile {
     folder_font_color: bool,
     folder_font_color_unique: bool,
     folder_indicator: bool,
+    single_project_open: bool,
     explorer_row_height: u32,
     explorer_padding: u32,
     explorer_text_size: u32,
@@ -490,6 +554,7 @@ impl Default for PortableFile {
             folder_font_color: false,
             folder_font_color_unique: false,
             folder_indicator: false,
+            single_project_open: false,
             explorer_row_height: DEFAULT_EXPLORER_ROW_HEIGHT,
             explorer_padding: DEFAULT_EXPLORER_PADDING,
             explorer_text_size: DEFAULT_EXPLORER_TEXT_SIZE,
@@ -658,6 +723,9 @@ pub fn patch_app_settings(app: &AppHandle, patch: AppSettingsPatch) -> Result<()
         if let Some(keybindings) = patch.keybindings {
             file.keybindings = keybindings;
         }
+        if let Some(single) = patch.single_project_open {
+            file.single_project_open = single;
+        }
         file.normalize_in_place();
         write_portable_file(&path, &file)
     })
@@ -818,6 +886,7 @@ fn view_of(loaded: &Loaded) -> AppSettings {
         folder_font_color: file.folder_font_color,
         folder_font_color_unique: file.folder_font_color_unique,
         folder_indicator: file.folder_indicator,
+        single_project_open: file.single_project_open,
         explorer_row_height: file.explorer_row_height,
         explorer_padding: file.explorer_padding,
         explorer_text_size: file.explorer_text_size,
@@ -1022,6 +1091,23 @@ fn prepare_workbench_json(value: &mut JsonValue) {
             }
             None => {
                 object.remove("projects");
+            }
+        }
+    }
+    if let Some(editor) = object.get_mut("editor").and_then(JsonValue::as_object_mut) {
+        match editor.get("languageServers").and_then(JsonValue::as_array) {
+            Some(items) => {
+                let kept = items
+                    .iter()
+                    .filter(|item| {
+                        serde_json::from_value::<LanguageServerConfig>((*item).clone()).is_ok()
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>();
+                editor.insert("languageServers".to_string(), JsonValue::Array(kept));
+            }
+            None => {
+                editor.remove("languageServers");
             }
         }
     }
@@ -1384,6 +1470,43 @@ fn normalize_editor_settings(editor: &mut EditorSettings) {
     editor.cursor_style = pick(&editor.cursor_style, CURSOR_STYLES, &defaults.cursor_style);
     editor.auto_save = pick(&editor.auto_save, AUTO_SAVE_MODES, &defaults.auto_save);
     editor.auto_save_delay = editor.auto_save_delay.clamp(200, 60_000);
+    normalize_language_servers(&mut editor.language_servers);
+}
+
+fn normalize_language_servers(servers: &mut Vec<LanguageServerConfig>) {
+    let mut kept: Vec<LanguageServerConfig> = Vec::new();
+    for mut server in std::mem::take(servers) {
+        server.id = server.id.trim().to_string();
+        server.label = server.label.trim().chars().take(80).collect();
+        server.command = server
+            .command
+            .into_iter()
+            .map(|part| part.trim().to_string())
+            .filter(|part| !part.is_empty())
+            .collect();
+        server.languages = server
+            .languages
+            .into_iter()
+            .map(|language| language.trim().to_string())
+            .filter(|language| !language.is_empty())
+            .collect();
+        if server.id.is_empty()
+            || server.command.is_empty()
+            || kept.iter().any(|item| item.id == server.id)
+        {
+            continue;
+        }
+        if server.label.is_empty() {
+            server.label = server.id.clone();
+        }
+        kept.push(server);
+    }
+    for default in default_language_servers() {
+        if !kept.iter().any(|item| item.id == default.id) {
+            kept.push(default);
+        }
+    }
+    *servers = kept;
 }
 
 pub(crate) fn normalize_commit_agent(value: &str) -> String {
@@ -1425,6 +1548,35 @@ fn normalize_agent_settings(agents: &mut AgentSettings) {
         .into_iter()
         .map(|(name, level)| (name.trim().to_string(), level.trim().to_string()))
         .filter(|(name, level)| is_agent_name(name) && THINKING_MODES.contains(&level.as_str()))
+        .collect();
+    agents.hidden_models = std::mem::take(&mut agents.hidden_models)
+        .into_iter()
+        .map(|(name, ids)| {
+            let mut kept: Vec<String> = Vec::new();
+            for id in ids {
+                let id = id.trim().to_string();
+                if !id.is_empty() && id.len() <= 200 && !kept.contains(&id) && kept.len() < 200 {
+                    kept.push(id);
+                }
+            }
+            (name.trim().to_string(), kept)
+        })
+        .filter(|(name, ids)| is_agent_name(name) && !ids.is_empty())
+        .collect();
+    agents.model_thinking = std::mem::take(&mut agents.model_thinking)
+        .into_iter()
+        .map(|(name, levels)| {
+            let levels: BTreeMap<String, String> = levels
+                .into_iter()
+                .map(|(id, level)| (id.trim().to_string(), level.trim().to_string()))
+                .filter(|(id, level)| {
+                    !id.is_empty() && id.len() <= 200 && THINKING_MODES.contains(&level.as_str())
+                })
+                .take(200)
+                .collect();
+            (name.trim().to_string(), levels)
+        })
+        .filter(|(name, levels)| is_agent_name(name) && !levels.is_empty())
         .collect();
     if let Some(names) = agents.enabled_agents.take() {
         let mut kept_agents = Vec::new();
@@ -2112,6 +2264,56 @@ mod tests {
     }
 
     #[test]
+    fn language_servers_keep_user_entries_and_add_missing_defaults() {
+        let directory = temp_folder("lsp");
+        let path = directory.join("ce-ade.json");
+        std::fs::write(&path, br#"{"editor":{"fontSize":13,"tabSize":4}}"#).unwrap();
+        let old = super::read_portable_file(&path).unwrap().normalize();
+        assert_eq!(old.editor.font_size, 13);
+        assert_eq!(old.editor.tab_size, 4);
+        assert!(old.editor.language_servers_enabled);
+        assert_eq!(
+            old.editor.language_servers,
+            super::default_language_servers()
+        );
+
+        std::fs::write(
+            &path,
+            br#"{"editor":{"languageServersEnabled":false,"languageServers":[
+                {"id":"python","label":"basedpyright","languages":["python"],"command":["basedpyright-langserver"," --stdio "],"enabled":false},
+                {"id":"lua","label":"Lua","languages":["lua"],"command":["lua-language-server"]},
+                {"id":"","command":["x"]},
+                {"id":"empty","command":[]},
+                7,
+                {"id":"lua","command":["other"]}
+            ]}}"#,
+        )
+        .unwrap();
+        let loaded = super::read_portable_file(&path).unwrap().normalize();
+        let servers = &loaded.editor.language_servers;
+        assert!(!loaded.editor.language_servers_enabled);
+        assert_eq!(servers[0].id, "python");
+        assert_eq!(
+            servers[0].command,
+            vec!["basedpyright-langserver", "--stdio"]
+        );
+        assert!(!servers[0].enabled);
+        assert_eq!(servers[1].id, "lua");
+        assert!(servers[1].enabled);
+        assert_eq!(servers[1].command, vec!["lua-language-server"]);
+        assert_eq!(
+            servers.len(),
+            2 + super::default_language_servers().len() - 1
+        );
+        assert!(servers.iter().any(|server| server.id == "typescript"));
+
+        let mut again = loaded.editor.clone();
+        super::normalize_editor_settings(&mut again);
+        assert_eq!(again, loaded.editor);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
     fn mcp_servers_keep_valid_entries_and_drop_the_rest() {
         let directory = temp_folder("mcp");
         let path = directory.join("ce-ade.json");
@@ -2234,6 +2436,61 @@ mod tests {
         super::write_portable_file(&path, &loaded).unwrap();
         let again = super::read_portable_file(&path).unwrap().normalize();
         assert_eq!(again.agents.agent_order, loaded.agents.agent_order);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn missing_model_visibility_and_thinking_stay_empty_and_saved_values_round_trip() {
+        let directory = temp_folder("model-prefs");
+        let path = directory.join("ce-ade.json");
+        std::fs::write(&path, br#"{"agents":{"defaultAgent":"claude","thinking":{"claude":"high"}}}"#).unwrap();
+        let loaded = super::read_portable_file(&path).unwrap().normalize();
+        assert!(loaded.agents.hidden_models.is_empty());
+        assert!(loaded.agents.model_thinking.is_empty());
+        assert_eq!(loaded.agents.thinking.get("claude").map(String::as_str), Some("high"));
+
+        std::fs::write(
+            &path,
+            br#"{"agents":{"hiddenModels":{"codex":[" gpt-5 ","gpt-5","","o3"],"nope!":["x"],"pi":[]},"modelThinking":{"codex":{"gpt-5":"low","o3":"bogus"," ":"high"},"claude":{"opus":"max"},"nope!":{"x":"low"}}}}"#,
+        )
+        .unwrap();
+        let loaded = super::read_portable_file(&path).unwrap().normalize();
+        assert_eq!(
+            loaded.agents.hidden_models.get("codex"),
+            Some(&vec!["gpt-5".to_string(), "o3".to_string()])
+        );
+        assert_eq!(loaded.agents.hidden_models.len(), 1);
+        assert_eq!(loaded.agents.model_thinking.len(), 2);
+        let codex = loaded.agents.model_thinking.get("codex").unwrap();
+        assert_eq!(codex.len(), 1);
+        assert_eq!(codex.get("gpt-5").map(String::as_str), Some("low"));
+        assert_eq!(
+            loaded.agents.model_thinking["claude"].get("opus").map(String::as_str),
+            Some("max")
+        );
+        super::write_portable_file(&path, &loaded).unwrap();
+        let again = super::read_portable_file(&path).unwrap().normalize();
+        assert_eq!(again.agents, loaded.agents);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn single_project_open_defaults_off_and_round_trips() {
+        let directory = temp_folder("single-project");
+        let path = directory.join("ce-ade.json");
+        std::fs::write(&path, br#"{"fontZoom":120}"#).unwrap();
+        let loaded = super::read_portable_file(&path).unwrap().normalize();
+        assert!(!loaded.single_project_open);
+        assert_eq!(loaded.font_zoom, 120);
+
+        let mut next = loaded;
+        next.single_project_open = true;
+        write_portable_file(&path, &next).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("\"singleProjectOpen\": true"));
+        let again = super::read_portable_file(&path).unwrap().normalize();
+        assert!(again.single_project_open);
+        assert_eq!(again, next);
         let _ = std::fs::remove_dir_all(&directory);
     }
 

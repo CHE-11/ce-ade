@@ -1,5 +1,5 @@
 import { Brain, ChevronDown, ChevronRight, CircleCheck, CircleDashed, Clock, Film, Loader2, RotateCcw, ShieldAlert, ShieldCheck, TriangleAlert } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { AcpPlanEntry, AgentAttachment } from "../../../../types/agents";
 import { cn } from "../../lib/cn";
 import { TURN_LABELS, type SessionState, type TranscriptItem } from "../../lib/stores/agents";
@@ -73,7 +73,7 @@ function Plan({ id, entries }: { id: string; entries: AcpPlanEntry[] }) {
 }
 
 /** The conversation for one session. Follows new output while the user is scrolled to the bottom. */
-export function AgentTranscript({ session, project, logs, onRetry, onOpenDiff, scope = "" }: Props) {
+export const AgentTranscript = memo(function AgentTranscript({ session, project, logs, onRetry, onOpenDiff, scope = "" }: Props) {
   const sid = (id: string) => (scope ? `${scope}-${id}` : id);
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
@@ -255,4 +255,4 @@ export function AgentTranscript({ session, project, logs, onRetry, onOpenDiff, s
       </div>
     </div>
   );
-}
+});

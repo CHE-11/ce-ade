@@ -4,6 +4,10 @@ import CssWorker from "monaco-editor/language/css/css.worker?worker";
 import HtmlWorker from "monaco-editor/language/html/html.worker?worker";
 import JsonWorker from "monaco-editor/language/json/json.worker?worker";
 import TsWorker from "monaco-editor/language/typescript/ts.worker?worker";
+import "@fontsource-variable/jetbrains-mono";
+import "@fontsource-variable/jetbrains-mono/wght-italic.css";
+import { registerGrammars } from "./grammars";
+import { BUNDLED_EDITOR_FONT } from "./options";
 import { applyMonacoTheme } from "./theme";
 
 let ready = false;
@@ -39,7 +43,12 @@ export function setupMonaco() {
   monaco.typescript.typescriptDefaults.setCompilerOptions(compiler);
   monaco.typescript.javascriptDefaults.setCompilerOptions(compiler);
   monaco.json.jsonDefaults.setDiagnosticsOptions({ validate: true, allowComments: true, trailingCommas: "ignore" });
+  registerGrammars();
   applyMonacoTheme();
+  // Monaco measures character widths once; an editor created before the font arrived would misplace the cursor.
+  void Promise.all([document.fonts.load(`14px "${BUNDLED_EDITOR_FONT}"`), document.fonts.load(`italic 14px "${BUNDLED_EDITOR_FONT}"`)])
+    .then(() => monaco.editor.remeasureFonts())
+    .catch(() => undefined);
   return monaco;
 }
 

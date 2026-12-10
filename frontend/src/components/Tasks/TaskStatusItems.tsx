@@ -32,10 +32,13 @@ export function TaskStatusItems() {
               const action = running ? useTasks.getState().stop(path, task.name) : useTasks.getState().run(path, task.name);
               void action.catch(() => undefined);
             }}
-            className={cn("flex h-full shrink-0 cursor-pointer items-center gap-1 px-1.5 whitespace-nowrap hover:bg-zinc-800 hover:text-zinc-100", failed ? "text-red-300" : running ? "text-zinc-200" : "text-zinc-400")}
+            className="flex h-full shrink-0 cursor-pointer items-center px-1.5 whitespace-nowrap hover:bg-zinc-800"
           >
-            <span id={`status-task-color-${slug}`} className={cn("size-2 shrink-0 rounded-full", running && "agent-pulse")} style={{ backgroundColor: task.color }} />
-            <span id={`status-task-name-${slug}`} className="max-w-28 truncate">
+            <span
+              id={`status-task-name-${slug}`}
+              className={cn("max-w-28 truncate", failed ? "text-red-300" : running && "agent-pulse")}
+              style={failed ? undefined : { color: task.color }}
+            >
               {task.name}
             </span>
           </button>

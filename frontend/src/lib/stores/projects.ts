@@ -13,6 +13,8 @@ type ProjectsStore = {
   /** Takes the saved list and restores the last active project. */
   hydrate: (projects: Project[]) => void;
   add: (path: string) => Promise<Project>;
+  /** Adds `path` to the list when it is missing, without changing the open project. */
+  ensure: (path: string) => Promise<Project>;
   open: (id: string) => void;
   close: () => void;
   remove: (id: string) => Promise<void>;
@@ -59,6 +61,21 @@ export const useProjects = create<ProjectsStore>((set, get) => ({
     const projects = [...get().projects, project];
     set({ projects, activeId: project.id });
     writeState(ACTIVE_KEY, project.id);
+    await persist(projects);
+    return project;
+  },
+  ensure: async (path) => {
+    const existing = get().projects.find((project) => sameProject(project.path, path));
+    if (existing) return existing;
+    const project: Project = {
+      id: newId("project"),
+      name: fileName(path),
+      path,
+      pinned: false,
+      lastOpenedAt: Date.now(),
+    };
+    const projects = [...get().projects, project];
+    set({ projects });
     await persist(projects);
     return project;
   },

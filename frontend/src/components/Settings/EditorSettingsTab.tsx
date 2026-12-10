@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
 import type { EditorAutoSave, EditorCursorStyle, EditorLineNumbers, EditorSettings, EditorWhitespace } from "../../../../types/git";
 import { DEFAULT_EDITOR_FONT } from "../../lib/monaco/options";
+import { NumberInput } from "../NumberInput";
+import { LanguageServersSection } from "./LanguageServersSection";
 
 type EditorSettingsTabProps = {
   busy: boolean;
@@ -68,20 +70,7 @@ function NumberField({
       <label id={`${id}-label`} htmlFor={id} className={labelClass}>
         {label}
       </label>
-      <input
-        id={id}
-        type="number"
-        value={value}
-        min={min}
-        max={max}
-        step={step}
-        disabled={disabled}
-        onChange={(event) => {
-          const next = Number(event.target.value);
-          if (Number.isFinite(next)) onChange(next);
-        }}
-        className={inputClass}
-      />
+      <NumberInput id={id} value={value} min={min} max={max} step={step} disabled={disabled} onChange={onChange} className={inputClass} />
       {hint ? (
         <p id={`${id}-hint`} className="mt-1 text-[11px] text-zinc-500">
           {hint}
@@ -165,7 +154,7 @@ export function EditorSettingsTab({ busy, value, error, onChange, onReset, onSub
           min={0}
           max={80}
           disabled={busy}
-          hint="Pixels. Zero picks one from the font size."
+          hint="Pixels. Zero uses 1.6 times the font size."
           onChange={(lineHeight) => onChange({ lineHeight })}
         />
         <Toggle id="editor-settings-ligatures" label="Font ligatures" checked={value.ligatures} disabled={busy} onChange={(ligatures) => onChange({ ligatures })} />
@@ -258,6 +247,14 @@ export function EditorSettingsTab({ busy, value, error, onChange, onReset, onSub
         />
         <Toggle id="editor-settings-format" label="Format on save" checked={value.formatOnSave} disabled={busy} onChange={(formatOnSave) => onChange({ formatOnSave })} />
       </Section>
+
+      <LanguageServersSection
+        busy={busy}
+        enabled={value.languageServersEnabled}
+        servers={value.languageServers}
+        onEnabledChange={(languageServersEnabled) => onChange({ languageServersEnabled })}
+        onServersChange={(languageServers) => onChange({ languageServers })}
+      />
 
       <div id="editor-settings-footer" className="flex items-center justify-between">
         <button id="editor-settings-reset" type="button" disabled={busy} onClick={onReset} className="text-xs text-zinc-500 hover:text-zinc-200 disabled:opacity-50">

@@ -1,4 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import type { LspDetection, LspExitEvent, LspLogEvent, LspMessageEvent, LspSession } from "../../../types/git";
 import type {
   BinaryFile,
   FileStat,
@@ -147,4 +149,37 @@ export function stopTask(project: string, name: string) {
 
 export function taskLog(project: string, name: string) {
   return invoke<string[]>("task_log", { project, name });
+}
+
+/** Starts the configured server for a project, or returns the one already running. */
+export function lspStart(project: string, serverId: string) {
+  return invoke<LspSession>("lsp_start", { project, serverId });
+}
+
+export function lspSend(id: number, message: string) {
+  return invoke<void>("lsp_send", { id, message });
+}
+
+export function lspStop(id: number) {
+  return invoke<void>("lsp_stop", { id });
+}
+
+export function lspStopProject(project: string) {
+  return invoke<void>("lsp_stop_project", { project });
+}
+
+export function lspDetect(programs: string[]) {
+  return invoke<LspDetection[]>("lsp_detect", { programs });
+}
+
+export function onLspMessage(handler: (event: LspMessageEvent) => void) {
+  return listen<LspMessageEvent>("lsp-message", (event) => handler(event.payload));
+}
+
+export function onLspLog(handler: (event: LspLogEvent) => void) {
+  return listen<LspLogEvent>("lsp-log", (event) => handler(event.payload));
+}
+
+export function onLspExit(handler: (event: LspExitEvent) => void) {
+  return listen<LspExitEvent>("lsp-exit", (event) => handler(event.payload));
 }

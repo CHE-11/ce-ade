@@ -8,12 +8,14 @@ mod app_settings;
 mod batch;
 mod browser;
 mod browser_mcp;
+mod cli;
 mod dev_feedback;
 mod editor;
 mod files;
 mod fs_edit;
 mod git;
 mod index;
+mod lsp;
 mod project_ade;
 mod task_bridge;
 mod tasks;
@@ -24,7 +26,7 @@ mod watcher;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 use dev_feedback::{dev_feedback_probe, dev_feedback_push};
 
@@ -178,6 +180,20 @@ async fn save_workspace_state(state: serde_json::Value) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn take_cli_open() -> cli::CliOpen {
+    cli::take()
+}
+
+fn reveal_main(app: &tauri::AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let _ = window.show();
+    let _ = window.unminimize();
+    let _ = window.set_focus();
+}
+
+#[tauri::command]
 fn openai_configured(app: tauri::AppHandle) -> bool {
     ai::openai_configured(&app)
 }
@@ -221,8 +237,20 @@ fn agent_advertised_models(
 }
 
 #[tauri::command]
+async fn probe_agent_models(agent: String) -> Result<agents::SessionModelCatalog, String> {
+    tauri::async_runtime::spawn_blocking(move || agents::probe_agent_models(&agent))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 async fn agent_cli_versions(refresh: bool) -> Result<Vec<agent_cli::AgentCliStatus>, String> {
     agent_cli::agent_cli_versions(refresh).await
+}
+
+#[tauri::command]
+async fn agent_cli_auth(agent: String) -> Result<agent_cli::AgentCliAuth, String> {
+    agent_cli::agent_cli_auth(agent).await
 }
 
 #[tauri::command]
@@ -1046,6 +1074,57 @@ async fn terminal_close(id: u64) -> Result<(), String> {
     .await
 }
 
+#[tauri::command]
+async fn lsp_start(
+    app: tauri::AppHandle,
+    project: String,
+    server_id: String,
+) -> Result<lsp::LspSession, String> {
+    blocking(move || {
+        let settings = app_settings::app_settings(&app)?;
+        if !settings.editor.language_servers_enabled {
+            return Err("Language servers are turned off in Settings.".into());
+        }
+        let server = settings
+            .editor
+            .language_servers
+            .iter()
+            .find(|server| server.id == server_id && server.enabled)
+            .cloned()
+            .ok_or_else(|| format!("No language server named {server_id} is turned on."))?;
+        lsp::start(app, &project, &server)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn lsp_send(id: u64, message: String) -> Result<(), String> {
+    blocking(move || lsp::send(id, &message)).await
+}
+
+#[tauri::command]
+async fn lsp_stop(id: u64) -> Result<(), String> {
+    blocking(move || {
+        lsp::stop(id);
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn lsp_stop_project(project: String) -> Result<(), String> {
+    blocking(move || {
+        lsp::stop_project(&project);
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn lsp_detect(programs: Vec<String>) -> Result<Vec<lsp::LspDetection>, String> {
+    blocking(move || Ok(lsp::detect(&programs))).await
+}
+
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ProjectAdeResponse {
@@ -1435,7 +1514,15 @@ pub fn run() {
     #[cfg(all(windows, debug_assertions))]
     separate_dev_instance(&mut context);
 
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+    // Registered first so a second launch exits before the other plugins start.
+    // Its folder arguments are delivered to this window.
+    builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+        cli::accept(&args, Path::new(&cwd));
+        let _ = app.emit("cli-open", ());
+        reveal_main(app);
+    }));
+    builder
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_store::Builder::default().build())
@@ -1443,11 +1530,20 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
+            cli::accept_current();
             let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/icon.png"))?;
             #[cfg(debug_assertions)]
             let icon = dev_taskbar_icon(&icon);
             browser::install(app.handle());
             agents::install_emitter(app.handle().clone());
+            let custom_agents = app_settings::app_settings(app.handle())
+                .map(|settings| settings.agents.custom_agents)
+                .unwrap_or_default();
+            std::thread::spawn(move || {
+                if let Err(error) = agents::sync_custom_agents(&custom_agents) {
+                    eprintln!("ce-ade could not update the acpx agent config: {error}");
+                }
+            });
             if let Some(window) = app.get_webview_window("main") {
                 window.set_icon(icon)?;
                 // Windows debug builds already suffix the configured title in
@@ -1489,13 +1585,16 @@ pub fn run() {
             patch_app_settings,
             workspace_state,
             save_workspace_state,
+            take_cli_open,
             openai_configured,
             ai_settings,
             save_ai_settings,
             list_openai_models,
             list_agent_models,
             agent_advertised_models,
+            probe_agent_models,
             agent_cli_versions,
+            agent_cli_auth,
             discover_repos,
             repo_statuses,
             repo_diff,
@@ -1589,6 +1688,11 @@ pub fn run() {
             terminal_write,
             terminal_resize,
             terminal_close,
+            lsp_start,
+            lsp_send,
+            lsp_stop,
+            lsp_stop_project,
+            lsp_detect,
             project_ade,
             task_run,
             task_stop,
@@ -1629,6 +1733,7 @@ pub fn run() {
                 agents::stop_all();
                 tasks::stop_all();
                 terminal::close_all();
+                lsp::stop_all();
                 #[cfg(debug_assertions)]
                 dev_feedback::clear_port_file();
             }

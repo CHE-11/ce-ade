@@ -60,6 +60,27 @@
   --terminal-line-height: 1;
   --status-bar-text-size: 11px;
   --status-bar-group-gap: 0px;
+  /* Code editor syntax colors. Core hues follow the theme palette; ce-ade.css can override any of them. */
+  --app-syntax-comment: var(--app-zinc-500);
+  --app-syntax-punctuation: oklch(68% 0.02 270);
+  --app-syntax-keyword: var(--app-violet-300);
+  --app-syntax-control: oklch(78% 0.14 340);
+  --app-syntax-function: oklch(80% 0.11 255);
+  --app-syntax-type: oklch(84% 0.1 190);
+  --app-syntax-string: var(--app-emerald-300);
+  --app-syntax-number: oklch(80% 0.13 55);
+  --app-syntax-constant: oklch(80% 0.13 55);
+  --app-syntax-property: oklch(85% 0.06 225);
+  --app-syntax-parameter: oklch(86% 0.09 70);
+  --app-syntax-variable: var(--app-zinc-200);
+  --app-syntax-tag: oklch(74% 0.15 18);
+  --app-syntax-component: oklch(84% 0.1 190);
+  --app-syntax-attribute: oklch(84% 0.11 85);
+  --app-syntax-decorator: oklch(86% 0.13 100);
+  --app-syntax-regexp: oklch(74% 0.15 30);
+  --app-syntax-escape: oklch(82% 0.12 60);
+  --app-syntax-namespace: oklch(82% 0.07 200);
+  --app-syntax-macro: oklch(78% 0.13 320);
   --app-zinc-50: oklch(98.5% 0 none);
   --app-zinc-100: oklch(96.7% 0.001 286.375);
   --app-zinc-200: oklch(92% 0.004 286.32);
@@ -118,6 +139,23 @@
 
 html[data-mode="light"] {
   color-scheme: light;
+  --app-syntax-punctuation: oklch(50% 0.02 270);
+  --app-syntax-control: oklch(52% 0.2 350);
+  --app-syntax-function: oklch(48% 0.17 260);
+  --app-syntax-type: oklch(50% 0.11 195);
+  --app-syntax-string: var(--app-emerald-400);
+  --app-syntax-number: oklch(56% 0.16 50);
+  --app-syntax-constant: oklch(56% 0.16 50);
+  --app-syntax-property: oklch(45% 0.1 240);
+  --app-syntax-parameter: oklch(52% 0.13 60);
+  --app-syntax-tag: oklch(52% 0.19 22);
+  --app-syntax-component: oklch(50% 0.11 195);
+  --app-syntax-attribute: oklch(55% 0.13 75);
+  --app-syntax-decorator: oklch(55% 0.13 95);
+  --app-syntax-regexp: oklch(52% 0.18 30);
+  --app-syntax-escape: oklch(55% 0.15 55);
+  --app-syntax-namespace: oklch(48% 0.09 205);
+  --app-syntax-macro: oklch(50% 0.17 320);
   --tree-folder-0: oklch(46% 0.14 15);
   --tree-folder-1: oklch(46% 0.14 45);
   --tree-folder-2: oklch(44% 0.13 75);
@@ -715,6 +753,47 @@ body.resizing-rows .monaco-editor {
   border-top: 4px solid transparent;
   border-bottom: 4px solid transparent;
   border-left: 5px solid #f85149;
+}
+
+/* Editor pop-ups: rounded, lifted off the text, and in the app's UI font where they show prose. */
+.monaco-editor .suggest-widget,
+.monaco-editor .monaco-hover,
+.monaco-editor .parameter-hints-widget,
+.monaco-editor .find-widget,
+.monaco-editor .rename-box,
+.monaco-editor .peekview-widget {
+  border-radius: 8px;
+  overflow: hidden;
+  box-shadow:
+    0 10px 30px -8px rgb(0 0 0 / 0.45),
+    0 2px 6px -2px rgb(0 0 0 / 0.3);
+}
+
+.monaco-editor .find-widget {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+
+.monaco-editor .suggest-widget .monaco-list .monaco-list-row {
+  border-radius: 4px;
+}
+
+.monaco-editor .monaco-hover .hover-contents:not(.code-hover-contents),
+.monaco-editor .monaco-hover .markdown-hover p,
+.monaco-editor .parameter-hints-widget .docs {
+  font-family: "Segoe UI", ui-sans-serif, system-ui, sans-serif;
+  line-height: 1.5;
+}
+
+.monaco-editor .monaco-hover code,
+.monaco-editor .parameter-hints-widget code {
+  font-family: "JetBrains Mono Variable", "Cascadia Code", Consolas, monospace;
+  font-size: 0.95em;
+}
+
+.monaco-editor .squiggly-error,
+.monaco-editor .squiggly-warning {
+  background-size: 6px 3px;
 }
 
 .checkerboard {

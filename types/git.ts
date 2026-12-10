@@ -254,6 +254,18 @@ export interface SessionModelCatalog {
   models: AdvertisedModel[];
 }
 
+/** `unknown` means ce-ade has no reliable check for that agent; `missing` means the CLI is not on PATH. */
+export type AgentAuthState = "signedIn" | "signedOut" | "missing" | "unknown";
+
+/** Sign-in status reported by an agent's own CLI. `loginCommand` is what to run in a terminal to sign in. */
+export interface AgentCliAuth {
+  agent: string;
+  state: AgentAuthState;
+  installed: string | null;
+  detail: string;
+  loginCommand: string | null;
+}
+
 /** Installed agent CLI. `latest` is set only when a newer release is published. */
 export interface AgentCliStatus {
   agent: string;
@@ -472,6 +484,12 @@ export interface AiCommitDraft {
   include: boolean;
 }
 
+/** Folders passed to `ce-ade <folder>`. `errors` are arguments that are not folders. */
+export interface CliOpen {
+  folders: string[];
+  errors: string[];
+}
+
 /** A folder opened as a project. `id` stays the same when the project is renamed. */
 export interface Project {
   id: string;
@@ -491,7 +509,7 @@ export interface EditorSettings {
   /** Empty uses the app's monospace font. */
   fontFamily: string;
   fontSize: number;
-  /** Zero lets Monaco pick a line height from the font size. */
+  /** Zero uses 1.6 times the font size. */
   lineHeight: number;
   ligatures: boolean;
   tabSize: number;
@@ -508,6 +526,50 @@ export interface EditorSettings {
   /** Milliseconds. Used when `autoSave` is `afterDelay`. */
   autoSaveDelay: number;
   formatOnSave: boolean;
+  languageServersEnabled: boolean;
+  /** Built-in servers missing from a saved list are added back on load. */
+  languageServers: LanguageServerConfig[];
+}
+
+/** A language server the editor starts over stdio for each project. */
+export interface LanguageServerConfig {
+  id: string;
+  label: string;
+  /** Monaco language ids this server handles. */
+  languages: string[];
+  /** Program and arguments. */
+  command: string[];
+  enabled: boolean;
+}
+
+/** A running language server process. */
+export interface LspSession {
+  id: number;
+  serverId: string;
+  command: string;
+}
+
+/** Whether a language server program can be found on PATH. */
+export interface LspDetection {
+  program: string;
+  found: boolean;
+  path: string | null;
+}
+
+export interface LspMessageEvent {
+  id: number;
+  /** One JSON-RPC message. */
+  message: string;
+}
+
+export interface LspLogEvent {
+  id: number;
+  line: string;
+}
+
+export interface LspExitEvent {
+  id: number;
+  code: number | null;
 }
 
 export type AgentPermissionMode = "approve-reads" | "approve-all" | "deny-all" | "policy";
@@ -576,6 +638,10 @@ export interface AgentSettings {
   models: Record<string, string>;
   /** Agent name to default thinking level. A missing agent uses the adapter default. */
   thinking: Record<string, ThinkingMode>;
+  /** Agent name to model ids left out of the composer model picker. */
+  hiddenModels: Record<string, string[]>;
+  /** Agent name to model id to default thinking level. Wins over `thinking` for that model. */
+  modelThinking: Record<string, Record<string, ThinkingMode>>;
   alerts: AgentAlerts;
   /**
    * Agents offered in the editor agent menu.
@@ -620,6 +686,8 @@ export interface AppSettings {
   folderFontColorUnique: boolean;
   /** Draw a vertical line beside the children of an expanded folder. */
   folderIndicator: boolean;
+  /** Expanding a project in the Projects tree collapses every other project. */
+  singleProjectOpen: boolean;
   /** Height of a file row in the explorer sidebar, in pixels. */
   explorerRowHeight: number;
   /** Horizontal inset of a file row in the explorer sidebar, in pixels. */

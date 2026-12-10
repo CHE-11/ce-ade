@@ -15,6 +15,34 @@ function bindProject(path: string) {
   useAgents.getState().setProject(path);
 }
 
+let opening = Promise.resolve();
+
+/** Adds the folders to this window. The last one becomes the current project unless unsaved work stays put. */
+export function openCommandFolders(folders: string[]) {
+  if (folders.length === 0) return opening;
+  const run = opening.then(() => openCommandFoldersNow(folders));
+  opening = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
+async function openCommandFoldersNow(folders: string[]) {
+  const last = folders[folders.length - 1];
+  if (!last) return;
+  for (const path of folders.slice(0, -1)) {
+    await useProjects.getState().ensure(path);
+  }
+  const state = useProjects.getState();
+  const existing = state.projects.find((project) => sameProject(project.path, last));
+  if ((!existing || existing.id !== state.activeId) && !(await confirmLeaveProject())) {
+    await useProjects.getState().ensure(last);
+    return;
+  }
+  await useProjects.getState().add(last);
+}
+
 /** Opens a saved project. Returns false when unsaved work keeps the current one open. */
 export async function openSavedProject(id: string) {
   const project = useProjects.getState().projects.find((item) => item.id === id);

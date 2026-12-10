@@ -21,6 +21,8 @@ type AppSettingsTabProps = {
   onRevealExe: () => void;
   onCheckForUpdates: () => void;
   checkingUpdates: boolean;
+  singleProjectOpen: boolean;
+  onSingleProjectOpenChange: (singleProjectOpen: boolean) => void;
   onSubmit: () => void;
 };
 
@@ -39,6 +41,8 @@ export function AppSettingsTab({
   onRevealExe,
   onCheckForUpdates,
   checkingUpdates,
+  singleProjectOpen,
+  onSingleProjectOpenChange,
   onSubmit,
 }: AppSettingsTabProps) {
   const activeFolder = folder.trim() || defaultFolder;
@@ -158,6 +162,20 @@ export function AppSettingsTab({
           <p id="app-settings-folder-file" className="mt-2 truncate font-mono text-xs text-zinc-500" title={settingsFile || undefined}>
             {settingsFile ? `Settings file: ${settingsFile}` : "Settings file: ~/.ce-ade/ce-ade.json"}
           </p>
+        </SettingsSection>
+
+        <SettingsSection id="app-settings-projects" title="Projects">
+          <label id="app-settings-single-project-label" htmlFor="app-settings-single-project" className="flex cursor-pointer items-start gap-2 text-sm text-zinc-200">
+            <input
+              id="app-settings-single-project"
+              type="checkbox"
+              checked={singleProjectOpen}
+              disabled={busy}
+              onChange={(event) => onSingleProjectOpenChange(event.target.checked)}
+              className="mt-0.5 size-4 shrink-0 accent-sky-500"
+            />
+            <span id="app-settings-single-project-text">Keep one project open at a time. Opening a project in the Projects tree collapses the others.</span>
+          </label>
         </SettingsSection>
       </form>
       {warning ? (

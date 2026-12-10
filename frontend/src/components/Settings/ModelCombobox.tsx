@@ -124,7 +124,7 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
         <span id={`${id}-label`} className={cn("min-w-0 truncate", compact ? "" : "flex-1 text-zinc-100")}>
           {selected ? selected.name : value ? value : loading ? "Loading models…" : compact ? "Default model" : "Default"}
         </span>
-        {!compact && selected ? <Price id={id} model={selected} /> : null}
+        {!compact && selected ? <ModelPrice id={id} model={selected} /> : null}
       </button>
       {open
         ? createPortal(
@@ -188,7 +188,7 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
                             {model.id}
                           </span>
                         </span>
-                        <Price id={`${id}-option-${index}`} model={model} />
+                        <ModelPrice id={`${id}-option-${index}`} model={model} />
                       </button>
                     </li>
                   );
@@ -223,7 +223,7 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
   );
 }
 
-function Price({ id, model }: { id: string; model: AgentModelQuote }) {
+export function ModelPrice({ id, model }: { id: string; model: AgentModelQuote }) {
   if (!Number.isFinite(model.inputPerMillion) || !Number.isFinite(model.outputPerMillion)) return null;
   const tone = TONE[priceTone(model.outputPerMillion)];
   return (

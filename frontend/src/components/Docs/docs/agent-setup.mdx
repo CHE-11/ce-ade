@@ -1,0 +1,227 @@
+---
+title: Agent setup
+order: 2
+---
+
+# Agent setup
+
+ce-ade does not talk to model providers itself. It runs [acpx](https://acpx.sh), and acpx starts the agent's own CLI in the project folder. Each agent signs in through that CLI and keeps its own keys and subscription. ce-ade never stores them.
+
+Setting up an agent takes three steps: install acpx once, install and sign in to the agent's CLI, then turn the agent on in **Settings → Agents**.
+
+## Install acpx
+
+acpx needs Node.js 20 or later. Install it globally:
+
+```powershell
+npm install -g acpx@latest
+```
+
+If acpx is not on your PATH, ce-ade runs `npx -y acpx@latest` instead. That works, but every launch checks npm first, so a global install starts faster.
+
+The **acpx** box at the top of **Settings → Agents** shows what ce-ade found: the acpx version, the Node.js version, and the path it runs. Press **Check again** after you install or update it.
+
+Some agents run through an adapter package, such as `codex-acp` or `claude-agent-acp`. acpx downloads those with `npx` on first use, so the first turn with a new agent can take longer.
+
+## Turn an agent on
+
+1. Install the agent's CLI and sign in. Each agent's section below lists the commands.
+2. Open **Settings → Agents**. In **Providers/Models**, tick the agent in the left list to show it in the editor's agent menu. Drag the handle to change its place in the menu.
+3. Under **Defaults**, choose a **Default agent**. The box under it checks that agent's CLI and shows one of these states:
+   - **Signed in**: ready to use.
+   - **Not signed in**: run the command it shows in a terminal, then press **Check**.
+   - **CLI not found**: the program is not on your PATH. Install it, then restart ce-ade so it picks up the new PATH.
+   - **Can't confirm**: ce-ade has no reliable sign-in check for this agent. Send a test prompt to find out.
+4. Save, open the agent panel, and start a chat.
+
+The small line under each agent's name in **Providers/Models** shows its installed CLI version. When a newer release is published, it shows the new version in amber after an arrow.
+
+## Built-in agents
+
+| Agent | Install | Sign in |
+| --- | --- | --- |
+| Codex | `npm install -g @openai/codex` | `codex login` |
+| Claude Code | `npm install -g @anthropic-ai/claude-code` | `claude auth login` |
+| Gemini CLI | `npm install -g @google/gemini-cli` | Run `gemini` and sign in with Google |
+| GitHub Copilot | `npm install -g @github/copilot` | Run `copilot`, then `/login` |
+| Cursor | [cursor.com/cli](https://cursor.com/cli) | `cursor-agent login` |
+| OpenCode | `npm install -g @opencode/cli` | `opencode auth login` |
+| Pi | `npm install -g @mariozechner/pi-coding-agent` | Follow Pi's own setup |
+| OpenClaw | `npm install -g openclaw` | Follow OpenClaw's own setup |
+| Antigravity | Google's Antigravity CLI (`agy`) | `agy acp --login` |
+
+### Codex
+
+```powershell
+npm install -g @openai/codex
+codex login
+```
+
+Sign in with your ChatGPT account or an OpenAI API key. ce-ade checks the result with `codex login status`. acpx starts Codex through the `@agentclientprotocol/codex-acp` adapter.
+
+Codex reports its models and reasoning levels once a chat starts. A thinking level the current model does not offer is skipped, so the turn still runs.
+
+### Claude Code
+
+```powershell
+npm install -g @anthropic-ai/claude-code
+claude auth login
+```
+
+Sign in with a Claude subscription or an Anthropic Console account. You can also set `ANTHROPIC_API_KEY` in your environment instead. The sign-in box shows the account email and plan when Claude reports them. acpx starts Claude through the `@agentclientprotocol/claude-agent-acp` adapter, and on Windows it finds `claude.exe` on your PATH.
+
+### Gemini CLI
+
+```powershell
+npm install -g @google/gemini-cli
+gemini
+```
+
+The first run asks how to sign in. Choose **Sign in with Google** to use your Google account. Any of these also work without the browser sign-in:
+
+- `GEMINI_API_KEY` or `GOOGLE_API_KEY` in your environment
+- `GOOGLE_GENAI_USE_VERTEXAI=true` with your Vertex AI project settings
+
+acpx starts it with `gemini --acp`.
+
+### GitHub Copilot
+
+```powershell
+npm install -g @github/copilot
+copilot
+```
+
+Type `/login` in the Copilot prompt and finish the browser sign-in. Your GitHub account needs a Copilot plan. A token in `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, or `GITHUB_TOKEN` also works. acpx starts it with `copilot --acp --stdio`.
+
+### Cursor
+
+Install the Cursor CLI from [cursor.com/cli](https://cursor.com/cli), then sign in:
+
+```powershell
+cursor-agent login
+```
+
+Setting `CURSOR_API_KEY` in your environment also works. ce-ade looks for `cursor-agent` first, then `agent`. acpx starts it with `cursor-agent acp`.
+
+### OpenCode
+
+```powershell
+npm install -g @opencode/cli
+opencode auth login
+```
+
+`opencode auth login` saves a provider sign-in, such as OpenAI, Anthropic, or GitHub Copilot. OpenCode can also use provider API keys from your environment. OpenCode 2 keeps its sign-ins in its own database, so the sign-in box can show **Can't confirm** even though the agent works.
+
+acpx's own `opencode` profile downloads a separate copy with `npx opencode-ai`. That copy can be an older release that does not see the providers you signed in to, so only OpenCode's free `opencode/…` models show up. When `opencode` is on your PATH, ce-ade writes an `opencode` entry into `~/.acpx/config.json` that runs your installed CLI with `opencode acp` instead. Restart ce-ade after you install or move OpenCode.
+
+The model picker only lists models a chat has reported. After switching to the installed CLI, start a new OpenCode chat so it reports the full list, then press **Refresh** in **Providers/Models**.
+
+### Pi
+
+```powershell
+npm install -g @mariozechner/pi-coding-agent
+```
+
+acpx runs Pi through the `pi-acp` adapter. ce-ade cannot check Pi's sign-in. Set up its provider by following the [Pi guide](https://github.com/openclaw/acpx/blob/main/agents/Pi.md), then send a test prompt from the **ACPX Test** panel.
+
+### OpenClaw
+
+```powershell
+npm install -g openclaw
+```
+
+acpx starts it with `openclaw acp`. Follow the [OpenClaw guide](https://github.com/openclaw/acpx/blob/main/agents/OpenClaw.md) for its account and gateway setup. ce-ade cannot check its sign-in.
+
+### Antigravity
+
+Antigravity runs on the Antigravity CLI, `agy`, and uses your Antigravity subscription. Install the CLI from Google, then sign in once:
+
+```powershell
+agy acp --login
+```
+
+Running `agy` on its own and signing in with Google also works. ce-ade checks sign-in with `agy usage`.
+
+On Windows the installer puts `agy.exe` in `%LOCALAPPDATA%\agy\bin` without adding that folder to PATH. ce-ade still finds it there.
+
+acpx's own `antigravity` profile launches a separate Google ACP runtime, `agy_acp_server`. ce-ade uses the CLI you already have instead. On startup, and whenever you save settings, ce-ade writes this entry into `~/.acpx/config.json`:
+
+```json
+{
+  "agents": {
+    "antigravity": {
+      "argv": ["C:\\Users\\you\\AppData\\Local\\agy\\bin\\agy.exe", "acp"]
+    }
+  }
+}
+```
+
+ce-ade leaves that entry alone in two cases: you wrote your own `antigravity` entry, or `agy_acp_server` is on your PATH. Restart ce-ade after you install `agy` so it writes the entry.
+
+Antigravity may ask a question with fixed answers partway through a turn. acpx cancels these questions and reports that an answer is needed, even with **Allow all**. Continue that conversation in `agy` itself.
+
+## Models and thinking
+
+Click an agent in **Providers/Models** to list its models on the right. Each model row has:
+
+- **Show**: whether the composer's model picker offers the model. The model a chat is using stays in the picker even when hidden.
+- **Default**: the model a chat starts with. **Let the agent decide** leaves the choice to the agent.
+- **Thinking**: the model's default thinking level. **Default** falls back to the level on the **Let the agent decide** row, and an empty level there leaves thinking to the agent.
+
+Before an agent has run a chat, the list shows models from [models.dev](https://models.dev) for Codex, Claude, Gemini, Copilot, and OpenCode, with prices in USD per million tokens, input / output. Green is cheapest and rose is most expensive. Other agents accept a typed model id. Once a chat reports the models the agent can use, only those are listed, and a saved model the agent does not offer is marked unavailable. **Refresh** reloads the catalog, the reported models, and the CLI versions.
+
+The thinking chip in the composer changes the level for the current chat only. Picking another model resets it to that model's default.
+
+The thinking level is sent before each turn, but only when the agent advertises that setting and that value. Codex and Claude call the setting `reasoning_effort`, and Antigravity calls it `thought_level`. An agent that offers neither ignores the level.
+
+## Permissions
+
+**Settings → Agents → Permissions** decides what happens when the agent asks to use a tool.
+
+- **Ask for edits**: reads and searches run. Edits and commands are denied, and the transcript offers **Allow and retry**.
+- **Allow all**: the agent edits files and runs commands without asking. Use it with a clean git tree.
+- **Read only**: every tool request is denied.
+- **Custom policy**: the JSON policy decides each request.
+
+```json
+{
+  "defaultAction": "escalate",
+  "autoApprove": ["read", "search"],
+  "autoDeny": ["delete"]
+}
+```
+
+`autoApprove`, `autoDeny`, and `escalate` list tool kinds or titles. `autoDeny` wins over `autoApprove`. `defaultAction` (`approve`, `deny`, or `escalate`) covers everything else. An escalated request is denied, and the transcript offers **Allow and retry**.
+
+The chips under the chat composer also set the permission mode.
+
+## Custom agents
+
+Any program that speaks the Agent Client Protocol over stdio can be added under **Settings → Agents → Custom agents**.
+
+- **Name** is what acpx calls the agent. It uses lowercase letters, numbers, dots, dashes, or underscores, and cannot reuse a built-in name.
+- **Label** is the text shown in the agent picker.
+- **Command** is the full command line. Quote any part that contains spaces.
+
+```text
+node "C:\agents\my agent\server.js" --acp
+```
+
+Saving writes each one to `~/.acpx/config.json` as `agents.<name>.argv` and keeps every other acpx setting in that file. You can add up to 20. A custom agent shows up in **Providers/Models** like a built-in one.
+
+## Turn timeout and alerts
+
+**Turn timeout (seconds)** under **Defaults** stops a turn that runs too long. `0` lets a turn run until the agent finishes.
+
+**Alerts** plays a sound and shows a Windows notification when a turn finishes, needs a permission answer, fails, or is cancelled. By default they only fire when the window is in the background or the chat is not on screen. Press **Test notification** to check that Windows allows them. If Windows blocks them, allow ce-ade under **Settings → System → Notifications** in Windows.
+
+## Troubleshooting
+
+- **The agent is missing from the menu.** Tick it in **Settings → Agents → Providers/Models**.
+- **CLI not found after installing.** ce-ade reads PATH when it starts. Restart ce-ade, then press **Check**.
+- **Not signed in.** Run the command shown in the sign-in box, then press **Check**.
+- **Can't confirm.** Open the **ACPX Test** panel and send a short prompt. A reply means the agent works.
+- **A chat fails right away.** Open the **Agent log** tab in the bottom panel. It shows every acpx command ce-ade ran and the agent's error output. The **ACPX Test** panel can run the same command so you can compare.
+- **The first turn is slow.** acpx is downloading the agent's adapter with `npx`. Later turns reuse it.
+- **A model is rejected.** Pick one the agent reported, or choose **Default**.
+- **New MCP servers or settings are not picked up.** Close the agent session and start a new one. See [MCP](mcp.mdx).

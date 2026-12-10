@@ -1,5 +1,5 @@
 import { Check, ChevronDown, Eraser, Loader2, MessageSquarePlus, RefreshCw, ScrollText, Sparkles, Trash2, X } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { BUILTIN_AGENTS, selectableAgents } from "../../lib/agent-models";
 import { chatLabel } from "../../lib/agent-summary";
 import { AgentBrandIcon, hasAgentBrand } from "./AgentBrandIcon";
@@ -332,6 +332,18 @@ function ChatBody({
   onRetry: (text: string, policyOverride: string | null, context: Extract<TranscriptItem, { kind: "user" }>["context"], media: Extract<TranscriptItem, { kind: "user" }>["media"]) => void;
 }) {
   const sid = (id: string) => (scope ? `${scope}-${id}` : id);
+  // Streamed output renders at low priority so keystrokes in the composer are never queued behind the transcript.
+  const deferredSession = useDeferredValue(session);
+  const transcriptSession = deferredSession?.key === session?.key ? deferredSession : session;
+  const transcriptLogs = useDeferredValue(logs);
+  const retryRef = useRef(onRetry);
+  const openDiffRef = useRef(onOpenDiff);
+  useLayoutEffect(() => {
+    retryRef.current = onRetry;
+    openDiffRef.current = onOpenDiff;
+  });
+  const retry = useCallback<typeof onRetry>((...args) => retryRef.current(...args), []);
+  const openDiff = useCallback((path: string) => openDiffRef.current(path), []);
   return (
     <>
       <RuntimeNotice scope={scope} onOpenSettings={onOpenSettings} />
@@ -342,8 +354,8 @@ function ChatBody({
           </span>
         </div>
       ) : null}
-      {session ? (
-        <AgentTranscript scope={scope} session={session} project={project} logs={logs} onRetry={onRetry} onOpenDiff={onOpenDiff} />
+      {transcriptSession ? (
+        <AgentTranscript scope={scope} session={transcriptSession} project={project} logs={transcriptLogs} onRetry={retry} onOpenDiff={openDiff} />
       ) : (
         <div id={sid("agent-transcript-placeholder")} className="flex-1" />
       )}

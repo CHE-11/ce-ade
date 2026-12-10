@@ -1,19 +1,20 @@
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { ArrowUp, Bot, Brain, Bug, Check, Film, GripVertical, Library, ListPlus, ListTree, MessageCircle, MousePointerClick, Paperclip, Pencil, Shield, Square, Users, X } from "lucide-react";
+import { ArrowUp, Bot, Brain, Bug, Check, Film, GripVertical, Library, ListPlus, ListTree, Loader2, MessageCircle, MousePointerClick, Paperclip, Pencil, Shield, Square, Users, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import type { AgentModelQuote, AgentPermissionMode, SessionModelCatalog, ThinkingMode } from "../../../../types/git";
 import type { MentionHit } from "../../../../types/workbench";
 import { clipboardMediaFiles, mediaFromFile, mediaFromPath, mediaInfo, pickMediaPaths } from "../../lib/agent-media";
-import { advertisedModelsFor, isThinkingLevel, quotesForAdvertised, THINKING_LEVELS } from "../../lib/agent-models";
+import { advertisedModelsFor, defaultThinking, quotesForAdvertised, THINKING_LEVELS } from "../../lib/agent-models";
 import { filterSlashCommands, slashCommands, type SlashCommand } from "../../lib/agent-slash";
 import { nextWorkMode, WORK_MODES, type WorkModeId } from "../../lib/agent-work-modes";
 import { cn } from "../../lib/cn";
 import { agentAdvertisedModels, listAgentModels } from "../../lib/git-client";
-import { fileName, joinPath } from "../../lib/paths";
+import { fileName, joinPath, projectKey } from "../../lib/paths";
 import { useAgents, type SessionState } from "../../lib/stores/agents";
 import { useLayout } from "../../lib/stores/layout";
 import { useSentSkillCount, useSkills } from "../../lib/stores/skills";
 import { useEditor } from "../../lib/stores/editor";
+import { indexingLabel, useProjectIndex } from "../../lib/stores/project-index";
 import { useTabDrag } from "../../lib/tab-drag";
 import { useSettings } from "../../lib/stores/settings";
 import { domId } from "../../lib/tree";
@@ -87,6 +88,9 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
   const target = session ? { agent: session.agent, session: session.name } : undefined;
   const agentSettings = useSettings((state) => state.agents);
   const recent = useEditor((state) => state.recent);
+  const indexStatus = useProjectIndex((state) => state.status);
+  const indexForProject = project && indexStatus?.project === projectKey(project) ? indexStatus : null;
+  const indexReady = Boolean(indexForProject?.ready);
   const running = Boolean(session?.running);
   const permission = PERMISSIONS.find((item) => item.mode === agentSettings.permissionMode) ?? PERMISSIONS[0];
   const model = agentSettings.models[agent] ?? "";
@@ -94,15 +98,27 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
     () => (advertised == null ? null : advertisedModelsFor(advertised, agent, session ? { name: session.name, cwd: project } : undefined)),
     [advertised, agent, session?.name, project],
   );
-  const catalog = modelsLoading ? [] : quotesForAdvertised(quotes, accessible);
+  const hiddenModels = agentSettings.hiddenModels?.[agent];
+  const catalog = useMemo(() => {
+    if (modelsLoading) return [];
+    const offered = quotesForAdvertised(quotes, accessible);
+    if (!hiddenModels?.length) return offered;
+    const hidden = new Set(hiddenModels);
+    return offered.filter((item) => item.id === model || !hidden.has(item.id));
+  }, [modelsLoading, quotes, accessible, hiddenModels, model]);
   const modelUnavailable = Boolean(model && accessible && !accessible.some((item) => item.id === model));
-  const thinkingValue = agentSettings.thinking?.[agent] ?? "";
-  const thinking = isThinkingLevel(thinkingValue) ? THINKING_LEVELS.find((level) => level.id === thinkingValue) : undefined;
+  const savedThinking = defaultThinking(agentSettings, agent, model);
+  const savedThinkingLevel = savedThinking ? THINKING_LEVELS.find((level) => level.id === savedThinking) : undefined;
+  const thinkingOverride = session?.thinking ?? null;
+  const thinkingValue = thinkingOverride ?? savedThinking;
+  const thinking = thinkingValue ? THINKING_LEVELS.find((level) => level.id === thinkingValue) : undefined;
   const workMode = useAgents((state) => state.workMode);
   const sentSkills = useSentSkillCount();
   const projectSkills = useSkills((state) => state.projectSkills);
   const alwaysSkills = useSkills((state) => state.always);
-  const slashHits = slash ? filterSlashCommands(slashCommands([...projectSkills, ...alwaysSkills]), slash.query) : [];
+  const allSlashCommands = useMemo(() => slashCommands([...projectSkills, ...alwaysSkills]), [projectSkills, alwaysSkills]);
+  const slashQuery = slash?.query ?? null;
+  const slashHits = useMemo(() => (slashQuery == null ? [] : filterSlashCommands(allSlashCommands, slashQuery)), [allSlashCommands, slashQuery]);
   const work = WORK_MODES.find((item) => item.id === workMode) ?? WORK_MODES[1];
   const tabOver = useTabDrag()?.composerId === sid("agent-composer");
 
@@ -214,15 +230,17 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
     };
   }, [scope]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const area = textareaRef.current;
     if (!area) return;
+    const scrollTop = area.scrollTop;
     area.style.height = "auto";
     area.style.height = `${Math.min(240, area.scrollHeight)}px`;
+    area.scrollTop = scrollTop;
   }, [text]);
 
   useEffect(() => {
-    if (!mention || !project) {
+    if (!mention || !project || !indexReady) {
       setHits([]);
       return;
     }
@@ -243,7 +261,7 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [mention, project, recent]);
+  }, [mention, project, recent, indexReady]);
 
   const updateMention = (value: string, caret: number) => {
     const before = value.slice(0, caret);
@@ -366,12 +384,8 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
     setMenu(null);
   };
 
-  const setThinking = (level: ThinkingMode | "") => {
-    const settings = useSettings.getState().agents;
-    const next = { ...(settings.thinking ?? {}) };
-    if (level) next[agent] = level;
-    else delete next[agent];
-    void useSettings.getState().saveAgents({ ...settings, thinking: next });
+  const setThinking = (level: ThinkingMode | null) => {
+    useAgents.getState().setThinking(level, target);
     setMenu(null);
   };
 
@@ -471,7 +485,8 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
           }}
           onKeyDown={(event) => {
             const mentionOpen = Boolean(mention && hits.length > 0);
-            const slashOpen = Boolean(slash && slashHits.length > 0 && !mentionOpen);
+            const indexingMention = Boolean(mention && !indexReady);
+            const slashOpen = Boolean(slash && slashHits.length > 0 && !mentionOpen && !indexingMention);
             if (mentionOpen || slashOpen) {
               const count = mentionOpen ? hits.length : slashHits.length;
               if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -492,6 +507,11 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
                 return;
               }
             }
+            if (indexingMention && event.key === "Escape") {
+              event.preventDefault();
+              setMention(null);
+              return;
+            }
             if (event.key === "Tab" && event.shiftKey && !mentionOpen && !slashOpen) {
               event.preventDefault();
               useAgents.getState().setWorkMode(nextWorkMode(useAgents.getState().workMode).id);
@@ -510,38 +530,15 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
           }}
           className="block max-h-60 min-h-[44px] w-full resize-none bg-transparent px-2.5 py-2 text-[13px] text-zinc-100 outline-none placeholder:text-zinc-600 disabled:opacity-50"
         />
-        {mention && hits.length > 0 ? (
-          <div id={sid("agent-mentions")} className="absolute right-0 bottom-full left-0 z-30 mb-1 max-h-56 overflow-auto rounded-md border border-zinc-700 bg-zinc-900 shadow-2xl">
-            {mention.foldersOnly ? (
-              <div id={sid("agent-mentions-folders")} className="border-b border-zinc-800 px-2 py-1 text-[10px] tracking-wide text-zinc-500 uppercase">
-                Folders
-              </div>
-            ) : null}
-            <ul id={sid("agent-mentions-list")} role="listbox" className="py-1">
-              {hits.map((hit, index) => (
-                <li
-                  id={domId("agent-mention", `${hit.folder ? "folder" : "file"}:${hit.path}`)}
-                  key={`${hit.folder ? "folder" : "file"}:${hit.path}`}
-                  role="option"
-                  aria-selected={index === selected}
-                  onMouseDown={(event) => {
-                    event.preventDefault();
-                    pickMention(hit);
-                  }}
-                  className={cn("flex cursor-pointer items-center gap-2 px-2 py-1 text-xs", index === selected ? "bg-sky-500/20 text-zinc-100" : "text-zinc-300")}
-                >
-                  <FileIcon id={domId("agent-mention-icon", `${hit.folder ? "folder" : "file"}:${hit.path}`)} path={hit.path} folder={hit.folder} size={12} />
-                  <span id={domId("agent-mention-name", `${hit.folder ? "folder" : "file"}:${hit.path}`)} className="shrink-0">
-                    {fileName(hit.path)}
-                    {hit.folder ? "/" : ""}
-                  </span>
-                  <span id={domId("agent-mention-path", `${hit.folder ? "folder" : "file"}:${hit.path}`)} className="truncate text-zinc-500">
-                    {hit.folder ? `${hit.path}/` : hit.path}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </div>
+        {mention && (hits.length > 0 || !indexReady) ? (
+          <MentionPopover
+            id={sid("agent-mentions")}
+            indexing={indexReady ? null : indexingLabel(indexForProject)}
+            foldersOnly={mention.foldersOnly}
+            hits={hits}
+            selected={selected}
+            onPick={pickMention}
+          />
         ) : null}
         {slash && slashHits.length > 0 && !mention ? (
           <div id={sid("agent-slash")} className="absolute right-0 bottom-full left-0 z-20 mb-1 max-h-56 overflow-auto rounded-md border border-zinc-700 bg-zinc-900 shadow-2xl">
@@ -606,7 +603,13 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
           <button
             id={sid("agent-thinking")}
             type="button"
-            title={thinking ? `${thinking.label} thinking for ${agent}` : `Default thinking for ${agent}`}
+            title={
+              thinkingOverride
+                ? `${thinking?.label} thinking for this chat. Changing the model resets it.`
+                : thinking
+                  ? `${thinking.label} thinking, the saved default for this model`
+                  : `Thinking is left to ${agent}`
+            }
             onClick={(event) => {
               const rect = event.currentTarget.getBoundingClientRect();
               setMenu({ kind: "thinking", x: rect.left, y: rect.top, right: rect.right });
@@ -700,16 +703,16 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
         <ContextMenu id={sid("agent-thinking-menu")} label="Thinking" x={menu.x} y={menu.y} anchorRight={menu.right} above onClose={() => setMenu(null)}>
           <ContextMenuItem
             id={sid("agent-thinking-default")}
-            icon={<Brain className={thinking ? undefined : "text-sky-400"} />}
-            label="Default"
-            title="Leave the thinking level to the agent."
-            onClick={() => setThinking("")}
+            icon={<Brain className={thinkingOverride ? undefined : "text-sky-400"} />}
+            label={savedThinkingLevel ? `Default (${savedThinkingLevel.label})` : "Default"}
+            title={savedThinkingLevel ? `Use ${savedThinkingLevel.label}, the saved default for this model.` : "Leave the thinking level to the agent."}
+            onClick={() => setThinking(null)}
           />
           {THINKING_LEVELS.map((level) => (
             <ContextMenuItem
               id={sid(`agent-thinking-${level.id}`)}
               key={level.id}
-              icon={<Brain id={sid(`agent-thinking-${level.id}-glyph`)} className={level.id === thinking?.id ? "text-sky-400" : undefined} />}
+              icon={<Brain id={sid(`agent-thinking-${level.id}-glyph`)} className={level.id === thinkingOverride ? "text-sky-400" : undefined} />}
               label={level.label}
               onClick={() => setThinking(level.id)}
             />
@@ -733,6 +736,66 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
           ))}
         </ContextMenu>
       ) : null}
+    </div>
+  );
+}
+
+function MentionPopover({
+  id,
+  indexing,
+  foldersOnly,
+  hits,
+  selected,
+  onPick,
+}: {
+  id: string;
+  /** Shown in place of results while this project's file index is still walking. */
+  indexing: string | null;
+  foldersOnly: boolean;
+  hits: MentionHit[];
+  selected: number;
+  onPick: (hit: MentionHit) => void;
+}) {
+  return (
+    <div id={id} className="absolute right-0 bottom-full left-0 z-30 mb-1 max-h-56 overflow-auto rounded-md border border-zinc-700 bg-zinc-900 shadow-2xl">
+      {indexing ? (
+        <div id={`${id}-indexing`} className="flex items-center gap-2 px-2 py-2 text-xs text-zinc-400">
+          <Loader2 id={`${id}-indexing-icon`} size={12} className="shrink-0 animate-spin" />
+          <span id={`${id}-indexing-label`}>{indexing}</span>
+        </div>
+      ) : (
+        <>
+          {foldersOnly ? (
+            <div id={`${id}-folders`} className="border-b border-zinc-800 px-2 py-1 text-[10px] tracking-wide text-zinc-500 uppercase">
+              Folders
+            </div>
+          ) : null}
+          <ul id={`${id}-list`} role="listbox" className="py-1">
+            {hits.map((hit, index) => (
+              <li
+                id={domId("agent-mention", `${hit.folder ? "folder" : "file"}:${hit.path}`)}
+                key={`${hit.folder ? "folder" : "file"}:${hit.path}`}
+                role="option"
+                aria-selected={index === selected}
+                onMouseDown={(event) => {
+                  event.preventDefault();
+                  onPick(hit);
+                }}
+                className={cn("flex cursor-pointer items-center gap-2 px-2 py-1 text-xs", index === selected ? "bg-sky-500/20 text-zinc-100" : "text-zinc-300")}
+              >
+                <FileIcon id={domId("agent-mention-icon", `${hit.folder ? "folder" : "file"}:${hit.path}`)} path={hit.path} folder={hit.folder} size={12} />
+                <span id={domId("agent-mention-name", `${hit.folder ? "folder" : "file"}:${hit.path}`)} className="shrink-0">
+                  {fileName(hit.path)}
+                  {hit.folder ? "/" : ""}
+                </span>
+                <span id={domId("agent-mention-path", `${hit.folder ? "folder" : "file"}:${hit.path}`)} className="truncate text-zinc-500">
+                  {hit.folder ? `${hit.path}/` : hit.path}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
     </div>
   );
 }

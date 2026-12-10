@@ -1,4 +1,4 @@
-import { X} from "lucide-react";
+import { X } from "lucide-react";
 import type { BatchProgress } from "../../../../types/git";
 import { cn } from "../../lib/cn";
 import { useLayout, type BottomTab } from "../../lib/stores/layout";

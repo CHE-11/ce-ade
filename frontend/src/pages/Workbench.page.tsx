@@ -37,6 +37,7 @@ import { watchMonacoTheme } from "../lib/monaco/theme";
 import { projectKey, repoForPath, sameProject } from "../lib/paths";
 import { useRailDragActive } from "../lib/rail-drag";
 import { startAgentEventPump, useActiveSession, useAgents } from "../lib/stores/agents";
+import { useProjectIndex } from "../lib/stores/project-index";
 import { startTaskPump, useTasks } from "../lib/stores/tasks";
 import { activeTabOf, dirtyPaths, tabTitle, useEditor } from "../lib/stores/editor";
 import { LAYOUT_LIMITS, useLayout } from "../lib/stores/layout";
@@ -44,6 +45,8 @@ import { useSkills } from "../lib/stores/skills";
 import { useActiveProject, useProjects } from "../lib/stores/projects";
 import { useSettings } from "../lib/stores/settings";
 import { useTerminals } from "../lib/stores/terminals";
+import { takeCliOpen } from "../lib/git-client";
+import { openCommandFolders } from "../lib/open-project";
 import { messageOf } from "../lib/tree";
 import { useAppUpdate } from "../lib/use-app-update";
 import { useGitUi } from "../lib/use-git-ui";
@@ -107,7 +110,8 @@ export function WorkbenchPage() {
   const agentSession = useActiveSession();
   const runtimeReady = useAgents((state) => state.runtime?.ready ?? false);
   const terminalCount = useTerminals((state) => state.terminals.length);
-  const [index, setIndex] = useState<IndexStatus | null>(null);
+  const index = useProjectIndex((state) => state.status);
+  const setIndex = useProjectIndex((state) => state.setStatus);
   const [gitToken, setGitToken] = useState("0");
   const [quick, setQuick] = useState<QuickOpenState>({ open: false, initial: "", nonce: 0, picker: null });
   const [explorerReveal, setExplorerReveal] = useState<{ path: string; nonce: number } | null>(null);
@@ -140,6 +144,40 @@ export function WorkbenchPage() {
 
   const workspaceRef = useRef(workspace);
   workspaceRef.current = workspace;
+
+  useEffect(() => {
+    if (!boot.ready) return;
+    let cancel = false;
+    let unlisten: (() => void) | null = null;
+    const apply = async () => {
+      const request = await takeCliOpen();
+      if (cancel) return;
+      if (request.errors.length > 0) workspaceRef.current.reportError(request.errors.join(" "));
+      try {
+        await openCommandFolders(request.folders);
+      } catch (caught) {
+        if (!cancel) workspaceRef.current.reportError(messageOf(caught));
+      }
+    };
+    void listen("cli-open", () => {
+      void apply();
+    })
+      .then((stop) => {
+        if (cancel) stop();
+        else {
+          unlisten = stop;
+          void apply();
+        }
+      })
+      .catch((caught) => {
+        if (!cancel) workspaceRef.current.reportError(messageOf(caught));
+        void apply();
+      });
+    return () => {
+      cancel = true;
+      unlisten?.();
+    };
+  }, [boot.ready]);
 
   useEffect(() => {
     const appWindow = getCurrentWindow();

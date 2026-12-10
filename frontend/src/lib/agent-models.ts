@@ -1,4 +1,4 @@
-import type { AdvertisedModel, AgentModelQuote, SessionModelCatalog, ThinkingMode } from "../../../types/git";
+import type { AdvertisedModel, AgentModelQuote, AgentSettings, SessionModelCatalog, ThinkingMode } from "../../../types/git";
 
 export const THINKING_LEVELS: { id: ThinkingMode; label: string }[] = [
   { id: "none", label: "None" },
@@ -16,8 +16,17 @@ export function isThinkingLevel(value: string): value is ThinkingMode {
   return THINKING_IDS.has(value);
 }
 
+/** The model's saved level, then the agent's. `null` leaves thinking to the agent. */
+export function defaultThinking(settings: Pick<AgentSettings, "thinking" | "modelThinking">, agent: string, model: string): ThinkingMode | null {
+  const id = model.trim();
+  const forModel = id ? settings.modelThinking?.[agent]?.[id] : undefined;
+  if (forModel && isThinkingLevel(forModel)) return forModel;
+  const forAgent = settings.thinking?.[agent];
+  return forAgent && isThinkingLevel(forAgent) ? forAgent : null;
+}
+
 /** Built-in acpx agents. Used when the runtime list has not arrived yet. */
-export const BUILTIN_AGENTS = ["codex", "claude", "gemini", "copilot", "cursor", "opencode", "pi", "openclaw"];
+export const BUILTIN_AGENTS = ["codex", "claude", "gemini", "copilot", "cursor", "opencode", "pi", "openclaw", "antigravity"];
 
 /** Known agents in the saved menu order. Names missing from the order stay at the end, in their original order. */
 export function orderAgents(known: readonly string[], order: readonly string[] | null | undefined) {

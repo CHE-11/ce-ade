@@ -1,6 +1,7 @@
 import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  AgentCliAuth,
   AgentCliStatus,
   AgentModelGroup,
   SessionModelCatalog,
@@ -14,6 +15,7 @@ import type {
   BatchProgress,
   BranchDeletion,
   BulkStashResult,
+  CliOpen,
   CommitDiff,
   CommitRequest,
   CommitVerbosity,
@@ -61,6 +63,10 @@ export function appVersion() {
 
 export function appRelease() {
   return invoke<AppRelease>("app_release");
+}
+
+export function takeCliOpen() {
+  return invoke<CliOpen>("take_cli_open");
 }
 
 export function gitAvailable() {
@@ -143,6 +149,7 @@ export function patchAppSettings(patch: {
   removedRepos?: string[];
   lastOpenedRepo?: string;
   keybindings?: Record<string, string>;
+  singleProjectOpen?: boolean;
 }) {
   return invoke<void>("patch_app_settings", { patch });
 }
@@ -172,8 +179,17 @@ export function agentAdvertisedModels() {
   return invoke<SessionModelCatalog[]>("agent_advertised_models");
 }
 
+/** Starts the agent in a temp folder and returns the models it advertises. Takes seconds; npx adapters can take longer. */
+export function probeAgentModels(agent: string) {
+  return invoke<SessionModelCatalog>("probe_agent_models", { agent });
+}
+
 export function agentCliVersions(refresh = false) {
   return invoke<AgentCliStatus[]>("agent_cli_versions", { refresh });
+}
+
+export function agentCliAuth(agent: string) {
+  return invoke<AgentCliAuth>("agent_cli_auth", { agent });
 }
 
 export function discoverRepos(root: string) {

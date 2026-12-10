@@ -1,16 +1,18 @@
-import { GripVertical, Loader2, Plus, RefreshCw, Trash2, Volume2 } from "lucide-react";
+import { CircleAlert, CircleCheck, CircleX, GripVertical, Loader2, Plus, RefreshCw, Trash2, Volume2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type { AgentCliStatus, AgentModelQuote, AgentPermissionMode, AgentSettings, McpServer, SessionModelCatalog, ThinkingMode } from "../../../../types/git";
+import type { AgentAuthState, AgentCliAuth, AgentCliStatus, AgentModelQuote, AgentPermissionMode, AgentSettings, McpServer, SessionModelCatalog, ThinkingMode } from "../../../../types/git";
 import { AGENT_ALERT_EVENTS, AGENT_SOUNDS, allowNotifications, isAgentSound, normalizeAgentAlerts, notificationPermission, playAgentSound, sendAgentNotification, type NotificationPermission } from "../../lib/agent-alerts";
 import { advertisedModelsFor, BUILTIN_AGENTS, isThinkingLevel, orderAgents, quotesForAdvertised, selectableAgents, THINKING_LEVELS } from "../../lib/agent-models";
 import { cn } from "../../lib/cn";
-import { agentAdvertisedModels, agentCliVersions, listAgentModels } from "../../lib/git-client";
+import { agentAdvertisedModels, agentCliAuth, agentCliVersions, listAgentModels, probeAgentModels } from "../../lib/git-client";
 import { useAgents } from "../../lib/stores/agents";
+import { domId } from "../../lib/tree";
 import { dragHas } from "../../lib/workbench-drag";
 import { AgentBrandIcon, hasAgentBrand } from "../Agent/AgentBrandIcon";
 import { Button } from "../Button";
+import { NumberInput } from "../NumberInput";
 import { JsonEditor } from "../Editor/JsonEditor";
-import { ModelCombobox } from "./ModelCombobox";
+import { ModelPrice } from "./ModelCombobox";
 
 export type CustomAgentDraft = { key: string; name: string; label: string; command: string };
 export type AgentSettingsDraft = Omit<AgentSettings, "customAgents"> & { customAgents: CustomAgentDraft[] };
@@ -52,6 +54,9 @@ function renameAgentOrder(order: readonly string[], previous: string, nextName: 
 const NAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,39}$/;
 const AGENT_ORDER_MIME = "application/x-ce-ade-agent-order";
 const MAX_CUSTOM_AGENTS = 20;
+
+/** Agents already asked for their models since the app started. Opening Settings again does not start them twice. */
+const probedThisRun = new Set<string>();
 
 const PERMISSIONS: { mode: AgentPermissionMode; label: string; hint: string }[] = [
   { mode: "approve-reads", label: "Ask for edits", hint: "Reads and searches run. Edits and commands are denied, and the transcript offers Allow and retry." },
@@ -106,6 +111,8 @@ export function agentDraftFrom(settings: AgentSettings): AgentSettingsDraft {
     alerts: normalizeAgentAlerts(settings.alerts),
     models: { ...settings.models },
     thinking: { ...(settings.thinking ?? {}) },
+    hiddenModels: Object.fromEntries(Object.entries(settings.hiddenModels ?? {}).map(([agent, ids]) => [agent, [...ids]])),
+    modelThinking: Object.fromEntries(Object.entries(settings.modelThinking ?? {}).map(([agent, levels]) => [agent, { ...levels }])),
     enabledAgents: settings.enabledAgents ? [...settings.enabledAgents] : null,
     agentOrder: [...(settings.agentOrder ?? [])],
     customAgents: settings.customAgents.map((agent, index) => ({ key: `custom-${index}-${agent.name}`, name: agent.name, label: agent.label, command: joinCommand(agent.argv) })),
@@ -148,12 +155,27 @@ export function agentSettingsFromDraft(draft: AgentSettingsDraft, builtins: read
       .map(([agent, level]) => [agent, level.trim()] as const)
       .filter((entry): entry is [string, ThinkingMode] => isThinkingLevel(entry[1]) && known.has(entry[0])),
   );
+  const hiddenModels = Object.fromEntries(
+    Object.entries(draft.hiddenModels ?? {})
+      .filter(([agent]) => known.has(agent))
+      .map(([agent, ids]): [string, string[]] => [agent, [...new Set(ids.map((id) => id.trim()).filter(Boolean))]])
+      .filter(([, ids]) => ids.length > 0),
+  );
+  const modelThinking = Object.fromEntries(
+    Object.entries(draft.modelThinking ?? {})
+      .filter(([agent]) => known.has(agent))
+      .map(([agent, levels]): [string, Record<string, ThinkingMode>] => [
+        agent,
+        Object.fromEntries(Object.entries(levels).filter((entry): entry is [string, ThinkingMode] => Boolean(entry[0].trim()) && isThinkingLevel(entry[1]))),
+      ])
+      .filter(([, levels]) => Object.keys(levels).length > 0),
+  );
   const timeoutSecs = Math.max(0, Math.min(24 * 60 * 60, Math.round(draft.timeoutSecs || 0)));
   const enabledAgents = normalizeEnabledAgents(draft.enabledAgents);
   const agentOrder = normalizeAgentOrder(draft.agentOrder);
   const allowed = enabledAgents === null ? known : new Set(enabledAgents.filter((name) => known.has(name)));
   const defaultAgent = allowed.has(draft.defaultAgent) ? draft.defaultAgent : [...allowed][0] ?? (known.has(draft.defaultAgent) ? draft.defaultAgent : builtins[0] ?? "codex");
-  return { settings: { defaultAgent, permissionMode: draft.permissionMode, policyJson, timeoutSecs, models, thinking, enabledAgents, agentOrder, customAgents, mcpServers, alerts: normalizeAgentAlerts(draft.alerts) } };
+  return { settings: { defaultAgent, permissionMode: draft.permissionMode, policyJson, timeoutSecs, models, thinking, hiddenModels, modelThinking, enabledAgents, agentOrder, customAgents, mcpServers, alerts: normalizeAgentAlerts(draft.alerts) } };
 }
 
 type AgentSettingsTabProps = {
@@ -165,10 +187,10 @@ type AgentSettingsTabProps = {
 };
 
 function CliVersion({ id, status }: { id: string; status?: AgentCliStatus }) {
-  if (!status) return <span id={id} className="min-w-0 flex-1" />;
+  if (!status) return null;
   const title = status.latest ? `${status.installed} is installed. ${status.latest} is available.` : `${status.installed} is installed.`;
   return (
-    <span id={id} title={title} className="min-w-0 flex-1 truncate font-mono text-[11px] text-zinc-500">
+    <span id={id} title={title} className="block truncate font-mono text-[10px] leading-3 text-zinc-500">
       <span id={`${id}-installed`}>{status.installed}</span>
       {status.latest ? (
         <span id={`${id}-latest`} className="text-amber-300">
@@ -180,11 +202,85 @@ function CliVersion({ id, status }: { id: string; status?: AgentCliStatus }) {
   );
 }
 
+const AUTH_LABELS: Record<AgentAuthState, string> = {
+  signedIn: "Signed in",
+  signedOut: "Not signed in",
+  missing: "CLI not found",
+  unknown: "Can't confirm",
+};
+
+type AgentAuthStatusProps = {
+  agent: string;
+  label: string;
+  auth?: AgentCliAuth;
+  checking: boolean;
+  error?: string;
+  onCheck: () => void;
+};
+
+function AgentAuthStatus({ agent, label, auth, checking, error, onCheck }: AgentAuthStatusProps) {
+  const state = auth?.state;
+  const Icon = checking ? Loader2 : error ? CircleAlert : state === "signedIn" ? CircleCheck : state === "signedOut" || state === "missing" ? CircleX : CircleAlert;
+  const tone = checking ? "text-zinc-400" : error ? "text-red-400" : state === "signedIn" ? "text-emerald-400" : state === "signedOut" || state === "missing" ? "text-red-400" : "text-amber-300";
+  const title = checking ? `Checking ${label}…` : error ? "Check failed" : state ? AUTH_LABELS[state] : "Not checked";
+  const needsLogin = !checking && !error && auth?.loginCommand && (state === "signedOut" || state === "unknown");
+  return (
+    <div id="agent-settings-default-auth" role="status" aria-live="polite" className="flex items-start gap-2 rounded-md border border-zinc-800 px-2.5 py-2 sm:col-span-2">
+      <Icon id="agent-settings-default-auth-icon" size={14} className={cn("mt-0.5 shrink-0", tone, checking && "animate-spin")} />
+      <div id="agent-settings-default-auth-text" className="min-w-0 flex-1 text-xs">
+        <p id="agent-settings-default-auth-title" className={cn("font-medium", tone)}>
+          {title}
+          {!checking && auth?.installed ? <span id="agent-settings-default-auth-version" className="ml-1.5 font-mono font-normal text-zinc-500">{auth.installed}</span> : null}
+        </p>
+        {!checking && (error || auth?.detail) ? (
+          <p id="agent-settings-default-auth-detail" className="mt-0.5 break-words text-zinc-400">
+            {error ?? auth?.detail}
+          </p>
+        ) : null}
+        {needsLogin ? (
+          <p id="agent-settings-default-auth-hint" className="mt-0.5 text-zinc-500">
+            Run <code id="agent-settings-default-auth-command" className="rounded bg-zinc-800 px-1 font-mono text-zinc-200">{auth.loginCommand}</code> in a terminal, then check again.
+          </p>
+        ) : null}
+      </div>
+      <Button id="agent-settings-default-auth-check" size="xs" type="button" disabled={checking} title={`Check that ${agent} is installed and signed in`} onClick={onCheck}>
+        <RefreshCw id="agent-settings-default-auth-check-icon" size={12} />
+        Check
+      </Button>
+    </div>
+  );
+}
+
 const inputClass =
   "h-8 w-full rounded-md border border-zinc-700 bg-zinc-950 px-2.5 text-sm text-zinc-100 outline-none focus:border-sky-500 disabled:opacity-50";
 const labelClass = "mb-1 block text-xs text-zinc-400";
 const sectionClass = "rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-3";
 const headingClass = "text-[11px] font-semibold tracking-wide text-zinc-500 uppercase";
+const modelGridClass = "grid grid-cols-[2.75rem_3.25rem_minmax(0,1fr)_9rem] items-center gap-2 px-2.5";
+
+type ThinkingSelectProps = {
+  id: string;
+  label: string;
+  value: string;
+  disabled: boolean;
+  defaultLabel: string;
+  onChange: (level: string) => void;
+};
+
+function ThinkingSelect({ id, label, value, disabled, defaultLabel, onChange }: ThinkingSelectProps) {
+  return (
+    <select id={id} aria-label={label} value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)} className={cn(inputClass, "h-7 px-2 text-xs")}>
+      <option id={`${id}-default`} value="">
+        {defaultLabel}
+      </option>
+      {THINKING_LEVELS.map((level) => (
+        <option id={`${id}-${level.id}`} key={level.id} value={level.id}>
+          {level.label}
+        </option>
+      ))}
+    </select>
+  );
+}
 
 export function AgentSettingsTab({ busy, value, error, onChange, onSubmit }: AgentSettingsTabProps) {
   const runtime = useAgents((state) => state.runtime);
@@ -197,8 +293,56 @@ export function AgentSettingsTab({ busy, value, error, onChange, onSubmit }: Age
   const [dropIndex, setDropIndex] = useState<number | null>(null);
   const [notifyPermission, setNotifyPermission] = useState<NotificationPermission | null>(null);
   const [notifyNote, setNotifyNote] = useState<string | null>(null);
+  const [auth, setAuth] = useState<Record<string, AgentCliAuth>>({});
+  const [authErrors, setAuthErrors] = useState<Record<string, string>>({});
+  const [authChecking, setAuthChecking] = useState<string[]>([]);
+  const [probing, setProbing] = useState<string[]>([]);
+  const [probeErrors, setProbeErrors] = useState<Record<string, string>>({});
+  const [selectedProvider, setSelectedProvider] = useState(value.defaultAgent);
+  const [customModel, setCustomModel] = useState("");
   const modelsMounted = useRef(true);
   const alerts = normalizeAgentAlerts(value.alerts);
+
+  const checkAuth = (agent: string) => {
+    setAuthChecking((current) => (current.includes(agent) ? current : [...current, agent]));
+    setAuthErrors(({ [agent]: _dropped, ...rest }) => rest);
+    void agentCliAuth(agent)
+      .then((result) => {
+        if (modelsMounted.current) setAuth((current) => ({ ...current, [agent]: result }));
+      })
+      .catch((caught) => {
+        if (modelsMounted.current) setAuthErrors((current) => ({ ...current, [agent]: caught instanceof Error ? caught.message : String(caught) }));
+      })
+      .finally(() => {
+        if (modelsMounted.current) setAuthChecking((current) => current.filter((name) => name !== agent));
+      });
+  };
+
+  useEffect(() => {
+    const agent = value.defaultAgent;
+    if (agent && !auth[agent] && !authErrors[agent] && !authChecking.includes(agent)) checkAuth(agent);
+    // Only a new default agent starts a check; results and errors must not retrigger it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [value.defaultAgent]);
+
+  const probeModels = (names: readonly string[], showErrors: boolean) => {
+    for (const agent of names) {
+      probedThisRun.add(agent);
+      setProbing((current) => (current.includes(agent) ? current : [...current, agent]));
+      setProbeErrors(({ [agent]: _dropped, ...rest }) => rest);
+      void probeAgentModels(agent)
+        .then((found) => {
+          if (!modelsMounted.current) return;
+          setAdvertised((current) => [found, ...(current ?? []).filter((row) => !(row.agent === found.agent && row.session === found.session))]);
+        })
+        .catch((caught) => {
+          if (modelsMounted.current && showErrors) setProbeErrors((current) => ({ ...current, [agent]: caught instanceof Error ? caught.message : String(caught) }));
+        })
+        .finally(() => {
+          if (modelsMounted.current) setProbing((current) => current.filter((name) => name !== agent));
+        });
+    }
+  };
 
   const loadModels = (refresh: boolean) => {
     setModelsLoading(true);
@@ -214,19 +358,24 @@ export function AgentSettingsTab({ busy, value, error, onChange, onSubmit }: Age
       .finally(() => {
         if (modelsMounted.current) setModelsLoading(false);
       });
-    void agentAdvertisedModels()
-      .then((sessions) => {
-        if (modelsMounted.current) setAdvertised(sessions);
-      })
-      .catch(() => {
-        if (modelsMounted.current) setAdvertised(null);
-      });
-    void agentCliVersions(refresh)
-      .then((statuses) => {
-        if (!modelsMounted.current) return;
-        setClis(Object.fromEntries(statuses.map((status) => [status.agent, status])));
-      })
-      .catch(() => undefined);
+    const sessions = agentAdvertisedModels().catch(() => null);
+    const statuses = agentCliVersions(refresh).catch(() => [] as AgentCliStatus[]);
+    void sessions.then((rows) => {
+      if (modelsMounted.current) setAdvertised(rows);
+    });
+    void statuses.then((found) => {
+      if (modelsMounted.current) setClis(Object.fromEntries(found.map((status) => [status.agent, status])));
+    });
+    if (refresh) {
+      probeModels(listed, true);
+      return;
+    }
+    void Promise.all([sessions, statuses]).then(([rows, found]) => {
+      if (!modelsMounted.current || rows == null) return;
+      const installed = new Set(found.map((status) => status.agent));
+      const missing = listed.filter((agent) => installed.has(agent) && !probedThisRun.has(agent) && !rows.some((row) => row.agent === agent));
+      probeModels(missing, false);
+    });
   };
 
   useEffect(() => {
@@ -250,6 +399,62 @@ export function AgentSettingsTab({ busy, value, error, onChange, onSubmit }: Age
   const listed = selectableAgents(agents, value.enabledAgents, value.agentOrder);
   const defaultOptions = listed.includes(value.defaultAgent) ? listed : [value.defaultAgent, ...listed];
   const agentOn = (name: string) => value.enabledAgents === null || value.enabledAgents.includes(name);
+  const labelFor = (name: string) => value.customAgents.find((custom) => custom.name.trim().toLowerCase() === name)?.label.trim() || name;
+
+  const provider = ordered.includes(selectedProvider) ? selectedProvider : (ordered[0] ?? "");
+  const providerModel = value.models[provider] ?? "";
+  const providerAccessible = advertised == null ? null : advertisedModelsFor(advertised, provider);
+  const providerQuotes = quotesForAdvertised(catalog[provider] ?? [], providerAccessible);
+  const providerRows: AgentModelQuote[] =
+    providerModel && !providerQuotes.some((model) => model.id === providerModel)
+      ? [...providerQuotes, { id: providerModel, name: providerModel, inputPerMillion: Number.NaN, outputPerMillion: Number.NaN }]
+      : providerQuotes;
+  const providerHidden = new Set(value.hiddenModels[provider] ?? []);
+  const providerThinking = value.thinking?.[provider] ?? "";
+  const providerThinkingLabel = THINKING_LEVELS.find((level) => level.id === providerThinking)?.label;
+  const shownCount = providerRows.filter((model) => !providerHidden.has(model.id)).length;
+
+  const setModelShown = (agent: string, id: string, shown: boolean) => {
+    const current = value.hiddenModels[agent] ?? [];
+    const next = shown ? current.filter((item) => item !== id) : [...new Set([...current, id])];
+    const hiddenModels = { ...value.hiddenModels };
+    if (next.length > 0) hiddenModels[agent] = next;
+    else delete hiddenModels[agent];
+    onChange({ hiddenModels });
+  };
+
+  const setAllModelsShown = (agent: string, ids: string[], shown: boolean) => {
+    const hiddenModels = { ...value.hiddenModels };
+    const kept = (value.hiddenModels[agent] ?? []).filter((item) => !ids.includes(item));
+    const next = shown ? kept : [...kept, ...ids];
+    if (next.length > 0) hiddenModels[agent] = next;
+    else delete hiddenModels[agent];
+    onChange({ hiddenModels });
+  };
+
+  const setModelThinking = (agent: string, id: string, level: string) => {
+    const forAgent = { ...(value.modelThinking[agent] ?? {}) };
+    if (isThinkingLevel(level)) forAgent[id] = level;
+    else delete forAgent[id];
+    const modelThinking = { ...value.modelThinking };
+    if (Object.keys(forAgent).length > 0) modelThinking[agent] = forAgent;
+    else delete modelThinking[agent];
+    onChange({ modelThinking });
+  };
+
+  const setAgentThinking = (agent: string, level: string) => {
+    const thinking = { ...(value.thinking ?? {}) };
+    if (isThinkingLevel(level)) thinking[agent] = level;
+    else delete thinking[agent];
+    onChange({ thinking });
+  };
+
+  const addCustomModel = () => {
+    const id = customModel.trim();
+    if (!id || !provider) return;
+    onChange({ models: { ...value.models, [provider]: id } });
+    setCustomModel("");
+  };
 
   const setAgentEnabled = (agent: string, on: boolean) => {
     const current = value.enabledAgents ?? agents;
@@ -362,33 +567,33 @@ export function AgentSettingsTab({ busy, value, error, onChange, onSubmit }: Age
         <p id="agent-settings-alerts-hint" className="mt-1 text-xs text-zinc-500">
           Play a sound and show a Windows notification when an agent finishes, needs a decision, or stops.
         </p>
-        <label id="agent-settings-alerts-background-label" htmlFor="agent-settings-alerts-background" className="mt-3 flex cursor-pointer items-start gap-2 text-sm text-zinc-200">
+        <label id="agent-settings-alerts-background-label" htmlFor="agent-settings-alerts-background" className="mt-3 flex cursor-pointer items-center gap-2 text-xs text-zinc-300">
           <input
             id="agent-settings-alerts-background"
             type="checkbox"
             checked={alerts.whenBackground}
             disabled={busy}
             onChange={(event) => setAlert({ whenBackground: event.target.checked })}
-            className="mt-0.5 size-4 shrink-0 accent-sky-500"
+            className="size-3.5 shrink-0 accent-sky-500"
           />
           <span id="agent-settings-alerts-background-text">
             Only when this window is in the background, or the chat is not on screen
           </span>
         </label>
-        <div id="agent-settings-alerts-list" className="mt-3 flex flex-col gap-2">
+        <div id="agent-settings-alerts-list" className="mt-3 divide-y divide-zinc-800 rounded-md border border-zinc-800">
           {AGENT_ALERT_EVENTS.map((event) => {
             const rule = alerts[event.id];
             return (
-              <div id={`agent-settings-alert-${event.id}`} key={event.id} className="rounded-md border border-zinc-800 px-2.5 py-2">
-                <div id={`agent-settings-alert-${event.id}-title`} className="flex items-baseline justify-between gap-3">
-                  <span id={`agent-settings-alert-${event.id}-label`} className="text-sm text-zinc-100">
+              <div id={`agent-settings-alert-${event.id}`} key={event.id} className="flex items-center gap-3 px-2.5 py-1.5">
+                <div id={`agent-settings-alert-${event.id}-title`} className="flex min-w-0 flex-1 items-baseline gap-2" title={event.hint}>
+                  <span id={`agent-settings-alert-${event.id}-label`} className="w-28 shrink-0 text-sm text-zinc-100">
                     {event.label}
                   </span>
-                  <span id={`agent-settings-alert-${event.id}-hint`} className="text-right text-xs text-zinc-500">
+                  <span id={`agent-settings-alert-${event.id}-hint`} className="truncate text-xs text-zinc-500">
                     {event.hint}
                   </span>
                 </div>
-                <div id={`agent-settings-alert-${event.id}-controls`} className="mt-2 flex flex-wrap items-center gap-2">
+                <div id={`agent-settings-alert-${event.id}-controls`} className="flex shrink-0 items-center gap-1.5">
                   <label id={`agent-settings-alert-${event.id}-sound-label`} htmlFor={`agent-settings-alert-${event.id}-sound`} className="sr-only">
                     {event.label} sound
                   </label>
@@ -404,7 +609,7 @@ export function AgentSettingsTab({ busy, value, error, onChange, onSubmit }: Age
                       next[event.id] = { ...rule, sound };
                       onChange({ alerts: next });
                     }}
-                    className={cn(inputClass, "w-36 shrink-0")}
+                    className={cn(inputClass, "h-7 w-28 px-2 text-xs")}
                   >
                     {AGENT_SOUNDS.map((sound) => (
                       <option id={`agent-settings-alert-${event.id}-sound-${sound.id}`} key={sound.id} value={sound.id}>
@@ -415,15 +620,22 @@ export function AgentSettingsTab({ busy, value, error, onChange, onSubmit }: Age
                   <Button
                     id={`agent-settings-alert-${event.id}-play`}
                     size="xs"
+                    variant="ghost"
                     type="button"
                     disabled={busy || rule.sound === "none"}
                     title={rule.sound === "none" ? "Pick a sound to preview" : `Play ${rule.sound}`}
+                    aria-label={`Play ${event.label} sound`}
                     onClick={() => playAgentSound(rule.sound)}
+                    className="size-7 px-0"
                   >
-                    <Volume2 id={`agent-settings-alert-${event.id}-play-icon`} size={12} />
-                    Play
+                    <Volume2 id={`agent-settings-alert-${event.id}-play-icon`} size={14} />
                   </Button>
-                  <label id={`agent-settings-alert-${event.id}-notify-label`} htmlFor={`agent-settings-alert-${event.id}-notify`} className="flex cursor-pointer items-center gap-1.5 text-xs text-zinc-300">
+                  <label
+                    id={`agent-settings-alert-${event.id}-notify-label`}
+                    htmlFor={`agent-settings-alert-${event.id}-notify`}
+                    title="Show a Windows notification"
+                    className="ml-1 flex cursor-pointer items-center gap-1.5 text-xs text-zinc-300"
+                  >
                     <input
                       id={`agent-settings-alert-${event.id}-notify`}
                       type="checkbox"
@@ -441,9 +653,9 @@ export function AgentSettingsTab({ busy, value, error, onChange, onSubmit }: Age
                           });
                         }
                       }}
-                      className="size-4 accent-sky-500"
+                      className="size-3.5 accent-sky-500"
                     />
-                    Windows notification
+                    Notify
                   </label>
                 </div>
               </div>
@@ -478,61 +690,66 @@ export function AgentSettingsTab({ busy, value, error, onChange, onSubmit }: Age
             <label id="agent-settings-timeout-label" htmlFor="agent-settings-timeout" className={labelClass} title="Zero lets a turn run until the agent finishes.">
               Turn timeout (seconds)
             </label>
-            <input
+            <NumberInput
               id="agent-settings-timeout"
-              type="number"
               min={0}
               max={86400}
               value={value.timeoutSecs}
               disabled={busy}
-              onChange={(event) => onChange({ timeoutSecs: Number(event.target.value) || 0 })}
+              onChange={(timeoutSecs) => onChange({ timeoutSecs })}
               className={inputClass}
             />
           </div>
+          <AgentAuthStatus
+            agent={value.defaultAgent}
+            label={value.customAgents.find((custom) => custom.name.trim().toLowerCase() === value.defaultAgent)?.label.trim() || value.defaultAgent}
+            auth={auth[value.defaultAgent]}
+            error={authErrors[value.defaultAgent]}
+            checking={authChecking.includes(value.defaultAgent)}
+            onCheck={() => checkAuth(value.defaultAgent)}
+          />
         </div>
+      </section>
 
-        <div id="agent-settings-models" className="mt-4">
-          <div id="agent-settings-models-title" className="flex items-center justify-between gap-2">
-            <h4 id="agent-settings-models-heading" className={headingClass}>
-              Models
-            </h4>
-            <Button
-              id="agent-settings-models-refresh"
-              size="xs"
-              type="button"
-              disabled={modelsLoading}
-              onClick={() => loadModels(true)}
-            >
-              {modelsLoading ? <Loader2 id="agent-settings-models-refresh-spinner" size={12} className="animate-spin" /> : <RefreshCw id="agent-settings-models-refresh-icon" size={12} />}
-              Refresh
-            </Button>
-          </div>
-          <p id="agent-settings-models-hint" className="mt-1 text-xs text-zinc-500">
-            Drag an agent to set its place in the editor agent menu. Check an agent to show it there. After an agent reports the models it can use, only those models can be selected. Prices are USD per million tokens, input / output, when models.dev knows the model. Green is cheapest and rose is most expensive. Default leaves the model to the agent. An installed CLI shows its version, and a newer release when one is published.
+      <section id="agent-settings-providers" className={sectionClass}>
+        <div id="agent-settings-models-title" className="flex items-center justify-between gap-2">
+          <h3 id="agent-settings-models-heading" className={headingClass}>
+            Providers/Models
+          </h3>
+          <Button
+            id="agent-settings-models-refresh"
+            size="xs"
+            type="button"
+            disabled={modelsLoading || probing.length > 0}
+            title="Reload prices and versions, and ask each checked agent which models it can use"
+            onClick={() => loadModels(true)}
+          >
+            {modelsLoading || probing.length > 0 ? <Loader2 id="agent-settings-models-refresh-spinner" size={12} className="animate-spin" /> : <RefreshCw id="agent-settings-models-refresh-icon" size={12} />}
+            Refresh
+          </Button>
+        </div>
+        <p id="agent-settings-models-hint" className="mt-1 text-xs text-zinc-500">
+          Check a provider to show it in the editor agent menu, and drag it to set its place. Click a provider to choose which of its models the composer offers, its default model, and the default thinking level for each model. Refresh asks each checked provider again for the models it can use. Prices are USD per million tokens, input / output, when models.dev knows the model. Green is cheapest and rose is most expensive.
+        </p>
+        {modelsError ? (
+          <p id="agent-settings-models-error" className="mt-1 text-xs text-amber-200" role="status">
+            {modelsError}
           </p>
-          {modelsError ? (
-            <p id="agent-settings-models-error" className="mt-1 text-xs text-amber-200" role="status">
-              {modelsError}
-            </p>
-          ) : null}
-          <div id="agent-settings-models-header" className="mt-3 flex items-center gap-2 text-[11px] font-medium text-zinc-500">
-            <span id="agent-settings-models-header-drag" className="w-5 shrink-0" />
-            <span id="agent-settings-models-header-agent" className="w-40 shrink-0">
-              Agent
-            </span>
-            <span id="agent-settings-models-header-model" className="w-64 shrink-0">
-              Model
-            </span>
-            <span id="agent-settings-models-header-cli" className="min-w-0 flex-1">
-              CLI
-            </span>
-            <span id="agent-settings-models-header-thinking" className="w-36 shrink-0">
-              Thinking
-            </span>
-          </div>
+        ) : null}
+        {Object.keys(probeErrors).length > 0 ? (
+          <ul id="agent-settings-models-probe-errors" className="mt-1 flex flex-col gap-0.5 text-xs text-amber-200" role="status">
+            {Object.entries(probeErrors).map(([agent, message]) => (
+              <li id={`agent-settings-models-probe-error-${agent}`} key={agent} className="truncate" title={message}>
+                {agent}: {message}
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        <div id="agent-settings-providers-panes" className="mt-3 grid grid-cols-[14rem_minmax(0,1fr)] gap-3">
           <div
             id="agent-settings-models-list"
-            className="mt-1.5 flex flex-col gap-2"
+            aria-label="Providers"
+            className="flex flex-col gap-0.5 self-start rounded-md border border-zinc-800 p-1"
             onDragOver={(event) => {
               if (!dragHas(event.dataTransfer.types, AGENT_ORDER_MIME)) return;
               event.preventDefault();
@@ -550,13 +767,10 @@ export function AgentSettingsTab({ busy, value, error, onChange, onSubmit }: Age
             }}
           >
             {ordered.map((agent, index) => {
-              const model = value.models[agent] ?? "";
-              const accessible = advertised == null ? null : advertisedModelsFor(advertised, agent);
-              const models = quotesForAdvertised(catalog[agent] ?? [], accessible);
-              const unavailable = Boolean(model && accessible && !accessible.some((item) => item.id === model));
+              const selected = agent === provider;
               return (
                 <div
-                  id={`agent-settings-model-${agent}-field`}
+                  id={`agent-settings-provider-${agent}`}
                   key={agent}
                   onDragOver={(event) => {
                     if (!dragHas(event.dataTransfer.types, AGENT_ORDER_MIME)) return;
@@ -567,7 +781,8 @@ export function AgentSettingsTab({ busy, value, error, onChange, onSubmit }: Age
                     setDropIndex(event.clientY > rect.top + rect.height / 2 ? index + 1 : index);
                   }}
                   className={cn(
-                    "flex items-center gap-2 rounded-md",
+                    "flex items-center gap-1.5 rounded-md px-1 py-1",
+                    selected ? "bg-sky-500/10 ring-1 ring-sky-500/40" : "hover:bg-zinc-900",
                     !agentOn(agent) && "opacity-60",
                     dragAgent === agent && "opacity-40",
                     dropIndex === index && "shadow-[inset_0_2px_0_0_#38bdf8]",
@@ -575,7 +790,7 @@ export function AgentSettingsTab({ busy, value, error, onChange, onSubmit }: Age
                   )}
                 >
                   <button
-                    id={`agent-settings-model-${agent}-drag`}
+                    id={`agent-settings-provider-${agent}-drag`}
                     type="button"
                     draggable={!busy}
                     title="Drag to reorder"
@@ -584,7 +799,7 @@ export function AgentSettingsTab({ busy, value, error, onChange, onSubmit }: Age
                     onDragStart={(event) => {
                       event.dataTransfer.setData(AGENT_ORDER_MIME, agent);
                       event.dataTransfer.effectAllowed = "move";
-                      const row = document.getElementById(`agent-settings-model-${agent}-field`);
+                      const row = document.getElementById(`agent-settings-provider-${agent}`);
                       if (row) event.dataTransfer.setDragImage(row, 16, 12);
                       setDragAgent(agent);
                     }}
@@ -594,63 +809,207 @@ export function AgentSettingsTab({ busy, value, error, onChange, onSubmit }: Age
                     }}
                     className="flex size-5 shrink-0 cursor-grab items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-300 active:cursor-grabbing disabled:cursor-default disabled:opacity-40"
                   >
-                    <GripVertical id={`agent-settings-model-${agent}-drag-icon`} size={12} />
+                    <GripVertical id={`agent-settings-provider-${agent}-drag-icon`} size={12} />
                   </button>
-                  <div id={`agent-settings-model-${agent}-name`} className="flex w-40 shrink-0 items-center gap-1.5">
-                    <input
-                      id={`agent-settings-enabled-${agent}`}
-                      type="checkbox"
-                      checked={agentOn(agent)}
-                      disabled={busy}
-                      aria-label={`Show ${agent} in the editor`}
-                      onChange={(event) => setAgentEnabled(agent, event.target.checked)}
-                      className="size-4 shrink-0 accent-sky-500"
-                    />
-                    {hasAgentBrand(agent) ? (
-                      <AgentBrandIcon id={`agent-settings-model-${agent}-icon`} agent={agent} />
-                    ) : null}
-                    <label id={`agent-settings-model-${agent}-label`} htmlFor={`agent-settings-model-${agent}`} className="min-w-0 flex-1 truncate text-xs text-zinc-400">
-                      {agent}
-                    </label>
-                  </div>
-                  <ModelCombobox
-                    id={`agent-settings-model-${agent}`}
-                    value={model}
-                    models={models}
-                    loading={modelsLoading}
+                  <input
+                    id={`agent-settings-enabled-${agent}`}
+                    type="checkbox"
+                    checked={agentOn(agent)}
                     disabled={busy}
-                    allowCustom={accessible == null}
-                    className="w-64 shrink-0"
-                    title={unavailable ? `${model} is not available for ${agent}` : undefined}
-                    onChange={(next) => onChange({ models: { ...value.models, [agent]: next } })}
+                    title={agentOn(agent) ? `${labelFor(agent)} is enabled` : `${labelFor(agent)} is off`}
+                    aria-label={`Enable ${labelFor(agent)}`}
+                    onChange={(event) => setAgentEnabled(agent, event.target.checked)}
+                    className="size-3.5 shrink-0 accent-sky-500"
                   />
-                  <CliVersion id={`agent-settings-cli-${agent}`} status={clis[agent]} />
-                  <select
-                    id={`agent-settings-thinking-${agent}`}
-                    aria-label={`${agent} thinking`}
-                    value={value.thinking?.[agent] ?? ""}
-                    disabled={busy}
-                    onChange={(event) => {
-                      const next = { ...(value.thinking ?? {}) };
-                      const level = event.target.value;
-                      if (isThinkingLevel(level)) next[agent] = level;
-                      else delete next[agent];
-                      onChange({ thinking: next });
-                    }}
-                    className={cn(inputClass, "w-36 shrink-0")}
+                  <button
+                    id={`agent-settings-provider-${agent}-select`}
+                    type="button"
+                    aria-pressed={selected}
+                    title={`Show the models for ${labelFor(agent)}`}
+                    onClick={() => setSelectedProvider(agent)}
+                    className="flex min-w-0 flex-1 items-center gap-1.5 rounded text-left outline-none focus-visible:ring-1 focus-visible:ring-sky-500"
                   >
-                    <option id={`agent-settings-thinking-${agent}-default`} value="">
-                      Default
-                    </option>
-                    {THINKING_LEVELS.map((level) => (
-                      <option id={`agent-settings-thinking-${agent}-${level.id}`} key={level.id} value={level.id}>
-                        {level.label}
-                      </option>
-                    ))}
-                  </select>
+                    {hasAgentBrand(agent) ? <AgentBrandIcon id={`agent-settings-provider-${agent}-icon`} agent={agent} /> : null}
+                    <span id={`agent-settings-provider-${agent}-text`} className="min-w-0 flex-1">
+                      <span id={`agent-settings-provider-${agent}-name`} className={cn("block truncate text-xs", selected ? "text-zinc-100" : "text-zinc-300")}>
+                        {labelFor(agent)}
+                      </span>
+                      <CliVersion id={`agent-settings-cli-${agent}`} status={clis[agent]} />
+                    </span>
+                  </button>
+                  {probing.includes(agent) ? (
+                    <Loader2 id={`agent-settings-provider-${agent}-probing`} size={12} className="shrink-0 animate-spin text-zinc-500" aria-label={`Asking ${agent} for its models`} />
+                  ) : null}
                 </div>
               );
             })}
+          </div>
+
+          <div id="agent-settings-provider-models" className="flex min-w-0 flex-col rounded-md border border-zinc-800">
+            {provider ? (
+              <>
+                <div id="agent-settings-provider-models-header" className="flex items-center gap-2 border-b border-zinc-800 px-2.5 py-2">
+                  {hasAgentBrand(provider) ? <AgentBrandIcon id="agent-settings-provider-models-icon" agent={provider} /> : null}
+                  <span id="agent-settings-provider-models-name" className="min-w-0 flex-1 truncate text-sm text-zinc-100">
+                    {labelFor(provider)}
+                  </span>
+                  {providerRows.length > 0 ? (
+                    <>
+                      <span id="agent-settings-provider-models-count" className="shrink-0 text-[11px] text-zinc-500">
+                        {shownCount} of {providerRows.length} shown
+                      </span>
+                      <Button
+                        id="agent-settings-provider-models-toggle-all"
+                        size="xs"
+                        variant="ghost"
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          setAllModelsShown(
+                            provider,
+                            providerRows.map((model) => model.id),
+                            shownCount < providerRows.length,
+                          )
+                        }
+                      >
+                        {shownCount < providerRows.length ? "Show all" : "Hide all"}
+                      </Button>
+                    </>
+                  ) : null}
+                </div>
+                <div id="agent-settings-provider-models-columns" className={cn(modelGridClass, "border-b border-zinc-800 py-1.5 text-[11px] font-medium text-zinc-500")}>
+                  <span id="agent-settings-provider-models-column-show" title="Show in the composer model picker">
+                    Show
+                  </span>
+                  <span id="agent-settings-provider-models-column-default" title="Model a new chat starts with">
+                    Default
+                  </span>
+                  <span id="agent-settings-provider-models-column-model">Model</span>
+                  <span id="agent-settings-provider-models-column-thinking">Thinking</span>
+                </div>
+                <ul id="agent-settings-provider-models-list" className="max-h-96 divide-y divide-zinc-900 overflow-y-auto">
+                  <li id="agent-settings-provider-model-auto" className={cn(modelGridClass, "py-1.5")}>
+                    <span id="agent-settings-provider-model-auto-show" />
+                    <input
+                      id="agent-settings-provider-model-auto-default"
+                      type="radio"
+                      name={`agent-settings-default-model-${provider}`}
+                      checked={providerModel === ""}
+                      disabled={busy}
+                      aria-label={`Let ${labelFor(provider)} pick its model`}
+                      onChange={() => onChange({ models: { ...value.models, [provider]: "" } })}
+                      className="size-3.5 accent-sky-500"
+                    />
+                    <label id="agent-settings-provider-model-auto-label" htmlFor="agent-settings-provider-model-auto-default" className="min-w-0 cursor-pointer">
+                      <span id="agent-settings-provider-model-auto-name" className="block truncate text-sm text-zinc-200">
+                        Let the agent decide
+                      </span>
+                      <span id="agent-settings-provider-model-auto-hint" className="block truncate text-[11px] text-zinc-500">
+                        Thinking here applies to any model without its own level.
+                      </span>
+                    </label>
+                    <ThinkingSelect
+                      id={`agent-settings-thinking-${provider}`}
+                      label={`${labelFor(provider)} default thinking`}
+                      value={providerThinking}
+                      disabled={busy}
+                      defaultLabel="Agent default"
+                      onChange={(level) => setAgentThinking(provider, level)}
+                    />
+                  </li>
+                  {providerRows.map((model) => {
+                    const rowId = domId("agent-settings-provider-model", `${provider}:${model.id}`);
+                    const shown = !providerHidden.has(model.id);
+                    const offered = providerQuotes.some((item) => item.id === model.id);
+                    const missing = !offered && providerAccessible != null;
+                    return (
+                      <li id={rowId} key={model.id} className={cn(modelGridClass, "py-1.5", !shown && "opacity-60")}>
+                        <input
+                          id={`${rowId}-show`}
+                          type="checkbox"
+                          checked={shown}
+                          disabled={busy}
+                          title={shown ? "Shown in the composer" : "Hidden from the composer"}
+                          aria-label={`Show ${model.name} in the composer`}
+                          onChange={(event) => setModelShown(provider, model.id, event.target.checked)}
+                          className="size-3.5 accent-sky-500"
+                        />
+                        <input
+                          id={`${rowId}-default`}
+                          type="radio"
+                          name={`agent-settings-default-model-${provider}`}
+                          checked={providerModel === model.id}
+                          disabled={busy}
+                          aria-label={`Use ${model.name} by default`}
+                          onChange={() => onChange({ models: { ...value.models, [provider]: model.id } })}
+                          className="size-3.5 accent-sky-500"
+                        />
+                        <label id={`${rowId}-label`} htmlFor={`${rowId}-default`} className="flex min-w-0 cursor-pointer items-center gap-2">
+                          <span id={`${rowId}-text`} className="min-w-0 flex-1">
+                            <span id={`${rowId}-name`} className="block truncate text-sm text-zinc-100">
+                              {model.name}
+                            </span>
+                            <span id={`${rowId}-id`} className="block truncate font-mono text-[11px] text-zinc-500">
+                              {model.id}
+                              {missing ? (
+                                <span id={`${rowId}-missing`} className="ml-1.5 font-sans text-amber-300">
+                                  Not available
+                                </span>
+                              ) : !offered ? (
+                                <span id={`${rowId}-custom`} className="ml-1.5 font-sans text-zinc-400">
+                                  Custom
+                                </span>
+                              ) : null}
+                            </span>
+                          </span>
+                          <ModelPrice id={rowId} model={model} />
+                        </label>
+                        <ThinkingSelect
+                          id={`${rowId}-thinking`}
+                          label={`${model.name} default thinking`}
+                          value={value.modelThinking[provider]?.[model.id] ?? ""}
+                          disabled={busy}
+                          defaultLabel={providerThinkingLabel ? `Default (${providerThinkingLabel})` : "Default"}
+                          onChange={(level) => setModelThinking(provider, model.id, level)}
+                        />
+                      </li>
+                    );
+                  })}
+                </ul>
+                {providerRows.length === 0 ? (
+                  <p id="agent-settings-provider-models-empty" className="px-2.5 py-3 text-xs text-zinc-500">
+                    {modelsLoading || probing.includes(provider) ? "Loading models…" : "This agent has not reported its models yet. Refresh asks it again."}
+                  </p>
+                ) : null}
+                {providerAccessible == null ? (
+                  <div id="agent-settings-provider-models-custom" className="flex items-center gap-2 border-t border-zinc-800 px-2.5 py-2">
+                    <input
+                      id="agent-settings-provider-models-custom-input"
+                      value={customModel}
+                      disabled={busy}
+                      spellCheck={false}
+                      aria-label="Custom model id"
+                      placeholder="Custom model id"
+                      onChange={(event) => setCustomModel(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key !== "Enter") return;
+                        event.preventDefault();
+                        addCustomModel();
+                      }}
+                      className={cn(inputClass, "h-7 flex-1 font-mono text-xs")}
+                    />
+                    <Button id="agent-settings-provider-models-custom-add" size="xs" type="button" disabled={busy || !customModel.trim()} onClick={addCustomModel}>
+                      <Plus id="agent-settings-provider-models-custom-add-icon" size={12} />
+                      Use as default
+                    </Button>
+                  </div>
+                ) : null}
+              </>
+            ) : (
+              <p id="agent-settings-provider-models-none" className="px-2.5 py-3 text-xs text-zinc-500">
+                No providers.
+              </p>
+            )}
           </div>
         </div>
       </section>

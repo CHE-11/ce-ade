@@ -13,6 +13,7 @@ import type {
   TurnResult,
   TurnStatus,
 } from "../../../../types/agents";
+import type { ThinkingMode } from "../../../../types/git";
 import { releasePreview, type AgentMedia } from "../agent-media";
 import type { AgentContext } from "../agent-context";
 import {
@@ -30,7 +31,7 @@ import {
   setAgentMode,
   setAgentModel,
 } from "../agent-client";
-import { agentEnabled } from "../agent-models";
+import { agentEnabled, defaultThinking } from "../agent-models";
 import { slashEffects } from "../agent-slash";
 import { workModeOf, type WorkModeId } from "../agent-work-modes";
 import { skillsCatalog, skillsForPrompt, skillsPrompt } from "./skills";
@@ -81,6 +82,8 @@ export type SessionState = {
   historyLoaded: boolean;
   error: string | null;
   mode: string | null;
+  /** Thinking level picked in the composer for this chat. `null` uses the model's saved default. */
+  thinking: ThinkingMode | null;
 };
 
 type ActiveSession = { agent: string; name: string };
@@ -124,6 +127,8 @@ type AgentStore = {
   send: (text: string, options?: { policyOverride?: string | null; context?: AgentContext[]; media?: AgentAttachment[]; agent?: string; session?: string; workMode?: WorkModeId }) => void;
   setWorkMode: (mode: WorkModeId) => void;
   cancel: (target?: { agent: string; session: string }) => Promise<void>;
+  /** Stops a chat's turn in any project, not only the open one. */
+  stopChat: (project: string, agent: string, name: string) => Promise<void>;
   removeQueued: (turnId: string, target?: { agent: string; session: string }) => void;
   updateQueued: (turnId: string, text: string, target?: { agent: string; session: string }) => void;
   reorderQueued: (turnId: string, index: number, target?: { agent: string; session: string }) => void;
@@ -139,6 +144,7 @@ type AgentStore = {
   clearTranscript: (target?: { agent: string; session: string }) => void;
   setModel: (model: string, target?: { agent: string; session: string }) => Promise<void>;
   setMode: (mode: string) => Promise<void>;
+  setThinking: (level: ThinkingMode | null, target?: { agent: string; session: string }) => void;
   clearChanged: (path?: string) => void;
   applyEvents: (events: AgentEvent[]) => void;
   applyLogs: (logs: AgentLog[]) => void;
@@ -154,7 +160,7 @@ export function sessionKey(agent: string, name: string) {
 }
 
 function emptySession(agent: string, name: string): SessionState {
-  return { key: sessionKey(agent, name), agent, name, recordId: null, items: [], running: null, queue: [], historyLoaded: false, error: null, mode: null };
+  return { key: sessionKey(agent, name), agent, name, recordId: null, items: [], running: null, queue: [], historyLoaded: false, error: null, mode: null, thinking: null };
 }
 
 function textOf(content: AcpContent | undefined) {
@@ -486,7 +492,7 @@ export const useAgents = create<AgentStore>((set, get) => {
           policyJson: settings.policyJson,
           policyOverride: next.policyOverride,
           model: settings.models[state.agent]?.trim() || null,
-          thinking: settings.thinking?.[state.agent]?.trim() || null,
+          thinking: get().states[key]?.thinking ?? defaultThinking(settings, state.agent, settings.models[state.agent] ?? ""),
           timeoutSecs: settings.timeoutSecs,
           attachments: keptMedia,
         });
@@ -723,6 +729,14 @@ export const useAgents = create<AgentStore>((set, get) => {
         patchSession(key, () => ({ error: messageOf(caught) }));
       }
     },
+    stopChat: async (project, agent, name) => {
+      const current = get().project;
+      if (current && sameProject(current, project) && get().states[sessionKey(agent, name)]?.running) {
+        await get().cancel({ agent, session: name });
+        return;
+      }
+      await cancelAgentTurn(project, agent, name, null);
+    },
     removeQueued: (turnId, target) => {
       const agent = target?.agent ?? get().active.agent;
       const name = target?.session ?? get().active.name;
@@ -851,6 +865,8 @@ export const useAgents = create<AgentStore>((set, get) => {
       const agent = target?.agent ?? get().active.agent;
       const name = target?.session ?? get().active.name;
       const settings = useSettings.getState().agents;
+      const key = sessionKey(agent, name);
+      if (get().states[key]?.thinking) patchSession(key, () => ({ thinking: null }));
       await useSettings.getState().saveAgents({ ...settings, models: { ...settings.models, [agent]: model } });
       if (!project || !model.trim()) return;
       try {
@@ -858,6 +874,10 @@ export const useAgents = create<AgentStore>((set, get) => {
       } catch {
         // The model applies to the next prompt through --model even when the live session refuses it.
       }
+    },
+    setThinking: (level, target) => {
+      const key = ensureState(target?.agent ?? get().active.agent, target?.session ?? get().active.name);
+      patchSession(key, () => ({ thinking: level }));
     },
     setMode: async (mode) => {
       const project = get().project;

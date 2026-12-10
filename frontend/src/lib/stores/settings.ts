@@ -1,12 +1,21 @@
 import { create } from "zustand";
-import type { AgentSettings, AppSettings, EditorSettings } from "../../../../types/git";
+import type { AgentSettings, AppSettings, EditorSettings, LanguageServerConfig } from "../../../../types/git";
 import { DEFAULT_AGENT_ALERTS, normalizeAgentAlerts } from "../agent-alerts";
 import { appSettings, patchAppSettings } from "../git-client";
 import { cleanKeybindings } from "../shortcuts";
 
+/** Matches `default_language_servers` in app_settings.rs. */
+export const DEFAULT_LANGUAGE_SERVERS: LanguageServerConfig[] = [
+  { id: "typescript", label: "TypeScript / JavaScript", languages: ["typescript", "javascript"], command: ["typescript-language-server", "--stdio"], enabled: true },
+  { id: "python", label: "Python (Pyright)", languages: ["python"], command: ["pyright-langserver", "--stdio"], enabled: true },
+  { id: "rust", label: "Rust (rust-analyzer)", languages: ["rust"], command: ["rust-analyzer"], enabled: true },
+  { id: "go", label: "Go (gopls)", languages: ["go"], command: ["gopls"], enabled: true },
+  { id: "clangd", label: "C / C++ (clangd)", languages: ["c", "cpp"], command: ["clangd"], enabled: true },
+];
+
 export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   fontFamily: "",
-  fontSize: 13,
+  fontSize: 14,
   lineHeight: 0,
   ligatures: true,
   tabSize: 2,
@@ -22,6 +31,8 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   autoSave: "off",
   autoSaveDelay: 1000,
   formatOnSave: false,
+  languageServersEnabled: true,
+  languageServers: DEFAULT_LANGUAGE_SERVERS,
 };
 
 export const DEFAULT_AGENT_SETTINGS: AgentSettings = {
@@ -31,6 +42,8 @@ export const DEFAULT_AGENT_SETTINGS: AgentSettings = {
   timeoutSecs: 0,
   models: {},
   thinking: {},
+  hiddenModels: {},
+  modelThinking: {},
   enabledAgents: null,
   agentOrder: [],
   customAgents: [],
@@ -43,11 +56,13 @@ type SettingsStore = {
   editor: EditorSettings;
   agents: AgentSettings;
   keybindings: Record<string, string>;
+  singleProjectOpen: boolean;
   load: () => Promise<AppSettings>;
   apply: (settings: AppSettings) => void;
   saveEditor: (editor: EditorSettings) => Promise<void>;
   saveAgents: (agents: AgentSettings) => Promise<void>;
   saveKeybindings: (keybindings: Record<string, string>) => Promise<void>;
+  saveSingleProjectOpen: (singleProjectOpen: boolean) => Promise<void>;
 };
 
 export const useSettings = create<SettingsStore>((set, get) => ({
@@ -55,6 +70,7 @@ export const useSettings = create<SettingsStore>((set, get) => ({
   editor: DEFAULT_EDITOR_SETTINGS,
   agents: DEFAULT_AGENT_SETTINGS,
   keybindings: {},
+  singleProjectOpen: false,
   load: async () => {
     const settings = await appSettings();
     get().apply(settings);
@@ -69,6 +85,8 @@ export const useSettings = create<SettingsStore>((set, get) => ({
         ...settings.agents,
         models: settings.agents.models ?? {},
         thinking: settings.agents.thinking ?? {},
+        hiddenModels: settings.agents.hiddenModels ?? {},
+        modelThinking: settings.agents.modelThinking ?? {},
         enabledAgents: Array.isArray(settings.agents.enabledAgents) ? settings.agents.enabledAgents : null,
         agentOrder: Array.isArray(settings.agents.agentOrder) ? settings.agents.agentOrder : [],
         customAgents: settings.agents.customAgents ?? [],
@@ -76,6 +94,7 @@ export const useSettings = create<SettingsStore>((set, get) => ({
         alerts: normalizeAgentAlerts(settings.agents.alerts),
       },
       keybindings: cleanKeybindings(settings.keybindings),
+      singleProjectOpen: settings.singleProjectOpen === true,
     });
   },
   saveEditor: async (editor) => {
@@ -92,6 +111,17 @@ export const useSettings = create<SettingsStore>((set, get) => ({
     const next = cleanKeybindings(keybindings);
     set({ keybindings: next });
     await patchAppSettings({ keybindings: next });
+    await get().load();
+  },
+  saveSingleProjectOpen: async (singleProjectOpen) => {
+    const previous = get().singleProjectOpen;
+    set({ singleProjectOpen });
+    try {
+      await patchAppSettings({ singleProjectOpen });
+    } catch (caught) {
+      set({ singleProjectOpen: previous });
+      throw caught;
+    }
     await get().load();
   },
 }));

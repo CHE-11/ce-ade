@@ -1,10 +1,12 @@
-import { ArrowDown, ArrowUp, Database, GitBranch, Loader2, Minus, Plus, Sparkles, TriangleAlert } from "lucide-react";
+import { ArrowDown, ArrowUp, Braces, Database, GitBranch, Loader2, Minus, Plus, Sparkles, TriangleAlert } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import type { IndexStatus } from "../../../../types/workbench";
 import { cn } from "../../lib/cn";
 import { appVersion } from "../../lib/git-client";
+import { indexingLabel } from "../../lib/stores/project-index";
 import { activeTabOf, useEditor } from "../../lib/stores/editor";
 import { useActiveSession, useAgents } from "../../lib/stores/agents";
+import { lspKey, useLsp } from "../../lib/stores/lsp";
 import { useSettings } from "../../lib/stores/settings";
 import { useFontZoom } from "../../lib/zoom";
 import type { GitUi, Workspace } from "../../lib/use-git-ui";
@@ -61,6 +63,7 @@ export function WorkbenchStatusBar({ workspace, ui, updates, index, hasProject, 
     return active?.kind === "file" ? state.docs[active.path] : undefined;
   });
   const cursor = useEditor((state) => state.cursor);
+  const project = useEditor((state) => state.project);
   const editorSettings = useSettings((state) => state.editor);
   const runtime = useAgents((state) => state.runtime);
   const activeAgent = useAgents((state) => state.active);
@@ -74,6 +77,13 @@ export function WorkbenchStatusBar({ workspace, ui, updates, index, hasProject, 
   }, []);
 
   const showDoc = tab?.kind === "file" && doc?.status === "ready";
+  const languageServer =
+    showDoc && editorSettings.languageServersEnabled
+      ? (editorSettings.languageServers.find((server) => server.enabled && server.languages.includes(doc?.language ?? "")) ?? null)
+      : null;
+  const liveServer = useLsp((state) => (project && languageServer ? state.servers[lspKey(project, languageServer.id)] : undefined));
+  const lspProblem = liveServer?.state === "notFound" || liveServer?.state === "crashed" || liveServer?.state === "error";
+  const lspTitle = liveServer?.message ? `${languageServer?.label}: ${liveServer.message}` : `${languageServer?.label ?? ""} language server`;
 
   return (
     <footer
@@ -118,7 +128,13 @@ export function WorkbenchStatusBar({ workspace, ui, updates, index, hasProject, 
           <Group id="status-group-index">
             <Item
               id="status-index"
-              title={index?.truncated ? "The project has more files than the index limit." : "Quick open index"}
+              title={
+                index?.truncated
+                  ? "The project has more files than the index limit."
+                  : index?.ready
+                    ? "Project file index"
+                    : "Indexing the project for quick open and @ mentions"
+              }
               className={index?.truncated ? "text-amber-300" : undefined}
             >
               {index?.ready ? (
@@ -126,7 +142,7 @@ export function WorkbenchStatusBar({ workspace, ui, updates, index, hasProject, 
               ) : (
                 <Loader2 id="status-index-spinner" className="size-[1em] animate-spin" />
               )}
-              <span id="status-index-label">{index?.ready ? `${index.count.toLocaleString()} files` : index ? `Indexing ${index.count.toLocaleString()}…` : "Indexing…"}</span>
+              <span id="status-index-label">{index?.ready ? `${index.count.toLocaleString()} files` : indexingLabel(index)}</span>
             </Item>
           </Group>
         ) : null}
@@ -159,6 +175,25 @@ export function WorkbenchStatusBar({ workspace, ui, updates, index, hasProject, 
             <Item id="status-indent">{editorSettings.insertSpaces ? `Spaces: ${editorSettings.tabSize}` : `Tab size: ${editorSettings.tabSize}`}</Item>
             <Item id="status-encoding">{ENCODING_LABELS[doc.encoding] ?? doc.encoding}</Item>
             <Item id="status-eol">{doc.eol === "crlf" ? "CRLF" : "LF"}</Item>
+            {languageServer ? (
+              <Item
+                id="status-lsp"
+                title={lspTitle}
+                onClick={() => useEditor.getState().openSettings("editor")}
+                className={lspProblem ? "text-amber-300" : undefined}
+              >
+                {liveServer?.state === "starting" || liveServer?.progress ? (
+                  <Loader2 id="status-lsp-spinner" className="size-[1em] animate-spin" />
+                ) : lspProblem ? (
+                  <TriangleAlert id="status-lsp-warning" className="size-[1em]" />
+                ) : (
+                  <Braces id="status-lsp-icon" className="size-[1em]" />
+                )}
+                <span id="status-lsp-label" className="max-w-48 truncate">
+                  {liveServer?.progress ?? (lspProblem ? `${languageServer.label}: ${liveServer?.state === "notFound" ? "not installed" : "stopped"}` : languageServer.label)}
+                </span>
+              </Item>
+            ) : null}
             <Item id="status-language" className="capitalize">
               {doc.language}
             </Item>

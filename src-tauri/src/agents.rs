@@ -27,7 +27,15 @@ static EMITTER: OnceLock<AppHandle> = OnceLock::new();
 /// Command lines and stdin in the agent log stop here so a pasted image does not fill the panel.
 const SENT_LIMIT: usize = 16 * 1024;
 pub const BUILTIN_AGENTS: &[&str] = &[
-    "codex", "claude", "gemini", "copilot", "cursor", "opencode", "pi", "openclaw",
+    "codex",
+    "claude",
+    "gemini",
+    "copilot",
+    "cursor",
+    "opencode",
+    "pi",
+    "openclaw",
+    "antigravity",
 ];
 
 #[derive(Debug, Clone, Serialize)]
@@ -762,6 +770,17 @@ pub(crate) fn owns_session(agent: &str, command: &str, configured: Option<&str>)
     distinctive_parts(configured)
         .iter()
         .any(|part| command.contains(part))
+}
+
+/// False when a configured launcher exists and the record was started by a different one.
+/// Such a record lists the models of a server acpx no longer starts for that agent.
+fn started_by_launcher(command: &str, configured: Option<&str>) -> bool {
+    let Some(configured) = configured.map(str::trim).filter(|text| !text.is_empty()) else {
+        return true;
+    };
+    let parts = distinctive_parts(configured);
+    let command = command.to_ascii_lowercase();
+    parts.is_empty() || parts.iter().any(|part| command.contains(part))
 }
 
 fn command_names_agent(command: &str, agent: &str) -> bool {
@@ -2423,16 +2442,20 @@ fn next_object_key(cursor: &mut JsonCursor<'_>) -> Option<ObjectStep> {
 /// publishes mode, collaboration mode, and model, and rejects `reasoning_effort` with
 /// JSON-RPC -32602. Sending that call fails the turn before the prompt.
 fn reasoning_change_needed(level: &str, options: &[AdvertisedConfig]) -> bool {
-    let Some(option) = options
-        .iter()
-        .find(|option| option.id == "reasoning_effort" || option.id == "thought_level")
-    else {
+    let Some(option) = reasoning_option(options) else {
         return false;
     };
     if option.current.as_deref() == Some(level) {
         return false;
     }
     option.values.is_empty() || option.values.iter().any(|value| value == level)
+}
+
+/// Codex and Claude advertise `reasoning_effort`. The Antigravity CLI advertises `thought_level`.
+fn reasoning_option(options: &[AdvertisedConfig]) -> Option<&AdvertisedConfig> {
+    options
+        .iter()
+        .find(|option| option.id == "reasoning_effort" || option.id == "thought_level")
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -2482,12 +2505,17 @@ pub fn advertised_session_models(agents: &[String]) -> Vec<SessionModelCatalog> 
         let Some(header) = read_session_header(&path) else {
             continue;
         };
-        if header.record_id != stem || header.closed || header.name.is_empty() {
+        let probe = header.name == MODEL_PROBE_SESSION;
+        if header.record_id != stem || (header.closed && !probe) || header.name.is_empty() {
             continue;
         }
         let Some(index) = matching_agent(&header.agent_command, agents, &configured) else {
             continue;
         };
+        let launcher = configured.get(index).and_then(|item| item.as_deref());
+        if !started_by_launcher(&header.agent_command, launcher) {
+            continue;
+        }
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;
         };
@@ -2516,6 +2544,71 @@ pub fn advertised_session_models(agents: &[String]) -> Vec<SessionModelCatalog> 
             .then_with(|| left.1.session.cmp(&right.1.session))
     });
     found.into_iter().map(|(_, catalog)| catalog).collect()
+}
+
+/// Name of the closed session ce-ade opens in a temp folder to read an agent's model list.
+const MODEL_PROBE_SESSION: &str = "ce-ade-models";
+
+/// Starts `agent` in an empty temp folder, reads the models it advertises, and closes the session.
+/// The closed record stays so later loads reuse the list. Older probe records for the agent are removed.
+pub fn probe_agent_models(agent: &str) -> Result<SessionModelCatalog, String> {
+    validate_token(agent, "agent")?;
+    let folder = std::env::temp_dir().join("ce-ade-models").join(agent);
+    std::fs::create_dir_all(&folder)
+        .map_err(|error| format!("Could not create {}: {error}", folder.display()))?;
+    let project = folder.display().to_string();
+    let session = session_command(&project, agent, "new", MODEL_PROBE_SESSION, &[])?;
+    let mut close = base_args(&project, true);
+    close.extend([
+        agent.to_string(),
+        "sessions".into(),
+        "close".into(),
+        MODEL_PROBE_SESSION.into(),
+    ]);
+    let _ = run_quiet(&project, &close);
+
+    let dir = sessions_dir()?;
+    let record = dir.join(format!("{}.json", session.record_id));
+    let models = std::fs::read_to_string(&record)
+        .ok()
+        .and_then(|text| advertised_models_from_record(&text))
+        .unwrap_or_default();
+    remove_probe_records(&dir, &project, &session.record_id);
+    if models.is_empty() {
+        let _ = std::fs::remove_file(&record);
+        return Err(format!("{agent} did not report a model list."));
+    }
+    Ok(SessionModelCatalog {
+        agent: agent.to_string(),
+        session: MODEL_PROBE_SESSION.into(),
+        cwd: project,
+        models,
+    })
+}
+
+fn remove_probe_records(dir: &Path, project: &str, keep: &str) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+            continue;
+        };
+        if stem == keep || !valid_record_id(stem) {
+            continue;
+        }
+        let Some(header) = read_session_header(&path) else {
+            continue;
+        };
+        if header.record_id == stem
+            && header.name == MODEL_PROBE_SESSION
+            && header.closed
+            && same_dir(&header.cwd, project)
+        {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
 }
 
 fn matching_agent(
@@ -2663,7 +2756,7 @@ fn rejected_config_option(output: &Output) -> bool {
 /// `acpx prompt` rejects `--config-option` (exit 2). Persistent sessions take reasoning
 /// through `set reasoning_effort`. A missing session is exit 4; the prompt reports that
 /// and the caller creates the session before retrying.
-fn thinking_args(request: &PromptRequest, mcp: &[String]) -> Option<Vec<String>> {
+fn thinking_args(request: &PromptRequest, mcp: &[String], option: &str) -> Option<Vec<String>> {
     let level = request
         .thinking
         .as_deref()
@@ -2674,7 +2767,7 @@ fn thinking_args(request: &PromptRequest, mcp: &[String]) -> Option<Vec<String>>
     args.extend([
         request.agent.clone(),
         "set".into(),
-        "reasoning_effort".into(),
+        option.to_string(),
         level.to_string(),
         "-s".into(),
         request.session.clone(),
@@ -2692,12 +2785,16 @@ fn apply_thinking(app: &AppHandle, request: &PromptRequest) -> Result<(), String
         return Ok(());
     };
     validate_token(level, "thinking level")?;
+    let mut option = "reasoning_effort".to_string();
     if let Some(options) = advertised_config(&request.project, &request.agent, &request.session) {
         if !reasoning_change_needed(level, &options) {
             return Ok(());
         }
+        if let Some(advertised) = reasoning_option(&options) {
+            option = advertised.id.clone();
+        }
     }
-    let Some(args) = thinking_args(request, &mcp_args(app, &request.project)?) else {
+    let Some(args) = thinking_args(request, &mcp_args(app, &request.project)?, &option) else {
         return Ok(());
     };
     let output = run(&request.project, &args)?;
@@ -3343,10 +3440,41 @@ pub fn sync_custom_agents(custom: &[CustomAgent]) -> Result<(), String> {
         .map(Path::to_path_buf)
         .ok_or("Could not find the home folder.")?;
     let path = home.join(".acpx").join("config.json");
-    sync_config_file(&path, custom)
+    sync_config_file(&path, custom, &builtin_launchers())
 }
 
-pub(crate) fn sync_config_file(path: &Path, custom: &[CustomAgent]) -> Result<(), String> {
+/// Launchers that point built-in agents at the CLI the user installed and signed in to.
+/// acpx starts OpenCode with `npx opencode-ai`, which can be a different release than the
+/// installed CLI and miss the providers it signed in to.
+/// acpx starts Antigravity with Google's separate ACP runtime. Without it, `agy acp` serves
+/// ACP from the Antigravity CLI and uses that CLI's own Google sign-in and subscription.
+fn builtin_launchers() -> Vec<CustomAgent> {
+    let mut launchers = Vec::new();
+    if let Some(opencode) = crate::agent_cli::opencode_program() {
+        launchers.push(CustomAgent {
+            name: "opencode".into(),
+            label: "OpenCode".into(),
+            argv: vec![opencode.display().to_string(), "acp".into()],
+        });
+    }
+    if !crate::agent_cli::antigravity_runtime_on_path() {
+        if let Some(agy) = crate::agent_cli::antigravity_program() {
+            launchers.push(CustomAgent {
+                name: "antigravity".into(),
+                label: "Antigravity".into(),
+                argv: vec![agy.display().to_string(), "acp".into()],
+            });
+        }
+    }
+    launchers
+}
+
+/// `custom` replaces any entry with the same name. `launchers` never replace an entry the user wrote.
+pub(crate) fn sync_config_file(
+    path: &Path,
+    custom: &[CustomAgent],
+    launchers: &[CustomAgent],
+) -> Result<(), String> {
     let mut root: Map<String, Value> = match std::fs::read_to_string(path) {
         Ok(text) if !text.trim().is_empty() => serde_json::from_str(&text)
             .map_err(|error| format!("{} is not valid JSON: {error}", path.display()))?,
@@ -3384,6 +3512,19 @@ pub(crate) fn sync_config_file(path: &Path, custom: &[CustomAgent]) -> Result<()
             serde_json::json!({ "argv": agent.argv }),
         );
         managed.push(Value::String(agent.name.clone()));
+    }
+    for launcher in launchers {
+        if launcher.name.is_empty()
+            || launcher.argv.is_empty()
+            || agents.contains_key(&launcher.name)
+        {
+            continue;
+        }
+        agents.insert(
+            launcher.name.clone(),
+            serde_json::json!({ "argv": launcher.argv }),
+        );
+        managed.push(Value::String(launcher.name.clone()));
     }
     if previously.is_empty() && managed.is_empty() {
         return Ok(());
@@ -3466,7 +3607,10 @@ mod tests {
         assert_eq!(only.last().unwrap()["status"], "failed");
 
         let wrapped = "Paths matched by .ce-ade/.agentignore are blocked. Do not read, search, list, edit, or run commands that reveal them.\nsecrets/\n\nAnswer from the codebase. Read and search only. Do not edit files, do not run commands that change anything, and do not write a patch unless asked.\n\nWhat does this do?";
-        assert_eq!(super::display_user_text("C:/missing-project", wrapped), "What does this do?");
+        assert_eq!(
+            super::display_user_text("C:/missing-project", wrapped),
+            "What does this do?"
+        );
         assert_eq!(
             super::display_user_text(
                 "C:/missing-project",
@@ -3585,7 +3729,12 @@ mod tests {
                 .any(|arg| arg == "--config-option" || arg.contains("reasoning_effort"))
         );
         assert_eq!(
-            thinking_args(&request, &["--mcp-config".into(), "C:/mcp.json".into()]).unwrap(),
+            thinking_args(
+                &request,
+                &["--mcp-config".into(), "C:/mcp.json".into()],
+                "reasoning_effort"
+            )
+            .unwrap(),
             [
                 "--cwd",
                 "/repo",
@@ -3920,15 +4069,64 @@ mod tests {
             label: "Dev".into(),
             argv: vec!["node".into(), "srv.js".into()],
         }];
-        sync_config_file(&path, &custom).unwrap();
+        sync_config_file(&path, &custom, &[]).unwrap();
         let value: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(value["defaultAgent"], "claude");
         assert_eq!(value["agents"]["mine"]["argv"][0], "x");
         assert_eq!(value["agents"]["dev"]["argv"][1], "srv.js");
-        sync_config_file(&path, &[]).unwrap();
+        sync_config_file(&path, &[], &[]).unwrap();
         let value: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert!(value["agents"].get("dev").is_none());
         assert_eq!(value["agents"]["mine"]["argv"][0], "x");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn records_from_a_replaced_launcher_are_stale() {
+        let npx = "npx -y --package=opencode-ai -- opencode acp";
+        let installed = r#""C:\Users\me\AppData\Local\pnpm\opencode.CMD" acp"#;
+        let configured = r"C:\Users\me\AppData\Local\pnpm\opencode.CMD acp";
+        assert!(super::started_by_launcher(npx, None));
+        assert!(!super::started_by_launcher(npx, Some(configured)));
+        assert!(super::started_by_launcher(installed, Some(configured)));
+        assert!(owns_session("opencode", npx, Some(configured)));
+    }
+
+    #[test]
+    fn builtin_launchers_fill_in_without_replacing_user_entries() {
+        let dir = std::env::temp_dir().join(format!(
+            "ce-ade-acpx-launch-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let agy = CustomAgent {
+            name: "antigravity".into(),
+            label: "Antigravity".into(),
+            argv: vec!["C:/agy/bin/agy.exe".into(), "acp".into()],
+        };
+        sync_config_file(&path, &[], std::slice::from_ref(&agy)).unwrap();
+        let value: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(value["agents"]["antigravity"]["argv"][1], "acp");
+        assert_eq!(value["_ceAdeManagedAgents"][0], "antigravity");
+        sync_config_file(&path, &[], &[]).unwrap();
+        let value: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(value["agents"].get("antigravity").is_none());
+
+        std::fs::write(
+            &path,
+            r#"{"agents":{"antigravity":{"argv":["agy_acp_server.exe"]}}}"#,
+        )
+        .unwrap();
+        sync_config_file(&path, &[], std::slice::from_ref(&agy)).unwrap();
+        let value: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            value["agents"]["antigravity"]["argv"][0],
+            "agy_acp_server.exe"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
