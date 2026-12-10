@@ -1,15 +1,16 @@
-import { Columns2, Copy, FolderSearch, GitCompare, GitGraph, GitPullRequest, Layers, Pin, PinOff, Sparkles, X, XCircle } from "lucide-react";
-import { useState, type DragEvent, type MouseEvent } from "react";
+import { CircleHelp, Columns2, Copy, FolderSearch, GitCompare, GitGraph, GitPullRequest, Globe, Layers, MessageSquarePlus, Pin, PinOff, Settings, Sparkles, X, XCircle } from "lucide-react";
+import { useState, type MouseEvent } from "react";
+import { TOOL_ICONS } from "../Workbench/tool-icons";
 import { closeTabsGuarded, diffDocumentPath, requestNewFile } from "../../lib/editor-actions";
 import { cn } from "../../lib/cn";
 import { joinPath } from "../../lib/paths";
 import { useAgents } from "../../lib/stores/agents";
-import { tabTitle, useEditor, type Group, type Tab } from "../../lib/stores/editor";
+import { MAX_GROUPS, tabTitle, useEditor, type Group, type Tab } from "../../lib/stores/editor";
+import { useRailDrag } from "../../lib/rail-drag";
+import { startTabGesture, useTabDrag } from "../../lib/tab-drag";
 import { domId } from "../../lib/tree";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "../ContextMenu";
 import { FileIcon } from "./FileIcon";
-
-const DRAG_TYPE = "application/x-ce-ade-tab";
 
 type Props = {
   group: Group;
@@ -31,6 +32,18 @@ function TabIcon({ tab }: { tab: Tab }) {
       return <GitPullRequest id={id} size={13} strokeWidth={1.75} className="shrink-0 text-emerald-300" />;
     case "stash":
       return <Layers id={id} size={13} strokeWidth={1.75} className="shrink-0 text-sky-300" />;
+    case "settings":
+      return <Settings id={id} size={13} strokeWidth={1.75} className="shrink-0 text-zinc-300" />;
+    case "docs":
+      return <CircleHelp id={id} size={13} strokeWidth={1.75} className="shrink-0 text-sky-300" />;
+    case "agent":
+      return <Sparkles id={id} size={13} strokeWidth={1.75} className="shrink-0 text-violet-300" />;
+    case "browser":
+      return <Globe id={id} size={13} strokeWidth={1.75} className="shrink-0 text-sky-300" />;
+    case "view": {
+      const Icon = TOOL_ICONS[tab.tool];
+      return <Icon id={id} size={13} strokeWidth={1.75} className="shrink-0 text-zinc-300" />;
+    }
   }
 }
 
@@ -40,6 +53,39 @@ function tabPath(tab: Tab, project: string) {
   return null;
 }
 
+/** Width of the pinned new-chat control, including the fade tabs slide under. */
+const TAB_PIN_WIDTH = "5.75rem";
+
+function revealTab(groupId: string, tabId: string) {
+  const scroller = document.getElementById(`editor-tabs-scroll-${groupId}`);
+  const tab = document.getElementById(domId("editor-tab", tabId));
+  const pin = document.getElementById(`editor-tab-new-pin-${groupId}`);
+  if (!scroller || !(tab instanceof HTMLElement)) return;
+  const reserve = pin?.getBoundingClientRect().width ?? 0;
+  const tabRect = tab.getBoundingClientRect();
+  const view = scroller.getBoundingClientRect();
+  const viewRight = view.right - reserve;
+  if (tabRect.left < view.left) scroller.scrollLeft -= view.left - tabRect.left;
+  else if (tabRect.right > viewRight) scroller.scrollLeft += tabRect.right - viewRight;
+}
+
+function addChat(group: Group) {
+  const editor = useEditor.getState();
+  const active = group.active ? editor.tabs[group.active] : undefined;
+  const agent = active?.kind === "agent" ? active.agent : useAgents.getState().active.agent;
+  const name = useAgents.getState().createSession(agent);
+  if (!name) return;
+  const id = useEditor.getState().openAgent(agent, name, { group: group.id });
+  const show = (attempt: number) => {
+    if (!document.getElementById(domId("editor-tab", id)) && attempt < 4) {
+      requestAnimationFrame(() => show(attempt + 1));
+      return;
+    }
+    revealTab(group.id, id);
+  };
+  requestAnimationFrame(() => show(0));
+}
+
 export function EditorTabs({ group, focused, project, onReveal }: Props) {
   const tabs = useEditor((state) => state.tabs);
   const docs = useEditor((state) => state.docs);
@@ -47,29 +93,10 @@ export function EditorTabs({ group, focused, project, onReveal }: Props) {
   const agentChanged = useAgents((state) => state.changed);
   const unpinned = (ids: string[]) => ids.filter((id) => !tabs[id]?.pinned);
   const [menu, setMenu] = useState<{ tabId: string; x: number; y: number } | null>(null);
-  const [dropIndex, setDropIndex] = useState<number | null>(null);
-
-  const onDragStart = (event: DragEvent, tabId: string) => {
-    event.dataTransfer.setData(DRAG_TYPE, tabId);
-    event.dataTransfer.effectAllowed = "move";
-  };
-
-  const onDragOver = (event: DragEvent, index: number) => {
-    if (!event.dataTransfer.types.includes(DRAG_TYPE)) return;
-    event.preventDefault();
-    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
-    setDropIndex(event.clientX > rect.left + rect.width / 2 ? index + 1 : index);
-  };
-
-  const onDrop = (event: DragEvent) => {
-    const tabId = event.dataTransfer.getData(DRAG_TYPE);
-    const index = dropIndex ?? group.tabs.length;
-    setDropIndex(null);
-    if (!tabId) return;
-    event.preventDefault();
-    const from = group.tabs.indexOf(tabId);
-    useEditor.getState().moveTab(tabId, group.id, from >= 0 && from < index ? index - 1 : index);
-  };
+  const drag = useTabDrag();
+  const rail = useRailDrag();
+  const railStrip = rail?.editor?.tabGroupId === group.id ? rail.editor.dropIndex : null;
+  const stripDrop = drag?.tabGroupId === group.id ? drag.dropIndex : railStrip;
 
   const menuTab = menu ? tabs[menu.tabId] : null;
   const menuPath = menuTab ? tabPath(menuTab, project) : null;
@@ -82,15 +109,11 @@ export function EditorTabs({ group, focused, project, onReveal }: Props) {
   return (
     <div
       id={`editor-tabs-${group.id}`}
+      data-tab-strip={group.id}
       role="tablist"
-      className={cn("editor-tabs flex h-9 shrink-0 items-stretch border-b border-zinc-800 bg-zinc-950", focused && "editor-tabs-focused")}
-      onDragOver={(event) => {
-        if (event.dataTransfer.types.includes(DRAG_TYPE)) event.preventDefault();
-      }}
-      onDragLeave={() => setDropIndex(null)}
-      onDrop={onDrop}
+      className={cn("editor-tabs relative flex h-9 shrink-0 items-stretch border-b border-zinc-800 bg-zinc-950", focused && "editor-tabs-focused")}
     >
-      <div id={`editor-tabs-scroll-${group.id}`} className="flex min-w-0 flex-1 items-stretch overflow-x-auto overflow-y-hidden [scrollbar-width:none]">
+      <div id={`editor-tabs-scroll-${group.id}`} className="editor-tabs-scroll flex min-w-0 flex-1 items-stretch overflow-x-auto overflow-y-hidden">
         {group.tabs.map((tabId, index) => {
           const tab = tabs[tabId];
           if (!tab) return null;
@@ -107,10 +130,10 @@ export function EditorTabs({ group, focused, project, onReveal }: Props) {
               key={tabId}
               role="tab"
               aria-selected={active}
-              draggable
+              data-tab-id={tabId}
               title={path ?? tabTitle(tab)}
-              onDragStart={(event) => onDragStart(event, tabId)}
-              onDragOver={(event) => onDragOver(event, index)}
+              onPointerDown={(event) => startTabGesture(event, tabId, tabTitle(tab))}
+              onDragStart={(event) => event.preventDefault()}
               onMouseDown={(event: MouseEvent) => {
                 if (event.button === 1) {
                   event.preventDefault();
@@ -126,8 +149,9 @@ export function EditorTabs({ group, focused, project, onReveal }: Props) {
               className={cn(
                 "editor-tab group relative flex max-w-56 min-w-0 shrink-0 cursor-pointer items-center gap-1.5 border-r border-zinc-800/80 pr-1 pl-3 text-xs select-none",
                 active ? "editor-tab-active bg-zinc-900 text-zinc-100" : "text-zinc-400 hover:bg-zinc-900/60 hover:text-zinc-200",
-                dropIndex === index && "editor-tab-drop-before",
-                dropIndex === index + 1 && index === group.tabs.length - 1 && "editor-tab-drop-after",
+                stripDrop === index && "editor-tab-drop-before",
+                stripDrop === index + 1 && index === group.tabs.length - 1 && "editor-tab-drop-after",
+                drag?.tabId === tabId && "opacity-40",
               )}
             >
               <TabIcon tab={tab} />
@@ -181,35 +205,33 @@ export function EditorTabs({ group, focused, project, onReveal }: Props) {
           );
         })}
         <div id={`editor-tabs-filler-${group.id}`} className="min-w-8 flex-1" onDoubleClick={() => requestNewFile()} />
+        <div id={`editor-tabs-end-${group.id}`} className="shrink-0" style={{ width: TAB_PIN_WIDTH }} />
       </div>
-      <div id={`editor-tabs-actions-${group.id}`} className="flex shrink-0 items-center gap-0.5 px-1.5">
-        {groupCount < 2 ? (
+      <div id={`editor-tab-new-pin-${group.id}`} className="pointer-events-none absolute top-0 right-0 bottom-0.5 z-10 flex" style={{ width: TAB_PIN_WIDTH }}>
+        <div id={`editor-tab-new-fade-${group.id}`} className="w-4 shrink-0 bg-gradient-to-r from-transparent to-zinc-950" />
+        <div id={`editor-tab-new-plate-${group.id}`} className="pointer-events-auto flex min-w-0 flex-1 items-center justify-end gap-0.5 bg-zinc-950 pr-1">
           <button
-            id={`editor-split-${group.id}`}
+            id={`editor-tab-browser-${group.id}`}
             type="button"
-            title="Split editor right (Ctrl+\)"
-            aria-label="Split editor right"
-            onClick={() => {
-              useEditor.getState().focusGroup(group.id);
-              useEditor.getState().splitRight();
-            }}
+            title="Open browser"
+            aria-label="Open browser"
+            onClick={() => useEditor.getState().openBrowser("")}
             className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
           >
-            <Columns2 id={`editor-split-icon-${group.id}`} size={14} strokeWidth={1.75} />
+            <Globe id={`editor-tab-browser-icon-${group.id}`} size={14} strokeWidth={1.75} />
           </button>
-        ) : null}
-        {group.tabs.length > 0 ? (
           <button
-            id={`editor-close-group-${group.id}`}
+            id={`editor-tab-new-${group.id}`}
             type="button"
-            title="Close all tabs in this group"
-            aria-label="Close all tabs in this group"
-            onClick={() => void closeTabsGuarded(unpinned(group.tabs))}
-            className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
+            title="New chat"
+            aria-label="New chat"
+            disabled={!project}
+            onClick={() => addChat(group)}
+            className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-40"
           >
-            <XCircle id={`editor-close-group-icon-${group.id}`} size={14} strokeWidth={1.75} />
+            <MessageSquarePlus id={`editor-tab-new-icon-${group.id}`} size={14} strokeWidth={1.75} />
           </button>
-        ) : null}
+        </div>
       </div>
       {menu && menuTab ? (
         <ContextMenu id="editor-tab-menu" label="Tab actions" x={menu.x} y={menu.y} onClose={closeMenu}>
@@ -220,6 +242,13 @@ export function EditorTabs({ group, focused, project, onReveal }: Props) {
             label="Close others"
             disabled={unpinned(group.tabs.filter((id) => id !== menu.tabId)).length === 0}
             onClick={run(() => void closeTabsGuarded(unpinned(group.tabs.filter((id) => id !== menu.tabId))))}
+          />
+          <ContextMenuItem
+            id="editor-tab-menu-close-left"
+            icon={<XCircle />}
+            label="Close to the left"
+            disabled={unpinned(group.tabs.slice(0, Math.max(0, group.tabs.indexOf(menu.tabId)))).length === 0}
+            onClick={run(() => void closeTabsGuarded(unpinned(group.tabs.slice(0, Math.max(0, group.tabs.indexOf(menu.tabId))))))}
           />
           <ContextMenuItem
             id="editor-tab-menu-close-right"
@@ -256,16 +285,12 @@ export function EditorTabs({ group, focused, project, onReveal }: Props) {
           <ContextMenuItem
             id="editor-tab-menu-split"
             icon={<Columns2 />}
-            label={groupCount < 2 ? "Split right" : "Move to other group"}
+            label="Split right"
+            disabled={groupCount >= MAX_GROUPS}
             onClick={run(() => {
               const state = useEditor.getState();
-              if (state.groups.length < 2) {
-                state.activate(menu.tabId, group.id);
-                state.splitRight();
-              } else {
-                const other = state.groups.find((item) => item.id !== group.id);
-                if (other) state.moveTab(menu.tabId, other.id);
-              }
+              state.activate(menu.tabId, group.id);
+              state.splitRight();
             })}
           />
           {menuPath !== null ? (

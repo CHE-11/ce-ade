@@ -1,8 +1,11 @@
-import { FolderGit2, FolderPlus, GitBranchPlus, Pin } from "lucide-react";
+import { FolderGit2, FolderPlus, GitBranchPlus, Pin, Sparkles } from "lucide-react";
 import type { Project } from "../../../../types/git";
-import { keybindingLabel } from "../../lib/commands";
+import { cn } from "../../lib/cn";
+import { shortcutLabel } from "../../lib/shortcuts";
+import { useSettings } from "../../lib/stores/settings";
 import { orderedProjects, useProjects } from "../../lib/stores/projects";
 import { useEditor } from "../../lib/stores/editor";
+import { useAgents } from "../../lib/stores/agents";
 import { dirName, fileName } from "../../lib/paths";
 import { domId } from "../../lib/tree";
 import { AppLogo } from "../AppLogo";
@@ -10,12 +13,13 @@ import { Button } from "../Button";
 import { FileIcon } from "../Editor/FileIcon";
 
 const SHORTCUTS: [string, string][] = [
-  ["Go to file", "Mod+P"],
-  ["Run a command", "Mod+Shift+P"],
-  ["Search in files", "Mod+Shift+F"],
-  ["Ask the agent", "Mod+I"],
-  ["Toggle terminal", "Mod+J"],
-  ["Toggle side panel", "Mod+B"],
+  ["Go to file", "quick-open"],
+  ["Run a command", "command-palette"],
+  ["Search in files", "search-files"],
+  ["Ask the agent", "agent-focus"],
+  ["Open browser", "open-browser"],
+  ["Toggle terminal", "toggle-terminal"],
+  ["Toggle side panel", "toggle-side"],
 ];
 
 type Props = {
@@ -23,11 +27,18 @@ type Props = {
   onOpenProject: (id: string) => void;
   onAddProject: () => void;
   onCloneProject: () => void;
+  onCommand: (id: string) => void;
+  isCommandDisabled: (id: string) => boolean;
 };
 
-export function WelcomeView({ project, onOpenProject, onAddProject, onCloneProject }: Props) {
+export function WelcomeView({ project, onOpenProject, onAddProject, onCloneProject, onCommand, isCommandDisabled }: Props) {
   const projects = useProjects((state) => state.projects);
   const recent = useEditor((state) => state.recent);
+  const keybindings = useSettings((state) => state.keybindings);
+  const runtimeReady = useAgents((state) => state.runtime?.ready ?? false);
+  const newAgentShortcut = shortcutLabel("agent-new-chat", keybindings);
+  const newAgentDisabled = isCommandDisabled("agent-new-chat");
+  const newAgentTitle = !project ? "Open a project to start an agent" : !runtimeReady ? "The agent runtime is not ready" : "Start a new agent chat";
 
   return (
     <div id="welcome-view" className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-10">
@@ -44,18 +55,36 @@ export function WelcomeView({ project, onOpenProject, onAddProject, onCloneProje
           </div>
         </div>
 
-        {!project ? (
-          <div id="welcome-actions" className="flex flex-wrap gap-2">
-            <Button id="welcome-add-project" variant="primary" onClick={onAddProject}>
-              <FolderPlus id="welcome-add-project-icon" size={15} />
-              Add project folder
-            </Button>
-            <Button id="welcome-clone" onClick={onCloneProject}>
-              <GitBranchPlus id="welcome-clone-icon" size={15} />
-              Clone repository
-            </Button>
-          </div>
-        ) : null}
+        <div id="welcome-actions" className="flex flex-wrap items-center gap-2">
+          <Button
+            id="welcome-new-agent"
+            variant="primary"
+            disabled={newAgentDisabled}
+            title={newAgentTitle}
+            onClick={() => onCommand("agent-new-chat")}
+            className="h-12 min-w-56 px-5 text-base"
+          >
+            <Sparkles id="welcome-new-agent-icon" size={18} />
+            New agent
+            {newAgentShortcut ? (
+              <kbd id="welcome-new-agent-kbd" className="rounded border border-sky-300/40 bg-sky-700/50 px-1.5 py-0.5 font-sans text-xs font-medium text-sky-50">
+                {newAgentShortcut}
+              </kbd>
+            ) : null}
+          </Button>
+          {!project ? (
+            <>
+              <Button id="welcome-add-project" onClick={onAddProject}>
+                <FolderPlus id="welcome-add-project-icon" size={15} />
+                Add project folder
+              </Button>
+              <Button id="welcome-clone" onClick={onCloneProject}>
+                <GitBranchPlus id="welcome-clone-icon" size={15} />
+                Clone repository
+              </Button>
+            </>
+          ) : null}
+        </div>
 
         <div id="welcome-columns" className="grid grid-cols-1 gap-8 md:grid-cols-2">
           {project ? (
@@ -131,18 +160,37 @@ export function WelcomeView({ project, onOpenProject, onAddProject, onCloneProje
             <h2 id="welcome-shortcuts-title" className="text-xs font-semibold tracking-wide text-zinc-500 uppercase">
               Shortcuts
             </h2>
-            <dl id="welcome-shortcuts-list" className="flex flex-col gap-1.5">
-              {SHORTCUTS.map(([label, binding]) => (
-                <div id={domId("welcome-shortcut", label)} key={label} className="flex items-center justify-between gap-4 text-xs">
-                  <dt id={domId("welcome-shortcut-label", label)} className="text-zinc-400">
-                    {label}
-                  </dt>
-                  <dd id={domId("welcome-shortcut-keys", label)}>
-                    <kbd id={domId("welcome-shortcut-kbd", label)} className="rounded border border-zinc-700 bg-zinc-900 px-1.5 py-0.5 font-sans text-[10px] text-zinc-400">{keybindingLabel(binding)}</kbd>
-                  </dd>
-                </div>
-              ))}
-            </dl>
+            <ul id="welcome-shortcuts-list" className="flex flex-col">
+              {SHORTCUTS.map(([label, id]) => {
+                const binding = shortcutLabel(id, keybindings);
+                const disabled = isCommandDisabled(id);
+                return (
+                  <li id={`welcome-shortcut-item-${id}`} key={id}>
+                    <button
+                      id={`welcome-shortcut-${id}`}
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => onCommand(id)}
+                      className={cn(
+                        "flex w-full items-center justify-between gap-4 rounded px-1.5 py-1 text-left text-xs text-zinc-300 hover:bg-zinc-800/70",
+                        "disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent",
+                      )}
+                    >
+                      <span id={`welcome-shortcut-${id}-label`}>{label}</span>
+                      {binding ? (
+                        <kbd id={`welcome-shortcut-${id}-kbd`} className="rounded border border-zinc-700 bg-zinc-900 px-1.5 py-0.5 font-sans text-[10px] text-zinc-400">
+                          {binding}
+                        </kbd>
+                      ) : (
+                        <span id={`welcome-shortcut-${id}-unbound`} className="text-[10px] text-zinc-600">
+                          No shortcut
+                        </span>
+                      )}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
           </section>
         </div>
       </div>

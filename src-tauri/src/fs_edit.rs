@@ -55,7 +55,10 @@ pub struct FileStat {
 
 fn project_root(project: &Path) -> Result<PathBuf, String> {
     if !project.is_dir() {
-        return Err(format!("Project folder does not exist: {}", project.display()));
+        return Err(format!(
+            "Project folder does not exist: {}",
+            project.display()
+        ));
     }
     project
         .canonicalize()
@@ -76,9 +79,9 @@ pub(crate) fn resolve(project: &Path, relative: &str) -> Result<PathBuf, String>
     }
     let full = root.join(&relative);
     if full.exists() {
-        let canonical = full
-            .canonicalize()
-            .map_err(|error| format!("Could not open {}: {error}", display_path(&full).display()))?;
+        let canonical = full.canonicalize().map_err(|error| {
+            format!("Could not open {}: {error}", display_path(&full).display())
+        })?;
         if !inside(&root, &canonical) {
             return Err("That path is outside the project.".into());
         }
@@ -87,13 +90,15 @@ pub(crate) fn resolve(project: &Path, relative: &str) -> Result<PathBuf, String>
     let mut ancestor = full.parent();
     while let Some(dir) = ancestor {
         if dir.exists() {
-            let canonical = dir
-                .canonicalize()
-                .map_err(|error| format!("Could not open {}: {error}", display_path(dir).display()))?;
+            let canonical = dir.canonicalize().map_err(|error| {
+                format!("Could not open {}: {error}", display_path(dir).display())
+            })?;
             if !inside(&root, &canonical) {
                 return Err("That path is outside the project.".into());
             }
-            let rest = full.strip_prefix(dir).map_err(|_| "That path is outside the project.")?;
+            let rest = full
+                .strip_prefix(dir)
+                .map_err(|_| "That path is outside the project.")?;
             return Ok(canonical.join(rest));
         }
         ancestor = dir.parent();
@@ -188,7 +193,11 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<(String, &'static str)> {
 pub(crate) fn detect_eol(text: &str) -> &'static str {
     let crlf = text.matches("\r\n").count();
     let lf = text.matches('\n').count();
-    if crlf > 0 && crlf * 2 >= lf { "crlf" } else { "lf" }
+    if crlf > 0 && crlf * 2 >= lf {
+        "crlf"
+    } else {
+        "lf"
+    }
 }
 
 pub(crate) fn encode(text: &str, encoding: &str, eol: &str) -> Vec<u8> {
@@ -233,7 +242,9 @@ pub(crate) fn encode(text: &str, encoding: &str, eol: &str) -> Vec<u8> {
 /// Writes through a temporary file in the same folder, then renames it over the target.
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let shown = display_path(path).display().to_string();
-    let parent = path.parent().ok_or_else(|| format!("Could not write {shown}."))?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("Could not write {shown}."))?;
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -244,7 +255,10 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .unwrap_or(0);
     let temp = parent.join(format!(".{name}.ce-ade-{}-{nanos}.tmp", std::process::id()));
     let permissions = fs::metadata(path).ok().map(|meta| meta.permissions());
-    if permissions.as_ref().is_some_and(|permissions| permissions.readonly()) {
+    if permissions
+        .as_ref()
+        .is_some_and(|permissions| permissions.readonly())
+    {
         return Err(format!("{shown} is read-only."));
     }
     let result = (|| -> std::io::Result<()> {
@@ -287,8 +301,12 @@ pub fn write_text_file(
         }
     }
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|error| format!("Could not create {}: {error}", display_path(parent).display()))?;
+        fs::create_dir_all(parent).map_err(|error| {
+            format!(
+                "Could not create {}: {error}",
+                display_path(parent).display()
+            )
+        })?;
     }
     atomic_write(&path, &encode(text, encoding, eol))?;
     let meta = fs::metadata(&path)
@@ -340,10 +358,16 @@ fn check_name(relative: &str) -> Result<String, String> {
         return Err("Enter a name.".into());
     }
     let invalid = ['<', '>', '"', '|', '?', '*'];
-    if relative.chars().any(|ch| invalid.contains(&ch) || ch.is_control()) {
+    if relative
+        .chars()
+        .any(|ch| invalid.contains(&ch) || ch.is_control())
+    {
         return Err("Names cannot contain < > \" | ? * or control characters.".into());
     }
-    if relative.split('/').any(|part| part.ends_with(' ') || part.ends_with('.')) {
+    if relative
+        .split('/')
+        .any(|part| part.ends_with(' ') || part.ends_with('.'))
+    {
         return Err("Names cannot end with a space or a period.".into());
     }
     Ok(relative)
@@ -356,14 +380,23 @@ pub fn create_file(project: &Path, relative: &str) -> Result<FileStat, String> {
         return Err(format!("{} already exists.", display_path(&path).display()));
     }
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|error| format!("Could not create {}: {error}", display_path(parent).display()))?;
+        fs::create_dir_all(parent).map_err(|error| {
+            format!(
+                "Could not create {}: {error}",
+                display_path(parent).display()
+            )
+        })?;
     }
     fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&path)
-        .map_err(|error| format!("Could not create {}: {error}", display_path(&path).display()))?;
+        .map_err(|error| {
+            format!(
+                "Could not create {}: {error}",
+                display_path(&path).display()
+            )
+        })?;
     stat(project, &relative)
 }
 
@@ -373,8 +406,12 @@ pub fn create_folder(project: &Path, relative: &str) -> Result<FileStat, String>
     if path.exists() {
         return Err(format!("{} already exists.", display_path(&path).display()));
     }
-    fs::create_dir_all(&path)
-        .map_err(|error| format!("Could not create {}: {error}", display_path(&path).display()))?;
+    fs::create_dir_all(&path).map_err(|error| {
+        format!(
+            "Could not create {}: {error}",
+            display_path(&path).display()
+        )
+    })?;
     stat(project, &relative)
 }
 
@@ -386,19 +423,29 @@ pub fn rename_path(project: &Path, from: &str, to: &str) -> Result<FileStat, Str
         return Err("The project folder cannot be renamed here.".into());
     }
     if !source.exists() {
-        return Err(format!("{} does not exist.", display_path(&source).display()));
+        return Err(format!(
+            "{} does not exist.",
+            display_path(&source).display()
+        ));
     }
     let target = resolve(project, &to_relative)?;
     let case_only = is_same_path(&source, &target) && source != target;
     if target.exists() && !case_only {
-        return Err(format!("{} already exists.", display_path(&target).display()));
+        return Err(format!(
+            "{} already exists.",
+            display_path(&target).display()
+        ));
     }
     if source.is_dir() && is_strict_child(&source, &target) {
         return Err("A folder cannot be moved into itself.".into());
     }
     if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|error| format!("Could not create {}: {error}", display_path(parent).display()))?;
+        fs::create_dir_all(parent).map_err(|error| {
+            format!(
+                "Could not create {}: {error}",
+                display_path(parent).display()
+            )
+        })?;
     }
     fs::rename(&source, &target).map_err(|error| {
         format!(
@@ -420,8 +467,12 @@ pub fn delete_path(project: &Path, relative: &str) -> Result<(), String> {
         return Ok(());
     }
     let shown = display_path(&path);
-    trash::delete(&shown)
-        .map_err(|error| format!("Could not move {} to the Recycle Bin: {error}", shown.display()))
+    trash::delete(&shown).map_err(|error| {
+        format!(
+            "Could not move {} to the Recycle Bin: {error}",
+            shown.display()
+        )
+    })
 }
 
 #[cfg(test)]
@@ -464,9 +515,20 @@ mod tests {
         assert_eq!(file.encoding, "utf-8-bom");
         assert_eq!(file.eol, "crlf");
         assert_eq!(file.text, "one\r\ntwo\r\n");
-        let saved = write_text_file(&project, "a.txt", "one\nthree\n", &file.encoding, &file.eol, Some(file.mtime_ms)).unwrap();
+        let saved = write_text_file(
+            &project,
+            "a.txt",
+            "one\nthree\n",
+            &file.encoding,
+            &file.eol,
+            Some(file.mtime_ms),
+        )
+        .unwrap();
         assert!(!saved.conflict);
-        assert_eq!(fs::read(project.join("a.txt")).unwrap(), b"\xEF\xBB\xBFone\r\nthree\r\n");
+        assert_eq!(
+            fs::read(project.join("a.txt")).unwrap(),
+            b"\xEF\xBB\xBFone\r\nthree\r\n"
+        );
         let leftovers: Vec<_> = fs::read_dir(&project)
             .unwrap()
             .filter_map(Result::ok)
@@ -481,7 +543,15 @@ mod tests {
         let project = temp_project("conflict");
         fs::write(project.join("b.txt"), b"first").unwrap();
         let file = read_text_file(&project, "b.txt").unwrap();
-        let result = write_text_file(&project, "b.txt", "second", "utf-8", "lf", Some(file.mtime_ms + 5000)).unwrap();
+        let result = write_text_file(
+            &project,
+            "b.txt",
+            "second",
+            "utf-8",
+            "lf",
+            Some(file.mtime_ms + 5000),
+        )
+        .unwrap();
         assert!(result.conflict);
         assert_eq!(fs::read_to_string(project.join("b.txt")).unwrap(), "first");
         let _ = fs::remove_dir_all(&project);
@@ -495,7 +565,10 @@ mod tests {
         assert_eq!(decode(&[0xFF, 0xFE, b'h', 0, b'i', 0]).unwrap().0, "hi");
         assert_eq!(detect_eol("a\nb\n"), "lf");
         assert_eq!(detect_eol("a\r\nb\r\n"), "crlf");
-        assert_eq!(encode("a\nb", "utf-16le", "lf"), vec![0xFF, 0xFE, b'a', 0, b'\n', 0, b'b', 0]);
+        assert_eq!(
+            encode("a\nb", "utf-16le", "lf"),
+            vec![0xFF, 0xFE, b'a', 0, b'\n', 0, b'b', 0]
+        );
     }
 
     #[test]

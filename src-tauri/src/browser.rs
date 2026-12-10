@@ -1,0 +1,863 @@
+//! In-editor browser tabs, and the loopback bridge the agent uses to open them.
+//!
+//! Child webviews load http(s) pages inside the editor. A page in one of those
+//! webviews is a remote origin, so the app's command capability does not apply
+//! to it. Navigation back into the app itself is refused as well.
+
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tauri::webview::{Color, NewWindowResponse, PageLoadEvent, PermissionResponse, WebviewBuilder};
+use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl};
+use url::Url;
+
+use crate::app_settings::{McpServer, default_settings_folder};
+
+pub const MCP_FLAG: &str = "--ce-ade-browser-mcp";
+pub const SERVER_NAME: &str = "ce-ade-browser";
+const ASK_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_CONNECTIONS: usize = 16;
+const MAX_BODY: usize = 8 * 1024;
+const APP_PORTS: [u16; 2] = [1420, 1421];
+
+struct Browser {
+    app: AppHandle,
+    token: String,
+    directory: PathBuf,
+    waiters: Mutex<HashMap<String, Sender<Result<Value, String>>>>,
+}
+
+fn host() -> &'static Mutex<Option<Arc<Browser>>> {
+    static HOST: OnceLock<Mutex<Option<Arc<Browser>>>> = OnceLock::new();
+    HOST.get_or_init(|| Mutex::new(None))
+}
+
+fn current() -> Result<Arc<Browser>, String> {
+    host()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+        .ok_or_else(|| "The browser bridge is not running.".to_string())
+}
+
+pub fn install(app: &AppHandle) {
+    let browser = Arc::new(Browser {
+        app: app.clone(),
+        token: random_token(),
+        directory: default_settings_folder().join("state").join("browsers"),
+        waiters: Mutex::new(HashMap::new()),
+    });
+    *host()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::clone(&browser));
+    if let Err(error) = browser.serve() {
+        eprintln!("ce-ade browser bridge did not start: {error}");
+    }
+}
+
+pub fn shutdown() {
+    let Some(browser) = current().ok() else {
+        return;
+    };
+    let _ = std::fs::remove_file(browser.endpoint_path());
+}
+
+/// The stdio MCP server acpx starts so an agent can open editor browser tabs.
+pub fn agent_server() -> Result<McpServer, String> {
+    Ok(McpServer {
+        id: SERVER_NAME.to_string(),
+        name: SERVER_NAME.to_string(),
+        enabled: true,
+        transport: "stdio".to_string(),
+        command: executable()?,
+        args: vec![MCP_FLAG.to_string()],
+        ..McpServer::default()
+    })
+}
+
+/// User servers keep their names. This server always replaces one with the same name.
+pub fn install_server(mut servers: Vec<McpServer>) -> Result<Vec<McpServer>, String> {
+    servers.retain(|server| !server.name.eq_ignore_ascii_case(SERVER_NAME));
+    servers.push(agent_server()?);
+    Ok(servers)
+}
+
+fn executable() -> Result<String, String> {
+    let path = std::env::current_exe().map_err(|error| error.to_string())?;
+    let text = path.display().to_string();
+    Ok(text.strip_prefix(r"\\?\").unwrap_or(&text).to_string())
+}
+
+#[tauri::command]
+pub async fn browser_open(
+    app: AppHandle,
+    label: String,
+    url: String,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        open_webview(&app, &label, &url, x, y, width, height)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn browser_layout(
+    app: AppHandle,
+    label: String,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    visible: bool,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        layout_webview(&app, &label, x, y, width, height, visible)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn browser_navigate(app: AppHandle, label: String, url: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || navigate_webview(&app, &label, &url))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn browser_reload(app: AppHandle, label: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || reload_webview(&app, &label))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn browser_close(app: AppHandle, label: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || close_webview(&app, &label))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub fn browser_reply(
+    id: String,
+    result: Option<Value>,
+    error: Option<String>,
+) -> Result<(), String> {
+    let browser = current()?;
+    let outcome = match error.filter(|message| !message.is_empty()) {
+        Some(message) => Err(message),
+        None => Ok(result.unwrap_or_else(|| json!({}))),
+    };
+    let sender = browser
+        .waiters
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(&id);
+    if let Some(sender) = sender {
+        let _ = sender.send(outcome);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn browser_open_external(url: String) -> Result<(), String> {
+    let page = public_page_url(&url)?;
+    crate::files::open_validated_page(&page)
+}
+
+fn open_webview(
+    app: &AppHandle,
+    label: &str,
+    url: &str,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) -> Result<(), String> {
+    let label = require_label(label)?;
+    let page = public_page_url(url)?;
+    let (x, y, width, height) = finite_box(x, y, width, height)?;
+    if let Some(webview) = app.get_webview(&label) {
+        place(&webview, x, y, width, height, true)?;
+        if webview_url(&webview).as_deref() != Some(page.as_str()) {
+            navigate_to(&webview, &page)?;
+        }
+        return Ok(());
+    }
+    let window = app
+        .get_window("main")
+        .ok_or_else(|| "The window is not open.".to_string())?;
+    let parsed = Url::parse(&page).map_err(|_| "That address cannot be opened.".to_string())?;
+    let app_for_page = app.clone();
+    let label_for_page = label.clone();
+    let app_for_title = app.clone();
+    let label_for_title = label.clone();
+    let app_for_popup = app.clone();
+    let builder = WebviewBuilder::new(&label, WebviewUrl::External(parsed))
+        .focused(false)
+        .background_color(Color(24, 24, 27, 255))
+        .on_navigation(|target| public_page_url(target.as_str()).is_ok())
+        .on_new_window(move |target, _features| {
+            if let Ok(page) = public_page_url(target.as_str()) {
+                let _ = app_for_popup.emit("browser-popup", json!({ "url": page }));
+            }
+            NewWindowResponse::Deny
+        })
+        .on_page_load(move |_webview, payload| {
+            if payload.event() != PageLoadEvent::Finished {
+                return;
+            }
+            if let Ok(page) = public_page_url(payload.url().as_str()) {
+                let _ = app_for_page.emit(
+                    "browser-location",
+                    json!({ "label": label_for_page, "url": page }),
+                );
+            }
+        })
+        .on_document_title_changed(move |_webview, title| {
+            let title = clean_title(&title);
+            if title.is_empty() {
+                return;
+            }
+            let _ = app_for_title.emit(
+                "browser-title",
+                json!({ "label": label_for_title, "title": title }),
+            );
+        })
+        .on_download(|_webview, _event| false)
+        .on_permission_request(|_webview, _kind| PermissionResponse::Deny);
+    window
+        .add_child(
+            builder,
+            LogicalPosition::new(x, y),
+            LogicalSize::new(width, height),
+        )
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+fn layout_webview(
+    app: &AppHandle,
+    label: &str,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    visible: bool,
+) -> Result<(), String> {
+    let label = require_label(label)?;
+    let Some(webview) = app.get_webview(&label) else {
+        return Ok(());
+    };
+    if !visible {
+        return webview.hide().map_err(|error| error.to_string());
+    }
+    let (x, y, width, height) = finite_box(x, y, width, height)?;
+    place(&webview, x, y, width, height, true)
+}
+
+fn navigate_webview(app: &AppHandle, label: &str, url: &str) -> Result<(), String> {
+    let label = require_label(label)?;
+    let page = public_page_url(url)?;
+    let webview = app
+        .get_webview(&label)
+        .ok_or_else(|| "That browser tab is not open.".to_string())?;
+    if webview_url(&webview).as_deref() == Some(page.as_str()) {
+        return Ok(());
+    }
+    navigate_to(&webview, &page)
+}
+
+fn reload_webview(app: &AppHandle, label: &str) -> Result<(), String> {
+    let label = require_label(label)?;
+    let Some(webview) = app.get_webview(&label) else {
+        return Ok(());
+    };
+    webview.reload().map_err(|error| error.to_string())
+}
+
+fn close_webview(app: &AppHandle, label: &str) -> Result<(), String> {
+    let label = require_label(label)?;
+    let Some(webview) = app.get_webview(&label) else {
+        return Ok(());
+    };
+    webview.close().map_err(|error| error.to_string())
+}
+
+fn place(
+    webview: &tauri::Webview<tauri::Wry>,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    visible: bool,
+) -> Result<(), String> {
+    if !visible || width < 8.0 || height < 8.0 {
+        return webview.hide().map_err(|error| error.to_string());
+    }
+    webview
+        .set_position(LogicalPosition::new(x, y))
+        .map_err(|error| error.to_string())?;
+    webview
+        .set_size(LogicalSize::new(width.max(8.0), height.max(8.0)))
+        .map_err(|error| error.to_string())?;
+    webview.show().map_err(|error| error.to_string())
+}
+
+fn navigate_to(webview: &tauri::Webview<tauri::Wry>, page: &str) -> Result<(), String> {
+    let parsed = Url::parse(page).map_err(|_| "That address cannot be opened.".to_string())?;
+    webview.navigate(parsed).map_err(|error| error.to_string())
+}
+
+fn webview_url(webview: &tauri::Webview<tauri::Wry>) -> Option<String> {
+    webview
+        .url()
+        .ok()
+        .and_then(|url| public_page_url(url.as_str()).ok())
+}
+
+fn require_label(label: &str) -> Result<String, String> {
+    let Some(key) = label.strip_prefix("browser-") else {
+        return Err("Unknown browser tab.".into());
+    };
+    if key.len() == 17
+        && key.starts_with('b')
+        && key.bytes().skip(1).all(|byte| byte.is_ascii_hexdigit())
+    {
+        Ok(label.to_string())
+    } else {
+        Err("Unknown browser tab.".into())
+    }
+}
+
+fn finite_box(x: f64, y: f64, width: f64, height: f64) -> Result<(f64, f64, f64, f64), String> {
+    if [x, y, width, height].iter().all(|value| value.is_finite())
+        && width > 0.0
+        && height > 0.0
+        && width < 20_000.0
+        && height < 20_000.0
+    {
+        Ok((x, y, width, height))
+    } else {
+        Err("The browser pane has no size yet.".into())
+    }
+}
+
+fn clean_title(title: &str) -> String {
+    title
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(180)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+/// An http(s) page that is not this app's own window.
+pub fn public_page_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Enter an address.".into());
+    }
+    if trimmed.len() > 2000
+        || trimmed
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return Err("That address cannot be opened.".into());
+    }
+    let with_scheme = if has_scheme(trimmed) {
+        trimmed.to_string()
+    } else {
+        format!("https://{trimmed}")
+    };
+    let url = Url::parse(&with_scheme).map_err(|_| "That address cannot be opened.".to_string())?;
+    if url.scheme() != "http" && url.scheme() != "https" {
+        return Err("Only http and https pages can be opened.".into());
+    }
+    let host = url
+        .host_str()
+        .unwrap_or("")
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if host.is_empty()
+        || matches!(
+            host.as_str(),
+            "tauri.localhost" | "ipc.localhost" | "asset.localhost"
+        )
+    {
+        return Err("That address cannot be opened.".into());
+    }
+    let port = url.port_or_known_default().unwrap_or(80);
+    if APP_PORTS.contains(&port) && is_loopback(&url) {
+        return Err("That address is the ce-ade window.".into());
+    }
+    Ok(url.to_string())
+}
+
+fn has_scheme(value: &str) -> bool {
+    let Some((scheme, rest)) = value.split_once(':') else {
+        return false;
+    };
+    if scheme.is_empty() || !scheme.chars().all(|ch| ch.is_ascii_alphabetic()) {
+        return false;
+    }
+    rest.starts_with("//")
+        || matches!(
+            scheme.to_ascii_lowercase().as_str(),
+            "http" | "https" | "file" | "javascript" | "data" | "tauri" | "asset" | "about"
+        )
+}
+
+fn is_loopback(url: &Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback() || ip.is_unspecified(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback() || ip.is_unspecified(),
+        None => false,
+    }
+}
+
+impl Browser {
+    fn serve(self: &Arc<Self>) -> Result<(), String> {
+        let _ = std::fs::create_dir_all(&self.directory);
+        sweep_endpoints(&self.directory);
+        let listener =
+            TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|error| error.to_string())?;
+        let port = listener
+            .local_addr()
+            .map_err(|error| error.to_string())?
+            .port();
+        write_endpoint(&self.endpoint_path(), port, &self.token)?;
+        let browser = Arc::clone(self);
+        std::thread::Builder::new()
+            .name("ce-ade-browser".into())
+            .spawn(move || accept_loop(listener, browser))
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    fn endpoint_path(&self) -> PathBuf {
+        self.directory.join(format!("{}.json", std::process::id()))
+    }
+
+    fn ask(&self, action: &str, url: Option<&str>, key: Option<&str>) -> Result<Value, String> {
+        let id = random_id();
+        let (tx, rx) = mpsc::channel();
+        self.waiters
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(id.clone(), tx);
+        self.app
+            .emit(
+                "browser-request",
+                json!({ "id": id, "action": action, "url": url, "key": key }),
+            )
+            .map_err(|error| error.to_string())?;
+        match rx.recv_timeout(ASK_TIMEOUT) {
+            Ok(result) => result,
+            Err(_) => {
+                self.waiters
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .remove(&id);
+                Err("The editor did not answer. Open the ce-ade window and try again.".into())
+            }
+        }
+    }
+}
+
+fn accept_loop(listener: TcpListener, browser: Arc<Browser>) {
+    let active = Arc::new(AtomicUsize::new(0));
+    for incoming in listener.incoming() {
+        let Ok(stream) = incoming else {
+            continue;
+        };
+        if active.load(Ordering::Relaxed) >= MAX_CONNECTIONS {
+            let _ = write_json(&mut { stream }, 503, r#"{"error":"busy"}"#);
+            continue;
+        }
+        let browser = Arc::clone(&browser);
+        let active = Arc::clone(&active);
+        active.fetch_add(1, Ordering::Relaxed);
+        let _ = std::thread::Builder::new()
+            .name("ce-ade-browser-conn".into())
+            .spawn(move || {
+                let _ = serve_client(stream, &browser);
+                active.fetch_sub(1, Ordering::Relaxed);
+            });
+    }
+}
+
+fn serve_client(mut stream: TcpStream, browser: &Browser) -> std::io::Result<()> {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(8)));
+    let loopback = stream
+        .peer_addr()
+        .map(|addr| addr.ip().is_loopback())
+        .unwrap_or(false);
+    if !loopback {
+        return write_json(&mut stream, 403, r#"{"error":"forbidden"}"#);
+    }
+    let request = read_http(&mut stream)?;
+    let (status, body) = route(&request, browser);
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+    write_json(&mut stream, status, &body)
+}
+
+struct HttpRequest {
+    method: String,
+    path: String,
+    authorization: String,
+    body: String,
+}
+
+fn read_http(stream: &mut TcpStream) -> std::io::Result<HttpRequest> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 1024];
+    let header_end = loop {
+        if buf.len() > MAX_BODY {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "request too large",
+            ));
+        }
+        let read = match stream.read(&mut chunk) {
+            Ok(0) => break None,
+            Ok(count) => count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        buf.extend_from_slice(&chunk[..read]);
+        if let Some(index) = buf.windows(4).position(|window| window == b"\r\n\r\n") {
+            break Some(index);
+        }
+    };
+    let Some(header_end) = header_end else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "incomplete request",
+        ));
+    };
+    let header = String::from_utf8_lossy(&buf[..header_end]).to_string();
+    let mut lines = header.split("\r\n");
+    let request_line = lines.next().unwrap_or("");
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or("").to_string();
+    let path = parts
+        .next()
+        .unwrap_or("")
+        .split('?')
+        .next()
+        .unwrap_or("")
+        .to_string();
+    let mut authorization = String::new();
+    let mut length = 0usize;
+    for line in lines {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        if name.eq_ignore_ascii_case("authorization") {
+            authorization = value.trim().to_string();
+        } else if name.eq_ignore_ascii_case("content-length") {
+            length = value.trim().parse().unwrap_or(usize::MAX);
+        }
+    }
+    if length > MAX_BODY {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "request too large",
+        ));
+    }
+    let mut body = buf[header_end + 4..].to_vec();
+    while body.len() < length {
+        let read = stream.read(&mut chunk)?;
+        if read == 0 {
+            break;
+        }
+        body.extend_from_slice(&chunk[..read]);
+        if body.len() > MAX_BODY {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "request too large",
+            ));
+        }
+    }
+    body.truncate(length);
+    let body = String::from_utf8(body)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+    Ok(HttpRequest {
+        method,
+        path,
+        authorization,
+        body,
+    })
+}
+
+fn route(request: &HttpRequest, browser: &Browser) -> (u16, String) {
+    if !bearer_matches(&request.authorization, &browser.token) {
+        return (401, r#"{"error":"unauthorized"}"#.into());
+    }
+    let answer = match (request.method.as_str(), request.path.as_str()) {
+        ("GET", "/browser/health") => Ok(json!({ "ok": true, "pid": std::process::id() })),
+        ("GET", "/browser/tabs") => browser.ask("list", None, None),
+        ("POST", "/browser/open") => post_open(browser, &request.body),
+        ("POST", "/browser/navigate") => post_navigate(browser, &request.body),
+        ("POST", "/browser/close") => post_close(browser, &request.body),
+        _ => return (404, r#"{"error":"not found"}"#.into()),
+    };
+    match answer {
+        Ok(value) => (200, value.to_string()),
+        Err(error) => (400, json!({ "error": error }).to_string()),
+    }
+}
+
+fn post_open(browser: &Browser, body: &str) -> Result<Value, String> {
+    let payload: Value =
+        serde_json::from_str(body).map_err(|_| "The request was not JSON.".to_string())?;
+    let url = payload
+        .get("url")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if url.is_empty() {
+        return Err("Pass a url.".into());
+    }
+    let page = public_page_url(url)?;
+    browser.ask("open", Some(&page), None)
+}
+
+fn post_navigate(browser: &Browser, body: &str) -> Result<Value, String> {
+    let payload: Value =
+        serde_json::from_str(body).map_err(|_| "The request was not JSON.".to_string())?;
+    let url = payload
+        .get("url")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if url.is_empty() {
+        return Err("Pass a url.".into());
+    }
+    let page = public_page_url(url)?;
+    let key = payload
+        .get("key")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|key| !key.is_empty());
+    browser.ask("navigate", Some(&page), key)
+}
+
+fn post_close(browser: &Browser, body: &str) -> Result<Value, String> {
+    let payload: Value =
+        serde_json::from_str(body).map_err(|_| "The request was not JSON.".to_string())?;
+    let key = payload
+        .get("key")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if key.is_empty() {
+        return Err("Pass a key.".into());
+    }
+    browser.ask("close", None, Some(key))
+}
+
+fn bearer_matches(value: &str, token: &str) -> bool {
+    let Some((scheme, rest)) = value.split_once(' ') else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return false;
+    }
+    let presented = rest.trim();
+    if presented.len() != token.len() {
+        return false;
+    }
+    let diff = presented
+        .bytes()
+        .zip(token.bytes())
+        .fold(0u8, |diff, (left, right)| diff | (left ^ right));
+    diff == 0
+}
+
+fn write_json(stream: &mut TcpStream, status: u16, body: &str) -> std::io::Result<()> {
+    let reason = match status {
+        200 => "OK",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        503 => "Service Unavailable",
+        _ => "Error",
+    };
+    let header = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(header.as_bytes())?;
+    stream.write_all(body.as_bytes())?;
+    stream.flush()
+}
+
+fn write_endpoint(path: &std::path::Path, port: u16, token: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    let payload = json!({ "port": port, "token": token, "pid": std::process::id() });
+    let bytes = serde_json::to_vec_pretty(&payload).map_err(|error| error.to_string())?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, &bytes).map_err(|error| error.to_string())?;
+    if std::fs::rename(&tmp, path).is_err() {
+        let _ = std::fs::remove_file(path);
+        std::fs::rename(&tmp, path).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+fn sweep_endpoints(directory: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<Value>(&text) else {
+            let _ = std::fs::remove_file(&path);
+            continue;
+        };
+        let port = value
+            .get("port")
+            .and_then(Value::as_u64)
+            .and_then(|port| u16::try_from(port).ok());
+        let alive = port.is_some_and(|port| {
+            let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+            TcpStream::connect_timeout(&address, Duration::from_millis(200)).is_ok()
+        });
+        if !alive {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+fn random_token() -> String {
+    let mut bytes = [0u8; 32];
+    fill_random(&mut bytes);
+    hex(&bytes)
+}
+
+fn random_id() -> String {
+    let mut bytes = [0u8; 8];
+    fill_random(&mut bytes);
+    hex(&bytes)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn fill_random(buf: &mut [u8]) {
+    #[cfg(windows)]
+    {
+        #[link(name = "advapi32")]
+        unsafe extern "system" {
+            fn SystemFunction036(random_buffer: *mut u8, random_buffer_length: u32) -> u8;
+        }
+        if let Ok(len) = u32::try_from(buf.len()) {
+            let filled = unsafe { SystemFunction036(buf.as_mut_ptr(), len) };
+            if filled != 0 {
+                return;
+            }
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::fs::File;
+        if File::open("/dev/urandom")
+            .and_then(|mut file| file.read_exact(buf))
+            .is_ok()
+        {
+            return;
+        }
+    }
+    let mut state = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or(0)
+        ^ u128::from(std::process::id()) << 32;
+    for byte in buf {
+        state = state.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(1);
+        *byte = (state >> 33) as u8;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_urls_are_http_pages_outside_the_app() {
+        assert_eq!(
+            public_page_url("example.com").unwrap(),
+            "https://example.com/"
+        );
+        assert_eq!(
+            public_page_url("https://example.com/docs").unwrap(),
+            "https://example.com/docs"
+        );
+        assert_eq!(
+            public_page_url("localhost:3000").unwrap(),
+            "https://localhost:3000/"
+        );
+        assert!(
+            public_page_url("http://127.0.0.1:3000")
+                .unwrap()
+                .starts_with("http://127.0.0.1:3000")
+        );
+        assert!(public_page_url("file:///c:/windows").is_err());
+        assert!(public_page_url("javascript:alert(1)").is_err());
+        assert!(public_page_url("http://localhost:1421/").is_err());
+        assert!(public_page_url("http://127.0.0.1:1420/").is_err());
+        assert!(public_page_url("https://tauri.localhost/").is_err());
+        assert!(public_page_url("   ").is_err());
+    }
+
+    #[test]
+    fn the_agent_server_points_at_this_executable() {
+        let server = agent_server().unwrap();
+        assert_eq!(server.name, SERVER_NAME);
+        assert_eq!(server.transport, "stdio");
+        assert_eq!(server.args, vec![MCP_FLAG]);
+        assert_eq!(server.command, executable().unwrap());
+        let mut servers = vec![McpServer {
+            name: SERVER_NAME.into(),
+            command: "other".into(),
+            ..McpServer::default()
+        }];
+        servers = install_server(servers).unwrap();
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0].args, vec![MCP_FLAG]);
+    }
+}

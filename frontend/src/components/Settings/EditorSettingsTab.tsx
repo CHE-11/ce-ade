@@ -1,0 +1,274 @@
+import type { ReactNode } from "react";
+import type { EditorAutoSave, EditorCursorStyle, EditorLineNumbers, EditorSettings, EditorWhitespace } from "../../../../types/git";
+import { DEFAULT_EDITOR_FONT } from "../../lib/monaco/options";
+
+type EditorSettingsTabProps = {
+  busy: boolean;
+  value: EditorSettings;
+  error: string | null;
+  onChange: (patch: Partial<EditorSettings>) => void;
+  onReset: () => void;
+  onSubmit: () => void;
+};
+
+const inputClass =
+  "h-8 w-full rounded-md border border-zinc-700 bg-zinc-950 px-2.5 text-sm text-zinc-100 outline-none focus:border-sky-500 disabled:opacity-50";
+const labelClass = "mb-1 block text-xs text-zinc-400";
+
+function Section({ id, title, hint, children }: { id: string; title: string; hint?: string; children: ReactNode }) {
+  return (
+    <section id={id} className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-3">
+      <h3 id={`${id}-heading`} className="text-[11px] font-semibold tracking-wide text-zinc-500 uppercase">
+        {title}
+      </h3>
+      {hint ? (
+        <p id={`${id}-hint`} className="mt-1 text-xs leading-5 text-zinc-500">
+          {hint}
+        </p>
+      ) : null}
+      <div id={`${id}-body`} className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+        {children}
+      </div>
+    </section>
+  );
+}
+
+function Toggle({ id, label, checked, disabled, onChange }: { id: string; label: string; checked: boolean; disabled: boolean; onChange: (checked: boolean) => void }) {
+  return (
+    <label id={`${id}-label`} htmlFor={id} className="flex cursor-pointer items-center gap-2 text-sm text-zinc-200">
+      <input id={id} type="checkbox" checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)} className="size-4 accent-sky-500" />
+      {label}
+    </label>
+  );
+}
+
+function NumberField({
+  id,
+  label,
+  value,
+  min,
+  max,
+  step = 1,
+  disabled,
+  hint,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step?: number;
+  disabled: boolean;
+  hint?: string;
+  onChange: (value: number) => void;
+}) {
+  return (
+    <div id={`${id}-field`}>
+      <label id={`${id}-label`} htmlFor={id} className={labelClass}>
+        {label}
+      </label>
+      <input
+        id={id}
+        type="number"
+        value={value}
+        min={min}
+        max={max}
+        step={step}
+        disabled={disabled}
+        onChange={(event) => {
+          const next = Number(event.target.value);
+          if (Number.isFinite(next)) onChange(next);
+        }}
+        className={inputClass}
+      />
+      {hint ? (
+        <p id={`${id}-hint`} className="mt-1 text-[11px] text-zinc-500">
+          {hint}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+function SelectField<T extends string>({
+  id,
+  label,
+  value,
+  options,
+  disabled,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  value: T;
+  options: { value: T; label: string }[];
+  disabled: boolean;
+  onChange: (value: T) => void;
+}) {
+  return (
+    <div id={`${id}-field`}>
+      <label id={`${id}-label`} htmlFor={id} className={labelClass}>
+        {label}
+      </label>
+      <select id={id} value={value} disabled={disabled} onChange={(event) => onChange(event.target.value as T)} className={inputClass}>
+        {options.map((option) => (
+          <option id={`${id}-${option.value}`} key={option.value} value={option.value}>
+            {option.label}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+}
+
+/** Editor preferences. They apply to every open editor as soon as they are saved. */
+export function EditorSettingsTab({ busy, value, error, onChange, onReset, onSubmit }: EditorSettingsTabProps) {
+  return (
+    <form
+      id="settings-panel-editor"
+      role="tabpanel"
+      aria-labelledby="settings-tab-editor"
+      className="mt-4 flex flex-col gap-3"
+      onSubmit={(event) => {
+        event.preventDefault();
+        onSubmit();
+      }}
+    >
+      <p id="editor-settings-intro" className="text-sm text-zinc-300">
+        These settings are saved in ce-ade.json, so a shared settings folder carries them to other computers.
+      </p>
+
+      <Section id="editor-settings-text" title="Text">
+        <div id="editor-settings-font-field" className="sm:col-span-2">
+          <label id="editor-settings-font-label" htmlFor="editor-settings-font" className={labelClass}>
+            Font family
+          </label>
+          <input
+            id="editor-settings-font"
+            value={value.fontFamily}
+            disabled={busy}
+            spellCheck={false}
+            placeholder={DEFAULT_EDITOR_FONT}
+            onChange={(event) => onChange({ fontFamily: event.target.value })}
+            className={`${inputClass} font-mono text-xs`}
+          />
+          <p id="editor-settings-font-hint" className="mt-1 text-[11px] text-zinc-500">
+            A CSS font list. Leave blank for the default monospace fonts.
+          </p>
+        </div>
+        <NumberField id="editor-settings-font-size" label="Font size" value={value.fontSize} min={8} max={40} disabled={busy} onChange={(fontSize) => onChange({ fontSize })} />
+        <NumberField
+          id="editor-settings-line-height"
+          label="Line height"
+          value={value.lineHeight}
+          min={0}
+          max={80}
+          disabled={busy}
+          hint="Pixels. Zero picks one from the font size."
+          onChange={(lineHeight) => onChange({ lineHeight })}
+        />
+        <Toggle id="editor-settings-ligatures" label="Font ligatures" checked={value.ligatures} disabled={busy} onChange={(ligatures) => onChange({ ligatures })} />
+        <Toggle id="editor-settings-word-wrap" label="Wrap long lines" checked={value.wordWrap} disabled={busy} onChange={(wordWrap) => onChange({ wordWrap })} />
+      </Section>
+
+      <Section id="editor-settings-indent" title="Indentation" hint="A file that already uses tabs or a different width keeps its own style.">
+        <NumberField id="editor-settings-tab-size" label="Tab size" value={value.tabSize} min={1} max={16} disabled={busy} onChange={(tabSize) => onChange({ tabSize })} />
+        <SelectField
+          id="editor-settings-insert-spaces"
+          label="Indent with"
+          value={value.insertSpaces ? "spaces" : "tabs"}
+          options={[
+            { value: "spaces", label: "Spaces" },
+            { value: "tabs", label: "Tabs" },
+          ]}
+          disabled={busy}
+          onChange={(choice) => onChange({ insertSpaces: choice === "spaces" })}
+        />
+      </Section>
+
+      <Section id="editor-settings-view" title="View">
+        <SelectField<EditorLineNumbers>
+          id="editor-settings-line-numbers"
+          label="Line numbers"
+          value={value.lineNumbers}
+          options={[
+            { value: "on", label: "On" },
+            { value: "relative", label: "Relative" },
+            { value: "off", label: "Off" },
+          ]}
+          disabled={busy}
+          onChange={(lineNumbers) => onChange({ lineNumbers })}
+        />
+        <SelectField<EditorWhitespace>
+          id="editor-settings-whitespace"
+          label="Show whitespace"
+          value={value.renderWhitespace}
+          options={[
+            { value: "none", label: "Never" },
+            { value: "selection", label: "In the selection" },
+            { value: "boundary", label: "Except single spaces" },
+            { value: "trailing", label: "Trailing only" },
+            { value: "all", label: "Always" },
+          ]}
+          disabled={busy}
+          onChange={(renderWhitespace) => onChange({ renderWhitespace })}
+        />
+        <SelectField<EditorCursorStyle>
+          id="editor-settings-cursor"
+          label="Cursor"
+          value={value.cursorStyle}
+          options={[
+            { value: "line", label: "Line" },
+            { value: "block", label: "Block" },
+            { value: "underline", label: "Underline" },
+          ]}
+          disabled={busy}
+          onChange={(cursorStyle) => onChange({ cursorStyle })}
+        />
+        <div id="editor-settings-view-spacer" className="hidden sm:block" />
+        <Toggle id="editor-settings-minimap" label="Minimap" checked={value.minimap} disabled={busy} onChange={(minimap) => onChange({ minimap })} />
+        <Toggle id="editor-settings-sticky" label="Sticky scroll headers" checked={value.stickyScroll} disabled={busy} onChange={(stickyScroll) => onChange({ stickyScroll })} />
+        <Toggle id="editor-settings-brackets" label="Color bracket pairs" checked={value.bracketPairs} disabled={busy} onChange={(bracketPairs) => onChange({ bracketPairs })} />
+        <Toggle id="editor-settings-smooth" label="Smooth scrolling" checked={value.smoothScrolling} disabled={busy} onChange={(smoothScrolling) => onChange({ smoothScrolling })} />
+      </Section>
+
+      <Section id="editor-settings-save" title="Saving">
+        <SelectField<EditorAutoSave>
+          id="editor-settings-autosave"
+          label="Auto save"
+          value={value.autoSave}
+          options={[
+            { value: "off", label: "Off" },
+            { value: "afterDelay", label: "After a delay" },
+            { value: "onFocusChange", label: "When the editor loses focus" },
+          ]}
+          disabled={busy}
+          onChange={(autoSave) => onChange({ autoSave })}
+        />
+        <NumberField
+          id="editor-settings-autosave-delay"
+          label="Delay (ms)"
+          value={value.autoSaveDelay}
+          min={200}
+          max={60000}
+          step={100}
+          disabled={busy || value.autoSave !== "afterDelay"}
+          onChange={(autoSaveDelay) => onChange({ autoSaveDelay })}
+        />
+        <Toggle id="editor-settings-format" label="Format on save" checked={value.formatOnSave} disabled={busy} onChange={(formatOnSave) => onChange({ formatOnSave })} />
+      </Section>
+
+      <div id="editor-settings-footer" className="flex items-center justify-between">
+        <button id="editor-settings-reset" type="button" disabled={busy} onClick={onReset} className="text-xs text-zinc-500 hover:text-zinc-200 disabled:opacity-50">
+          Restore defaults
+        </button>
+      </div>
+      {error ? (
+        <p id="editor-settings-error" className="text-sm text-red-400" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </form>
+  );
+}

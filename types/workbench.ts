@@ -59,6 +59,15 @@ export interface QuickOpenHit {
   indices: number[];
 }
 
+/** A file or directory from `@` mention search. */
+export interface MentionHit {
+  path: string;
+  score: number;
+  /** Character indices in `path` that matched. */
+  indices: number[];
+  folder: boolean;
+}
+
 export interface SearchOptions {
   regex: boolean;
   caseSensitive: boolean;
@@ -70,6 +79,8 @@ export interface SearchOptions {
 
 export interface SearchHit {
   path: string;
+  /** Set when a search covers more than one project. Empty for a single-project search. */
+  project?: string;
   /** One-based. */
   line: number;
   /** One-based UTF-16 column. */
@@ -122,4 +133,54 @@ export interface TerminalChunk {
 
 export interface TerminalExit {
   id: number;
+}
+
+/** A shell task from `<project>/.ce-ade/tasks.yml`. */
+export interface ProjectTask {
+  name: string;
+  command: string;
+  color: string;
+  /** Show this task on the status bar. */
+  statusBar: boolean;
+}
+
+/** An MCP server declared in `<project>/.ce-ade/mcp.json`. Secrets stay on disk. */
+export interface ProjectMcp {
+  name: string;
+  transport: string;
+  enabled: boolean;
+}
+
+export interface TaskRun {
+  name: string;
+  running: boolean;
+  exitCode: number | null;
+  error: string | null;
+}
+
+/** `.ce-ade` tasks and MCP for one project, plus tasks started in this session. */
+export interface ProjectAde {
+  tasks: ProjectTask[];
+  tasksError: string | null;
+  tasksFile: boolean;
+  mcp: ProjectMcp[];
+  mcpError: string | null;
+  mcpFile: boolean;
+  /** The project has a `.ce-ade` directory. */
+  adeDir: boolean;
+  runs: TaskRun[];
+}
+
+export interface TaskOutputEvent {
+  project: string;
+  name: string;
+  line: string;
+}
+
+export interface TaskStatusEvent {
+  project: string;
+  name: string;
+  running: boolean;
+  exitCode: number | null;
+  error: string | null;
 }

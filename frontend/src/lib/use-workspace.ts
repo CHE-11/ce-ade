@@ -43,7 +43,6 @@ import {
   openInEditor as openFolderInEditor,
   openMergeInEditor as openMergeRequest,
   openInTerminal as openFolderInTerminal,
-  openSecurityScript as openSecurityScriptRequest,
   revealInExplorer as revealFolderInExplorer,
   patchAppSettings,
   revealChange as revealFile,
@@ -54,19 +53,18 @@ import {
   repoStatuses,
 } from "./git-client";
 import { withDefaultPrompts } from "./commit-prompts";
-import { baseName, collectRepos, containingRoot, findTreeNode, hiddenTreeItems, hideIgnoredFolders, hideRemovedRepos, messageOf, normalizePath, pathEquals, pathIsInside, pickedFolderPath } from "./tree";
+import { baseName, collectRepos, containingRoot, findTreeNode, hiddenTreeItems, hideRemovedRepos, messageOf, normalizePath, pathEquals, pathIsInside, pickedFolderPath } from "./tree";
 import { applyUserThemeCss, publishAppearance } from "./appearance";
 import {
-  publishDefaultEditor,
-  publishMenuEditors,
-  publishOpenInCommands,
-  readDefaultEditor,
-  readMenuEditors,
-  readOpenInCommands,
+  DEFAULT_EDITOR_ID,
+  DEFAULT_MENU_EDITORS,
   type EditorId,
 } from "./editors";
 import { publishToolbarLabels, readToolbarLabels } from "../components/Toolbar/toolbar-labels";
 import { publishTreeStyle, readTreeStyle, type TreeStyle } from "./tree-style";
+import { publishExplorerMetrics, explorerMetricsFromSettings } from "./explorer-metrics";
+import { publishStatusBarMetrics, statusBarMetricsFromSettings } from "./status-bar-metrics";
+import { publishTerminalMetrics, terminalMetricsFromSettings } from "./terminal-metrics";
 import { clampZoom, publishZoom, readZoom, ZOOM_EVENT } from "./zoom";
 
 type SelectMode = "replace" | "toggle" | "range";
@@ -238,9 +236,6 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
   const [removedRepos, setRemovedRepos] = useState<string[]>([]);
   const [toolbarLabels, setToolbarLabels] = useState(readToolbarLabels);
   const [treeStyle, setTreeStyle] = useState<TreeStyle>(readTreeStyle);
-  const [defaultEditor, setDefaultEditor] = useState(readDefaultEditor);
-  const [menuEditors, setMenuEditors] = useState(readMenuEditors);
-  const [openInCommands, setOpenInCommands] = useState(readOpenInCommands);
   const [prCounts, setPrCounts] = useState<Record<string, PullRequestCounts>>({});
 
   const sharedRef = useRef(false);
@@ -251,7 +246,6 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
   const discoveredTreesRef = useRef<TreeNode[]>([]);
   const discoveredKeyRef = useRef("");
   const [discoveredToken, setDiscoveredToken] = useState(0);
-  const folderIgnoreRef = useRef("");
   const anchorRef = useRef<string | null>(null);
   const repoPathsRef = useRef<string[]>([]);
   const logGeneration = useRef(0);
@@ -365,11 +359,7 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
 
   const applyVisibleTrees = useCallback((source: TreeNode[]) => {
     sourceTreesRef.current = source;
-    const visible = source.flatMap((node) => {
-      const next = hideIgnoredFolders(node, folderIgnoreRef.current);
-      return next ? [next] : [];
-    });
-    const found = visible.flatMap((node) => collectRepos(node));
+    const found = source.flatMap((node) => collectRepos(node));
     const present = (path: string | null) => (path ? (found.find((repo) => pathEquals(repo.path, path))?.path ?? null) : null);
     const currentActive = activePathRef.current;
     let nextActive = present(currentActive);
@@ -378,7 +368,7 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
       nextActive = present(lastOpenedRef.current);
     }
     restoreLastOpenedRef.current = false;
-    setTrees((current) => (sameTrees(current, visible) ? current : visible));
+    setTrees((current) => (sameTrees(current, source) ? current : source));
     setSelectedPaths((current) => {
       const kept = current.filter((path) => found.some((repo) => pathEquals(repo.path, path)));
       if (kept.length > 0) {
@@ -521,10 +511,6 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
     async (settings: AppSettings, source: "startup" | "save" = "save") => {
       void refreshThemeCss();
       sharedRef.current = settings.shared;
-      const nextIgnore = settings.folderIgnore ?? "";
-      const ignoreChanged = nextIgnore !== folderIgnoreRef.current;
-      folderIgnoreRef.current = nextIgnore;
-      setOpenInCommands(publishOpenInCommands(settings.openInCommands));
       const useFilePreferences = settings.shared || source === "save";
       if (useFilePreferences) {
         const prompts = withDefaultPrompts(settings.prompts);
@@ -534,8 +520,9 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
         publishAppearance(settings.theme, settings.colorMode);
         setToolbarLabels(publishToolbarLabels(settings.toolbarLabels));
         setTreeStyle(publishTreeStyle(settings));
-        setDefaultEditor(publishDefaultEditor(settings.defaultEditor));
-        setMenuEditors(publishMenuEditors(settings.menuEditors));
+        publishExplorerMetrics(explorerMetricsFromSettings(settings));
+        publishTerminalMetrics(terminalMetricsFromSettings(settings));
+        publishStatusBarMetrics(statusBarMetricsFromSettings(settings));
         setSelectedPrompt(prompt);
         rememberPrompt(prompt);
         setCommitPrompts(prompts);
@@ -555,10 +542,6 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
         return;
       }
       if (!changed) {
-        if (ignoreChanged) {
-          const paths = applyVisibleTrees(sourceTreesRef.current);
-          await loadStatuses(paths);
-        }
         return;
       }
       await reloadTrees(roots);
@@ -1159,22 +1142,6 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
     }
   };
 
-  const securityLaunching = useRef(false);
-  const openSecurityScript = async (path: string, scriptId: string) => {
-    if (securityLaunching.current) {
-      return;
-    }
-    securityLaunching.current = true;
-    setError(null);
-    try {
-      await openSecurityScriptRequest(path, scriptId);
-    } catch (caught) {
-      setError(messageOf(caught));
-    } finally {
-      securityLaunching.current = false;
-    }
-  };
-
   const removeRepo = async (path: string) => {
     if (trees.length === 0 || removedRef.current.some((item) => pathEquals(item, path))) {
       return;
@@ -1668,7 +1635,7 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
   const openMergeInEditor = async (path: string) => {
     setError(null);
     try {
-      await openMergeRequest(path, defaultEditor);
+      await openMergeRequest(path, DEFAULT_EDITOR_ID);
     } catch (caught) {
       setError(messageOf(caught));
     }
@@ -2027,9 +1994,8 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
     rootPaths,
     toolbarLabels,
     treeStyle,
-    defaultEditor,
-    menuEditors,
-    openInCommands,
+    defaultEditor: DEFAULT_EDITOR_ID,
+    menuEditors: DEFAULT_MENU_EDITORS,
     trees,
     repos,
     statuses,
@@ -2138,7 +2104,6 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
     hiddenItems,
     openInEditor,
     openInTerminal,
-    openSecurityScript,
     revealInExplorer,
     removeRepo,
     restoreRemoved,

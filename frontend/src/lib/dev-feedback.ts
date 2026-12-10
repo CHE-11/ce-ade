@@ -15,7 +15,13 @@ export type DevDialogs = Record<string, string | boolean | null>;
 /** Editor, layout, index, and agent state for the `workspace` dev tool. */
 export type DevWorkbench = {
   project: { name: string; path: string } | null;
-  layout: { sideView: string; sideOpen: boolean; bottomOpen: boolean; bottomTab: string; agentOpen: boolean; zen: boolean };
+  layout: {
+    left: { open: boolean; active: string | null; tools: string[] };
+    right: { open: boolean; active: string | null; tools: string[] };
+    bottomOpen: boolean;
+    bottomTab: string;
+    zen: boolean;
+  };
   tabs: { id: string; kind: string; title: string; dirty: boolean; active: boolean; group: string }[];
   activeGroup: string;
   index: { ready: boolean; count: number; truncated: boolean } | null;

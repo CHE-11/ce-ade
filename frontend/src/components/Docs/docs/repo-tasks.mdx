@@ -1,0 +1,79 @@
+---
+title: Tasks
+order: 2
+---
+
+# Tasks
+
+A task is a named shell command for the open project. The Tasks panel lists them, runs them in a terminal, and can keep the ones you use often on the status bar.
+
+## Where they live
+
+Tasks are read from `.ce-ade/tasks.yml` in the project folder. If that file is missing, `.ce-ade/tasks.yaml` is used instead. The Tasks panel can create `.ce-ade/tasks.yml` for you, including the `.ce-ade` folder when the project does not have one yet.
+
+Open the pencil in the panel header to edit the file. Saving it refreshes the list. A file that is not a map of names shows the error in the panel and lists no tasks until it parses.
+
+## The file
+
+Each entry is a task name. The value is the command, either as a string or as a `command` field. `color` is the dot shown beside the name. `statusBar: true` keeps that task on the status bar.
+
+```yaml
+# Each task is a name, a shell command, and a color.
+# Set statusBar: true to keep that task on the status bar.
+
+"Dev":
+  command: "pnpm dev"
+  color: "#cef413"
+  statusBar: true
+
+"Test": "pnpm test"
+```
+
+A command can be several lines. The color is a hex value: `#rgb`, `#rrggbb`, or `#rrggbbaa`. Anything else falls back to `#8fbce1`. `status_bar` is accepted as another spelling of `statusBar`.
+
+The file holds up to 40 tasks, in the order they are written. A name is compared without regard to case, and a repeated name is skipped. An empty command is skipped. A command longer than 16 KB is skipped.
+
+## Run and stop
+
+Play runs the command in a terminal titled with the task name. The terminal's working directory is the project folder. On Windows the shell is PowerShell. On macOS and Linux it is your login shell.
+
+Click the row to bring that terminal forward while it is open. Stop ends it, and closing the terminal stops it too. When a task exits with an error, the row shows the exit code.
+
+## Status bar
+
+Three kinds of tasks show on the status bar:
+
+- A task with `statusBar: true` in the file. That pin is part of the file, so the panel does not offer to hide it.
+- A task you pin from the panel. That choice is remembered on this machine.
+- A task that is currently running.
+
+Click a status-bar task to run it, or to stop it when it is already running. The dot uses the task color and pulses while the command is running.
+
+## Tasks MCP
+
+ce-ade builds an MCP server named `tasks` from `.ce-ade/tasks.yml`. You do not add it in **Settings → MCP** or in `.ce-ade/mcp.json`. The Tasks panel shows that server as **exposed** when the file parses and lists at least one task, and as **off** when the file is missing, empty, or invalid.
+
+The next agent session receives it. Close an open session and start it again after you add, remove, or rename a task, so the agent reloads the tools. The server needs `node` on PATH. A server already named `tasks` is replaced by this one for that session. Every other server is left as it is. See [MCP](mcp.mdx).
+
+A call runs inside ce-ade. `run_task` starts that task's command in the project folder and keeps the output for `task_log`. On Windows the shell is PowerShell. On macOS and Linux it is `sh -lc`. There is no terminal tab for that process. Play in the panel still opens a terminal of its own, and that terminal is a separate run. The agent can only start a name that is in the file.
+
+### Tools
+
+- `list_tasks` returns every task: name, command, whether it is running, the last exit code, and any error from starting it.
+- `run_task` takes `name` and starts that task. A task the agent already started is left running. At most 16 of these runs go at once.
+- `stop_task` takes `name` and stops the run the agent started.
+- `task_status` takes an optional `name`. With a name it returns that one task. Without a name it returns every task.
+- `task_log` takes `name` and returns output the task has written in this app session. The log keeps the latest 400 lines. A task that has not run yet has none.
+
+The name is the name in the file, such as `Dev`. An unknown name is an error.
+
+### Asking the agent
+
+Say what you want in the agent panel. The agent calls the tools.
+
+- "Start Dev, and tell me when the log shows it is ready." It calls `run_task`, then `task_log`, until the line you care about shows up.
+- "Did Test pass?" It calls `task_status` and reads `exitCode`. A failed run leaves that code on the row.
+- "Stop Dev." It calls `stop_task`.
+- "What tasks can you run?" It calls `list_tasks` and answers from the file, including the command behind each name.
+
+`task_log` is how the agent reads the output. A long-running task such as a dev server keeps running after the reply. Ask the agent to stop it. Refresh in the Tasks panel loads that run, and Stop on the row ends it.

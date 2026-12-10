@@ -77,7 +77,6 @@ export function CodeEditor({ project, groupId, tab, focused, repos, gitToken }: 
         label: "Add Selection to Agent",
         contextMenuGroupId: "navigation",
         contextMenuOrder: 0,
-        keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyL],
         run: (current) => {
           const model = current.getModel();
           const selection = current.getSelection();

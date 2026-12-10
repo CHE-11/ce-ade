@@ -1,4 +1,4 @@
-import { ArrowRight, Hash, Search, SquareFunction } from "lucide-react";
+import { ArrowRight, Check, FolderGit2, Hash, Pin, Search, SquareFunction } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { QuickOpenHit } from "../../../../types/workbench";
 import { cn } from "../../lib/cn";
@@ -6,6 +6,7 @@ import { COMMAND_GROUPS, fuzzyScore, keybindingLabel, type Command } from "../..
 import { documentModel } from "../../lib/monaco/documents";
 import { dirName, fileName } from "../../lib/paths";
 import { activeTabOf, useEditor } from "../../lib/stores/editor";
+import { orderedProjects, useProjects } from "../../lib/stores/projects";
 import { domId } from "../../lib/tree";
 import { quickOpen } from "../../lib/workbench-client";
 import { FileIcon } from "../Editor/FileIcon";
@@ -15,10 +16,13 @@ type Props = {
   /** Text the box starts with, such as ">" for commands. */
   initial: string;
   nonce: number;
+  /** Locks the box to one list. `projects` searches saved projects by name. */
+  picker: "projects" | null;
   project: string | null;
   commands: readonly Command[];
   onClose: () => void;
   onSearchInFiles: (text: string) => void;
+  onSelectProject: (id: string) => void;
 };
 
 type Row = {
@@ -72,6 +76,21 @@ function extractSymbols(text: string): SymbolEntry[] {
   return symbols;
 }
 
+/** Character indexes where `query` matches `text` in order. Empty when the query does not fit. */
+function matchIndices(text: string, query: string) {
+  const indices = new Set<number>();
+  const haystack = text.toLowerCase();
+  let index = 0;
+  for (const char of query.toLowerCase().trim()) {
+    if (char === " ") continue;
+    const found = haystack.indexOf(char, index);
+    if (found < 0) return new Set<number>();
+    indices.add(found);
+    index = found + 1;
+  }
+  return indices;
+}
+
 function HighlightPath({ id, text, indices, offset }: { id: string; text: string; indices: Set<number>; offset: number }) {
   return (
     <>
@@ -88,7 +107,7 @@ function HighlightPath({ id, text, indices, offset }: { id: string; text: string
   );
 }
 
-export function QuickOpen({ open, initial, nonce, project, commands, onClose, onSearchInFiles }: Props) {
+export function QuickOpen({ open, initial, nonce, picker, project, commands, onClose, onSearchInFiles, onSelectProject }: Props) {
   const [value, setValue] = useState(initial);
   const [hits, setHits] = useState<QuickOpenHit[]>([]);
   const [selected, setSelected] = useState(0);
@@ -96,6 +115,8 @@ export function QuickOpen({ open, initial, nonce, project, commands, onClose, on
   const listRef = useRef<HTMLDivElement>(null);
   const recent = useEditor((state) => state.recent);
   const activeTab = useEditor((state) => activeTabOf(state));
+  const projects = useProjects((state) => state.projects);
+  const activeProjectId = useProjects((state) => state.activeId);
 
   useEffect(() => {
     if (!open) return;
@@ -109,7 +130,8 @@ export function QuickOpen({ open, initial, nonce, project, commands, onClose, on
     }, 0);
   }, [open, initial, nonce]);
 
-  const mode = value.startsWith(">") ? "commands" : value.startsWith("@") ? "symbols" : value.startsWith(":") ? "line" : value.startsWith("#") ? "text" : "files";
+  const mode =
+    picker === "projects" ? "projects" : value.startsWith(">") ? "commands" : value.startsWith("@") ? "symbols" : value.startsWith(":") ? "line" : value.startsWith("#") ? "text" : "files";
   const fileQuery = mode === "files" ? value.trim() : "";
   const [pathPart, linePart] = useMemo(() => {
     const match = /^(.*?)(?::(\d+)(?::(\d+))?)?$/.exec(fileQuery);
@@ -144,6 +166,36 @@ export function QuickOpen({ open, initial, nonce, project, commands, onClose, on
   }, [open, mode, project, activeTab]);
 
   const rows = useMemo<Row[]>(() => {
+    if (mode === "projects") {
+      const query = value.trim();
+      return orderedProjects(projects)
+        .map((item) => ({ item, score: fuzzyScore(`${item.name} ${item.path}`, query) }))
+        .filter((entry) => entry.score > 0)
+        .sort((left, right) => right.score - left.score)
+        .map(({ item }) => {
+          const nameIndices = matchIndices(item.name, query);
+          const pathIndices = matchIndices(item.path, query);
+          return {
+            id: item.id,
+            label: <HighlightPath id={domId("quick-open-project-name", item.id)} text={item.name} indices={nameIndices} offset={0} />,
+            detail: <HighlightPath id={domId("quick-open-project-path", item.id)} text={item.path} indices={pathIndices} offset={0} />,
+            icon: <FolderGit2 id={domId("quick-open-project-icon", item.id)} size={13} className="text-sky-400" />,
+            trailing:
+              item.id === activeProjectId || item.pinned ? (
+                <span id={domId("quick-open-project-marks", item.id)} className="flex items-center gap-1.5 text-[10px] text-zinc-500">
+                  {item.id === activeProjectId ? (
+                    <span id={domId("quick-open-project-current", item.id)} className="flex items-center gap-1">
+                      <Check id={domId("quick-open-project-current-icon", item.id)} size={11} />
+                      Current
+                    </span>
+                  ) : null}
+                  {item.pinned ? <Pin id={domId("quick-open-project-pin", item.id)} size={11} /> : null}
+                </span>
+              ) : null,
+            run: () => onSelectProject(item.id),
+          };
+        });
+    }
     if (mode === "commands") {
       const query = value.slice(1).trim();
       return commands
@@ -239,7 +291,7 @@ export function QuickOpen({ open, initial, nonce, project, commands, onClose, on
         },
       };
     });
-  }, [mode, value, commands, symbols, activeTab, hits, linePart, project, onSearchInFiles]);
+  }, [mode, value, commands, symbols, activeTab, hits, linePart, project, projects, activeProjectId, onSearchInFiles, onSelectProject]);
 
   useEffect(() => {
     setSelected(0);
@@ -259,15 +311,27 @@ export function QuickOpen({ open, initial, nonce, project, commands, onClose, on
   };
 
   const placeholder =
-    mode === "commands" ? "Type a command" : mode === "symbols" ? "Go to symbol in file" : mode === "line" ? "Go to line" : mode === "text" ? "Search in files" : "Search files by name. Type > for commands, @ for symbols, : for a line, # for text";
+    mode === "projects"
+      ? "Select a project by name"
+      : mode === "commands"
+        ? "Type a command"
+        : mode === "symbols"
+          ? "Go to symbol in file"
+          : mode === "line"
+            ? "Go to line"
+            : mode === "text"
+              ? "Search in files"
+              : "Search files by name. Type > for commands, @ for symbols, : for a line, # for text";
+  const emptyLabel =
+    mode === "projects" ? (projects.length === 0 ? "No projects." : "No matches.") : mode === "files" && !project ? "Open a project first." : mode === "symbols" ? "No symbols found in this file." : "No matches.";
 
   return (
-    <div id="quick-open-backdrop" className="fixed inset-0 z-50 flex justify-center bg-black/30 pt-[12vh]" onMouseDown={onClose}>
+    <div id="quick-open-backdrop" data-covers-browser="" className="fixed inset-0 z-50 flex justify-center bg-black/30 pt-[12vh]" onMouseDown={onClose}>
       <div
         id="quick-open"
         role="dialog"
         aria-modal="true"
-        aria-label="Quick open"
+        aria-label={mode === "projects" ? "Select a project by name" : "Quick open"}
         onMouseDown={(event) => event.stopPropagation()}
         className="flex max-h-[60vh] w-full max-w-xl flex-col self-start overflow-hidden rounded-lg border border-zinc-700 bg-zinc-900 shadow-2xl"
       >
@@ -305,7 +369,7 @@ export function QuickOpen({ open, initial, nonce, project, commands, onClose, on
         <div id="quick-open-list" ref={listRef} role="listbox" className="min-h-0 flex-1 overflow-auto py-1">
           {rows.length === 0 ? (
             <p id="quick-open-empty" className="px-3 py-3 text-xs text-zinc-500">
-              {mode === "files" && !project ? "Open a project first." : mode === "symbols" ? "No symbols found in this file." : "No matches."}
+              {emptyLabel}
             </p>
           ) : (
             rows.map((row, index) => (
@@ -345,11 +409,15 @@ export function QuickOpen({ open, initial, nonce, project, commands, onClose, on
             ))
           )}
         </div>
-        {mode === "files" ? (
+        {mode === "files" || mode === "projects" ? (
           <div id="quick-open-footer" className="flex shrink-0 gap-3 border-t border-zinc-800 px-3 py-1 text-[10px] text-zinc-600">
             <span id="quick-open-hint-open">Enter to open</span>
-            <span id="quick-open-hint-side">Ctrl+Enter to open to the side</span>
-            <span id="quick-open-hint-line">name:42 jumps to a line</span>
+            {mode === "files" ? (
+              <>
+                <span id="quick-open-hint-side">Ctrl+Enter to open to the side</span>
+                <span id="quick-open-hint-line">name:42 jumps to a line</span>
+              </>
+            ) : null}
           </div>
         ) : null}
       </div>

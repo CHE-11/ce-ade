@@ -24,7 +24,7 @@ function persist(projects: Project[]) {
   return patchAppSettings({ projects });
 }
 
-/** Pinned first, then most recently opened. */
+/** Pinned projects stay first. Opening a project leaves it where it is. */
 export function orderedProjects(projects: readonly Project[]) {
   return [...projects].sort((left, right) => {
     if (left.pinned !== right.pinned) {
@@ -63,10 +63,8 @@ export const useProjects = create<ProjectsStore>((set, get) => ({
     return project;
   },
   open: (id) => {
-    const projects = get().projects.map((project) => (project.id === id ? { ...project, lastOpenedAt: Date.now() } : project));
-    set({ projects, activeId: id });
+    set({ activeId: id });
     writeState(ACTIVE_KEY, id);
-    void persist(projects).catch(() => undefined);
   },
   close: () => {
     set({ activeId: null });

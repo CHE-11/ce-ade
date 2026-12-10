@@ -5,6 +5,8 @@ import type {
   HeadFile,
   IndexStatus,
   LineEnding,
+  MentionHit,
+  ProjectAde,
   QuickOpenHit,
   ReplaceSummary,
   SearchOptions,
@@ -70,12 +72,22 @@ export function quickOpen(project: string, query: string, limit: number, recent:
   return invoke<QuickOpenHit[]>("quick_open", { project, query, limit, recent });
 }
 
+/** `@query` searches files and folders. `@/query` sets `foldersOnly` and skips files. */
+export function mentionSearch(project: string, query: string, foldersOnly: boolean, limit: number, recent: string[]) {
+  return invoke<MentionHit[]>("mention_search", { project, query, foldersOnly, limit, recent });
+}
+
 export function indexedFiles(project: string) {
   return invoke<string[]>("indexed_files", { project });
 }
 
 export function searchText(project: string, query: string, options: SearchOptions, token: number) {
   return invoke<SearchSummary>("search_text", { project, query, options, token });
+}
+
+/** Searches every project with one cancel token. Hits include `project`. */
+export function searchProjects(projects: string[], query: string, options: SearchOptions, token: number) {
+  return invoke<SearchSummary>("search_projects", { projects, query, options, token });
 }
 
 export function cancelSearch(token: number) {
@@ -94,8 +106,14 @@ export function unwatchProject(project: string) {
   return invoke<void>("unwatch_project", { project });
 }
 
-export function openTerminal(cwd: string, rows: number, cols: number, shell: string | null = null) {
-  return invoke<TerminalInfo>("terminal_open", { cwd, rows, cols, shell });
+/** xterm measures a hidden host as NaN, and JSON turns NaN into null. */
+function terminalCells(value: number, fallback: number) {
+  if (!Number.isFinite(value) || value < 1) return fallback;
+  return Math.min(65535, Math.floor(value));
+}
+
+export function openTerminal(cwd: string, rows: number, cols: number, shell: string | null = null, command: string | null = null) {
+  return invoke<TerminalInfo>("terminal_open", { cwd, rows: terminalCells(rows, 24), cols: terminalCells(cols, 100), shell, command });
 }
 
 export function writeTerminal(id: number, data: string) {
@@ -103,9 +121,25 @@ export function writeTerminal(id: number, data: string) {
 }
 
 export function resizeTerminal(id: number, rows: number, cols: number) {
-  return invoke<void>("terminal_resize", { id, rows, cols });
+  return invoke<void>("terminal_resize", { id, rows: terminalCells(rows, 24), cols: terminalCells(cols, 100) });
 }
 
 export function closeTerminal(id: number) {
   return invoke<void>("terminal_close", { id });
+}
+
+export function projectAde(project: string) {
+  return invoke<ProjectAde>("project_ade", { project });
+}
+
+export function runTask(project: string, name: string) {
+  return invoke<void>("task_run", { project, name });
+}
+
+export function stopTask(project: string, name: string) {
+  return invoke<void>("task_stop", { project, name });
+}
+
+export function taskLog(project: string, name: string) {
+  return invoke<string[]>("task_log", { project, name });
 }

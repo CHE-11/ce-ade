@@ -1,0 +1,72 @@
+---
+title: MCP
+order: 3
+---
+
+# MCP
+
+MCP (Model Context Protocol) is how an agent reaches tools outside the chat: a local program, or an HTTP service. ce-ade has two separate uses for it. Project servers are sent to the coding agent. The development server is a read-only view of this app's debug window, for people working on ce-ade itself.
+
+## Servers for a project
+
+A project can ship the servers its agent should see in `.ce-ade/mcp.json`.
+
+```json
+{
+  "mcpServers": {
+    "github": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-github"],
+      "env": {
+        "GITHUB_PERSONAL_ACCESS_TOKEN": "..."
+      }
+    },
+    "docs": {
+      "url": "https://example.com/mcp"
+    }
+  }
+}
+```
+
+`mcpServers` can be an object keyed by name, or a list of objects that each include `name`. A server with a `command` is a local program (stdio). A server with a `url` is HTTP. Set `type` or `transport` to `stdio`, `http`, or `sse` when you need to be explicit. `headers` is an object of header name to value, used by HTTP and SSE. `"enabled": false` keeps the entry but does not send it.
+
+Names start with a letter or number and may contain letters, numbers, `.`, `-`, and `_`, up to 64 characters. The file is capped at 40 servers. A server that has no usable command or URL is ignored. The Tasks panel shows a parse error when the JSON is not an object.
+
+Environment values in this file live in the project. Do not commit tokens you would not commit in any other project file.
+
+## Servers for every project
+
+**Settings → MCP** holds servers that apply to every project. Add one with a local command or an `http`/`https` URL, and turn it off to keep the entry without sending it. Environment values and headers from this screen are saved in `ce-ade.json`.
+
+The import box accepts a Cursor, Claude, or acpx config. Pasting it adds those servers, and a matching name replaces the one already in the list.
+
+## How the lists combine
+
+When an agent turn starts, ce-ade merges the two lists and passes the result to `acpx`. Enabled servers from Settings come first. A project server with the same name replaces that global server. A project server with `"enabled": false` removes the global server of that name for this project only.
+
+Enabled servers are sent on each turn. Close an open agent session and start it again after you change either list, so the agent reloads its tools. If neither list has an enabled server, ce-ade leaves acpx's own MCP config alone.
+
+Settings does not edit `.ce-ade/mcp.json`.
+
+The Tasks panel does not list these servers. It exposes one generated server, `tasks`, built from `.ce-ade/tasks.yml`, so the agent can run and monitor that project's tasks. See Tasks.
+
+## The development server
+
+The debug build can show Cursor or VS Code what is on screen in the running ce-ade window: the workspace, the visible elements, and recent console errors. It is read-only. It does not click, type, commit, or push. A release build does not start it.
+
+Start the app from the repository root with `pnpm tauri dev` (the **Run Dev** task). `pnpm dev` only starts the web page, and that page is not the app. `pnpm install` at the repository root also installs the small server in `mcp/`.
+
+### Tools
+
+- `app_status` reports whether the debug window is reachable, its process id, and how old the latest snapshot is.
+- `workspace` returns roots, selection, the active repository, dialogs, changed file names, and recent activity.
+- `ui_tree` returns visible elements that have an id, including tag, role, text, and disabled state. Pass `idPrefix` to keep only ids that start with that string.
+- `console` returns recent warnings, errors, and unhandled exceptions.
+
+### Connect
+
+There is no MCP URL to add. The server speaks over standard input and output. This repository already includes the Cursor config in `.cursor/mcp.json` and the VS Code config in `.vscode/mcp.json`. Both launch `node` with `mcp/dev-server.mjs`.
+
+In Cursor, open **Settings → MCP** and enable **ce-ade**. Reload the window if it is missing. It stays disconnected until the debug app is running. In VS Code, run **MCP: List Servers** and start **ce-ade**.
+
+The debug window publishes a snapshot to a loopback address inside the app. The Node server reads that snapshot when a tool is called. That address is an internal endpoint, not something to paste into an MCP client. Workspace names, paths, visible text, and console messages can appear in the snapshot, so use the server only with trusted local clients.

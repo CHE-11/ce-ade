@@ -6,8 +6,15 @@ import { useEffect, useRef } from "react";
 import type { TerminalChunk, TerminalExit } from "../../../../types/workbench";
 import { cssColor } from "../../lib/monaco/theme";
 import { terminalKeyAction } from "../../lib/terminal-keys";
+import { TERMINAL_METRICS_EVENT, currentTerminalMetrics, type TerminalMetrics } from "../../lib/terminal-metrics";
 import { messageOf } from "../../lib/tree";
 import { closeTerminal, openTerminal, resizeTerminal, writeTerminal } from "../../lib/workbench-client";
+
+/** Fit reports NaN while the host is hidden. `??` leaves NaN in place, and the command then receives null. */
+function measuredGrid(size: { rows: number; cols: number } | undefined) {
+  if (!size || !Number.isFinite(size.rows) || !Number.isFinite(size.cols) || size.rows < 1 || size.cols < 1) return null;
+  return { rows: Math.floor(size.rows), cols: Math.floor(size.cols) };
+}
 
 function decodeChunk(data: string) {
   const binary = atob(data);
@@ -29,6 +36,8 @@ export function terminalTheme(): ITheme {
 type Props = {
   terminalKey: string;
   cwd: string;
+  /** Shell command to run instead of leaving an interactive prompt. */
+  command?: string;
   visible: boolean;
   /** Bumps when the terminal should take focus. */
   focusNonce: number;
@@ -40,7 +49,7 @@ type Props = {
 };
 
 /** One shell session. It stays mounted while hidden so the process and scrollback survive tab switches. */
-export function TerminalView({ terminalKey, cwd, visible, focusNonce, clearNonce, onOpened, onExit, onError }: Props) {
+export function TerminalView({ terminalKey, cwd, command, visible, focusNonce, clearNonce, onOpened, onExit, onError }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
@@ -51,10 +60,12 @@ export function TerminalView({ terminalKey, cwd, visible, focusNonce, clearNonce
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
+    const metrics = currentTerminalMetrics();
     const term = new Terminal({
       cursorBlink: true,
       fontFamily: "'Cascadia Mono', 'Cascadia Code', Consolas, 'SF Mono', Menlo, monospace",
-      fontSize: 13,
+      fontSize: metrics.fontSize,
+      lineHeight: metrics.lineHeight / 100,
       scrollback: 10000,
       allowProposedApi: true,
       theme: terminalTheme(),
@@ -131,8 +142,8 @@ export function TerminalView({ terminalKey, cwd, visible, focusNonce, clearNonce
     const resize = () => {
       if (!host.offsetParent) return;
       fit.fit();
-      const size = fit.proposeDimensions();
-      if (opened && size && size.rows > 0 && size.cols > 0) void resizeTerminal(idRef.current, size.rows, size.cols).catch(() => undefined);
+      const size = measuredGrid(fit.proposeDimensions());
+      if (opened && size) void resizeTerminal(idRef.current, size.rows, size.cols).catch(() => undefined);
     };
     const observer = new ResizeObserver(resize);
     observer.observe(host);
@@ -142,8 +153,8 @@ export function TerminalView({ terminalKey, cwd, visible, focusNonce, clearNonce
     themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-theme", "style"] });
 
     if (host.offsetParent) fit.fit();
-    const size = fit.proposeDimensions();
-    void openTerminal(cwd, size?.rows ?? 24, size?.cols ?? 100)
+    const size = measuredGrid(fit.proposeDimensions());
+    void openTerminal(cwd, size?.rows ?? 24, size?.cols ?? 100, null, command || null)
       .then((info) => {
         if (disposed) {
           void closeTerminal(info.id);
@@ -165,6 +176,7 @@ export function TerminalView({ terminalKey, cwd, visible, focusNonce, clearNonce
         if (!disposed) {
           term.write(`\x1b[31m${messageOf(caught)}\x1b[0m\r\n`);
           callbacks.current.onError(messageOf(caught));
+          callbacks.current.onExit(terminalKey);
         }
       });
 
@@ -184,11 +196,34 @@ export function TerminalView({ terminalKey, cwd, visible, focusNonce, clearNonce
   }, [terminalKey]);
 
   useEffect(() => {
+    const apply = (metrics: TerminalMetrics) => {
+      const term = termRef.current;
+      const fit = fitRef.current;
+      const host = hostRef.current;
+      if (!term || !fit) return;
+      term.options.fontSize = metrics.fontSize;
+      term.options.lineHeight = metrics.lineHeight / 100;
+      if (!host?.offsetParent) return;
+      fit.fit();
+      const size = measuredGrid(fit.proposeDimensions());
+      if (idRef.current && size) {
+        void resizeTerminal(idRef.current, size.rows, size.cols).catch(() => undefined);
+      }
+    };
+    const onChange = (event: Event) => {
+      const detail = (event as CustomEvent<TerminalMetrics>).detail;
+      apply(detail ?? currentTerminalMetrics());
+    };
+    window.addEventListener(TERMINAL_METRICS_EVENT, onChange);
+    return () => window.removeEventListener(TERMINAL_METRICS_EVENT, onChange);
+  }, []);
+
+  useEffect(() => {
     if (!visible) return;
     const frame = window.requestAnimationFrame(() => {
       fitRef.current?.fit();
-      const size = fitRef.current?.proposeDimensions();
-      if (idRef.current && size && size.rows > 0 && size.cols > 0) void resizeTerminal(idRef.current, size.rows, size.cols).catch(() => undefined);
+      const size = measuredGrid(fitRef.current?.proposeDimensions());
+      if (idRef.current && size) void resizeTerminal(idRef.current, size.rows, size.cols).catch(() => undefined);
     });
     return () => window.cancelAnimationFrame(frame);
   }, [visible]);

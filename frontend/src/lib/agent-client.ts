@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { AgentRuntimeStatus, AgentSession, PromptRequest, TurnResult } from "../../../types/agents";
+import type { AgentAttachment, AgentProcessStatus, AgentRuntimeStatus, AgentSession, PromptRequest, TurnResult } from "../../../types/agents";
 
 export function agentRuntimeStatus() {
   return invoke<AgentRuntimeStatus>("agent_runtime_status");
@@ -21,8 +21,22 @@ export function closeAgentSession(project: string, agent: string, name: string) 
   return invoke<void>("agent_session_close", { project, agent, name });
 }
 
+export function renameAgentSession(project: string, agent: string, name: string, recordId: string, title: string) {
+  return invoke<void>("agent_session_rename", { project, agent, name, recordId, title });
+}
+
 export function agentSessionHistory(project: string, agent: string, name: string, limit = 50) {
   return invoke<unknown>("agent_session_history", { project, agent, name, limit });
+}
+
+/** Why `path` cannot be attached or mentioned, or null when the agent may use it. */
+export function agentPathBlocked(project: string, path: string) {
+  return invoke<string | null>("agent_path_blocked", { project, path });
+}
+
+/** Copies pasted image or video bytes into a temp file and returns that file. */
+export function saveAgentMedia(name: string, mime: string, dataBase64: string) {
+  return invoke<AgentAttachment>("save_agent_media", { name, mime, dataBase64 });
 }
 
 export function sendAgentPrompt(request: PromptRequest) {
@@ -42,5 +56,5 @@ export function setAgentMode(project: string, agent: string, session: string, mo
 }
 
 export function agentStatus(project: string, agent: string, session: string) {
-  return invoke<unknown>("agent_status", { project, agent, session });
+  return invoke<AgentProcessStatus>("agent_status", { project, agent, session });
 }

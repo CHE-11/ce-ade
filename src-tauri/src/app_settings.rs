@@ -27,6 +27,25 @@ const CURSOR_STYLES: &[&str] = &["line", "block", "underline"];
 const DEFAULT_VERBOSITY: &str = "quick";
 const DEFAULT_THINKING: &str = "low";
 const DEFAULT_ZOOM: u32 = 100;
+const DEFAULT_EXPLORER_ROW_HEIGHT: u32 = 22;
+const MIN_EXPLORER_ROW_HEIGHT: u32 = 16;
+const MAX_EXPLORER_ROW_HEIGHT: u32 = 40;
+const DEFAULT_EXPLORER_PADDING: u32 = 8;
+const MAX_EXPLORER_PADDING: u32 = 24;
+const DEFAULT_EXPLORER_TEXT_SIZE: u32 = 13;
+const MIN_EXPLORER_TEXT_SIZE: u32 = 8;
+const MAX_EXPLORER_TEXT_SIZE: u32 = 18;
+const DEFAULT_TERMINAL_FONT_SIZE: u32 = 13;
+const MIN_TERMINAL_FONT_SIZE: u32 = 8;
+const MAX_TERMINAL_FONT_SIZE: u32 = 24;
+const DEFAULT_TERMINAL_LINE_HEIGHT: u32 = 100;
+const MIN_TERMINAL_LINE_HEIGHT: u32 = 100;
+const MAX_TERMINAL_LINE_HEIGHT: u32 = 200;
+const TERMINAL_LINE_HEIGHT_STEP: u32 = 10;
+const DEFAULT_STATUS_BAR_TEXT_SIZE: u32 = 11;
+const MIN_STATUS_BAR_TEXT_SIZE: u32 = 8;
+const MAX_STATUS_BAR_TEXT_SIZE: u32 = 18;
+const MAX_STATUS_BAR_GROUP_GAP: u32 = 24;
 const MIN_ZOOM: u32 = 60;
 const MAX_ZOOM: u32 = 160;
 const ZOOM_STEP: u32 = 10;
@@ -46,7 +65,6 @@ const THEMES: &[&str] = &[
 ];
 const THEME_CSS_FILE_NAME: &str = "ce-ade.css";
 const MAX_THEME_CSS_BYTES: u64 = 256 * 1024;
-const MAX_FOLDER_IGNORE_BYTES: usize = 16 * 1024;
 const THEME_CSS_TEMPLATE: &str = "\
 /*
 ce-ade loads this file on top of the selected theme.
@@ -132,22 +150,28 @@ pub struct AppSettings {
     pub folder_font_color: bool,
     pub folder_font_color_unique: bool,
     pub folder_indicator: bool,
-    pub default_editor: String,
-    pub menu_editors: Vec<String>,
+    /// Height of a file row in the explorer sidebar, in pixels.
+    pub explorer_row_height: u32,
+    /// Horizontal inset of a file row in the explorer sidebar, in pixels.
+    pub explorer_padding: u32,
+    /// Text size of a file row in the explorer sidebar, in pixels.
+    pub explorer_text_size: u32,
+    /// Text size of the integrated terminal, in pixels.
+    pub terminal_font_size: u32,
+    /// Terminal line height as a percent of the font size. 100 is normal spacing.
+    pub terminal_line_height: u32,
+    /// Text size of the bar along the bottom of the window, in pixels.
+    pub status_bar_text_size: u32,
+    /// Space between groups of items on the status bar, in pixels.
+    pub status_bar_group_gap: u32,
     pub model: String,
     pub thinking: String,
+    /// Agent that writes commit messages and pull request text. Empty uses the default agent.
+    pub commit_agent: String,
     pub prompts: Vec<String>,
-    pub folder_ignore: String,
-    pub security_disabled: Vec<String>,
-    pub security_match_only: bool,
-    pub security_severity: String,
-    pub security_script_dir: String,
-    pub security_commands: Vec<SecurityCommand>,
-    pub open_in_commands: Vec<OpenInCommand>,
+    /// Command id to shortcut. Empty removes the shortcut. A missing id uses the built-in shortcut.
+    pub keybindings: BTreeMap<String, String>,
 }
-
-/// A named custom Open In entry. `command` is the command line, with `{path}` for the target.
-pub type OpenInCommand = SecurityCommand;
 
 /// A folder the user added as a project. `lastOpenedAt` is milliseconds since the Unix epoch.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -215,6 +239,50 @@ pub struct CustomAgent {
     pub argv: Vec<String>,
 }
 
+fn default_true() -> bool {
+    true
+}
+
+/// A name/value pair for an MCP environment variable or HTTP header.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct McpPair {
+    pub name: String,
+    pub value: String,
+}
+
+/// An MCP server passed to acpx as `--mcp-config` when the agent starts or reconnects.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct McpServer {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub transport: String,
+    pub command: String,
+    pub args: Vec<String>,
+    pub env: Vec<McpPair>,
+    pub url: String,
+    pub headers: Vec<McpPair>,
+}
+
+impl Default for McpServer {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            enabled: true,
+            transport: "stdio".to_string(),
+            command: String::new(),
+            args: Vec::new(),
+            env: Vec::new(),
+            url: String::new(),
+            headers: Vec::new(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AgentSettings {
@@ -225,7 +293,15 @@ pub struct AgentSettings {
     pub timeout_secs: u32,
     /// Agent name to model id. Missing agents use the adapter default.
     pub models: BTreeMap<String, String>,
+    /// Agent name to reasoning effort. Missing agents use the adapter default.
+    pub thinking: BTreeMap<String, String>,
+    /// Agents offered in the editor agent menu. `None` means every agent, so an older file stays unchanged.
+    pub enabled_agents: Option<Vec<String>>,
+    /// Agent names in menu order. Empty means the built-in order, so an older file stays unchanged.
+    pub agent_order: Vec<String>,
     pub custom_agents: Vec<CustomAgent>,
+    /// MCP servers sent to the agent. The built-in browser server is added when a session starts.
+    pub mcp_servers: Vec<McpServer>,
 }
 
 impl Default for AgentSettings {
@@ -236,25 +312,11 @@ impl Default for AgentSettings {
             policy_json: String::new(),
             timeout_secs: 0,
             models: BTreeMap::new(),
+            thinking: BTreeMap::new(),
+            enabled_agents: None,
+            agent_order: Vec::new(),
             custom_agents: Vec::new(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct SecurityCommand {
-    pub id: String,
-    pub label: String,
-    pub command: String,
-}
-
-impl Default for SecurityCommand {
-    fn default() -> Self {
-        Self {
-            id: String::new(),
-            label: String::new(),
-            command: String::new(),
+            mcp_servers: Vec::new(),
         }
     }
 }
@@ -271,12 +333,7 @@ pub struct AppSettingsPatch {
     pub agents: Option<AgentSettings>,
     pub removed_repos: Option<Vec<String>>,
     pub last_opened_repo: Option<String>,
-    pub folder_ignore: Option<String>,
-    pub security_disabled: Option<Vec<String>>,
-    pub security_match_only: Option<bool>,
-    pub security_severity: Option<String>,
-    pub security_script_dir: Option<String>,
-    pub security_commands: Option<Vec<SecurityCommand>>,
+    pub keybindings: Option<BTreeMap<String, String>>,
 }
 
 impl Default for AppSettingsPatch {
@@ -291,12 +348,7 @@ impl Default for AppSettingsPatch {
             agents: None,
             removed_repos: None,
             last_opened_repo: None,
-            folder_ignore: None,
-            security_disabled: None,
-            security_match_only: None,
-            security_severity: None,
-            security_script_dir: None,
-            security_commands: None,
+            keybindings: None,
         }
     }
 }
@@ -320,23 +372,18 @@ struct PortableFile {
     folder_font_color: bool,
     folder_font_color_unique: bool,
     folder_indicator: bool,
-    default_editor: String,
-    menu_editors: Vec<String>,
+    explorer_row_height: u32,
+    explorer_padding: u32,
+    explorer_text_size: u32,
+    terminal_font_size: u32,
+    terminal_line_height: u32,
+    status_bar_text_size: u32,
+    status_bar_group_gap: u32,
     model: String,
     thinking: String,
+    commit_agent: String,
     prompts: Vec<String>,
-    folder_ignore: String,
-    security_disabled: Vec<String>,
-    #[serde(default = "default_security_match_only")]
-    security_match_only: bool,
-    security_severity: String,
-    security_script_dir: String,
-    security_commands: Vec<SecurityCommand>,
-    open_in_commands: Vec<OpenInCommand>,
-}
-
-fn default_security_match_only() -> bool {
-    true
+    keybindings: BTreeMap<String, String>,
 }
 
 impl Default for PortableFile {
@@ -358,18 +405,18 @@ impl Default for PortableFile {
             folder_font_color: false,
             folder_font_color_unique: false,
             folder_indicator: false,
-            default_editor: crate::editor::DEFAULT_EDITOR.to_string(),
-            menu_editors: crate::editor::default_menu_editors(),
+            explorer_row_height: DEFAULT_EXPLORER_ROW_HEIGHT,
+            explorer_padding: DEFAULT_EXPLORER_PADDING,
+            explorer_text_size: DEFAULT_EXPLORER_TEXT_SIZE,
+            terminal_font_size: DEFAULT_TERMINAL_FONT_SIZE,
+            terminal_line_height: DEFAULT_TERMINAL_LINE_HEIGHT,
+            status_bar_text_size: DEFAULT_STATUS_BAR_TEXT_SIZE,
+            status_bar_group_gap: 0,
             model: String::new(),
             thinking: DEFAULT_THINKING.to_string(),
+            commit_agent: String::new(),
             prompts: vec![String::new(); 3],
-            folder_ignore: String::new(),
-            security_disabled: Vec::new(),
-            security_match_only: true,
-            security_severity: "low".to_string(),
-            security_script_dir: String::new(),
-            security_commands: Vec::new(),
-            open_in_commands: Vec::new(),
+            keybindings: BTreeMap::new(),
         }
     }
 }
@@ -410,12 +457,15 @@ pub fn save_app_settings(
     folder_font_color: bool,
     folder_font_color_unique: bool,
     folder_indicator: bool,
-    default_editor: String,
-    menu_editors: Vec<String>,
-    open_in_commands: Vec<OpenInCommand>,
+    explorer_row_height: u32,
+    explorer_padding: u32,
+    explorer_text_size: u32,
+    terminal_font_size: u32,
+    terminal_line_height: u32,
+    status_bar_text_size: u32,
+    status_bar_group_gap: u32,
     selected_prompt: Option<u8>,
     prompts: Vec<String>,
-    folder_ignore: String,
 ) -> Result<AppSettings, String> {
     with_settings_lock(|| {
         let loaded = load_locked(app)?;
@@ -441,7 +491,6 @@ pub fn save_app_settings(
         let color_mode = normalize_color_mode(&color_mode);
         let prompt = normalize_prompt(selected_prompt);
         let prompts = normalize_prompts(prompts);
-        let folder_ignore = normalize_folder_ignore(&folder_ignore)?;
         let destination_exists = settings_path(&next_folder).is_file();
         let plan = folder_plan(&loaded.folder, &next_folder, destination_exists);
 
@@ -468,12 +517,15 @@ pub fn save_app_settings(
                 file.folder_font_color = folder_font_color;
                 file.folder_font_color_unique = folder_font_color_unique;
                 file.folder_indicator = folder_indicator;
-                file.default_editor = default_editor;
-                file.menu_editors = menu_editors;
-                file.open_in_commands = open_in_commands;
+                file.explorer_row_height = explorer_row_height;
+                file.explorer_padding = explorer_padding;
+                file.explorer_text_size = explorer_text_size;
+                file.terminal_font_size = terminal_font_size;
+                file.terminal_line_height = terminal_line_height;
+                file.status_bar_text_size = status_bar_text_size;
+                file.status_bar_group_gap = status_bar_group_gap;
                 file.selected_prompt = prompt;
                 file.prompts = prompts;
-                file.folder_ignore = folder_ignore;
                 file.normalize_in_place();
                 let path = settings_path(&next_folder);
                 write_portable_file(&path, &file)?;
@@ -489,18 +541,8 @@ pub fn save_app_settings(
     })
 }
 
-pub fn patch_app_settings(app: &AppHandle, mut patch: AppSettingsPatch) -> Result<(), String> {
+pub fn patch_app_settings(app: &AppHandle, patch: AppSettingsPatch) -> Result<(), String> {
     with_settings_lock(|| {
-        let security_disabled = patch.security_disabled.take();
-        let security_match_only = patch.security_match_only.take();
-        let security_severity = patch.security_severity.take();
-        let security_script_dir = patch.security_script_dir.take();
-        let security_commands = patch.security_commands.take();
-        let update_security = security_disabled.is_some()
-            || security_match_only.is_some()
-            || security_severity.is_some()
-            || security_script_dir.is_some()
-            || security_commands.is_some();
         let (path, mut file) = writable_file(app)?;
         if let Some(projects) = patch.projects {
             file.projects = projects;
@@ -528,18 +570,8 @@ pub fn patch_app_settings(app: &AppHandle, mut patch: AppSettingsPatch) -> Resul
         } else if let Some(prompt) = patch.selected_prompt {
             file.selected_prompt = normalize_prompt(Some(prompt));
         }
-        if let Some(pattern) = patch.folder_ignore {
-            file.folder_ignore = normalize_folder_ignore(&pattern)?;
-        }
-        if update_security {
-            apply_security_patch(
-                &mut file,
-                security_disabled,
-                security_match_only,
-                security_severity,
-                security_script_dir,
-                security_commands,
-            );
+        if let Some(keybindings) = patch.keybindings {
+            file.keybindings = keybindings;
         }
         file.normalize_in_place();
         write_portable_file(&path, &file)
@@ -560,20 +592,11 @@ fn writable_file(app: &AppHandle) -> Result<(PathBuf, PortableFile), String> {
     Ok((path.clone(), read_portable_file(&path)?.normalize()))
 }
 
-pub fn write_shared_ai(
-    app: &AppHandle,
-    model: &str,
-    thinking: &str,
-    prompts: &[String],
-) -> Result<bool, String> {
+pub fn write_shared_ai(app: &AppHandle, agent: &str, prompts: &[String]) -> Result<bool, String> {
     with_settings_lock(|| {
-        let (path, mut file) = writable_file(app)
-            .map_err(|error| format!("Couldn't save AI settings. {error}"))?;
-        let model = model.trim();
-        if !model.is_empty() {
-            file.model = model.to_string();
-        }
-        file.thinking = normalize_thinking(thinking);
+        let (path, mut file) =
+            writable_file(app).map_err(|error| format!("Couldn't save AI settings. {error}"))?;
+        file.commit_agent = normalize_commit_agent(agent);
         file.prompts = normalize_prompts(prompts.to_vec());
         write_portable_file(&path, &file)?;
         Ok(true)
@@ -586,6 +609,7 @@ pub fn shared_string(app: &AppHandle, name: &str) -> Option<Option<String>> {
         let value = match name {
             "model" => file.model,
             "thinking" => file.thinking,
+            "commitAgent" => file.commit_agent,
             "prompt1" => file.prompts.first().cloned().unwrap_or_default(),
             "prompt2" => file.prompts.get(1).cloned().unwrap_or_default(),
             "prompt3" => file.prompts.get(2).cloned().unwrap_or_default(),
@@ -709,61 +733,18 @@ fn view_of(loaded: &Loaded) -> AppSettings {
         folder_font_color: file.folder_font_color,
         folder_font_color_unique: file.folder_font_color_unique,
         folder_indicator: file.folder_indicator,
-        default_editor: file.default_editor.clone(),
-        menu_editors: file.menu_editors.clone(),
+        explorer_row_height: file.explorer_row_height,
+        explorer_padding: file.explorer_padding,
+        explorer_text_size: file.explorer_text_size,
+        terminal_font_size: file.terminal_font_size,
+        terminal_line_height: file.terminal_line_height,
+        status_bar_text_size: file.status_bar_text_size,
+        status_bar_group_gap: file.status_bar_group_gap,
         model: file.model.clone(),
         thinking: file.thinking.clone(),
+        commit_agent: file.commit_agent.clone(),
         prompts: file.prompts.clone(),
-        folder_ignore: file.folder_ignore.clone(),
-        security_disabled: file.security_disabled.clone(),
-        security_match_only: file.security_match_only,
-        security_severity: file.security_severity.clone(),
-        security_script_dir: file.security_script_dir.clone(),
-        security_commands: file.security_commands.clone(),
-        open_in_commands: file.open_in_commands.clone(),
-    }
-}
-
-/// The command line saved for a custom Open In entry. The webview sends only the id.
-pub fn open_in_command(app: &AppHandle, id: &str) -> Result<String, String> {
-    with_settings_lock(|| {
-        let loaded = load_locked(app)?;
-        loaded
-            .file
-            .open_in_commands
-            .iter()
-            .find(|command| command.id == id)
-            .map(|command| command.command.clone())
-            .ok_or_else(|| "That Open In entry isn't saved. Save the settings and try again.".into())
-    })
-}
-
-pub fn is_open_in_id(id: &str) -> bool {
-    is_custom_command_id(id)
-}
-
-fn apply_security_patch(
-    file: &mut PortableFile,
-    disabled: Option<Vec<String>>,
-    match_only: Option<bool>,
-    severity: Option<String>,
-    dir: Option<String>,
-    commands: Option<Vec<SecurityCommand>>,
-) {
-    if let Some(disabled) = disabled {
-        file.security_disabled = disabled;
-    }
-    if let Some(match_only) = match_only {
-        file.security_match_only = match_only;
-    }
-    if let Some(severity) = severity {
-        file.security_severity = severity;
-    }
-    if let Some(dir) = dir {
-        file.security_script_dir = dir;
-    }
-    if let Some(commands) = commands {
-        file.security_commands = commands;
+        keybindings: file.keybindings.clone(),
     }
 }
 
@@ -933,8 +914,6 @@ fn read_portable_file(path: &Path) -> Result<PortableFile, String> {
         fs::read(path).map_err(|error| format!("Couldn't read {}: {error}", path.display()))?;
     let mut value: JsonValue = serde_json::from_slice(&bytes)
         .map_err(|error| format!("{} is not valid ce-ade settings: {error}", path.display()))?;
-    prepare_security_json(&mut value);
-    prepare_open_in_json(&mut value);
     prepare_workbench_json(&mut value);
     serde_json::from_value(value)
         .map_err(|error| format!("{} is not valid ce-ade settings: {error}", path.display()))
@@ -973,102 +952,26 @@ fn prepare_workbench_json(value: &mut JsonValue) {
     {
         object.remove("agents");
     }
-}
-
-/// A bad security value is removed so the rest of the file still loads.
-fn prepare_security_json(value: &mut JsonValue) {
-    let Some(object) = value.as_object_mut() else {
-        return;
-    };
-    if object
-        .get("securitySeverity")
-        .is_some_and(|item| !item.is_string())
-    {
-        object.remove("securitySeverity");
-    }
-    if object
-        .get("securityMatchOnly")
-        .is_some_and(|item| item.as_bool().is_none())
-    {
-        object.remove("securityMatchOnly");
-    }
-    let disabled_ok = match object.get("securityDisabled") {
-        Some(item) => item
-            .as_array()
-            .is_some_and(|items| items.iter().all(|entry| entry.is_string())),
-        None => true,
-    };
-    if !disabled_ok {
-        object.remove("securityDisabled");
-    }
-    if object
-        .get("securityScriptDir")
-        .is_some_and(|item| !item.is_string())
-    {
-        object.insert(
-            "securityScriptDir".to_string(),
-            JsonValue::String(String::new()),
-        );
-    }
-    if let Some(commands) = object.get("securityCommands").cloned() {
-        match commands.as_array() {
-            Some(items) => {
-                let kept = items
-                    .iter()
-                    .filter_map(loose_command_json)
-                    .collect::<Vec<_>>();
-                object.insert("securityCommands".to_string(), JsonValue::Array(kept));
+    if let Some(keys) = object.get("keybindings").cloned() {
+        match keys.as_object() {
+            Some(map) => {
+                let mut kept = serde_json::Map::new();
+                for (key, value) in map {
+                    let key = key.trim();
+                    if key.is_empty() {
+                        continue;
+                    }
+                    if let Some(text) = value.as_str() {
+                        kept.insert(key.to_string(), JsonValue::String(text.to_string()));
+                    }
+                }
+                object.insert("keybindings".to_string(), JsonValue::Object(kept));
             }
             None => {
-                object.remove("securityCommands");
+                object.remove("keybindings");
             }
         }
     }
-}
-
-/// Bad Open In values are dropped so the rest of the file still loads.
-fn prepare_open_in_json(value: &mut JsonValue) {
-    let Some(object) = value.as_object_mut() else {
-        return;
-    };
-    if let Some(commands) = object.get("openInCommands").cloned() {
-        match commands.as_array() {
-            Some(items) => {
-                let kept = items
-                    .iter()
-                    .filter_map(loose_command_json)
-                    .collect::<Vec<_>>();
-                object.insert("openInCommands".to_string(), JsonValue::Array(kept));
-            }
-            None => {
-                object.remove("openInCommands");
-            }
-        }
-    }
-    let menu_ok = match object.get("menuEditors") {
-        Some(item) => item
-            .as_array()
-            .is_some_and(|items| items.iter().all(|entry| entry.is_string())),
-        None => true,
-    };
-    if !menu_ok {
-        object.remove("menuEditors");
-    }
-    if object
-        .get("defaultEditor")
-        .is_some_and(|item| !item.is_string())
-    {
-        object.remove("defaultEditor");
-    }
-}
-
-fn loose_command_json(item: &JsonValue) -> Option<JsonValue> {
-    let object = item.as_object()?;
-    Some(json!({
-        "id": object.get("id").and_then(|value| value.as_str()).unwrap_or(""),
-        "label": object.get("label").and_then(|value| value.as_str()).unwrap_or(""),
-        "command": object.get("command").and_then(|value| value.as_str()).unwrap_or(""),
-    }))
 }
 
 fn write_portable_file(path: &Path, file: &PortableFile) -> Result<(), String> {
@@ -1120,33 +1023,194 @@ impl PortableFile {
         self.commit_verbosity = normalize_verbosity(&self.commit_verbosity);
         self.selected_prompt = normalize_prompt(self.selected_prompt);
         self.font_zoom = clamp_zoom(self.font_zoom);
+        self.explorer_row_height = clamp_explorer(
+            self.explorer_row_height,
+            MIN_EXPLORER_ROW_HEIGHT,
+            MAX_EXPLORER_ROW_HEIGHT,
+            DEFAULT_EXPLORER_ROW_HEIGHT,
+        );
+        self.explorer_padding = self.explorer_padding.min(MAX_EXPLORER_PADDING);
+        self.explorer_text_size = clamp_explorer(
+            self.explorer_text_size,
+            MIN_EXPLORER_TEXT_SIZE,
+            MAX_EXPLORER_TEXT_SIZE,
+            DEFAULT_EXPLORER_TEXT_SIZE,
+        );
+        self.terminal_font_size = clamp_explorer(
+            self.terminal_font_size,
+            MIN_TERMINAL_FONT_SIZE,
+            MAX_TERMINAL_FONT_SIZE,
+            DEFAULT_TERMINAL_FONT_SIZE,
+        );
+        self.terminal_line_height = clamp_step(
+            self.terminal_line_height,
+            MIN_TERMINAL_LINE_HEIGHT,
+            MAX_TERMINAL_LINE_HEIGHT,
+            DEFAULT_TERMINAL_LINE_HEIGHT,
+            TERMINAL_LINE_HEIGHT_STEP,
+        );
+        self.status_bar_text_size = clamp_explorer(
+            self.status_bar_text_size,
+            MIN_STATUS_BAR_TEXT_SIZE,
+            MAX_STATUS_BAR_TEXT_SIZE,
+            DEFAULT_STATUS_BAR_TEXT_SIZE,
+        );
+        self.status_bar_group_gap = self.status_bar_group_gap.min(MAX_STATUS_BAR_GROUP_GAP);
         self.theme = normalize_theme(&self.theme);
         self.color_mode = normalize_color_mode(&self.color_mode);
         if self.folder_color_background && self.folder_font_color {
             self.folder_font_color = false;
         }
-        self.normalize_open_in();
         self.model = self.model.trim().to_string();
         self.thinking = normalize_thinking(&self.thinking);
+        self.commit_agent = normalize_commit_agent(&self.commit_agent);
         self.prompts = normalize_prompts(std::mem::take(&mut self.prompts));
-        self.folder_ignore = tidy_folder_ignore(&self.folder_ignore);
-        self.security_disabled =
-            normalize_security_disabled(std::mem::take(&mut self.security_disabled));
-        self.security_severity = normalize_security_severity(&self.security_severity);
-        self.security_script_dir = normalize_security_script_dir(&self.security_script_dir);
-        self.security_commands =
-            normalize_custom_commands(std::mem::take(&mut self.security_commands));
+        self.keybindings = normalize_keybindings(std::mem::take(&mut self.keybindings));
     }
+}
 
-    fn normalize_open_in(&mut self) {
-        self.open_in_commands =
-            normalize_custom_commands(std::mem::take(&mut self.open_in_commands));
-        self.default_editor = normalize_editor(&self.default_editor, &self.open_in_commands);
-        self.menu_editors = normalize_menu_editors(
-            std::mem::take(&mut self.menu_editors),
-            &self.open_in_commands,
-        );
+const MAX_KEYBINDINGS: usize = 200;
+
+/// Drops a shortcut that cannot be used. An empty value stays, and means the command has no shortcut.
+fn normalize_keybindings(map: BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let mut next = BTreeMap::new();
+    for (key, value) in map {
+        if next.len() >= MAX_KEYBINDINGS {
+            break;
+        }
+        let id = key.trim();
+        if id.is_empty()
+            || id.len() > 80
+            || id.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+        {
+            continue;
+        }
+        let value = value.trim();
+        if value.is_empty() {
+            next.insert(id.to_string(), String::new());
+            continue;
+        }
+        if value.len() > 80 {
+            continue;
+        }
+        if let Some(binding) = canonical_binding(value) {
+            next.insert(id.to_string(), binding);
+        }
     }
+    next
+}
+
+fn canonical_binding(value: &str) -> Option<String> {
+    let parts: Vec<&str> = value.split_whitespace().collect();
+    if parts.is_empty() || parts.len() > 2 {
+        return None;
+    }
+    let mut rendered = Vec::new();
+    for (index, part) in parts.iter().enumerate() {
+        rendered.push(canonical_part(part, index == 0)?);
+    }
+    Some(rendered.join(" "))
+}
+
+fn canonical_part(part: &str, require_modifier: bool) -> Option<String> {
+    let tokens: Vec<&str> = part.split('+').filter(|token| !token.is_empty()).collect();
+    if tokens.is_empty() {
+        return None;
+    }
+    let key = canonical_key(tokens[tokens.len() - 1])?;
+    if is_modifier(&key) {
+        return None;
+    }
+    let modifiers = &tokens[..tokens.len() - 1];
+    let mut ordered = Vec::new();
+    for name in ["Mod", "Ctrl", "Alt", "Shift"] {
+        let count = modifiers
+            .iter()
+            .filter(|token| token.eq_ignore_ascii_case(name))
+            .count();
+        if count > 1 {
+            return None;
+        }
+        if count == 1 {
+            ordered.push(name);
+        }
+    }
+    if ordered.len() != modifiers.len() {
+        return None;
+    }
+    if require_modifier {
+        let function = key.starts_with('F')
+            && key[1..]
+                .parse::<u8>()
+                .ok()
+                .is_some_and(|number| (1..=12).contains(&number));
+        let modified = ordered
+            .iter()
+            .any(|item| *item == "Mod" || *item == "Ctrl" || *item == "Alt");
+        if !function && !modified {
+            return None;
+        }
+    }
+    let mut result = ordered.join("+");
+    if !result.is_empty() {
+        result.push('+');
+    }
+    result.push_str(&key);
+    Some(result)
+}
+
+fn canonical_key(token: &str) -> Option<String> {
+    const SPECIAL: &[&str] = &[
+        "Tab",
+        "Enter",
+        "Escape",
+        "Space",
+        "Delete",
+        "Backspace",
+        "PageUp",
+        "PageDown",
+        "Home",
+        "End",
+        "ArrowUp",
+        "ArrowDown",
+        "ArrowLeft",
+        "ArrowRight",
+        "Backquote",
+        "Backslash",
+        "Comma",
+        "Period",
+        "Slash",
+        "Equal",
+        "Minus",
+    ];
+    for name in ["Mod", "Ctrl", "Alt", "Shift"] {
+        if token.eq_ignore_ascii_case(name) {
+            return Some(name.to_string());
+        }
+    }
+    for name in SPECIAL {
+        if token.eq_ignore_ascii_case(name) {
+            return Some((*name).to_string());
+        }
+    }
+    if token.len() == 1 {
+        let ch = token.chars().next()?;
+        if ch.is_ascii_alphanumeric() {
+            return Some(ch.to_ascii_uppercase().to_string());
+        }
+    }
+    if (2..=3).contains(&token.len()) && token.as_bytes()[0].eq_ignore_ascii_case(&b'F') {
+        if let Ok(number) = token[1..].parse::<u8>() {
+            if (1..=12).contains(&number) {
+                return Some(format!("F{number}"));
+            }
+        }
+    }
+    None
+}
+
+fn is_modifier(key: &str) -> bool {
+    matches!(key, "Mod" | "Ctrl" | "Alt" | "Shift")
 }
 
 /// Trims paths, drops duplicates (case-insensitive), and fills a missing id or name.
@@ -1222,7 +1286,11 @@ fn normalize_editor_settings(editor: &mut EditorSettings) {
     } else {
         editor.tab_size.clamp(1, 16)
     };
-    editor.line_numbers = pick(&editor.line_numbers, LINE_NUMBER_MODES, &defaults.line_numbers);
+    editor.line_numbers = pick(
+        &editor.line_numbers,
+        LINE_NUMBER_MODES,
+        &defaults.line_numbers,
+    );
     editor.render_whitespace = pick(
         &editor.render_whitespace,
         WHITESPACE_MODES,
@@ -1233,12 +1301,21 @@ fn normalize_editor_settings(editor: &mut EditorSettings) {
     editor.auto_save_delay = editor.auto_save_delay.clamp(200, 60_000);
 }
 
+pub(crate) fn normalize_commit_agent(value: &str) -> String {
+    let value = value.trim();
+    if is_agent_name(value) {
+        value.to_string()
+    } else {
+        String::new()
+    }
+}
+
 fn is_agent_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 40
-        && name
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.'))
+        && name.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
+        })
 }
 
 fn normalize_agent_settings(agents: &mut AgentSettings) {
@@ -1259,6 +1336,35 @@ fn normalize_agent_settings(agents: &mut AgentSettings) {
         .map(|(name, model)| (name.trim().to_string(), model.trim().to_string()))
         .filter(|(name, model)| is_agent_name(name) && !model.is_empty() && model.len() <= 200)
         .collect();
+    agents.thinking = std::mem::take(&mut agents.thinking)
+        .into_iter()
+        .map(|(name, level)| (name.trim().to_string(), level.trim().to_string()))
+        .filter(|(name, level)| is_agent_name(name) && THINKING_MODES.contains(&level.as_str()))
+        .collect();
+    if let Some(names) = agents.enabled_agents.take() {
+        let mut kept_agents = Vec::new();
+        for name in names {
+            let name = name.trim().to_ascii_lowercase();
+            if is_agent_name(&name) && !kept_agents.contains(&name) {
+                kept_agents.push(name);
+            }
+            if kept_agents.len() >= 40 {
+                break;
+            }
+        }
+        agents.enabled_agents = Some(kept_agents);
+    }
+    let mut order = Vec::new();
+    for name in std::mem::take(&mut agents.agent_order) {
+        let name = name.trim().to_ascii_lowercase();
+        if is_agent_name(&name) && !order.contains(&name) {
+            order.push(name);
+        }
+        if order.len() >= 40 {
+            break;
+        }
+    }
+    agents.agent_order = order;
     let mut kept: Vec<CustomAgent> = Vec::new();
     for agent in std::mem::take(&mut agents.custom_agents) {
         if kept.len() >= 20 {
@@ -1287,98 +1393,185 @@ fn normalize_agent_settings(agents: &mut AgentSettings) {
         });
     }
     agents.custom_agents = kept;
+    agents.mcp_servers = normalize_mcp_servers(std::mem::take(&mut agents.mcp_servers));
 }
 
-fn normalize_security_disabled(ids: Vec<String>) -> Vec<String> {
+const MAX_MCP_SERVERS: usize = 40;
+
+pub(crate) fn normalize_mcp_servers(servers: Vec<McpServer>) -> Vec<McpServer> {
     let mut kept = Vec::new();
-    for id in ids {
-        let id = id.trim();
-        if id.is_empty()
-            || !crate::security::known_scanner(id)
-            || kept.iter().any(|saved| saved == id)
-        {
-            continue;
-        }
-        kept.push(id.to_string());
-    }
-    kept
-}
-
-fn normalize_security_severity(value: &str) -> String {
-    match value.trim() {
-        "low" | "medium" | "high" | "critical" => value.trim().to_string(),
-        _ => "low".to_string(),
-    }
-}
-
-fn normalize_security_script_dir(value: &str) -> String {
-    let trimmed = value.trim();
-    if trimmed.len() > 1024 {
-        String::new()
-    } else {
-        trimmed.to_string()
-    }
-}
-
-fn normalize_custom_commands(commands: Vec<SecurityCommand>) -> Vec<SecurityCommand> {
-    const MAX_COMMANDS: usize = 20;
-    let mut kept = Vec::new();
-    for command in commands {
-        if kept.len() >= MAX_COMMANDS {
+    let mut names = std::collections::HashSet::new();
+    let mut ids = std::collections::HashSet::new();
+    for server in servers {
+        if kept.len() >= MAX_MCP_SERVERS {
             break;
         }
-        let id = command.id.trim();
-        if !is_custom_command_id(id) || kept.iter().any(|saved: &SecurityCommand| saved.id == id) {
+        let name = server.name.trim().to_string();
+        let name_key = name.to_ascii_lowercase();
+        if !is_mcp_name(&name) || !names.insert(name_key.clone()) {
             continue;
         }
-        let label = command.label.trim();
-        let body = command.command.trim();
-        if label.is_empty() || label.chars().count() > 80 {
+        let command = clean_token(&server.command, 1024);
+        let url = clean_token(&server.url, 2000);
+        let args = server
+            .args
+            .iter()
+            .map(|arg| clean_token(arg, 1024))
+            .filter(|arg| !arg.is_empty())
+            .take(64)
+            .collect::<Vec<_>>();
+        let env = normalize_mcp_pairs(&server.env, true);
+        let headers = normalize_mcp_pairs(&server.headers, false);
+        let transport = match server.transport.trim().to_ascii_lowercase().as_str() {
+            "http" => "http",
+            "sse" => "sse",
+            "stdio" => "stdio",
+            _ if command.is_empty() && is_http_url(&url) => "http",
+            _ => "stdio",
+        };
+        let active_ok = match transport {
+            "http" | "sse" => is_http_url(&url),
+            _ => is_mcp_command(&command),
+        };
+        if !active_ok {
+            names.remove(&name_key);
             continue;
         }
-        if body.is_empty()
-            || body.chars().count() > 2000
-            || body
-                .chars()
-                .any(|character| matches!(character, '\n' | '\r' | '\0'))
-        {
-            continue;
-        }
-        kept.push(SecurityCommand {
-            id: id.to_string(),
-            label: label.to_string(),
-            command: body.to_string(),
+        kept.push(McpServer {
+            id: unique_mcp_id(&server.id, &name, &mut ids),
+            name,
+            enabled: server.enabled,
+            transport: transport.to_string(),
+            command: if is_mcp_command(&command) {
+                command.clone()
+            } else {
+                String::new()
+            },
+            args: if is_mcp_command(&command) {
+                args
+            } else {
+                Vec::new()
+            },
+            env,
+            url: if is_http_url(&url) {
+                url
+            } else {
+                String::new()
+            },
+            headers,
         });
     }
     kept
 }
 
-fn is_custom_command_id(id: &str) -> bool {
-    let Some(rest) = id.strip_prefix("custom-") else {
+fn unique_mcp_id(
+    preferred: &str,
+    name: &str,
+    used: &mut std::collections::HashSet<String>,
+) -> String {
+    let preferred = clean_token(preferred, 40);
+    if is_mcp_id(&preferred) && used.insert(preferred.clone()) {
+        return preferred;
+    }
+    let from_name: String = name
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '-' || *ch == '_')
+        .take(32)
+        .collect();
+    let base = if from_name.is_empty() {
+        "mcp".to_string()
+    } else {
+        format!("mcp-{from_name}")
+    };
+    if used.insert(base.clone()) {
+        return base;
+    }
+    let mut index = 2;
+    loop {
+        let id = format!("{base}-{index}");
+        index += 1;
+        if used.insert(id.clone()) {
+            return id;
+        }
+    }
+}
+
+fn is_mcp_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 40
+        && id
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+}
+
+fn is_mcp_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
         return false;
     };
-    let parts: Vec<&str> = rest.split('-').collect();
-    parts.len() == 5
-        && parts[0].len() == 8
-        && parts[1].len() == 4
-        && parts[2].len() == 4
-        && parts[3].len() == 4
-        && parts[4].len() == 12
-        && parts
-            .iter()
-            .all(|part| part.chars().all(|character| character.is_ascii_hexdigit()))
+    first.is_ascii_alphanumeric()
+        && name.len() <= 64
+        && chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
 }
 
-fn tidy_folder_ignore(value: &str) -> String {
-    value.trim().replace("\r\n", "\n").replace('\r', "\n")
+fn is_mcp_command(command: &str) -> bool {
+    !command.is_empty() && command.len() <= 1024 && !command.chars().any(char::is_control)
 }
 
-fn normalize_folder_ignore(value: &str) -> Result<String, String> {
-    let normalized = tidy_folder_ignore(value);
-    if normalized.len() > MAX_FOLDER_IGNORE_BYTES {
-        return Err("Folder patterns are limited to 16 KB.".into());
+fn is_http_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    (lower.starts_with("https://") || lower.starts_with("http://"))
+        && url.len() <= 2000
+        && !url.chars().any(char::is_control)
+}
+
+fn clean_token(value: &str, max: usize) -> String {
+    value.trim().chars().take(max).collect()
+}
+
+fn normalize_mcp_pairs(pairs: &[McpPair], env: bool) -> Vec<McpPair> {
+    let mut kept = Vec::new();
+    let mut names = std::collections::HashSet::new();
+    for pair in pairs {
+        if kept.len() >= 40 {
+            break;
+        }
+        let name = pair.name.trim().to_string();
+        let value: String = pair
+            .value
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .take(8192)
+            .collect();
+        let name_ok = if env {
+            is_env_name(&name)
+        } else {
+            is_header_name(&name)
+        };
+        if !name_ok || !names.insert(name.to_ascii_lowercase()) {
+            continue;
+        }
+        kept.push(McpPair { name, value });
     }
-    Ok(normalized)
+    kept
+}
+
+fn is_env_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && name.len() <= 128
+        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+}
+
+fn is_header_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
 }
 
 fn normalize_theme(value: &str) -> String {
@@ -1388,34 +1581,6 @@ fn normalize_theme(value: &str) -> String {
     } else {
         DEFAULT_THEME.to_string()
     }
-}
-
-fn normalize_editor(value: &str, custom: &[OpenInCommand]) -> String {
-    let value = value.trim();
-    if crate::editor::is_known_editor(value) || custom.iter().any(|command| command.id == value) {
-        value.to_string()
-    } else {
-        crate::editor::DEFAULT_EDITOR.to_string()
-    }
-}
-
-/// Built-in entries in their fixed order, then custom entries in the order they were added.
-fn normalize_menu_editors(values: Vec<String>, custom: &[OpenInCommand]) -> Vec<String> {
-    let chosen: Vec<String> = values
-        .into_iter()
-        .map(|value| value.trim().to_string())
-        .collect();
-    let is_chosen = |id: &str| chosen.iter().any(|item| item == id);
-    crate::editor::editor_ids()
-        .filter(|id| crate::editor::is_menu_choice(id) && is_chosen(id))
-        .map(str::to_string)
-        .chain(
-            custom
-                .iter()
-                .filter(|command| is_chosen(&command.id))
-                .map(|command| command.id.clone()),
-        )
-        .collect()
 }
 
 fn normalize_color_mode(value: &str) -> String {
@@ -1459,6 +1624,22 @@ fn normalize_prompts(prompts: Vec<String>) -> Vec<String> {
         .collect();
     prompts.resize(3, String::new());
     prompts
+}
+
+fn clamp_step(value: u32, min: u32, max: u32, fallback: u32, step: u32) -> u32 {
+    if value == 0 || step == 0 {
+        return fallback;
+    }
+    let stepped = value.saturating_add(step / 2) / step * step;
+    stepped.clamp(min, max)
+}
+
+fn clamp_explorer(value: u32, min: u32, max: u32, fallback: u32) -> u32 {
+    if value == 0 {
+        fallback
+    } else {
+        value.clamp(min, max)
+    }
 }
 
 fn clamp_zoom(value: u32) -> u32 {
@@ -1550,6 +1731,7 @@ mod tests {
         assert_eq!(preview.projects.len(), 1);
         assert_eq!(preview.projects[0].name, "app");
         assert_eq!(preview.last_opened_repo, "");
+        assert!(preview.keybindings.is_empty());
 
         let missing = directory.join("missing-folder");
         assert!(super::preview_folder(&missing.to_string_lossy()).is_err());
@@ -1586,7 +1768,7 @@ mod tests {
         let path = directory.join("ce-ade.json");
         std::fs::write(
             &path,
-            br#"{"projects":[{"path":"\\\\server\\share\\repos\\"}],"fontZoom":130}"#,
+            br#"{"projects":[{"path":"\\\\server\\share\\repos\\"}],"fontZoom":130,"folderIgnore":"node_modules","defaultEditor":"cursor","menuEditors":["code"],"openInCommands":[{"id":"custom-11111111-1111-1111-1111-111111111111","label":"WezTerm","command":"wezterm"}]}"#,
         )
         .unwrap();
 
@@ -1603,21 +1785,14 @@ mod tests {
         assert_eq!(loaded.folder_font_color, false);
         assert_eq!(loaded.folder_font_color_unique, false);
         assert_eq!(loaded.folder_indicator, false);
-        assert_eq!(loaded.default_editor, "default");
-        assert_eq!(
-            loaded.menu_editors,
-            vec![
-                "default".to_string(),
-                "code".to_string(),
-                "cursor".to_string()
-            ]
-        );
-        assert_eq!(loaded.folder_ignore, "");
+        assert_eq!(loaded.explorer_row_height, 22);
+        assert_eq!(loaded.explorer_padding, 8);
+        assert_eq!(loaded.explorer_text_size, 13);
+        assert_eq!(loaded.terminal_font_size, 13);
+        assert_eq!(loaded.terminal_line_height, 100);
+        assert_eq!(loaded.status_bar_text_size, 11);
+        assert_eq!(loaded.status_bar_group_gap, 0);
         assert_eq!(loaded.last_opened_repo, "");
-        assert!(loaded.security_match_only);
-        assert_eq!(loaded.security_severity, "low");
-        assert!(loaded.security_disabled.is_empty());
-        assert_eq!(loaded.security_script_dir, "");
         assert_eq!(loaded.editor, super::EditorSettings::default());
         assert_eq!(loaded.agents, super::AgentSettings::default());
 
@@ -1631,9 +1806,13 @@ mod tests {
         next.folder_font_color = true;
         next.folder_font_color_unique = true;
         next.folder_indicator = true;
-        next.default_editor = "cursor".into();
-        next.menu_editors = vec!["zed".into(), "nope".into(), "code".into(), "zed".into()];
-        next.folder_ignore = "node_modules\n(^|[\\\\/])vendor$".into();
+        next.explorer_row_height = 99;
+        next.explorer_padding = 4;
+        next.explorer_text_size = 0;
+        next.terminal_font_size = 99;
+        next.terminal_line_height = 0;
+        next.status_bar_text_size = 99;
+        next.status_bar_group_gap = 99;
         next.last_opened_repo = r"\\server\share\repos\app".into();
         write_portable_file(&path, &next).unwrap();
         let saved: PortableFile = super::read_portable_file(&path).unwrap().normalize();
@@ -1647,14 +1826,19 @@ mod tests {
         assert_eq!(saved.folder_font_color, false);
         assert_eq!(saved.folder_font_color_unique, true);
         assert_eq!(saved.folder_indicator, true);
-        assert_eq!(saved.default_editor, "cursor");
-        assert_eq!(
-            saved.menu_editors,
-            vec!["code".to_string(), "zed".to_string()]
-        );
-        assert_eq!(saved.folder_ignore, "node_modules\n(^|[\\\\/])vendor$");
+        assert_eq!(saved.explorer_row_height, 40);
+        assert_eq!(saved.explorer_padding, 4);
+        assert_eq!(saved.explorer_text_size, 13);
+        assert_eq!(saved.terminal_font_size, 24);
+        assert_eq!(saved.terminal_line_height, 100);
+        assert_eq!(saved.status_bar_text_size, 18);
+        assert_eq!(saved.status_bar_group_gap, 24);
         assert_eq!(saved.last_opened_repo, r"\\server\share\repos\app");
-        assert_eq!(saved.security_script_dir, "");
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(!written.contains("folderIgnore"));
+        assert!(!written.contains("defaultEditor"));
+        assert!(!written.contains("menuEditors"));
+        assert!(!written.contains("openInCommands"));
 
         let mut invalid = saved;
         invalid.theme = "nope".into();
@@ -1667,7 +1851,7 @@ mod tests {
     }
 
     #[test]
-    fn security_values_fall_back_without_rejecting_the_file() {
+    fn retired_security_keys_do_not_reject_the_file() {
         let directory = std::env::temp_dir().join(format!(
             "ce-ade-security-settings-{}",
             std::time::SystemTime::now()
@@ -1677,102 +1861,38 @@ mod tests {
         ));
         std::fs::create_dir_all(&directory).unwrap();
         let path = directory.join("ce-ade.json");
-        std::fs::write(&path, b"{}").unwrap();
+        std::fs::write(
+            &path,
+            br#"{"fontZoom":140,"securityScriptDir":null,"securitySeverity":1,"securityMatchOnly":"yes","securityDisabled":"npm","securityCommands":{}}"#,
+        )
+        .unwrap();
         let loaded = super::read_portable_file(&path).unwrap().normalize();
-        assert_eq!(loaded.security_script_dir, "");
-        assert!(loaded.security_match_only);
-        assert_eq!(loaded.security_severity, "low");
-
-        std::fs::write(&path, br#"{"securityScriptDir":""}"#).unwrap();
-        let cleared = super::read_portable_file(&path).unwrap().normalize();
-        assert_eq!(cleared.security_script_dir, "");
-
-        std::fs::write(
-            &path,
-            br#"{"securityScriptDir":"D:\\scripts","securitySeverity":"nope","securityDisabled":["npm-audit","nope"],"securityMatchOnly":false}"#,
-        )
-        .unwrap();
-        let saved = super::read_portable_file(&path).unwrap().normalize();
-        assert_eq!(saved.security_script_dir, r"D:\scripts");
-        assert_eq!(saved.security_severity, "low");
-        assert_eq!(saved.security_disabled, vec!["npm-audit".to_string()]);
-        assert!(!saved.security_match_only);
-        write_portable_file(&path, &saved).unwrap();
+        assert_eq!(loaded.font_zoom, 140);
+        write_portable_file(&path, &loaded).unwrap();
         let again = super::read_portable_file(&path).unwrap().normalize();
-        assert_eq!(again, saved);
-
-        std::fs::write(
-            &path,
-            br#"{"securityScriptDir":"D:\\scripts","securityCommands":[{"id":"nope","label":"A","command":"calc"},{"id":"custom-11111111-1111-1111-1111-111111111111","label":"Echo","command":"Write-Output hi"},{"id":"custom-22222222-2222-2222-2222-222222222222","label":"Bad","command":"a\nb"}]}"#,
-        )
-        .unwrap();
-        let commands = super::read_portable_file(&path).unwrap().normalize();
-        assert_eq!(commands.security_commands.len(), 1);
-        assert_eq!(commands.security_commands[0].command, "Write-Output hi");
-
-        std::fs::write(
-            &path,
-            br#"{"securityScriptDir":null,"securitySeverity":1,"securityMatchOnly":"yes","securityDisabled":"npm","securityCommands":{}}"#,
-        )
-        .unwrap();
-        let loose = super::read_portable_file(&path).unwrap().normalize();
-        assert_eq!(loose.security_script_dir, "");
-        assert_eq!(loose.security_severity, "low");
-        assert!(loose.security_match_only);
-        assert!(loose.security_disabled.is_empty());
-        assert!(loose.security_commands.is_empty());
+        assert_eq!(again.font_zoom, 140);
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(!saved.contains("security"));
 
         let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[test]
-    fn open_in_entries_round_trip_and_old_files_still_load() {
-        let directory = std::env::temp_dir().join(format!(
-            "ce-ade-open-in-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&directory).unwrap();
+    fn retired_open_in_keys_do_not_reject_the_file() {
+        let directory = temp_folder("open-in");
         let path = directory.join("ce-ade.json");
-
-        std::fs::write(&path, br#"{"defaultEditor":"cursor","menuEditors":["code"]}"#).unwrap();
-        let old = super::read_portable_file(&path).unwrap().normalize();
-        assert!(old.open_in_commands.is_empty());
-        assert_eq!(old.default_editor, "cursor");
-        assert_eq!(old.menu_editors, vec!["code".to_string()]);
-
-        let custom = "custom-11111111-1111-1111-1111-111111111111";
-        let missing = "custom-22222222-2222-2222-2222-222222222222";
         std::fs::write(
             &path,
-            format!(
-                r#"{{"defaultEditor":"{custom}","menuEditors":["{custom}","claude","{missing}","code"],"openInCommands":[{{"id":"{custom}","label":"WezTerm","command":"wezterm start --cwd {{path}}"}},{{"id":"nope","label":"A","command":"b"}}]}}"#
-            ),
+            br#"{"fontZoom":140,"defaultEditor":2,"menuEditors":[1],"openInCommands":{}}"#,
         )
         .unwrap();
         let loaded = super::read_portable_file(&path).unwrap().normalize();
-        assert_eq!(loaded.open_in_commands.len(), 1);
-        assert_eq!(loaded.default_editor, custom);
-        assert_eq!(
-            loaded.menu_editors,
-            vec!["code".to_string(), "claude".to_string(), custom.to_string()]
-        );
+        assert_eq!(loaded.font_zoom, 140);
         write_portable_file(&path, &loaded).unwrap();
-        let again = super::read_portable_file(&path).unwrap().normalize();
-        assert_eq!(again, loaded);
-
-        let mut agent_default = again;
-        agent_default.default_editor = "claude".into();
-        assert_eq!(agent_default.normalize().default_editor, "default");
-
-        std::fs::write(&path, br#"{"openInCommands":{},"menuEditors":[1],"defaultEditor":2}"#)
-            .unwrap();
-        let loose = super::read_portable_file(&path).unwrap().normalize();
-        assert!(loose.open_in_commands.is_empty());
-        assert_eq!(loose.default_editor, "default");
-
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(!saved.contains("defaultEditor"));
+        assert!(!saved.contains("menuEditors"));
+        assert!(!saved.contains("openInCommands"));
         let _ = std::fs::remove_dir_all(&directory);
     }
 
@@ -1792,7 +1912,11 @@ mod tests {
     fn an_empty_file_loads_every_default_and_unknown_keys_are_ignored() {
         let directory = temp_folder("empty");
         let path = directory.join("ce-ade.json");
-        std::fs::write(&path, br#"{"someFutureKey":{"x":1},"rootPaths":["C:\\old"]}"#).unwrap();
+        std::fs::write(
+            &path,
+            br#"{"someFutureKey":{"x":1},"rootPaths":["C:\\old"]}"#,
+        )
+        .unwrap();
         let loaded = super::read_portable_file(&path).unwrap().normalize();
         assert_eq!(loaded, PortableFile::default());
 
@@ -1863,6 +1987,7 @@ mod tests {
         assert_eq!(loaded.agents.timeout_secs, 24 * 60 * 60);
         assert_eq!(loaded.agents.custom_agents.len(), 1);
         assert_eq!(loaded.agents.custom_agents[0].label, "mine");
+        assert!(loaded.agents.mcp_servers.is_empty());
         assert_eq!(loaded.projects.len(), 1);
 
         let mut editor = super::EditorSettings {
@@ -1881,16 +2006,108 @@ mod tests {
     }
 
     #[test]
+    fn mcp_servers_keep_valid_entries_and_drop_the_rest() {
+        let directory = temp_folder("mcp");
+        let path = directory.join("ce-ade.json");
+        std::fs::write(
+            &path,
+            br#"{"agents":{"mcpServers":[
+                {"id":"local","name":"local","command":"node","args":["a.js"],"env":[{"name":"TOKEN","value":"secret"}]},
+                {"name":"remote","transport":"http","url":"https://example.com/mcp","headers":[{"name":"Authorization","value":"Bearer x"}],"enabled":false},
+                {"name":"bad","transport":"http","url":"ftp://nope"},
+                {"name":"","command":"x"},
+                {"name":"local","command":"other"}
+            ]}}"#,
+        )
+        .unwrap();
+        let loaded = super::read_portable_file(&path).unwrap().normalize();
+        assert_eq!(loaded.agents.mcp_servers.len(), 2);
+        assert_eq!(loaded.agents.mcp_servers[0].id, "local");
+        assert!(loaded.agents.mcp_servers[0].enabled);
+        assert_eq!(loaded.agents.mcp_servers[0].transport, "stdio");
+        assert_eq!(loaded.agents.mcp_servers[0].command, "node");
+        assert_eq!(loaded.agents.mcp_servers[0].args, vec!["a.js"]);
+        assert_eq!(loaded.agents.mcp_servers[0].env[0].name, "TOKEN");
+        assert_eq!(loaded.agents.mcp_servers[0].env[0].value, "secret");
+        assert!(!loaded.agents.mcp_servers[1].enabled);
+        assert_eq!(loaded.agents.mcp_servers[1].transport, "http");
+        assert_eq!(loaded.agents.mcp_servers[1].url, "https://example.com/mcp");
+        assert_eq!(loaded.agents.mcp_servers[1].headers[0].value, "Bearer x");
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn missing_enabled_agents_keeps_every_agent_and_a_saved_list_round_trips() {
+        let directory = temp_folder("enabled-agents");
+        let path = directory.join("ce-ade.json");
+        std::fs::write(&path, br#"{"agents":{"defaultAgent":"claude"}}"#).unwrap();
+        let loaded = super::read_portable_file(&path).unwrap().normalize();
+        assert_eq!(loaded.agents.default_agent, "claude");
+        assert_eq!(loaded.agents.enabled_agents, None);
+
+        std::fs::write(
+            &path,
+            br#"{"agents":{"enabledAgents":["Codex","claude","nope!","claude","","pi"]}}"#,
+        )
+        .unwrap();
+        let loaded = super::read_portable_file(&path).unwrap().normalize();
+        assert_eq!(
+            loaded.agents.enabled_agents.as_deref(),
+            Some(vec![
+                "codex".to_string(),
+                "claude".to_string(),
+                "pi".to_string()
+            ])
+            .as_deref()
+        );
+        super::write_portable_file(&path, &loaded).unwrap();
+        let again = super::read_portable_file(&path).unwrap().normalize();
+        assert_eq!(again.agents.enabled_agents, loaded.agents.enabled_agents);
+        assert!(again.agents.agent_order.is_empty());
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn missing_agent_order_stays_empty_and_a_saved_order_round_trips() {
+        let directory = temp_folder("agent-order");
+        let path = directory.join("ce-ade.json");
+        std::fs::write(&path, br#"{"agents":{"defaultAgent":"claude"}}"#).unwrap();
+        let loaded = super::read_portable_file(&path).unwrap().normalize();
+        assert!(loaded.agents.agent_order.is_empty());
+
+        std::fs::write(
+            &path,
+            br#"{"agents":{"agentOrder":["Pi","claude","nope!","claude","","codex"]}}"#,
+        )
+        .unwrap();
+        let loaded = super::read_portable_file(&path).unwrap().normalize();
+        assert_eq!(
+            loaded.agents.agent_order,
+            vec!["pi".to_string(), "claude".to_string(), "codex".to_string()]
+        );
+        super::write_portable_file(&path, &loaded).unwrap();
+        let again = super::read_portable_file(&path).unwrap().normalize();
+        assert_eq!(again.agents.agent_order, loaded.agents.agent_order);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
     fn workspace_state_round_trips_and_rejects_non_objects() {
         let directory = temp_folder("state");
         let path = directory.join("state").join("workspace-state.json");
-        assert_eq!(super::read_state_file(&path).unwrap(), serde_json::json!({}));
+        assert_eq!(
+            super::read_state_file(&path).unwrap(),
+            serde_json::json!({})
+        );
         let value = serde_json::json!({"activeProject":"p1","tabs":["a.ts"]});
         super::write_state_file(&path, &value).unwrap();
         assert_eq!(super::read_state_file(&path).unwrap(), value);
         assert!(super::write_state_file(&path, &serde_json::json!([1])).is_err());
         std::fs::write(&path, b"not json").unwrap();
-        assert_eq!(super::read_state_file(&path).unwrap(), serde_json::json!({}));
+        assert_eq!(
+            super::read_state_file(&path).unwrap(),
+            serde_json::json!({})
+        );
         let _ = std::fs::remove_dir_all(&directory);
     }
 
@@ -1959,6 +2176,50 @@ mod tests {
                 .contains("256 KB")
         );
 
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn keybindings_round_trip_and_bad_values_fall_back() {
+        let directory = temp_folder("keys");
+        let path = directory.join("ce-ade.json");
+        std::fs::write(&path, br#"{"fontZoom":100,"keybindings":"nope"}"#).unwrap();
+        let rejected = super::read_portable_file(&path).unwrap().normalize();
+        assert!(rejected.keybindings.is_empty());
+        assert_eq!(rejected.font_zoom, 100);
+
+        std::fs::write(
+            &path,
+            br#"{"keybindings":{"save":"mod+s","close-tab":"","bad":"!!!"," ":"Mod+P","next-tab":123,"command-palette":"Mod+K S","future-command":"F5"}}"#,
+        )
+        .unwrap();
+        let loaded = super::read_portable_file(&path).unwrap().normalize();
+        assert_eq!(
+            loaded.keybindings.get("save").map(String::as_str),
+            Some("Mod+S")
+        );
+        assert_eq!(
+            loaded.keybindings.get("close-tab").map(String::as_str),
+            Some("")
+        );
+        assert!(loaded.keybindings.get("bad").is_none());
+        assert!(loaded.keybindings.get(" ").is_none());
+        assert!(loaded.keybindings.get("next-tab").is_none());
+        assert_eq!(
+            loaded
+                .keybindings
+                .get("command-palette")
+                .map(String::as_str),
+            Some("Mod+K S")
+        );
+        assert_eq!(
+            loaded.keybindings.get("future-command").map(String::as_str),
+            Some("F5")
+        );
+
+        write_portable_file(&path, &loaded).unwrap();
+        let again = super::read_portable_file(&path).unwrap().normalize();
+        assert_eq!(again.keybindings, loaded.keybindings);
         let _ = std::fs::remove_dir_all(&directory);
     }
 }

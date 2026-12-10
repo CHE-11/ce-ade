@@ -103,8 +103,8 @@ pub use settings::{
 };
 pub use stash::{
     BulkStashResult, HeadFile, StashEntry, StashFile, StashFileView, StashPatch, apply_stash,
-    drop_all_stashes, drop_stash, head_file, keep_stash_file, list_stashes, restore_all_stashes, show_stash,
-    stash_file_sides, stash_files, stash_paths,
+    drop_all_stashes, drop_stash, head_file, keep_stash_file, list_stashes, restore_all_stashes,
+    show_stash, stash_file_sides, stash_files, stash_paths,
 };
 pub use status::{RepoStatus, refresh_status, status_of};
 pub use sync::{

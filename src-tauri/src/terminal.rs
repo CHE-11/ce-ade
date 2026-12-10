@@ -14,20 +14,12 @@ use crate::files::{self, base64_encode};
 const MAX_SESSIONS: usize = 32;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
-static SECURITY_ID: AtomicU64 = AtomicU64::new(0);
 
 struct Session {
-    cwd: PathBuf,
     writer: Box<dyn Write + Send>,
     master: Box<dyn MasterPty + Send>,
     child: Box<dyn Child + Send + Sync>,
     alive: Arc<AtomicBool>,
-}
-
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OpenedTerminal {
-    pub generation: u64,
 }
 
 #[derive(Clone, Serialize)]
@@ -69,10 +61,6 @@ fn normalize_directory(path: &Path) -> Result<PathBuf, String> {
     Ok(files::display_path(path))
 }
 
-fn same_directory(left: &Path, right: &Path) -> bool {
-    left.as_os_str().eq_ignore_ascii_case(right.as_os_str())
-}
-
 fn pty_size(rows: u16, cols: u16) -> PtySize {
     PtySize {
         rows: rows.max(1),
@@ -93,7 +81,15 @@ fn default_shell() -> String {
     }
 }
 
-fn shell_command(cwd: &Path, shell: &str) -> CommandBuilder {
+fn shell_command(cwd: &Path, shell: &str, run: Option<&str>) -> Result<CommandBuilder, String> {
+    if let Some(script) = run {
+        if script.is_empty()
+            || script.len() > 16 * 1024
+            || script.chars().any(|character| character == '\0')
+        {
+            return Err("That command cannot run in a terminal.".into());
+        }
+    }
     let mut command = CommandBuilder::new(shell);
     let name = Path::new(shell)
         .file_stem()
@@ -101,21 +97,56 @@ fn shell_command(cwd: &Path, shell: &str) -> CommandBuilder {
         .unwrap_or_default();
     if name == "powershell" || name == "pwsh" {
         command.arg("-NoLogo");
-        command.arg("-NoExit");
+        if run.is_some() {
+            command.arg("-NoProfile");
+            command.arg("-ExecutionPolicy");
+            command.arg("Bypass");
+        } else {
+            command.arg("-NoExit");
+        }
         command.arg("-Command");
-        command.arg("$OutputEncoding = [Console]::InputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()");
+        let mut script = "$OutputEncoding = [Console]::InputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()".to_string();
+        if let Some(run) = run {
+            script.push_str("\r\n");
+            script.push_str(run);
+        }
+        command.arg(script);
+    } else if let Some(run) = run {
+        command.arg("-lc");
+        command.arg(run);
     }
     command.env("TERM", "xterm-256color");
     command.env("COLORTERM", "truecolor");
     command.cwd(cwd);
-    command
+    Ok(command)
 }
 
 fn shutdown(mut session: Session) {
     session.alive.store(false, Ordering::SeqCst);
+    if let Some(pid) = session.child.process_id() {
+        kill_tree(pid);
+    }
     let _ = session.child.kill();
     drop(session.writer);
     drop(session.master);
+}
+
+fn kill_tree(pid: u32) {
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = std::process::Command::new("kill")
+            .args(["-KILL", &format!("-{pid}")])
+            .status();
+    }
 }
 
 fn spawn_reader(app: AppHandle, id: u64, alive: Arc<AtomicBool>, mut reader: Box<dyn Read + Send>) {
@@ -157,6 +188,7 @@ pub fn open_session(
     rows: u16,
     cols: u16,
     shell: Option<&str>,
+    run: Option<&str>,
 ) -> Result<TerminalInfo, String> {
     let cwd = normalize_directory(cwd)?;
     if lock().len() >= MAX_SESSIONS {
@@ -167,7 +199,10 @@ pub fn open_session(
         .filter(|value| !value.is_empty())
         .map(str::to_string)
         .unwrap_or_else(default_shell);
-    if shell.chars().any(|character| matches!(character, '\n' | '\r' | '\0')) {
+    if shell
+        .chars()
+        .any(|character| matches!(character, '\n' | '\r' | '\0'))
+    {
         return Err("The shell must be one program.".into());
     }
     let system = native_pty_system();
@@ -176,7 +211,7 @@ pub fn open_session(
         .map_err(|error| format!("Could not open a terminal: {error}"))?;
     let child = pair
         .slave
-        .spawn_command(shell_command(&cwd, &shell))
+        .spawn_command(shell_command(&cwd, &shell, run)?)
         .map_err(|error| format!("Could not start {shell}: {error}"))?;
     let reader = pair
         .master
@@ -197,7 +232,6 @@ pub fn open_session(
     lock().insert(
         id,
         Session {
-            cwd,
             writer,
             master: pair.master,
             child,
@@ -240,61 +274,6 @@ pub fn close_all() {
     }
 }
 
-/// The Security panel keeps one session. Opening it again replaces the previous one.
-pub fn open(app: AppHandle, repo: &Path, rows: u16, cols: u16) -> Result<OpenedTerminal, String> {
-    let previous = SECURITY_ID.swap(0, Ordering::SeqCst);
-    if previous != 0 {
-        close_session(previous);
-    }
-    let info = open_session(app, repo, rows, cols, None)?;
-    SECURITY_ID.store(info.id, Ordering::SeqCst);
-    Ok(OpenedTerminal { generation: info.id })
-}
-
-fn security_id() -> Result<u64, String> {
-    match SECURITY_ID.load(Ordering::SeqCst) {
-        0 => Err("The security terminal is not open.".into()),
-        id => Ok(id),
-    }
-}
-
-pub fn write(data: &str) -> Result<(), String> {
-    write_session(security_id()?, data)
-}
-
-pub fn resize(rows: u16, cols: u16) -> Result<(), String> {
-    resize_session(security_id()?, rows, cols)
-}
-
-pub fn close(generation: u64) {
-    if SECURITY_ID
-        .compare_exchange(generation, 0, Ordering::SeqCst, Ordering::SeqCst)
-        .is_ok()
-    {
-        close_session(generation);
-    }
-}
-
-pub fn run_line(repo: &Path, line: &str) -> Result<(), String> {
-    let repo = normalize_directory(repo)?;
-    if line.is_empty()
-        || line
-            .chars()
-            .any(|character| matches!(character, '\n' | '\r' | '\0'))
-    {
-        return Err("The security command is not a single line.".into());
-    }
-    let id = security_id()?;
-    {
-        let sessions = lock();
-        let session = sessions.get(&id).ok_or("The security terminal is not open.")?;
-        if !same_directory(&session.cwd, &repo) {
-            return Err("The security terminal is open in a different repository.".into());
-        }
-    }
-    write_session(id, &format!("{line}\r"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::{pty_size, shell_command};
@@ -309,14 +288,27 @@ mod tests {
 
     #[test]
     fn powershell_gets_utf8_output() {
-        let command = shell_command(Path::new("."), "powershell.exe");
+        let command = shell_command(Path::new("."), "powershell.exe", None).unwrap();
         let argv: Vec<String> = command
             .get_argv()
             .iter()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
         assert!(argv.iter().any(|arg| arg == "-NoExit"));
-        let plain = shell_command(Path::new("."), "bash");
+        let plain = shell_command(Path::new("."), "bash", None).unwrap();
         assert_eq!(plain.get_argv().len(), 1);
+    }
+
+    #[test]
+    fn a_task_command_runs_in_the_shell_and_can_exit() {
+        let command = shell_command(Path::new("."), "powershell.exe", Some("pnpm dev")).unwrap();
+        let argv: Vec<String> = command
+            .get_argv()
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(!argv.iter().any(|arg| arg == "-NoExit"));
+        assert!(argv.iter().any(|arg| arg.contains("pnpm dev")));
+        assert!(shell_command(Path::new("."), "powershell.exe", Some("")).is_err());
     }
 }

@@ -406,11 +406,17 @@ fn launch_agent(agent: &AgentKind, folder: &Path) -> Result<(), String> {
 
 fn launch_workspace(folder: &Path, kind: &EditorKind) -> Result<(), String> {
     #[cfg(windows)]
-    let executable = windows::locate(kind).ok_or_else(|| format!("{} was not found.", kind.label))?;
+    let executable =
+        windows::locate(kind).ok_or_else(|| format!("{} was not found.", kind.label))?;
     #[cfg(not(windows))]
     let executable = unix_command(kind.commands[0], kind.label)?;
-    spawn_editor(&executable, folder, &[])
-        .map_err(|error| format!("Could not open {} in {}: {error}", folder.display(), kind.label))
+    spawn_editor(&executable, folder, &[]).map_err(|error| {
+        format!(
+            "Could not open {} in {}: {error}",
+            folder.display(),
+            kind.label
+        )
+    })
 }
 
 fn launch_orca(folder: &Path) -> Result<(), String> {
@@ -692,8 +698,8 @@ mod windows {
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
 
-    use winreg::enums::{HKEY_CLASSES_ROOT, HKEY_CURRENT_USER};
     use winreg::RegKey;
+    use winreg::enums::{HKEY_CLASSES_ROOT, HKEY_CURRENT_USER};
 
     use super::{exe_from_open_command, opens_folders};
 
@@ -758,11 +764,7 @@ mod windows {
         let key = hive.open_subkey(path).ok()?;
         let value: String = key.get_value(name).ok()?;
         let value = super::expand_env(value.trim());
-        if value.is_empty() {
-            None
-        } else {
-            Some(value)
-        }
+        if value.is_empty() { None } else { Some(value) }
     }
 
     pub(super) fn find_cursor() -> Option<PathBuf> {

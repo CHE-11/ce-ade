@@ -8,7 +8,6 @@ import {
   GitPullRequestCreate,
   Loader2,
   RefreshCw,
-  Shield,
   Sparkles,
   Upload,
 } from "lucide-react";
@@ -30,6 +29,8 @@ import { UndoBanner } from "../Toolbar/UndoBanner";
 type SourceControlPanelProps = {
   workspace: Workspace;
   ui: GitUi;
+  /** Prefixes field ids when a second source-control panel is open. */
+  instance?: string;
 };
 
 function CountPill({ id, count, tone }: { id: string; count: number; tone: "pull" | "push" }) {
@@ -47,7 +48,7 @@ function CountPill({ id, count, tone }: { id: string; count: number; tone: "pull
   );
 }
 
-export function SourceControlPanel({ workspace, ui }: SourceControlPanelProps) {
+export function SourceControlPanel({ workspace, ui, instance }: SourceControlPanelProps) {
   const [reposOpen, setReposOpen] = useState(true);
   const [treeFilter, setTreeFilter] = useState<RepoTreeFilter | null>(null);
   const [dismissedUndo, setDismissedUndo] = useState<string | null>(null);
@@ -140,7 +141,7 @@ export function SourceControlPanel({ workspace, ui }: SourceControlPanelProps) {
       }}
       onViewRepo={(repo) => {
         workspace.selectRepo(repo, "replace");
-        useLayout.getState().showSideView("explorer");
+        useLayout.getState().showTool("explorer");
       }}
       busy={busy}
       removedRepos={workspace.removedRepos}
@@ -235,44 +236,34 @@ export function SourceControlPanel({ workspace, ui }: SourceControlPanelProps) {
                   ) : null}
                 </Button>
               ) : null}
-              <Button
-                id="scm-security"
-                variant="ghost"
-                size="xs"
-                className="size-6 px-0"
-                onClick={() => useLayout.getState().showSideView("security")}
-                title="Security checks"
-                aria-label="Security checks"
-              >
-                <Shield id="scm-security-icon" className="size-3.5" />
-              </Button>
             </div>
-            <div id="scm-branch-row" className="mt-1.5 flex flex-wrap items-center gap-1.5">
-              <button
-                id="scm-branch"
-                type="button"
-                disabled={busy}
-                onClick={() => ui.openBranches(path)}
-                title="Switch branch or create a new one"
-                className="inline-flex max-w-full items-center gap-1 rounded bg-sky-950 px-1.5 py-0.5 text-xs font-medium text-sky-300 hover:bg-sky-900 disabled:opacity-40"
-              >
-                <GitBranch id="scm-branch-icon" className="size-3 shrink-0" />
-                <span id="scm-branch-name" className="truncate">
-                  {status?.branch ?? "…"}
-                </span>
-                <ChevronDown id="scm-branch-chevron" className="size-3 shrink-0" />
-              </button>
-              {status?.upstream ? (
-                <span id="scm-upstream" className="truncate text-[11px] text-zinc-500" title={status.upstream}>
-                  {status.upstream}
-                </span>
-              ) : status?.hasCommits ? (
-                <span id="scm-upstream-none" className="text-[11px] text-zinc-500">
-                  No upstream
-                </span>
-              ) : null}
-            </div>
-            <div id="scm-actions" className="mt-2 flex flex-wrap items-center gap-1.5">
+            <div id="scm-branch-actions" className="mt-2.5 flex items-center justify-between gap-2">
+              <div id="scm-branch-row" className="flex min-w-0 flex-wrap items-center gap-1.5">
+                <button
+                  id="scm-branch"
+                  type="button"
+                  disabled={busy}
+                  onClick={() => ui.openBranches(path)}
+                  title="Switch branch or create a new one"
+                  className="inline-flex max-w-full items-center gap-1 rounded bg-sky-950 px-1.5 py-0.5 text-xs font-medium text-sky-300 hover:bg-sky-900 disabled:opacity-40"
+                >
+                  <GitBranch id="scm-branch-icon" className="size-3 shrink-0" />
+                  <span id="scm-branch-name" className="truncate">
+                    {status?.branch ?? "…"}
+                  </span>
+                  <ChevronDown id="scm-branch-chevron" className="size-3 shrink-0" />
+                </button>
+                {status?.upstream ? (
+                  <span id="scm-upstream" className="truncate text-[11px] text-zinc-500" title={status.upstream}>
+                    {status.upstream}
+                  </span>
+                ) : status?.hasCommits ? (
+                  <span id="scm-upstream-none" className="text-[11px] text-zinc-500">
+                    No upstream
+                  </span>
+                ) : null}
+              </div>
+              <div id="scm-actions" className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
               {published ? (
                 <>
                   <Button id="scm-pull" variant="primary" size="xs" onClick={workspace.requestPullActive} disabled={busy} title={behind > 0 ? `Pull ${behind} commits` : "Pull"}>
@@ -325,6 +316,7 @@ export function SourceControlPanel({ workspace, ui }: SourceControlPanelProps) {
                   <span id="scm-ai-all-label">AI commit all</span>
                 </Button>
               ) : null}
+              </div>
             </div>
             {status?.error ? (
               <p id="scm-repo-error" className="mt-2 text-xs text-red-400">
@@ -389,6 +381,7 @@ export function SourceControlPanel({ workspace, ui }: SourceControlPanelProps) {
             )}
           </div>
           <CommitBox
+            instance={instance}
             message={workspace.commitMessage}
             description={workspace.commitDescription}
             prompts={workspace.commitPrompts}

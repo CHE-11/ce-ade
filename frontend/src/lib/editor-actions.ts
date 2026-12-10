@@ -2,13 +2,13 @@ import { create } from "zustand";
 import { disposeDocument, revertDocument, saveDocument, type SaveOutcome } from "./monaco/documents";
 import { activeTabOf, dirtyPaths, useEditor, type Tab } from "./stores/editor";
 import { useLayout } from "./stores/layout";
-import { fileName } from "./paths";
+import { fileName, sameProject } from "./paths";
 
 export const NEW_FILE_EVENT = "ce-ade:new-file";
 
 /** Shows the Explorer with a name box for a new file or folder next to the selected row. */
 export function requestNewFile(folder = false) {
-  useLayout.getState().showSideView("explorer");
+  useLayout.getState().showTool("explorer");
   window.setTimeout(() => window.dispatchEvent(new CustomEvent(NEW_FILE_EVENT, { detail: { folder } })), 0);
 }
 
@@ -159,6 +159,15 @@ export async function closeTabsGuarded(tabIds: string[]) {
   }
   useEditor.getState().closeTabs(tabIds);
   for (const path of orphaned) disposeDocument(root, path);
+  return true;
+}
+
+/** Closes tabs saved for one project. The open project still asks about unsaved files. */
+export async function closeProjectTabs(projectPath: string, tabs: Tab[]) {
+  if (tabs.length === 0) return true;
+  const state = useEditor.getState();
+  if (state.project && sameProject(state.project, projectPath)) return closeTabsGuarded(tabs.map((tab) => tab.id));
+  state.dropSavedTabs(projectPath, tabs.map((tab) => tab.id));
   return true;
 }
 

@@ -1,0 +1,64 @@
+---
+title: Contents
+order: 1
+---
+
+# ce-ade
+
+ce-ade is a desktop editor built around coding agents. Add the folders you work in as projects, open one, and you get an editor, a file index, terminals, Source Control, and an agent panel in the same window. Agents run through [acpx](https://acpx.sh), so Codex, Claude, Gemini, Copilot, Cursor, and any other ACP agent work the same way.
+
+## Projects
+
+A project is a folder on disk. **Open project** adds it to the list, and the project switcher in the top bar moves between them. Each project remembers its open tabs, layout, and agent sessions. Pin the ones you use most so they stay at the top.
+
+## Editor
+
+Files open in Monaco, the editor used by VS Code. Click a file in the explorer for a preview tab. Double-click it, or edit it, to keep the tab. A dot marks unsaved changes, and closing a tab with changes asks first. Saves are atomic and keep the file's line endings and byte order mark. If the file changed on disk after you opened it, ce-ade asks before overwriting it.
+
+Font, tab size, word wrap, the minimap, whitespace, auto save, and format on save are in **Settings → Editor**.
+
+The bottom panel holds terminals. A task from the Tasks panel opens its own terminal in the project folder. See [Tasks](repo-tasks.mdx).
+
+## Quick open
+
+`Ctrl+P` opens any file in the project by fuzzy name. The index respects `.gitignore` and skips build folders. In the same box:
+
+- `>` runs a command
+- `@` jumps to a symbol in the open file
+- `:` goes to a line
+- `#` searches file contents
+
+`Ctrl+Shift+F` opens Search. Results stream in as they are found, and replace can change matches across files.
+
+## Agents
+
+The agent panel sends prompts to an ACP agent through the `acpx` CLI. Each project keeps its own named session per agent, so a conversation picks up where you left it. Replies, thinking, plans, and tool calls stream into the transcript. Files an agent changes are marked in the explorer and open as a diff.
+
+Type `@` in the composer to attach a file, or press `Ctrl+L` to add the current selection. The chips under the composer pick the agent, model, and mode, and set how permissions are handled:
+
+- **Approve reads** lets the agent read files and asks for anything else.
+- **Approve all** allows every tool call.
+- **Deny all** blocks tool calls.
+- **Policy** uses a JSON permission policy from **Settings → Agents**.
+
+ce-ade needs `acpx` on your PATH, or Node.js so it can run `npx acpx@latest`. Install it with `npm i -g acpx@latest`. Each agent still signs in through its own CLI.
+
+The Skills panel holds extra instructions that can be sent with agent messages. A skill can belong to the open project or to every project.
+
+MCP servers the agent can call are described in [MCP](mcp.mdx).
+
+## Source control
+
+Source Control lists every git repository under the open project, including nested ones. Each repository shows its branch, local changes, and how far it is ahead of or behind its upstream.
+
+- **Pull all** fast-forwards each repository's default branch and skips dirty working trees.
+- **Push all** pushes every repository that is ahead.
+- Commit from the box under the changes, or let **Generate with AI** draft the message.
+- Changed files open as side-by-side diffs.
+- The commit graph and pull requests open as editor tabs.
+
+ce-ade runs the `git` binary on your PATH, so pushes and pulls use your SSH keys and Git Credential Manager. To publish to GitHub, install the GitHub CLI and run `gh auth login`.
+
+## Settings
+
+Settings live in `~/.ce-ade/ce-ade.json`. The theme stylesheet `ce-ade.css` sits beside it. Per-machine state, such as open tabs and layout, goes in `~/.ce-ade/state/`. Choose another folder in **Settings → App** when you want to share the settings file, for example from a network drive. The OpenAI key stays in the operating system's credential manager.

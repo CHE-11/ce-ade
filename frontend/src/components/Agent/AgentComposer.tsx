@@ -1,22 +1,33 @@
-import { ArrowUp, AtSign, Cpu, FileText, ListPlus, Paperclip, Shield, Square, X } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import type { AgentPermissionMode } from "../../../../types/git";
-import type { QuickOpenHit } from "../../../../types/workbench";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { ArrowUp, AtSign, Bot, Brain, Bug, Check, Film, GripVertical, ImagePlus, Library, ListPlus, ListTree, MessageCircle, Paperclip, Pencil, Shield, Square, Users, X } from "lucide-react";
+import { useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
+import type { AgentModelQuote, AgentPermissionMode, ThinkingMode } from "../../../../types/git";
+import type { MentionHit } from "../../../../types/workbench";
+import { clipboardMediaFiles, mediaFromFile, mediaFromPath, mediaInfo, pickMediaPaths } from "../../lib/agent-media";
+import { isThinkingLevel, THINKING_LEVELS } from "../../lib/agent-models";
+import { filterSlashCommands, slashCommands, type SlashCommand } from "../../lib/agent-slash";
+import { nextWorkMode, WORK_MODES, type WorkModeId } from "../../lib/agent-work-modes";
 import { cn } from "../../lib/cn";
-import { fileName } from "../../lib/paths";
+import { listAgentModels } from "../../lib/git-client";
+import { fileName, joinPath } from "../../lib/paths";
 import { useAgents, type SessionState } from "../../lib/stores/agents";
+import { useLayout } from "../../lib/stores/layout";
+import { useSentSkillCount, useSkills } from "../../lib/stores/skills";
 import { activeTabOf, useEditor } from "../../lib/stores/editor";
+import { useTabDrag } from "../../lib/tab-drag";
 import { useSettings } from "../../lib/stores/settings";
 import { domId } from "../../lib/tree";
-import { quickOpen } from "../../lib/workbench-client";
+import { mentionSearch } from "../../lib/workbench-client";
+import { dragHas, isPathDrag, QUEUE_MIME, readPathDrag } from "../../lib/workbench-drag";
 import { ContextMenu, ContextMenuItem } from "../ContextMenu";
 import { FileIcon } from "../Editor/FileIcon";
+import { ModelCombobox } from "../Settings/ModelCombobox";
 
-const PERMISSIONS: { mode: AgentPermissionMode; label: string; hint: string }[] = [
-  { mode: "approve-reads", label: "Ask for edits", hint: "Reads and searches run. Edits and commands are denied." },
-  { mode: "approve-all", label: "Allow all", hint: "The agent can edit files and run commands." },
-  { mode: "deny-all", label: "Read only", hint: "Every tool request is denied." },
-  { mode: "policy", label: "Custom policy", hint: "Uses the JSON policy from Agent settings." },
+const PERMISSIONS: { mode: AgentPermissionMode; label: string; hint: string; color: string }[] = [
+  { mode: "deny-all", label: "Read only", hint: "Every tool request is denied.", color: "text-green-400" },
+  { mode: "approve-reads", label: "Ask for edits", hint: "Reads and searches run. Edits and commands are denied.", color: "text-orange-400" },
+  { mode: "approve-all", label: "Allow all", hint: "The agent can edit files and run commands.", color: "text-red-400" },
+  { mode: "policy", label: "Custom policy", hint: "Uses the JSON policy from Agent settings.", color: "text-violet-300" },
 ];
 
 type Props = {
@@ -24,29 +35,117 @@ type Props = {
   session: SessionState | null;
   disabled: boolean;
   focusNonce: number;
+  /** Prefix so a docked chat and an editor chat can be mounted together. */
+  scope?: string;
 };
 
-type Mention = { start: number; query: string };
+type Mention = { start: number; query: string; foldersOnly: boolean };
+type Slash = { start: number; query: string };
 
-export function AgentComposer({ project, session, disabled, focusNonce }: Props) {
+export function AgentComposer({ project, session, disabled, focusNonce, scope = "" }: Props) {
+  const sid = (id: string) => (scope ? `${scope}-${id}` : id);
   const [text, setText] = useState("");
   const [mention, setMention] = useState<Mention | null>(null);
-  const [hits, setHits] = useState<QuickOpenHit[]>([]);
+  const [slash, setSlash] = useState<Slash | null>(null);
+  const [pathOver, setPathOver] = useState(false);
+  const [hits, setHits] = useState<MentionHit[]>([]);
   const [selected, setSelected] = useState(0);
-  const [menu, setMenu] = useState<{ kind: "permission" | "model"; x: number; y: number } | null>(null);
-  const [modelDraft, setModelDraft] = useState("");
+  const [menu, setMenu] = useState<{ kind: "permission" | "work" | "thinking"; x: number; y: number; right: number } | null>(null);
+  const [catalog, setCatalog] = useState<AgentModelQuote[]>([]);
+  const [modelsLoading, setModelsLoading] = useState(true);
+  const [modelsError, setModelsError] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const osDropAt = useRef(0);
+  const projectRef = useRef(project);
+  const rememberPathsRef = useRef<(paths: string[], loose: boolean) => void | Promise<void>>(() => undefined);
+  projectRef.current = project;
   const context = useAgents((state) => state.context);
-  const agent = useAgents((state) => state.active.agent);
+  const media = useAgents((state) => state.media);
+  const notice = useAgents((state) => state.notice);
+  const activeAgent = useAgents((state) => state.active.agent);
+  const agent = session?.agent ?? activeAgent;
+  const target = session ? { agent: session.agent, session: session.name } : undefined;
   const agentSettings = useSettings((state) => state.agents);
   const recent = useEditor((state) => state.recent);
   const running = Boolean(session?.running);
   const permission = PERMISSIONS.find((item) => item.mode === agentSettings.permissionMode) ?? PERMISSIONS[0];
   const model = agentSettings.models[agent] ?? "";
+  const thinkingValue = agentSettings.thinking?.[agent] ?? "";
+  const thinking = isThinkingLevel(thinkingValue) ? THINKING_LEVELS.find((level) => level.id === thinkingValue) : undefined;
+  const workMode = useAgents((state) => state.workMode);
+  const sentSkills = useSentSkillCount();
+  const projectSkills = useSkills((state) => state.projectSkills);
+  const alwaysSkills = useSkills((state) => state.always);
+  const slashHits = slash ? filterSlashCommands(slashCommands([...projectSkills, ...alwaysSkills]), slash.query) : [];
+  const work = WORK_MODES.find((item) => item.id === workMode) ?? WORK_MODES[1];
+  const tabOver = useTabDrag()?.composerId === sid("agent-composer");
+
+  useEffect(() => {
+    let cancelled = false;
+    setModelsLoading(true);
+    setModelsError(null);
+    void listAgentModels(false)
+      .then((groups) => {
+        if (!cancelled) setCatalog(groups.find((group) => group.agent === agent)?.models ?? []);
+      })
+      .catch((caught) => {
+        if (!cancelled) {
+          setCatalog([]);
+          setModelsError(caught instanceof Error ? caught.message : String(caught));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setModelsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [agent]);
 
   useEffect(() => {
     if (focusNonce > 0) textareaRef.current?.focus();
   }, [focusNonce]);
+
+  useEffect(() => {
+    const rootId = sid("agent-composer");
+    let unlisten: (() => void) | null = null;
+    let cancel = false;
+    const inside = (position: { x: number; y: number }) => {
+      const node = document.getElementById(rootId);
+      if (!node || node.getClientRects().length === 0) return false;
+      const rect = node.getBoundingClientRect();
+      const scale = window.devicePixelRatio || 1;
+      const x = position.x / scale;
+      const y = position.y / scale;
+      return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+    };
+    void getCurrentWebview()
+      .onDragDropEvent((event) => {
+        const payload = event.payload;
+        if (payload.type === "leave") {
+          setPathOver(false);
+          return;
+        }
+        const over = inside(payload.position);
+        if (payload.type === "drop") {
+          setPathOver(false);
+          if (!over) return;
+          osDropAt.current = Date.now();
+          void rememberPathsRef.current(payload.paths, true);
+          return;
+        }
+        setPathOver(over);
+      })
+      .then((stop) => {
+        if (cancel) stop();
+        else unlisten = stop;
+      })
+      .catch(() => undefined);
+    return () => {
+      cancel = true;
+      unlisten?.();
+    };
+  }, [scope]);
 
   useEffect(() => {
     const area = textareaRef.current;
@@ -61,52 +160,145 @@ export function AgentComposer({ project, session, disabled, focusNonce }: Props)
       return;
     }
     let cancelled = false;
-    void quickOpen(project, mention.query, 8, recent.slice(0, 20))
-      .then((result) => {
-        if (!cancelled) {
-          setHits(result);
-          setSelected(0);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setHits([]);
-      });
+    const timer = window.setTimeout(() => {
+      void mentionSearch(project, mention.query, mention.foldersOnly, 12, recent.slice(0, 20))
+        .then((result) => {
+          if (!cancelled) {
+            setHits(result);
+            setSelected(0);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setHits([]);
+        });
+    }, mention.query ? 40 : 0);
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
   }, [mention, project, recent]);
 
   const updateMention = (value: string, caret: number) => {
     const before = value.slice(0, caret);
     const match = /(^|\s)@([^\s@]*)$/.exec(before);
-    setMention(match ? { start: caret - match[2].length - 1, query: match[2] } : null);
+    if (!match) {
+      setMention(null);
+      return;
+    }
+    const raw = match[2];
+    const foldersOnly = raw.startsWith("/");
+    setMention({
+      start: caret - raw.length - 1,
+      query: foldersOnly ? raw.slice(1).replace(/\/+$/, "") : raw,
+      foldersOnly,
+    });
   };
 
-  const pickMention = (path: string) => {
+  const updateSlash = (value: string, caret: number) => {
+    const before = value.slice(0, caret);
+    const match = /(^|\s)\/([^\s/]*)$/.exec(before);
+    if (!match) {
+      setSlash(null);
+      return;
+    }
+    setSlash({ start: caret - match[2].length - 1, query: match[2] });
+    setSelected(0);
+  };
+
+  const pickSlash = (command: SlashCommand) => {
+    if (!slash) return;
+    const area = textareaRef.current;
+    const caret = area?.selectionStart ?? text.length;
+    const next = `${text.slice(0, slash.start)}/${command.id} ${text.slice(caret)}`;
+    setText(next);
+    setSlash(null);
+    window.setTimeout(() => {
+      const position = slash.start + command.id.length + 2;
+      area?.focus();
+      area?.setSelectionRange(position, position);
+    }, 0);
+  };
+
+  const pickMention = (hit: MentionHit) => {
     if (!mention) return;
     const area = textareaRef.current;
     const caret = area?.selectionStart ?? text.length;
-    const next = `${text.slice(0, mention.start)}@${path} ${text.slice(caret)}`;
+    const label = hit.folder ? `${hit.path}/` : hit.path;
+    const next = `${text.slice(0, mention.start)}@${label} ${text.slice(caret)}`;
     setText(next);
     setMention(null);
-    useAgents.getState().addContext({ path, startLine: null, endLine: null, text: null, language: "" });
+    useAgents.getState().addContext({ path: hit.path, startLine: null, endLine: null, text: null, language: "", folder: hit.folder });
+    if (!hit.folder && mediaInfo(hit.path)) void rememberPaths([hit.path], false);
     window.setTimeout(() => {
-      const position = mention.start + path.length + 2;
+      const position = mention.start + label.length + 2;
       area?.focus();
       area?.setSelectionRange(position, position);
     }, 0);
   };
 
   const send = () => {
-    if (!text.trim() || disabled) return;
-    useAgents.getState().send(text);
+    if (disabled || (!text.trim() && media.length === 0)) return;
+    useAgents.getState().send(text, target);
     setText("");
     setMention(null);
+    setSlash(null);
+  };
+
+  const rememberPaths = async (paths: string[], loose: boolean) => {
+    let error: string | null = null;
+    for (const path of paths) {
+      const result = await mediaFromPath(projectRef.current, path);
+      if ("media" in result) useAgents.getState().addMedia(result.media);
+      else if (!loose || mediaInfo(path)) error = result.error;
+    }
+    if (error) useAgents.getState().showNotice(error);
+  };
+  rememberPathsRef.current = rememberPaths;
+
+  const attachFiles = async (files: File[]) => {
+    let error: string | null = null;
+    for (const file of files) {
+      const result = await mediaFromFile(projectRef.current, file);
+      if ("media" in result) useAgents.getState().addMedia(result.media);
+      else error = result.error;
+    }
+    if (error) useAgents.getState().showNotice(error);
   };
 
   const attachActiveFile = () => {
     const tab = activeTabOf(useEditor.getState());
-    if (tab?.kind === "file") useAgents.getState().addContext({ path: tab.path, startLine: null, endLine: null, text: null, language: "" });
+    if (tab?.kind !== "file") return;
+    useAgents.getState().addContext({ path: tab.path, startLine: null, endLine: null, text: null, language: "" });
+    if (mediaInfo(tab.path)) void rememberPaths([project ? joinPath(project, tab.path) : tab.path], false);
+  };
+
+  const pickMedia = () => {
+    void pickMediaPaths().then((paths) => rememberPaths(paths, false));
+  };
+
+  const attachDroppedPath = (event: DragEvent) => {
+    if (isPathDrag(event.dataTransfer.types)) {
+      event.preventDefault();
+      const dragged = readPathDrag(event.dataTransfer);
+      setPathOver(false);
+      if (!dragged?.path) return;
+      useAgents.getState().addContext({ path: dragged.path, startLine: null, endLine: null, text: null, language: "", folder: dragged.folder });
+      if (!dragged.folder && mediaInfo(dragged.path)) void rememberPaths([project ? joinPath(project, dragged.path) : dragged.path], true);
+      return;
+    }
+    const files = [...event.dataTransfer.files];
+    if (files.length === 0) return;
+    event.preventDefault();
+    setPathOver(false);
+    const paths = files.map((file) => (file as File & { path?: string }).path?.trim()).filter((path): path is string => Boolean(path));
+    if (paths.length > 0) {
+      void rememberPaths(paths, true);
+      return;
+    }
+    window.setTimeout(() => {
+      if (Date.now() - osDropAt.current < 500) return;
+      void attachFiles(files);
+    }, 40);
   };
 
   const setPermission = (mode: AgentPermissionMode) => {
@@ -114,39 +306,48 @@ export function AgentComposer({ project, session, disabled, focusNonce }: Props)
     setMenu(null);
   };
 
+  const setThinking = (level: ThinkingMode | "") => {
+    const settings = useSettings.getState().agents;
+    const next = { ...(settings.thinking ?? {}) };
+    if (level) next[agent] = level;
+    else delete next[agent];
+    void useSettings.getState().saveAgents({ ...settings, thinking: next });
+    setMenu(null);
+  };
+
   const queue = session?.queue ?? [];
 
   return (
-    <div id="agent-composer" className="shrink-0 border-t border-zinc-800 bg-zinc-950 p-2">
-      {queue.length > 0 ? (
-        <ul id="agent-queue" className="mb-1.5 flex flex-col gap-1">
-          {queue.map((item) => (
-            <li id={domId("agent-queue-item", item.turnId)} key={item.turnId} className="flex items-center gap-1.5 rounded bg-zinc-900 px-2 py-1 text-[11px] text-zinc-400">
-              <ListPlus id={domId("agent-queue-icon", item.turnId)} size={11} className="shrink-0" />
-              <span id={domId("agent-queue-text", item.turnId)} className="min-w-0 flex-1 truncate">
-                Queued: {item.text}
-              </span>
-              <button
-                id={domId("agent-queue-remove", item.turnId)}
-                type="button"
-                aria-label="Remove from queue"
-                onClick={() => useAgents.getState().removeQueued(item.turnId)}
-                className="rounded p-0.5 hover:bg-zinc-800 hover:text-zinc-100"
-              >
-                <X id={domId("agent-queue-remove-icon", item.turnId)} size={11} />
-              </button>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      <div id="agent-composer-box" className="relative rounded-lg border border-zinc-700 bg-zinc-900 focus-within:border-zinc-500">
-        {context.length > 0 ? (
-          <div id="agent-context" className="flex flex-wrap gap-1 px-2 pt-2">
+    <div
+      id={sid("agent-composer")}
+      data-agent-composer=""
+      className="relative z-20 shrink-0 border-t border-zinc-800 p-2"
+      onDragOver={(event) => {
+        if (!isPathDrag(event.dataTransfer.types) && !dragHas(event.dataTransfer.types, "Files")) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "copy";
+        setPathOver(true);
+      }}
+      onDragLeave={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setPathOver(false);
+      }}
+      onDrop={attachDroppedPath}
+    >
+      {queue.length > 0 ? <AgentQueue id={sid("agent-queue")} queue={queue} target={target} /> : null}
+      <div id={sid("agent-composer-box")} className={cn("relative rounded-lg border border-zinc-700 focus-within:border-zinc-500", (pathOver || tabOver) && "border-sky-500 bg-sky-500/5")}>
+        {notice ? (
+          <p id={sid("agent-ignore-notice")} className="px-2.5 pt-2 text-[11px] text-amber-200/90">
+            {notice}
+          </p>
+        ) : null}
+        {context.length > 0 || media.length > 0 ? (
+          <div id={sid("agent-context")} className="flex flex-wrap gap-1 px-2 pt-2">
             {context.map((item) => (
               <span id={domId("agent-context-chip", item.id)} key={item.id} className="flex max-w-full items-center gap-1 rounded bg-zinc-800 py-0.5 pr-0.5 pl-1.5 text-[11px] text-zinc-300">
-                <FileIcon id={domId("agent-context-icon", item.id)} path={item.path} size={11} />
-                <span id={domId("agent-context-label", item.id)} className="truncate font-mono" title={item.path}>
+                <FileIcon id={domId("agent-context-icon", item.id)} path={item.path} folder={item.folder} size={11} />
+                <span id={domId("agent-context-label", item.id)} className="truncate font-mono" title={item.folder ? `${item.path}/` : item.path}>
                   {fileName(item.path)}
+                  {item.folder ? "/" : ""}
                   {item.startLine ? `:${item.startLine}${item.endLine && item.endLine !== item.startLine ? `-${item.endLine}` : ""}` : ""}
                 </span>
                 <button
@@ -160,201 +361,609 @@ export function AgentComposer({ project, session, disabled, focusNonce }: Props)
                 </button>
               </span>
             ))}
+            {media.map((item) => (
+              <span id={domId(sid("agent-media"), item.id)} key={item.id} className="flex max-w-full items-center gap-1 rounded bg-zinc-800 py-0.5 pr-0.5 pl-1.5 text-[11px] text-zinc-300">
+                {item.previewUrl ? (
+                  <img id={domId(sid("agent-media-preview"), item.id)} src={item.previewUrl} alt="" className="size-4 rounded-sm object-cover" />
+                ) : item.kind === "video" ? (
+                  <Film id={domId(sid("agent-media-icon"), item.id)} size={11} className="shrink-0 text-sky-300" />
+                ) : (
+                  <FileIcon id={domId(sid("agent-media-icon"), item.id)} path={item.name} size={11} />
+                )}
+                <span id={domId(sid("agent-media-label"), item.id)} className="truncate font-mono" title={item.path}>
+                  {item.name}
+                </span>
+                <button
+                  id={domId(sid("agent-media-remove"), item.id)}
+                  type="button"
+                  aria-label={`Remove ${item.name}`}
+                  onClick={() => useAgents.getState().removeMedia(item.id)}
+                  className="rounded p-0.5 text-zinc-500 hover:bg-zinc-700 hover:text-zinc-100"
+                >
+                  <X id={domId(sid("agent-media-remove-icon"), item.id)} size={10} />
+                </button>
+              </span>
+            ))}
           </div>
         ) : null}
         <textarea
-          id="agent-input"
+          id={sid("agent-input")}
           ref={textareaRef}
           value={text}
           rows={2}
           disabled={disabled}
           spellCheck
-          placeholder={disabled ? "Set up acpx to talk to an agent" : running ? "Queue a follow-up…" : `Ask ${agent}… (@ to mention a file)`}
+          placeholder={disabled ? "Set up acpx to talk to an agent" : running ? "Queue a follow-up…" : `Ask ${agent}… (@ file, paste an image, /plan)`}
           onChange={(event) => {
-            setText(event.target.value);
-            updateMention(event.target.value, event.target.selectionStart);
+            const value = event.target.value;
+            const caret = event.target.selectionStart;
+            setText(value);
+            updateMention(value, caret);
+            updateSlash(value, caret);
           }}
           onKeyDown={(event) => {
-            if (mention && hits.length > 0) {
+            const mentionOpen = Boolean(mention && hits.length > 0);
+            const slashOpen = Boolean(slash && slashHits.length > 0 && !mentionOpen);
+            if (mentionOpen || slashOpen) {
+              const count = mentionOpen ? hits.length : slashHits.length;
               if (event.key === "ArrowDown" || event.key === "ArrowUp") {
                 event.preventDefault();
-                setSelected((current) => (current + (event.key === "ArrowDown" ? 1 : hits.length - 1)) % hits.length);
+                setSelected((current) => (current + (event.key === "ArrowDown" ? 1 : count - 1)) % count);
                 return;
               }
-              if (event.key === "Enter" || event.key === "Tab") {
+              if (event.key === "Enter" || (event.key === "Tab" && !event.shiftKey)) {
                 event.preventDefault();
-                pickMention(hits[selected].path);
+                if (mentionOpen) pickMention(hits[selected] ?? hits[0]);
+                else pickSlash(slashHits[selected] ?? slashHits[0]);
                 return;
               }
               if (event.key === "Escape") {
                 event.preventDefault();
-                setMention(null);
+                if (mentionOpen) setMention(null);
+                else setSlash(null);
                 return;
               }
+            }
+            if (event.key === "Tab" && event.shiftKey && !mentionOpen && !slashOpen) {
+              event.preventDefault();
+              useAgents.getState().setWorkMode(nextWorkMode(useAgents.getState().workMode).id);
+              return;
             }
             if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
               event.preventDefault();
               send();
             }
           }}
+          onPaste={(event) => {
+            const files = clipboardMediaFiles(event.clipboardData).filter((file) => mediaInfo(file.name) || file.type.startsWith("image/") || file.type.startsWith("video/"));
+            if (files.length === 0) return;
+            event.preventDefault();
+            void attachFiles(files);
+          }}
           className="block max-h-60 min-h-[44px] w-full resize-none bg-transparent px-2.5 py-2 text-[13px] text-zinc-100 outline-none placeholder:text-zinc-600 disabled:opacity-50"
         />
         {mention && hits.length > 0 ? (
-          <ul id="agent-mentions" role="listbox" className="absolute right-0 bottom-full left-0 mb-1 max-h-56 overflow-auto rounded-md border border-zinc-700 bg-zinc-900 py-1 shadow-2xl">
-            {hits.map((hit, index) => (
-              <li
-                id={domId("agent-mention", hit.path)}
-                key={hit.path}
-                role="option"
-                aria-selected={index === selected}
-                onMouseDown={(event) => {
-                  event.preventDefault();
-                  pickMention(hit.path);
-                }}
-                className={cn("flex cursor-pointer items-center gap-2 px-2 py-1 text-xs", index === selected ? "bg-sky-500/20 text-zinc-100" : "text-zinc-300")}
-              >
-                <FileIcon id={domId("agent-mention-icon", hit.path)} path={hit.path} size={12} />
-                <span id={domId("agent-mention-name", hit.path)} className="shrink-0">
-                  {fileName(hit.path)}
-                </span>
-                <span id={domId("agent-mention-path", hit.path)} className="truncate text-zinc-500">
-                  {hit.path}
-                </span>
-              </li>
-            ))}
-          </ul>
+          <div id={sid("agent-mentions")} className="absolute right-0 bottom-full left-0 z-30 mb-1 max-h-56 overflow-auto rounded-md border border-zinc-700 bg-zinc-900 shadow-2xl">
+            {mention.foldersOnly ? (
+              <div id={sid("agent-mentions-folders")} className="border-b border-zinc-800 px-2 py-1 text-[10px] tracking-wide text-zinc-500 uppercase">
+                Folders
+              </div>
+            ) : null}
+            <ul id={sid("agent-mentions-list")} role="listbox" className="py-1">
+              {hits.map((hit, index) => (
+                <li
+                  id={domId("agent-mention", `${hit.folder ? "folder" : "file"}:${hit.path}`)}
+                  key={`${hit.folder ? "folder" : "file"}:${hit.path}`}
+                  role="option"
+                  aria-selected={index === selected}
+                  onMouseDown={(event) => {
+                    event.preventDefault();
+                    pickMention(hit);
+                  }}
+                  className={cn("flex cursor-pointer items-center gap-2 px-2 py-1 text-xs", index === selected ? "bg-sky-500/20 text-zinc-100" : "text-zinc-300")}
+                >
+                  <FileIcon id={domId("agent-mention-icon", `${hit.folder ? "folder" : "file"}:${hit.path}`)} path={hit.path} folder={hit.folder} size={12} />
+                  <span id={domId("agent-mention-name", `${hit.folder ? "folder" : "file"}:${hit.path}`)} className="shrink-0">
+                    {fileName(hit.path)}
+                    {hit.folder ? "/" : ""}
+                  </span>
+                  <span id={domId("agent-mention-path", `${hit.folder ? "folder" : "file"}:${hit.path}`)} className="truncate text-zinc-500">
+                    {hit.folder ? `${hit.path}/` : hit.path}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
         ) : null}
-        <div id="agent-toolbar" className="flex items-center gap-0.5 px-1.5 pb-1.5">
-          <ToolbarButton id="agent-mention-button" label="Mention a file" onClick={() => {
-            const area = textareaRef.current;
-            const caret = area?.selectionStart ?? text.length;
-            const next = `${text.slice(0, caret)}${caret > 0 && !/\s$/.test(text.slice(0, caret)) ? " " : ""}@${text.slice(caret)}`;
-            setText(next);
-            window.setTimeout(() => {
-              area?.focus();
-              const position = next.length - text.slice(caret).length;
-              area?.setSelectionRange(position, position);
-              updateMention(next, position);
-            }, 0);
-          }}>
+        {slash && slashHits.length > 0 && !mention ? (
+          <div id={sid("agent-slash")} className="absolute right-0 bottom-full left-0 z-20 mb-1 max-h-56 overflow-auto rounded-md border border-zinc-700 bg-zinc-900 shadow-2xl">
+            <ul id={sid("agent-slash-list")} role="listbox" className="py-1">
+              {slashHits.map((command, index) => {
+                const key = command.skillId ?? command.id;
+                const active = index === selected % slashHits.length;
+                return (
+                  <li
+                    id={domId("agent-slash", key)}
+                    key={key}
+                    role="option"
+                    aria-selected={active}
+                    onMouseDown={(event) => {
+                      event.preventDefault();
+                      pickSlash(command);
+                    }}
+                    onMouseEnter={() => setSelected(index)}
+                    className={cn("flex cursor-pointer items-center gap-2 px-2 py-1 text-xs", active ? "bg-sky-500/20 text-zinc-100" : "text-zinc-300")}
+                  >
+                    <SlashGlyph id={domId("agent-slash-icon", key)} command={command} />
+                    <span id={domId("agent-slash-command", key)} className="shrink-0 font-mono">
+                      /{command.id}
+                    </span>
+                    <span id={domId("agent-slash-hint", key)} className="truncate text-zinc-500">
+                      {command.hint}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        ) : null}
+        <div id={sid("agent-toolbar")} className="flex items-center gap-0.5 px-1.5 pb-1.5">
+          <ToolbarButton
+            id={sid("agent-mention-button")}
+            label="Mention a file or folder"
+            onClick={() => {
+              const area = textareaRef.current;
+              const caret = area?.selectionStart ?? text.length;
+              const next = `${text.slice(0, caret)}${caret > 0 && !/\s$/.test(text.slice(0, caret)) ? " " : ""}@${text.slice(caret)}`;
+              setText(next);
+              window.setTimeout(() => {
+                area?.focus();
+                const position = next.length - text.slice(caret).length;
+                area?.setSelectionRange(position, position);
+                updateMention(next, position);
+                updateSlash(next, position);
+              }, 0);
+            }}
+          >
             <AtSign size={13} />
           </ToolbarButton>
-          <ToolbarButton id="agent-attach-file" label="Attach the open file" onClick={attachActiveFile}>
-            <Paperclip size={13} />
-          </ToolbarButton>
           <button
-            id="agent-permission"
+            id={sid("agent-work-mode")}
             type="button"
-            title={permission.hint}
+            title={`${work.hint} Shift+Tab cycles modes.`}
             onClick={(event) => {
               const rect = event.currentTarget.getBoundingClientRect();
-              setMenu({ kind: "permission", x: rect.left, y: rect.top - 150 });
+              setMenu({ kind: "work", x: rect.left, y: rect.top, right: rect.right });
             }}
-            className={cn(
-              "flex h-6 items-center gap-1 rounded px-1.5 text-[11px] hover:bg-zinc-800",
-              permission.mode === "approve-all" ? "text-amber-300" : permission.mode === "deny-all" ? "text-zinc-500" : "text-zinc-400",
-            )}
+            className="flex h-6 max-w-28 items-center gap-1 rounded px-1.5 text-[11px] text-zinc-400 hover:bg-zinc-800"
           >
-            <Shield id="agent-permission-icon" size={12} />
-            {permission.label}
-          </button>
-          <button
-            id="agent-model"
-            type="button"
-            title="Model for this agent"
-            onClick={(event) => {
-              const rect = event.currentTarget.getBoundingClientRect();
-              setModelDraft(model);
-              setMenu({ kind: "model", x: rect.left, y: rect.top - 110 });
-            }}
-            className="flex h-6 max-w-32 items-center gap-1 rounded px-1.5 text-[11px] text-zinc-400 hover:bg-zinc-800"
-          >
-            <Cpu id="agent-model-icon" size={12} className="shrink-0" />
-            <span id="agent-model-label" className="truncate">
-              {model || "Default model"}
+            <WorkModeIcon id={sid("agent-work-mode-icon")} mode={work.id} />
+            <span id={sid("agent-work-mode-label")} className="truncate">
+              {work.label}
             </span>
           </button>
-          <div id="agent-toolbar-spacer" className="flex-1" />
+          <ModelCombobox
+            id={sid("agent-model")}
+            value={model}
+            models={catalog}
+            loading={modelsLoading}
+            disabled={false}
+            compact
+            title={modelsError ?? "Model for this agent"}
+            onChange={(next) => void useAgents.getState().setModel(next, target)}
+          />
+          <button
+            id={sid("agent-thinking")}
+            type="button"
+            title={thinking ? `${thinking.label} thinking for ${agent}` : `Default thinking for ${agent}`}
+            onClick={(event) => {
+              const rect = event.currentTarget.getBoundingClientRect();
+              setMenu({ kind: "thinking", x: rect.left, y: rect.top, right: rect.right });
+            }}
+            className="flex h-6 max-w-28 items-center gap-1 rounded px-1.5 text-[11px] text-zinc-400 hover:bg-zinc-800"
+          >
+            <Brain id={sid("agent-thinking-icon")} size={12} />
+            <span id={sid("agent-thinking-label")} className="truncate">
+              {thinking?.label ?? "Default"}
+            </span>
+          </button>
+          <button
+            id={sid("agent-permission")}
+            type="button"
+            title={`${permission.label}. ${permission.hint}`}
+            aria-label={permission.label}
+            onClick={(event) => {
+              const rect = event.currentTarget.getBoundingClientRect();
+              setMenu({ kind: "permission", x: rect.left, y: rect.top, right: rect.right });
+            }}
+            className={cn("flex size-6 items-center justify-center rounded hover:bg-zinc-800", permission.color)}
+          >
+            <Shield id={sid("agent-permission-icon")} size={13} />
+          </button>
+          <div id={sid("agent-toolbar-spacer")} className="flex-1" />
+          <button
+            id={sid("agent-skills")}
+            type="button"
+            title={sentSkills > 0 ? `${sentSkills} ${sentSkills === 1 ? "skill is" : "skills are"} sent with each message` : "Skills and information for the agent"}
+            aria-label="Skills"
+            onClick={() => useLayout.getState().showTool("skills")}
+            className="flex h-6 items-center gap-1 rounded px-1 text-[11px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+          >
+            <Library id={sid("agent-skills-icon")} size={13} />
+            {sentSkills > 0 ? (
+              <span id={sid("agent-skills-count")} className="tabular-nums">
+                {sentSkills}
+              </span>
+            ) : null}
+          </button>
           {running ? (
             <button
-              id="agent-stop"
+              id={sid("agent-stop")}
               type="button"
               title="Stop (Esc)"
               aria-label="Stop the agent"
-              onClick={() => void useAgents.getState().cancel()}
+              onClick={() => void useAgents.getState().cancel(target)}
               className="flex size-7 items-center justify-center rounded-md bg-zinc-700 text-zinc-100 hover:bg-zinc-600"
             >
-              <Square id="agent-stop-icon" size={11} fill="currentColor" />
+              <Square id={sid("agent-stop-icon")} size={11} fill="currentColor" />
             </button>
           ) : null}
+          <ToolbarButton id={sid("agent-attach-media")} label="Attach an image or video" onClick={pickMedia}>
+            <ImagePlus size={13} />
+          </ToolbarButton>
+          <ToolbarButton id={sid("agent-attach-file")} label="Attach the open file" onClick={attachActiveFile}>
+            <Paperclip size={13} />
+          </ToolbarButton>
           <button
-            id="agent-send"
+            id={sid("agent-send")}
             type="button"
             title={running ? "Queue (Enter)" : "Send (Enter)"}
             aria-label="Send"
-            disabled={disabled || !text.trim()}
+            disabled={disabled || (!text.trim() && media.length === 0)}
             onClick={send}
             className="flex size-7 items-center justify-center rounded-md bg-sky-600 text-white hover:bg-sky-500 disabled:bg-zinc-800 disabled:text-zinc-600"
           >
-            {running ? <ListPlus id="agent-send-icon" size={14} /> : <ArrowUp id="agent-send-icon" size={14} />}
+            {running ? <ListPlus id={sid("agent-send-icon")} size={14} /> : <ArrowUp id={sid("agent-send-icon")} size={14} />}
           </button>
         </div>
       </div>
       {menu?.kind === "permission" ? (
-        <ContextMenu id="agent-permission-menu" label="Permission mode" x={menu.x} y={menu.y} onClose={() => setMenu(null)} className="w-72">
-          {PERMISSIONS.map((item) => (
+        <ContextMenu id={sid("agent-permission-menu")} label="Permission mode" x={menu.x} y={menu.y} anchorRight={menu.right} above onClose={() => setMenu(null)}>
+          {PERMISSIONS.map((item) => {
+            const selected = item.mode === permission.mode;
+            const locked = item.mode === "policy" && !agentSettings.policyJson.trim();
+            return (
+              <ContextMenuItem
+                id={sid(`agent-permission-${item.mode}`)}
+                key={item.mode}
+                icon={<Shield id={sid(`agent-permission-${item.mode}-icon`)} size={14} className={item.color} />}
+                label={item.label}
+                title={`${item.label}. ${item.hint}`}
+                disabled={locked}
+                labelClassName={item.color}
+                trailing={selected ? <Check id={sid(`agent-permission-${item.mode}-check`)} className="size-3.5 text-zinc-300" /> : null}
+                onClick={() => setPermission(item.mode)}
+              />
+            );
+          })}
+        </ContextMenu>
+      ) : null}
+      {menu?.kind === "thinking" ? (
+        <ContextMenu id={sid("agent-thinking-menu")} label="Thinking" x={menu.x} y={menu.y} anchorRight={menu.right} above onClose={() => setMenu(null)}>
+          <ContextMenuItem
+            id={sid("agent-thinking-default")}
+            icon={<Brain className={thinking ? undefined : "text-sky-400"} />}
+            label="Default"
+            title="Leave the thinking level to the agent."
+            onClick={() => setThinking("")}
+          />
+          {THINKING_LEVELS.map((level) => (
             <ContextMenuItem
-              id={`agent-permission-${item.mode}`}
-              key={item.mode}
-              icon={<Shield className={item.mode === permission.mode ? "text-sky-400" : undefined} />}
-              label={item.label}
-              title={item.hint}
-              disabled={item.mode === "policy" && !agentSettings.policyJson.trim()}
-              onClick={() => setPermission(item.mode)}
+              id={sid(`agent-thinking-${level.id}`)}
+              key={level.id}
+              icon={<Brain id={sid(`agent-thinking-${level.id}-glyph`)} className={level.id === thinking?.id ? "text-sky-400" : undefined} />}
+              label={level.label}
+              onClick={() => setThinking(level.id)}
             />
           ))}
         </ContextMenu>
       ) : null}
-      {menu?.kind === "model" ? (
-        <ContextMenu id="agent-model-menu" label="Model" x={menu.x} y={menu.y} onClose={() => setMenu(null)} className="w-64 p-2">
-          <label id="agent-model-input-label" htmlFor="agent-model-input" className="mb-1 block text-[11px] text-zinc-500">
-            Model id for {agent}. Leave blank for the default.
-          </label>
-          <input
-            id="agent-model-input"
-            autoFocus
-            value={modelDraft}
-            spellCheck={false}
-            placeholder="e.g. gpt-5, sonnet"
-            onChange={(event) => setModelDraft(event.target.value)}
-            onKeyDown={(event) => {
-              event.stopPropagation();
-              if (event.key === "Enter") {
-                void useAgents.getState().setModel(modelDraft.trim());
-                setMenu(null);
-              }
-              if (event.key === "Escape") setMenu(null);
-            }}
-            className="h-7 w-full rounded border border-zinc-700 bg-zinc-950 px-2 text-xs text-zinc-100 outline-none focus:border-sky-500"
-          />
-          <div id="agent-model-actions" className="mt-2 flex justify-end gap-1">
-            <button
-              id="agent-model-save"
-              type="button"
+      {menu?.kind === "work" ? (
+        <ContextMenu id={sid("agent-work-mode-menu")} label="Work mode" x={menu.x} y={menu.y} anchorRight={menu.right} above onClose={() => setMenu(null)}>
+          {WORK_MODES.map((item) => (
+            <ContextMenuItem
+              id={sid(`agent-work-mode-${item.id}`)}
+              key={item.id}
+              icon={<WorkModeIcon id={sid(`agent-work-mode-${item.id}-glyph`)} mode={item.id} className={item.id === work.id ? "text-sky-400" : undefined} />}
+              label={item.label}
+              title={item.hint}
               onClick={() => {
-                void useAgents.getState().setModel(modelDraft.trim());
+                useAgents.getState().setWorkMode(item.id);
                 setMenu(null);
               }}
-              className="flex items-center gap-1 rounded bg-sky-600 px-2 py-1 text-[11px] text-white hover:bg-sky-500"
-            >
-              <FileText id="agent-model-save-icon" size={11} />
-              Save
-            </button>
-          </div>
+            />
+          ))}
         </ContextMenu>
       ) : null}
     </div>
   );
+}
+
+type QueueTarget = { agent: string; session: string } | undefined;
+
+function AgentQueue({ id, queue, target }: { id: string; queue: SessionState["queue"]; target: QueueTarget }) {
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [draft, setDraft] = useState("");
+  const [dragId, setDragId] = useState<string | null>(null);
+  const [dropIndex, setDropIndex] = useState<number | null>(null);
+  const editRef = useRef<HTMLTextAreaElement>(null);
+  const editingRef = useRef<string | null>(null);
+  const skipCommit = useRef(false);
+
+  useEffect(() => {
+    if (editingId && !queue.some((item) => item.turnId === editingId)) {
+      editingRef.current = null;
+      setEditingId(null);
+    }
+  }, [editingId, queue]);
+
+  useEffect(() => {
+    const area = editRef.current;
+    if (!area) return;
+    area.focus();
+    const end = area.value.length;
+    area.setSelectionRange(end, end);
+  }, [editingId]);
+
+  useEffect(() => {
+    const area = editRef.current;
+    if (!area) return;
+    area.style.height = "auto";
+    area.style.height = `${Math.min(160, area.scrollHeight)}px`;
+  }, [draft, editingId]);
+
+  const startEdit = (turnId: string, text: string) => {
+    skipCommit.current = false;
+    editingRef.current = turnId;
+    setDraft(text);
+    setEditingId(turnId);
+  };
+
+  const commitEdit = (turnId: string) => {
+    if (skipCommit.current) {
+      skipCommit.current = false;
+      return;
+    }
+    const trimmed = draft.trim();
+    const queued = queue.find((item) => item.turnId === turnId);
+    const original = queued?.text ?? "";
+    if (editingRef.current === turnId) {
+      editingRef.current = null;
+      setEditingId(null);
+    }
+    if (trimmed === original) return;
+    if (!trimmed && (queued?.media.length ?? 0) === 0) return;
+    useAgents.getState().updateQueued(turnId, trimmed, target);
+  };
+
+  const closeEdit = () => {
+    skipCommit.current = true;
+    editingRef.current = null;
+    setEditingId(null);
+  };
+
+  const sendNow = (turnId: string) => {
+    if (editingRef.current === turnId) {
+      const trimmed = draft.trim();
+      const queued = queue.find((item) => item.turnId === turnId);
+      if (!trimmed && (queued?.media.length ?? 0) === 0) return;
+      if (trimmed !== queued?.text) useAgents.getState().updateQueued(turnId, trimmed, target);
+      closeEdit();
+    }
+    useAgents.getState().sendQueuedNow(turnId, target);
+  };
+
+  const remove = (turnId: string) => {
+    if (editingRef.current === turnId) closeEdit();
+    useAgents.getState().removeQueued(turnId, target);
+  };
+
+  const onDragStart = (event: DragEvent, turnId: string) => {
+    event.dataTransfer.setData(QUEUE_MIME, turnId);
+    event.dataTransfer.effectAllowed = "move";
+    const row = document.getElementById(domId("agent-queue-item", turnId));
+    if (row) event.dataTransfer.setDragImage(row, 16, 12);
+    setDragId(turnId);
+  };
+
+  const onDragOverItem = (event: DragEvent, index: number) => {
+    if (!dragHas(event.dataTransfer.types, QUEUE_MIME)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.dataTransfer.dropEffect = "move";
+    const rect = event.currentTarget.getBoundingClientRect();
+    setDropIndex(event.clientY > rect.top + rect.height / 2 ? index + 1 : index);
+  };
+
+  const onDrop = (event: DragEvent) => {
+    if (!dragHas(event.dataTransfer.types, QUEUE_MIME)) return;
+    const turnId = event.dataTransfer.getData(QUEUE_MIME);
+    const index = dropIndex ?? queue.length;
+    setDropIndex(null);
+    setDragId(null);
+    if (!turnId) return;
+    event.preventDefault();
+    const from = queue.findIndex((item) => item.turnId === turnId);
+    if (from < 0) return;
+    const to = from < index ? index - 1 : index;
+    if (to !== from) useAgents.getState().reorderQueued(turnId, to, target);
+  };
+
+  return (
+    <ul
+      id={id}
+      aria-label="Queued messages"
+      className="mb-1.5 flex max-h-40 flex-col gap-1 overflow-y-auto"
+      onDragOver={(event) => {
+        if (!dragHas(event.dataTransfer.types, QUEUE_MIME)) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "move";
+      }}
+      onDragLeave={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropIndex(null);
+      }}
+      onDrop={onDrop}
+    >
+      {queue.map((item, index) => {
+        const editing = editingId === item.turnId;
+        return (
+          <li
+            id={domId("agent-queue-item", item.turnId)}
+            key={item.turnId}
+            onDragOver={(event) => onDragOverItem(event, index)}
+            className={cn(
+              "flex items-center gap-0.5 rounded bg-zinc-900 px-1 py-0.5 text-[11px] text-zinc-400 select-none",
+              editing && "items-start",
+              dragId === item.turnId && "opacity-40",
+              dropIndex === index && "shadow-[inset_0_2px_0_0_#38bdf8]",
+              dropIndex === index + 1 && index === queue.length - 1 && "shadow-[inset_0_-2px_0_0_#38bdf8]",
+            )}
+          >
+            <button
+              id={domId("agent-queue-drag", item.turnId)}
+              type="button"
+              draggable={!editing}
+              title="Drag to reorder"
+              aria-label="Drag to reorder"
+              onDragStart={(event) => onDragStart(event, item.turnId)}
+              onDragEnd={() => {
+                setDragId(null);
+                setDropIndex(null);
+              }}
+              className={cn(
+                "flex size-5 shrink-0 cursor-grab items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-300 active:cursor-grabbing",
+                editing && "mt-0.5",
+              )}
+            >
+              <GripVertical id={domId("agent-queue-drag-icon", item.turnId)} size={11} />
+            </button>
+            {editing ? (
+              <textarea
+                id={domId("agent-queue-input", item.turnId)}
+                ref={editRef}
+                value={draft}
+                rows={1}
+                spellCheck
+                aria-label="Edit queued message"
+                onChange={(event) => setDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    closeEdit();
+                    return;
+                  }
+                  if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    commitEdit(item.turnId);
+                  }
+                }}
+                onBlur={() => commitEdit(item.turnId)}
+                className="max-h-40 min-h-5 min-w-0 flex-1 resize-none bg-transparent px-1 py-0.5 text-[11px] text-zinc-100 outline-none select-text"
+              />
+            ) : (
+              <button
+                id={domId("agent-queue-text", item.turnId)}
+                type="button"
+                title={[item.text, ...item.media.map((file) => file.name)].filter(Boolean).join("\n")}
+                onClick={() => startEdit(item.turnId, item.text)}
+                className="flex min-w-0 flex-1 items-center gap-1 px-0.5 py-0.5 text-left hover:text-zinc-100"
+              >
+                <span id={domId("agent-queue-label", item.turnId)} className="shrink-0 text-zinc-500">
+                  Queued:
+                </span>
+                <span id={domId("agent-queue-message", item.turnId)} className="truncate">
+                  {item.text || item.media.map((file) => file.name).join(", ")}
+                </span>
+              </button>
+            )}
+            <div id={domId("agent-queue-actions", item.turnId)} className="flex shrink-0 items-center">
+              <button
+                id={domId("agent-queue-send", item.turnId)}
+                type="button"
+                title="Send now"
+                aria-label="Send now"
+                disabled={editing && !draft.trim() && item.media.length === 0}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => sendNow(item.turnId)}
+                className={cn(
+                  "flex size-5 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-sky-300 disabled:pointer-events-none disabled:opacity-30",
+                  editing && "mt-0.5",
+                )}
+              >
+                <ArrowUp id={domId("agent-queue-send-icon", item.turnId)} size={11} />
+              </button>
+              {editing ? (
+                <button
+                  id={domId("agent-queue-save", item.turnId)}
+                  type="button"
+                  title="Save"
+                  aria-label="Save queued message"
+                  disabled={!draft.trim()}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => commitEdit(item.turnId)}
+                  className={cn(
+                    "flex size-5 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-100 disabled:pointer-events-none disabled:opacity-30",
+                    editing && "mt-0.5",
+                  )}
+                >
+                  <Check id={domId("agent-queue-save-icon", item.turnId)} size={11} />
+                </button>
+              ) : (
+                <button
+                  id={domId("agent-queue-edit", item.turnId)}
+                  type="button"
+                  title="Edit"
+                  aria-label="Edit queued message"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => startEdit(item.turnId, item.text)}
+                  className="flex size-5 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-100"
+                >
+                  <Pencil id={domId("agent-queue-edit-icon", item.turnId)} size={11} />
+                </button>
+              )}
+              <button
+                id={domId("agent-queue-remove", item.turnId)}
+                type="button"
+                title="Remove from queue"
+                aria-label="Remove from queue"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => remove(item.turnId)}
+                className={cn("flex size-5 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-100", editing && "mt-0.5")}
+              >
+                <X id={domId("agent-queue-remove-icon", item.turnId)} size={11} />
+              </button>
+            </div>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function SlashGlyph({ id, command }: { id: string; command: SlashCommand }) {
+  const props = { id, size: 12 };
+  if (command.kind === "skill") return <Library {...props} />;
+  if (command.id === "ask") return <MessageCircle {...props} />;
+  return <ListTree {...props} />;
+}
+
+function WorkModeIcon({ id, mode, className }: { id: string; mode: WorkModeId; className?: string }) {
+  const props = { id, size: 12, className };
+  if (mode === "plan") return <ListTree {...props} />;
+  if (mode === "ask") return <MessageCircle {...props} />;
+  if (mode === "debug") return <Bug {...props} />;
+  if (mode === "swarm") return <Users {...props} />;
+  return <Bot {...props} />;
 }
 
 function ToolbarButton({ id, label, onClick, children }: { id: string; label: string; onClick: () => void; children: ReactNode }) {

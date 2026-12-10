@@ -1,16 +1,15 @@
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import type { FsChanged, IndexStatus } from "../../../types/workbench";
-import { AgentPanel } from "../components/Agent/AgentPanel";
 import { focusedCodeEditor } from "../components/Editor/CodeEditor";
-import { EditorArea } from "../components/Editor/EditorArea";
+import { EditorArea, EditorDropOverlay } from "../components/Editor/EditorArea";
 import { EditorPrompts } from "../components/Editor/EditorPrompts";
 import { InternetDownBar } from "../components/InternetDownBar";
 import { QuickOpen } from "../components/QuickOpen/QuickOpen";
 import { GitDialogs } from "../components/SourceControl/GitDialogs";
-import { ActivityRail } from "../components/Workbench/ActivityRail";
+import { ActivityRail, RailDragGhost } from "../components/Workbench/ActivityRail";
 import { BottomPanel } from "../components/Workbench/BottomPanel";
 import { SidePanel } from "../components/Workbench/SidePanel";
 import { Splitter } from "../components/Workbench/Splitter";
@@ -18,7 +17,9 @@ import { TopBar } from "../components/Workbench/TopBar";
 import { WelcomeView } from "../components/Workbench/WelcomeView";
 import { WorkbenchStatusBar } from "../components/Workbench/WorkbenchStatusBar";
 import { AGENT_CONTEXT_EVENT, type AgentContext } from "../lib/agent-context";
+import { startBrowserAgent } from "../lib/browser-agent";
 import { useKeybindings, type Command } from "../lib/commands";
+import { applyShortcut } from "../lib/shortcuts";
 import { useDevFeedback, type DevWorkbench } from "../lib/dev-feedback";
 import {
   closeActiveTab,
@@ -34,9 +35,12 @@ import {
 import { documentsChangedOnDisk, switchDocumentsProject } from "../lib/monaco/documents";
 import { watchMonacoTheme } from "../lib/monaco/theme";
 import { projectKey, repoForPath, sameProject } from "../lib/paths";
+import { useRailDragActive } from "../lib/rail-drag";
 import { startAgentEventPump, useActiveSession, useAgents } from "../lib/stores/agents";
+import { startTaskPump, useTasks } from "../lib/stores/tasks";
 import { activeTabOf, dirtyPaths, tabTitle, useEditor } from "../lib/stores/editor";
 import { LAYOUT_LIMITS, useLayout } from "../lib/stores/layout";
+import { useSkills } from "../lib/stores/skills";
 import { useActiveProject, useProjects } from "../lib/stores/projects";
 import { useSettings } from "../lib/stores/settings";
 import { useTerminals } from "../lib/stores/terminals";
@@ -47,7 +51,9 @@ import { useWorkspace } from "../lib/use-workspace";
 import { indexProject, unwatchProject, watchProject } from "../lib/workbench-client";
 import { flushWorkspaceState, loadWorkspaceState } from "../lib/workspace-state";
 
-type QuickOpenState = { open: boolean; initial: string; nonce: number };
+type QuickOpenPicker = "projects" | null;
+
+type QuickOpenState = { open: boolean; initial: string; nonce: number; picker: QuickOpenPicker };
 
 /** The physical Control key. On Windows and Linux that is `Mod`. */
 const CTRL = /mac/i.test(navigator.platform) ? "Ctrl" : "Mod";
@@ -73,10 +79,14 @@ function useBootstrap() {
       await useAgents.getState().refreshRuntime();
     })();
     const stopPump = startAgentEventPump();
+    const stopTasks = startTaskPump();
+    const stopBrowsers = startBrowserAgent();
     const stopTheme = watchMonacoTheme();
     return () => {
       cancelled = true;
       stopPump();
+      stopTasks();
+      stopBrowsers();
       stopTheme();
     };
   }, []);
@@ -87,20 +97,24 @@ function useBootstrap() {
 export function WorkbenchPage() {
   const boot = useBootstrap();
   const active = useActiveProject();
+  const savedProjectCount = useProjects((state) => state.projects.length);
   const projectPath = active?.path ?? null;
   const layout = useLayout();
+  const railDrag = useRailDragActive();
   const editorProject = useEditor((state) => state.project);
+  const agentProject = useAgents((state) => state.project);
+  const utilityOpen = useEditor((state) => Object.values(state.tabs).some((tab) => tab.kind === "settings" || tab.kind === "docs" || tab.kind === "view"));
   const agentSession = useActiveSession();
   const runtimeReady = useAgents((state) => state.runtime?.ready ?? false);
   const terminalCount = useTerminals((state) => state.terminals.length);
   const [index, setIndex] = useState<IndexStatus | null>(null);
   const [gitToken, setGitToken] = useState("0");
-  const [quick, setQuick] = useState<QuickOpenState>({ open: false, initial: "", nonce: 0 });
+  const [quick, setQuick] = useState<QuickOpenState>({ open: false, initial: "", nonce: 0, picker: null });
   const [explorerReveal, setExplorerReveal] = useState<{ path: string; nonce: number } | null>(null);
   const [searchSeed, setSearchSeed] = useState<{ text: string; nonce: number } | null>(null);
   const [agentFocus, setAgentFocus] = useState(0);
-  const [sideWidth, setSideWidth] = useState(layout.sideWidth);
-  const [agentWidth, setAgentWidth] = useState(layout.agentWidth);
+  const [leftWidth, setLeftWidth] = useState(layout.left.width);
+  const [rightWidth, setRightWidth] = useState(layout.right.width);
   const [bottomHeight, setBottomHeight] = useState(layout.bottomHeight);
 
   const roots = useMemo(() => (projectPath ? [projectPath] : []), [projectPath]);
@@ -115,8 +129,8 @@ export function WorkbenchPage() {
   const ui = useGitUi(workspace);
   const updates = useAppUpdate();
 
-  useEffect(() => setSideWidth(layout.sideWidth), [layout.sideWidth]);
-  useEffect(() => setAgentWidth(layout.agentWidth), [layout.agentWidth]);
+  useEffect(() => setLeftWidth(layout.left.width), [layout.left.width]);
+  useEffect(() => setRightWidth(layout.right.width), [layout.right.width]);
   useEffect(() => setBottomHeight(layout.bottomHeight), [layout.bottomHeight]);
 
   useEffect(() => {
@@ -145,8 +159,20 @@ export function WorkbenchPage() {
   }, []);
 
   useEffect(() => {
-    if (boot.ready) useLayout.getState().hydrate(projectPath ? projectKey(projectPath) : null);
+    if (!boot.ready) return;
+    useLayout.getState().hydrate(projectPath ? projectKey(projectPath) : null);
+    useSkills.getState().setProject(projectPath);
   }, [boot.ready, projectPath]);
+
+  useLayoutEffect(() => {
+    if (useEditor.getState().project !== projectPath) {
+      switchDocumentsProject(projectPath);
+      useEditor.getState().setProject(projectPath);
+    }
+    if (useAgents.getState().project !== projectPath) {
+      useAgents.getState().setProject(projectPath);
+    }
+  }, [projectPath, editorProject, agentProject]);
 
   useEffect(() => {
     switchDocumentsProject(projectPath);
@@ -184,6 +210,9 @@ export function WorkbenchPage() {
         void documentsChangedOnDisk(projectPath, payload.overflow ? null : payload.paths);
         workspaceRef.current.checkForChanges();
         if (payload.git || payload.overflow) setGitToken(String(Date.now()));
+        if (payload.overflow || payload.paths.some((path) => path === ".ce-ade/tasks.yml" || path === ".ce-ade/tasks.yaml" || path === ".ce-ade/mcp.json")) {
+          void useTasks.getState().load(projectPath).catch((caught) => workspaceRef.current.reportError(messageOf(caught)));
+        }
       }),
     ];
     return () => {
@@ -192,33 +221,44 @@ export function WorkbenchPage() {
   }, [projectPath]);
 
   useEffect(() => {
+    if (!boot.ready || !projectPath) return;
+    void useTasks.getState().load(projectPath).catch((caught) => workspaceRef.current.reportError(messageOf(caught)));
+  }, [boot.ready, projectPath]);
+
+  useEffect(() => {
     if (!projectPath || workspace.activePath || workspace.repos.length === 0) return;
     const root = workspace.repos.find((repo) => sameProject(repo.path, projectPath)) ?? workspace.repos[0];
     workspace.selectRepo(root.path, "replace");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectPath, workspace.activePath, workspace.repos]);
 
+  const focusAgent = useCallback(() => {
+    const { agent, name } = useAgents.getState().active;
+    useEditor.getState().openAgent(agent, name);
+    setAgentFocus((nonce) => nonce + 1);
+  }, []);
+
   useEffect(() => {
     const onContext = (event: Event) => {
       const detail = (event as CustomEvent<Omit<AgentContext, "id">>).detail;
       if (!detail) return;
       useAgents.getState().addContext(detail);
-      if (!useLayout.getState().agentOpen) useLayout.getState().toggleAgent();
-      setAgentFocus((nonce) => nonce + 1);
+      focusAgent();
     };
     window.addEventListener(AGENT_CONTEXT_EVENT, onContext);
     return () => window.removeEventListener(AGENT_CONTEXT_EVENT, onContext);
-  }, []);
+  }, [focusAgent]);
 
   const repoPaths = useMemo(() => workspace.repos.map((repo) => repo.path), [workspace.repos]);
 
-  const openQuick = (initial: string) => setQuick((current) => ({ open: true, initial, nonce: current.nonce + 1 }));
+  const openQuick = (initial: string, picker: QuickOpenPicker = null) =>
+    setQuick((current) => ({ open: true, initial, nonce: current.nonce + 1, picker }));
   const revealInExplorer = (path: string) => {
-    useLayout.getState().showSideView("explorer");
+    useLayout.getState().showTool("explorer");
     setExplorerReveal((current) => ({ path, nonce: (current?.nonce ?? 0) + 1 }));
   };
   const searchInFiles = (text?: string) => {
-    useLayout.getState().showSideView("search");
+    useLayout.getState().showTool("search");
     let seed = text;
     if (seed === undefined) {
       const editor = focusedCodeEditor();
@@ -234,10 +274,6 @@ export function WorkbenchPage() {
     useTerminals.getState().add(projectPath, cwd);
     const state = useLayout.getState();
     if (!state.bottomOpen || state.bottomTab !== "terminal") state.update({ bottomOpen: true, bottomTab: "terminal", zen: false });
-  };
-  const focusAgent = () => {
-    if (!useLayout.getState().agentOpen) useLayout.getState().toggleAgent();
-    setAgentFocus((nonce) => nonce + 1);
   };
   const openDiffForAgent = (path: string) => {
     if (!projectPath) return;
@@ -266,8 +302,9 @@ export function WorkbenchPage() {
   const hasActive = workspace.activePath !== null;
   const hasRepos = workspace.repos.length > 0;
   const hasTabs = useEditor((state) => Object.keys(state.tabs).length > 0);
+  const keybindings = useSettings((state) => state.keybindings);
 
-  const commands: Command[] = [
+  const commands: Command[] = ([
     { id: "quick-open", label: "Go to file", group: "Go", keybinding: "Mod+P", global: true, disabled: !hasProject, run: () => openQuick("") },
     { id: "command-palette", label: "Show all commands", group: "View", keybinding: "Mod+Shift+P", global: true, run: () => openQuick(">") },
     { id: "go-to-line", label: "Go to line", group: "Go", keybinding: "Mod+G", disabled: !hasTabs, run: () => openQuick(":") },
@@ -277,7 +314,7 @@ export function WorkbenchPage() {
     { id: "next-tab-page", label: "Next tab (page)", group: "Go", keybinding: "Mod+PageDown", global: true, run: () => cycleTab(1) },
     { id: "previous-tab-page", label: "Previous tab (page)", group: "Go", keybinding: "Mod+PageUp", global: true, run: () => cycleTab(-1) },
 
-    { id: "new-file", label: "New file", group: "File", keybinding: "Mod+Alt+N", disabled: !hasProject, run: () => requestNewFile(false) },
+    { id: "new-file", label: "New file", group: "File", keybinding: "Mod+Shift+N", global: true, disabled: !hasProject, run: () => requestNewFile(false) },
     { id: "new-folder", label: "New folder", group: "File", disabled: !hasProject, run: () => requestNewFile(true) },
     { id: "save", label: "Save", group: "File", keybinding: "Mod+S", global: true, disabled: !hasTabs, run: () => void saveActive() },
     { id: "save-all", label: "Save all", group: "File", keybinding: "Mod+K S", global: true, disabled: !hasTabs, run: () => void saveAll() },
@@ -289,24 +326,29 @@ export function WorkbenchPage() {
     { id: "format", label: "Format document", group: "Edit", keybinding: "Shift+Alt+F", disabled: !hasTabs, run: () => runEditorAction("editor.action.formatDocument") },
     { id: "find", label: "Find in file", group: "Edit", disabled: !hasTabs, run: () => runEditorAction("actions.find") },
     { id: "replace", label: "Replace in file", group: "Edit", disabled: !hasTabs, run: () => runEditorAction("editor.action.startFindReplaceAction") },
-    { id: "search-files", label: "Search in files", group: "Edit", keybinding: "Mod+Shift+F", global: true, disabled: !hasProject, run: () => searchInFiles() },
-    { id: "replace-files", label: "Replace in files", group: "Edit", keybinding: "Mod+Shift+H", global: true, disabled: !hasProject, run: () => searchInFiles() },
+    { id: "search-files", label: "Search in files", group: "Edit", keybinding: "Mod+Shift+F", global: true, disabled: savedProjectCount === 0, run: () => searchInFiles() },
+    { id: "replace-files", label: "Replace in files", group: "Edit", keybinding: "Mod+Shift+H", global: true, disabled: savedProjectCount === 0, run: () => searchInFiles() },
 
     { id: "split-editor", label: "Split editor right", group: "View", keybinding: "Mod+Backslash", disabled: !hasTabs, run: () => useEditor.getState().splitRight() },
-    { id: "toggle-side", label: "Toggle side panel", group: "View", keybinding: "Mod+B", global: true, run: () => useLayout.getState().toggleSide() },
+    { id: "open-browser", label: "Open browser", group: "View", keywords: "web url page preview site", keybinding: "Mod+Shift+B", global: true, run: () => useEditor.getState().openBrowser("") },
+    { id: "toggle-side", label: "Toggle primary side bar", group: "View", keybinding: "Mod+B", global: true, run: () => useLayout.getState().toggleSide("left") },
     { id: "toggle-bottom", label: "Toggle bottom panel", group: "View", keybinding: "Mod+J", global: true, run: () => useLayout.getState().toggleBottom() },
-    { id: "toggle-agent", label: "Toggle agent panel", group: "View", keybinding: "Mod+Alt+B", global: true, run: () => useLayout.getState().toggleAgent() },
+    { id: "toggle-right", label: "Toggle secondary side bar", group: "View", keybinding: "Mod+Alt+B", global: true, run: () => useLayout.getState().toggleSide("right") },
     { id: "zen", label: "Toggle zen mode", group: "View", keywords: "focus distraction free", keybinding: "Mod+K Z", global: true, run: () => useLayout.getState().toggleZen() },
-    { id: "show-explorer", label: "Show Explorer", group: "View", keybinding: "Mod+Shift+E", global: true, run: () => useLayout.getState().toggleSideView("explorer") },
-    { id: "show-search", label: "Show Search", group: "View", run: () => useLayout.getState().showSideView("search") },
-    { id: "show-scm", label: "Show Source Control", group: "View", keybinding: "Mod+Shift+G", global: true, run: () => useLayout.getState().toggleSideView("scm") },
-    { id: "show-security", label: "Show Security", group: "View", run: () => useLayout.getState().showSideView("security") },
+    { id: "show-projects", label: "Show Projects", group: "View", run: () => useLayout.getState().toggleTool("projects") },
+    { id: "show-explorer", label: "Show Explorer", group: "View", keybinding: "Mod+Shift+E", global: true, run: () => useLayout.getState().toggleTool("explorer") },
+    { id: "show-search", label: "Show Search", group: "View", run: () => useLayout.getState().showTool("search") },
+    { id: "show-scm", label: "Show Source Control", group: "View", keybinding: "Mod+Shift+G", global: true, run: () => useLayout.getState().toggleTool("scm") },
+    { id: "show-tasks", label: "Show Tasks", group: "View", disabled: !hasProject, run: () => useLayout.getState().toggleTool("tasks") },
+    { id: "show-skills", label: "Show Skills", group: "View", keywords: "agent instructions knowledge context", run: () => useLayout.getState().toggleTool("skills") },
+    { id: "show-history", label: "Show Agent History", group: "View", keywords: "chats sessions conversations", run: () => useLayout.getState().toggleTool("history") },
     { id: "show-activity", label: "Show activity log", group: "View", run: () => useLayout.getState().toggleBottom("activity") },
     { id: "reveal-active", label: "Reveal active file in Explorer", group: "View", disabled: !hasTabs, run: () => {
       const tab = activeTabOf(useEditor.getState());
       if (tab?.kind === "file") revealInExplorer(tab.path);
     } },
 
+    { id: "select-project", label: "Select a project by name", group: "Project", keywords: "switch open recent workspace folder", disabled: savedProjectCount === 0, run: () => openQuick("", "projects") },
     { id: "add-project", label: "Add project folder", group: "Project", keywords: "open folder", disabled: busy, run: () => void workspace.chooseFolder() },
     { id: "clone-project", label: "Clone repository", group: "Project", keywords: "git clone", disabled: busy, run: () => ui.setCloneRepoOpen(true) },
     { id: "clone-gist", label: "Clone gist", group: "Project", disabled: busy, run: () => ui.setCloneGistOpen(true) },
@@ -326,7 +368,7 @@ export function WorkbenchPage() {
     { id: "pull-all", label: "Pull all repositories", group: "Git", disabled: busy || !hasRepos, run: () => workspace.requestPullAll() },
     { id: "push-all", label: "Push all repositories", group: "Git", disabled: busy || !hasRepos || ui.pushCount === 0, run: () => workspace.requestPushAll() },
     { id: "commit", label: "Commit", group: "Git", keywords: "source control", disabled: busy || !hasActive, run: () => {
-      useLayout.getState().showSideView("scm");
+      useLayout.getState().showTool("scm");
       window.setTimeout(() => document.getElementById("commit-message")?.focus(), 0);
     } },
     { id: "switch-branch", label: "Switch or create branch", group: "Git", keywords: "checkout", disabled: busy || !hasActive, run: () => {
@@ -361,9 +403,14 @@ export function WorkbenchPage() {
 
     { id: "agent-focus", label: "Ask the agent", group: "Agent", keybinding: "Mod+I", global: true, disabled: !hasProject, run: focusAgent },
     { id: "agent-focus-alt", label: "Ask the agent", group: "Agent", keybinding: "Mod+Shift+A", global: true, disabled: !hasProject, run: focusAgent },
+    { id: "agent-open-editor", label: "Open agent in editor", group: "Agent", keywords: "chat tab center", disabled: !hasProject, run: () => {
+      const { agent, name } = useAgents.getState().active;
+      useEditor.getState().openAgent(agent, name);
+      setAgentFocus((nonce) => nonce + 1);
+    } },
     { id: "agent-add-selection", label: "Add selection to agent", group: "Agent", keybinding: "Mod+L", disabled: !hasTabs, run: () => runEditorAction("ce-ade.addSelectionToAgent") },
-    { id: "agent-new-chat", label: "New agent chat", group: "Agent", disabled: !hasProject || !runtimeReady, run: () => {
-      void useAgents.getState().createSession(useAgents.getState().active.agent);
+    { id: "agent-new-chat", label: "New agent chat", group: "Agent", keybinding: "Mod+N", global: true, disabled: !hasProject || !runtimeReady, run: () => {
+      useAgents.getState().createSession(useAgents.getState().active.agent);
       focusAgent();
     } },
     { id: "agent-cancel", label: "Stop the agent", group: "Agent", disabled: !agentSession?.running, run: () => void useAgents.getState().cancel() },
@@ -377,14 +424,19 @@ export function WorkbenchPage() {
       if (key) useTerminals.getState().clear(key);
     } },
 
-    { id: "settings", label: "Open settings", group: "Settings", keybinding: "Mod+Comma", global: true, disabled: busy, run: () => ui.setSettingsTab("app") },
-    { id: "settings-editor", label: "Editor settings", group: "Settings", keywords: "font tab size minimap word wrap autosave", disabled: busy, run: () => ui.setSettingsTab("editor") },
-    { id: "settings-agents", label: "Agent settings", group: "Settings", keywords: "acpx codex claude permissions", disabled: busy, run: () => ui.setSettingsTab("agents") },
-    { id: "settings-git", label: "Git settings", group: "Settings", keywords: "name email sign in", disabled: busy, run: () => ui.setSettingsTab("git") },
-    { id: "settings-ai", label: "AI commit settings", group: "Settings", keywords: "openai prompt model", disabled: busy, run: () => ui.setSettingsTab("ai") },
-    { id: "settings-ignore", label: "Ignore settings", group: "Settings", keywords: "folder ignore", disabled: busy, run: () => ui.setSettingsTab("ignore") },
+    { id: "settings", label: "Open settings", group: "Settings", keybinding: "Mod+Comma", global: true, disabled: busy, run: () => ui.openSettings("app") },
+    { id: "settings-appearance", label: "Appearance settings", group: "Settings", keywords: "theme zoom color mode text size", disabled: busy, run: () => ui.openSettings("appearance") },
+    { id: "settings-editor", label: "Editor settings", group: "Settings", keywords: "font tab size minimap word wrap autosave", disabled: busy, run: () => ui.openSettings("editor") },
+    { id: "settings-shortcuts", label: "Keyboard shortcuts", group: "Settings", keywords: "keybindings hotkeys", disabled: busy, run: () => ui.openSettings("shortcuts") },
+    { id: "settings-agents", label: "Agent settings", group: "Settings", keywords: "acpx codex claude permissions", disabled: busy, run: () => ui.openSettings("agents") },
+    { id: "settings-mcp", label: "MCP settings", group: "Settings", keywords: "mcp server tools stdio", disabled: busy, run: () => ui.openSettings("mcp") },
+    { id: "settings-git", label: "Git settings", group: "Settings", keywords: "name email sign in agent prompt commit", disabled: busy, run: () => ui.openSettings("git") },
+    { id: "settings-ai", label: "AI commit settings", group: "Settings", keywords: "agent prompt commit", disabled: busy, run: () => ui.openSettings("git") },
     { id: "check-updates", label: "Check for updates", group: "Settings", disabled: updates.checking || updates.installing, run: () => void updates.checkForUpdate() },
-  ];
+  ] satisfies Command[]).map((command): Command => ({
+    ...command,
+    keybinding: applyShortcut(command.id, command.keybinding, keybindings),
+  }));
 
   useKeybindings(commands, boot.ready);
 
@@ -392,11 +444,10 @@ export function WorkbenchPage() {
   const devWorkbench: DevWorkbench = {
     project: active ? { name: active.name, path: active.path } : null,
     layout: {
-      sideView: layout.sideView,
-      sideOpen: layout.sideOpen,
+      left: { open: layout.left.open, active: layout.left.active, tools: layout.left.order },
+      right: { open: layout.right.open, active: layout.right.active, tools: layout.right.order },
       bottomOpen: layout.bottomOpen,
       bottomTab: layout.bottomTab,
-      agentOpen: layout.agentOpen,
       zen: layout.zen,
     },
     tabs: editorState.groups.flatMap((group) =>
@@ -446,7 +497,8 @@ export function WorkbenchPage() {
     diffTruncated: workspace.diff?.truncated ?? false,
     logs: workspace.logs,
     dialogs: {
-      settings: ui.settingsTab,
+      settings: Object.values(editorState.tabs).find((tab) => tab.kind === "settings")?.section ?? null,
+      docs: Object.values(editorState.tabs).find((tab) => tab.kind === "docs")?.section ?? null,
       createRepo: ui.createRepoOpen,
       createGist: ui.createGistOpen,
       cloneRepo: ui.cloneRepoOpen,
@@ -461,19 +513,34 @@ export function WorkbenchPage() {
       pullConfirm: workspace.pullDialogOpen && workspace.pullPaths !== null,
       pushConfirm: workspace.pushDialogOpen && workspace.pushPaths !== null,
       update: updates.open,
-      quickOpen: quick.open ? quick.initial || "files" : null,
+      quickOpen: quick.open ? (quick.picker === "projects" ? "projects" : quick.initial || "files") : null,
     },
     workbench: devWorkbench,
   });
 
   const zen = layout.zen;
-  const showSide = hasProject && layout.sideOpen && !zen;
+  const showsWithoutProject = (tool: typeof layout.left.active) => tool === "projects" || tool === "search" || tool === "skills" || tool === "history";
+  const showLeft = layout.left.open && layout.left.order.length > 0 && !zen && (hasProject || showsWithoutProject(layout.left.active));
+  const showRight = layout.right.open && layout.right.order.length > 0 && !zen && (hasProject || showsWithoutProject(layout.right.active));
   const showBottom = layout.bottomOpen && !zen;
-  const showAgent = layout.agentOpen && !zen;
-  const editorReady = projectPath !== null && editorProject === projectPath;
+  const editorBound = projectPath !== null && editorProject === projectPath;
+  const showEditor = editorBound || (editorProject === null && hasTabs);
 
   const welcome = (
-    <WelcomeView project={active} onOpenProject={(id) => void switchProject(id)} onAddProject={() => void workspace.chooseFolder()} onCloneProject={() => ui.setCloneRepoOpen(true)} />
+    <WelcomeView
+      project={active}
+      onOpenProject={(id) => void switchProject(id)}
+      onAddProject={() => void workspace.chooseFolder()}
+      onCloneProject={() => ui.setCloneRepoOpen(true)}
+      onCommand={(id) => {
+        const command = commands.find((item) => item.id === id);
+        if (command && !command.disabled) command.run();
+      }}
+      isCommandDisabled={(id) => {
+        const command = commands.find((item) => item.id === id);
+        return !command || command.disabled === true;
+      }}
+    />
   );
 
   if (!boot.ready) {
@@ -482,17 +549,7 @@ export function WorkbenchPage() {
 
   return (
     <div id="app-shell" className="flex h-full flex-col bg-zinc-950 text-zinc-100">
-      {!zen ? (
-        <TopBar
-          active={active}
-          onOpenProject={(id) => void switchProject(id)}
-          onAddProject={() => void workspace.chooseFolder()}
-          onCloneProject={() => ui.setCloneRepoOpen(true)}
-          onCloseProject={() => void closeProject()}
-          onQuickOpen={() => openQuick("")}
-          onCommands={() => openQuick(">")}
-        />
-      ) : null}
+      <TopBar active={active} onQuickOpen={() => openQuick("")} onCommands={() => openQuick(">")} />
       {boot.error ? (
         <p id="app-boot-error" className="border-b border-red-900 bg-red-950/60 px-3 py-1.5 text-xs text-red-300">
           Settings could not be read: {boot.error}
@@ -516,37 +573,41 @@ export function WorkbenchPage() {
       <InternetDownBar />
 
       <div id="workbench" className="flex min-h-0 flex-1">
-        {!zen ? <ActivityRail changedFiles={ui.changedFiles} agentBusy={Boolean(agentSession?.running)} onOpenSettings={() => ui.setSettingsTab("app")} /> : null}
+        {!zen ? (
+          <ActivityRail side="left" changedFiles={ui.changedFiles} onOpenSettings={() => ui.openSettings("app")} onOpenDocs={() => ui.openDocs("home")} />
+        ) : null}
 
-        {showSide && active ? (
+        {showLeft ? (
           <>
-            <div id="side-panel-container" className="flex min-h-0 shrink-0 flex-col border-r border-zinc-800" style={{ width: sideWidth }}>
+            <div id="side-panel-container" className="flex min-h-0 shrink-0 flex-col border-r border-zinc-800" style={{ width: leftWidth }}>
               <SidePanel
-                project={active.path}
-                projectName={active.name}
+                side="left"
+                project={active?.path ?? null}
+                projectName={active?.name ?? ""}
                 workspace={workspace}
                 ui={ui}
                 explorerReveal={explorerReveal}
                 searchSeed={searchSeed}
                 onOpenTerminal={(cwd) => openTerminal(cwd)}
+                onAddProject={() => void workspace.chooseFolder()}
               />
             </div>
             <Splitter
               id="side-splitter"
               orientation="vertical"
-              size={sideWidth}
+              size={leftWidth}
               min={LAYOUT_LIMITS.side.min}
               max={LAYOUT_LIMITS.side.max}
-              onResize={setSideWidth}
-              onCommit={(size) => useLayout.getState().update({ sideWidth: size })}
-              onReset={() => useLayout.getState().update({ sideWidth: LAYOUT_LIMITS.side.initial })}
-              label="Resize side panel"
+              onResize={setLeftWidth}
+              onCommit={(size) => useLayout.getState().setSideWidth("left", size)}
+              onReset={() => useLayout.getState().setSideWidth("left", LAYOUT_LIMITS.side.initial)}
+              label="Resize primary side bar"
             />
           </>
         ) : null}
 
         <main id="center-column" className="flex min-h-0 min-w-0 flex-1 flex-col">
-          {editorReady && active ? (
+          {showEditor && active ? (
             <EditorArea
               key={active.id}
               project={active.path}
@@ -556,11 +617,42 @@ export function WorkbenchPage() {
               repos={repoPaths}
               gitToken={gitToken}
               onReveal={revealInExplorer}
+              onCheckForUpdates={() => void updates.checkForUpdate()}
+              checkingUpdates={updates.checking || updates.installing}
+              agentFocus={agentFocus}
+              onOpenDiff={openDiffForAgent}
+              onOpenAgentSettings={() => ui.openSettings("agents")}
+              explorerReveal={explorerReveal}
+              searchSeed={searchSeed}
+              onOpenTerminal={(cwd) => openTerminal(cwd)}
+              onAddProject={() => void workspace.chooseFolder()}
+              welcome={welcome}
+            />
+          ) : !active && utilityOpen ? (
+            <EditorArea
+              key="utility"
+              project=""
+              projectName=""
+              workspace={workspace}
+              ui={ui}
+              repos={repoPaths}
+              gitToken={gitToken}
+              onReveal={revealInExplorer}
+              onCheckForUpdates={() => void updates.checkForUpdate()}
+              checkingUpdates={updates.checking || updates.installing}
+              agentFocus={agentFocus}
+              onOpenDiff={openDiffForAgent}
+              onOpenAgentSettings={() => ui.openSettings("agents")}
+              explorerReveal={explorerReveal}
+              searchSeed={searchSeed}
+              onOpenTerminal={(cwd) => openTerminal(cwd)}
+              onAddProject={() => void workspace.chooseFolder()}
               welcome={welcome}
             />
           ) : (
-            <div id="editor-area" className="flex min-h-0 min-w-0 flex-1 flex-col bg-zinc-900">
+            <div id="editor-area" data-editor-body={editorState.activeGroup} className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-zinc-900">
               {welcome}
+              <EditorDropOverlay groupId={editorState.activeGroup} />
             </div>
           )}
           {showBottom ? (
@@ -582,40 +674,56 @@ export function WorkbenchPage() {
           </div>
         </main>
 
-        {showAgent ? (
+        {showRight ? (
           <>
             <Splitter
-              id="agent-splitter"
+              id="side-splitter-right"
               orientation="vertical"
-              size={agentWidth}
-              min={LAYOUT_LIMITS.agent.min}
-              max={LAYOUT_LIMITS.agent.max}
+              size={rightWidth}
+              min={LAYOUT_LIMITS.right.min}
+              max={LAYOUT_LIMITS.right.max}
               invert
-              onResize={setAgentWidth}
-              onCommit={(size) => useLayout.getState().update({ agentWidth: size })}
-              onReset={() => useLayout.getState().update({ agentWidth: LAYOUT_LIMITS.agent.initial })}
-              label="Resize agent panel"
+              onResize={setRightWidth}
+              onCommit={(size) => useLayout.getState().setSideWidth("right", size)}
+              onReset={() => useLayout.getState().setSideWidth("right", LAYOUT_LIMITS.right.initial)}
+              label="Resize secondary side bar"
             />
-            <div id="agent-panel-container" className="flex min-h-0 shrink-0 flex-col border-l border-zinc-800" style={{ width: agentWidth }}>
-              <AgentPanel project={projectPath} focusNonce={agentFocus} onOpenDiff={openDiffForAgent} onOpenSettings={() => ui.setSettingsTab("agents")} />
+            <div id="side-panel-container-right" className="flex min-h-0 shrink-0 flex-col border-l border-zinc-800" style={{ width: rightWidth }}>
+              <SidePanel
+                side="right"
+                project={active?.path ?? null}
+                projectName={active?.name ?? ""}
+                workspace={workspace}
+                ui={ui}
+                explorerReveal={explorerReveal}
+                searchSeed={searchSeed}
+                onOpenTerminal={(cwd) => openTerminal(cwd)}
+                onAddProject={() => void workspace.chooseFolder()}
+              />
             </div>
           </>
         ) : null}
+        {!zen && (layout.right.order.length > 0 || railDrag) ? (
+          <ActivityRail side="right" changedFiles={ui.changedFiles} />
+        ) : null}
       </div>
 
-      {!zen ? <WorkbenchStatusBar workspace={workspace} ui={ui} updates={updates} index={index} hasProject={hasProject} /> : null}
+      {!zen ? <WorkbenchStatusBar workspace={workspace} ui={ui} updates={updates} index={index} hasProject={hasProject} onFocusAgent={focusAgent} /> : null}
 
       <EditorPrompts />
-      <GitDialogs workspace={workspace} ui={ui} updates={updates} defaultParent={projectPath ?? ""} onSettingsSaved={(settings) => useSettings.getState().apply(settings)} />
+      <GitDialogs workspace={workspace} ui={ui} updates={updates} defaultParent={projectPath ?? ""} />
       <QuickOpen
         open={quick.open}
         initial={quick.initial}
         nonce={quick.nonce}
+        picker={quick.picker}
         project={projectPath}
         commands={commands}
         onClose={() => setQuick((current) => ({ ...current, open: false }))}
         onSearchInFiles={(text) => searchInFiles(text)}
+        onSelectProject={(id) => void switchProject(id)}
       />
+      <RailDragGhost />
     </div>
   );
 }

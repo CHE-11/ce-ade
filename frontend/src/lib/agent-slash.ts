@@ -1,0 +1,74 @@
+import { WORK_MODES } from "./agent-work-modes";
+import type { Skill } from "./stores/skills";
+
+export type SlashModeId = "plan" | "ask";
+
+export type SlashCommand = {
+  kind: "mode" | "skill";
+  /** Characters typed after `/`. */
+  id: string;
+  label: string;
+  hint: string;
+  skillId?: string;
+};
+
+const SLASH_MODES: SlashModeId[] = ["plan", "ask"];
+
+/** Command id for a skill name. Empty when the name has no letters or digits. */
+export function skillSlashId(name: string) {
+  return name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40);
+}
+
+/** `/plan`, `/ask`, then one command per skill. `plan` and `ask` stay reserved for those modes. */
+export function slashCommands(skills: Skill[]): SlashCommand[] {
+  const commands: SlashCommand[] = SLASH_MODES.map((id) => {
+    const mode = WORK_MODES.find((item) => item.id === id) ?? WORK_MODES[1];
+    return { kind: "mode", id, label: mode.label, hint: mode.hint };
+  });
+  const taken = new Set(commands.map((command) => command.id));
+  for (const skill of skills) {
+    const id = skillSlashId(skill.name);
+    if (!id || taken.has(id)) continue;
+    if (!skill.description.trim() && !skill.body.trim()) continue;
+    taken.add(id);
+    commands.push({
+      kind: "skill",
+      id,
+      skillId: skill.id,
+      label: skill.name.trim(),
+      hint: skill.description.trim() || "Included with this message.",
+    });
+  }
+  return commands;
+}
+
+export function filterSlashCommands(commands: SlashCommand[], query: string) {
+  const needle = query.trim().toLowerCase();
+  const matched = needle ? commands.filter((command) => command.id.includes(needle) || command.label.toLowerCase().includes(needle)) : commands;
+  return matched.slice(0, 12);
+}
+
+/** Mode and skills named in `text`. The last `/plan` or `/ask` wins. The tokens stay in the message. */
+export function slashEffects(text: string, skills: Skill[]): { mode: SlashModeId | null; skills: Skill[] } {
+  const byId = new Map(slashCommands(skills).map((command) => [command.id, command]));
+  let mode: SlashModeId | null = null;
+  const picked: Skill[] = [];
+  const seen = new Set<string>();
+  for (const match of text.matchAll(/(?:^|\s)\/([a-z0-9-]+)/gi)) {
+    const command = byId.get(match[1].toLowerCase());
+    if (!command) continue;
+    if (command.kind === "mode" && (command.id === "plan" || command.id === "ask")) mode = command.id;
+    else if (command.skillId && !seen.has(command.skillId)) {
+      const skill = skills.find((item) => item.id === command.skillId);
+      if (!skill) continue;
+      seen.add(command.skillId);
+      picked.push(skill);
+    }
+  }
+  return { mode, skills: picked };
+}

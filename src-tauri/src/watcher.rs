@@ -11,8 +11,22 @@ use tauri::{AppHandle, Emitter};
 const DEBOUNCE: Duration = Duration::from_millis(180);
 const MAX_WATCHED: usize = 8;
 const MAX_PATHS_PER_EVENT: usize = 2000;
-const NOISY_DIRS: &[&str] = &["node_modules", "target", ".next", ".turbo", ".cache", "__pycache__"];
-const GIT_SIGNALS: &[&str] = &["HEAD", "index", "FETCH_HEAD", "ORIG_HEAD", "MERGE_HEAD", "packed-refs"];
+const NOISY_DIRS: &[&str] = &[
+    "node_modules",
+    "target",
+    ".next",
+    ".turbo",
+    ".cache",
+    "__pycache__",
+];
+const GIT_SIGNALS: &[&str] = &[
+    "HEAD",
+    "index",
+    "FETCH_HEAD",
+    "ORIG_HEAD",
+    "MERGE_HEAD",
+    "packed-refs",
+];
 
 type ProjectWatcher = Debouncer<RecommendedWatcher, RecommendedCache>;
 
@@ -51,16 +65,19 @@ pub(crate) fn classify(root: &Path, path: &Path) -> Option<(String, bool)> {
     if first.eq_ignore_ascii_case(".git") {
         let rest: Vec<&str> = parts.collect();
         let signal = match rest.as_slice() {
-            [name] => GIT_SIGNALS.iter().any(|signal| signal.eq_ignore_ascii_case(name)),
+            [name] => GIT_SIGNALS
+                .iter()
+                .any(|signal| signal.eq_ignore_ascii_case(name)),
             ["refs", ..] => true,
             _ => false,
         };
         return signal.then(|| (String::new(), true));
     }
-    if text
-        .split('/')
-        .any(|part| NOISY_DIRS.iter().any(|noisy| noisy.eq_ignore_ascii_case(part)))
-    {
+    if text.split('/').any(|part| {
+        NOISY_DIRS
+            .iter()
+            .any(|noisy| noisy.eq_ignore_ascii_case(part))
+    }) {
         return None;
     }
     if text.contains(".ce-ade-") && text.ends_with(".tmp") {
@@ -155,11 +172,23 @@ mod tests {
     #[test]
     fn git_internals_only_signal_status_changes() {
         let root = Path::new("/p");
-        assert_eq!(classify(root, Path::new("/p/src/a.ts")), Some(("src/a.ts".into(), false)));
-        assert_eq!(classify(root, Path::new("/p/.git/index")), Some((String::new(), true)));
-        assert_eq!(classify(root, Path::new("/p/.git/refs/heads/main")), Some((String::new(), true)));
+        assert_eq!(
+            classify(root, Path::new("/p/src/a.ts")),
+            Some(("src/a.ts".into(), false))
+        );
+        assert_eq!(
+            classify(root, Path::new("/p/.git/index")),
+            Some((String::new(), true))
+        );
+        assert_eq!(
+            classify(root, Path::new("/p/.git/refs/heads/main")),
+            Some((String::new(), true))
+        );
         assert_eq!(classify(root, Path::new("/p/.git/objects/ab/cdef")), None);
-        assert_eq!(classify(root, Path::new("/p/web/node_modules/x/index.js")), None);
+        assert_eq!(
+            classify(root, Path::new("/p/web/node_modules/x/index.js")),
+            None
+        );
         assert_eq!(classify(root, Path::new("/p/.a.ts.ce-ade-1-2.tmp")), None);
         assert_eq!(classify(root, Path::new("/p")), None);
     }

@@ -19,6 +19,10 @@ type ContextMenuProps = {
   label: string;
   x: number;
   y: number;
+  /** `y` is the anchor's top edge. The menu opens upward, just above that edge. */
+  above?: boolean;
+  /** Right edge of the control that opened the menu. Used when the menu must grow left to stay on screen. */
+  anchorRight?: number;
   onClose: () => void;
   scrollParentId?: string;
   className?: string;
@@ -32,6 +36,8 @@ export function ContextMenu({
   label,
   x,
   y,
+  above = false,
+  anchorRight,
   onClose,
   scrollParentId,
   className,
@@ -40,7 +46,7 @@ export function ContextMenu({
   onEscape,
 }: ContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
-  const [point, setPoint] = useState(() => clampMenuToViewport(x, y, 240, 200));
+  const [point, setPoint] = useState(() => placeContextMenu(x, y, 240, 200, above, anchorRight));
 
   useLayoutEffect(() => {
     const menu = menuRef.current;
@@ -48,9 +54,9 @@ export function ContextMenu({
       return;
     }
     const rect = menu.getBoundingClientRect();
-    setPoint(clampMenuToViewport(x, y, rect.width, rect.height));
+    setPoint(placeContextMenu(x, y, rect.width, rect.height, above, anchorRight));
     menu.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus({ preventScroll: true });
-  }, [x, y]);
+  }, [above, anchorRight, x, y]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -87,6 +93,7 @@ export function ContextMenu({
     <div
       id={id}
       ref={menuRef}
+      data-covers-browser=""
       role="menu"
       aria-label={label}
       tabIndex={-1}
@@ -167,6 +174,16 @@ export function ContextMenuItem({
       {trailing ?? null}
     </button>
   );
+}
+
+function placeContextMenu(x: number, y: number, width: number, height: number, above: boolean, anchorRight?: number) {
+  const margin = 8;
+  const top = above ? y - height - 4 : y;
+  let left = x;
+  if (anchorRight !== undefined && left + width > window.innerWidth - margin) {
+    left = anchorRight - width;
+  }
+  return clampMenuToViewport(left, top, width, height);
 }
 
 export function clampMenuToViewport(x: number, y: number, width: number, height: number) {

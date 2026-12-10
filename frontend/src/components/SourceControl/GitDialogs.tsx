@@ -1,4 +1,3 @@
-import type { AppSettings } from "../../../../types/git";
 import { withDefaultPrompts } from "../../lib/commit-prompts";
 import { baseName, pathEquals } from "../../lib/tree";
 import type { AppUpdates, GitUi, Workspace } from "../../lib/use-git-ui";
@@ -15,7 +14,6 @@ import { GitPullConfirmationDialog } from "../Dialogs/GitPullConfirmationDialog"
 import { GitPushConfirmationDialog } from "../Dialogs/GitPushConfirmationDialog";
 import { PublishDialog } from "../Dialogs/PublishDialog";
 import { RestoreDialog } from "../Dialogs/RestoreDialog";
-import { SettingsDialog } from "../Dialogs/Settings/SettingsDialog";
 import { UpdateDialog } from "../Dialogs/UpdateDialog";
 
 type GitDialogsProps = {
@@ -24,10 +22,9 @@ type GitDialogsProps = {
   updates: AppUpdates;
   /** Folder new clones and repositories default to. */
   defaultParent: string;
-  onSettingsSaved: (settings: AppSettings) => void;
 };
 
-export function GitDialogs({ workspace, ui, updates, defaultParent, onSettingsSaved }: GitDialogsProps) {
+export function GitDialogs({ workspace, ui, updates, defaultParent }: GitDialogsProps) {
   const busy = ui.busy;
   const matchStatus = ui.matchRepo ? workspace.statuses[ui.matchRepo] : undefined;
   const createPrStatus = ui.createPrRepo ? workspace.statuses[ui.createPrRepo] : undefined;
@@ -35,22 +32,6 @@ export function GitDialogs({ workspace, ui, updates, defaultParent, onSettingsSa
 
   return (
     <>
-      {ui.settingsTab ? (
-        <SettingsDialog
-          initialTab={ui.settingsTab}
-          selectedPrompt={workspace.selectedPrompt}
-          onClose={() => ui.setSettingsTab(null)}
-          onSaved={(settings) => {
-            void workspace.applyAppSettings(settings);
-            ui.bumpSecurityPlan();
-            onSettingsSaved(settings);
-          }}
-          onAiSaved={() => void workspace.refreshAi()}
-          onCheckForUpdates={() => void updates.checkForUpdate()}
-          checkingUpdates={updates.checking || updates.installing}
-        />
-      ) : null}
-
       <UpdateDialog
         open={updates.open}
         mode={updates.mode}

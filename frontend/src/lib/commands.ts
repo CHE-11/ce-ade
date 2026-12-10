@@ -64,16 +64,70 @@ export function eventBinding(event: KeyboardEvent) {
   return parts.join("+");
 }
 
-function normalize(binding: string) {
+const KEY_NAMES: Record<string, string> = {
+  mod: "Mod",
+  ctrl: "Ctrl",
+  alt: "Alt",
+  shift: "Shift",
+  tab: "Tab",
+  enter: "Enter",
+  escape: "Escape",
+  space: "Space",
+  delete: "Delete",
+  backspace: "Backspace",
+  pageup: "PageUp",
+  pagedown: "PageDown",
+  home: "Home",
+  end: "End",
+  arrowup: "ArrowUp",
+  arrowdown: "ArrowDown",
+  arrowleft: "ArrowLeft",
+  arrowright: "ArrowRight",
+  backquote: "Backquote",
+  backslash: "Backslash",
+  comma: "Comma",
+  period: "Period",
+  slash: "Slash",
+  equal: "Equal",
+  minus: "Minus",
+};
+
+function canonicalToken(token: string) {
+  const mapped = KEY_NAMES[token.toLowerCase()];
+  if (mapped) return mapped;
+  if (/^f([1-9]|1[0-2])$/i.test(token)) return token.toUpperCase();
+  if (/^[a-z0-9]$/i.test(token)) return token.toUpperCase();
+  return token;
+}
+
+/** Canonical `Mod+Shift+P` form. A space separates the two parts of a chord. */
+export function normalizeKeybinding(binding: string) {
   return binding
-    .split(" ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
     .map((part) => {
-      const keys = part.split("+");
+      const keys = part
+        .split("+")
+        .map((token) => canonicalToken(token.trim()))
+        .filter(Boolean);
       const key = keys.pop() ?? "";
       const order = ["Mod", "Ctrl", "Alt", "Shift"];
-      return [...order.filter((item) => keys.includes(item)), key].join("+");
+      return [...order.filter((item) => keys.includes(item)), key].filter(Boolean).join("+");
     })
+    .filter(Boolean)
     .join(" ");
+}
+
+function normalize(binding: string) {
+  return normalizeKeybinding(binding);
+}
+
+/** While a shortcut is being recorded, command shortcuts stay out of the way. */
+let shortcutCapture = false;
+
+export function setShortcutCapture(active: boolean) {
+  shortcutCapture = active;
 }
 
 function typingOutsideEditor(target: EventTarget | null) {
@@ -97,7 +151,7 @@ export function useKeybindings(commands: readonly Command[], enabled = true) {
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing) return;
+      if (shortcutCapture || event.defaultPrevented || event.isComposing) return;
       const pressed = eventBinding(event);
       if (!pressed) return;
       if (document.querySelector("[aria-modal='true']")) {

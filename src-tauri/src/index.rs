@@ -1,7 +1,7 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex, OnceLock};
 
 use grep_matcher::Matcher as _;
 use grep_regex::{RegexMatcher, RegexMatcherBuilder};
@@ -22,16 +22,40 @@ const PREVIEW_CHARS: usize = 240;
 const PREVIEW_LEAD: usize = 60;
 const ALWAYS_SKIPPED: &[&str] = &[".git", "node_modules", ".hg", ".svn"];
 
-static SEARCH_TOKEN: AtomicU64 = AtomicU64::new(0);
+/// In-flight content searches. Cancelling a token stops that walk and leaves the others running.
+static SEARCH_TOKENS: LazyLock<Mutex<HashSet<u64>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+
+fn search_active(token: u64) -> bool {
+    SEARCH_TOKENS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .contains(&token)
+}
+
+fn search_begin(token: u64) {
+    SEARCH_TOKENS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(token);
+}
+
+fn search_end(token: u64) {
+    SEARCH_TOKENS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(&token);
+}
 static INDEX_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Default)]
 struct ProjectIndex {
     files: Vec<String>,
+    /// Parent directories of `files`, filled on the first folder mention.
+    folders: Vec<String>,
+    folders_ready: bool,
     ready: bool,
     truncated: bool,
     generation: u64,
-    ignore: Vec<Regex>,
 }
 
 fn indexes() -> &'static Mutex<HashMap<String, ProjectIndex>> {
@@ -76,6 +100,17 @@ pub struct QuickOpenHit {
     pub indices: Vec<u32>,
 }
 
+/// A file or directory hit for `@` mentions.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MentionHit {
+    pub path: String,
+    pub score: u32,
+    /// Character indices in `path` that matched the query.
+    pub indices: Vec<u32>,
+    pub folder: bool,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SearchOptions {
@@ -98,6 +133,9 @@ pub struct SearchHit {
     pub preview: String,
     /// UTF-16 `[start, end)` ranges inside `preview`.
     pub ranges: Vec<[u32; 2]>,
+    /// Saved project folder. Empty when the search covered one project.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub project: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -125,18 +163,13 @@ pub struct ReplaceSummary {
     pub failed: Vec<String>,
 }
 
-fn compile_ignore(lines: &str) -> Vec<Regex> {
-    lines
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .filter_map(|line| Regex::new(line).ok())
-        .collect()
-}
-
-fn skipped(name: &str, relative: &str, ignore: &[Regex]) -> bool {
-    ALWAYS_SKIPPED.iter().any(|skip| skip.eq_ignore_ascii_case(name))
-        || ignore.iter().any(|regex| regex.is_match(relative) || regex.is_match(name))
+fn skipped(value: &str) -> bool {
+    value.split(['/', '\\']).any(|part| {
+        !part.is_empty()
+            && ALWAYS_SKIPPED
+                .iter()
+                .any(|skip| skip.eq_ignore_ascii_case(part))
+    })
 }
 
 fn relative_of(root: &Path, path: &Path) -> Option<String> {
@@ -145,7 +178,7 @@ fn relative_of(root: &Path, path: &Path) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-fn walker(root: &Path, ignore: Arc<Vec<Regex>>, overrides: Option<Override>) -> WalkBuilder {
+fn walker(root: &Path, overrides: Option<Override>) -> WalkBuilder {
     let mut builder = WalkBuilder::new(root);
     builder
         .hidden(false)
@@ -156,7 +189,12 @@ fn walker(root: &Path, ignore: Arc<Vec<Regex>>, overrides: Option<Override>) -> 
         .parents(true)
         .require_git(false)
         .follow_links(false)
-        .threads(std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(12));
+        .threads(
+            std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(4)
+                .min(12),
+        );
     if let Some(overrides) = overrides {
         builder.overrides(overrides);
     }
@@ -167,16 +205,16 @@ fn walker(root: &Path, ignore: Arc<Vec<Regex>>, overrides: Option<Override>) -> 
         }
         let name = entry.file_name().to_string_lossy();
         let relative = relative_of(&root_for_filter, entry.path()).unwrap_or_default();
-        !skipped(&name, &relative, &ignore)
+        !skipped(&name) && !skipped(&relative)
     });
     builder
 }
 
-fn walk_files(root: &Path, ignore: Arc<Vec<Regex>>) -> (Vec<String>, bool) {
+fn walk_files(root: &Path) -> (Vec<String>, bool) {
     let found = Mutex::new(Vec::new());
     let count = AtomicUsize::new(0);
     let truncated = AtomicBool::new(false);
-    walker(root, ignore, None).build_parallel().run(|| {
+    walker(root, None).build_parallel().run(|| {
         Box::new(|entry| {
             let Ok(entry) = entry else {
                 return WalkState::Continue;
@@ -197,25 +235,28 @@ fn walk_files(root: &Path, ignore: Arc<Vec<Regex>>) -> (Vec<String>, bool) {
             WalkState::Continue
         })
     });
-    let mut files = found.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut files = found
+        .into_inner()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     files.sort_unstable_by(|left, right| left.to_lowercase().cmp(&right.to_lowercase()));
     (files, truncated.load(Ordering::Relaxed))
 }
 
 /// Walks the project and replaces its file list. Emits `index-ready` when done.
-pub fn index_project(app: &AppHandle, project: &Path, folder_ignore: &str) -> Result<IndexStatus, String> {
+pub fn index_project(app: &AppHandle, project: &Path) -> Result<IndexStatus, String> {
     if !project.is_dir() {
-        return Err(format!("Project folder does not exist: {}", project.display()));
+        return Err(format!(
+            "Project folder does not exist: {}",
+            project.display()
+        ));
     }
     let key = project_key(project);
     let generation = INDEX_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
-    let ignore = compile_ignore(folder_ignore);
     {
         let mut map = lock();
         let entry = map.entry(key.clone()).or_default();
         entry.generation = generation;
         entry.ready = false;
-        entry.ignore = ignore.clone();
     }
     let _ = app.emit(
         "index-progress",
@@ -226,7 +267,7 @@ pub fn index_project(app: &AppHandle, project: &Path, folder_ignore: &str) -> Re
             truncated: false,
         },
     );
-    let (files, truncated) = walk_files(project, Arc::new(ignore));
+    let (files, truncated) = walk_files(project);
     let status = IndexStatus {
         project: key.clone(),
         ready: true,
@@ -242,6 +283,7 @@ pub fn index_project(app: &AppHandle, project: &Path, folder_ignore: &str) -> Re
             return Ok(status);
         }
         entry.files = files;
+        invalidate_folders(entry);
         entry.ready = true;
         entry.truncated = truncated;
     }
@@ -286,10 +328,7 @@ pub fn apply_changes(project: &Path, relatives: &[String]) -> bool {
     for relative in relatives {
         let full = project.join(relative);
         let name = relative.rsplit('/').next().unwrap_or(relative);
-        let hidden = relative
-            .split('/')
-            .any(|part| ALWAYS_SKIPPED.iter().any(|skip| skip.eq_ignore_ascii_case(part)))
-            || skipped(name, relative, &entry.ignore);
+        let hidden = skipped(name) || skipped(relative);
         let position = entry
             .files
             .binary_search_by(|probe| probe.to_lowercase().cmp(&relative.to_lowercase()));
@@ -309,14 +348,109 @@ pub fn apply_changes(project: &Path, relatives: &[String]) -> bool {
             }
             let prefix = format!("{}/", relative.to_lowercase());
             let before = entry.files.len();
-            entry.files.retain(|file| !file.to_lowercase().starts_with(&prefix));
+            entry
+                .files
+                .retain(|file| !file.to_lowercase().starts_with(&prefix));
             changed |= entry.files.len() != before;
         }
+    }
+    if changed {
+        invalidate_folders(entry);
     }
     changed
 }
 
-pub fn quick_open(project: &Path, query: &str, limit: usize, recent: &[String]) -> Vec<QuickOpenHit> {
+fn invalidate_folders(entry: &mut ProjectIndex) {
+    entry.folders.clear();
+    entry.folders_ready = false;
+}
+
+fn ensure_folders(entry: &mut ProjectIndex) {
+    if entry.folders_ready {
+        return;
+    }
+    entry.folders = folders_of(&entry.files);
+    entry.folders_ready = true;
+}
+
+/// Unique parent directories of indexed files, shallow paths first when sorted by name.
+fn folders_of(files: &[String]) -> Vec<String> {
+    let mut folders = HashSet::new();
+    for file in files {
+        let mut parent = file.as_str();
+        while let Some(slash) = parent.rfind('/') {
+            parent = &parent[..slash];
+            if !folders.insert(parent.to_string()) {
+                break;
+            }
+        }
+    }
+    let mut folders: Vec<String> = folders.into_iter().collect();
+    folders.sort_unstable_by(|left, right| left.to_lowercase().cmp(&right.to_lowercase()));
+    folders
+}
+
+fn score_paths(paths: &[String], pattern: &Pattern, recent: &[String]) -> Vec<(u32, usize)> {
+    let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
+    let mut buffer = Vec::new();
+    let mut name_buffer = Vec::new();
+    let mut scored = Vec::new();
+    for (index, path) in paths.iter().enumerate() {
+        let Some(score) = pattern.score(Utf32Str::new(path, &mut buffer), &mut matcher) else {
+            continue;
+        };
+        let name = path.rsplit('/').next().unwrap_or(path);
+        let name_bonus = pattern
+            .score(Utf32Str::new(name, &mut name_buffer), &mut matcher)
+            .map(|value| value / 2)
+            .unwrap_or(0);
+        let recent_bonus = recent
+            .iter()
+            .position(|item| item.eq_ignore_ascii_case(path))
+            .map(|rank| 40u32.saturating_sub(rank as u32 * 2))
+            .unwrap_or(0);
+        let depth_penalty = path.matches('/').count() as u32;
+        scored.push((
+            (score + name_bonus + recent_bonus).saturating_sub(depth_penalty),
+            index,
+        ));
+    }
+    scored
+}
+
+fn match_indices(
+    pattern: &Pattern,
+    matcher: &mut Matcher,
+    buffer: &mut Vec<char>,
+    path: &str,
+) -> Vec<u32> {
+    let mut indices = Vec::new();
+    pattern.indices(Utf32Str::new(path, buffer), matcher, &mut indices);
+    indices.sort_unstable();
+    indices.dedup();
+    indices
+}
+
+fn path_inside(path: &str, folder: &str) -> bool {
+    path.len() > folder.len()
+        && path.as_bytes().get(folder.len()) == Some(&b'/')
+        && path[..folder.len()].eq_ignore_ascii_case(folder)
+}
+
+fn folder_recent_bonus(folder: &str, recent: &[String]) -> u32 {
+    recent
+        .iter()
+        .position(|item| path_inside(item, folder))
+        .map(|rank| 20u32.saturating_sub(rank as u32))
+        .unwrap_or(0)
+}
+
+pub fn quick_open(
+    project: &Path,
+    query: &str,
+    limit: usize,
+    recent: &[String],
+) -> Vec<QuickOpenHit> {
     let key = project_key(project);
     let map = lock();
     let Some(entry) = map.get(&key) else {
@@ -324,11 +458,15 @@ pub fn quick_open(project: &Path, query: &str, limit: usize, recent: &[String]) 
     };
     let limit = limit.clamp(1, 500);
     let query = query.trim();
-    let recent_rank = |path: &str| recent.iter().position(|item| item.eq_ignore_ascii_case(path));
     if query.is_empty() {
         let mut hits: Vec<QuickOpenHit> = recent
             .iter()
-            .filter(|path| entry.files.iter().any(|file| file.eq_ignore_ascii_case(path)))
+            .filter(|path| {
+                entry
+                    .files
+                    .iter()
+                    .any(|file| file.eq_ignore_ascii_case(path))
+            })
             .take(limit)
             .map(|path| QuickOpenHit {
                 path: path.clone(),
@@ -340,7 +478,7 @@ pub fn quick_open(project: &Path, query: &str, limit: usize, recent: &[String]) 
             if hits.len() >= limit {
                 break;
             }
-            if recent_rank(file).is_none() {
+            if recent.iter().all(|item| !item.eq_ignore_ascii_case(file)) {
                 hits.push(QuickOpenHit {
                     path: file.clone(),
                     score: 0,
@@ -352,25 +490,7 @@ pub fn quick_open(project: &Path, query: &str, limit: usize, recent: &[String]) 
     }
 
     let pattern = Pattern::parse(query, CaseMatching::Smart, Normalization::Smart);
-    let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
-    let mut buffer = Vec::new();
-    let mut name_buffer = Vec::new();
-    let mut scored: Vec<(u32, usize)> = Vec::new();
-    for (index, file) in entry.files.iter().enumerate() {
-        let Some(score) = pattern.score(Utf32Str::new(file, &mut buffer), &mut matcher) else {
-            continue;
-        };
-        let name = file.rsplit('/').next().unwrap_or(file);
-        let name_bonus = pattern
-            .score(Utf32Str::new(name, &mut name_buffer), &mut matcher)
-            .map(|value| value / 2)
-            .unwrap_or(0);
-        let recent_bonus = recent_rank(file)
-            .map(|rank| 40u32.saturating_sub(rank as u32 * 2))
-            .unwrap_or(0);
-        let depth_penalty = file.matches('/').count() as u32;
-        scored.push(((score + name_bonus + recent_bonus).saturating_sub(depth_penalty), index));
-    }
+    let mut scored = score_paths(&entry.files, &pattern, recent);
     scored.sort_unstable_by(|left, right| {
         right
             .0
@@ -378,15 +498,261 @@ pub fn quick_open(project: &Path, query: &str, limit: usize, recent: &[String]) 
             .then_with(|| entry.files[left.1].len().cmp(&entry.files[right.1].len()))
     });
     scored.truncate(limit);
+    let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
+    let mut buffer = Vec::new();
     scored
         .into_iter()
         .map(|(score, index)| {
             let path = entry.files[index].clone();
-            let mut indices = Vec::new();
-            pattern.indices(Utf32Str::new(&path, &mut buffer), &mut matcher, &mut indices);
-            indices.sort_unstable();
-            indices.dedup();
-            QuickOpenHit { path, score, indices }
+            let indices = match_indices(&pattern, &mut matcher, &mut buffer, &path);
+            QuickOpenHit {
+                path,
+                score,
+                indices,
+            }
+        })
+        .collect()
+}
+
+/// Files and folders for `@` mentions. `folders_only` is the `@/` form and skips files.
+pub fn mention_search(
+    project: &Path,
+    query: &str,
+    folders_only: bool,
+    limit: usize,
+    recent: &[String],
+) -> Vec<MentionHit> {
+    let key = project_key(project);
+    let mut map = lock();
+    let Some(entry) = map.get_mut(&key) else {
+        return Vec::new();
+    };
+    ensure_folders(entry);
+    let files: Vec<String> = entry
+        .files
+        .iter()
+        .filter(|path| !crate::agent_ignore::is_blocked(project, path, false))
+        .cloned()
+        .collect();
+    let folders: Vec<String> = entry
+        .folders
+        .iter()
+        .filter(|path| !crate::agent_ignore::is_blocked(project, path, true))
+        .cloned()
+        .collect();
+    mention_hits(&files, &folders, query, folders_only, limit, recent)
+}
+
+struct Ranked<'a> {
+    score: u32,
+    path: &'a str,
+    folder: bool,
+}
+
+fn mention_hits(
+    files: &[String],
+    folders: &[String],
+    query: &str,
+    folders_only: bool,
+    limit: usize,
+    recent: &[String],
+) -> Vec<MentionHit> {
+    let limit = limit.clamp(1, 500);
+    let query = query.trim().trim_end_matches('/');
+    if query.is_empty() {
+        return if folders_only {
+            empty_folders(folders, recent, limit)
+        } else {
+            empty_mentions(files, folders, recent, limit)
+        };
+    }
+
+    let pattern = Pattern::parse(query, CaseMatching::Smart, Normalization::Smart);
+    let mut ranked = Vec::new();
+    if !folders_only {
+        for (score, index) in score_paths(files, &pattern, recent) {
+            ranked.push(Ranked {
+                score,
+                path: &files[index],
+                folder: false,
+            });
+        }
+    }
+    for (score, index) in score_paths(folders, &pattern, recent) {
+        ranked.push(Ranked {
+            score: score.saturating_add(folder_recent_bonus(&folders[index], recent)),
+            path: &folders[index],
+            folder: true,
+        });
+    }
+    ranked.sort_unstable_by(|left, right| {
+        right
+            .score
+            .cmp(&left.score)
+            .then_with(|| left.path.len().cmp(&right.path.len()))
+            .then_with(|| right.folder.cmp(&left.folder))
+    });
+    ranked.truncate(limit);
+    let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
+    let mut buffer = Vec::new();
+    ranked
+        .into_iter()
+        .map(|hit| MentionHit {
+            indices: match_indices(&pattern, &mut matcher, &mut buffer, hit.path),
+            path: hit.path.to_string(),
+            score: hit.score,
+            folder: hit.folder,
+        })
+        .collect()
+}
+
+fn empty_mentions(
+    files: &[String],
+    folders: &[String],
+    recent: &[String],
+    limit: usize,
+) -> Vec<MentionHit> {
+    let folder_slots = if folders.is_empty() || limit < 2 {
+        0
+    } else {
+        (limit / 3).max(1)
+    };
+    let mut hits = empty_files(files, recent, limit.saturating_sub(folder_slots));
+    let seeds: Vec<String> = hits.iter().map(|hit| hit.path.clone()).collect();
+    let mut folder_hits = parent_folder_hits(&seeds, folder_slots);
+    if folder_hits.len() < folder_slots {
+        for folder in ordered_folders(folders, recent) {
+            if folder_hits.len() >= folder_slots {
+                break;
+            }
+            if folder_hits
+                .iter()
+                .any(|hit| hit.path.eq_ignore_ascii_case(folder))
+            {
+                continue;
+            }
+            folder_hits.push(MentionHit {
+                path: folder.clone(),
+                score: 0,
+                indices: Vec::new(),
+                folder: true,
+            });
+        }
+    }
+    hits.extend(folder_hits);
+    if hits.len() < limit {
+        for file in files {
+            if hits.len() >= limit {
+                break;
+            }
+            if hits
+                .iter()
+                .any(|hit| !hit.folder && hit.path.eq_ignore_ascii_case(file))
+            {
+                continue;
+            }
+            hits.push(MentionHit {
+                path: file.clone(),
+                score: 0,
+                indices: Vec::new(),
+                folder: false,
+            });
+        }
+    }
+    hits.truncate(limit);
+    hits
+}
+
+fn empty_files(files: &[String], recent: &[String], limit: usize) -> Vec<MentionHit> {
+    let mut hits: Vec<MentionHit> = recent
+        .iter()
+        .filter(|path| files.iter().any(|file| file.eq_ignore_ascii_case(path)))
+        .take(limit)
+        .map(|path| MentionHit {
+            path: path.clone(),
+            score: 0,
+            indices: Vec::new(),
+            folder: false,
+        })
+        .collect();
+    for file in files {
+        if hits.len() >= limit {
+            break;
+        }
+        if hits.iter().any(|hit| hit.path.eq_ignore_ascii_case(file)) {
+            continue;
+        }
+        hits.push(MentionHit {
+            path: file.clone(),
+            score: 0,
+            indices: Vec::new(),
+            folder: false,
+        });
+    }
+    hits
+}
+
+fn parent_folder_hits(files: &[String], limit: usize) -> Vec<MentionHit> {
+    let mut hits = Vec::new();
+    for file in files {
+        let mut parent = file.as_str();
+        while let Some(slash) = parent.rfind('/') {
+            if hits.len() >= limit {
+                return hits;
+            }
+            parent = &parent[..slash];
+            if hits.iter().any(|hit| hit.path.eq_ignore_ascii_case(parent)) {
+                continue;
+            }
+            hits.push(MentionHit {
+                path: parent.to_string(),
+                score: 0,
+                indices: Vec::new(),
+                folder: true,
+            });
+        }
+    }
+    hits
+}
+
+fn ordered_folders<'a>(folders: &'a [String], recent: &[String]) -> Vec<&'a String> {
+    let mut order: Vec<&String> = folders.iter().collect();
+    order.sort_by(|left, right| {
+        let left_rank = recent
+            .iter()
+            .position(|item| path_inside(item, left))
+            .unwrap_or(usize::MAX);
+        let right_rank = recent
+            .iter()
+            .position(|item| path_inside(item, right))
+            .unwrap_or(usize::MAX);
+        // Nearest folder of a recent file first. Folders outside those files stay shallow-first.
+        let depth_key = |folder: &str, rank: usize| {
+            let depth = folder.matches('/').count();
+            if rank == usize::MAX {
+                depth
+            } else {
+                usize::MAX - depth
+            }
+        };
+        left_rank
+            .cmp(&right_rank)
+            .then(depth_key(left, left_rank).cmp(&depth_key(right, right_rank)))
+            .then(left.len().cmp(&right.len()))
+            .then(left.to_lowercase().cmp(&right.to_lowercase()))
+    });
+    order
+}
+
+fn empty_folders(folders: &[String], recent: &[String], limit: usize) -> Vec<MentionHit> {
+    ordered_folders(folders, recent)
+        .into_iter()
+        .take(limit)
+        .map(|path| MentionHit {
+            path: path.clone(),
+            score: 0,
+            indices: Vec::new(),
+            folder: true,
         })
         .collect()
 }
@@ -454,21 +820,35 @@ fn utf16_len(text: &str) -> u32 {
 }
 
 /// Builds a preview window around the first match. Byte ranges come from the matcher.
-fn make_hit(path: &str, line_number: u64, line: &str, byte_ranges: &[(usize, usize)]) -> Option<SearchHit> {
+fn make_hit(
+    path: &str,
+    line_number: u64,
+    line: &str,
+    byte_ranges: &[(usize, usize)],
+) -> Option<SearchHit> {
     let first = byte_ranges.first()?;
     let trimmed_end = line.trim_end_matches(['\r', '\n']).len();
     let line = &line[..trimmed_end];
     let column = utf16_len(&line[..first.0.min(line.len())]) + 1;
     let chars: Vec<(usize, char)> = line.char_indices().collect();
-    let first_char = chars.iter().position(|(offset, _)| *offset >= first.0).unwrap_or(chars.len());
+    let first_char = chars
+        .iter()
+        .position(|(offset, _)| *offset >= first.0)
+        .unwrap_or(chars.len());
     let start_char = if chars.len() > PREVIEW_CHARS {
         first_char.saturating_sub(PREVIEW_LEAD)
     } else {
         0
     };
     let end_char = (start_char + PREVIEW_CHARS).min(chars.len());
-    let start_byte = chars.get(start_char).map(|(offset, _)| *offset).unwrap_or(line.len());
-    let end_byte = chars.get(end_char).map(|(offset, _)| *offset).unwrap_or(line.len());
+    let start_byte = chars
+        .get(start_char)
+        .map(|(offset, _)| *offset)
+        .unwrap_or(line.len());
+    let end_byte = chars
+        .get(end_char)
+        .map(|(offset, _)| *offset)
+        .unwrap_or(line.len());
     let window = &line[start_byte..end_byte];
     let leading = window.len() - window.trim_start().len();
     let preview_start = start_byte + leading;
@@ -489,22 +869,31 @@ fn make_hit(path: &str, line_number: u64, line: &str, byte_ranges: &[(usize, usi
         path: path.to_string(),
         line: line_number,
         column,
-        preview: if start_char > 0 { format!("…{preview}") } else { preview },
+        preview: if start_char > 0 {
+            format!("…{preview}")
+        } else {
+            preview
+        },
         ranges: if start_char > 0 {
             shift_ranges(ranges, 1)
         } else {
             ranges
         },
+        project: String::new(),
     })
 }
 
 fn shift_ranges(ranges: Vec<[u32; 2]>, by: u32) -> Vec<[u32; 2]> {
-    ranges.into_iter().map(|[start, end]| [start + by, end + by]).collect()
+    ranges
+        .into_iter()
+        .map(|[start, end]| [start + by, end + by])
+        .collect()
 }
 
 struct HitSink<'a> {
     matcher: &'a RegexMatcher,
     path: &'a str,
+    project: &'a str,
     hits: Vec<SearchHit>,
     budget: &'a AtomicUsize,
     token: u64,
@@ -514,7 +903,7 @@ impl Sink for HitSink<'_> {
     type Error = std::io::Error;
 
     fn matched(&mut self, _searcher: &Searcher, mat: &SinkMatch<'_>) -> Result<bool, Self::Error> {
-        if SEARCH_TOKEN.load(Ordering::Relaxed) != self.token {
+        if !search_active(self.token) {
             return Ok(false);
         }
         let bytes = mat.bytes();
@@ -535,14 +924,137 @@ impl Sink for HitSink<'_> {
         if used >= MAX_SEARCH_MATCHES {
             return Ok(false);
         }
-        if let Some(hit) = make_hit(self.path, mat.line_number().unwrap_or(0), line, &ranges) {
+        if let Some(mut hit) = make_hit(self.path, mat.line_number().unwrap_or(0), line, &ranges) {
+            hit.project = self.project.to_string();
             self.hits.push(hit);
         }
         Ok(true)
     }
 }
 
-/// Searches file contents and streams `search-hit` batches. A newer search cancels this one.
+struct SearchAccum {
+    budget: AtomicUsize,
+    files: AtomicUsize,
+    pending: Mutex<Vec<SearchHit>>,
+}
+
+fn empty_summary(token: u64) -> SearchSummary {
+    SearchSummary {
+        token,
+        files: 0,
+        matches: 0,
+        truncated: false,
+        cancelled: false,
+    }
+}
+
+fn emit_hits(app: &AppHandle, token: u64, hits: Vec<SearchHit>) {
+    if !hits.is_empty() && search_active(token) {
+        let _ = app.emit("search-hit", SearchBatch { token, hits });
+    }
+}
+
+fn finish_search(app: &AppHandle, token: u64, accum: &SearchAccum) -> SearchSummary {
+    let rest = std::mem::take(
+        &mut *accum
+            .pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()),
+    );
+    emit_hits(app, token, rest);
+    let matches = accum.budget.load(Ordering::Relaxed).min(MAX_SEARCH_MATCHES);
+    SearchSummary {
+        token,
+        files: accum.files.load(Ordering::Relaxed),
+        matches,
+        truncated: accum.budget.load(Ordering::Relaxed) >= MAX_SEARCH_MATCHES,
+        cancelled: !search_active(token),
+    }
+}
+
+/// Walks one folder. `label` is written onto each hit when this search covers more than one project.
+fn search_folder(
+    app: &AppHandle,
+    project: &Path,
+    label: &str,
+    query: &str,
+    options: &SearchOptions,
+    token: u64,
+    accum: &SearchAccum,
+) -> Result<(), String> {
+    let root = project
+        .canonicalize()
+        .map_err(|error| format!("Could not open {}: {error}", project.display()))?;
+    let matcher = build_matcher(query, options)?;
+    let overrides = build_overrides(&root, options)?;
+    let label = label.to_string();
+
+    walker(&root, overrides).build_parallel().run(|| {
+        let matcher = &matcher;
+        let root = &root;
+        let label = &label;
+        let budget = &accum.budget;
+        let files = &accum.files;
+        let pending = &accum.pending;
+        let mut searcher = SearcherBuilder::new()
+            .binary_detection(BinaryDetection::quit(b'\x00'))
+            .line_number(true)
+            .build();
+        Box::new(move |entry| {
+            if !search_active(token) || budget.load(Ordering::Relaxed) >= MAX_SEARCH_MATCHES {
+                return WalkState::Quit;
+            }
+            let Ok(entry) = entry else {
+                return WalkState::Continue;
+            };
+            if !entry.file_type().is_some_and(|kind| kind.is_file()) {
+                return WalkState::Continue;
+            }
+            if entry
+                .metadata()
+                .map(|meta| meta.len() > MAX_SEARCH_FILE_BYTES)
+                .unwrap_or(true)
+            {
+                return WalkState::Continue;
+            }
+            let Some(relative) = relative_of(root, entry.path()) else {
+                return WalkState::Continue;
+            };
+            let mut sink = HitSink {
+                matcher,
+                path: &relative,
+                project: label,
+                hits: Vec::new(),
+                budget,
+                token,
+            };
+            if searcher
+                .search_path(matcher, entry.path(), &mut sink)
+                .is_err()
+                || sink.hits.is_empty()
+            {
+                return WalkState::Continue;
+            }
+            files.fetch_add(1, Ordering::Relaxed);
+            let ready = {
+                let mut queue = pending
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                queue.extend(sink.hits);
+                if queue.len() >= HIT_BATCH {
+                    std::mem::take(&mut *queue)
+                } else {
+                    Vec::new()
+                }
+            };
+            emit_hits(app, token, ready);
+            WalkState::Continue
+        })
+    });
+    Ok(())
+}
+
+/// Searches file contents and streams `search-hit` batches. Cancelling `token` stops this walk.
 pub fn search_text(
     app: &AppHandle,
     project: &Path,
@@ -550,106 +1062,90 @@ pub fn search_text(
     options: &SearchOptions,
     token: u64,
 ) -> Result<SearchSummary, String> {
-    SEARCH_TOKEN.store(token, Ordering::SeqCst);
+    search_begin(token);
     if query.is_empty() {
-        return Ok(SearchSummary {
+        search_end(token);
+        return Ok(empty_summary(token));
+    }
+    let accum = SearchAccum {
+        budget: AtomicUsize::new(0),
+        files: AtomicUsize::new(0),
+        pending: Mutex::new(Vec::new()),
+    };
+    if let Err(error) = search_folder(app, project, "", query, options, token, &accum) {
+        search_end(token);
+        return Err(error);
+    }
+    let summary = finish_search(app, token, &accum);
+    search_end(token);
+    Ok(summary)
+}
+
+/// Searches each saved project under one cancel token. A folder that cannot be opened is skipped.
+/// The command fails only when every folder fails, or the query itself is invalid.
+pub fn search_projects(
+    app: &AppHandle,
+    projects: &[String],
+    query: &str,
+    options: &SearchOptions,
+    token: u64,
+) -> Result<SearchSummary, String> {
+    search_begin(token);
+    if query.is_empty() {
+        search_end(token);
+        return Ok(empty_summary(token));
+    }
+    if projects.is_empty() {
+        search_end(token);
+        return Err("No projects to search.".into());
+    }
+    if let Err(error) = build_matcher(query, options) {
+        search_end(token);
+        return Err(error);
+    }
+    let accum = SearchAccum {
+        budget: AtomicUsize::new(0),
+        files: AtomicUsize::new(0),
+        pending: Mutex::new(Vec::new()),
+    };
+    let mut opened = 0usize;
+    let mut last_open_error = String::new();
+    for project in projects {
+        if !search_active(token) || accum.budget.load(Ordering::Relaxed) >= MAX_SEARCH_MATCHES {
+            break;
+        }
+        match search_folder(
+            app,
+            Path::new(project),
+            project,
+            query,
+            options,
             token,
-            files: 0,
-            matches: 0,
-            truncated: false,
-            cancelled: false,
+            &accum,
+        ) {
+            Ok(()) => opened += 1,
+            Err(error) if error.starts_with("Could not open ") => last_open_error = error,
+            Err(error) => {
+                search_end(token);
+                return Err(error);
+            }
+        }
+    }
+    if opened == 0 {
+        search_end(token);
+        return Err(if last_open_error.is_empty() {
+            "No projects to search.".into()
+        } else {
+            last_open_error
         });
     }
-    let root = project
-        .canonicalize()
-        .map_err(|error| format!("Could not open {}: {error}", project.display()))?;
-    let matcher = build_matcher(query, options)?;
-    let overrides = build_overrides(&root, options)?;
-    let ignore = {
-        let map = lock();
-        map.get(&project_key(project))
-            .map(|entry| entry.ignore.clone())
-            .unwrap_or_default()
-    };
-    let budget = AtomicUsize::new(0);
-    let files = AtomicUsize::new(0);
-    let pending: Mutex<Vec<SearchHit>> = Mutex::new(Vec::new());
-    let flush = |hits: Vec<SearchHit>| {
-        if !hits.is_empty() && SEARCH_TOKEN.load(Ordering::Relaxed) == token {
-            let _ = app.emit("search-hit", SearchBatch { token, hits });
-        }
-    };
-
-    walker(&root, Arc::new(ignore), overrides)
-        .build_parallel()
-        .run(|| {
-            let matcher = &matcher;
-            let root = &root;
-            let budget = &budget;
-            let files = &files;
-            let pending = &pending;
-            let flush = &flush;
-            let mut searcher = SearcherBuilder::new()
-                .binary_detection(BinaryDetection::quit(b'\x00'))
-                .line_number(true)
-                .build();
-            Box::new(move |entry| {
-                if SEARCH_TOKEN.load(Ordering::Relaxed) != token
-                    || budget.load(Ordering::Relaxed) >= MAX_SEARCH_MATCHES
-                {
-                    return WalkState::Quit;
-                }
-                let Ok(entry) = entry else {
-                    return WalkState::Continue;
-                };
-                if !entry.file_type().is_some_and(|kind| kind.is_file()) {
-                    return WalkState::Continue;
-                }
-                if entry.metadata().map(|meta| meta.len() > MAX_SEARCH_FILE_BYTES).unwrap_or(true) {
-                    return WalkState::Continue;
-                }
-                let Some(relative) = relative_of(root, entry.path()) else {
-                    return WalkState::Continue;
-                };
-                let mut sink = HitSink {
-                    matcher,
-                    path: &relative,
-                    hits: Vec::new(),
-                    budget,
-                    token,
-                };
-                if searcher.search_path(matcher, entry.path(), &mut sink).is_err() || sink.hits.is_empty() {
-                    return WalkState::Continue;
-                }
-                files.fetch_add(1, Ordering::Relaxed);
-                let ready = {
-                    let mut queue = pending.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                    queue.extend(sink.hits);
-                    if queue.len() >= HIT_BATCH {
-                        std::mem::take(&mut *queue)
-                    } else {
-                        Vec::new()
-                    }
-                };
-                flush(ready);
-                WalkState::Continue
-            })
-        });
-
-    let rest = std::mem::take(&mut *pending.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
-    flush(rest);
-    let matches = budget.load(Ordering::Relaxed).min(MAX_SEARCH_MATCHES);
-    Ok(SearchSummary {
-        token,
-        files: files.load(Ordering::Relaxed),
-        matches,
-        truncated: budget.load(Ordering::Relaxed) >= MAX_SEARCH_MATCHES,
-        cancelled: SEARCH_TOKEN.load(Ordering::Relaxed) != token,
-    })
+    let summary = finish_search(app, token, &accum);
+    search_end(token);
+    Ok(summary)
 }
 
 pub fn cancel_search(token: u64) {
-    let _ = SEARCH_TOKEN.compare_exchange(token, 0, Ordering::SeqCst, Ordering::SeqCst);
+    search_end(token);
 }
 
 pub(crate) fn replace_regex(query: &str, options: &SearchOptions) -> Result<Regex, String> {
@@ -700,7 +1196,9 @@ pub fn replace_in_files(
             let next = if options.regex {
                 regex.replace_all(&file.text, replacement).into_owned()
             } else {
-                regex.replace_all(&file.text, regex::NoExpand(replacement)).into_owned()
+                regex
+                    .replace_all(&file.text, regex::NoExpand(replacement))
+                    .into_owned()
             };
             let written = crate::fs_edit::write_text_file(
                 project,
@@ -730,11 +1228,10 @@ pub fn replace_in_files(
 #[cfg(test)]
 mod tests {
     use super::{
-        SearchOptions, compile_ignore, make_hit, replace_in_files, replace_regex, walk_files,
-        widen_glob,
+        SearchOptions, folders_of, make_hit, mention_hits, replace_in_files, replace_regex,
+        walk_files, widen_glob,
     };
     use std::fs;
-    use std::sync::Arc;
 
     fn temp_project(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -749,7 +1246,7 @@ mod tests {
     }
 
     #[test]
-    fn the_walk_honors_gitignore_and_the_ignore_list() {
+    fn the_walk_honors_gitignore() {
         let project = temp_project("walk");
         fs::create_dir_all(project.join("src")).unwrap();
         fs::create_dir_all(project.join("node_modules/pkg")).unwrap();
@@ -763,16 +1260,95 @@ mod tests {
         fs::write(project.join("node_modules/pkg/index.js"), "x").unwrap();
         fs::write(project.join("vendor/lib.js"), "x").unwrap();
         fs::write(project.join(".github/ci.yml"), "x").unwrap();
-        let (files, truncated) = walk_files(&project, Arc::new(compile_ignore("^vendor$")));
+        let (files, truncated) = walk_files(&project);
         assert!(!truncated);
         assert!(files.contains(&"src/main.ts".to_string()), "{files:?}");
         assert!(files.contains(&".github/ci.yml".to_string()), "{files:?}");
         assert!(files.contains(&".gitignore".to_string()), "{files:?}");
-        assert!(!files.iter().any(|file| file.starts_with("build/")), "{files:?}");
-        assert!(!files.iter().any(|file| file.ends_with(".log")), "{files:?}");
-        assert!(!files.iter().any(|file| file.contains("node_modules")), "{files:?}");
-        assert!(!files.iter().any(|file| file.starts_with("vendor/")), "{files:?}");
+        assert!(
+            files.iter().any(|file| file.starts_with("vendor/")),
+            "{files:?}"
+        );
+        assert!(
+            !files.iter().any(|file| file.starts_with("build/")),
+            "{files:?}"
+        );
+        assert!(
+            !files.iter().any(|file| file.ends_with(".log")),
+            "{files:?}"
+        );
+        assert!(
+            !files.iter().any(|file| file.contains("node_modules")),
+            "{files:?}"
+        );
         let _ = fs::remove_dir_all(&project);
+    }
+
+    #[test]
+    fn mentions_include_folders_and_can_search_only_folders() {
+        let files = vec![
+            "src/search.ts".to_string(),
+            "src/search/index.ts".to_string(),
+            "src/components/SearchBox.tsx".to_string(),
+            "docs/guide.md".to_string(),
+            "README.md".to_string(),
+        ];
+        let folders = folders_of(&files);
+        assert_eq!(
+            folders,
+            vec![
+                "docs".to_string(),
+                "src".to_string(),
+                "src/components".to_string(),
+                "src/search".to_string(),
+            ]
+        );
+
+        let mixed = mention_hits(&files, &folders, "search", false, 12, &[]);
+        assert!(
+            mixed
+                .iter()
+                .any(|hit| hit.folder && hit.path == "src/search"),
+            "{mixed:?}"
+        );
+        assert!(
+            mixed.iter().any(|hit| !hit.folder
+                && (hit.path == "src/search.ts" || hit.path == "src/search/index.ts")),
+            "{mixed:?}"
+        );
+        let components = mention_hits(&files, &folders, "components", false, 12, &[]);
+        assert!(
+            components
+                .iter()
+                .any(|hit| hit.folder && hit.path == "src/components"),
+            "{components:?}"
+        );
+        assert!(components.iter().any(|hit| !hit.folder), "{components:?}");
+
+        let only = mention_hits(&files, &folders, "search/", true, 12, &[]);
+        assert!(!only.is_empty());
+        assert!(only.iter().all(|hit| hit.folder), "{only:?}");
+        assert!(only.iter().any(|hit| hit.path == "src/search"), "{only:?}");
+
+        let named = mention_hits(&files, &folders, "SearchBox", false, 8, &[]);
+        assert_eq!(
+            named.first().map(|hit| hit.path.as_str()),
+            Some("src/components/SearchBox.tsx")
+        );
+
+        let empty_dirs = mention_hits(
+            &files,
+            &folders,
+            "",
+            true,
+            8,
+            &["src/components/SearchBox.tsx".into()],
+        );
+        assert!(empty_dirs.iter().all(|hit| hit.folder), "{empty_dirs:?}");
+        assert_eq!(
+            empty_dirs.first().map(|hit| hit.path.as_str()),
+            Some("src/components")
+        );
     }
 
     #[test]
@@ -800,9 +1376,13 @@ mod tests {
         assert_eq!(regex.find_iter("cat concat cat").count(), 2);
         let project = temp_project("replace");
         fs::write(project.join("a.txt"), "price cat\r\ncat\r\n").unwrap();
-        let summary = replace_in_files(&project, "cat", "$1 dog", &options, &["a.txt".into()]).unwrap();
+        let summary =
+            replace_in_files(&project, "cat", "$1 dog", &options, &["a.txt".into()]).unwrap();
         assert_eq!(summary.replacements, 2);
-        assert_eq!(fs::read_to_string(project.join("a.txt")).unwrap(), "price $1 dog\r\n$1 dog\r\n");
+        assert_eq!(
+            fs::read_to_string(project.join("a.txt")).unwrap(),
+            "price $1 dog\r\n$1 dog\r\n"
+        );
         let _ = fs::remove_dir_all(&project);
     }
 }

@@ -19,6 +19,26 @@ export interface AgentSession {
   title: string | null;
 }
 
+/** Local queue-owner health. `running` includes acpx's JSON `alive`. */
+export type AgentProcessState = "running" | "idle" | "dead" | "no-session";
+
+export interface AgentProcessStatus {
+  state: AgentProcessState;
+  summary: string | null;
+  exitCode: number | null;
+  signal: string | null;
+  uptime: string | null;
+}
+
+/** An image or video sent with one agent prompt. */
+export interface AgentAttachment {
+  name: string;
+  mime: string;
+  kind: "image" | "video";
+  /** Absolute path. Images are read and embedded. Videos are linked. */
+  path: string;
+}
+
 export interface PromptRequest {
   turnId: string;
   project: string;
@@ -31,7 +51,10 @@ export interface PromptRequest {
   /** One-turn policy JSON for "Allow and retry". */
   policyOverride: string | null;
   model: string | null;
+  /** Reasoning effort. Empty uses the agent's own default. */
+  thinking: string | null;
   timeoutSecs: number;
+  attachments: AgentAttachment[];
 }
 
 export type TurnStatus = "done" | "error" | "usage" | "timeout" | "noSession" | "permissionDenied" | "cancelled";

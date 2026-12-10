@@ -1,0 +1,236 @@
+//! `<project>/.ce-ade/.agentignore` — gitignore rules for the agent.
+//!
+//! A missing file blocks nothing. Comments and blank lines are skipped.
+//! A line the gitignore parser rejects is skipped so one bad line does not
+//! drop the rest of the file.
+
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::SystemTime;
+
+use ignore::Match;
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
+
+const MAX_BYTES: usize = 256 * 1024;
+const MAX_LISTED: usize = 200;
+
+struct Cached {
+    key: String,
+    fingerprint: Option<(SystemTime, u64)>,
+    lines: Vec<String>,
+    set: Gitignore,
+}
+
+static CACHE: Mutex<Option<Cached>> = Mutex::new(None);
+
+fn cache_lock() -> std::sync::MutexGuard<'static, Option<Cached>> {
+    CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn project_key(root: &Path) -> String {
+    let text = root.to_string_lossy().replace('\\', "/");
+    let trimmed = text.trim_end_matches('/');
+    #[cfg(windows)]
+    {
+        trimmed.to_ascii_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        trimmed.to_string()
+    }
+}
+
+fn ignore_path(root: &Path) -> PathBuf {
+    root.join(".ce-ade").join(".agentignore")
+}
+
+fn fingerprint(path: &Path) -> Option<(SystemTime, u64)> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    Some((
+        meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+        meta.len(),
+    ))
+}
+
+fn read_rules(path: &Path) -> (Vec<String>, Gitignore, PathBuf) {
+    let root = path
+        .parent()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let mut builder = GitignoreBuilder::new(&root);
+    let mut lines = Vec::new();
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(_) => {
+            return (
+                lines,
+                builder.build().unwrap_or_else(|_| empty_set(&root)),
+                root,
+            );
+        }
+    };
+    let mut buf = vec![0_u8; MAX_BYTES];
+    let read = file.read(&mut buf).unwrap_or(0);
+    buf.truncate(read);
+    let text = String::from_utf8_lossy(&buf);
+    for line in text.lines() {
+        if builder.add_line(Some(path.to_path_buf()), line).is_err() {
+            continue;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        lines.push(trimmed.to_string());
+    }
+    let set = builder.build().unwrap_or_else(|_| empty_set(&root));
+    (lines, set, root)
+}
+
+fn empty_set(root: &Path) -> Gitignore {
+    GitignoreBuilder::new(root)
+        .build()
+        .unwrap_or_else(|_| GitignoreBuilder::new(".").build().expect("empty gitignore"))
+}
+
+fn load(root: &Path) -> (Vec<String>, Gitignore) {
+    let path = ignore_path(root);
+    let key = project_key(root);
+    let finger = fingerprint(&path);
+    {
+        let cache = cache_lock();
+        if let Some(cached) = cache.as_ref() {
+            if cached.key == key && cached.fingerprint == finger {
+                return (cached.lines.clone(), cached.set.clone());
+            }
+        }
+    }
+    let (lines, set, _) = if finger.is_some() {
+        read_rules(&path)
+    } else {
+        (Vec::new(), empty_set(root), root.to_path_buf())
+    };
+    let mut cache = cache_lock();
+    *cache = Some(Cached {
+        key,
+        fingerprint: finger,
+        lines: lines.clone(),
+        set: set.clone(),
+    });
+    (lines, set)
+}
+
+fn candidate(root: &Path, relative: &str) -> Option<PathBuf> {
+    let text = relative.replace('\\', "/");
+    let text = text.trim().trim_matches('/');
+    if text.is_empty()
+        || text
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
+    {
+        return None;
+    }
+    Some(root.join(text))
+}
+
+/// True when `relative` matches a rule in `.ce-ade/.agentignore`.
+pub fn is_blocked(root: &Path, relative: &str, is_dir: bool) -> bool {
+    let Some(path) = candidate(root, relative) else {
+        return relative.split(['/', '\\']).any(|part| part == "..");
+    };
+    let (_lines, set) = load(root);
+    matches!(
+        set.matched_path_or_any_parents(&path, is_dir),
+        Match::Ignore(_)
+    )
+}
+
+/// Why this path cannot be given to the agent, if it is blocked.
+pub fn block_reason(root: &Path, relative: &str) -> Option<String> {
+    let folder = relative.trim().replace('\\', "/").ends_with('/');
+    let relative = relative.trim().trim_matches(['/', '\\']);
+    if !is_blocked(root, relative, folder) {
+        return None;
+    }
+    let shown = relative.replace('\\', "/");
+    Some(format!("{shown} is blocked by .ce-ade/.agentignore."))
+}
+
+/// Puts the ignore rules ahead of the prompt. An empty file leaves the prompt unchanged.
+pub fn wrap_prompt(root: &Path, prompt: &str) -> String {
+    let (lines, _) = load(root);
+    if lines.is_empty() {
+        return prompt.to_string();
+    }
+    let mut listed = String::new();
+    for line in lines.iter().take(MAX_LISTED) {
+        listed.push_str(line);
+        listed.push('\n');
+    }
+    if lines.len() > MAX_LISTED {
+        listed.push_str("…\n");
+    }
+    format!(
+        "Paths matched by .ce-ade/.agentignore are blocked. Do not read, search, list, edit, or run commands that reveal them.\n{listed}\n{prompt}"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{block_reason, is_blocked, wrap_prompt};
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_project(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "ce-ade-agentignore-{name}-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(dir.join(".ce-ade")).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_missing_file_blocks_nothing() {
+        let root = temp_project("missing");
+        assert!(!is_blocked(&root, "secrets/key.pem", false));
+        assert_eq!(wrap_prompt(&root, "hello"), "hello");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rules_block_files_and_folders_and_honor_negation() {
+        let root = temp_project("rules");
+        fs::write(
+            root.join(".ce-ade").join(".agentignore"),
+            "# secrets\nsecrets/\n*.pem\n!public.pem\n\n[bad\n",
+        )
+        .unwrap();
+        assert!(is_blocked(&root, "secrets/key.txt", false));
+        assert!(is_blocked(&root, "secrets", true));
+        assert!(is_blocked(&root, "keys/id.pem", false));
+        assert!(!is_blocked(&root, "public.pem", false));
+        assert!(!is_blocked(&root, "src/main.ts", false));
+        assert_eq!(
+            block_reason(&root, "keys/id.pem").as_deref(),
+            Some("keys/id.pem is blocked by .ce-ade/.agentignore.")
+        );
+        let wrapped = wrap_prompt(&root, "look here");
+        assert!(wrapped.contains("secrets/"), "{wrapped}");
+        assert!(wrapped.contains("*.pem"), "{wrapped}");
+        assert!(wrapped.ends_with("look here"), "{wrapped}");
+        assert!(!wrapped.contains("# secrets"), "{wrapped}");
+        let _ = fs::remove_dir_all(&root);
+    }
+}

@@ -1,6 +1,7 @@
 import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  AgentModelGroup,
   AgentSettings,
   AiSettings,
   AiPrompts,
@@ -26,11 +27,9 @@ import type {
   GitSettings,
   GoBackPreview,
   LastCommit,
-  OpenAiModel,
   CreatedPullRequest,
   CreatePullRequestRequest,
   MergePullRequestRequest,
-  OpenInCommand,
   PublishOptions,
   PullRequestCounts,
   PullRequestDetail,
@@ -44,16 +43,11 @@ import type {
   RepoGraph,
   RepoSearchResult,
   RepoStatus,
-  SecurityCatalogItem,
-  SecurityCommand,
-  SecurityPlan,
-  SecuritySeverity,
   StashEntry,
   StashFile,
   StashFileView,
   StashKeepSource,
   StashPatch,
-  ThinkingMode,
   TreeNode,
   UndoSummary,
 } from "../../../types/git";
@@ -111,12 +105,15 @@ export function saveAppSettings(settings: {
   folderFontColor: boolean;
   folderFontColorUnique: boolean;
   folderIndicator: boolean;
-  defaultEditor: string;
-  menuEditors: string[];
-  openInCommands: OpenInCommand[];
+  explorerRowHeight: number;
+  explorerPadding: number;
+  explorerTextSize: number;
+  terminalFontSize: number;
+  terminalLineHeight: number;
+  statusBarTextSize: number;
+  statusBarGroupGap: number;
   selectedPrompt: number | null;
   prompts: AiPrompts;
-  folderIgnore: string;
 }) {
   return invoke<AppSettings>("save_app_settings", settings);
 }
@@ -143,12 +140,7 @@ export function patchAppSettings(patch: {
   agents?: AgentSettings;
   removedRepos?: string[];
   lastOpenedRepo?: string;
-  folderIgnore?: string;
-  securityDisabled?: string[];
-  securityMatchOnly?: boolean;
-  securitySeverity?: SecuritySeverity;
-  securityScriptDir?: string;
-  securityCommands?: SecurityCommand[];
+  keybindings?: Record<string, string>;
 }) {
   return invoke<void>("patch_app_settings", { patch });
 }
@@ -162,26 +154,16 @@ export function saveWorkspaceState(state: Record<string, unknown>) {
   return invoke<void>("save_workspace_state", { state });
 }
 
-export function openaiConfigured() {
-  return invoke<boolean>("openai_configured");
-}
-
 export function aiSettings() {
   return invoke<AiSettings>("ai_settings");
 }
 
-export function saveAiSettings(settings: {
-  key: string;
-  model: string;
-  thinking: ThinkingMode;
-  prompts: AiPrompts;
-  clearKey: boolean;
-}) {
+export function saveAiSettings(settings: { agent: string; prompts: AiPrompts }) {
   return invoke<void>("save_ai_settings", settings);
 }
 
-export function listOpenAiModels(key: string, include = "") {
-  return invoke<OpenAiModel[]>("list_openai_models", { key, include });
+export function listAgentModels(refresh = false) {
+  return invoke<AgentModelGroup[]>("list_agent_models", { refresh });
 }
 
 export function discoverRepos(root: string) {
@@ -291,42 +273,6 @@ export function searchDirectory(repo: string, query: string) {
 
 export function openInTerminal(path: string, command?: "gh auth login") {
   return invoke<void>("open_in_terminal", { path, command: command ?? null });
-}
-
-export function openSecurityScript(path: string, scriptId: string) {
-  return invoke<void>("open_security_script", { path, scriptId });
-}
-
-export function securityCatalog() {
-  return invoke<SecurityCatalogItem[]>("security_catalog");
-}
-
-export function securityPlan(path: string) {
-  return invoke<SecurityPlan>("security_plan", { path });
-}
-
-export function securityScriptText(scriptId: string) {
-  return invoke<string>("security_script_text", { scriptId });
-}
-
-export type SecurityTerminalSession = {
-  generation: number;
-};
-
-export function openSecurityTerminal(path: string, rows: number, cols: number) {
-  return invoke<SecurityTerminalSession>("security_terminal_open", { path, rows, cols });
-}
-
-export function writeSecurityTerminal(data: string) {
-  return invoke<void>("security_terminal_write", { data });
-}
-
-export function resizeSecurityTerminal(rows: number, cols: number) {
-  return invoke<void>("security_terminal_resize", { rows, cols });
-}
-
-export function closeSecurityTerminal(generation: number) {
-  return invoke<void>("security_terminal_close", { generation });
 }
 
 export function initRepo(path: string) {

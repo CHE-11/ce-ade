@@ -227,10 +227,25 @@ export interface OpenAiModel {
   price: string;
 }
 
+/** A model from the models.dev catalog. Prices are USD per million tokens. */
+export interface AgentModelQuote {
+  id: string;
+  name: string;
+  inputPerMillion: number;
+  outputPerMillion: number;
+}
+
+export interface AgentModelGroup {
+  agent: string;
+  models: AgentModelQuote[];
+}
+
 export type AiPrompts = [string, string, string];
 
 export interface AiSettings {
   configured: boolean;
+  /** Agent that writes commit messages and pull request text. */
+  agent: string;
   model: string;
   thinking: ThinkingMode;
   prompts: AiPrompts;
@@ -436,46 +451,6 @@ export interface AiCommitDraft {
   include: boolean;
 }
 
-export type SecuritySeverity = "low" | "medium" | "high" | "critical";
-
-/** A custom Open In entry. `command` is the command line; `{path}` is replaced with the folder or file. */
-export interface OpenInCommand {
-  id: string;
-  label: string;
-  command: string;
-}
-
-export interface SecurityCommand {
-  id: string;
-  label: string;
-  command: string;
-}
-
-export interface SecurityCatalogItem {
-  id: string;
-  group: string;
-  label: string;
-  honorsSeverity: boolean;
-}
-
-export type SecurityActionKind = "builtin" | "script" | "custom";
-
-export interface SecurityAction {
-  id: string;
-  group: string;
-  label: string;
-  command: string;
-  matched: boolean;
-  kind: SecurityActionKind;
-}
-
-export interface SecurityPlan {
-  manifests: string[];
-  actions: SecurityAction[];
-  matchOnly: boolean;
-  severity: SecuritySeverity;
-}
-
 /** A folder opened as a project. `id` stays the same when the project is renamed. */
 export interface Project {
   id: string;
@@ -523,6 +498,29 @@ export interface CustomAgent {
   argv: string[];
 }
 
+export type McpTransport = "stdio" | "http" | "sse";
+
+/** A name/value pair for an MCP environment variable or HTTP header. */
+export interface McpPair {
+  name: string;
+  value: string;
+}
+
+/** An MCP server the agent can call. Saved in ce-ade.json and passed to acpx. */
+export interface McpServer {
+  id: string;
+  name: string;
+  enabled: boolean;
+  transport: McpTransport;
+  /** Executable for a stdio server. */
+  command: string;
+  args: string[];
+  env: McpPair[];
+  /** Endpoint for an http or sse server. */
+  url: string;
+  headers: McpPair[];
+}
+
 export interface AgentSettings {
   defaultAgent: string;
   permissionMode: AgentPermissionMode;
@@ -532,7 +530,20 @@ export interface AgentSettings {
   timeoutSecs: number;
   /** Agent name to model id. A missing agent uses the adapter default. */
   models: Record<string, string>;
+  /** Agent name to default thinking level. A missing agent uses the adapter default. */
+  thinking: Record<string, ThinkingMode>;
+  /**
+   * Agents offered in the editor agent menu.
+   * `null` means every agent, which is what a settings file saved before this list means.
+   */
+  enabledAgents: string[] | null;
+  /**
+   * Agent names in menu order. Empty means the built-in order, which is what a settings file saved before this list means.
+   */
+  agentOrder: string[];
   customAgents: CustomAgent[];
+  /** MCP servers sent to the agent. An empty list leaves acpx's own MCP config alone. */
+  mcpServers: McpServer[];
 }
 
 export interface AppSettings {
@@ -564,25 +575,30 @@ export interface AppSettings {
   folderFontColorUnique: boolean;
   /** Draw a vertical line beside the children of an expanded folder. */
   folderIndicator: boolean;
-  defaultEditor: string;
-  menuEditors: string[];
-  /** Custom Open In entries, listed after the built-in editors and agents. */
-  openInCommands: OpenInCommand[];
+  /** Height of a file row in the explorer sidebar, in pixels. */
+  explorerRowHeight: number;
+  /** Horizontal inset of a file row in the explorer sidebar, in pixels. */
+  explorerPadding: number;
+  /** Text size of a file row in the explorer sidebar, in pixels. */
+  explorerTextSize: number;
+  /** Text size of the integrated terminal, in pixels. */
+  terminalFontSize: number;
+  /** Terminal line height as a percent of the font size. 100 is normal spacing. */
+  terminalLineHeight: number;
+  /** Text size of the bar along the bottom of the window, in pixels. */
+  statusBarTextSize: number;
+  /** Space between groups of items on the status bar, in pixels. */
+  statusBarGroupGap: number;
   model: string;
   thinking: ThinkingMode;
+  /** Agent that writes commit messages. Empty until one is saved, then the default agent is used. */
+  commitAgent: string;
   prompts: AiPrompts;
-  /** One regular expression per line. Matching folders are hidden in the repository tree. */
-  folderIgnore: string;
-  /** Built-in scanner ids that are turned off. An empty list leaves every scanner on. */
-  securityDisabled: string[];
-  /** Hide built-in scanners that do not match the selected repository. */
-  securityMatchOnly: boolean;
-  /** Severity passed to npm, pnpm, yarn, and Snyk. */
-  securitySeverity: SecuritySeverity;
-  /** Folder of extra PowerShell scripts. Empty hides that group. */
-  securityScriptDir: string;
-  /** Commands typed into the security terminal from the Custom group. */
-  securityCommands: SecurityCommand[];
+  /**
+   * Command id to shortcut override. An empty string removes the shortcut.
+   * A missing id uses the built-in shortcut.
+   */
+  keybindings: Record<string, string>;
 }
 
 export type GraphRefKind = "head" | "branch" | "remote" | "tag";

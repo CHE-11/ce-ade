@@ -1,14 +1,21 @@
+mod agent_ignore;
+mod agent_models;
+mod agent_rules;
 mod agents;
 mod ai;
 mod app_settings;
 mod batch;
+mod browser;
+mod browser_mcp;
 mod dev_feedback;
 mod editor;
 mod files;
 mod fs_edit;
 mod git;
 mod index;
-mod security;
+mod project_ade;
+mod task_bridge;
+mod tasks;
 mod terminal;
 mod update;
 mod watcher;
@@ -19,6 +26,9 @@ use std::sync::Arc;
 use tauri::Manager;
 
 use dev_feedback::{dev_feedback_probe, dev_feedback_push};
+
+pub use browser::MCP_FLAG as BROWSER_MCP_FLAG;
+pub use browser_mcp::serve as serve_browser_mcp;
 
 use batch::CommitRequest;
 use git::{RepoDiff, RepoStatus, TreeNode, refresh_status, repo_diff as read_repo_diff, status_of};
@@ -80,12 +90,15 @@ fn save_app_settings(
     folder_font_color: bool,
     folder_font_color_unique: bool,
     folder_indicator: bool,
-    default_editor: String,
-    menu_editors: Vec<String>,
-    open_in_commands: Option<Vec<app_settings::OpenInCommand>>,
+    explorer_row_height: u32,
+    explorer_padding: u32,
+    explorer_text_size: u32,
+    terminal_font_size: u32,
+    terminal_line_height: u32,
+    status_bar_text_size: u32,
+    status_bar_group_gap: u32,
     selected_prompt: Option<u8>,
     prompts: Vec<String>,
-    folder_ignore: String,
 ) -> Result<app_settings::AppSettings, String> {
     app_settings::save_app_settings(
         &app,
@@ -99,12 +112,15 @@ fn save_app_settings(
         folder_font_color,
         folder_font_color_unique,
         folder_indicator,
-        default_editor,
-        menu_editors,
-        open_in_commands.unwrap_or_default(),
+        explorer_row_height,
+        explorer_padding,
+        explorer_text_size,
+        terminal_font_size,
+        terminal_line_height,
+        status_bar_text_size,
+        status_bar_group_gap,
         selected_prompt,
         prompts,
-        folder_ignore,
     )
 }
 
@@ -135,7 +151,10 @@ fn patch_app_settings(
     app: tauri::AppHandle,
     patch: app_settings::AppSettingsPatch,
 ) -> Result<(), String> {
-    let custom_agents = patch.agents.as_ref().map(|agents| agents.custom_agents.clone());
+    let custom_agents = patch
+        .agents
+        .as_ref()
+        .map(|agents| agents.custom_agents.clone());
     app_settings::patch_app_settings(&app, patch)?;
     if let Some(custom) = custom_agents {
         agents::sync_custom_agents(&custom)?;
@@ -170,13 +189,15 @@ fn ai_settings(app: tauri::AppHandle) -> ai::AiSettings {
 #[tauri::command]
 fn save_ai_settings(
     app: tauri::AppHandle,
-    key: String,
-    model: String,
-    thinking: String,
+    agent: String,
     prompts: Vec<String>,
-    clear_key: bool,
 ) -> Result<(), String> {
-    ai::save_ai_settings(&app, key, model, thinking, prompts, clear_key)
+    ai::save_ai_settings(&app, agent, prompts)
+}
+
+#[tauri::command]
+async fn list_agent_models(refresh: bool) -> Result<Vec<agent_models::AgentModelGroup>, String> {
+    agent_models::list_agent_models(refresh).await
 }
 
 #[tauri::command]
@@ -501,16 +522,21 @@ async fn open_github_url(url: String) -> Result<(), String> {
         .map_err(|error| error.to_string())?
 }
 
-fn custom_open_in(app: &tauri::AppHandle, editor: &str) -> Result<Option<String>, String> {
-    if app_settings::is_open_in_id(editor) {
-        app_settings::open_in_command(app, editor).map(Some)
-    } else {
-        Ok(None)
-    }
+#[tauri::command]
+async fn open_in_editor(path: String, editor: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::editor::open_in_editor(Path::new(&path), &editor, None)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-async fn drag_folder(app: tauri::AppHandle, window: tauri::Window, path: String) -> Result<(), String> {
+async fn drag_folder(
+    app: tauri::AppHandle,
+    window: tauri::Window,
+    path: String,
+) -> Result<(), String> {
     let folder = std::path::PathBuf::from(path);
     if !folder.is_absolute() || !folder.is_dir() {
         return Err("The folder must be an existing absolute path".into());
@@ -527,32 +553,22 @@ async fn drag_folder(app: tauri::AppHandle, window: tauri::Window, path: String)
                 drag::DragItem::Files(vec![folder]),
                 drag::Image::Raw(include_bytes!("../icons/icon.png").to_vec()),
                 |_, _| {},
-                drag::Options { mode: drag::DragMode::Copy, ..Default::default() },
-            ).map_err(|e| e.to_string())
+                drag::Options {
+                    mode: drag::DragMode::Copy,
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| e.to_string())
         });
         let _ = tx.send(result);
-    }).map_err(|e| e.to_string())?;
+    })
+    .map_err(|e| e.to_string())?;
     rx.recv().map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-async fn open_in_editor(app: tauri::AppHandle, path: String, editor: String) -> Result<(), String> {
+async fn open_merge_in_editor(path: String, editor: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let custom = custom_open_in(&app, &editor)?;
-        crate::editor::open_in_editor(Path::new(&path), &editor, custom.as_deref())
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-
-#[tauri::command]
-async fn open_merge_in_editor(
-    app: tauri::AppHandle,
-    path: String,
-    editor: String,
-) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let custom = custom_open_in(&app, &editor)?;
         let repo = PathBuf::from(&path);
         let files = git::conflict_files(&repo)
             .into_iter()
@@ -560,7 +576,7 @@ async fn open_merge_in_editor(
             .filter(|file| file.is_file())
             .take(12)
             .collect::<Vec<_>>();
-        crate::editor::open_in_editor_with_files(&repo, &files, &editor, custom.as_deref())
+        crate::editor::open_in_editor_with_files(&repo, &files, &editor, None)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -749,89 +765,6 @@ async fn open_in_terminal(path: String, command: Option<String>) -> Result<(), S
 }
 
 #[tauri::command]
-async fn security_terminal_open(
-    app: tauri::AppHandle,
-    path: String,
-    rows: u16,
-    cols: u16,
-) -> Result<terminal::OpenedTerminal, String> {
-    tauri::async_runtime::spawn_blocking(move || terminal::open(app, Path::new(&path), rows, cols))
-        .await
-        .map_err(|error| error.to_string())?
-}
-
-#[tauri::command]
-async fn security_terminal_write(data: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || terminal::write(&data))
-        .await
-        .map_err(|error| error.to_string())?
-}
-
-#[tauri::command]
-async fn security_terminal_resize(rows: u16, cols: u16) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || terminal::resize(rows, cols))
-        .await
-        .map_err(|error| error.to_string())?
-}
-
-#[tauri::command]
-async fn security_terminal_close(generation: u64) {
-    tauri::async_runtime::spawn_blocking(move || terminal::close(generation))
-        .await
-        .ok();
-}
-
-#[tauri::command]
-fn security_catalog() -> Vec<security::CatalogItem> {
-    security::catalog()
-}
-
-#[tauri::command]
-async fn security_plan(
-    app: tauri::AppHandle,
-    path: String,
-) -> Result<security::SecurityPlan, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let settings = app_settings::app_settings(&app)?;
-        security::plan(
-            Path::new(&path),
-            &security::SecurityPrefs::from_settings(&settings),
-        )
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-
-#[tauri::command]
-async fn security_script_text(app: tauri::AppHandle, script_id: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let settings = app_settings::app_settings(&app)?;
-        files::security_script_body(Path::new(&settings.security_script_dir), &script_id)
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-
-#[tauri::command]
-async fn open_security_script(
-    app: tauri::AppHandle,
-    path: String,
-    script_id: String,
-) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let settings = app_settings::app_settings(&app)?;
-        let line = security::terminal_line(
-            Path::new(&path),
-            &script_id,
-            &security::SecurityPrefs::from_settings(&settings),
-        )?;
-        terminal::run_line(Path::new(&path), &line)
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-
-#[tauri::command]
 async fn reveal_in_explorer(path: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || files::reveal_path(Path::new(&path)))
         .await
@@ -857,7 +790,11 @@ async fn blocking<T: Send + 'static>(
 }
 
 #[tauri::command]
-async fn head_file(repo: String, path: String, previous_path: Option<String>) -> Result<git::HeadFile, String> {
+async fn head_file(
+    repo: String,
+    path: String,
+    previous_path: Option<String>,
+) -> Result<git::HeadFile, String> {
     spawn_git(move || git::head_file(Path::new(&repo), &path, previous_path.as_deref())).await?
 }
 
@@ -876,7 +813,14 @@ async fn write_text_file(
     expected_mtime_ms: Option<u64>,
 ) -> Result<fs_edit::WriteResult, String> {
     blocking(move || {
-        fs_edit::write_text_file(Path::new(&project), &path, &text, &encoding, &eol, expected_mtime_ms)
+        fs_edit::write_text_file(
+            Path::new(&project),
+            &path,
+            &text,
+            &encoding,
+            &eol,
+            expected_mtime_ms,
+        )
     })
     .await
 }
@@ -902,7 +846,11 @@ async fn create_folder(project: String, path: String) -> Result<fs_edit::FileSta
 }
 
 #[tauri::command]
-async fn rename_project_path(project: String, from: String, to: String) -> Result<fs_edit::FileStat, String> {
+async fn rename_project_path(
+    project: String,
+    from: String,
+    to: String,
+) -> Result<fs_edit::FileStat, String> {
     blocking(move || fs_edit::rename_path(Path::new(&project), &from, &to)).await
 }
 
@@ -912,11 +860,11 @@ async fn delete_project_path(project: String, path: String) -> Result<(), String
 }
 
 #[tauri::command]
-async fn index_project(app: tauri::AppHandle, project: String) -> Result<index::IndexStatus, String> {
-    let folder_ignore = app_settings::app_settings(&app)
-        .map(|settings| settings.folder_ignore)
-        .unwrap_or_default();
-    blocking(move || index::index_project(&app, Path::new(&project), &folder_ignore)).await
+async fn index_project(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<index::IndexStatus, String> {
+    blocking(move || index::index_project(&app, Path::new(&project))).await
 }
 
 #[tauri::command]
@@ -931,7 +879,35 @@ async fn quick_open(
     limit: usize,
     recent: Vec<String>,
 ) -> Result<Vec<index::QuickOpenHit>, String> {
-    blocking(move || Ok(index::quick_open(Path::new(&project), &query, limit.clamp(1, 500), &recent))).await
+    blocking(move || {
+        Ok(index::quick_open(
+            Path::new(&project),
+            &query,
+            limit.clamp(1, 500),
+            &recent,
+        ))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn mention_search(
+    project: String,
+    query: String,
+    folders_only: bool,
+    limit: usize,
+    recent: Vec<String>,
+) -> Result<Vec<index::MentionHit>, String> {
+    blocking(move || {
+        Ok(index::mention_search(
+            Path::new(&project),
+            &query,
+            folders_only,
+            limit.clamp(1, 500),
+            &recent,
+        ))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -951,6 +927,17 @@ async fn search_text(
 }
 
 #[tauri::command]
+async fn search_projects(
+    app: tauri::AppHandle,
+    projects: Vec<String>,
+    query: String,
+    options: index::SearchOptions,
+    token: u64,
+) -> Result<index::SearchSummary, String> {
+    blocking(move || index::search_projects(&app, &projects, &query, &options, token)).await
+}
+
+#[tauri::command]
 fn cancel_search(token: u64) {
     index::cancel_search(token);
 }
@@ -963,7 +950,10 @@ async fn replace_in_files(
     options: index::SearchOptions,
     paths: Vec<String>,
 ) -> Result<index::ReplaceSummary, String> {
-    blocking(move || index::replace_in_files(Path::new(&project), &query, &replacement, &options, &paths)).await
+    blocking(move || {
+        index::replace_in_files(Path::new(&project), &query, &replacement, &options, &paths)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -988,8 +978,19 @@ async fn terminal_open(
     rows: u16,
     cols: u16,
     shell: Option<String>,
+    command: Option<String>,
 ) -> Result<terminal::TerminalInfo, String> {
-    blocking(move || terminal::open_session(app, Path::new(&cwd), rows, cols, shell.as_deref())).await
+    blocking(move || {
+        terminal::open_session(
+            app,
+            Path::new(&cwd),
+            rows,
+            cols,
+            shell.as_deref(),
+            command.as_deref(),
+        )
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1011,29 +1012,104 @@ async fn terminal_close(id: u64) -> Result<(), String> {
     .await
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectAdeResponse {
+    tasks: Vec<project_ade::ProjectTask>,
+    tasks_error: Option<String>,
+    tasks_file: bool,
+    mcp: Vec<project_ade::ProjectMcp>,
+    mcp_error: Option<String>,
+    mcp_file: bool,
+    ade_dir: bool,
+    runs: Vec<tasks::TaskSnapshot>,
+}
+
+#[tauri::command]
+async fn project_ade(project: String) -> Result<ProjectAdeResponse, String> {
+    blocking(move || {
+        let files = project_ade::load(&project)?;
+        Ok(ProjectAdeResponse {
+            tasks: files.tasks,
+            tasks_error: files.tasks_error,
+            tasks_file: files.tasks_file,
+            mcp: files.mcp,
+            mcp_error: files.mcp_error,
+            mcp_file: files.mcp_file,
+            ade_dir: files.ade_dir,
+            runs: tasks::snapshots(&project),
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn task_run(app: tauri::AppHandle, project: String, name: String) -> Result<(), String> {
+    blocking(move || tasks::run(app, &project, &name)).await
+}
+
+#[tauri::command]
+async fn task_stop(project: String, name: String) -> Result<(), String> {
+    blocking(move || tasks::stop(&project, &name)).await
+}
+
+#[tauri::command]
+async fn task_log(project: String, name: String) -> Result<Vec<String>, String> {
+    blocking(move || Ok(tasks::log_lines(&project, &name))).await
+}
+
 #[tauri::command]
 async fn agent_runtime_status() -> Result<agents::AgentRuntimeStatus, String> {
     blocking(|| Ok(agents::runtime_status())).await
 }
 
 #[tauri::command]
-async fn agent_sessions(project: String, agent: String) -> Result<Vec<agents::AgentSession>, String> {
+async fn agent_sessions(
+    project: String,
+    agent: String,
+) -> Result<Vec<agents::AgentSession>, String> {
     blocking(move || agents::sessions(&project, &agent)).await
 }
 
 #[tauri::command]
-async fn agent_session_ensure(project: String, agent: String, name: String) -> Result<agents::AgentSession, String> {
-    blocking(move || agents::ensure_session(&project, &agent, &name)).await
+async fn agent_session_ensure(
+    app: tauri::AppHandle,
+    project: String,
+    agent: String,
+    name: String,
+) -> Result<agents::AgentSession, String> {
+    blocking(move || agents::ensure_session(&app, &project, &agent, &name)).await
 }
 
 #[tauri::command]
-async fn agent_session_new(project: String, agent: String, name: String) -> Result<agents::AgentSession, String> {
-    blocking(move || agents::new_session(&project, &agent, &name)).await
+async fn agent_session_new(
+    app: tauri::AppHandle,
+    project: String,
+    agent: String,
+    name: String,
+) -> Result<agents::AgentSession, String> {
+    blocking(move || agents::new_session(&app, &project, &agent, &name)).await
 }
 
 #[tauri::command]
-async fn agent_session_close(project: String, agent: String, name: String) -> Result<(), String> {
-    blocking(move || agents::close_session(&project, &agent, &name)).await
+async fn agent_session_close(
+    app: tauri::AppHandle,
+    project: String,
+    agent: String,
+    name: String,
+) -> Result<(), String> {
+    blocking(move || agents::close_session(&app, &project, &agent, &name)).await
+}
+
+#[tauri::command]
+async fn agent_session_rename(
+    project: String,
+    agent: String,
+    name: String,
+    record_id: String,
+    title: String,
+) -> Result<(), String> {
+    blocking(move || agents::rename_session(&project, &agent, &name, &record_id, &title)).await
 }
 
 #[tauri::command]
@@ -1047,38 +1123,68 @@ async fn agent_session_history(
 }
 
 #[tauri::command]
-async fn agent_prompt(app: tauri::AppHandle, request: agents::PromptRequest) -> Result<agents::TurnResult, String> {
+async fn agent_path_blocked(project: String, path: String) -> Result<Option<String>, String> {
+    blocking(move || Ok(agent_ignore::block_reason(Path::new(&project), &path))).await
+}
+
+#[tauri::command]
+async fn save_agent_media(
+    name: String,
+    mime: String,
+    data_base64: String,
+) -> Result<agents::AgentAttachment, String> {
+    blocking(move || agents::save_media(&name, &mime, &data_base64)).await
+}
+
+#[tauri::command]
+async fn agent_prompt(
+    app: tauri::AppHandle,
+    request: agents::PromptRequest,
+) -> Result<agents::TurnResult, String> {
     blocking(move || agents::prompt(&app, request)).await
 }
 
 #[tauri::command]
-async fn agent_cancel(project: String, agent: String, session: String, turn_id: Option<String>) -> Result<(), String> {
-    blocking(move || agents::cancel(&project, &agent, &session, turn_id.as_deref())).await
+async fn agent_cancel(
+    app: tauri::AppHandle,
+    project: String,
+    agent: String,
+    session: String,
+    turn_id: Option<String>,
+) -> Result<(), String> {
+    blocking(move || agents::cancel(&app, &project, &agent, &session, turn_id.as_deref())).await
 }
 
 #[tauri::command]
 async fn agent_set_model(
+    app: tauri::AppHandle,
     project: String,
     agent: String,
     session: String,
     model: String,
 ) -> Result<serde_json::Value, String> {
-    blocking(move || agents::set_model(&project, &agent, &session, &model)).await
+    blocking(move || agents::set_model(&app, &project, &agent, &session, &model)).await
 }
 
 #[tauri::command]
 async fn agent_set_mode(
+    app: tauri::AppHandle,
     project: String,
     agent: String,
     session: String,
     mode: String,
 ) -> Result<serde_json::Value, String> {
-    blocking(move || agents::set_mode(&project, &agent, &session, &mode)).await
+    blocking(move || agents::set_mode(&app, &project, &agent, &session, &mode)).await
 }
 
 #[tauri::command]
-async fn agent_status(project: String, agent: String, session: String) -> Result<serde_json::Value, String> {
-    blocking(move || agents::status(&project, &agent, &session)).await
+async fn agent_status(
+    app: tauri::AppHandle,
+    project: String,
+    agent: String,
+    session: String,
+) -> Result<agents::AgentProcessStatus, String> {
+    blocking(move || agents::status(&app, &project, &agent, &session)).await
 }
 
 #[tauri::command]
@@ -1096,12 +1202,7 @@ async fn search_directory(repo: String, query: String) -> Result<files::DirSearc
 }
 
 #[tauri::command]
-async fn open_change(
-    app: tauri::AppHandle,
-    repo: String,
-    path: String,
-    mode: String,
-) -> Result<(), String> {
+async fn open_change(repo: String, path: String, mode: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let full = git::contained_path(Path::new(&repo), &path)?;
         match mode.as_str() {
@@ -1110,10 +1211,7 @@ async fn open_change(
             other if crate::editor::is_agent(other) => {
                 crate::editor::open_in_editor(Path::new(&repo), other, None)
             }
-            other => {
-                let custom = custom_open_in(&app, other)?;
-                crate::editor::open_file_in_editor(&full, other, custom.as_deref())
-            }
+            other => crate::editor::open_file_in_editor(&full, other, None),
         }
     })
     .await
@@ -1264,15 +1362,14 @@ fn separate_dev_instance(context: &mut tauri::Context<tauri::Wry>) {
     let (Some(roaming), Some(local)) = (roaming, local) else {
         return;
     };
-    config.app.app_directories_override = Some(AppDirectoriesOverride::Directories(
-        AppDirectoryOverrides {
+    config.app.app_directories_override =
+        Some(AppDirectoriesOverride::Directories(AppDirectoryOverrides {
             config: Some(roaming.join(RELEASE_ID)),
             data: Some(roaming.join(RELEASE_ID)),
             local_data: Some(local.join(RELEASE_ID)),
             cache: None,
             log: None,
-        },
-    ));
+        }));
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -1291,6 +1388,7 @@ pub fn run() {
             let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/icon.png"))?;
             #[cfg(debug_assertions)]
             let icon = dev_taskbar_icon(&icon);
+            browser::install(app.handle());
             if let Some(window) = app.get_webview_window("main") {
                 window.set_icon(icon)?;
                 // Windows debug builds already suffix the configured title in
@@ -1309,6 +1407,9 @@ pub fn run() {
             #[cfg(not(debug_assertions))]
             {
                 app.manage(Arc::new(dev_feedback::DevFeedback::disabled()));
+            }
+            if let Err(error) = task_bridge::start(app.handle().clone()) {
+                eprintln!("ce-ade tasks MCP did not start: {error}");
             }
             Ok(())
         })
@@ -1333,6 +1434,7 @@ pub fn run() {
             ai_settings,
             save_ai_settings,
             list_openai_models,
+            list_agent_models,
             discover_repos,
             repo_statuses,
             repo_diff,
@@ -1355,14 +1457,6 @@ pub fn run() {
             finish_merge,
             abort_merge,
             open_in_terminal,
-            security_terminal_open,
-            security_terminal_write,
-            security_terminal_resize,
-            security_terminal_close,
-            security_catalog,
-            security_plan,
-            security_script_text,
-            open_security_script,
             reveal_in_explorer,
             init_repo,
             clone_repo,
@@ -1421,8 +1515,10 @@ pub fn run() {
             index_project,
             index_status,
             quick_open,
+            mention_search,
             indexed_files,
             search_text,
+            search_projects,
             cancel_search,
             replace_in_files,
             watch_project,
@@ -1431,25 +1527,41 @@ pub fn run() {
             terminal_write,
             terminal_resize,
             terminal_close,
+            project_ade,
+            task_run,
+            task_stop,
+            task_log,
             agent_runtime_status,
             agent_sessions,
             agent_session_ensure,
             agent_session_new,
             agent_session_close,
+            agent_session_rename,
             agent_session_history,
+            agent_path_blocked,
+            save_agent_media,
             agent_prompt,
             agent_cancel,
             agent_set_model,
             agent_set_mode,
             agent_status,
             dev_feedback_probe,
-            dev_feedback_push
+            dev_feedback_push,
+            browser::browser_open,
+            browser::browser_layout,
+            browser::browser_navigate,
+            browser::browser_reload,
+            browser::browser_close,
+            browser::browser_reply,
+            browser::browser_open_external
         ])
         .build(context)
         .expect("error while building tauri application")
         .run(|_app, event| {
             if let tauri::RunEvent::Exit = event {
+                browser::shutdown();
                 agents::stop_all();
+                tasks::stop_all();
                 terminal::close_all();
                 #[cfg(debug_assertions)]
                 dev_feedback::clear_port_file();

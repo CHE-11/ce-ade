@@ -40,6 +40,7 @@ export function TerminalPanel({ project, visible, onError }: Props) {
             key={terminal.key}
             terminalKey={terminal.key}
             cwd={terminal.cwd}
+            command={terminal.command}
             visible={visible && terminal.project === owner && terminal.key === activeKey}
             focusNonce={focusNonce}
             clearNonce={clearNonce[terminal.key] ?? 0}

@@ -2,5 +2,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
+    if std::env::args().any(|arg| arg == ce_ade_lib::BROWSER_MCP_FLAG) {
+        ce_ade_lib::serve_browser_mcp();
+        return;
+    }
     ce_ade_lib::run()
 }

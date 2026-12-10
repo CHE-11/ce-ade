@@ -1,0 +1,206 @@
+﻿import { fileManagerLabel } from "@/lib/changes";
+import { cn } from "@/lib/cn";
+import { FolderSearch, Loader2, RefreshCcw, Trash2 } from "lucide-react";
+import type { ReactNode } from "react";
+import { Button } from "../Button";
+
+
+type AppSettingsTabProps = {
+  busy: boolean;
+  exePath: string;
+  version: string;
+  folder: string;
+  /** `~/.ce-ade`, used when `folder` is blank. */
+  defaultFolder: string;
+  warning: string | null;
+  error: string | null;
+  onFolderChange: (folder: string) => void;
+  onFolderCommit: () => void;
+  onBrowse: () => void;
+  onClearFolder: () => void;
+  onRevealExe: () => void;
+  onCheckForUpdates: () => void;
+  checkingUpdates: boolean;
+  onSubmit: () => void;
+};
+
+export function AppSettingsTab({
+  busy,
+  exePath,
+  version,
+  folder,
+  defaultFolder,
+  warning,
+  error,
+  onFolderChange,
+  onFolderCommit,
+  onBrowse,
+  onClearFolder,
+  onRevealExe,
+  onCheckForUpdates,
+  checkingUpdates,
+  onSubmit,
+}: AppSettingsTabProps) {
+  const activeFolder = folder.trim() || defaultFolder;
+  const settingsFile = settingsFilePath(activeFolder);
+  const revealLabel = fileManagerLabel();
+
+  return (
+    <>
+      <form
+        id="settings-panel-app"
+        role="tabpanel"
+        aria-labelledby="settings-tab-app"
+        className="mt-4 flex flex-col gap-3"
+        onSubmit={(event) => {
+          event.preventDefault();
+          onSubmit();
+        }}
+      >
+        <p id="app-settings-intro" className="text-sm leading-5 text-zinc-400">
+          Save stores the settings folder in ce-ade.json. Pick another folder to share the file, for example on a network
+          drive. Git settings stay in Git.
+        </p>
+
+        <section id="app-settings-application" className="flex min-w-0 items-center gap-3 rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2">
+          <span id="app-settings-exe-label" className="shrink-0 text-[11px] font-semibold tracking-wide text-zinc-500 uppercase">
+            Application
+          </span>
+          <p id="app-settings-exe" className="min-w-0 flex-1 truncate font-mono text-xs text-zinc-200 select-all" title={exePath}>
+            {exePath || "Looking up this application…"}
+          </p>
+          <Button
+            id="app-settings-exe-reveal"
+            type="button"
+            size="sm"
+            variant="outline"
+            className="shrink-0"
+            title={revealLabel}
+            disabled={busy || exePath.length === 0}
+            onClick={onRevealExe}
+          >
+            <FolderSearch id="app-settings-exe-reveal-icon" className="size-3.5" aria-hidden="true" />
+          </Button>
+          {version ? (
+            <p id="app-settings-version" className="shrink-0 text-xs text-zinc-400 tabular-nums" title={`ce-ade ${version}`}>
+              <span id="app-settings-version-label" className="text-zinc-500">
+                Version{" "}
+              </span>
+              <span id="app-settings-version-value" className="text-zinc-200">
+                {version}
+              </span>
+            </p>
+          ) : null}
+          <Button
+            id="app-settings-check-updates"
+            type="button"
+            size="sm"
+            variant="outline"
+            className={cn("shrink-0", checkingUpdates && "disabled:opacity-100")}
+            disabled={busy || checkingUpdates}
+            aria-busy={checkingUpdates}
+            onClick={onCheckForUpdates}
+          >
+            {checkingUpdates ? (
+              <Loader2 id="app-settings-check-updates-spinner" className="size-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <RefreshCcw id="app-settings-check-updates-icon" className="size-3.5" aria-hidden="true" />
+            )}
+            <span id="app-settings-check-updates-label">{checkingUpdates ? "Checking…" : "Check for updates"}</span>
+          </Button>
+        </section>
+
+        <SettingsSection
+          id="app-settings-location"
+          title="Settings folder"
+          hint={`Leave this blank to use ${defaultFolder || "the .ce-ade folder in your home folder"}. Clear the folder to stop using a shared file without deleting it.`}
+        >
+          <label id="app-settings-folder-label" htmlFor="app-settings-folder-input" className="mb-1 block text-xs font-medium text-zinc-400">
+            Folder
+          </label>
+          <div id="app-settings-folder-row" className="flex items-center gap-2">
+            <div id="app-settings-folder-field" className="relative min-w-0 flex-1">
+              <input
+                id="app-settings-folder-input"
+                value={folder}
+                onChange={(event) => onFolderChange(event.target.value)}
+                onBlur={(event) => {
+                  const next = event.relatedTarget;
+                  if (next instanceof HTMLElement && (next.id === "app-settings-browse" || next.id === "app-settings-clear")) {
+                    return;
+                  }
+                  onFolderCommit();
+                }}
+                autoComplete="off"
+                spellCheck={false}
+                disabled={busy}
+                placeholder={defaultFolder || "~/.ce-ade"}
+                className="h-8 w-full rounded-md border border-zinc-700 bg-zinc-950 pr-20 pl-3 font-mono text-sm text-zinc-100 outline-none focus:border-sky-500 disabled:opacity-50"
+              />
+              <Button
+                id="app-settings-clear"
+                type="button"
+                variant="ghost"
+                size="xs"
+                className="absolute top-1/2 right-1 -translate-y-1/2"
+                onClick={onClearFolder}
+                disabled={busy || folder.trim().length === 0}
+              >
+                <Trash2 id="app-settings-clear-icon" className="size-3.5" aria-hidden="true" />
+                <span id="app-settings-clear-label">Clear</span>
+              </Button>
+            </div>
+            <Button id="app-settings-browse" type="button" onClick={onBrowse} disabled={busy}>
+              <FolderSearch id="app-settings-browse-icon" className="size-3.5" aria-hidden="true" />
+              <span id="app-settings-browse-label">Browse</span>
+            </Button>
+          </div>
+          <p id="app-settings-folder-file" className="mt-2 truncate font-mono text-xs text-zinc-500" title={settingsFile || undefined}>
+            {settingsFile ? `Settings file: ${settingsFile}` : "Settings file: ~/.ce-ade/ce-ade.json"}
+          </p>
+        </SettingsSection>
+      </form>
+      {warning ? (
+        <p id="app-settings-warning" className="mt-3 text-sm text-amber-200" role="status">
+          {warning}
+        </p>
+      ) : null}
+      {error ? (
+        <p id="app-settings-error" className="mt-3 text-sm text-red-400" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </>
+  );
+}
+
+function SettingsSection({ id, title, hint, children }: { id: string; title: string; hint?: string; children: ReactNode }) {
+  return (
+    <section id={id} className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-3">
+      <h3 id={`${id}-heading`} className="text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">
+        {title}
+      </h3>
+      {hint ? (
+        <p id={`${id}-hint`} className="mt-1 text-xs leading-5 text-zinc-500">
+          {hint}
+        </p>
+      ) : null}
+      <div id={`${id}-body`} className="mt-3">
+        {children}
+      </div>
+    </section>
+  );
+}
+
+function settingsFilePath(folder: string) {
+  return settingsChildPath(folder, "ce-ade.json");
+}
+
+function settingsChildPath(folder: string, name: string) {
+  const trimmed = folder.trim().replace(/[\\/]+$/, "");
+  if (!trimmed) {
+    return "";
+  }
+  const separator = trimmed.includes("/") && !trimmed.includes("\\") ? "/" : "\\";
+  return `${trimmed}${separator}${name}`;
+}

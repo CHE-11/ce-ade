@@ -52,6 +52,14 @@
 /* Zinc dark is the default and matches Tailwind's palette. Shade numbers are roles: 950 is the page, 100 is primary text. */
 :root {
   color-scheme: dark;
+  --explorer-row-height: 22px;
+  --explorer-padding: 8px;
+  --explorer-text-size: 13px;
+  --explorer-indent: 12px;
+  --terminal-font-size: 13px;
+  --terminal-line-height: 1;
+  --status-bar-text-size: 11px;
+  --status-bar-group-gap: 0px;
   --app-zinc-50: oklch(98.5% 0 none);
   --app-zinc-100: oklch(96.7% 0.001 286.375);
   --app-zinc-200: oklch(92% 0.004 286.32);
@@ -587,6 +595,12 @@ textarea {
   background: color-mix(in oklch, var(--app-sky-400) 70%, transparent);
 }
 
+body.tab-dragging,
+body.tab-dragging * {
+  cursor: grabbing !important;
+  user-select: none !important;
+}
+
 body.resizing-columns,
 body.resizing-columns * {
   cursor: col-resize !important;
@@ -611,12 +625,46 @@ body.resizing-rows .monaco-editor {
   position: absolute;
   inset: 0 0 auto 0;
   height: 1px;
+  transform: scaleY(0.5);
+  transform-origin: top center;
   background: var(--app-zinc-600);
 }
 
 .editor-tabs-focused .editor-tab-active::before {
-  height: 2px;
   background: var(--app-sky-400);
+}
+
+/* The universal `scrollbar-width` / `scrollbar-color` draw the Windows bar and
+   ignore ::-webkit-scrollbar. Reset both so this row can be a real hairline. */
+.editor-tabs-scroll {
+  scrollbar-width: auto;
+  scrollbar-color: auto;
+}
+
+.editor-tabs-scroll::-webkit-scrollbar {
+  height: 2px;
+}
+
+.editor-tabs-scroll::-webkit-scrollbar-track,
+.editor-tabs-scroll::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+.editor-tabs-scroll::-webkit-scrollbar-thumb {
+  background-color: color-mix(in oklch, var(--app-zinc-500) 70%, transparent);
+  border: none;
+  border-radius: 0;
+  background-clip: border-box;
+}
+
+.editor-tabs-scroll:hover::-webkit-scrollbar-thumb {
+  background-color: color-mix(in oklch, var(--app-zinc-400) 85%, transparent);
+}
+
+.editor-tabs-scroll::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 .editor-tab-active::after {
@@ -633,6 +681,12 @@ body.resizing-rows .monaco-editor {
 
 .editor-tab-drop-after {
   box-shadow: inset -2px 0 0 var(--app-sky-400);
+}
+
+.editor-drop-zone {
+  border: 1px solid color-mix(in oklch, var(--app-sky-400) 80%, transparent);
+  background: color-mix(in oklch, var(--app-sky-400) 16%, transparent);
+  border-radius: 6px;
 }
 
 .git-gutter {

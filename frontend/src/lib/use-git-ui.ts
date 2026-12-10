@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
-import type { SettingsTab } from "../components/Dialogs/Settings/SettingsDialog";
 import { pullRequestAvailability } from "./pull-requests";
-import { useEditor } from "./stores/editor";
+import { useEditor, type DocsSection, type SettingsSection } from "./stores/editor";
 import { pathEquals } from "./tree";
 import type { useAppUpdate } from "./use-app-update";
 import type { useWorkspace } from "./use-workspace";
@@ -13,7 +12,6 @@ type Phase = "confirm" | "running" | "done";
 
 /** Dialog state for the Source Control features, shared by the side panel, editor tabs, and commands. */
 export function useGitUi(workspace: Workspace) {
-  const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
   const [createRepoOpen, setCreateRepoOpen] = useState(false);
   const [createGistOpen, setCreateGistOpen] = useState(false);
   const [cloneRepoOpen, setCloneRepoOpen] = useState(false);
@@ -54,6 +52,12 @@ export function useGitUi(workspace: Workspace) {
   const openGraph = (repo = activePath) => {
     if (repo) useEditor.getState().openGraph(repo);
   };
+  const openSettings = (section: SettingsSection) => {
+    useEditor.getState().openSettings(section);
+  };
+  const openDocs = (section: DocsSection) => {
+    useEditor.getState().openDocs(section);
+  };
   const openCreatePullRequest = () => {
     if (!busy && activePath && activePrs.canCreate) setCreatePrRepo(activePath);
   };
@@ -83,8 +87,6 @@ export function useGitUi(workspace: Workspace) {
 
   return {
     busy,
-    settingsTab,
-    setSettingsTab,
     createRepoOpen,
     setCreateRepoOpen,
     createGistOpen,
@@ -117,6 +119,8 @@ export function useGitUi(workspace: Workspace) {
     openMatchRemote,
     openPullRequests,
     openGraph,
+    openSettings,
+    openDocs,
     openCreatePullRequest,
     activePrs,
     activeOnGithub,

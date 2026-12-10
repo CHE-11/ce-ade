@@ -1,4 +1,4 @@
-import { ChevronDown } from "lucide-react";
+import { X} from "lucide-react";
 import type { BatchProgress } from "../../../../types/git";
 import { cn } from "../../lib/cn";
 import { useLayout, type BottomTab } from "../../lib/stores/layout";
@@ -57,7 +57,7 @@ export function BottomPanel({ project, visible, logs, onClearLogs, onError }: Pr
           onClick={() => useLayout.getState().update({ bottomOpen: false })}
           className="flex size-6 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
         >
-          <ChevronDown id="bottom-panel-close-icon" size={14} />
+          <X id="bottom-panel-close-icon" size={14} />
         </button>
       </div>
       <div id="bottom-panel-body" className="flex min-h-0 flex-1 flex-col">

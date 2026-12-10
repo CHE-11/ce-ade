@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::Mutex;
 
 use serde::Serialize;
@@ -18,8 +17,6 @@ const PROMPT_NAMES: [&str; 3] = ["prompt1", "prompt2", "prompt3"];
 static CREDENTIAL_LOCK: Mutex<()> = Mutex::new(());
 const DEFAULT_THINKING: &str = "low";
 const MISSING_KEY: &str = "Add an OpenAI API key in AI settings.";
-const MISSING_MODEL: &str = "Choose a model in AI settings.";
-const THINKING_MODES: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -33,6 +30,8 @@ pub struct OpenAiModel {
 #[serde(rename_all = "camelCase")]
 pub struct AiSettings {
     pub configured: bool,
+    /// Agent that writes commit messages. Falls back to the default agent.
+    pub agent: String,
     pub model: String,
     pub thinking: String,
     pub prompts: [String; 3],
@@ -53,8 +52,10 @@ pub fn openai_configured(app: &AppHandle) -> bool {
 }
 
 pub fn ai_settings(app: &AppHandle) -> AiSettings {
+    let agent = commit_agent_name(app);
     AiSettings {
-        configured: openai_configured(app),
+        configured: !agent.is_empty(),
+        agent,
         model: stored_string(app, MODEL_NAME)
             .or_else(|| std::env::var("OPENAI_MODEL").ok())
             .unwrap_or_default(),
@@ -63,36 +64,25 @@ pub fn ai_settings(app: &AppHandle) -> AiSettings {
     }
 }
 
+fn commit_agent_name(app: &AppHandle) -> String {
+    let saved = stored_string(app, "commitAgent")
+        .map(|value| crate::app_settings::normalize_commit_agent(&value))
+        .unwrap_or_default();
+    if !saved.is_empty() {
+        return saved;
+    }
+    crate::app_settings::app_settings(app)
+        .map(|settings| settings.agents.default_agent)
+        .unwrap_or_else(|_| "codex".to_string())
+}
+
 pub fn save_ai_settings(
     app: &AppHandle,
-    key: String,
-    model: String,
-    thinking: String,
+    agent: String,
     prompts: Vec<String>,
-    clear_key: bool,
 ) -> Result<(), String> {
-    with_credential_lock(|| store_key(app, &key, clear_key))?;
-
-    let model = model.trim();
-    let thinking = normalize_thinking(&thinking);
-    if crate::app_settings::write_shared_ai(app, model, &thinking, &prompts)? {
-        return Ok(());
-    }
-
-    let store = app.store(STORE_FILE).map_err(|error| error.to_string())?;
-    if !model.is_empty() {
-        store.set(MODEL_NAME, model);
-    }
-    store.set(THINKING_NAME, thinking);
-    for (index, name) in PROMPT_NAMES.iter().enumerate() {
-        let value = prompts.get(index).map(|item| item.trim()).unwrap_or("");
-        if value.is_empty() {
-            store.delete(*name);
-        } else {
-            store.set(*name, value);
-        }
-    }
-    store.save().map_err(|error| error.to_string())?;
+    let agent = crate::app_settings::normalize_commit_agent(&agent);
+    crate::app_settings::write_shared_ai(app, &agent, &prompts)?;
     Ok(())
 }
 
@@ -120,32 +110,28 @@ pub async fn generate_commit_message(
     path: String,
     prompt: String,
 ) -> Result<GeneratedCommit, String> {
-    let key = resolve_key(&app)?;
-    let settings = ai_settings(&app);
-    let model = if settings.model.trim().is_empty() {
-        return Err(MISSING_MODEL.into());
-    } else {
-        settings.model
-    };
-    let thinking = settings.thinking;
-    let path_buf = PathBuf::from(&path);
-    let context = tauri::async_runtime::spawn_blocking(move || collect_ai_context(&path_buf))
-        .await
-        .map_err(|error| error.to_string())??;
-    let name = std::path::Path::new(&path)
-        .file_name()
-        .map(|value| value.to_string_lossy().into_owned())
-        .unwrap_or(path);
-
-    let content = request_completion(
-        &key,
-        &model,
-        &thinking,
-        &system_prompt(prompt.trim()),
-        &commit_user_message(&name, &context),
-        1200,
-    )
-    .await?;
+    let runner = commit_runner(&app)?;
+    let repo = path.clone();
+    let name = repo_name(&path);
+    let content = tauri::async_runtime::spawn_blocking(move || {
+        let context = collect_ai_context(std::path::Path::new(&repo))?;
+        let message = format!(
+            "{}\n\n{}",
+            system_prompt(prompt.trim()),
+            commit_user_message(&name, &context)
+        );
+        crate::agents::ask(
+            &app,
+            &repo,
+            &runner.agent,
+            runner.model,
+            runner.thinking,
+            runner.timeout_secs,
+            &message,
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())??;
     split_commit(&content)
 }
 
@@ -156,31 +142,73 @@ pub async fn generate_pull_request_description(
     base: String,
     prompt: String,
 ) -> Result<GeneratedCommit, String> {
-    let key = resolve_key(&app)?;
-    let settings = ai_settings(&app);
-    if settings.model.trim().is_empty() {
-        return Err(MISSING_MODEL.into());
-    }
-    let path_buf = PathBuf::from(&path);
-    let context = tauri::async_runtime::spawn_blocking(move || {
-        collect_pull_request_context(&path_buf, &base)
+    let runner = commit_runner(&app)?;
+    let repo = path.clone();
+    let name = repo_name(&path);
+    let content = tauri::async_runtime::spawn_blocking(move || {
+        let context = collect_pull_request_context(std::path::Path::new(&repo), &base)?;
+        let message = format!(
+            "{}\n\nRepository: {name}\n\n{context}",
+            pull_request_system_prompt(&prompt)
+        );
+        crate::agents::ask(
+            &app,
+            &repo,
+            &runner.agent,
+            runner.model,
+            runner.thinking,
+            runner.timeout_secs,
+            &message,
+        )
     })
     .await
     .map_err(|error| error.to_string())??;
-    let name = std::path::Path::new(&path)
+    split_commit(&content)
+}
+
+struct CommitRunner {
+    agent: String,
+    model: Option<String>,
+    thinking: Option<String>,
+    timeout_secs: u32,
+}
+
+fn commit_runner(app: &AppHandle) -> Result<CommitRunner, String> {
+    let settings = crate::app_settings::app_settings(app)?;
+    let agent = commit_agent_name(app);
+    if agent.is_empty() {
+        return Err("Choose an agent in Git settings.".into());
+    }
+    let model = settings
+        .agents
+        .models
+        .get(&agent)
+        .cloned()
+        .filter(|value| !value.is_empty());
+    let thinking = settings
+        .agents
+        .thinking
+        .get(&agent)
+        .cloned()
+        .filter(|value| !value.is_empty());
+    let timeout_secs = if settings.agents.timeout_secs == 0 {
+        180
+    } else {
+        settings.agents.timeout_secs
+    };
+    Ok(CommitRunner {
+        agent,
+        model,
+        thinking,
+        timeout_secs,
+    })
+}
+
+fn repo_name(path: &str) -> String {
+    std::path::Path::new(path)
         .file_name()
         .map(|value| value.to_string_lossy().into_owned())
-        .unwrap_or(path);
-    let content = request_completion(
-        &key,
-        &settings.model,
-        &settings.thinking,
-        &pull_request_system_prompt(&prompt),
-        &format!("Repository: {name}\n\n{context}"),
-        2000,
-    )
-    .await?;
-    split_commit(&content)
+        .unwrap_or_else(|| path.to_string())
 }
 
 const PULL_REQUEST_PROMPT: &str = "You write GitHub pull request descriptions. Reply with the title on the first line, at most 72 characters, in plain words with no prefix such as `feat:`. After a blank line, write the body in GitHub markdown: a `## Summary` section of one to three sentences on what changed and why, then a `## Changes` section with short bullet points that group related files. Add a `## Testing` section only when the commits or diff show tests. The commit list is complete. A shortened diff is a sample. Do not invent details and do not wrap the reply in a code fence.";
@@ -194,65 +222,6 @@ fn pull_request_system_prompt(custom: &str) -> String {
             "{PULL_REQUEST_PROMPT}\n\nAlso follow this style guidance where it fits a pull request:\n{custom}"
         )
     }
-}
-
-async fn request_completion(
-    key: &str,
-    model: &str,
-    thinking: &str,
-    system: &str,
-    user: &str,
-    max_tokens: u32,
-) -> Result<String, String> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(90))
-        .build()
-        .map_err(|error| error.to_string())?;
-
-    let mut body = serde_json::json!({
-        "model": model,
-        "reasoning_effort": thinking,
-        "max_completion_tokens": max_tokens,
-        "messages": [
-            {
-                "role": "system",
-                "content": system
-            },
-            {
-                "role": "user",
-                "content": user
-            }
-        ]
-    });
-    if thinking == "none" {
-        body["temperature"] = serde_json::json!(0.2);
-    }
-
-    let response = client
-        .post("https://api.openai.com/v1/chat/completions")
-        .bearer_auth(key)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|error| format!("OpenAI request failed: {error}"))?;
-
-    let status = response.status();
-    let payload: serde_json::Value = response
-        .json()
-        .await
-        .map_err(|error| format!("OpenAI response was not JSON: {error}"))?;
-
-    if !status.is_success() {
-        let message = payload["error"]["message"]
-            .as_str()
-            .unwrap_or("OpenAI request failed");
-        return Err(format!("OpenAI ({status}): {message}"));
-    }
-
-    payload["choices"][0]["message"]["content"]
-        .as_str()
-        .map(str::to_string)
-        .ok_or_else(|| "OpenAI returned an empty reply".to_string())
 }
 
 fn resolve_key(app: &AppHandle) -> Result<String, String> {
@@ -275,23 +244,6 @@ fn load_stored_key(app: &AppHandle) -> Result<Option<String>, String> {
         }
         Ok(None)
     })
-}
-
-fn store_key(app: &AppHandle, key: &str, clear_key: bool) -> Result<(), String> {
-    if clear_key {
-        forget_plaintext_key(app)?;
-        return delete_credential();
-    }
-
-    let key = key.trim();
-    if !key.is_empty() {
-        write_credential(key)?;
-    } else if read_credential()?.is_none() {
-        if let Some(existing) = plaintext_key(app) {
-            write_credential(&existing)?;
-        }
-    }
-    forget_plaintext_key(app)
 }
 
 fn credential_entry() -> Result<keyring::Entry, String> {
@@ -318,13 +270,6 @@ fn write_credential(key: &str) -> Result<(), String> {
     credential_entry()?
         .set_password(key)
         .map_err(|error| credential_error("save", &error))
-}
-
-fn delete_credential() -> Result<(), String> {
-    match credential_entry()?.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(error) => Err(credential_error("remove", &error)),
-    }
 }
 
 fn credential_error(action: &str, error: &keyring::Error) -> String {
@@ -365,15 +310,6 @@ fn stored_string(app: &AppHandle, name: &str) -> Option<String> {
     let value = store.get(name)?;
     let text = value.as_str()?.trim().to_string();
     if text.is_empty() { None } else { Some(text) }
-}
-
-fn normalize_thinking(value: &str) -> String {
-    let value = value.trim();
-    if THINKING_MODES.contains(&value) {
-        value.to_string()
-    } else {
-        DEFAULT_THINKING.to_string()
-    }
 }
 
 async fn fetch_models(key: &str) -> Result<Vec<(String, i64)>, String> {
@@ -645,11 +581,11 @@ fn split_commit(raw: &str) -> Result<GeneratedCommit, String> {
         match lines.next() {
             Some(line) if line.trim().is_empty() => continue,
             Some(line) => break line.trim().to_string(),
-            None => return Err("OpenAI returned an empty commit message".into()),
+            None => return Err("The agent returned an empty commit message".into()),
         }
     };
     if subject.is_empty() {
-        return Err("OpenAI returned an empty commit message".into());
+        return Err("The agent returned an empty commit message".into());
     }
     let description = lines
         .skip_while(|line| line.trim().is_empty())

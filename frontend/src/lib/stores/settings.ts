@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import type { AgentSettings, AppSettings, EditorSettings } from "../../../../types/git";
 import { appSettings, patchAppSettings } from "../git-client";
+import { cleanKeybindings } from "../shortcuts";
 
 export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   fontFamily: "",
@@ -28,23 +29,30 @@ export const DEFAULT_AGENT_SETTINGS: AgentSettings = {
   policyJson: "",
   timeoutSecs: 0,
   models: {},
+  thinking: {},
+  enabledAgents: null,
+  agentOrder: [],
   customAgents: [],
+  mcpServers: [],
 };
 
 type SettingsStore = {
   settings: AppSettings | null;
   editor: EditorSettings;
   agents: AgentSettings;
+  keybindings: Record<string, string>;
   load: () => Promise<AppSettings>;
   apply: (settings: AppSettings) => void;
   saveEditor: (editor: EditorSettings) => Promise<void>;
   saveAgents: (agents: AgentSettings) => Promise<void>;
+  saveKeybindings: (keybindings: Record<string, string>) => Promise<void>;
 };
 
 export const useSettings = create<SettingsStore>((set, get) => ({
   settings: null,
   editor: DEFAULT_EDITOR_SETTINGS,
   agents: DEFAULT_AGENT_SETTINGS,
+  keybindings: {},
   load: async () => {
     const settings = await appSettings();
     get().apply(settings);
@@ -54,7 +62,17 @@ export const useSettings = create<SettingsStore>((set, get) => ({
     set({
       settings,
       editor: { ...DEFAULT_EDITOR_SETTINGS, ...settings.editor },
-      agents: { ...DEFAULT_AGENT_SETTINGS, ...settings.agents },
+      agents: {
+        ...DEFAULT_AGENT_SETTINGS,
+        ...settings.agents,
+        models: settings.agents.models ?? {},
+        thinking: settings.agents.thinking ?? {},
+        enabledAgents: Array.isArray(settings.agents.enabledAgents) ? settings.agents.enabledAgents : null,
+        agentOrder: Array.isArray(settings.agents.agentOrder) ? settings.agents.agentOrder : [],
+        customAgents: settings.agents.customAgents ?? [],
+        mcpServers: settings.agents.mcpServers ?? [],
+      },
+      keybindings: cleanKeybindings(settings.keybindings),
     });
   },
   saveEditor: async (editor) => {
@@ -65,6 +83,12 @@ export const useSettings = create<SettingsStore>((set, get) => ({
   saveAgents: async (agents) => {
     set({ agents });
     await patchAppSettings({ agents });
+    await get().load();
+  },
+  saveKeybindings: async (keybindings) => {
+    const next = cleanKeybindings(keybindings);
+    set({ keybindings: next });
+    await patchAppSettings({ keybindings: next });
     await get().load();
   },
 }));

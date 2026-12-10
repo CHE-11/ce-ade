@@ -1,11 +1,3 @@
-import type { OpenInCommand } from "../../../types/git";
-
-export const DEFAULT_EDITOR_KEY = "ce-ade.default-editor";
-export const MENU_EDITORS_KEY = "ce-ade.menu-editors";
-export const OPEN_IN_COMMANDS_KEY = "ce-ade.open-in-commands";
-export const MAX_OPEN_IN_COMMANDS = 20;
-export const OPEN_IN_PATH_TOKEN = "{path}";
-
 export const EDITORS = [
   { id: "default", label: "Default editor", group: "Editors" },
   { id: "code", label: "VS Code", group: "Editors" },
@@ -52,17 +44,7 @@ export type OpenTarget = "folder" | "file";
 export const DEFAULT_EDITOR_ID: EditorId = "default";
 export const DEFAULT_MENU_EDITORS: EditorId[] = ["default", "code", "cursor"];
 
-const EDITOR_GROUPS = [
-  { id: "editors", label: "Editors" },
-  { id: "workspaces", label: "Workspaces" },
-  { id: "agents", label: "Agents" },
-] as const;
-
 const CUSTOM_ID_PATTERN = /^custom-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-function isBuiltInEditorId(value: string): value is BuiltInEditorId {
-  return EDITORS.some((editor) => editor.id === value);
-}
 
 export function isCustomEditorId(value: string): value is CustomEditorId {
   return CUSTOM_ID_PATTERN.test(value);
@@ -77,56 +59,13 @@ export function isFolderOnlyId(value: string) {
   return EDITORS.some((editor) => editor.id === value && editor.group === "Workspaces") || isAgentId(value);
 }
 
-export function newOpenInCommand(): OpenInCommand {
-  return { id: `custom-${crypto.randomUUID()}`, label: "", command: "" };
-}
-
-export function customChoices(commands: readonly OpenInCommand[] = readOpenInCommands()): EditorChoice[] {
-  return commands
-    .filter((command) => isCustomEditorId(command.id))
-    .map((command) => ({ id: command.id as CustomEditorId, label: command.label.trim() || "Custom", group: "Custom" }));
-}
-
-function allChoices(commands: readonly OpenInCommand[]): EditorChoice[] {
-  return [...EDITORS, ...customChoices(commands)];
-}
-
-export function normalizeEditor(value: string | null | undefined, commands: readonly OpenInCommand[] = readOpenInCommands()): EditorId {
-  const id = value?.trim() ?? "";
-  if (isBuiltInEditorId(id) && !isFolderOnlyId(id)) {
-    return id;
-  }
-  if (isCustomEditorId(id) && commands.some((command) => command.id === id)) {
-    return id;
-  }
-  return DEFAULT_EDITOR_ID;
-}
-
-export function normalizeMenuEditors(
-  values: readonly string[] | null | undefined,
-  commands: readonly OpenInCommand[] = readOpenInCommands(),
-): EditorId[] {
-  const chosen = new Set((values ?? []).map((value) => value.trim()));
-  return allChoices(commands)
-    .filter((editor) => chosen.has(editor.id))
-    .map((editor) => editor.id);
-}
-
-export function editorById(id: string, commands: readonly OpenInCommand[] = readOpenInCommands()): EditorChoice {
-  return allChoices(commands).find((editor) => editor.id === id) ?? EDITORS[0];
-}
-
-export function editorGroups() {
-  return EDITOR_GROUPS.map((group) => ({
-    ...group,
-    editors: EDITORS.filter((editor) => editor.group === group.label),
-  }));
+export function editorById(id: string): EditorChoice {
+  return EDITORS.find((editor) => editor.id === id) ?? EDITORS[0];
 }
 
 export function editorsForMenu(selected: readonly string[] | null | undefined, target: OpenTarget = "folder") {
-  const commands = readOpenInCommands();
-  const enabled = new Set(normalizeMenuEditors(selected, commands));
-  return allChoices(commands).filter((editor) => enabled.has(editor.id) && (target === "folder" || !isFolderOnlyId(editor.id)));
+  const enabled = new Set((selected ?? DEFAULT_MENU_EDITORS).map((value) => value.trim()));
+  return EDITORS.filter((editor) => enabled.has(editor.id) && (target === "folder" || !isFolderOnlyId(editor.id)));
 }
 
 export function openInLabel(editor: Pick<EditorChoice, "id" | "label">) {
@@ -150,124 +89,4 @@ export function fileOpenMode(editor: EditorId): "editor" | Exclude<EditorId, "de
     return "editor";
   }
   return editor;
-}
-
-/** Matches the Rust rules so a list the backend keeps is the list the menus show. */
-export function normalizeOpenInCommands(values: readonly unknown[] | null | undefined): OpenInCommand[] {
-  const kept: OpenInCommand[] = [];
-  for (const value of values ?? []) {
-    if (kept.length >= MAX_OPEN_IN_COMMANDS || typeof value !== "object" || value === null) {
-      continue;
-    }
-    const { id, label, command } = value as Partial<Record<keyof OpenInCommand, unknown>>;
-    if (typeof id !== "string" || typeof label !== "string" || typeof command !== "string") {
-      continue;
-    }
-    const cleanId = id.trim();
-    const cleanLabel = label.trim();
-    const cleanCommand = command.trim();
-    if (
-      !isCustomEditorId(cleanId) ||
-      kept.some((item) => item.id === cleanId) ||
-      !cleanLabel ||
-      cleanLabel.length > 80 ||
-      !cleanCommand ||
-      cleanCommand.length > 2000 ||
-      /[\r\n\0]/.test(cleanCommand)
-    ) {
-      continue;
-    }
-    kept.push({ id: cleanId, label: cleanLabel, command: cleanCommand });
-  }
-  return kept;
-}
-
-export function openInCommandsError(commands: readonly OpenInCommand[]) {
-  if (commands.length > MAX_OPEN_IN_COMMANDS) {
-    return `Save up to ${MAX_OPEN_IN_COMMANDS} custom Open In entries.`;
-  }
-  for (const command of commands) {
-    const label = command.label.trim();
-    const body = command.command.trim();
-    if (!label || !body) {
-      return "Enter a name and an argument for each custom Open In entry.";
-    }
-    if (label.length > 80) {
-      return "Open In names are limited to 80 characters.";
-    }
-    if (body.length > 2000) {
-      return "Open In arguments are limited to 2000 characters.";
-    }
-    if (/[\r\n\0]/.test(body)) {
-      return "Each Open In argument must be a single line.";
-    }
-  }
-  return null;
-}
-
-export function readOpenInCommands(): OpenInCommand[] {
-  try {
-    const raw = localStorage.getItem(OPEN_IN_COMMANDS_KEY);
-    if (raw === null) {
-      return [];
-    }
-    const parsed: unknown = JSON.parse(raw);
-    return Array.isArray(parsed) ? normalizeOpenInCommands(parsed) : [];
-  } catch {
-    return [];
-  }
-}
-
-export function publishOpenInCommands(value: readonly OpenInCommand[] | null | undefined) {
-  const next = normalizeOpenInCommands(value ?? []);
-  try {
-    localStorage.setItem(OPEN_IN_COMMANDS_KEY, JSON.stringify(next));
-  } catch {
-    // Ignore quota and private-mode failures; the choice still applies for this session.
-  }
-  return next;
-}
-
-export function readDefaultEditor(): EditorId {
-  try {
-    return normalizeEditor(localStorage.getItem(DEFAULT_EDITOR_KEY));
-  } catch {
-    return DEFAULT_EDITOR_ID;
-  }
-}
-
-export function publishDefaultEditor(value: string | null | undefined) {
-  const next = normalizeEditor(value);
-  try {
-    localStorage.setItem(DEFAULT_EDITOR_KEY, next);
-  } catch {
-    // Ignore quota and private-mode failures; the choice still applies for this session.
-  }
-  return next;
-}
-
-export function readMenuEditors(): EditorId[] {
-  try {
-    const raw = localStorage.getItem(MENU_EDITORS_KEY);
-    if (raw === null) {
-      return [...DEFAULT_MENU_EDITORS];
-    }
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) {
-      return [...DEFAULT_MENU_EDITORS];
-    }
-    return normalizeMenuEditors(parsed.filter((item): item is string => typeof item === "string"));
-  } catch {
-    return [...DEFAULT_MENU_EDITORS];
-  }
-}
-
-export function publishMenuEditors(value: readonly string[] | null | undefined) {
-  const next = value == null ? [...DEFAULT_MENU_EDITORS] : normalizeMenuEditors(value);
-  try {
-    localStorage.setItem(MENU_EDITORS_KEY, JSON.stringify(next));
-  } catch {
-    // Ignore quota and private-mode failures; the choice still applies for this session.
-  }
-  return next;
 }

@@ -1,0 +1,413 @@
+import { ThemeId, ColorMode, COLOR_MODE_OPTIONS, THEMES, resolveMode, THEME_STYLESHEET_NAME } from "@/lib/appearance";
+import { cn } from "@/lib/cn";
+import {
+  ExplorerMetrics,
+  MAX_EXPLORER_PADDING,
+  MAX_EXPLORER_ROW_HEIGHT,
+  MAX_EXPLORER_TEXT_SIZE,
+  MIN_EXPLORER_PADDING,
+  MIN_EXPLORER_ROW_HEIGHT,
+  MIN_EXPLORER_TEXT_SIZE,
+} from "@/lib/explorer-metrics";
+import {
+  MAX_TERMINAL_FONT_SIZE,
+  MAX_TERMINAL_LINE_HEIGHT,
+  MIN_TERMINAL_FONT_SIZE,
+  MIN_TERMINAL_LINE_HEIGHT,
+  TERMINAL_LINE_HEIGHT_STEP,
+  TerminalMetrics,
+} from "@/lib/terminal-metrics";
+import {
+  MAX_STATUS_BAR_GROUP_GAP,
+  MAX_STATUS_BAR_TEXT_SIZE,
+  MIN_STATUS_BAR_GROUP_GAP,
+  MIN_STATUS_BAR_TEXT_SIZE,
+  StatusBarMetrics,
+} from "@/lib/status-bar-metrics";
+import { MIN_ZOOM, MAX_ZOOM, ZOOM_STEP } from "@/lib/zoom";
+import type { ReactNode } from "react";
+
+
+type AppearanceSettingsTabProps = {
+  busy: boolean;
+  folder: string;
+  /** `~/.ce-ade`, used when `folder` is blank. */
+  defaultFolder: string;
+  zoom: number;
+  theme: ThemeId;
+  colorMode: ColorMode;
+  explorer: ExplorerMetrics;
+  terminal: TerminalMetrics;
+  statusBar: StatusBarMetrics;
+  error: string | null;
+  onZoomChange: (zoom: number) => void;
+  onThemeChange: (theme: ThemeId) => void;
+  onColorModeChange: (colorMode: ColorMode) => void;
+  onExplorerChange: (patch: Partial<ExplorerMetrics>) => void;
+  onTerminalChange: (patch: Partial<TerminalMetrics>) => void;
+  onStatusBarChange: (patch: Partial<StatusBarMetrics>) => void;
+  onOpenEditorSettings: () => void;
+  onSubmit: () => void;
+};
+
+export function AppearanceSettingsTab({
+  busy,
+  folder,
+  defaultFolder,
+  zoom,
+  theme,
+  colorMode,
+  explorer,
+  terminal,
+  statusBar,
+  error,
+  onZoomChange,
+  onThemeChange,
+  onColorModeChange,
+  onExplorerChange,
+  onTerminalChange,
+  onStatusBarChange,
+  onOpenEditorSettings,
+  onSubmit,
+}: AppearanceSettingsTabProps) {
+  const activeFolder = folder.trim() || defaultFolder;
+  const themeStylesheet = themeStylesheetPath(activeFolder);
+
+  return (
+    <>
+      <form
+        id="settings-panel-appearance"
+        role="tabpanel"
+        aria-labelledby="settings-tab-appearance"
+        className="mt-4 flex flex-col gap-3"
+        onSubmit={(event) => {
+          event.preventDefault();
+          onSubmit();
+        }}
+      >
+        <p id="appearance-settings-intro" className="text-sm leading-5 text-zinc-400">
+          Text size, color mode, theme, the file explorer, the terminal, and the status bar apply as you change them.
+          Save keeps the choice in ce-ade.json.
+        </p>
+
+        <SettingsSection
+          id="appearance-settings-theme"
+          title="Theme"
+          hint="Color mode and theme apply as you change them. Save keeps the choice."
+        >
+          <div id="app-settings-mode-block">
+            <label id="app-settings-mode-label" className="mb-1 block text-xs font-medium text-zinc-400">
+              Color mode
+            </label>
+            <div id="app-settings-modes" className="flex overflow-hidden rounded-md border border-zinc-700" role="group" aria-labelledby="app-settings-mode-label">
+              {COLOR_MODE_OPTIONS.map((option) => {
+                const selected = colorMode === option.id;
+                return (
+                  <button
+                    id={`app-settings-mode-${option.id}`}
+                    key={option.id}
+                    type="button"
+                    aria-pressed={selected}
+                    disabled={busy}
+                    onClick={() => onColorModeChange(option.id)}
+                    className={cn(
+                      "h-8 flex-1 text-sm disabled:opacity-50",
+                      selected ? "bg-sky-600 text-white" : "bg-zinc-950 text-zinc-300 hover:bg-zinc-800",
+                    )}
+                  >
+                    <span id={`app-settings-mode-${option.id}-label`}>{option.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <p id="app-settings-mode-hint" className="mt-1 text-xs text-zinc-500">
+              Match system follows this computer's light or dark setting.
+            </p>
+          </div>
+
+          <div id="app-settings-themes" className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3" role="group" aria-labelledby="appearance-settings-theme-heading">
+            {THEMES.map((option) => {
+              const selected = theme === option.id;
+              const swatch = option.swatch[resolveMode(colorMode)];
+              return (
+                <button
+                  id={`app-settings-theme-${option.id}`}
+                  key={option.id}
+                  type="button"
+                  aria-pressed={selected}
+                  disabled={busy}
+                  onClick={() => onThemeChange(option.id)}
+                  className={cn(
+                    "flex items-center gap-2.5 rounded-md border px-2.5 py-1.5 text-left text-sm disabled:opacity-50",
+                    selected
+                      ? "border-sky-500 bg-zinc-800 text-zinc-100"
+                      : "border-zinc-700 bg-zinc-950 text-zinc-300 hover:bg-zinc-800",
+                  )}
+                >
+                  <span
+                    id={`app-settings-theme-${option.id}-swatch`}
+                    className="relative h-7 w-10 shrink-0 overflow-hidden rounded border border-zinc-600"
+                    style={{ background: swatch.background }}
+                    aria-hidden="true"
+                  >
+                    <span
+                      id={`app-settings-theme-${option.id}-swatch-surface`}
+                      className="absolute right-1 bottom-1 h-2.5 w-4 rounded-sm"
+                      style={{ background: swatch.surface }}
+                    />
+                    <span
+                      id={`app-settings-theme-${option.id}-swatch-accent`}
+                      className="absolute top-1 left-1 size-1.5 rounded-full"
+                      style={{ background: swatch.accent }}
+                    />
+                    <span
+                      id={`app-settings-theme-${option.id}-swatch-text`}
+                      className="absolute top-0.5 right-1 text-[8px] leading-none font-semibold"
+                      style={{ color: swatch.text }}
+                    >
+                      A
+                    </span>
+                  </span>
+                  <span id={`app-settings-theme-${option.id}-label`}>{option.label}</span>
+                </button>
+              );
+            })}
+          </div>
+          <p id="app-settings-theme-css-hint" className="mt-2 text-xs leading-5 text-zinc-500">
+            {themeStylesheet
+              ? `${themeStylesheet} is created when it is missing. The sample rules are commented out. ce-ade reads the file when it starts and when this window is focused.`
+              : `ce-ade adds ${THEME_STYLESHEET_NAME} to the settings folder, with the color overrides commented out.`}
+          </p>
+        </SettingsSection>
+
+        <SettingsSection
+          id="appearance-settings"
+          title="Appearance"
+          hint="Text size applies as you change it. Save keeps the choice."
+        >
+          <label id="app-settings-zoom-label" htmlFor="app-settings-zoom" className="mb-1 block text-xs font-medium text-zinc-400">
+            Text size
+          </label>
+          <div id="app-settings-zoom-row" className="flex items-center gap-3">
+            <input
+              id="app-settings-zoom"
+              type="range"
+              min={MIN_ZOOM}
+              max={MAX_ZOOM}
+              step={ZOOM_STEP}
+              value={zoom}
+              disabled={busy}
+              aria-valuemin={MIN_ZOOM}
+              aria-valuemax={MAX_ZOOM}
+              aria-valuenow={zoom}
+              onChange={(event) => onZoomChange(Number(event.target.value))}
+              className="w-full accent-sky-500 disabled:opacity-50"
+            />
+            <span id="app-settings-zoom-value" className="w-12 shrink-0 text-right text-sm text-zinc-200 tabular-nums">
+              {zoom}%
+            </span>
+          </div>
+          <p id="app-settings-zoom-hint" className="mt-1 text-xs text-zinc-500">
+            Ctrl plus and Ctrl minus change this while you work. The status bar shows the current size.
+          </p>
+        </SettingsSection>
+
+        <SettingsSection id="appearance-settings-editor" title="Editor">
+          <p id="appearance-settings-editor-text" className="text-sm leading-5 text-zinc-400">
+            Edit the Editor appearance settings in the{" "}
+            <button
+              id="appearance-settings-editor-link"
+              type="button"
+              disabled={busy}
+              onClick={onOpenEditorSettings}
+              className="text-sky-400 underline underline-offset-2 hover:text-sky-300 disabled:opacity-50"
+            >
+              Editor Settings
+            </button>
+            .
+          </p>
+        </SettingsSection>
+
+        <SettingsSection
+          id="appearance-settings-explorer"
+          title="File Explorer"
+          hint="Row height, padding, and text size apply to the sidebar file list as you change them."
+        >
+          <MetricSlider
+            id="explorer-row-height"
+            label="Row height"
+            value={explorer.rowHeight}
+            min={MIN_EXPLORER_ROW_HEIGHT}
+            max={MAX_EXPLORER_ROW_HEIGHT}
+            unit="px"
+            disabled={busy}
+            onChange={(rowHeight) => onExplorerChange({ rowHeight })}
+          />
+          <MetricSlider
+            id="explorer-padding"
+            label="Padding"
+            value={explorer.padding}
+            min={MIN_EXPLORER_PADDING}
+            max={MAX_EXPLORER_PADDING}
+            unit="px"
+            disabled={busy}
+            className="mt-4"
+            onChange={(padding) => onExplorerChange({ padding })}
+          />
+          <MetricSlider
+            id="explorer-text-size"
+            label="Text size"
+            value={explorer.textSize}
+            min={MIN_EXPLORER_TEXT_SIZE}
+            max={MAX_EXPLORER_TEXT_SIZE}
+            unit="px"
+            disabled={busy}
+            className="mt-4"
+            onChange={(textSize) => onExplorerChange({ textSize })}
+          />
+        </SettingsSection>
+
+        <SettingsSection
+          id="appearance-settings-terminal"
+          title="Terminal"
+          hint="Text size and line spacing apply to open terminals as you change them."
+        >
+          <MetricSlider
+            id="terminal-font-size"
+            label="Text size"
+            value={terminal.fontSize}
+            min={MIN_TERMINAL_FONT_SIZE}
+            max={MAX_TERMINAL_FONT_SIZE}
+            unit="px"
+            disabled={busy}
+            onChange={(fontSize) => onTerminalChange({ fontSize })}
+          />
+          <MetricSlider
+            id="terminal-line-height"
+            label="Line spacing"
+            value={terminal.lineHeight}
+            min={MIN_TERMINAL_LINE_HEIGHT}
+            max={MAX_TERMINAL_LINE_HEIGHT}
+            step={TERMINAL_LINE_HEIGHT_STEP}
+            unit="%"
+            disabled={busy}
+            className="mt-4"
+            onChange={(lineHeight) => onTerminalChange({ lineHeight })}
+          />
+        </SettingsSection>
+
+        <SettingsSection
+          id="appearance-settings-status-bar"
+          title="Status bar"
+          hint="Text size and the space between groups apply to the bar along the bottom of the window as you change them."
+        >
+          <MetricSlider
+            id="status-bar-text-size"
+            label="Text size"
+            value={statusBar.textSize}
+            min={MIN_STATUS_BAR_TEXT_SIZE}
+            max={MAX_STATUS_BAR_TEXT_SIZE}
+            unit="px"
+            disabled={busy}
+            onChange={(textSize) => onStatusBarChange({ textSize })}
+          />
+          <MetricSlider
+            id="status-bar-group-gap"
+            label="Group gap"
+            value={statusBar.groupGap}
+            min={MIN_STATUS_BAR_GROUP_GAP}
+            max={MAX_STATUS_BAR_GROUP_GAP}
+            unit="px"
+            disabled={busy}
+            className="mt-4"
+            onChange={(groupGap) => onStatusBarChange({ groupGap })}
+          />
+        </SettingsSection>
+      </form>
+      {error ? (
+        <p id="appearance-settings-error" className="mt-3 text-sm text-red-400" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </>
+  );
+}
+
+function MetricSlider({
+  id,
+  label,
+  value,
+  min,
+  max,
+  unit,
+  step = 1,
+  disabled,
+  className,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  unit: string;
+  step?: number;
+  disabled: boolean;
+  className?: string;
+  onChange: (value: number) => void;
+}) {
+  return (
+    <div id={`${id}-block`} className={className}>
+      <label id={`${id}-label`} htmlFor={id} className="mb-1 block text-xs font-medium text-zinc-400">
+        {label}
+      </label>
+      <div id={`${id}-row`} className="flex items-center gap-3">
+        <input
+          id={id}
+          type="range"
+          min={min}
+          max={max}
+          step={step}
+          value={value}
+          disabled={disabled}
+          aria-valuemin={min}
+          aria-valuemax={max}
+          aria-valuenow={value}
+          onChange={(event) => onChange(Number(event.target.value))}
+          className="w-full accent-sky-500 disabled:opacity-50"
+        />
+        <span id={`${id}-value`} className="w-12 shrink-0 text-right text-sm text-zinc-200 tabular-nums">
+          {value}
+          {unit}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+function SettingsSection({ id, title, hint, children }: { id: string; title: string; hint?: string; children: ReactNode }) {
+  return (
+    <section id={id} className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-3">
+      <h3 id={`${id}-heading`} className="text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">
+        {title}
+      </h3>
+      {hint ? (
+        <p id={`${id}-hint`} className="mt-1 text-xs leading-5 text-zinc-500">
+          {hint}
+        </p>
+      ) : null}
+      <div id={`${id}-body`} className="mt-3">
+        {children}
+      </div>
+    </section>
+  );
+}
+
+function themeStylesheetPath(folder: string) {
+  const trimmed = folder.trim().replace(/[\\/]+$/, "");
+  if (!trimmed) {
+    return "";
+  }
+  const separator = trimmed.includes("/") && !trimmed.includes("\\") ? "/" : "\\";
+  return `${trimmed}${separator}${THEME_STYLESHEET_NAME}`;
+}

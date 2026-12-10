@@ -153,7 +153,7 @@ export function CreatePullRequestDialog({ repoPath, status, headCommit, prompt, 
               variant="ghost"
               size="xs"
               disabled={locked || openaiReady === false}
-              title={openaiReady === false ? "Add an OpenAI key in AI settings to write this with AI" : `Write the title and description from the commits that are not on ${base}`}
+              title={openaiReady === false ? "Choose an agent in Git settings to write this with AI" : `Write the title and description from the commits that are not on ${base}`}
               onClick={() => void writeWithAi()}
             >
               {working === "ai" ? <Loader2 id="create-pr-ai-spinner" className="size-3.5 animate-spin" /> : <Sparkles id="create-pr-ai-icon" className="size-3.5" />}

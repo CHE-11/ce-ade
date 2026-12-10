@@ -1,6 +1,6 @@
-import { Brain, ChevronDown, ChevronRight, CircleCheck, CircleDashed, Clock, Loader2, RotateCcw, ShieldAlert, ShieldCheck, TriangleAlert } from "lucide-react";
+import { Brain, ChevronDown, ChevronRight, CircleCheck, CircleDashed, Clock, Film, Loader2, RotateCcw, ShieldAlert, ShieldCheck, TriangleAlert } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { AcpPlanEntry } from "../../../../types/agents";
+import type { AcpPlanEntry, AgentAttachment } from "../../../../types/agents";
 import { cn } from "../../lib/cn";
 import { TURN_LABELS, type SessionState, type TranscriptItem } from "../../lib/stores/agents";
 import { useEditor } from "../../lib/stores/editor";
@@ -14,8 +14,10 @@ type Props = {
   session: SessionState;
   project: string | null;
   logs: Record<string, { stream: string; line: string }[]>;
-  onRetry: (text: string, policyOverride: string | null, context: Extract<TranscriptItem, { kind: "user" }>["context"]) => void;
+  onRetry: (text: string, policyOverride: string | null, context: Extract<TranscriptItem, { kind: "user" }>["context"], media: AgentAttachment[]) => void;
   onOpenDiff: (path: string) => void;
+  /** Prefix so a docked chat and an editor chat can be mounted together. */
+  scope?: string;
 };
 
 function formatDuration(ms: number) {
@@ -71,7 +73,8 @@ function Plan({ id, entries }: { id: string; entries: AcpPlanEntry[] }) {
 }
 
 /** The conversation for one session. Follows new output while the user is scrolled to the bottom. */
-export function AgentTranscript({ session, project, logs, onRetry, onOpenDiff }: Props) {
+export function AgentTranscript({ session, project, logs, onRetry, onOpenDiff, scope = "" }: Props) {
+  const sid = (id: string) => (scope ? `${scope}-${id}` : id);
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
   const [expandedLogs, setExpandedLogs] = useState<Record<string, boolean>>({});
@@ -91,7 +94,7 @@ export function AgentTranscript({ session, project, logs, onRetry, onOpenDiff }:
 
   return (
     <div
-      id="agent-transcript"
+      id={sid("agent-transcript")}
       ref={scrollRef}
       onScroll={(event) => {
         const target = event.currentTarget;
@@ -100,16 +103,16 @@ export function AgentTranscript({ session, project, logs, onRetry, onOpenDiff }:
       className="min-h-0 flex-1 overflow-y-auto px-3 py-3"
     >
       {items.length === 0 && !session.running ? (
-        <div id="agent-transcript-empty" className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
-          <p id="agent-transcript-empty-title" className="text-sm font-medium text-zinc-300">
+        <div id={sid("agent-transcript-empty")} className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
+          <p id={sid("agent-transcript-empty-title")} className="text-sm font-medium text-zinc-300">
             Ask {session.agent} about this project
           </p>
-          <p id="agent-transcript-empty-copy" className="text-xs text-zinc-500">
-            Type @ to attach files, or press Ctrl+L in the editor to add a selection. The agent can read and edit files in this project.
+          <p id={sid("agent-transcript-empty-copy")} className="text-xs text-zinc-500">
+            Type @ to attach files, paste or drop an image or video, or / for plan, ask, and skills. Press Ctrl+L in the editor to add a selection. Rules in .ce-ade/rules.md are sent with every message. Paths in .ce-ade/.agentignore are hidden from the agent.
           </p>
         </div>
       ) : null}
-      <div id="agent-transcript-items" className="flex flex-col gap-3">
+      <div id={sid("agent-transcript-items")} className="flex flex-col gap-3">
         {items.map((item, index) => {
           const id = `agent-item-${item.id.replace(/[^\w-]/g, "_")}`;
           switch (item.kind) {
@@ -124,25 +127,46 @@ export function AgentTranscript({ session, project, logs, onRetry, onOpenDiff }:
             case "user":
               return (
                 <div id={id} key={item.id} className="flex max-w-[92%] flex-col gap-1 self-end">
-                  {item.context.length > 0 ? (
-                    <div id={`${id}-context`} className="flex flex-wrap justify-end gap-1">
-                      {item.context.map((context) => (
-                        <button
-                          id={`${id}-context-${context.id}`}
-                          key={context.id}
-                          type="button"
-                          onClick={() => useEditor.getState().openFile(context.path, { line: context.startLine ?? undefined, column: 1, preview: true })}
-                          className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10.5px] text-sky-300 hover:bg-zinc-700"
-                        >
-                          {context.path}
-                          {context.startLine ? `:${context.startLine}${context.endLine && context.endLine !== context.startLine ? `-${context.endLine}` : ""}` : ""}
-                        </button>
+                  {item.media.length > 0 ? (
+                    <div id={`${id}-media`} className="flex flex-wrap justify-end gap-1">
+                      {item.media.map((file, index) => (
+                        <span id={`${id}-media-${index}`} key={`${file.path}:${index}`} className="flex items-center gap-1 rounded bg-zinc-800 px-1.5 py-0.5 text-[10.5px] text-zinc-300" title={file.path}>
+                          {file.kind === "video" ? <Film id={`${id}-media-icon-${index}`} size={11} className="shrink-0 text-sky-300" /> : null}
+                          <span id={`${id}-media-name-${index}`} className="max-w-40 truncate font-mono">
+                            {file.name}
+                          </span>
+                        </span>
                       ))}
                     </div>
                   ) : null}
-                  <p id={`${id}-text`} className="rounded-lg rounded-br-sm bg-sky-600/20 px-3 py-2 text-[13px] whitespace-pre-wrap text-zinc-100">
-                    {item.text}
-                  </p>
+                  {item.context.length > 0 ? (
+                    <div id={`${id}-context`} className="flex flex-wrap justify-end gap-1">
+                      {item.context.map((context) => {
+                        const range = context.startLine ? `:${context.startLine}${context.endLine && context.endLine !== context.startLine ? `-${context.endLine}` : ""}` : "";
+                        const label = `${context.folder ? `${context.path.replace(/\/+$/, "")}/` : context.path}${range}`;
+                        return context.folder ? (
+                          <span id={`${id}-context-${context.id}`} key={context.id} className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10.5px] text-sky-300">
+                            {label}
+                          </span>
+                        ) : (
+                          <button
+                            id={`${id}-context-${context.id}`}
+                            key={context.id}
+                            type="button"
+                            onClick={() => useEditor.getState().openFile(context.path, { line: context.startLine ?? undefined, column: 1, preview: true })}
+                            className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10.5px] text-sky-300 hover:bg-zinc-700"
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : null}
+                  {item.text ? (
+                    <p id={`${id}-text`} className="rounded-lg rounded-br-sm bg-sky-600/20 px-3 py-2 text-[13px] whitespace-pre-wrap text-zinc-100">
+                      {item.text}
+                    </p>
+                  ) : null}
                 </div>
               );
             case "message":
@@ -189,12 +213,12 @@ export function AgentTranscript({ session, project, logs, onRetry, onOpenDiff }:
                       </p>
                       <div id={`${id}-actions`} className="mt-2 flex flex-wrap gap-1.5">
                         {result.status === "permissionDenied" ? (
-                          <Button id={`${id}-allow`} size="xs" variant="primary" onClick={() => onRetry(item.prompt, ALLOW_ALL_POLICY, item.context)}>
+                          <Button id={`${id}-allow`} size="xs" variant="primary" onClick={() => onRetry(item.prompt, ALLOW_ALL_POLICY, item.context, item.media)}>
                             <ShieldCheck id={`${id}-allow-icon`} size={12} />
                             Allow and retry
                           </Button>
                         ) : null}
-                        <Button id={`${id}-retry`} size="xs" onClick={() => onRetry(item.prompt, null, item.context)}>
+                        <Button id={`${id}-retry`} size="xs" onClick={() => onRetry(item.prompt, null, item.context, item.media)}>
                           <RotateCcw id={`${id}-retry-icon`} size={12} />
                           Retry
                         </Button>
@@ -219,9 +243,9 @@ export function AgentTranscript({ session, project, logs, onRetry, onOpenDiff }:
           }
         })}
         {session.running ? (
-          <div id="agent-working" className="flex items-center gap-2 text-xs text-violet-300">
-            <Loader2 id="agent-working-icon" size={12} className="animate-spin" />
-            <span id="agent-working-label">{session.running.cancelling ? "Cancelling…" : `${session.agent} is working…`}</span>
+          <div id={sid("agent-working")} className="flex items-center gap-2 text-xs text-violet-300">
+            <Loader2 id={sid("agent-working-icon")} size={12} className="animate-spin" />
+            <span id={sid("agent-working-label")}>{session.running.cancelling ? "Cancelling…" : `${session.agent} is working…`}</span>
           </div>
         ) : null}
       </div>

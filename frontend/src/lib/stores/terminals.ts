@@ -10,6 +10,16 @@ export type TerminalTab = {
   shell: string;
   id: number;
   exited: boolean;
+  /** Run this command when the shell starts. Empty for an interactive shell. */
+  command: string;
+  /** Task name when this terminal was opened for a task. */
+  task: string;
+};
+
+type TerminalOptions = {
+  title?: string;
+  command?: string;
+  task?: string;
 };
 
 type TerminalStore = {
@@ -17,7 +27,7 @@ type TerminalStore = {
   active: Record<string, string>;
   focusNonce: number;
   clearNonce: Record<string, number>;
-  add: (project: string, cwd?: string) => string;
+  add: (project: string, cwd?: string, options?: TerminalOptions) => string;
   remove: (key: string) => void;
   activate: (project: string, key: string) => void;
   opened: (key: string, id: number, shell: string) => void;
@@ -31,7 +41,7 @@ export const useTerminals = create<TerminalStore>((set, get) => ({
   active: {},
   focusNonce: 0,
   clearNonce: {},
-  add: (project, cwd) => {
+  add: (project, cwd, options) => {
     const owner = projectKey(project);
     const key = newId("term");
     const count = get().terminals.filter((terminal) => terminal.project === owner).length;
@@ -40,10 +50,12 @@ export const useTerminals = create<TerminalStore>((set, get) => ({
       key,
       project: owner,
       cwd: directory,
-      title: count === 0 && !cwd ? "Terminal" : fileName(directory) || "Terminal",
+      title: options?.title || (count === 0 && !cwd ? "Terminal" : fileName(directory) || "Terminal"),
       shell: "",
       id: 0,
       exited: false,
+      command: options?.command ?? "",
+      task: options?.task ?? "",
     };
     set({ terminals: [...get().terminals, terminal], active: { ...get().active, [owner]: key }, focusNonce: get().focusNonce + 1 });
     return key;

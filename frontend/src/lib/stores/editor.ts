@@ -1,6 +1,8 @@
 import { create } from "zustand";
 import type { LineEnding, TextEncoding } from "../../../../types/workbench";
-import { fileName, projectKey } from "../paths";
+import { BROWSER_TAB_LIMIT, browserAddress, newBrowserKey } from "../browser-address";
+import { fileName, projectKey, sameProject } from "../paths";
+import { isToolId, TOOL_LABELS, type ToolId } from "./layout";
 import { readState, writeState } from "../workspace-state";
 
 /** Pinned tabs sit first in their group and survive Close Others, Close All, and Ctrl+W. */
@@ -18,10 +20,27 @@ export type DiffTab = TabBase & {
 export type GraphTab = TabBase & { kind: "graph"; repo: string };
 export type PrsTab = TabBase & { kind: "prs"; repo: string; focus: number | null; nonce: number };
 export type StashTab = TabBase & { kind: "stash"; repo: string; stashId: string; label: string; path: string | null };
-export type Tab = FileTab | DiffTab | GraphTab | PrsTab | StashTab;
+export type SettingsSection = "app" | "appearance" | "editor" | "shortcuts" | "agents" | "mcp" | "git";
+export type SettingsEditorTab = TabBase & { kind: "settings"; section: SettingsSection };
+export type DocsSection = "home";
+export type DocsEditorTab = TabBase & { kind: "docs"; section: DocsSection };
+export type AgentEditorTab = TabBase & { kind: "agent"; agent: string; session: string };
+export type BrowserEditorTab = TabBase & { kind: "browser"; key: string; url: string; title: string };
+/** A sidebar tool opened beside the rail. Each open is its own tab; the side panel stays mounted. */
+export type ViewEditorTab = TabBase & { kind: "view"; tool: ToolId; key: string };
+export type Tab = FileTab | DiffTab | GraphTab | PrsTab | StashTab | SettingsEditorTab | DocsEditorTab | AgentEditorTab | BrowserEditorTab | ViewEditorTab;
 type TabDraft = Tab extends infer T ? (T extends Tab ? Omit<T, "id"> : never) : never;
 
 export type Group = { id: string; tabs: string[]; active: string | null };
+
+/** A row splits left/right. A column splits above/below. At most four groups. */
+export type SplitNode =
+  | { kind: "group"; id: string }
+  | { kind: "split"; id: string; orientation: "row" | "column"; ratio: number; first: SplitNode; second: SplitNode };
+
+export type SplitDirection = "left" | "right" | "up" | "down";
+
+export const MAX_GROUPS = 4;
 
 export type DocStatus = "loading" | "ready" | "error" | "binary" | "tooLarge" | "image";
 
@@ -51,6 +70,7 @@ type EditorStore = {
   project: string | null;
   tabs: Record<string, Tab>;
   groups: Group[];
+  tree: SplitNode;
   activeGroup: string;
   docs: Record<string, DocState>;
   recent: string[];
@@ -62,13 +82,33 @@ type EditorStore = {
   openGraph: (repo: string) => string;
   openPrs: (repo: string, focus: number | null) => string;
   openStash: (repo: string, stashId: string, label: string, path: string | null) => string;
+  openSettings: (section: SettingsSection) => string;
+  openDocs: (section: DocsSection) => string;
+  /** Opens another copy of a sidebar tool as an editor tab. The sidebar is left alone. */
+  openView: (tool: ToolId, options?: { group?: string; index?: number }) => string;
+  /** Opens another browser tab. An empty address starts blank. Returns "" when the address is refused or 12 tabs are already open. */
+  openBrowser: (url: string) => string;
+  /** Updates the page or title of one browser tab. Returns false when the address is refused. */
+  setBrowser: (tabId: string, patch: { url?: string; title?: string }) => boolean;
+  /** Focuses the session's tab, or opens one. A session has at most one tab. */
+  openAgent: (agent: string, session: string, options?: OpenOptions) => string;
+  /** Points an agent tab at another session, or focuses the tab that already shows it. */
+  retargetAgent: (tabId: string, agent: string, session: string) => void;
   activate: (tabId: string, groupId?: string) => void;
   focusGroup: (groupId: string) => void;
   keepOpen: (tabId: string) => void;
   pinTab: (tabId: string, pinned: boolean) => void;
   closeTabs: (tabIds: string[]) => void;
+  /** Removes tabs from a project that is not the one open in the editor. */
+  dropSavedTabs: (projectPath: string, tabIds: string[]) => void;
+  /** Bumps when a saved project's tabs change, so the projects tree reloads them. */
+  savedRevision: number;
   moveTab: (tabId: string, toGroup: string, index?: number) => void;
-  splitRight: () => void;
+  /** Copies the active file into a new pane on the right. Agent, settings, documentation, and browser tabs move instead. */
+  splitRight: () => string | null;
+  /** Moves `tabId` into a new pane on `direction` of `groupId`. A file or diff that is the only tab there is copied, so the pane stays open. */
+  splitWith: (groupId: string, direction: SplitDirection, tabId: string) => string | null;
+  setSplitRatio: (splitId: string, ratio: number, persistChange?: boolean) => void;
   setDoc: (path: string, patch: Partial<DocState>) => void;
   dropDoc: (path: string) => void;
   renamePath: (from: string, to: string) => void;
@@ -77,14 +117,14 @@ type EditorStore = {
 };
 
 const FIRST_GROUP = "g1";
-const SECOND_GROUP = "g2";
+const GROUP_IDS = ["g1", "g2", "g3", "g4"];
 const RECENT_LIMIT = 60;
 
 function stateKey(project: string) {
   return `editor:${projectKey(project)}`;
 }
 
-function tabKey(tab: TabDraft | Tab) {
+export function tabIdentity(tab: TabDraft | Tab) {
   switch (tab.kind) {
     case "file":
       return `file:${tab.path}`;
@@ -96,6 +136,16 @@ function tabKey(tab: TabDraft | Tab) {
       return `prs:${projectKey(tab.repo)}`;
     case "stash":
       return `stash:${projectKey(tab.repo)}:${tab.stashId}`;
+    case "settings":
+      return "settings";
+    case "docs":
+      return "docs";
+    case "agent":
+      return `agent:${tab.agent}:${tab.session}`;
+    case "browser":
+      return `browser:${tab.key}`;
+    case "view":
+      return `view:${tab.tool}:${tab.key}`;
   }
 }
 
@@ -111,7 +161,45 @@ export function tabTitle(tab: Tab) {
       return `Pull requests: ${fileName(tab.repo)}`;
     case "stash":
       return `Stash: ${tab.label}`;
+    case "settings":
+      return "Settings";
+    case "docs":
+      return "Documentation";
+    case "agent":
+      return `${tab.agent} · ${tab.session}`;
+    case "view":
+      return TOOL_LABELS[tab.tool];
+    case "browser": {
+      const title = tab.title.trim();
+      if (title) return title;
+      if (!tab.url) return "Browser";
+      try {
+        return new URL(tab.url).hostname.replace(/^www\./, "") || "Browser";
+      } catch {
+        return "Browser";
+      }
+    }
   }
+}
+
+/** Tabs saved for a project, in sidebar order. Agent chats, settings, documentation, and side views are left out. */
+export function listedTabs(projectPath: string) {
+  const state = useEditor.getState();
+  const live = state.project !== null && sameProject(state.project, projectPath);
+  const source = live ? state : restore(projectPath);
+  const tabs: Tab[] = [];
+  for (const group of source.groups) {
+    for (const id of group.tabs) {
+      const tab = source.tabs[id];
+      if (!tab || tab.kind === "agent" || tab.kind === "settings" || tab.kind === "docs" || tab.kind === "view") continue;
+      tabs.push(tab);
+    }
+  }
+  return tabs;
+}
+
+export function agentTabFor(tabs: Record<string, Tab>, agent: string, session: string) {
+  return Object.values(tabs).find((tab): tab is AgentEditorTab => tab.kind === "agent" && tab.agent === agent && tab.session === session) ?? null;
 }
 
 export function emptyDoc(path: string): DocState {
@@ -130,9 +218,163 @@ export function emptyDoc(path: string): DocState {
   };
 }
 
+function blankTree(): SplitNode {
+  return { kind: "group", id: FIRST_GROUP };
+}
+
+function blankGroups(): Group[] {
+  return [{ id: FIRST_GROUP, tabs: [], active: null }];
+}
+
+function clampRatio(value: unknown) {
+  return typeof value === "number" && Number.isFinite(value) ? Math.min(0.85, Math.max(0.15, value)) : 0.5;
+}
+
+function collectGroupIds(node: SplitNode): string[] {
+  if (node.kind === "group") return [node.id];
+  return [...collectGroupIds(node.first), ...collectGroupIds(node.second)];
+}
+
+function collectSplitIds(node: SplitNode): string[] {
+  if (node.kind === "group") return [];
+  return [node.id, ...collectSplitIds(node.first), ...collectSplitIds(node.second)];
+}
+
+function nextSplitId(node: SplitNode) {
+  const used = new Set(collectSplitIds(node));
+  for (let index = 1; index < 32; index += 1) {
+    const id = `s${index}`;
+    if (!used.has(id)) return id;
+  }
+  return `s${Date.now()}`;
+}
+
+function nextGroupId(groups: Group[]) {
+  const used = new Set(groups.map((group) => group.id));
+  return GROUP_IDS.find((id) => !used.has(id)) ?? null;
+}
+
+function replaceGroup(node: SplitNode, groupId: string, replacement: SplitNode): SplitNode {
+  if (node.kind === "group") return node.id === groupId ? replacement : node;
+  return { ...node, first: replaceGroup(node.first, groupId, replacement), second: replaceGroup(node.second, groupId, replacement) };
+}
+
+function removeLeaf(node: SplitNode, groupId: string): SplitNode | null {
+  if (node.kind === "group") return node.id === groupId ? null : node;
+  const first = removeLeaf(node.first, groupId);
+  const second = removeLeaf(node.second, groupId);
+  if (!first) return second;
+  if (!second) return first;
+  if (first === node.first && second === node.second) return node;
+  return { ...node, first, second };
+}
+
+function updateRatio(node: SplitNode, splitId: string, ratio: number): SplitNode {
+  if (node.kind === "group") return node;
+  if (node.id === splitId) return { ...node, ratio };
+  return { ...node, first: updateRatio(node.first, splitId, ratio), second: updateRatio(node.second, splitId, ratio) };
+}
+
+function groupsInOrder(node: SplitNode): string[] {
+  if (node.kind === "group") return [node.id];
+  return [...groupsInOrder(node.first), ...groupsInOrder(node.second)];
+}
+
+function neighborGroup(tree: SplitNode, groupId: string) {
+  const ids = groupsInOrder(tree);
+  const index = ids.indexOf(groupId);
+  if (index < 0) return ids.find((id) => id !== groupId) ?? null;
+  return ids[index + 1] ?? ids[index - 1] ?? null;
+}
+
+function chainRows(groups: Group[]): SplitNode {
+  const savedRatio = groups.length === 2 ? clampRatio(readState("editorSplit", 0.5)) : 0.5;
+  return groups.slice(1).reduce<SplitNode>(
+    (first, group, index) => ({
+      kind: "split",
+      id: `s${index + 1}`,
+      orientation: "row",
+      ratio: index === 0 ? savedRatio : 0.5,
+      first,
+      second: { kind: "group", id: group.id },
+    }),
+    { kind: "group", id: groups[0].id },
+  );
+}
+
+function parseTree(value: unknown, ids: Set<string>): SplitNode | null {
+  const seen = new Set<string>();
+  const splitIds = new Set<string>();
+  const walk = (node: unknown): SplitNode | null => {
+    if (!node || typeof node !== "object") return null;
+    const raw = node as Record<string, unknown>;
+    if (raw.kind === "group" && typeof raw.id === "string" && ids.has(raw.id) && !seen.has(raw.id)) {
+      seen.add(raw.id);
+      return { kind: "group", id: raw.id };
+    }
+    if (
+      raw.kind === "split" &&
+      (raw.orientation === "row" || raw.orientation === "column") &&
+      typeof raw.id === "string" &&
+      !splitIds.has(raw.id)
+    ) {
+      splitIds.add(raw.id);
+      const first = walk(raw.first);
+      const second = walk(raw.second);
+      if (!first || !second) return null;
+      return { kind: "split", id: raw.id, orientation: raw.orientation, ratio: clampRatio(raw.ratio), first, second };
+    }
+    return null;
+  };
+  const tree = walk(value);
+  if (!tree || seen.size !== ids.size) return null;
+  return tree;
+}
+
+/** Drops panes with no tabs and lets the neighbor take the space. One empty group remains when every tab is closed. */
+function collapseEmpty(groups: Group[], tree: SplitNode, activeGroup: string) {
+  const filled = groups.filter((group) => group.tabs.length > 0);
+  if (filled.length === 0) {
+    const keep = groups.find((group) => group.id === activeGroup) ?? groups[0];
+    const id = keep?.id ?? FIRST_GROUP;
+    return { groups: [{ id, tabs: [], active: null }], tree: { kind: "group" as const, id }, activeGroup: id };
+  }
+  let nextTree = tree;
+  for (const group of groups) {
+    if (group.tabs.length === 0) nextTree = removeLeaf(nextTree, group.id) ?? nextTree;
+  }
+  const present = new Set(collectGroupIds(nextTree));
+  const nextGroups = filled.filter((group) => present.has(group.id));
+  const kept = nextGroups.length > 0 ? nextGroups : filled;
+  const nextActive = kept.some((group) => group.id === activeGroup) ? activeGroup : kept[0].id;
+  return { groups: kept, tree: nextTree, activeGroup: nextActive };
+}
+
+function withoutTabs(tabs: Record<string, Tab>, groups: Group[], tree: SplitNode, activeGroup: string, closing: Set<string>) {
+  const nextTabs = { ...tabs };
+  for (const id of closing) delete nextTabs[id];
+  const nextGroups = groups.map((group) => {
+    const remaining = group.tabs.filter((id) => !closing.has(id));
+    let active = group.active;
+    if (active && closing.has(active)) {
+      const index = group.tabs.indexOf(active);
+      const after = group.tabs.slice(index + 1).find((id) => !closing.has(id));
+      const before = group.tabs
+        .slice(0, index)
+        .reverse()
+        .find((id) => !closing.has(id));
+      active = after ?? before ?? null;
+    }
+    return { ...group, tabs: remaining, active };
+  });
+  const collapsed = collapseEmpty(nextGroups, tree, activeGroup);
+  return { tabs: nextTabs, groups: collapsed.groups, tree: collapsed.tree, activeGroup: collapsed.activeGroup };
+}
+
 type Saved = {
-  groups: { tabs: TabDraft[]; active: number }[];
-  activeGroup: number;
+  groups: { id?: string; tabs: TabDraft[]; active: number }[];
+  tree?: unknown;
+  activeGroup: number | string;
   recent: string[];
 };
 
@@ -149,6 +391,16 @@ function isSavedTab(value: unknown): value is TabDraft {
       return typeof tab.repo === "string";
     case "stash":
       return typeof tab.repo === "string" && typeof tab.stashId === "string";
+    case "settings":
+      return tab.section === "app" || tab.section === "appearance" || tab.section === "editor" || tab.section === "shortcuts" || tab.section === "agents" || tab.section === "mcp" || tab.section === "git";
+    case "docs":
+      return true;
+    case "agent":
+      return typeof tab.agent === "string" && typeof tab.session === "string";
+    case "browser":
+      return typeof tab.key === "string" && /^b[0-9a-f]{16}$/.test(tab.key) && typeof tab.url === "string" && tab.url.length <= 2000;
+    case "view":
+      return isToolId(tab.tool) && typeof tab.key === "string" && /^v[0-9a-f]{16}$/.test(tab.key);
     default:
       return false;
   }
@@ -158,15 +410,36 @@ function restore(project: string) {
   const saved = readState<Saved | null>(stateKey(project), null);
   const tabs: Record<string, Tab> = {};
   const groups: Group[] = [];
-  const rawGroups = Array.isArray(saved?.groups) ? saved.groups.slice(0, 2) : [];
+  const used = new Set<string>();
+  const seenUnique = new Set<string>();
+  const seenBrowsers = new Set<string>();
+  const rawGroups = Array.isArray(saved?.groups) ? saved.groups.slice(0, MAX_GROUPS) : [];
   rawGroups.forEach((raw, index) => {
-    const groupId = index === 0 ? FIRST_GROUP : SECOND_GROUP;
+    const preferred = typeof raw.id === "string" && GROUP_IDS.includes(raw.id) && !used.has(raw.id) ? raw.id : GROUP_IDS[index];
+    const groupId = preferred && !used.has(preferred) ? preferred : (GROUP_IDS.find((id) => !used.has(id)) ?? FIRST_GROUP);
+    used.add(groupId);
     const ids: string[] = [];
-    for (const item of Array.isArray(raw.tabs) ? raw.tabs : []) {
+    for (const rawItem of Array.isArray(raw.tabs) ? raw.tabs : []) {
+      const kind = rawItem && typeof rawItem === "object" ? (rawItem as { kind?: string }).kind : undefined;
+      const section = kind === "settings" ? (rawItem as { section?: string }).section : undefined;
+      const item =
+        section === "ai" ? { ...(rawItem as object), section: "git" } : section === "ignore" ? { ...(rawItem as object), section: "app" } : rawItem;
       if (!isSavedTab(item)) continue;
-      const id = `${tabKey(item)}@${groupId}`;
+      let draft = item.kind === "docs" ? { ...item, section: "home" as const } : item;
+      if (draft.kind === "browser") {
+        if (seenBrowsers.has(draft.key)) continue;
+        seenBrowsers.add(draft.key);
+        const title = typeof draft.title === "string" ? draft.title.replace(/[\u0000-\u001f]/g, "").slice(0, 180).trim() : "";
+        draft = { ...draft, url: browserAddress(draft.url) ?? "", title };
+      }
+      if (draft.kind === "agent" || draft.kind === "settings" || draft.kind === "docs") {
+        const unique = tabIdentity(draft);
+        if (seenUnique.has(unique)) continue;
+        seenUnique.add(unique);
+      }
+      const id = `${tabIdentity(draft)}@${groupId}`;
       if (tabs[id]) continue;
-      tabs[id] = { ...(item as Tab), id, ...(item.kind === "file" || item.kind === "diff" ? { preview: false } : {}) } as Tab;
+      tabs[id] = { ...(draft as Tab), id, ...(draft.kind === "file" || draft.kind === "diff" ? { preview: false } : {}) } as Tab;
       ids.push(id);
     }
     if (ids.length > 0 || index === 0) {
@@ -174,28 +447,54 @@ function restore(project: string) {
       groups.push({ id: groupId, tabs: ids, active });
     }
   });
-  if (groups.length === 0) {
-    groups.push({ id: FIRST_GROUP, tabs: [], active: null });
-  }
-  const activeIndex = typeof saved?.activeGroup === "number" ? saved.activeGroup : 0;
+  if (groups.length === 0) groups.push({ id: FIRST_GROUP, tabs: [], active: null });
+  const idSet = new Set(groups.map((group) => group.id));
+  const tree = parseTree(saved?.tree, idSet) ?? chainRows(groups);
+  const activeGroup =
+    typeof saved?.activeGroup === "string" && idSet.has(saved.activeGroup)
+      ? saved.activeGroup
+      : groups[typeof saved?.activeGroup === "number" ? saved.activeGroup : 0]?.id ?? groups[0].id;
   const recent = Array.isArray(saved?.recent) ? saved.recent.filter((item): item is string => typeof item === "string").slice(0, RECENT_LIMIT) : [];
-  return { tabs, groups, activeGroup: groups[activeIndex]?.id ?? groups[0].id, recent };
+  const collapsed = collapseEmpty(groups, tree, activeGroup);
+  return { tabs, groups: collapsed.groups, tree: collapsed.tree, activeGroup: collapsed.activeGroup, recent };
 }
 
-function persist(state: Pick<EditorStore, "project" | "tabs" | "groups" | "activeGroup" | "recent">) {
+function persist(state: Pick<EditorStore, "project" | "tabs" | "groups" | "tree" | "activeGroup" | "recent">) {
   if (!state.project) return;
   const saved: Saved = {
     groups: state.groups.map((group) => ({
+      id: group.id,
       tabs: group.tabs
         .map((id) => state.tabs[id])
         .filter((tab): tab is Tab => Boolean(tab))
         .map(({ id: _id, ...rest }) => rest),
       active: Math.max(0, group.active ? group.tabs.indexOf(group.active) : 0),
     })),
-    activeGroup: Math.max(0, state.groups.findIndex((group) => group.id === state.activeGroup)),
+    tree: state.tree,
+    activeGroup: state.activeGroup,
     recent: state.recent,
   };
   writeState(stateKey(state.project), saved);
+}
+
+function newViewKey() {
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  return `v${[...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+}
+
+/** Agent chats opened before a project was selected. They move into that first project. */
+function unboundAgents(tabs: Record<string, Tab>) {
+  const kept: AgentEditorTab[] = [];
+  const seen = new Set<string>();
+  for (const tab of Object.values(tabs)) {
+    if (tab.kind !== "agent") continue;
+    const key = tabIdentity(tab);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    kept.push(tab);
+  }
+  return kept;
 }
 
 export const useEditor = create<EditorStore>((set, get) => {
@@ -206,12 +505,70 @@ export const useEditor = create<EditorStore>((set, get) => {
 
   const groupOf = (tabId: string) => get().groups.find((group) => group.tabs.includes(tabId)) ?? null;
 
+  const focusExisting = (tabId: string) => {
+    const group = groupOf(tabId);
+    if (!group) return;
+    get().activate(tabId, group.id);
+  };
+
+  /** One documentation tab in this project. Opening it again focuses that tab and switches section. */
+  const focusDocs = (section: DocsSection) => {
+    const state = get();
+    for (const group of state.groups) {
+      const id = group.tabs.find((tabId) => state.tabs[tabId]?.kind === "docs");
+      const existing = id ? state.tabs[id] : undefined;
+      if (!id || !existing || existing.kind !== "docs") continue;
+      const current: DocsEditorTab = existing;
+      const tabs = current.section === section ? state.tabs : { ...state.tabs, [id]: { ...current, section } };
+      commit({
+        tabs,
+        groups: state.groups.map((item) => (item.id === group.id ? { ...item, active: id } : item)),
+        activeGroup: group.id,
+      });
+      return id;
+    }
+    return null;
+  };
+
+  /** One settings tab in this project. Opening it again focuses that tab and switches section. */
+  const focusSettings = (section: SettingsSection) => {
+    const state = get();
+    for (const group of state.groups) {
+      const id = group.tabs.find((tabId) => state.tabs[tabId]?.kind === "settings");
+      const existing = id ? state.tabs[id] : undefined;
+      if (!id || existing?.kind !== "settings") continue;
+      const tabs = existing.section === section ? state.tabs : { ...state.tabs, [id]: { ...existing, section } };
+      commit({
+        tabs,
+        groups: state.groups.map((item) => (item.id === group.id ? { ...item, active: id } : item)),
+        activeGroup: group.id,
+      });
+      return id;
+    }
+    return null;
+  };
+
   /** Adds or focuses a tab. A preview tab replaces the group's current preview tab. */
   const open = (draft: TabDraft, options: OpenOptions = {}) => {
+    if (draft.kind === "settings") {
+      const focused = focusSettings(draft.section);
+      if (focused) return focused;
+    }
+    if (draft.kind === "docs") {
+      const focused = focusDocs(draft.section);
+      if (focused) return focused;
+    }
+    if (draft.kind === "agent") {
+      const existing = agentTabFor(get().tabs, draft.agent, draft.session);
+      if (existing) {
+        focusExisting(existing.id);
+        return existing.id;
+      }
+    }
     const state = get();
     const groupId = options.group ?? state.activeGroup;
     const group = state.groups.find((item) => item.id === groupId) ?? state.groups[0];
-    const id = `${tabKey(draft)}@${group.id}`;
+    const id = `${tabIdentity(draft)}@${group.id}`;
     const tabs = { ...state.tabs };
     let ids = [...group.tabs];
     const existing = tabs[id];
@@ -243,9 +600,7 @@ export const useEditor = create<EditorStore>((set, get) => {
         ids.splice(at, 0, id);
       }
     }
-    const groups = state.groups.map((item) =>
-      item.id === group.id ? { ...item, tabs: ids, active: options.background && item.active ? item.active : id } : item,
-    );
+    const groups = state.groups.map((item) => (item.id === group.id ? { ...item, tabs: ids, active: options.background && item.active ? item.active : id } : item));
     let recent = state.recent;
     if (draft.kind === "file") {
       recent = [draft.path, ...state.recent.filter((path) => path !== draft.path)].slice(0, RECENT_LIMIT);
@@ -258,35 +613,188 @@ export const useEditor = create<EditorStore>((set, get) => {
     return id;
   };
 
+  const relocate = (tabId: string, toGroup: string, index?: number) => {
+    const state = get();
+    const tab = state.tabs[tabId];
+    const from = groupOf(tabId);
+    const target = state.groups.find((group) => group.id === toGroup);
+    if (!tab || !from || !target) return false;
+    if (from.id === target.id) {
+      const ids = from.tabs.filter((id) => id !== tabId);
+      ids.splice(index ?? ids.length, 0, tabId);
+      commit({ groups: state.groups.map((group) => (group.id === from.id ? { ...group, tabs: ids } : group)) });
+      return true;
+    }
+    const movedId = `${tabIdentity(tab)}@${target.id}`;
+    const tabs = { ...state.tabs };
+    delete tabs[tabId];
+    tabs[movedId] = { ...tab, id: movedId };
+    const groups = state.groups.map((group) => {
+      if (group.id === from.id) {
+        const remaining = group.tabs.filter((id) => id !== tabId);
+        return { ...group, tabs: remaining, active: group.active === tabId ? (remaining[0] ?? null) : group.active };
+      }
+      if (group.id === target.id) {
+        const ids = group.tabs.filter((id) => id !== movedId);
+        ids.splice(index ?? ids.length, 0, movedId);
+        return { ...group, tabs: ids, active: movedId };
+      }
+      return group;
+    });
+    const collapsed = collapseEmpty(groups, state.tree, target.id);
+    commit({ tabs, ...collapsed });
+    return true;
+  };
+
   return {
     project: null,
     tabs: {},
-    groups: [{ id: FIRST_GROUP, tabs: [], active: null }],
+    groups: blankGroups(),
+    tree: blankTree(),
     activeGroup: FIRST_GROUP,
     docs: {},
     recent: [],
     reveal: null,
     cursor: null,
+    savedRevision: 0,
     setProject: (project) => {
-      if (project === get().project) return;
+      const current = get();
+      if (project === current.project) return;
+      if (current.project) persist(current);
+      // Files, agents, browser, settings, documentation, and editor panes are saved with the project that had them open.
+      const carried: Tab[] = current.project ? [] : unboundAgents(current.tabs);
+      const activeKey = (() => {
+        const active = activeTabOf(current);
+        if (!current.project && active?.kind === "agent") return tabIdentity(active);
+        return null;
+      })();
       if (!project) {
-        set({ project: null, tabs: {}, groups: [{ id: FIRST_GROUP, tabs: [], active: null }], activeGroup: FIRST_GROUP, docs: {}, recent: [], reveal: null, cursor: null });
+        if (carried.length === 0) {
+          set({ project: null, tabs: {}, groups: blankGroups(), tree: blankTree(), activeGroup: FIRST_GROUP, docs: {}, recent: [], reveal: null, cursor: null });
+          return;
+        }
+        const tabs: Record<string, Tab> = {};
+        const ids: string[] = [];
+        for (const tab of carried) {
+          const id = `${tabIdentity(tab)}@${FIRST_GROUP}`;
+          tabs[id] = { ...tab, id };
+          ids.push(id);
+        }
+        const activeId = ids.find((id) => tabIdentity(tabs[id]) === activeKey) ?? ids[ids.length - 1];
+        set({
+          project: null,
+          tabs,
+          groups: [{ id: FIRST_GROUP, tabs: ids, active: activeId }],
+          tree: blankTree(),
+          activeGroup: FIRST_GROUP,
+          docs: {},
+          recent: [],
+          reveal: null,
+          cursor: null,
+        });
         return;
       }
-      set({ project, ...restore(project), docs: {}, reveal: null, cursor: null });
+      const restored = restore(project);
+      const present = new Set(Object.values(restored.tabs).map((tab) => tabIdentity(tab)));
+      const group = restored.groups[0];
+      let added = false;
+      let focusId: string | null = null;
+      for (const tab of carried) {
+        const key = tabIdentity(tab);
+        const existingId = present.has(key) ? Object.keys(restored.tabs).find((id) => tabIdentity(restored.tabs[id]) === key) : undefined;
+        if (existingId) {
+          if (key === activeKey) focusId = existingId;
+          continue;
+        }
+        const id = `${key}@${group.id}`;
+        restored.tabs[id] = { ...tab, id };
+        group.tabs = [...group.tabs, id];
+        added = true;
+        if (key === activeKey) focusId = id;
+      }
+      if (focusId) {
+        group.active = focusId;
+        restored.activeGroup = group.id;
+      }
+      set({ project, ...restored, docs: {}, reveal: null, cursor: null });
+      if (added) persist(get());
     },
     openFile: (path, options = {}) => open({ kind: "file", path, preview: options.preview ?? false }, options),
     openDiff: (repo, file, options = {}) =>
-      open(
-        { kind: "diff", repo, path: file.path, previousPath: file.previousPath ?? null, status: file.status, preview: options.preview ?? true },
-        options,
-      ),
+      open({ kind: "diff", repo, path: file.path, previousPath: file.previousPath ?? null, status: file.status, preview: options.preview ?? true }, options),
     openGraph: (repo) => open({ kind: "graph", repo }),
     openPrs: (repo, focus) => open({ kind: "prs", repo, focus, nonce: 0 }),
     openStash: (repo, stashId, label, path) => open({ kind: "stash", repo, stashId, label, path }),
+    openSettings: (section) => open({ kind: "settings", section }),
+    openDocs: (section) => open({ kind: "docs", section }),
+    openView: (tool, options) => {
+      const state = get();
+      const groupId = options?.group && state.groups.some((group) => group.id === options.group) ? options.group : state.activeGroup;
+      const key = newViewKey();
+      const id = open({ kind: "view", tool, key }, { group: groupId });
+      if (options?.index !== undefined) get().moveTab(id, groupId, options.index);
+      const placed = `${tabIdentity({ kind: "view", tool, key })}@${groupId}`;
+      return get().tabs[placed] ? placed : id;
+    },
+    openAgent: (agent, session, options) => open({ kind: "agent", agent, session }, options),
+    openBrowser: (url) => {
+      const address = browserAddress(url);
+      if (address === null) return "";
+      const openCount = Object.values(get().tabs).filter((tab) => tab.kind === "browser").length;
+      if (openCount >= BROWSER_TAB_LIMIT) return "";
+      return open({ kind: "browser", key: newBrowserKey(), url: address, title: "" });
+    },
+    setBrowser: (tabId, patch) => {
+      const state = get();
+      const tab = state.tabs[tabId];
+      if (!tab || tab.kind !== "browser") return false;
+      let url = tab.url;
+      if (patch.url !== undefined) {
+        const address = browserAddress(patch.url);
+        if (address === null) return false;
+        url = address;
+      }
+      const title = patch.title !== undefined ? patch.title.replace(/[\u0000-\u001f]/g, "").slice(0, 180).trim() : tab.title;
+      if (url === tab.url && title === tab.title) return true;
+      commit({ tabs: { ...state.tabs, [tabId]: { ...tab, url, title } } });
+      return true;
+    },
+    retargetAgent: (tabId, agent, session) => {
+      const state = get();
+      const tab = state.tabs[tabId];
+      const group = groupOf(tabId);
+      if (!tab || tab.kind !== "agent" || !group) return;
+      if (tab.agent === agent && tab.session === session) {
+        commit({
+          groups: state.groups.map((item) => (item.id === group.id ? { ...item, active: tabId } : item)),
+          activeGroup: group.id,
+        });
+        return;
+      }
+      const elsewhere = agentTabFor(state.tabs, agent, session);
+      if (elsewhere && elsewhere.id !== tabId) {
+        const dest = state.groups.find((item) => item.tabs.includes(elsewhere.id));
+        get().activate(elsewhere.id, dest?.id);
+        get().closeTabs([tabId]);
+        return;
+      }
+      const newId = `${tabIdentity({ kind: "agent", agent, session })}@${group.id}`;
+      const tabs = { ...state.tabs };
+      delete tabs[tabId];
+      tabs[newId] = { ...tab, id: newId, agent, session };
+      commit({
+        tabs,
+        groups: state.groups.map((item) =>
+          item.id === group.id
+            ? { ...item, tabs: item.tabs.map((id) => (id === tabId ? newId : id)), active: item.active === tabId ? newId : item.active }
+            : item,
+        ),
+        activeGroup: group.id,
+      });
+    },
     activate: (tabId, groupId) => {
       const group = groupId ? get().groups.find((item) => item.id === groupId) : groupOf(tabId);
-      if (!group) return;
+      if (!group || !group.tabs.includes(tabId)) return;
       const tab = get().tabs[tabId];
       let recent = get().recent;
       if (tab?.kind === "file") {
@@ -320,92 +828,98 @@ export const useEditor = create<EditorStore>((set, get) => {
       commit({ tabs, groups: state.groups.map((item) => (item.id === group.id ? { ...item, tabs: others } : item)) });
     },
     closeTabs: (tabIds) => {
-      const closing = new Set(tabIds);
       const state = get();
-      const tabs = { ...state.tabs };
-      for (const id of closing) delete tabs[id];
-      let groups = state.groups.map((group) => {
-        const remaining = group.tabs.filter((id) => !closing.has(id));
-        let active = group.active;
-        if (active && closing.has(active)) {
-          const index = group.tabs.indexOf(active);
-          const after = group.tabs.slice(index + 1).find((id) => !closing.has(id));
-          const before = group.tabs
-            .slice(0, index)
-            .reverse()
-            .find((id) => !closing.has(id));
-          active = after ?? before ?? null;
-        }
-        return { ...group, tabs: remaining, active };
-      });
-      if (groups.length > 1) {
-        groups = groups.filter((group, index) => index === 0 || group.tabs.length > 0);
-        if (groups[0].tabs.length === 0 && groups.length > 1) {
-          groups = [{ ...groups[1], id: groups[0].id }];
-          for (const id of groups[0].tabs) {
-            const tab = tabs[id];
-            if (!tab) continue;
-            const moved = `${tabKey(tab)}@${groups[0].id}`;
-            delete tabs[id];
-            tabs[moved] = { ...tab, id: moved };
-          }
-          groups[0] = {
-            ...groups[0],
-            tabs: groups[0].tabs.map((id) => id.replace(/@g\d+$/, `@${groups[0].id}`)),
-            active: groups[0].active ? groups[0].active.replace(/@g\d+$/, `@${groups[0].id}`) : null,
-          };
-        }
-      }
-      const activeGroup = groups.some((group) => group.id === state.activeGroup) ? state.activeGroup : groups[0].id;
-      commit({ tabs, groups, activeGroup });
+      commit(withoutTabs(state.tabs, state.groups, state.tree, state.activeGroup, new Set(tabIds)));
     },
-    moveTab: (tabId, toGroup, index) => {
-      const state = get();
-      const tab = state.tabs[tabId];
-      const from = groupOf(tabId);
-      const target = state.groups.find((group) => group.id === toGroup);
-      if (!tab || !from || !target) return;
-      if (from.id === target.id) {
-        const ids = from.tabs.filter((id) => id !== tabId);
-        ids.splice(index ?? ids.length, 0, tabId);
-        commit({ groups: state.groups.map((group) => (group.id === from.id ? { ...group, tabs: ids } : group)) });
+    dropSavedTabs: (projectPath, tabIds) => {
+      if (tabIds.length === 0) return;
+      const live = get();
+      if (live.project && sameProject(live.project, projectPath)) {
+        get().closeTabs(tabIds);
         return;
       }
-      const movedId = `${tabKey(tab)}@${target.id}`;
-      const tabs = { ...state.tabs };
-      delete tabs[tabId];
-      tabs[movedId] = { ...tab, id: movedId };
-      const groups = state.groups.map((group) => {
-        if (group.id === from.id) {
-          const remaining = group.tabs.filter((id) => id !== tabId);
-          return { ...group, tabs: remaining, active: group.active === tabId ? (remaining[0] ?? null) : group.active };
-        }
-        if (group.id === target.id) {
-          const ids = group.tabs.filter((id) => id !== movedId);
-          ids.splice(index ?? ids.length, 0, movedId);
-          return { ...group, tabs: ids, active: movedId };
-        }
-        return group;
-      });
-      set({ tabs, groups, activeGroup: target.id });
-      get().closeTabs([]);
+      const restored = restore(projectPath);
+      if (!tabIds.some((id) => restored.tabs[id])) return;
+      const next = withoutTabs(restored.tabs, restored.groups, restored.tree, restored.activeGroup, new Set(tabIds));
+      persist({ project: projectPath, ...next, recent: restored.recent });
+      set({ savedRevision: get().savedRevision + 1 });
+    },
+    moveTab: (tabId, toGroup, index) => {
+      relocate(tabId, toGroup, index);
     },
     splitRight: () => {
       const state = get();
       const current = state.groups.find((group) => group.id === state.activeGroup) ?? state.groups[0];
       const activeTab = current.active ? state.tabs[current.active] : null;
-      if (state.groups.length === 1) {
-        const groups = [...state.groups, { id: SECOND_GROUP, tabs: [], active: null }];
-        set({ groups });
+      if (activeTab && (activeTab.kind === "agent" || activeTab.kind === "settings" || activeTab.kind === "docs" || activeTab.kind === "browser")) {
+        const alone = current.tabs.filter((id) => id !== activeTab.id).length === 0;
+        if (alone || state.groups.length >= MAX_GROUPS) {
+          const target = neighborGroup(state.tree, current.id);
+          if (target && target !== current.id) get().moveTab(activeTab.id, target);
+          return target === current.id ? null : target;
+        }
+        return get().splitWith(current.id, "right", activeTab.id);
       }
-      const target = get().groups.find((group) => group.id !== current.id);
-      if (!target) return;
+      if (state.groups.length >= MAX_GROUPS) {
+        const target = neighborGroup(state.tree, current.id);
+        if (!target || !activeTab) return target;
+        const { id: _id, ...draft } = activeTab;
+        open({ ...draft, ...(draft.kind === "file" || draft.kind === "diff" ? { preview: false } : {}) } as TabDraft, { group: target });
+        return target;
+      }
+      const newId = nextGroupId(state.groups);
+      if (!newId) return null;
+      const tree = replaceGroup(state.tree, current.id, {
+        kind: "split",
+        id: nextSplitId(state.tree),
+        orientation: "row",
+        ratio: 0.5,
+        first: { kind: "group", id: current.id },
+        second: { kind: "group", id: newId },
+      });
+      set({ groups: [...state.groups, { id: newId, tabs: [], active: null }], tree });
       if (activeTab) {
         const { id: _id, ...draft } = activeTab;
-        open({ ...draft, ...(draft.kind === "file" || draft.kind === "diff" ? { preview: false } : {}) } as TabDraft, { group: target.id });
+        open({ ...draft, ...(draft.kind === "file" || draft.kind === "diff" ? { preview: false } : {}) } as TabDraft, { group: newId });
       } else {
-        commit({ activeGroup: target.id });
+        commit({ activeGroup: newId });
       }
+      return newId;
+    },
+    splitWith: (groupId, direction, tabId) => {
+      const state = get();
+      if (state.groups.length >= MAX_GROUPS) return null;
+      const tab = state.tabs[tabId];
+      if (!tab || !collectGroupIds(state.tree).includes(groupId)) return null;
+      const newId = nextGroupId(state.groups);
+      if (!newId) return null;
+      const placedFirst = direction === "left" || direction === "up";
+      const orientation = direction === "left" || direction === "right" ? "row" : "column";
+      const fresh: SplitNode = { kind: "group", id: newId };
+      const current: SplitNode = { kind: "group", id: groupId };
+      const tree = replaceGroup(state.tree, groupId, {
+        kind: "split",
+        id: nextSplitId(state.tree),
+        orientation,
+        ratio: 0.5,
+        first: placedFirst ? fresh : current,
+        second: placedFirst ? current : fresh,
+      });
+      const from = state.groups.find((group) => group.tabs.includes(tabId));
+      const groups = [...state.groups, { id: newId, tabs: [], active: null }];
+      set({ groups, tree });
+      if (from?.id === groupId && from.tabs.length === 1 && (tab.kind === "file" || tab.kind === "diff")) {
+        const { id: _id, ...draft } = tab;
+        open({ ...draft, preview: false }, { group: newId });
+        return newId;
+      }
+      relocate(tabId, newId);
+      return get().groups.some((group) => group.id === newId) ? newId : (get().activeGroup ?? null);
+    },
+    setSplitRatio: (splitId, ratio, persistChange = true) => {
+      const tree = updateRatio(get().tree, splitId, clampRatio(ratio));
+      if (persistChange) commit({ tree });
+      else set({ tree });
     },
     setDoc: (path, patch) => {
       const current = get().docs[path] ?? emptyDoc(path);
@@ -426,7 +940,7 @@ export const useEditor = create<EditorStore>((set, get) => {
         const next = tab.kind === "file" ? moved(tab.path) : null;
         if (tab.kind === "file" && next) {
           const group = id.slice(id.lastIndexOf("@") + 1);
-          const newId = `${tabKey({ ...tab, path: next })}@${group}`;
+          const newId = `${tabIdentity({ ...tab, path: next })}@${group}`;
           tabs[newId] = { ...tab, id: newId, path: next };
           rename.set(id, newId);
         } else {
@@ -452,6 +966,19 @@ export const useEditor = create<EditorStore>((set, get) => {
     },
   };
 });
+
+/** Closes editor tabs that show these agent chats, including a project that is not open. */
+export function closeAgentEditorTabs(projectPath: string, agent: string, sessions: string[]) {
+  const names = new Set(sessions);
+  if (names.size === 0) return;
+  const state = useEditor.getState();
+  const live = state.project !== null && sameProject(state.project, projectPath);
+  const source = live ? state : restore(projectPath);
+  const ids = Object.values(source.tabs)
+    .filter((tab): tab is AgentEditorTab => tab.kind === "agent" && tab.agent === agent && names.has(tab.session))
+    .map((tab) => tab.id);
+  if (ids.length > 0) state.dropSavedTabs(projectPath, ids);
+}
 
 export function activeTabOf(state: Pick<EditorStore, "groups" | "activeGroup" | "tabs">) {
   const group = state.groups.find((item) => item.id === state.activeGroup) ?? state.groups[0];

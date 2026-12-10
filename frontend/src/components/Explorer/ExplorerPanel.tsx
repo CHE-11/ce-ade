@@ -15,7 +15,7 @@ import {
   SquareTerminal,
   Trash2,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 import type { DirEntry } from "../../../../types/git";
 import type { FsChanged } from "../../../../types/workbench";
 import { attachToAgent } from "../../lib/agent-context";
@@ -29,6 +29,7 @@ import { useAgents } from "../../lib/stores/agents";
 import { activeTabOf, useEditor } from "../../lib/stores/editor";
 import { domId, messageOf } from "../../lib/tree";
 import type { Workspace } from "../../lib/use-git-ui";
+import { endPathDrag, isPathDrag, readPathDrag, writePathDrag } from "../../lib/workbench-drag";
 import { createFile, createFolder, deleteProjectPath, renameProjectPath } from "../../lib/workbench-client";
 import { readState, writeState } from "../../lib/workspace-state";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "../ContextMenu";
@@ -36,7 +37,6 @@ import { ActionConfirmDialog } from "../Dialogs/ActionConfirmDialog";
 import { FileIcon } from "../Editor/FileIcon";
 
 const HIDDEN = new Set([".git"]);
-const DRAG_TYPE = "application/x-ce-ade-path";
 
 type Draft = { mode: "file" | "folder" | "rename"; parent: string; target: string | null; value: string };
 
@@ -156,7 +156,7 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
     });
     setSelected(reveal.path || null);
     window.setTimeout(() => {
-      document.getElementById(domId("explorer-row", reveal.path))?.scrollIntoView({ block: "nearest" });
+      treeRef.current?.querySelector<HTMLElement>(`#${domId("explorer-row", reveal.path)}`)?.scrollIntoView({ block: "nearest" });
     }, 120);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reveal?.nonce]);
@@ -304,7 +304,7 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
       const next = visibleRows[Math.min(visibleRows.length - 1, Math.max(0, index + (event.key === "ArrowDown" ? 1 : -1)))];
       if (next) {
         setSelected(next.entry.relativePath);
-        document.getElementById(domId("explorer-row", next.entry.relativePath))?.scrollIntoView({ block: "nearest" });
+        treeRef.current?.querySelector<HTMLElement>(`#${domId("explorer-row", next.entry.relativePath)}`)?.scrollIntoView({ block: "nearest" });
       }
     } else if (event.key === "ArrowRight" && row?.entry.kind === "folder") {
       event.preventDefault();
@@ -327,7 +327,7 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
 
   const draftRow = (parent: string, depth: number) =>
     draft && draft.mode !== "rename" && draft.parent === parent ? (
-      <div id="explorer-draft-row" className="flex h-[22px] items-center gap-1 pr-2" style={{ paddingLeft: 8 + depth * 12 }}>
+      <div id="explorer-draft-row" className="flex items-center gap-1" style={explorerRowStyle(depth)}>
         <span id="explorer-draft-spacer" className="w-3.5 shrink-0" />
         <FileIcon id="explorer-draft-icon" path={draft.value || "new"} folder={draft.mode === "folder"} />
         <DraftInput draft={draft} onChange={(value) => setDraft({ ...draft, value })} onCommit={() => void commitDraft()} onCancel={() => setDraft(null)} />
@@ -356,18 +356,18 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
                 aria-selected={selected === path}
                 draggable={!renaming}
                 onDragStart={(event: DragEvent) => {
-                  event.dataTransfer.setData(DRAG_TYPE, path);
-                  event.dataTransfer.setData("text/plain", path);
-                  event.dataTransfer.effectAllowed = "move";
+                  writePathDrag(event.dataTransfer, path, folder);
                 }}
+                onDragEnd={() => endPathDrag()}
                 onDragOver={(event: DragEvent) => {
-                  if (!folder || !event.dataTransfer.types.includes(DRAG_TYPE)) return;
+                  if (!folder || !isPathDrag(event.dataTransfer.types)) return;
                   event.preventDefault();
+                  event.dataTransfer.dropEffect = "move";
                   setDropTarget(path);
                 }}
                 onDragLeave={() => setDropTarget((current) => (current === path ? null : current))}
                 onDrop={(event: DragEvent) => {
-                  const from = event.dataTransfer.getData(DRAG_TYPE);
+                  const from = readPathDrag(event.dataTransfer)?.path ?? "";
                   setDropTarget(null);
                   if (!folder || !from) return;
                   event.preventDefault();
@@ -384,11 +384,11 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
                   setMenu({ path, folder, x: event.clientX, y: event.clientY });
                 }}
                 className={cn(
-                  "group flex h-[22px] cursor-pointer items-center gap-1 pr-2 text-[13px] select-none",
+                  "group flex cursor-pointer items-center gap-1 select-none",
                   selected === path ? "row-selected text-zinc-100" : "text-zinc-300 hover:bg-zinc-800/60",
                   dropTarget === path && "bg-sky-500/20",
                 )}
-                style={{ paddingLeft: 8 + depth * 12 }}
+                style={explorerRowStyle(depth)}
                 title={path}
               >
                 <span id={domId("explorer-chevron", path)} className="flex w-3.5 shrink-0 items-center justify-center text-zinc-500">
@@ -441,7 +441,7 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
   };
 
   return (
-    <div id="explorer-panel" className="flex min-h-0 flex-1 flex-col">
+    <div id="explorer-panel" className="flex min-h-0 flex-1 flex-col bg-zinc-900/50">
       <div id="explorer-header" className="flex h-8 shrink-0 items-center gap-1 px-3">
         <span id="explorer-title" className="min-w-0 flex-1 truncate text-[11px] font-semibold tracking-wide text-zinc-400 uppercase" title={project}>
           {projectName}
@@ -480,10 +480,12 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
           }
         }}
         onDragOver={(event) => {
-          if (event.dataTransfer.types.includes(DRAG_TYPE)) event.preventDefault();
+          if (!isPathDrag(event.dataTransfer.types)) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = "move";
         }}
         onDrop={(event) => {
-          const from = event.dataTransfer.getData(DRAG_TYPE);
+          const from = readPathDrag(event.dataTransfer)?.path ?? "";
           if (from && event.target === event.currentTarget) {
             event.preventDefault();
             void movePath(from, "");
@@ -610,7 +612,17 @@ function DraftInput({ draft, onChange, onCommit, onCancel }: { draft: Draft; onC
         if (event.key === "Escape") onCancel();
       }}
       onBlur={onCommit}
-      className="h-[20px] min-w-0 flex-1 rounded-sm border border-sky-500 bg-zinc-950 px-1 text-[13px] text-zinc-100 outline-none"
+      className="min-w-0 flex-1 rounded-sm border border-sky-500 bg-zinc-950 px-1 text-zinc-100 outline-none"
+      style={{ height: "calc(var(--explorer-row-height) - 4px)", fontSize: "var(--explorer-text-size)" }}
     />
   );
+}
+
+function explorerRowStyle(depth: number): CSSProperties {
+  return {
+    height: "var(--explorer-row-height)",
+    paddingLeft: `calc(var(--explorer-padding) + ${depth} * var(--explorer-indent))`,
+    paddingRight: "var(--explorer-padding)",
+    fontSize: "var(--explorer-text-size)",
+  };
 }
