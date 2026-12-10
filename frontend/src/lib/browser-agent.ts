@@ -66,6 +66,15 @@ function runRequest(request: BrowserRequest) {
     if (next?.kind !== "browser") throw new Error("That browser tab is not open.");
     return describe(next, next.id);
   }
+  if (request.action === "show") {
+    const current = key ? tabByKey(key) : focusedBrowser();
+    if (!current) throw new Error("That browser tab is not open.");
+    const group = useEditor.getState().groups.find((item) => item.tabs.includes(current.id));
+    useEditor.getState().activate(current.id, group?.id);
+    const next = useEditor.getState().tabs[current.id];
+    if (next?.kind !== "browser") throw new Error("That browser tab is not open.");
+    return describe(next, next.id);
+  }
   if (request.action === "close") {
     const tab = tabByKey(key);
     if (!tab) throw new Error("That browser tab is not open.");

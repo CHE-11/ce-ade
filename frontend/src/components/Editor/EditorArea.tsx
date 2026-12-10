@@ -3,9 +3,10 @@ import { useState, type PointerEvent as ReactPointerEvent, type ReactNode } from
 import { AgentChat } from "../Agent/AgentChat";
 import { DocsPanel } from "../Docs/DocsPanel";
 import { SettingsPanel } from "../Settings/SettingsPanel";
+import { TerminalView } from "../Terminal/TerminalView";
 import { cn } from "../../lib/cn";
 import { diffDocumentPath } from "../../lib/editor-actions";
-import { useEditor, type BrowserEditorTab, type DocsEditorTab, type Group, type SettingsEditorTab, type SplitNode, type ViewEditorTab } from "../../lib/stores/editor";
+import { useEditor, type BrowserEditorTab, type DocsEditorTab, type Group, type SettingsEditorTab, type SplitNode, type TerminalEditorTab, type ViewEditorTab } from "../../lib/stores/editor";
 import { useSettings } from "../../lib/stores/settings";
 import { domId } from "../../lib/tree";
 import type { GitUi, Workspace } from "../../lib/use-git-ui";
@@ -130,12 +131,14 @@ function EditorGroup({
   let settingsTab: SettingsEditorTab | null = null;
   let docsTab: DocsEditorTab | null = null;
   const browserTabs: BrowserEditorTab[] = [];
+  const terminalTabs: TerminalEditorTab[] = [];
   const viewTabs: ViewEditorTab[] = [];
   for (const id of group.tabs) {
     const item = tabs[id];
     if (!settingsTab && item?.kind === "settings") settingsTab = item;
     if (!docsTab && item?.kind === "docs") docsTab = item;
     if (item?.kind === "browser") browserTabs.push(item);
+    if (item?.kind === "terminal") terminalTabs.push(item);
     if (item?.kind === "view") viewTabs.push(item);
   }
 
@@ -232,7 +235,6 @@ function EditorGroup({
             <SettingsPanel
               initialTab={settingsTab.section}
               selectedPrompt={workspace.selectedPrompt}
-              onClose={() => useEditor.getState().closeTabs([settingsTab.id])}
               onSaved={(settings) => {
                 void workspace.applyAppSettings(settings);
                 ui.bumpSecurityPlan();
@@ -254,6 +256,20 @@ function EditorGroup({
             <BrowserTab tab={item} active={tab?.id === item.id} />
           </div>
         ))}
+        {terminalTabs.map((item) => (
+          <div id={`terminal-tab-host-${item.key}`} key={item.key} className={tab?.id === item.id ? "flex min-h-0 min-w-0 flex-1 flex-col bg-zinc-950" : "hidden"}>
+            <TerminalView
+              terminalKey={item.key}
+              cwd={item.cwd}
+              visible={tab?.id === item.id}
+              focusNonce={tab?.id === item.id ? 1 : 0}
+              clearNonce={0}
+              onOpened={(_key, _id, shell) => useEditor.getState().setTerminal(item.id, { shell, exited: false })}
+              onExit={() => useEditor.getState().setTerminal(item.id, { exited: true })}
+              onError={(message) => workspace.reportError(message)}
+            />
+          </div>
+        ))}
         {viewTabs.map((item) => (
           <div id={domId("editor-view-host", item.id)} key={item.id} className={tab?.id === item.id ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
             <ViewTab
@@ -271,7 +287,7 @@ function EditorGroup({
             />
           </div>
         ))}
-        {tab?.kind === "settings" || tab?.kind === "docs" || tab?.kind === "browser" || tab?.kind === "view" ? null : body}
+        {tab?.kind === "settings" || tab?.kind === "docs" || tab?.kind === "browser" || tab?.kind === "terminal" || tab?.kind === "view" ? null : body}
         <EditorDropOverlay groupId={group.id} />
       </div>
     </section>

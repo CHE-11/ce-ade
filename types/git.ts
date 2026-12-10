@@ -240,6 +240,27 @@ export interface AgentModelGroup {
   models: AgentModelQuote[];
 }
 
+/** A model id a saved agent session advertised. */
+export interface AdvertisedModel {
+  id: string;
+  name: string;
+}
+
+/** Models one saved chat reported. Newest chats are first. */
+export interface SessionModelCatalog {
+  agent: string;
+  session: string;
+  cwd: string;
+  models: AdvertisedModel[];
+}
+
+/** Installed agent CLI. `latest` is set only when a newer release is published. */
+export interface AgentCliStatus {
+  agent: string;
+  installed: string;
+  latest: string | null;
+}
+
 export type AiPrompts = [string, string, string];
 
 export interface AiSettings {
@@ -521,6 +542,29 @@ export interface McpServer {
   headers: McpPair[];
 }
 
+/** A short sound the app can play. `none` stays quiet. */
+export type AgentSoundId = "none" | "chime" | "bell" | "pop" | "ding" | "soft" | "knock" | "alert";
+
+/** Sound and Windows notification for one kind of agent outcome. */
+export interface AgentAlertRule {
+  sound: AgentSoundId;
+  /** Show a Windows notification. */
+  notify: boolean;
+}
+
+/**
+ * What ce-ade does when an agent turn ends.
+ * An older settings file omits this and gets the defaults.
+ */
+export interface AgentAlerts {
+  /** Stay quiet while this window is focused and that chat is on screen. */
+  whenBackground: boolean;
+  done: AgentAlertRule;
+  attention: AgentAlertRule;
+  failure: AgentAlertRule;
+  cancelled: AgentAlertRule;
+}
+
 export interface AgentSettings {
   defaultAgent: string;
   permissionMode: AgentPermissionMode;
@@ -532,6 +576,7 @@ export interface AgentSettings {
   models: Record<string, string>;
   /** Agent name to default thinking level. A missing agent uses the adapter default. */
   thinking: Record<string, ThinkingMode>;
+  alerts: AgentAlerts;
   /**
    * Agents offered in the editor agent menu.
    * `null` means every agent, which is what a settings file saved before this list means.

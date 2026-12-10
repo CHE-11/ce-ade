@@ -140,7 +140,7 @@ export interface ProjectTask {
   name: string;
   command: string;
   color: string;
-  /** Show this task on the status bar. */
+  /** Older tasks.yml files may set this. Every task is shown on the status bar. */
   statusBar: boolean;
 }
 

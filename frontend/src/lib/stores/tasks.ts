@@ -3,7 +3,6 @@ import { create } from "zustand";
 import type { ProjectAde, TaskOutputEvent, TaskStatusEvent } from "../../../../types/workbench";
 import { projectKey } from "../paths";
 import { closeTerminal, projectAde, stopTask, taskLog } from "../workbench-client";
-import { readState, writeState } from "../workspace-state";
 import { useLayout } from "./layout";
 import { useTerminals } from "./terminals";
 
@@ -20,7 +19,6 @@ type TasksStore = {
   runs: Record<string, TaskRunState>;
   logs: Record<string, string[]>;
   selected: Record<string, string>;
-  pins: Record<string, string[]>;
   load: (project: string) => Promise<void>;
   run: (project: string, name: string) => Promise<void>;
   stop: (project: string, name: string) => Promise<void>;
@@ -29,7 +27,6 @@ type TasksStore = {
   /** Marks a task stopped when its terminal exits or is closed. */
   terminalEnded: (terminalKey: string) => void;
   select: (project: string, name: string) => Promise<void>;
-  togglePin: (project: string, name: string) => void;
   appendLogs: (entries: TaskOutputEvent[]) => void;
   applyStatus: (event: TaskStatusEvent) => void;
 };
@@ -49,16 +46,6 @@ const emptyAde = (): ProjectAde => ({
 
 export function taskRunKey(project: string, name: string) {
   return `${projectKey(project)}\n${name}`;
-}
-
-function pinStorageKey(project: string) {
-  return `task-pins:${projectKey(project)}`;
-}
-
-function readPins(project: string) {
-  const value = readState<unknown>(pinStorageKey(project), []);
-  if (!Array.isArray(value)) return [];
-  return value.filter((item): item is string => typeof item === "string" && item.length > 0);
 }
 
 export function useRunningTaskCount(project: string | null) {
@@ -82,7 +69,6 @@ export const useTasks = create<TasksStore>((set, get) => ({
   runs: {},
   logs: {},
   selected: {},
-  pins: {},
   load: async (project) => {
     const ade = await projectAde(project);
     const key = projectKey(project);
@@ -101,7 +87,6 @@ export const useTasks = create<TasksStore>((set, get) => ({
       return {
         loaded: { ...state.loaded, [key]: ade },
         runs,
-        pins: { ...state.pins, [key]: state.pins[key] ?? readPins(project) },
       };
     });
   },
@@ -170,13 +155,6 @@ export const useTasks = create<TasksStore>((set, get) => ({
     } catch {
       // The live log is still shown.
     }
-  },
-  togglePin: (project, name) => {
-    const key = projectKey(project);
-    const current = get().pins[key] ?? readPins(project);
-    const pins = current.includes(name) ? current.filter((item) => item !== name) : [...current, name];
-    writeState(pinStorageKey(project), pins);
-    set((state) => ({ pins: { ...state.pins, [key]: pins } }));
   },
   appendLogs: (entries) => {
     if (entries.length === 0) return;

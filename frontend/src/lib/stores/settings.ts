@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import type { AgentSettings, AppSettings, EditorSettings } from "../../../../types/git";
+import { DEFAULT_AGENT_ALERTS, normalizeAgentAlerts } from "../agent-alerts";
 import { appSettings, patchAppSettings } from "../git-client";
 import { cleanKeybindings } from "../shortcuts";
 
@@ -34,6 +35,7 @@ export const DEFAULT_AGENT_SETTINGS: AgentSettings = {
   agentOrder: [],
   customAgents: [],
   mcpServers: [],
+  alerts: DEFAULT_AGENT_ALERTS,
 };
 
 type SettingsStore = {
@@ -71,6 +73,7 @@ export const useSettings = create<SettingsStore>((set, get) => ({
         agentOrder: Array.isArray(settings.agents.agentOrder) ? settings.agents.agentOrder : [],
         customAgents: settings.agents.customAgents ?? [],
         mcpServers: settings.agents.mcpServers ?? [],
+        alerts: normalizeAgentAlerts(settings.agents.alerts),
       },
       keybindings: cleanKeybindings(settings.keybindings),
     });

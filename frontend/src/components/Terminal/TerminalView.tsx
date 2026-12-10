@@ -2,6 +2,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { Terminal, type ITheme } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { listen } from "@tauri-apps/api/event";
+import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { useEffect, useRef } from "react";
 import type { TerminalChunk, TerminalExit } from "../../../../types/workbench";
 import { cssColor } from "../../lib/monaco/theme";
@@ -94,12 +95,15 @@ export function TerminalView({ terminalKey, cwd, command, visible, focusNonce, c
     });
 
     const paste = () => {
-      void navigator.clipboard
-        .readText()
+      void readText()
         .then((text) => {
           if (!disposed && text) term.paste(text);
         })
         .catch((caught: unknown) => callbacks.current.onError(messageOf(caught)));
+    };
+    const copySelection = (text: string) => {
+      if (!text) return;
+      void writeText(text).catch((caught: unknown) => callbacks.current.onError(messageOf(caught)));
     };
     term.attachCustomKeyEventHandler((event) => {
       if (event.type !== "keydown") return true;
@@ -112,11 +116,12 @@ export function TerminalView({ terminalKey, cwd, command, visible, focusNonce, c
         hasSelection: term.hasSelection(),
       });
       if (action === "copy") {
-        const selection = term.getSelection();
-        if (selection) void navigator.clipboard.writeText(selection);
+        event.preventDefault();
+        copySelection(term.getSelection());
         return false;
       }
       if (action === "paste") {
+        event.preventDefault();
         paste();
         return false;
       }
@@ -125,7 +130,7 @@ export function TerminalView({ terminalKey, cwd, command, visible, focusNonce, c
     const onContextMenu = (event: MouseEvent) => {
       event.preventDefault();
       if (term.hasSelection()) {
-        void navigator.clipboard.writeText(term.getSelection());
+        copySelection(term.getSelection());
         term.clearSelection();
       } else {
         paste();

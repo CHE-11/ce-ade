@@ -1,8 +1,7 @@
-import type { Project } from "../../../../types/git";
-import { openSavedProject } from "../../lib/open-project";
-import { TOOL_LABELS, useLayout, type ToolId } from "../../lib/stores/layout";
+import { TOOL_LABELS, type ToolId } from "../../lib/stores/layout";
 import { useProjects } from "../../lib/stores/projects";
 import type { GitUi, Workspace } from "../../lib/use-git-ui";
+import { ACPXTestPanel } from "../Agent/ACPXTestPanel";
 import { AgentHistoryPanel } from "../Agent/AgentHistoryPanel";
 import { ExplorerPanel } from "../Explorer/ExplorerPanel";
 import { ProjectsTree } from "../Projects/ProjectsTree";
@@ -39,17 +38,10 @@ export function ViewTab({ id, tool, project, projectName, workspace, ui, explore
   const projects = useProjects((state) => state.projects);
   const root = project || null;
 
-  const toggleFiles = (item: Project) => {
-    void (async () => {
-      if (!(await openSavedProject(item.id))) return;
-      useLayout.getState().showTool("explorer");
-    })();
-  };
-
   let body = null;
   switch (tool) {
     case "projects":
-      body = <ProjectsTree onAddProject={onAddProject} filesProjectId={null} onToggleFiles={toggleFiles} />;
+      body = <ProjectsTree onAddProject={onAddProject} />;
       break;
     case "explorer":
       body = root ? (
@@ -72,6 +64,9 @@ export function ViewTab({ id, tool, project, projectName, workspace, ui, explore
       break;
     case "history":
       body = <AgentHistoryPanel project={root} active={active} />;
+      break;
+    case "acpx":
+      body = <ACPXTestPanel project={root} visible={active} instance={id} />;
       break;
     default: {
       const unreachable: never = tool;

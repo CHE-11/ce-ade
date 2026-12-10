@@ -136,7 +136,7 @@ export function EditorSettingsTab({ busy, value, error, onChange, onReset, onSub
       }}
     >
       <p id="editor-settings-intro" className="text-sm text-zinc-300">
-        These settings are saved in ce-ade.json, so a shared settings folder carries them to other computers.
+        These settings are kept in ce-ade.json as you change them, so a shared settings folder carries them to other computers.
       </p>
 
       <Section id="editor-settings-text" title="Text">

@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { flushWorkspaceState, readState, writeState } from "../workspace-state";
 
-export type ToolId = "projects" | "explorer" | "search" | "scm" | "tasks" | "skills" | "history";
+export type ToolId = "projects" | "explorer" | "search" | "scm" | "tasks" | "skills" | "history" | "acpx";
 export type SideId = "left" | "right";
 export type BottomTab = "terminal" | "agent" | "activity";
 
@@ -10,8 +10,6 @@ export type SideState = {
   width: number;
   active: ToolId | null;
   order: ToolId[];
-  /** Projects and the file explorer are both showing, projects on the left. */
-  withExplorer: boolean;
 };
 
 export type LayoutState = {
@@ -24,9 +22,9 @@ export type LayoutState = {
 };
 
 const KEY = "layout";
-const TOOLS: ToolId[] = ["projects", "explorer", "search", "scm", "tasks", "skills", "history"];
+const TOOLS: ToolId[] = ["projects", "explorer", "search", "scm", "tasks", "skills", "history", "acpx"];
 const LEFT_DEFAULT: ToolId[] = ["projects", "explorer", "search", "scm", "tasks"];
-const RIGHT_DEFAULT: ToolId[] = ["skills", "history"];
+const RIGHT_DEFAULT: ToolId[] = ["skills", "history", "acpx"];
 const BOTTOM_TABS: BottomTab[] = ["terminal", "agent", "activity"];
 
 export const TOOL_LABELS: Record<ToolId, string> = {
@@ -37,6 +35,7 @@ export const TOOL_LABELS: Record<ToolId, string> = {
   tasks: "Tasks",
   skills: "Skills",
   history: "Agent History",
+  acpx: "ACPX Test",
 };
 
 export const LAYOUT_LIMITS = {
@@ -46,8 +45,8 @@ export const LAYOUT_LIMITS = {
 };
 
 const DEFAULTS: LayoutState = {
-  left: { open: true, width: LAYOUT_LIMITS.side.initial, active: "explorer", order: [...LEFT_DEFAULT], withExplorer: false },
-  right: { open: false, width: LAYOUT_LIMITS.right.initial, active: "skills", order: [...RIGHT_DEFAULT], withExplorer: false },
+  left: { open: true, width: LAYOUT_LIMITS.side.initial, active: "explorer", order: [...LEFT_DEFAULT] },
+  right: { open: false, width: LAYOUT_LIMITS.right.initial, active: "skills", order: [...RIGHT_DEFAULT] },
   bottomOpen: false,
   bottomHeight: LAYOUT_LIMITS.bottom.initial,
   bottomTab: "terminal",
@@ -105,73 +104,19 @@ function activeOf(order: ToolId[], active: unknown): ToolId | null {
 
 type RawSide = { open?: unknown; width?: unknown; active?: unknown; order?: unknown; withExplorer?: unknown };
 
+/** Older layouts stored `withExplorer` when Projects and Explorer shared a side. That flag is ignored; a side keeps one active tool. */
 function sideFrom(raw: RawSide | undefined, fallback: SideState, limits: { min: number; max: number; initial: number }, order: ToolId[]): SideState {
-  const active = activeOf(order, raw?.active ?? fallback.active);
-  const withExplorer =
-    raw?.withExplorer === true && order.includes("projects") && order.includes("explorer") && (active === "projects" || active === "explorer");
   return {
     open: order.length > 0 && (typeof raw?.open === "boolean" ? raw.open : fallback.open),
     width: clamp(raw?.width, limits),
-    active: withExplorer ? "projects" : active,
+    active: activeOf(order, raw?.active ?? fallback.active),
     order,
-    withExplorer,
   };
 }
 
-/** The other of Projects and Explorer when both live on this side. */
-function pairPartner(slot: SideState, tool: ToolId): ToolId | null {
-  if (tool === "projects" && slot.order.includes("explorer")) return "explorer";
-  if (tool === "explorer" && slot.order.includes("projects")) return "projects";
-  return null;
-}
-
-function pairShowing(slot: Pick<SideState, "open" | "active" | "withExplorer">) {
-  return slot.open && slot.withExplorer && (slot.active === "projects" || slot.active === "explorer");
-}
-
-/** Width of a side before it was stretched to fit projects and files together. */
-const widthBeforeFiles = new Map<SideId, number>();
-
-function widened(side: SideId, slot: SideState) {
-  const limits = side === "left" ? LAYOUT_LIMITS.side : LAYOUT_LIMITS.right;
-  if (slot.width >= 520) return slot.width;
-  if (!widthBeforeFiles.has(side)) widthBeforeFiles.set(side, slot.width);
-  return clamp(560, limits);
-}
-
-function restoredWidth(side: SideId, slot: SideState) {
-  const previous = widthBeforeFiles.get(side);
-  widthBeforeFiles.delete(side);
-  return previous ?? slot.width;
-}
-
-/** Stretches a side so the project tree and file explorer can sit next to each other. */
-export function expandSideForFiles(side: SideId) {
-  const slot = useLayout.getState()[side];
-  const width = widened(side, slot);
-  if (width !== slot.width) useLayout.getState().setSideWidth(side, width);
-}
-
-/** Puts a side back to the width it had before the file explorer opened beside projects. */
-export function collapseSideAfterFiles(side: SideId) {
-  if (!widthBeforeFiles.has(side)) return;
-  const slot = useLayout.getState()[side];
-  useLayout.getState().setSideWidth(side, restoredWidth(side, slot));
-}
-
-/** Drops the paired explorer when one of the two tools has left this side. */
-function clearPair(slot: SideState): SideState {
-  if (!slot.withExplorer) return slot;
-  if (!slot.order.includes("projects") || !slot.order.includes("explorer")) return { ...slot, withExplorer: false };
-  if (slot.active !== "projects" && slot.active !== "explorer") return { ...slot, withExplorer: false };
-  return slot.active === "projects" ? slot : { ...slot, active: "projects" };
-}
-
-/** True when that tool is visible, including when Projects and Explorer are both open. */
-export function toolIsShowing(slot: Pick<SideState, "open" | "active" | "withExplorer">, tool: ToolId) {
-  if (!slot.open || !slot.active) return false;
-  if (pairShowing(slot) && (tool === "projects" || tool === "explorer")) return true;
-  return slot.active === tool;
+/** True when that tool is the one this side is showing. */
+export function toolIsShowing(slot: Pick<SideState, "open" | "active">, tool: ToolId) {
+  return Boolean(slot.open && slot.active === tool);
 }
 
 let scope: string | null = null;
@@ -240,7 +185,7 @@ type LayoutStore = LayoutState & {
   hydrate: (project?: string | null) => void;
   update: (patch: Partial<LayoutState>) => void;
   setSideWidth: (side: SideId, width: number) => void;
-  /** Opens a tool, or closes it when it is already showing. Projects and Explorer can stay open together. */
+  /** Opens a tool, or closes it when it is already showing. A side shows one tool at a time. */
   toggleTool: (tool: ToolId) => void;
   showTool: (tool: ToolId) => void;
   toggleSide: (side: SideId) => void;
@@ -294,46 +239,22 @@ export const useLayout = create<LayoutStore>((set, get) => {
       const side = sideOf(state, tool);
       if (!side) return;
       const slot = state[side];
-      const partner = pairPartner(slot, tool);
       if (state.zen) {
-        update({ zen: false, [side]: { ...slot, open: true, active: tool, withExplorer: false } });
-        return;
-      }
-      if (pairShowing(slot) && partner && (tool === "projects" || tool === "explorer")) {
-        update({ [side]: { ...slot, open: true, active: partner, withExplorer: false, width: restoredWidth(side, slot) } });
+        update({ zen: false, [side]: { ...slot, open: true, active: tool } });
         return;
       }
       if (slot.open && slot.active === tool) {
-        update({
-          [side]: { ...slot, open: false, withExplorer: false, width: pairShowing(slot) ? restoredWidth(side, slot) : slot.width },
-        });
+        update({ [side]: { ...slot, open: false } });
         return;
       }
-      if (partner && slot.open && slot.active === partner) {
-        update({ [side]: { ...slot, open: true, active: "projects", withExplorer: true, width: widened(side, slot) } });
-        return;
-      }
-      update({ [side]: { ...slot, open: true, active: tool, withExplorer: false } });
+      update({ [side]: { ...slot, open: true, active: tool } });
     },
     showTool: (tool) => {
       const state = get();
       const side = sideOf(state, tool);
       if (!side) return;
       const slot = state[side];
-      const partner = pairPartner(slot, tool);
-      const keepPair = pairShowing(slot) && (tool === "projects" || tool === "explorer");
-      const join = partner !== null && slot.open && slot.active === partner;
-      const withExplorer = keepPair || join;
-      update({
-        zen: false,
-        [side]: {
-          ...slot,
-          open: true,
-          active: withExplorer ? "projects" : tool,
-          withExplorer,
-          width: join && !pairShowing(slot) ? widened(side, slot) : slot.width,
-        },
-      });
+      update({ zen: false, [side]: { ...slot, open: true, active: tool } });
     },
     toggleSide: (side) => {
       const slot = get()[side];
@@ -360,18 +281,17 @@ export const useLayout = create<LayoutStore>((set, get) => {
       const limits = side === "left" ? LAYOUT_LIMITS.side : LAYOUT_LIMITS.right;
       update({
         zen: false,
-        [from]: clearPair({
+        [from]: {
           ...state[from],
           order: sourceOrder,
           open: sourceOrder.length > 0 ? state[from].open : false,
           active: state[from].active === tool ? (sourceOrder[0] ?? null) : state[from].active,
-        }),
+        },
         [side]: {
           ...state[side],
           order: destination,
           open: true,
           active: tool,
-          withExplorer: false,
           width: clamp(state[side].width, limits),
         },
       });

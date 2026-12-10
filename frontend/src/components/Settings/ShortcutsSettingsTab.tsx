@@ -147,7 +147,7 @@ export function ShortcutsSettingsTab({ busy, value, error, onChange, onReset, on
       }}
     >
       <p id="shortcuts-intro" className="text-sm leading-5 text-zinc-300">
-        Click a shortcut and press the new keys. Wait to keep that shortcut, or press a second key for a chord such as {chordExample}. Backspace clears it. Escape cancels. Save stores the change in ce-ade.json.
+        Click a shortcut and press the new keys. Wait to keep that shortcut, or press a second key for a chord such as {chordExample}. Backspace clears it. Escape cancels. Changes are kept in ce-ade.json.
       </p>
       <div id="shortcuts-search-field">
         <label id="shortcuts-search-label" htmlFor="shortcuts-search" className="sr-only">

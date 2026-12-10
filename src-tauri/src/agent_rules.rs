@@ -90,9 +90,87 @@ fn label_of(root: &Path, path: &Path) -> String {
         .replace('\\', "/")
 }
 
+const LEAD: &str = "Follow these project rules from .ce-ade on every turn.\n\n";
+const OMITTED: &str = "[Further rules were omitted because .ce-ade rules are too long.]\n\n";
+
+/// Rules text `prepend` would put in front of a prompt. Empty when this project has no rules.
+pub(crate) fn read_rules(root: &Path) -> String {
+    read(root)
+}
+
+/// Drops the prefix `prepend` added. `rules` is the project's current rules text; an exact
+/// match wins, and the saved shape is used when the files have changed since the turn.
+pub(crate) fn unwrap_prompt(text: &str, rules: &str) -> String {
+    if !rules.is_empty() {
+        let prefix = format!("{LEAD}{rules}\n");
+        if let Some(rest) = text.strip_prefix(&prefix) {
+            return rest.to_string();
+        }
+    }
+    unwrap_rules(text).unwrap_or(text).to_string()
+}
+
+fn unwrap_rules(text: &str) -> Option<&str> {
+    let mut rest = text.strip_prefix(LEAD)?;
+    let mut saw_block = false;
+    loop {
+        if let Some(stripped) = rest.strip_prefix(OMITTED) {
+            return Some(stripped.strip_prefix('\n').unwrap_or(stripped));
+        }
+        let (line, after) = split_line(rest)?;
+        if !is_rules_header(line) {
+            return saw_block.then_some(rest);
+        }
+        saw_block = true;
+        if let Some(next) = next_rules_block(after) {
+            rest = &after[next..];
+            continue;
+        }
+        let split = after.find("\n\n\n")?;
+        return Some(&after[split + 3..]);
+    }
+}
+
+fn split_line(text: &str) -> Option<(&str, &str)> {
+    let end = text.find('\n')?;
+    Some((&text[..end], &text[end + 1..]))
+}
+
+fn is_rules_header(line: &str) -> bool {
+    let line = line.trim_end_matches('\r');
+    let Some(inner) = line
+        .strip_prefix("--- ")
+        .and_then(|value| value.strip_suffix(" ---"))
+    else {
+        return false;
+    };
+    if inner == "rules.md" {
+        return true;
+    }
+    let Some(name) = inner.strip_prefix("rules/") else {
+        return false;
+    };
+    !name.is_empty() && !name.contains('/') && name.to_ascii_lowercase().ends_with(".md")
+}
+
+/// Byte index of the next rules block inside a block body, if one follows.
+fn next_rules_block(body: &str) -> Option<usize> {
+    let mut search = 0;
+    while let Some(found) = body[search..].find("\n\n--- ") {
+        let at = search + found + 2;
+        let line_end = body[at..].find('\n').unwrap_or(body.len() - at);
+        let line = &body[at..at + line_end];
+        if is_rules_header(line) {
+            return Some(at);
+        }
+        search = at + 4;
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
-    use super::prepend;
+    use super::{prepend, read, unwrap_prompt};
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -150,6 +228,15 @@ mod tests {
         assert!(prompt.contains("Add a test."), "{prompt}");
         assert!(!prompt.contains("skip me"), "{prompt}");
         assert!(prompt.ends_with("fix the bug"), "{prompt}");
+        assert_eq!(unwrap_prompt(&prompt, &read(&root)), "fix the bug");
+        assert_eq!(unwrap_prompt(&prompt, ""), "fix the bug");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_saved_turn_drops_crlf_rules_and_keeps_the_typed_message() {
+        let saved = "Follow these project rules from .ce-ade on every turn.\n\n--- rules.md ---\n# Rules\r\n\r\nThe agent follows these rules on every turn in this project.\r\n\r\n-\n\n\nIn that page, click the button";
+        assert_eq!(unwrap_prompt(saved, ""), "In that page, click the button");
+        assert_eq!(unwrap_prompt("hello", ""), "hello");
     }
 }

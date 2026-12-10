@@ -1,5 +1,6 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import { installAgentAlertAudio } from "./lib/agent-alerts";
 import { applyAppearance, readAppearance } from "./lib/appearance";
 import { installDevConsole } from "./lib/dev-feedback";
 import { installDisableInputSuggestions } from "./lib/disable-input-suggestions";
@@ -11,6 +12,7 @@ import { WorkbenchPage } from "./pages/Workbench.page";
 import "./index.css";
 
 installDisableInputSuggestions();
+installAgentAlertAudio();
 
 if (import.meta.env.DEV) {
   installDevConsole();

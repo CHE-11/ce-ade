@@ -58,7 +58,7 @@ export function AppSettingsTab({
         }}
       >
         <p id="app-settings-intro" className="text-sm leading-5 text-zinc-400">
-          Save stores the settings folder in ce-ade.json. Pick another folder to share the file, for example on a network
+          The settings folder is kept in ce-ade.json. Pick another folder to share the file, for example on a network
           drive. Git settings stay in Git.
         </p>
 

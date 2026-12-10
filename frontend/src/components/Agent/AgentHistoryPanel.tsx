@@ -2,7 +2,8 @@ import { ChevronDown, ChevronRight, List, ListTree, Loader2, MessageSquare, Mess
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AgentSession } from "../../../../types/agents";
 import { agentSessions } from "../../lib/agent-client";
-import { BUILTIN_AGENTS } from "../../lib/agent-models";
+import { chatLabel } from "../../lib/agent-summary";
+import { BUILTIN_AGENTS, selectableAgents } from "../../lib/agent-models";
 import { AgentBrandIcon, hasAgentBrand } from "./AgentBrandIcon";
 import { cn } from "../../lib/cn";
 import { sameProject } from "../../lib/paths";
@@ -39,11 +40,6 @@ type Props = {
   active: boolean;
 };
 
-function chatLabel(session: AgentSession) {
-  const title = session.title?.trim();
-  return title || session.name || "Chat";
-}
-
 function remembered(state: SessionState) {
   return Boolean(state.recordId || state.running);
 }
@@ -61,6 +57,7 @@ function mergeSessions(listed: AgentSession[], extra: SessionState[]) {
       closed: false,
       lastUsedAt: null,
       title: null,
+      requestSummary: null,
     });
   }
   const seen = new Set<string>();
@@ -182,13 +179,15 @@ function ChatRow({
 export function AgentHistoryPanel({ project, active }: Props) {
   const runtime = useAgents((state) => state.runtime);
   const customAgents = useSettings((state) => state.agents.customAgents);
+  const enabledAgents = useSettings((state) => state.agents.enabledAgents);
+  const agentOrder = useSettings((state) => state.agents.agentOrder);
   const agentNames = useMemo(() => {
     const names = new Set<string>(runtime?.builtinAgents.length ? runtime.builtinAgents : BUILTIN_AGENTS);
     for (const agent of customAgents) {
       if (agent.name.trim()) names.add(agent.name);
     }
-    return [...names];
-  }, [runtime, customAgents]);
+    return selectableAgents([...names], enabledAgents, agentOrder);
+  }, [runtime, customAgents, enabledAgents, agentOrder]);
   const [agents, setAgents] = useState<AgentChats[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -200,8 +199,8 @@ export function AgentHistoryPanel({ project, active }: Props) {
   const seenProject = useRef(project);
 
   const listStamp = useAgents((state) => {
-    const parts = [state.project ?? "", state.active.agent];
-    for (const session of state.sessions) parts.push(`${session.name}:${session.title ?? ""}:${session.lastUsedAt ?? ""}`);
+    const parts = [state.project ?? "", state.active.agent, state.summaryStamp];
+    for (const session of state.sessions) parts.push(`${session.name}:${session.title ?? ""}:${session.requestSummary ?? ""}:${session.lastUsedAt ?? ""}`);
     for (const item of Object.values(state.states)) {
       if (item.recordId) parts.push(`${item.key}:${item.recordId}`);
     }
@@ -300,11 +299,10 @@ export function AgentHistoryPanel({ project, active }: Props) {
   const startChat = (agent?: string) => {
     if (!project) return;
     const store = useAgents.getState();
-    const chosen =
-      agent ||
-      (store.project && sameProject(store.project, project) ? store.active.agent : "") ||
-      useSettings.getState().agents.defaultAgent ||
-      agentNames[0];
+    const current = store.project && sameProject(store.project, project) ? store.active.agent : "";
+    const chosen = [agent ?? "", current, useSettings.getState().agents.defaultAgent, agentNames[0] ?? ""].find((name) =>
+      agentNames.some((item) => item.toLowerCase() === name.toLowerCase()),
+    );
     if (!chosen) return;
     const name = store.createSession(chosen);
     if (name) useEditor.getState().openAgent(chosen, name);

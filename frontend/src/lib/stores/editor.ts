@@ -26,9 +26,11 @@ export type DocsSection = "home";
 export type DocsEditorTab = TabBase & { kind: "docs"; section: DocsSection };
 export type AgentEditorTab = TabBase & { kind: "agent"; agent: string; session: string };
 export type BrowserEditorTab = TabBase & { kind: "browser"; key: string; url: string; title: string };
+/** An interactive shell. `shell` is empty until the process starts. */
+export type TerminalEditorTab = TabBase & { kind: "terminal"; key: string; cwd: string; title: string; shell: string; exited: boolean };
 /** A sidebar tool opened beside the rail. Each open is its own tab; the side panel stays mounted. */
 export type ViewEditorTab = TabBase & { kind: "view"; tool: ToolId; key: string };
-export type Tab = FileTab | DiffTab | GraphTab | PrsTab | StashTab | SettingsEditorTab | DocsEditorTab | AgentEditorTab | BrowserEditorTab | ViewEditorTab;
+export type Tab = FileTab | DiffTab | GraphTab | PrsTab | StashTab | SettingsEditorTab | DocsEditorTab | AgentEditorTab | BrowserEditorTab | TerminalEditorTab | ViewEditorTab;
 type TabDraft = Tab extends infer T ? (T extends Tab ? Omit<T, "id"> : never) : never;
 
 export type Group = { id: string; tabs: string[]; active: string | null };
@@ -90,6 +92,10 @@ type EditorStore = {
   openBrowser: (url: string) => string;
   /** Updates the page or title of one browser tab. Returns false when the address is refused. */
   setBrowser: (tabId: string, patch: { url?: string; title?: string }) => boolean;
+  /** Opens another shell in `cwd`. Returns "" when the folder is blank or 12 terminals are already open. */
+  openTerminal: (cwd: string, options?: OpenOptions) => string;
+  /** Records the shell that started, or that it exited. */
+  setTerminal: (tabId: string, patch: { shell?: string; exited?: boolean }) => void;
   /** Focuses the session's tab, or opens one. A session has at most one tab. */
   openAgent: (agent: string, session: string, options?: OpenOptions) => string;
   /** Points an agent tab at another session, or focuses the tab that already shows it. */
@@ -104,7 +110,7 @@ type EditorStore = {
   /** Bumps when a saved project's tabs change, so the projects tree reloads them. */
   savedRevision: number;
   moveTab: (tabId: string, toGroup: string, index?: number) => void;
-  /** Copies the active file into a new pane on the right. Agent, settings, documentation, and browser tabs move instead. */
+  /** Copies the active file into a new pane on the right. Agent, settings, documentation, browser, and terminal tabs move instead. */
   splitRight: () => string | null;
   /** Moves `tabId` into a new pane on `direction` of `groupId`. A file or diff that is the only tab there is copied, so the pane stays open. */
   splitWith: (groupId: string, direction: SplitDirection, tabId: string) => string | null;
@@ -144,6 +150,8 @@ export function tabIdentity(tab: TabDraft | Tab) {
       return `agent:${tab.agent}:${tab.session}`;
     case "browser":
       return `browser:${tab.key}`;
+    case "terminal":
+      return `terminal:${tab.key}`;
     case "view":
       return `view:${tab.tool}:${tab.key}`;
   }
@@ -169,6 +177,11 @@ export function tabTitle(tab: Tab) {
       return `${tab.agent} · ${tab.session}`;
     case "view":
       return TOOL_LABELS[tab.tool];
+    case "terminal": {
+      const name = tab.shell ? fileName(tab.shell).replace(/\.exe$/i, "") : "";
+      const label = tab.title.trim() || "Terminal";
+      return name ? `${name} · ${label}` : label;
+    }
     case "browser": {
       const title = tab.title.trim();
       if (title) return title;
@@ -399,6 +412,8 @@ function isSavedTab(value: unknown): value is TabDraft {
       return typeof tab.agent === "string" && typeof tab.session === "string";
     case "browser":
       return typeof tab.key === "string" && /^b[0-9a-f]{16}$/.test(tab.key) && typeof tab.url === "string" && tab.url.length <= 2000;
+    case "terminal":
+      return typeof tab.key === "string" && /^t[0-9a-f]{16}$/.test(tab.key) && validTerminalCwd(tab.cwd);
     case "view":
       return isToolId(tab.tool) && typeof tab.key === "string" && /^v[0-9a-f]{16}$/.test(tab.key);
     default:
@@ -413,6 +428,7 @@ function restore(project: string) {
   const used = new Set<string>();
   const seenUnique = new Set<string>();
   const seenBrowsers = new Set<string>();
+  const seenTerminals = new Set<string>();
   const rawGroups = Array.isArray(saved?.groups) ? saved.groups.slice(0, MAX_GROUPS) : [];
   rawGroups.forEach((raw, index) => {
     const preferred = typeof raw.id === "string" && GROUP_IDS.includes(raw.id) && !used.has(raw.id) ? raw.id : GROUP_IDS[index];
@@ -431,6 +447,12 @@ function restore(project: string) {
         seenBrowsers.add(draft.key);
         const title = typeof draft.title === "string" ? draft.title.replace(/[\u0000-\u001f]/g, "").slice(0, 180).trim() : "";
         draft = { ...draft, url: browserAddress(draft.url) ?? "", title };
+      }
+      if (draft.kind === "terminal") {
+        if (seenTerminals.has(draft.key) || seenTerminals.size >= TERMINAL_TAB_LIMIT) continue;
+        seenTerminals.add(draft.key);
+        const title = typeof draft.title === "string" ? draft.title.replace(/[\u0000-\u001f]/g, "").slice(0, 80).trim() : "";
+        draft = { kind: "terminal", key: draft.key, cwd: draft.cwd, title: title || "Terminal", shell: "", exited: false, pinned: draft.pinned };
       }
       if (draft.kind === "agent" || draft.kind === "settings" || draft.kind === "docs") {
         const unique = tabIdentity(draft);
@@ -481,6 +503,19 @@ function newViewKey() {
   const bytes = new Uint8Array(8);
   crypto.getRandomValues(bytes);
   return `v${[...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+}
+
+/** How many terminal tabs one window will keep open. The shell host allows more, shared with the bottom panel. */
+const TERMINAL_TAB_LIMIT = 12;
+
+function newTerminalKey() {
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  return `t${[...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+}
+
+function validTerminalCwd(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0 && value.length <= 1024 && !/[\u0000-\u001f]/.test(value);
 }
 
 /** Agent chats opened before a project was selected. They move into that first project. */
@@ -759,6 +794,24 @@ export const useEditor = create<EditorStore>((set, get) => {
       commit({ tabs: { ...state.tabs, [tabId]: { ...tab, url, title } } });
       return true;
     },
+    openTerminal: (cwd, options) => {
+      if (!validTerminalCwd(cwd)) return "";
+      const directory = cwd.trim();
+      const openTabs = Object.values(get().tabs).filter((tab) => tab.kind === "terminal");
+      if (openTabs.length >= TERMINAL_TAB_LIMIT) return "";
+      const used = new Set(openTabs.map((tab) => tab.title));
+      let title = "Terminal";
+      for (let index = 2; used.has(title); index += 1) title = `Terminal ${index}`;
+      return open({ kind: "terminal", key: newTerminalKey(), cwd: directory, title, shell: "", exited: false }, options);
+    },
+    setTerminal: (tabId, patch) => {
+      const tab = get().tabs[tabId];
+      if (!tab || tab.kind !== "terminal") return;
+      const shell = patch.shell !== undefined ? patch.shell.replace(/[\u0000-\u001f]/g, "").slice(0, 260) : tab.shell;
+      const exited = patch.exited ?? tab.exited;
+      if (shell === tab.shell && exited === tab.exited) return;
+      commit({ tabs: { ...get().tabs, [tabId]: { ...tab, shell, exited } } });
+    },
     retargetAgent: (tabId, agent, session) => {
       const state = get();
       const tab = state.tabs[tabId];
@@ -851,7 +904,7 @@ export const useEditor = create<EditorStore>((set, get) => {
       const state = get();
       const current = state.groups.find((group) => group.id === state.activeGroup) ?? state.groups[0];
       const activeTab = current.active ? state.tabs[current.active] : null;
-      if (activeTab && (activeTab.kind === "agent" || activeTab.kind === "settings" || activeTab.kind === "docs" || activeTab.kind === "browser")) {
+      if (activeTab && (activeTab.kind === "agent" || activeTab.kind === "settings" || activeTab.kind === "docs" || activeTab.kind === "browser" || activeTab.kind === "terminal")) {
         const alone = current.tabs.filter((id) => id !== activeTab.id).length === 0;
         if (alone || state.groups.length >= MAX_GROUPS) {
           const target = neighborGroup(state.tree, current.id);

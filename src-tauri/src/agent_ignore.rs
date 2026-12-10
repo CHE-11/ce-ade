@@ -164,6 +164,19 @@ pub fn block_reason(root: &Path, relative: &str) -> Option<String> {
     Some(format!("{shown} is blocked by .ce-ade/.agentignore."))
 }
 
+const WRAP_LEAD: &str = "Paths matched by .ce-ade/.agentignore are blocked. Do not read, search, list, edit, or run commands that reveal them.\n";
+
+/// Drops the prefix `wrap_prompt` added. Listed rules end at the first blank line.
+pub(crate) fn unwrap_prompt(text: &str) -> &str {
+    let Some(rest) = text.strip_prefix(WRAP_LEAD) else {
+        return text;
+    };
+    match rest.find("\n\n") {
+        Some(index) => &rest[index + 2..],
+        None => text,
+    }
+}
+
 /// Puts the ignore rules ahead of the prompt. An empty file leaves the prompt unchanged.
 pub fn wrap_prompt(root: &Path, prompt: &str) -> String {
     let (lines, _) = load(root);
@@ -178,14 +191,12 @@ pub fn wrap_prompt(root: &Path, prompt: &str) -> String {
     if lines.len() > MAX_LISTED {
         listed.push_str("…\n");
     }
-    format!(
-        "Paths matched by .ce-ade/.agentignore are blocked. Do not read, search, list, edit, or run commands that reveal them.\n{listed}\n{prompt}"
-    )
+    format!("{WRAP_LEAD}{listed}\n{prompt}")
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{block_reason, is_blocked, wrap_prompt};
+    use super::{block_reason, is_blocked, unwrap_prompt, wrap_prompt};
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -231,6 +242,8 @@ mod tests {
         assert!(wrapped.contains("*.pem"), "{wrapped}");
         assert!(wrapped.ends_with("look here"), "{wrapped}");
         assert!(!wrapped.contains("# secrets"), "{wrapped}");
+        assert_eq!(unwrap_prompt(&wrapped), "look here");
+        assert_eq!(unwrap_prompt("hello"), "hello");
         let _ = fs::remove_dir_all(&root);
     }
 }

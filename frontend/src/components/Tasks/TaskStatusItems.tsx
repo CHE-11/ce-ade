@@ -5,24 +5,19 @@ import { useActiveProject } from "../../lib/stores/projects";
 import { taskRunKey, useTasks } from "../../lib/stores/tasks";
 
 const NO_TASKS: ProjectTask[] = [];
-const NO_PINS: string[] = [];
 
-/** Pinned tasks, tasks marked statusBar in tasks.yml, and any task that is running. */
+/** Every task for the active project, in the status bar. */
 export function TaskStatusItems() {
   const project = useActiveProject();
   const path = project?.path ?? null;
   const key = path ? projectKey(path) : "";
   const tasks = useTasks((state) => (path ? state.loaded[key]?.tasks : undefined)) ?? NO_TASKS;
-  const pins = useTasks((state) => (path ? state.pins[key] : undefined)) ?? NO_PINS;
   const runs = useTasks((state) => state.runs);
   if (!path || tasks.length === 0) return null;
 
-  const shown = tasks.filter((task) => task.statusBar || pins.includes(task.name) || runs[taskRunKey(path, task.name)]?.running);
-  if (shown.length === 0) return null;
-
   return (
-    <div id="status-group-tasks" className="flex h-full items-stretch">
-      {shown.map((task) => {
+    <div id="status-group-tasks" className="flex h-full min-w-0 flex-1 items-stretch overflow-x-auto">
+      {tasks.map((task) => {
         const slug = task.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "task";
         const run = runs[taskRunKey(path, task.name)];
         const running = Boolean(run?.running);

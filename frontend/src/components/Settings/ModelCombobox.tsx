@@ -25,11 +25,15 @@ type ModelComboboxProps = {
   /** Toolbar chip. The menu is the same searchable list. */
   compact?: boolean;
   title?: string;
+  /** Replaces the field width. The menu still opens from the button. */
+  className?: string;
+  /** When false, a typed id that is not in `models` cannot be chosen. */
+  allowCustom?: boolean;
 };
 
 type Anchor = { left: number; width: number; top: number | null; bottom: number | null };
 
-export function ModelCombobox({ id, value, models, loading, disabled, onChange, compact = false, title }: ModelComboboxProps) {
+export function ModelCombobox({ id, value, models, loading, disabled, onChange, compact = false, title, className, allowCustom = true }: ModelComboboxProps) {
   const listId = useId();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -43,7 +47,7 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
     return models.filter((model) => model.id.toLowerCase().includes(needle) || model.name.toLowerCase().includes(needle));
   }, [models, needle]);
   const typed = query.trim();
-  const showCustom = typed.length > 0 && !models.some((model) => model.id.toLowerCase() === typed.toLowerCase());
+  const showCustom = allowCustom && typed.length > 0 && !models.some((model) => model.id.toLowerCase() === typed.toLowerCase());
 
   const place = () => {
     const rect = buttonRef.current?.getBoundingClientRect();
@@ -96,7 +100,7 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
   };
 
   return (
-    <div id={`${id}-field`} className={compact ? "min-w-0 max-w-40 shrink-0" : "min-w-0 flex-1"}>
+    <div id={`${id}-field`} className={className ?? (compact ? "min-w-0 max-w-40 shrink-0" : "min-w-0 flex-1")}>
       <button
         id={id}
         ref={buttonRef}
@@ -143,7 +147,7 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
                     if (event.key !== "Enter") return;
                     event.preventDefault();
                     if (matches[0] && (!showCustom || matches[0].id.toLowerCase().includes(needle))) choose(matches[0].id);
-                    else if (typed) choose(typed);
+                    else if (showCustom && typed) choose(typed);
                   }}
                   className="h-8 w-full rounded-md border border-zinc-700 bg-zinc-900 px-2.5 text-sm text-zinc-100 outline-none focus:border-sky-500"
                 />
@@ -162,7 +166,8 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
                   </button>
                 </li>
                 {matches.map((model, index) => {
-                  const tone = TONE[priceTone(model.outputPerMillion)];
+                  const priced = Number.isFinite(model.outputPerMillion);
+                  const tone = priced ? TONE[priceTone(model.outputPerMillion)] : null;
                   const active = model.id === value;
                   return (
                     <li id={`${id}-option-${index}-row`} key={model.id} role="presentation">
@@ -172,9 +177,9 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
                         role="option"
                         aria-selected={active}
                         onClick={() => choose(model.id)}
-                        className={cn("flex w-full items-center gap-2 px-2.5 py-1.5 text-left", active ? tone.row : "hover:bg-zinc-800")}
+                        className={cn("flex w-full items-center gap-2 px-2.5 py-1.5 text-left", active && tone ? tone.row : "hover:bg-zinc-800", active && !tone && "bg-zinc-800")}
                       >
-                        <span id={`${id}-option-${index}-dot`} className={cn("size-2 shrink-0 rounded-full", tone.dot)} aria-hidden="true" />
+                        <span id={`${id}-option-${index}-dot`} className={cn("size-2 shrink-0 rounded-full", tone?.dot ?? "bg-zinc-500")} aria-hidden="true" />
                         <span id={`${id}-option-${index}-text`} className="min-w-0 flex-1">
                           <span id={`${id}-option-${index}-name`} className="block truncate text-sm text-zinc-100">
                             {model.name}
@@ -219,6 +224,7 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
 }
 
 function Price({ id, model }: { id: string; model: AgentModelQuote }) {
+  if (!Number.isFinite(model.inputPerMillion) || !Number.isFinite(model.outputPerMillion)) return null;
   const tone = TONE[priceTone(model.outputPerMillion)];
   return (
     <span id={`${id}-price`} title="Input / output, USD per million tokens" className={cn("shrink-0 text-right font-mono text-[11px] leading-4 tabular-nums", tone.text)}>

@@ -1,7 +1,9 @@
 import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  AgentCliStatus,
   AgentModelGroup,
+  SessionModelCatalog,
   AgentSettings,
   AiSettings,
   AiPrompts,
@@ -164,6 +166,14 @@ export function saveAiSettings(settings: { agent: string; prompts: AiPrompts }) 
 
 export function listAgentModels(refresh = false) {
   return invoke<AgentModelGroup[]>("list_agent_models", { refresh });
+}
+
+export function agentAdvertisedModels() {
+  return invoke<SessionModelCatalog[]>("agent_advertised_models");
+}
+
+export function agentCliVersions(refresh = false) {
+  return invoke<AgentCliStatus[]>("agent_cli_versions", { refresh });
 }
 
 export function discoverRepos(root: string) {

@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -457,6 +458,134 @@ pub fn rename_path(project: &Path, from: &str, to: &str) -> Result<FileStat, Str
     stat(project, &to_relative)
 }
 
+/// Copies files and folders dropped from outside the explorer into a project folder.
+/// `folder` is project-relative; an empty string is the project root.
+pub fn import_paths(
+    project: &Path,
+    folder: &str,
+    sources: &[String],
+) -> Result<Vec<String>, String> {
+    let folder = normalize_relative(folder)?;
+    let dest = resolve(project, &folder)?;
+    if !dest.is_dir() {
+        return Err(format!(
+            "{} is not a folder.",
+            display_path(&dest).display()
+        ));
+    }
+    let mut created = Vec::new();
+    let mut errors = Vec::new();
+    for source in sources {
+        match import_one(project, &folder, &dest, source) {
+            Ok(relative) => created.push(relative),
+            Err(error) => errors.push(error),
+        }
+    }
+    if errors.is_empty() {
+        return Ok(created);
+    }
+    if created.is_empty() {
+        return Err(errors.join("\n"));
+    }
+    Err(format!(
+        "{}\n{}",
+        errors.join("\n"),
+        copied_count(created.len())
+    ))
+}
+
+fn copied_count(count: usize) -> String {
+    if count == 1 {
+        "Copied 1 item.".into()
+    } else {
+        format!("Copied {count} items.")
+    }
+}
+
+fn import_one(project: &Path, folder: &str, dest: &Path, source: &str) -> Result<String, String> {
+    let source_path = PathBuf::from(source.trim());
+    if source_path.as_os_str().is_empty() || !source_path.exists() {
+        return Err(format!("Could not find {}.", source_path.display()));
+    }
+    let source_canon = source_path.canonicalize().map_err(|error| {
+        format!(
+            "Could not open {}: {error}",
+            display_path(&source_path).display()
+        )
+    })?;
+    if is_same_path(&source_canon, dest) || is_strict_child(&source_canon, dest) {
+        return Err(format!(
+            "Cannot copy {} into itself.",
+            display_path(&source_canon).display()
+        ));
+    }
+    let name = source_path
+        .file_name()
+        .map(|value| value.to_string_lossy().into_owned())
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| format!("Cannot copy {}.", source_path.display()))?;
+    let relative = if folder.is_empty() {
+        name
+    } else {
+        format!("{folder}/{name}")
+    };
+    let relative = check_name(&relative)?;
+    let target = resolve(project, &relative)?;
+    if target.exists() {
+        return Err(format!(
+            "{} already exists.",
+            display_path(&target).display()
+        ));
+    }
+    let mut seen = HashSet::new();
+    copy_tree(&source_canon, &target, &mut seen)?;
+    Ok(relative)
+}
+
+fn copy_tree(source: &Path, target: &Path, seen: &mut HashSet<PathBuf>) -> Result<(), String> {
+    let meta = fs::metadata(source)
+        .map_err(|error| format!("Could not open {}: {error}", display_path(source).display()))?;
+    if meta.is_dir() {
+        let canonical = source.canonicalize().map_err(|error| {
+            format!("Could not open {}: {error}", display_path(source).display())
+        })?;
+        if !seen.insert(canonical) {
+            return Ok(());
+        }
+        fs::create_dir_all(target).map_err(|error| {
+            format!(
+                "Could not create {}: {error}",
+                display_path(target).display()
+            )
+        })?;
+        let read = fs::read_dir(source).map_err(|error| {
+            format!("Could not read {}: {error}", display_path(source).display())
+        })?;
+        for item in read {
+            let item = item.map_err(|error| {
+                format!("Could not read {}: {error}", display_path(source).display())
+            })?;
+            copy_tree(&item.path(), &target.join(item.file_name()), seen)?;
+        }
+        return Ok(());
+    }
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).map_err(|error| {
+            format!(
+                "Could not create {}: {error}",
+                display_path(parent).display()
+            )
+        })?;
+    }
+    fs::copy(source, target).map(|_| ()).map_err(|error| {
+        format!(
+            "Could not copy {} to {}: {error}",
+            display_path(source).display(),
+            display_path(target).display()
+        )
+    })
+}
+
 pub fn delete_path(project: &Path, relative: &str) -> Result<(), String> {
     let root = project_root(project)?;
     let path = resolve(project, relative)?;
@@ -478,8 +607,8 @@ pub fn delete_path(project: &Path, relative: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        create_file, create_folder, decode, delete_path, detect_eol, encode, read_text_file,
-        rename_path, resolve, write_text_file,
+        create_file, create_folder, decode, delete_path, detect_eol, encode, import_paths,
+        read_text_file, rename_path, resolve, write_text_file,
     };
     use std::fs;
     use std::path::PathBuf;
@@ -583,5 +712,60 @@ mod tests {
         assert!(rename_path(&project, "src", "src/inner").is_err());
         assert!(delete_path(&project, "").is_err());
         let _ = fs::remove_dir_all(&project);
+    }
+
+    #[test]
+    fn import_copies_into_a_folder_and_refuses_collisions() {
+        let project = temp_project("import");
+        let outside = temp_project("import-src");
+        fs::write(outside.join("note.txt"), b"hello").unwrap();
+        fs::create_dir(outside.join("pack")).unwrap();
+        fs::write(outside.join("pack").join("a.txt"), b"a").unwrap();
+        create_folder(&project, "src").unwrap();
+        let created = import_paths(
+            &project,
+            "src",
+            &[
+                outside.join("note.txt").to_string_lossy().into_owned(),
+                outside.join("pack").to_string_lossy().into_owned(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(created, vec!["src/note.txt", "src/pack"]);
+        assert_eq!(
+            fs::read_to_string(project.join("src").join("note.txt")).unwrap(),
+            "hello"
+        );
+        assert_eq!(
+            fs::read_to_string(project.join("src").join("pack").join("a.txt")).unwrap(),
+            "a"
+        );
+        assert!(
+            import_paths(
+                &project,
+                "",
+                &[outside.join("note.txt").to_string_lossy().into_owned()]
+            )
+            .is_ok()
+        );
+        assert!(
+            import_paths(
+                &project,
+                "src",
+                &[outside.join("note.txt").to_string_lossy().into_owned()]
+            )
+            .is_err()
+        );
+        assert!(
+            import_paths(
+                &project,
+                "src",
+                &[project.join("src").to_string_lossy().into_owned()]
+            )
+            .is_err()
+        );
+        assert!(outside.join("note.txt").is_file());
+        let _ = fs::remove_dir_all(&project);
+        let _ = fs::remove_dir_all(&outside);
     }
 }

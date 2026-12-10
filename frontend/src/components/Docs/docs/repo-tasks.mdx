@@ -5,7 +5,7 @@ order: 2
 
 # Tasks
 
-A task is a named shell command for the open project. The Tasks panel lists them, runs them in a terminal, and can keep the ones you use often on the status bar.
+A task is a named shell command for the open project. The Tasks panel lists them and runs them in a terminal. Every task is also shown on the status bar.
 
 ## Where they live
 
@@ -15,21 +15,20 @@ Open the pencil in the panel header to edit the file. Saving it refreshes the li
 
 ## The file
 
-Each entry is a task name. The value is the command, either as a string or as a `command` field. `color` is the dot shown beside the name. `statusBar: true` keeps that task on the status bar.
+Each entry is a task name. The value is the command, either as a string or as a `command` field. `color` is the dot shown beside the name. Every task is shown on the status bar.
 
 ```yaml
 # Each task is a name, a shell command, and a color.
-# Set statusBar: true to keep that task on the status bar.
+# Every task is shown on the status bar.
 
 "Dev":
   command: "pnpm dev"
   color: "#cef413"
-  statusBar: true
 
 "Test": "pnpm test"
 ```
 
-A command can be several lines. The color is a hex value: `#rgb`, `#rrggbb`, or `#rrggbbaa`. Anything else falls back to `#8fbce1`. `status_bar` is accepted as another spelling of `statusBar`.
+A command can be several lines. The color is a hex value: `#rgb`, `#rrggbb`, or `#rrggbbaa`. Anything else falls back to `#8fbce1`. An older file may still say `statusBar` or `status_bar`. The file still loads, and every task is shown.
 
 The file holds up to 40 tasks, in the order they are written. A name is compared without regard to case, and a repeated name is skipped. An empty command is skipped. A command longer than 16 KB is skipped.
 
@@ -41,13 +40,7 @@ Click the row to bring that terminal forward while it is open. Stop ends it, and
 
 ## Status bar
 
-Three kinds of tasks show on the status bar:
-
-- A task with `statusBar: true` in the file. That pin is part of the file, so the panel does not offer to hide it.
-- A task you pin from the panel. That choice is remembered on this machine.
-- A task that is currently running.
-
-Click a status-bar task to run it, or to stop it when it is already running. The dot uses the task color and pulses while the command is running.
+Every task is shown on the status bar, in the order written in the file. Click a task there to run it, or to stop it when it is already running. The dot uses the task color and pulses while the command is running. A failed run turns the label red.
 
 ## Tasks MCP
 

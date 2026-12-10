@@ -1,7 +1,7 @@
 /** A piece of editor context the user attached to the next agent prompt. */
 export type AgentContext = {
   id: string;
-  /** Project-relative path. */
+  /** Project-relative path. A page element uses the page URL. */
   path: string;
   startLine: number | null;
   endLine: number | null;
@@ -10,6 +10,8 @@ export type AgentContext = {
   language: string;
   /** The path is a directory. The prompt mentions it with a trailing slash. */
   folder?: boolean;
+  /** Set when this chip is an element from the editor browser. */
+  page?: { url: string; title: string; selector: string; name: string };
 };
 
 export const AGENT_CONTEXT_EVENT = "ce-ade:agent-context";

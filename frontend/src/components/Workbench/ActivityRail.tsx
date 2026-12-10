@@ -26,6 +26,7 @@ const BINDING_IDS: Partial<Record<ToolId, string>> = {
   search: "search-files",
   scm: "show-scm",
   history: "show-history",
+  acpx: "show-acpx-test",
 };
 
 const railButton = "relative flex size-11 cursor-pointer items-center justify-center text-zinc-500 transition-colors hover:text-zinc-200";
@@ -68,7 +69,6 @@ export function ActivityRail({ side, changedFiles, onOpenSettings, onOpenDocs }:
   const order = useLayout((state) => state[side].order);
   const active = useLayout((state) => state[side].active);
   const open = useLayout((state) => state[side].open);
-  const withExplorer = useLayout((state) => state[side].withExplorer);
   const drag = useRailDrag();
   const [menu, setMenu] = useState<{ tool: ToolId; x: number; y: number } | null>(null);
   const stopDrag = useRef<(() => void) | null>(null);
@@ -141,7 +141,7 @@ export function ActivityRail({ side, changedFiles, onOpenSettings, onOpenDocs }:
     >
       {order.map((tool, index) => {
         const Icon = TOOL_ICONS[tool];
-        const showing = toolIsShowing({ open, active, withExplorer }, tool);
+        const showing = toolIsShowing({ open, active }, tool);
         const keybindingId = BINDING_IDS[tool];
         const keybinding = keybindingId ? shortcutBinding(keybindingId, keybindings) : undefined;
         const label = TOOL_LABELS[tool];

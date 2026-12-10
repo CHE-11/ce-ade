@@ -92,7 +92,7 @@ fn initialize_result(params: &Value) -> Value {
         "protocolVersion": protocol,
         "capabilities": { "tools": { "listChanged": false } },
         "serverInfo": { "name": "ce-ade-browser", "version": "1.0.0" },
-        "instructions": "Open http or https pages as tabs in the ce-ade editor. open_browser creates a new tab every time, so several pages can be open at once. Use navigate_browser to change a tab that is already open."
+        "instructions": "Open http or https pages as tabs in the ce-ade editor. open_browser creates a new tab. navigate_browser changes a tab that is already open. read_browser lists the controls on that page. click_browser, type_browser, press_browser, and scroll_browser act on those controls. screenshot_browser returns the page image. These tools drive the editor browser, not the system browser."
     })
 }
 
@@ -139,6 +139,85 @@ fn tools() -> Value {
                 "required": ["key"],
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "read_browser",
+            "description": "Read the open editor browser tab. Returns the URL, title, visible text, and controls. Each control has a ref, role, and name. Pass a ref to click_browser or type_browser. Omit key to use the focused browser tab.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "key": { "type": "string", "description": "Browser tab key. Omit to use the focused browser tab." }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "click_browser",
+            "description": "Click a control in the editor browser. Pass ref from read_browser, or text that appears on the control, such as a button label. x and y are viewport pixels when the control has no text. Omit key to use the focused browser tab.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "key": { "type": "string", "description": "Browser tab key. Omit to use the focused browser tab." },
+                    "ref": { "type": "string", "description": "Control ref from read_browser, such as e3." },
+                    "text": { "type": "string", "description": "Visible label of the control to click." },
+                    "x": { "type": "number", "description": "Viewport x in CSS pixels. Pass y as well." },
+                    "y": { "type": "number", "description": "Viewport y in CSS pixels. Pass x as well." }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "type_browser",
+            "description": "Type into a text field in the editor browser. Pass ref from read_browser, or field as the field's label or placeholder. text is the value to write. Set submit true to press Enter after typing.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "key": { "type": "string", "description": "Browser tab key. Omit to use the focused browser tab." },
+                    "ref": { "type": "string", "description": "Field ref from read_browser." },
+                    "field": { "type": "string", "description": "Label or placeholder of the text field." },
+                    "text": { "type": "string", "description": "Text to write into the field." },
+                    "submit": { "type": "boolean", "description": "Press Enter after typing." }
+                },
+                "required": ["text"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "press_browser",
+            "description": "Send a key to the focused element in the editor browser. press is Enter, Escape, Tab, Backspace, Space, or an arrow key.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "key": { "type": "string", "description": "Browser tab key. Omit to use the focused browser tab." },
+                    "press": { "type": "string", "description": "Key to send, such as Enter or ArrowDown." }
+                },
+                "required": ["press"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "scroll_browser",
+            "description": "Scroll the editor browser page. direction is up, down, left, right, or top. amount is pixels, and defaults to 640.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "key": { "type": "string", "description": "Browser tab key. Omit to use the focused browser tab." },
+                    "direction": { "type": "string", "description": "up, down, left, right, or top." },
+                    "amount": { "type": "number", "description": "Pixels to scroll. Defaults to 640." }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "screenshot_browser",
+            "description": "Capture the editor browser page as a JPEG image. Omit key to use the focused browser tab.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "key": { "type": "string", "description": "Browser tab key. Omit to use the focused browser tab." }
+                },
+                "additionalProperties": false
+            }
         }
     ])
 }
@@ -159,6 +238,27 @@ fn call_from(
 }
 
 fn tool_result(value: Value, is_error: bool) -> Value {
+    if let Some(data) = value
+        .get("image")
+        .and_then(Value::as_str)
+        .filter(|data| !data.is_empty())
+    {
+        let mime = value
+            .get("mimeType")
+            .and_then(Value::as_str)
+            .unwrap_or("image/jpeg");
+        let text = value
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or("Screenshot");
+        return json!({
+            "content": [
+                { "type": "text", "text": text },
+                { "type": "image", "data": data, "mimeType": mime }
+            ],
+            "isError": is_error
+        });
+    }
     let text = if let Some(text) = value.as_str() {
         text.to_string()
     } else {
@@ -195,6 +295,12 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
             let key = required_text(args, "key")?;
             post(&endpoint, "/browser/close", &json!({ "key": key }))
         }
+        "read_browser" => post(&endpoint, "/browser/read", args),
+        "click_browser" => post(&endpoint, "/browser/click", args),
+        "type_browser" => post(&endpoint, "/browser/type", args),
+        "press_browser" => post(&endpoint, "/browser/press", args),
+        "scroll_browser" => post(&endpoint, "/browser/scroll", args),
+        "screenshot_browser" => post(&endpoint, "/browser/screenshot", args),
         _ => Err(format!("Unknown tool: {name}")),
     }
 }
@@ -281,7 +387,7 @@ fn exchange(
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2))
         .map_err(|_| "ce-ade is not running.".to_string())?;
     stream
-        .set_read_timeout(Some(Duration::from_secs(8)))
+        .set_read_timeout(Some(Duration::from_secs(20)))
         .map_err(|error| error.to_string())?;
     stream
         .set_write_timeout(Some(Duration::from_secs(2)))
@@ -449,7 +555,13 @@ mod tests {
                 "open_browser",
                 "navigate_browser",
                 "list_browsers",
-                "close_browser"
+                "close_browser",
+                "read_browser",
+                "click_browser",
+                "type_browser",
+                "press_browser",
+                "scroll_browser",
+                "screenshot_browser"
             ]
         );
 
@@ -511,7 +623,7 @@ mod tests {
         assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
         let list: Value = serde_json::from_str(lines[1]).unwrap();
         assert_eq!(list["id"], 2);
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 4);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 10);
     }
 
     #[test]

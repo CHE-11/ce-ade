@@ -1,24 +1,25 @@
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { ArrowUp, AtSign, Bot, Brain, Bug, Check, Film, GripVertical, ImagePlus, Library, ListPlus, ListTree, MessageCircle, Paperclip, Pencil, Shield, Square, Users, X } from "lucide-react";
-import { useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
-import type { AgentModelQuote, AgentPermissionMode, ThinkingMode } from "../../../../types/git";
+import { ArrowUp, Bot, Brain, Bug, Check, Film, GripVertical, Library, ListPlus, ListTree, MessageCircle, MousePointerClick, Paperclip, Pencil, Shield, Square, Users, X } from "lucide-react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import type { AgentModelQuote, AgentPermissionMode, SessionModelCatalog, ThinkingMode } from "../../../../types/git";
 import type { MentionHit } from "../../../../types/workbench";
 import { clipboardMediaFiles, mediaFromFile, mediaFromPath, mediaInfo, pickMediaPaths } from "../../lib/agent-media";
-import { isThinkingLevel, THINKING_LEVELS } from "../../lib/agent-models";
+import { advertisedModelsFor, isThinkingLevel, quotesForAdvertised, THINKING_LEVELS } from "../../lib/agent-models";
 import { filterSlashCommands, slashCommands, type SlashCommand } from "../../lib/agent-slash";
 import { nextWorkMode, WORK_MODES, type WorkModeId } from "../../lib/agent-work-modes";
 import { cn } from "../../lib/cn";
-import { listAgentModels } from "../../lib/git-client";
+import { agentAdvertisedModels, listAgentModels } from "../../lib/git-client";
 import { fileName, joinPath } from "../../lib/paths";
 import { useAgents, type SessionState } from "../../lib/stores/agents";
 import { useLayout } from "../../lib/stores/layout";
 import { useSentSkillCount, useSkills } from "../../lib/stores/skills";
-import { activeTabOf, useEditor } from "../../lib/stores/editor";
+import { useEditor } from "../../lib/stores/editor";
 import { useTabDrag } from "../../lib/tab-drag";
 import { useSettings } from "../../lib/stores/settings";
 import { domId } from "../../lib/tree";
 import { mentionSearch } from "../../lib/workbench-client";
-import { dragHas, isPathDrag, QUEUE_MIME, readPathDrag } from "../../lib/workbench-drag";
+import { readState, writeState } from "../../lib/workspace-state";
+import { dragHas, isPathDrag, readPathDrag } from "../../lib/workbench-drag";
 import { ContextMenu, ContextMenuItem } from "../ContextMenu";
 import { FileIcon } from "../Editor/FileIcon";
 import { ModelCombobox } from "../Settings/ModelCombobox";
@@ -42,16 +43,35 @@ type Props = {
 type Mention = { start: number; query: string; foldersOnly: boolean };
 type Slash = { start: number; query: string };
 
+function composerDraftKey(project: string, agent: string, name: string) {
+  return `agent-draft:${project}\0${agent}\0${name}`;
+}
+
+function readDraft(key: string) {
+  const value = readState<unknown>(key, "");
+  return typeof value === "string" ? value : "";
+}
+
 export function AgentComposer({ project, session, disabled, focusNonce, scope = "" }: Props) {
   const sid = (id: string) => (scope ? `${scope}-${id}` : id);
-  const [text, setText] = useState("");
+  const draftId = project && session ? composerDraftKey(project, session.agent, session.name) : null;
+  const [text, setTextState] = useState(() => (draftId ? readDraft(draftId) : ""));
+  const textRef = useRef(text);
+  const draftIdRef = useRef(draftId);
+  if (draftIdRef.current === draftId) textRef.current = text;
+  const setDraftText = (value: string) => {
+    textRef.current = value;
+    if (draftIdRef.current) writeState(draftIdRef.current, value);
+    setTextState(value);
+  };
   const [mention, setMention] = useState<Mention | null>(null);
   const [slash, setSlash] = useState<Slash | null>(null);
   const [pathOver, setPathOver] = useState(false);
   const [hits, setHits] = useState<MentionHit[]>([]);
   const [selected, setSelected] = useState(0);
   const [menu, setMenu] = useState<{ kind: "permission" | "work" | "thinking"; x: number; y: number; right: number } | null>(null);
-  const [catalog, setCatalog] = useState<AgentModelQuote[]>([]);
+  const [quotes, setQuotes] = useState<AgentModelQuote[]>([]);
+  const [advertised, setAdvertised] = useState<SessionModelCatalog[] | null>(null);
   const [modelsLoading, setModelsLoading] = useState(true);
   const [modelsError, setModelsError] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -70,6 +90,12 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
   const running = Boolean(session?.running);
   const permission = PERMISSIONS.find((item) => item.mode === agentSettings.permissionMode) ?? PERMISSIONS[0];
   const model = agentSettings.models[agent] ?? "";
+  const accessible = useMemo(
+    () => (advertised == null ? null : advertisedModelsFor(advertised, agent, session ? { name: session.name, cwd: project } : undefined)),
+    [advertised, agent, session?.name, project],
+  );
+  const catalog = modelsLoading ? [] : quotesForAdvertised(quotes, accessible);
+  const modelUnavailable = Boolean(model && accessible && !accessible.some((item) => item.id === model));
   const thinkingValue = agentSettings.thinking?.[agent] ?? "";
   const thinking = isThinkingLevel(thinkingValue) ? THINKING_LEVELS.find((level) => level.id === thinkingValue) : undefined;
   const workMode = useAgents((state) => state.workMode);
@@ -80,27 +106,68 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
   const work = WORK_MODES.find((item) => item.id === workMode) ?? WORK_MODES[1];
   const tabOver = useTabDrag()?.composerId === sid("agent-composer");
 
+  useLayoutEffect(() => {
+    if (draftIdRef.current !== draftId) {
+      if (draftIdRef.current) writeState(draftIdRef.current, textRef.current);
+      const next = draftId ? readDraft(draftId) : "";
+      draftIdRef.current = draftId;
+      textRef.current = next;
+      setTextState(next);
+      setMention(null);
+      setSlash(null);
+    }
+    return () => {
+      if (draftIdRef.current) writeState(draftIdRef.current, textRef.current);
+    };
+  }, [draftId]);
+
   useEffect(() => {
     let cancelled = false;
     setModelsLoading(true);
     setModelsError(null);
-    void listAgentModels(false)
-      .then((groups) => {
-        if (!cancelled) setCatalog(groups.find((group) => group.agent === agent)?.models ?? []);
-      })
-      .catch((caught) => {
-        if (!cancelled) {
-          setCatalog([]);
-          setModelsError(caught instanceof Error ? caught.message : String(caught));
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setModelsLoading(false);
-      });
+    void Promise.all([
+      listAgentModels(false).then(
+        (groups) => groups,
+        (caught: unknown) => {
+          if (!cancelled) {
+            setQuotes([]);
+            setModelsError(caught instanceof Error ? caught.message : String(caught));
+          }
+          return null;
+        },
+      ),
+      agentAdvertisedModels().then(
+        (sessions) => sessions,
+        () => null,
+      ),
+    ]).then(([groups, sessions]) => {
+      if (cancelled) return;
+      if (groups) setQuotes(groups.find((group) => group.agent === agent)?.models ?? []);
+      setAdvertised(sessions);
+      setModelsLoading(false);
+    });
     return () => {
       cancelled = true;
     };
-  }, [agent]);
+  }, [agent, session?.name, session?.recordId]);
+
+  useEffect(() => {
+    if (running) return;
+    let cancelled = false;
+    void agentAdvertisedModels()
+      .then((sessions) => {
+        if (!cancelled) setAdvertised(sessions);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [running, agent, session?.name]);
+
+  useEffect(() => {
+    if (modelsLoading || !accessible || !modelUnavailable) return;
+    void useAgents.getState().setModel("", session ? { agent: session.agent, session: session.name } : undefined);
+  }, [modelsLoading, accessible, modelUnavailable, session?.agent, session?.name]);
 
   useEffect(() => {
     if (focusNonce > 0) textareaRef.current?.focus();
@@ -210,7 +277,7 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
     const area = textareaRef.current;
     const caret = area?.selectionStart ?? text.length;
     const next = `${text.slice(0, slash.start)}/${command.id} ${text.slice(caret)}`;
-    setText(next);
+    setDraftText(next);
     setSlash(null);
     window.setTimeout(() => {
       const position = slash.start + command.id.length + 2;
@@ -225,7 +292,7 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
     const caret = area?.selectionStart ?? text.length;
     const label = hit.folder ? `${hit.path}/` : hit.path;
     const next = `${text.slice(0, mention.start)}@${label} ${text.slice(caret)}`;
-    setText(next);
+    setDraftText(next);
     setMention(null);
     useAgents.getState().addContext({ path: hit.path, startLine: null, endLine: null, text: null, language: "", folder: hit.folder });
     if (!hit.folder && mediaInfo(hit.path)) void rememberPaths([hit.path], false);
@@ -239,7 +306,7 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
   const send = () => {
     if (disabled || (!text.trim() && media.length === 0)) return;
     useAgents.getState().send(text, target);
-    setText("");
+    setDraftText("");
     setMention(null);
     setSlash(null);
   };
@@ -263,13 +330,6 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
       else error = result.error;
     }
     if (error) useAgents.getState().showNotice(error);
-  };
-
-  const attachActiveFile = () => {
-    const tab = activeTabOf(useEditor.getState());
-    if (tab?.kind !== "file") return;
-    useAgents.getState().addContext({ path: tab.path, startLine: null, endLine: null, text: null, language: "" });
-    if (mediaInfo(tab.path)) void rememberPaths([project ? joinPath(project, tab.path) : tab.path], false);
   };
 
   const pickMedia = () => {
@@ -344,16 +404,24 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
           <div id={sid("agent-context")} className="flex flex-wrap gap-1 px-2 pt-2">
             {context.map((item) => (
               <span id={domId("agent-context-chip", item.id)} key={item.id} className="flex max-w-full items-center gap-1 rounded bg-zinc-800 py-0.5 pr-0.5 pl-1.5 text-[11px] text-zinc-300">
-                <FileIcon id={domId("agent-context-icon", item.id)} path={item.path} folder={item.folder} size={11} />
-                <span id={domId("agent-context-label", item.id)} className="truncate font-mono" title={item.folder ? `${item.path}/` : item.path}>
-                  {fileName(item.path)}
+                {item.page ? (
+                  <MousePointerClick id={domId("agent-context-icon", item.id)} size={11} className="shrink-0 text-sky-300" />
+                ) : (
+                  <FileIcon id={domId("agent-context-icon", item.id)} path={item.path} folder={item.folder} size={11} />
+                )}
+                <span
+                  id={domId("agent-context-label", item.id)}
+                  className="truncate font-mono"
+                  title={item.page ? `${item.page.name}\n${item.page.selector}\n${item.page.url}` : item.folder ? `${item.path}/` : item.path}
+                >
+                  {item.page ? item.page.name : fileName(item.path)}
                   {item.folder ? "/" : ""}
                   {item.startLine ? `:${item.startLine}${item.endLine && item.endLine !== item.startLine ? `-${item.endLine}` : ""}` : ""}
                 </span>
                 <button
                   id={domId("agent-context-remove", item.id)}
                   type="button"
-                  aria-label={`Remove ${item.path}`}
+                  aria-label={`Remove ${item.page ? item.page.name : item.path}`}
                   onClick={() => useAgents.getState().removeContext(item.id)}
                   className="rounded p-0.5 text-zinc-500 hover:bg-zinc-700 hover:text-zinc-100"
                 >
@@ -397,7 +465,7 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
           onChange={(event) => {
             const value = event.target.value;
             const caret = event.target.selectionStart;
-            setText(value);
+            setDraftText(value);
             updateMention(value, caret);
             updateSlash(value, caret);
           }}
@@ -508,25 +576,7 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
           </div>
         ) : null}
         <div id={sid("agent-toolbar")} className="flex items-center gap-0.5 px-1.5 pb-1.5">
-          <ToolbarButton
-            id={sid("agent-mention-button")}
-            label="Mention a file or folder"
-            onClick={() => {
-              const area = textareaRef.current;
-              const caret = area?.selectionStart ?? text.length;
-              const next = `${text.slice(0, caret)}${caret > 0 && !/\s$/.test(text.slice(0, caret)) ? " " : ""}@${text.slice(caret)}`;
-              setText(next);
-              window.setTimeout(() => {
-                area?.focus();
-                const position = next.length - text.slice(caret).length;
-                area?.setSelectionRange(position, position);
-                updateMention(next, position);
-                updateSlash(next, position);
-              }, 0);
-            }}
-          >
-            <AtSign size={13} />
-          </ToolbarButton>
+
           <button
             id={sid("agent-work-mode")}
             type="button"
@@ -549,7 +599,8 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
             loading={modelsLoading}
             disabled={false}
             compact
-            title={modelsError ?? "Model for this agent"}
+            allowCustom={accessible == null}
+            title={modelsError ?? (modelUnavailable ? `${model} is not available for ${agent}` : accessible ? "Models this agent can use" : "Model for this agent")}
             onChange={(next) => void useAgents.getState().setModel(next, target)}
           />
           <button
@@ -608,10 +659,7 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
               <Square id={sid("agent-stop-icon")} size={11} fill="currentColor" />
             </button>
           ) : null}
-          <ToolbarButton id={sid("agent-attach-media")} label="Attach an image or video" onClick={pickMedia}>
-            <ImagePlus size={13} />
-          </ToolbarButton>
-          <ToolbarButton id={sid("agent-attach-file")} label="Attach the open file" onClick={attachActiveFile}>
+          <ToolbarButton id={sid("agent-attach-media")} label="Upload a file, image, or video" onClick={pickMedia}>
             <Paperclip size={13} />
           </ToolbarButton>
           <button
@@ -691,6 +739,29 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
 
 type QueueTarget = { agent: string; session: string } | undefined;
 
+function indexInQueue(list: HTMLElement, y: number) {
+  const rows = list.querySelectorAll<HTMLElement>("[data-queue-turn]");
+  let index = 0;
+  for (const row of rows) {
+    const rect = row.getBoundingClientRect();
+    if (y < rect.top + rect.height / 2) return index;
+    index += 1;
+  }
+  return index;
+}
+
+type QueueGesture = {
+  pointerId: number;
+  turnId: string;
+  originX: number;
+  originY: number;
+  x: number;
+  y: number;
+  moved: boolean;
+  dropIndex: number | null;
+  frame: number;
+};
+
 function AgentQueue({ id, queue, target }: { id: string; queue: SessionState["queue"]; target: QueueTarget }) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
@@ -699,6 +770,14 @@ function AgentQueue({ id, queue, target }: { id: string; queue: SessionState["qu
   const editRef = useRef<HTMLTextAreaElement>(null);
   const editingRef = useRef<string | null>(null);
   const skipCommit = useRef(false);
+  const listRef = useRef<HTMLUListElement>(null);
+  const dragRef = useRef<QueueGesture | null>(null);
+  const dropIndexRef = useRef<number | null>(null);
+  const queueRef = useRef(queue);
+  const targetRef = useRef(target);
+  const stopGesture = useRef<(() => void) | null>(null);
+  queueRef.current = queue;
+  targetRef.current = target;
 
   useEffect(() => {
     if (editingId && !queue.some((item) => item.turnId === editingId)) {
@@ -721,6 +800,8 @@ function AgentQueue({ id, queue, target }: { id: string; queue: SessionState["qu
     area.style.height = "auto";
     area.style.height = `${Math.min(160, area.scrollHeight)}px`;
   }, [draft, editingId]);
+
+  useEffect(() => () => stopGesture.current?.(), []);
 
   const startEdit = (turnId: string, text: string) => {
     skipCommit.current = false;
@@ -768,59 +849,120 @@ function AgentQueue({ id, queue, target }: { id: string; queue: SessionState["qu
     useAgents.getState().removeQueued(turnId, target);
   };
 
-  const onDragStart = (event: DragEvent, turnId: string) => {
-    event.dataTransfer.setData(QUEUE_MIME, turnId);
-    event.dataTransfer.effectAllowed = "move";
-    const row = document.getElementById(domId("agent-queue-item", turnId));
-    if (row) event.dataTransfer.setDragImage(row, 16, 12);
-    setDragId(turnId);
-  };
-
-  const onDragOverItem = (event: DragEvent, index: number) => {
-    if (!dragHas(event.dataTransfer.types, QUEUE_MIME)) return;
+  // Pointer tracking. WebView2 does not deliver an HTML5 drop for an in-app reorder.
+  const beginQueueDrag = (event: ReactPointerEvent<HTMLButtonElement>, turnId: string) => {
+    if (event.button !== 0 || dragRef.current) return;
     event.preventDefault();
     event.stopPropagation();
-    event.dataTransfer.dropEffect = "move";
-    const rect = event.currentTarget.getBoundingClientRect();
-    setDropIndex(event.clientY > rect.top + rect.height / 2 ? index + 1 : index);
-  };
+    const handle = event.currentTarget;
+    dragRef.current = {
+      pointerId: event.pointerId,
+      turnId,
+      originX: event.clientX,
+      originY: event.clientY,
+      x: event.clientX,
+      y: event.clientY,
+      moved: false,
+      dropIndex: null,
+      frame: 0,
+    };
 
-  const onDrop = (event: DragEvent) => {
-    if (!dragHas(event.dataTransfer.types, QUEUE_MIME)) return;
-    const turnId = event.dataTransfer.getData(QUEUE_MIME);
-    const index = dropIndex ?? queue.length;
-    setDropIndex(null);
-    setDragId(null);
-    if (!turnId) return;
-    event.preventDefault();
-    const from = queue.findIndex((item) => item.turnId === turnId);
-    if (from < 0) return;
-    const to = from < index ? index - 1 : index;
-    if (to !== from) useAgents.getState().reorderQueued(turnId, to, target);
+    const place = (x: number, y: number) => {
+      const list = listRef.current;
+      const current = dragRef.current;
+      if (!list || !current) return;
+      const rect = list.getBoundingClientRect();
+      const over = x >= rect.left - 12 && x <= rect.right + 12 && y >= rect.top - 12 && y <= rect.bottom + 12;
+      const index = over ? indexInQueue(list, y) : null;
+      current.dropIndex = index;
+      if (dropIndexRef.current !== index) {
+        dropIndexRef.current = index;
+        setDropIndex(index);
+      }
+    };
+
+    const tick = () => {
+      const current = dragRef.current;
+      const list = listRef.current;
+      if (!current || !list) return;
+      const rect = list.getBoundingClientRect();
+      const over = current.x >= rect.left - 12 && current.x <= rect.right + 12 && current.y >= rect.top - 12 && current.y <= rect.bottom + 12;
+      if (over && current.y < rect.top + 18) list.scrollTop -= 8;
+      else if (over && current.y > rect.bottom - 18) list.scrollTop += 8;
+      place(current.x, current.y);
+      current.frame = requestAnimationFrame(tick);
+    };
+
+    const finish = (commit: boolean) => {
+      const current = dragRef.current;
+      if (!current) return;
+      dragRef.current = null;
+      cancelAnimationFrame(current.frame);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      window.removeEventListener("keydown", onKey, true);
+      document.body.classList.remove("queue-dragging");
+      stopGesture.current = null;
+      dropIndexRef.current = null;
+      setDragId(null);
+      setDropIndex(null);
+      if (!commit || !current.moved || current.dropIndex == null) return;
+      const from = queueRef.current.findIndex((item) => item.turnId === current.turnId);
+      if (from < 0) return;
+      const to = from < current.dropIndex ? current.dropIndex - 1 : current.dropIndex;
+      if (to !== from) useAgents.getState().reorderQueued(current.turnId, to, targetRef.current);
+    };
+
+    const onMove = (ev: PointerEvent) => {
+      const current = dragRef.current;
+      if (!current || ev.pointerId !== current.pointerId) return;
+      current.x = ev.clientX;
+      current.y = ev.clientY;
+      if (!current.moved) {
+        if (Math.hypot(ev.clientX - current.originX, ev.clientY - current.originY) < 4) return;
+        current.moved = true;
+        document.body.classList.add("queue-dragging");
+        setDragId(current.turnId);
+        try {
+          handle.setPointerCapture(current.pointerId);
+        } catch {
+          // The row can unmount if the queue changes mid-drag.
+        }
+        current.frame = requestAnimationFrame(tick);
+      }
+      ev.preventDefault();
+      place(ev.clientX, ev.clientY);
+    };
+
+    const onUp = (ev: PointerEvent) => {
+      if (!dragRef.current || ev.pointerId !== dragRef.current.pointerId) return;
+      finish(ev.type !== "pointercancel");
+    };
+
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key !== "Escape" || !dragRef.current) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      finish(false);
+    };
+
+    stopGesture.current = () => finish(false);
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    window.addEventListener("keydown", onKey, true);
   };
 
   return (
-    <ul
-      id={id}
-      aria-label="Queued messages"
-      className="mb-1.5 flex max-h-40 flex-col gap-1 overflow-y-auto"
-      onDragOver={(event) => {
-        if (!dragHas(event.dataTransfer.types, QUEUE_MIME)) return;
-        event.preventDefault();
-        event.dataTransfer.dropEffect = "move";
-      }}
-      onDragLeave={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropIndex(null);
-      }}
-      onDrop={onDrop}
-    >
+    <ul id={id} ref={listRef} aria-label="Queued messages" className="mb-1.5 flex max-h-40 flex-col gap-1 overflow-y-auto">
       {queue.map((item, index) => {
         const editing = editingId === item.turnId;
         return (
           <li
             id={domId("agent-queue-item", item.turnId)}
             key={item.turnId}
-            onDragOver={(event) => onDragOverItem(event, index)}
+            data-queue-turn={item.turnId}
             className={cn(
               "flex items-center gap-0.5 rounded bg-zinc-900 px-1 py-0.5 text-[11px] text-zinc-400 select-none",
               editing && "items-start",
@@ -832,16 +974,13 @@ function AgentQueue({ id, queue, target }: { id: string; queue: SessionState["qu
             <button
               id={domId("agent-queue-drag", item.turnId)}
               type="button"
-              draggable={!editing}
               title="Drag to reorder"
               aria-label="Drag to reorder"
-              onDragStart={(event) => onDragStart(event, item.turnId)}
-              onDragEnd={() => {
-                setDragId(null);
-                setDropIndex(null);
+              onPointerDown={(event) => {
+                if (!editing) beginQueueDrag(event, item.turnId);
               }}
               className={cn(
-                "flex size-5 shrink-0 cursor-grab items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-300 active:cursor-grabbing",
+                "flex size-5 shrink-0 cursor-grab touch-none items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-300",
                 editing && "mt-0.5",
               )}
             >

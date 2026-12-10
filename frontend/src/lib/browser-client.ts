@@ -30,6 +30,28 @@ export function browserOpenExternal(url: string) {
   return invoke<void>("browser_open_external", { url });
 }
 
+export type BrowserElement = {
+  name: string;
+  role: string;
+  selector: string;
+  text: string;
+  html: string;
+  url: string;
+  title: string;
+};
+
+export function browserDevtools(label: string) {
+  return invoke<void>("browser_devtools", { label });
+}
+
+export function browserPick(label: string) {
+  return invoke<BrowserElement | null>("browser_pick", { label });
+}
+
+export function browserPickCancel(label: string) {
+  return invoke<void>("browser_pick_cancel", { label });
+}
+
 const owners = new Map<string, number>();
 const closing = new Set<string>();
 

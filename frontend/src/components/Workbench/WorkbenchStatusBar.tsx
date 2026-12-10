@@ -145,8 +145,8 @@ export function WorkbenchStatusBar({ workspace, ui, updates, index, hasProject, 
             </Item>
           </Group>
         ) : null}
-        {hasProject ? <TaskStatusItems /> : null}
       </div>
+      {hasProject ? <TaskStatusItems /> : null}
       <div id="status-right" className="flex shrink-0 items-stretch gap-[var(--status-bar-group-gap)]">
         {showDoc ? (
           <Group id="status-group-editor">

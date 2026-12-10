@@ -46,8 +46,10 @@ import {
 import { TreeStyle, readTreeStyle, treeStyleFrom } from "@/lib/tree-style";
 import { readZoom, ZOOM_STEP, MAX_ZOOM, MIN_ZOOM } from "@/lib/zoom";
 import { AiPrompts, AppSettings, EditorSettings, GitSettings } from "../../../../types/git";
-import { Button } from "../Button";
 import { readToolbarLabels } from "../Toolbar/toolbar-labels";
+
+const AUTOSAVE_DELAY_MS = 400;
+const GIT_IDENTITY_ERROR = "Enter the name and email that should appear on commits.";
 
 const SETTINGS_TABS = [
   { id: "app", label: "App" },
@@ -82,17 +84,36 @@ type SettingsSnapshot = {
 type AppSettingsDialogProps = {
   selectedPrompt: number;
   initialTab?: SettingsTab;
-  onClose: () => void;
   onSaved: (settings: AppSettings) => void;
   onAiSaved: () => void;
   onCheckForUpdates: () => void;
   checkingUpdates: boolean;
 };
 
+type SaveStatus = "idle" | "saving" | "saved" | "error";
+
+type LiveSettings = {
+  settledFolder: string;
+  zoom: number;
+  theme: ThemeId;
+  colorMode: ColorMode;
+  toolbarLabels: boolean;
+  explorer: ExplorerMetrics;
+  terminal: TerminalMetrics;
+  statusBar: StatusBarMetrics;
+  treeStyle: TreeStyle;
+  name: string;
+  email: string;
+  defaultBranch: string;
+  autocrlf: string;
+  commitAgent: string;
+  prompts: AiPrompts;
+  selectedPrompt: number;
+};
+
 export function SettingsPanel({
   selectedPrompt,
   initialTab = "app",
-  onClose,
   onSaved,
   onAiSaved,
   onCheckForUpdates,
@@ -100,10 +121,10 @@ export function SettingsPanel({
 }: AppSettingsDialogProps) {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [loading, setLoading] = useState(true);
-  const [baseline, setBaseline] = useState<SettingsSnapshot | null>(null);
-  const [saving, setSaving] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
   const [pickingFolder, setPickingFolder] = useState(false);
   const [folder, setFolder] = useState("");
+  const [settledFolder, setSettledFolder] = useState("");
   const [zoom, setZoom] = useState(readZoom);
   const openedAppearance = useRef(readAppearance());
   const [theme, setTheme] = useState<ThemeId>(openedAppearance.current.theme);
@@ -162,12 +183,94 @@ export function SettingsPanel({
   const [shortcutDraft, setShortcutDraft] = useState<Record<string, string>>(() => ({ ...useSettings.getState().keybindings }));
   const [shortcutError, setShortcutError] = useState<string | null>(null);
   const storedKeybindingsRef = useRef(storedKeybindings);
+  const baselineRef = useRef<SettingsSnapshot | null>(null);
+  const editorBaselineRef = useRef(editorBaseline);
+  const editorDraftRef = useRef(editorDraft);
+  const agentBaselineRef = useRef(agentBaseline);
+  const agentDraftRef = useRef(agentDraft);
+  const agentErrorRef = useRef(agentError);
+  const mcpBaselineRef = useRef(mcpBaseline);
+  const mcpDraftRef = useRef(mcpDraft);
+  const mcpErrorRef = useRef(mcpError);
+  const shortcutBaselineRef = useRef(shortcutBaseline);
+  const shortcutDraftRef = useRef(shortcutDraft);
+  const shortcutErrorRef = useRef(shortcutError);
+  const appErrorRef = useRef(appError);
+  const appearanceErrorRef = useRef(appearanceError);
+  const editorErrorRef = useRef(editorError);
+  const gitErrorRef = useRef(gitError);
+  const gitAvailableRef = useRef(gitAvailable);
+  const timerRef = useRef<number | null>(null);
+  const tailRef = useRef(Promise.resolve());
+  const persistRef = useRef<() => Promise<void>>(async () => {});
+  const enqueueRef = useRef<() => void>(() => {});
+  const statusGenRef = useRef(0);
+  const saveStatusRef = useRef<SaveStatus>("idle");
+  const liveRef = useRef<LiveSettings>({
+    settledFolder,
+    zoom,
+    theme,
+    colorMode,
+    toolbarLabels,
+    explorer,
+    terminal,
+    statusBar,
+    treeStyle,
+    name,
+    email,
+    defaultBranch,
+    autocrlf,
+    commitAgent,
+    prompts,
+    selectedPrompt,
+  });
+  editorDraftRef.current = editorDraft;
+  agentDraftRef.current = agentDraft;
+  agentErrorRef.current = agentError;
+  mcpDraftRef.current = mcpDraft;
+  mcpErrorRef.current = mcpError;
+  shortcutDraftRef.current = shortcutDraft;
+  shortcutErrorRef.current = shortcutError;
+  appErrorRef.current = appError;
+  appearanceErrorRef.current = appearanceError;
+  editorErrorRef.current = editorError;
+  gitErrorRef.current = gitError;
+  gitAvailableRef.current = gitAvailable;
+  saveStatusRef.current = saveStatus;
+  liveRef.current = {
+    settledFolder,
+    zoom,
+    theme,
+    colorMode,
+    toolbarLabels,
+    explorer,
+    terminal,
+    statusBar,
+    treeStyle,
+    name,
+    email,
+    defaultBranch,
+    autocrlf,
+    commitAgent,
+    prompts,
+    selectedPrompt,
+  };
   useEffect(() => {
     if (storedKeybindingsRef.current === storedKeybindings) return;
     const previous = storedKeybindingsRef.current;
     storedKeybindingsRef.current = storedKeybindings;
-    setShortcutDraft((draft) => (sameShortcuts(draft, previous) ? { ...storedKeybindings } : draft));
-    setShortcutBaseline((baseline) => (sameShortcuts(baseline, previous) ? { ...storedKeybindings } : baseline));
+    setShortcutDraft((draft) => {
+      if (!sameShortcuts(draft, previous)) return draft;
+      const next = { ...storedKeybindings };
+      shortcutDraftRef.current = next;
+      return next;
+    });
+    setShortcutBaseline((current) => {
+      if (!sameShortcuts(current, previous)) return current;
+      const next = { ...storedKeybindings };
+      shortcutBaselineRef.current = next;
+      return next;
+    });
   }, [storedKeybindings]);
 
   useEffect(() => {
@@ -206,10 +309,11 @@ export function SettingsPanel({
       if (signingInRef.current) {
         void gitCancelSignIn();
       }
-      applyAppearance(openedAppearance.current.theme, openedAppearance.current.colorMode);
-      applyExplorerMetrics(openedExplorer.current);
-      applyTerminalMetrics(openedTerminal.current);
-      applyStatusBarMetrics(openedStatusBar.current);
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      enqueueRef.current();
     };
   }, []);
 
@@ -235,6 +339,7 @@ export function SettingsPanel({
         const shownFolder = folderOrBlank(settings.settingsFolder, settings.defaultSettingsFolder);
         setDefaultFolder(settings.defaultSettingsFolder);
         setFolder(shownFolder);
+        setSettledFolder(shownFolder);
         setWarning(settings.warning);
         setPrompts(withDefaultPrompts(settings.prompts));
         snapshot.folder = shownFolder;
@@ -303,7 +408,7 @@ export function SettingsPanel({
       }
 
       if (!cancelled) {
-        setBaseline(snapshot);
+        baselineRef.current = snapshot;
         setLoading(false);
       }
     })();
@@ -329,7 +434,24 @@ export function SettingsPanel({
   };
 
   const remember = (patch: Partial<SettingsSnapshot>) => {
-    setBaseline((current) => (current ? { ...current, ...patch } : current));
+    const current = baselineRef.current;
+    if (!current) return;
+    baselineRef.current = { ...current, ...patch };
+  };
+
+  const ifMounted = (run: () => void) => {
+    if (mountedRef.current) run();
+  };
+
+  const setStatus = (status: SaveStatus) => {
+    statusGenRef.current += 1;
+    const gen = statusGenRef.current;
+    ifMounted(() => setSaveStatus(status));
+    if (status === "saved") {
+      window.setTimeout(() => {
+        if (statusGenRef.current === gen) ifMounted(() => setSaveStatus("idle"));
+      }, 1600);
+    }
   };
 
   const showSection = (section: SettingsTab) => {
@@ -337,21 +459,7 @@ export function SettingsPanel({
     useEditor.getState().openSettings(section);
   };
 
-  const busy = saving || pickingFolder || signingIn || signingOut !== null;
-
-  const requestClose = () => {
-    if (saving || pickingFolder || signingOut) {
-      return;
-    }
-    if (signingInRef.current) {
-      void gitCancelSignIn();
-    }
-    applyAppearance(openedAppearance.current.theme, openedAppearance.current.colorMode);
-    applyExplorerMetrics(openedExplorer.current);
-    applyTerminalMetrics(openedTerminal.current);
-    applyStatusBarMetrics(openedStatusBar.current);
-    onClose();
-  };
+  const busy = pickingFolder || signingIn || signingOut !== null;
 
   const chooseTheme = (next: ThemeId) => {
     setTheme(next);
@@ -387,7 +495,9 @@ export function SettingsPanel({
     if (!mountedRef.current || token !== folderPreviewRef.current) {
       return;
     }
-    setFolder(folderOrBlank(preview.settingsFolder || path, preview.defaultSettingsFolder));
+    const shown = folderOrBlank(preview.settingsFolder || path, preview.defaultSettingsFolder);
+    setFolder(shown);
+    setSettledFolder(shown);
     setWarning(preview.warning);
     if (!preview.shared) {
       return;
@@ -449,8 +559,14 @@ export function SettingsPanel({
   const commitFolder = async (value: string) => {
     const path = value.trim();
     if (!path) {
+      if (liveRef.current.settledFolder !== "") {
+        setFolder("");
+        setSettledFolder("");
+        setWarning(null);
+      }
       return;
     }
+    if (path === liveRef.current.settledFolder.trim()) return;
     setAppError(null);
     try {
       await applyFolderPreview(path);
@@ -459,144 +575,176 @@ export function SettingsPanel({
     }
   };
 
-  const saveApp = async (surface: "app" | "appearance") => {
-    const setError = surface === "app" ? setAppError : setAppearanceError;
-    setSaving(true);
-    setError(null);
+  const assignError = (current: string | null, next: string | null, apply: (value: string | null) => void) => {
+    if (current === next) return current;
+    ifMounted(() => apply(next));
+    return next;
+  };
+
+  const saveApp = async (): Promise<{ ok: boolean; saved?: boolean; settings?: AppSettings }> => {
+    const savedBaseline = baselineRef.current;
+    const live = liveRef.current;
+    if (!savedBaseline) return { ok: true };
+    const draft = snapshotFrom(live);
+    const folderDirty = tabHasChanges("app", savedBaseline, draft);
+    const lookDirty = tabHasChanges("appearance", savedBaseline, draft);
+    if (!folderDirty && !lookDirty) return { ok: true };
     try {
       const saved = await saveAppSettings({
-        settingsFolder: folder.trim(),
-        fontZoom: zoom,
-        theme,
-        colorMode,
-        toolbarLabels,
-        ...treeStyle,
-        explorerRowHeight: explorer.rowHeight,
-        explorerPadding: explorer.padding,
-        explorerTextSize: explorer.textSize,
-        terminalFontSize: terminal.fontSize,
-        terminalLineHeight: terminal.lineHeight,
-        statusBarTextSize: statusBar.textSize,
-        statusBarGroupGap: statusBar.groupGap,
-        selectedPrompt,
-        prompts,
+        settingsFolder: live.settledFolder.trim(),
+        fontZoom: live.zoom,
+        theme: live.theme,
+        colorMode: live.colorMode,
+        toolbarLabels: live.toolbarLabels,
+        ...live.treeStyle,
+        explorerRowHeight: live.explorer.rowHeight,
+        explorerPadding: live.explorer.padding,
+        explorerTextSize: live.explorer.textSize,
+        terminalFontSize: live.terminal.fontSize,
+        terminalLineHeight: live.terminal.lineHeight,
+        statusBarTextSize: live.statusBar.textSize,
+        statusBarGroupGap: live.statusBar.groupGap,
+        selectedPrompt: live.selectedPrompt,
+        prompts: live.prompts,
       });
-      onSaved(saved);
       const nextExplorer = explorerMetricsFromSettings(saved);
       const nextTerminal = terminalMetricsFromSettings(saved);
       const nextStatusBar = statusBarMetricsFromSettings(saved);
-      setExplorer(nextExplorer);
-      setTerminal(nextTerminal);
-      setStatusBar(nextStatusBar);
+      if (sameExplorerMetrics(liveRef.current.explorer, live.explorer)) {
+        liveRef.current = { ...liveRef.current, explorer: nextExplorer };
+        ifMounted(() => setExplorer(nextExplorer));
+      }
+      if (sameTerminalMetrics(liveRef.current.terminal, live.terminal)) {
+        liveRef.current = { ...liveRef.current, terminal: nextTerminal };
+        ifMounted(() => setTerminal(nextTerminal));
+      }
+      if (sameStatusBarMetrics(liveRef.current.statusBar, live.statusBar)) {
+        liveRef.current = { ...liveRef.current, statusBar: nextStatusBar };
+        ifMounted(() => setStatusBar(nextStatusBar));
+      }
       openedExplorer.current = nextExplorer;
       openedTerminal.current = nextTerminal;
       openedStatusBar.current = nextStatusBar;
-      openedAppearance.current = { theme, colorMode };
+      openedAppearance.current = { theme: live.theme, colorMode: live.colorMode };
       remember({
-        folder,
-        zoom,
-        theme,
-        colorMode,
-        toolbarLabels,
-        explorer: nextExplorer,
-        terminal: nextTerminal,
-        statusBar: nextStatusBar,
-        treeStyle,
-        prompts: [prompts[0], prompts[1], prompts[2]],
+        folder: live.settledFolder,
+        zoom: live.zoom,
+        theme: live.theme,
+        colorMode: live.colorMode,
+        toolbarLabels: live.toolbarLabels,
+        explorer: sameExplorerMetrics(liveRef.current.explorer, nextExplorer) ? nextExplorer : live.explorer,
+        terminal: sameTerminalMetrics(liveRef.current.terminal, nextTerminal) ? nextTerminal : live.terminal,
+        statusBar: sameStatusBarMetrics(liveRef.current.statusBar, nextStatusBar) ? nextStatusBar : live.statusBar,
+        treeStyle: live.treeStyle,
+        prompts: [live.prompts[0], live.prompts[1], live.prompts[2]],
       });
-      setSaving(false);
+      appErrorRef.current = assignError(appErrorRef.current, null, setAppError);
+      appearanceErrorRef.current = assignError(appearanceErrorRef.current, null, setAppearanceError);
+      return { ok: true, saved: true, settings: saved };
     } catch (caught) {
-      setError(messageOf(caught));
-      setSaving(false);
+      const message = messageOf(caught);
+      if (folderDirty) appErrorRef.current = assignError(appErrorRef.current, message, setAppError);
+      if (lookDirty) appearanceErrorRef.current = assignError(appearanceErrorRef.current, message, setAppearanceError);
+      return { ok: false };
     }
   };
 
-  const saveEditor = async () => {
+  const saveEditor = async (): Promise<{ ok: boolean; saved?: boolean; settings?: AppSettings }> => {
+    const source = editorDraftRef.current;
+    if (JSON.stringify(source) === editorBaselineRef.current) return { ok: true };
     const clamp = (value: number, min: number, max: number, fallback: number) => (Number.isFinite(value) ? Math.min(max, Math.max(min, Math.round(value))) : fallback);
     const next: EditorSettings = {
-      ...editorDraft,
-      fontFamily: editorDraft.fontFamily.trim(),
-      fontSize: clamp(editorDraft.fontSize, 8, 40, DEFAULT_EDITOR_SETTINGS.fontSize),
-      lineHeight: clamp(editorDraft.lineHeight, 0, 80, 0),
-      tabSize: clamp(editorDraft.tabSize, 1, 16, DEFAULT_EDITOR_SETTINGS.tabSize),
-      autoSaveDelay: clamp(editorDraft.autoSaveDelay, 200, 60000, DEFAULT_EDITOR_SETTINGS.autoSaveDelay),
+      ...source,
+      fontFamily: source.fontFamily.trim(),
+      fontSize: clamp(source.fontSize, 8, 40, DEFAULT_EDITOR_SETTINGS.fontSize),
+      lineHeight: clamp(source.lineHeight, 0, 80, 0),
+      tabSize: clamp(source.tabSize, 1, 16, DEFAULT_EDITOR_SETTINGS.tabSize),
+      autoSaveDelay: clamp(source.autoSaveDelay, 200, 60000, DEFAULT_EDITOR_SETTINGS.autoSaveDelay),
     };
-    setSaving(true);
-    setEditorError(null);
     try {
       await useSettings.getState().saveEditor(next);
-      setEditorDraft(next);
-      setEditorBaseline(JSON.stringify(next));
-      const saved = useSettings.getState().settings;
-      if (saved) onSaved(saved);
-      setSaving(false);
+      const unchanged = editorDraftRef.current === source;
+      editorBaselineRef.current = JSON.stringify(next);
+      if (unchanged) {
+        editorDraftRef.current = next;
+        ifMounted(() => setEditorDraft(next));
+      }
+      ifMounted(() => setEditorBaseline(editorBaselineRef.current));
+      editorErrorRef.current = assignError(editorErrorRef.current, null, setEditorError);
+      return { ok: true, saved: true, settings: useSettings.getState().settings ?? undefined };
     } catch (caught) {
-      setEditorError(messageOf(caught));
-      setSaving(false);
+      editorErrorRef.current = assignError(editorErrorRef.current, messageOf(caught), setEditorError);
+      return { ok: false };
     }
   };
 
-  const saveAgents = async () => {
+  const saveAgents = async (): Promise<{ ok: boolean; saved?: boolean; settings?: AppSettings; invalid?: boolean }> => {
+    const source = agentDraftRef.current;
+    const sourceJson = JSON.stringify(source);
+    if (sourceJson === agentBaselineRef.current) return { ok: true };
     const runtime = useAgents.getState().runtime;
     const builtins = runtime?.builtinAgents.length ? runtime.builtinAgents : ["codex", "claude", "gemini"];
-    const result = agentSettingsFromDraft(agentDraft, builtins, useSettings.getState().agents.mcpServers ?? []);
+    const result = agentSettingsFromDraft(withoutBlankAgents(source), builtins, useSettings.getState().agents.mcpServers ?? []);
     if ("error" in result) {
-      setAgentError(result.error);
-      return;
+      agentErrorRef.current = assignError(agentErrorRef.current, result.error, setAgentError);
+      return { ok: false, invalid: true };
     }
-    setSaving(true);
-    setAgentError(null);
     try {
       await useSettings.getState().saveAgents(result.settings);
-      const nextDraft = agentDraftFrom(result.settings);
-      setAgentDraft(nextDraft);
-      setAgentBaseline(JSON.stringify(nextDraft));
-      const saved = useSettings.getState().settings;
-      if (saved) onSaved(saved);
-      setSaving(false);
+      agentBaselineRef.current = sourceJson;
+      ifMounted(() => setAgentBaseline(sourceJson));
+      agentErrorRef.current = assignError(agentErrorRef.current, null, setAgentError);
+      return { ok: true, saved: true, settings: useSettings.getState().settings ?? undefined };
     } catch (caught) {
-      setAgentError(messageOf(caught));
-      setSaving(false);
+      agentErrorRef.current = assignError(agentErrorRef.current, messageOf(caught), setAgentError);
+      return { ok: false };
     }
   };
 
-  const saveMcp = async () => {
-    const result = mcpSettingsFromDraft(mcpDraft);
+  const saveMcp = async (): Promise<{ ok: boolean; saved?: boolean; settings?: AppSettings; invalid?: boolean }> => {
+    const source = mcpDraftRef.current;
+    const sourceJson = JSON.stringify(source);
+    if (sourceJson === mcpBaselineRef.current) return { ok: true };
+    const result = mcpSettingsFromDraft(withoutBlankMcp(source));
     if ("error" in result) {
-      setMcpError(result.error);
-      return;
+      mcpErrorRef.current = assignError(mcpErrorRef.current, result.error, setMcpError);
+      return { ok: false, invalid: true };
     }
-    setSaving(true);
-    setMcpError(null);
     try {
       const current = useSettings.getState().agents;
       await useSettings.getState().saveAgents({ ...current, mcpServers: result.servers });
-      const next = mcpDraftFrom(useSettings.getState().agents.mcpServers);
-      setMcpDraft(next);
-      setMcpBaseline(JSON.stringify(next));
-      const saved = useSettings.getState().settings;
-      if (saved) onSaved(saved);
-      setSaving(false);
+      mcpBaselineRef.current = sourceJson;
+      ifMounted(() => setMcpBaseline(sourceJson));
+      mcpErrorRef.current = assignError(mcpErrorRef.current, null, setMcpError);
+      return { ok: true, saved: true, settings: useSettings.getState().settings ?? undefined };
     } catch (caught) {
-      setMcpError(messageOf(caught));
-      setSaving(false);
+      mcpErrorRef.current = assignError(mcpErrorRef.current, messageOf(caught), setMcpError);
+      return { ok: false };
     }
   };
 
-  const saveShortcuts = async () => {
-    setSaving(true);
-    setShortcutError(null);
+  const saveShortcuts = async (): Promise<{ ok: boolean; saved?: boolean; settings?: AppSettings }> => {
+    const source = shortcutDraftRef.current;
+    if (sameShortcuts(source, shortcutBaselineRef.current)) return { ok: true };
     try {
-      await useSettings.getState().saveKeybindings(shortcutDraft);
+      await useSettings.getState().saveKeybindings(source);
       const saved = { ...useSettings.getState().keybindings };
-      setShortcutDraft(saved);
-      setShortcutBaseline(saved);
-      const settings = useSettings.getState().settings;
-      if (settings) onSaved(settings);
-      setSaving(false);
+      if (shortcutDraftRef.current === source) {
+        shortcutDraftRef.current = saved;
+        shortcutBaselineRef.current = saved;
+        ifMounted(() => {
+          setShortcutDraft(saved);
+          setShortcutBaseline(saved);
+        });
+      } else {
+        shortcutBaselineRef.current = source;
+        ifMounted(() => setShortcutBaseline(source));
+      }
+      shortcutErrorRef.current = assignError(shortcutErrorRef.current, null, setShortcutError);
+      return { ok: true, saved: true, settings: useSettings.getState().settings ?? undefined };
     } catch (caught) {
-      setShortcutError(messageOf(caught));
-      setSaving(false);
+      shortcutErrorRef.current = assignError(shortcutErrorRef.current, messageOf(caught), setShortcutError);
+      return { ok: false };
     }
   };
 
@@ -688,62 +836,175 @@ export function SettingsPanel({
     }
   };
 
-  const saveGit = async () => {
-    if (actionRef.current) {
-      return;
+  const saveGit = async (): Promise<{ ok: boolean; saved?: boolean; invalid?: boolean; busy?: boolean; ai?: boolean }> => {
+    const savedBaseline = baselineRef.current;
+    const live = liveRef.current;
+    if (!savedBaseline || !gitAvailableRef.current) return { ok: true };
+    const draft = snapshotFrom(live);
+    if (!tabHasChanges("git", savedBaseline, draft)) {
+      if (gitErrorRef.current === GIT_IDENTITY_ERROR) {
+        gitErrorRef.current = assignError(gitErrorRef.current, null, setGitError);
+      }
+      return { ok: true };
     }
-    if (!name.trim() || !email.trim()) {
-      setGitError("Enter the name and email that should appear on commits.");
-      return;
+    if (actionRef.current) return { ok: false, busy: true };
+    if (!draft.name || !draft.email) {
+      gitErrorRef.current = assignError(gitErrorRef.current, GIT_IDENTITY_ERROR, setGitError);
+      return { ok: false, invalid: true };
     }
     actionRef.current = true;
-    setSaving(true);
-    setGitError(null);
-    setGitNotice(null);
     try {
-      const nextName = name.trim();
-      const nextEmail = email.trim();
-      const nextBranch = defaultBranch.trim();
       await saveGitSettings({
-        name: nextName,
-        email: nextEmail,
-        defaultBranch: nextBranch,
-        autocrlf,
+        name: draft.name,
+        email: draft.email,
+        defaultBranch: draft.defaultBranch,
+        autocrlf: draft.autocrlf,
       });
-      const nextPrompts: AiPrompts = [prompts[0], prompts[1], prompts[2]];
-      if (aiLoadedRef.current && commitAgent.trim()) {
-        await saveAiSettings({ agent: commitAgent, prompts: nextPrompts });
+      const nextPrompts: AiPrompts = [draft.prompts[0], draft.prompts[1], draft.prompts[2]];
+      let ai = false;
+      if (aiLoadedRef.current && draft.commitAgent) {
+        await saveAiSettings({ agent: draft.commitAgent, prompts: nextPrompts });
+        ai = true;
       }
-      if (mountedRef.current) {
-        setName(nextName);
-        setEmail(nextEmail);
-        setDefaultBranch(nextBranch);
-        remember({ name: nextName, email: nextEmail, defaultBranch: nextBranch, autocrlf, commitAgent, prompts: nextPrompts });
-        onAiSaved();
-      }
+      if (liveRef.current.name.trim() === draft.name) ifMounted(() => setName(draft.name));
+      if (liveRef.current.email.trim() === draft.email) ifMounted(() => setEmail(draft.email));
+      if (liveRef.current.defaultBranch.trim() === draft.defaultBranch) ifMounted(() => setDefaultBranch(draft.defaultBranch));
+      remember({
+        name: draft.name,
+        email: draft.email,
+        defaultBranch: draft.defaultBranch,
+        autocrlf: draft.autocrlf,
+        commitAgent: draft.commitAgent,
+        prompts: nextPrompts,
+      });
+      gitErrorRef.current = assignError(gitErrorRef.current, null, setGitError);
+      return { ok: true, saved: true, ai };
     } catch (caught) {
-      if (mountedRef.current) {
-        setGitError(messageOf(caught));
-      }
+      gitErrorRef.current = assignError(gitErrorRef.current, messageOf(caught), setGitError);
+      return { ok: false };
     } finally {
       actionRef.current = false;
-      if (mountedRef.current) {
-        setSaving(false);
-      }
     }
   };
 
-  const showSave = tab !== "git" || gitAvailable;
-  const changed = tab === "editor"
-    ? JSON.stringify(editorDraft) !== editorBaseline
-    : tab === "agents"
-      ? JSON.stringify(agentDraft) !== agentBaseline
-      : tab === "mcp"
-        ? JSON.stringify(mcpDraft) !== mcpBaseline
-        : tab === "shortcuts"
-          ? !sameShortcuts(shortcutDraft, shortcutBaseline)
-          : baseline !== null && tabHasChanges(tab, baseline, {
-    folder,
+  const sectionDirty = () => {
+    const savedBaseline = baselineRef.current;
+    const draft = snapshotFrom(liveRef.current);
+    return {
+      app: savedBaseline !== null && tabHasChanges("app", savedBaseline, draft),
+      appearance: savedBaseline !== null && tabHasChanges("appearance", savedBaseline, draft),
+      editor: JSON.stringify(editorDraftRef.current) !== editorBaselineRef.current,
+      agents: JSON.stringify(agentDraftRef.current) !== agentBaselineRef.current,
+      mcp: JSON.stringify(mcpDraftRef.current) !== mcpBaselineRef.current,
+      shortcuts: !sameShortcuts(shortcutDraftRef.current, shortcutBaselineRef.current),
+      git: savedBaseline !== null && gitAvailableRef.current && tabHasChanges("git", savedBaseline, draft),
+    };
+  };
+
+  const persistDraft = async () => {
+    const initial = sectionDirty();
+    if (!initial.appearance && appearanceErrorRef.current) appearanceErrorRef.current = assignError(appearanceErrorRef.current, null, setAppearanceError);
+    if (!initial.editor && editorErrorRef.current) editorErrorRef.current = assignError(editorErrorRef.current, null, setEditorError);
+    if (!initial.shortcuts && shortcutErrorRef.current) shortcutErrorRef.current = assignError(shortcutErrorRef.current, null, setShortcutError);
+    if (!initial.agents && agentErrorRef.current) agentErrorRef.current = assignError(agentErrorRef.current, null, setAgentError);
+    if (!initial.mcp && mcpErrorRef.current) mcpErrorRef.current = assignError(mcpErrorRef.current, null, setMcpError);
+    if (!initial.git && gitErrorRef.current === GIT_IDENTITY_ERROR) gitErrorRef.current = assignError(gitErrorRef.current, null, setGitError);
+    if (!initial.app && !initial.appearance && !initial.editor && !initial.agents && !initial.mcp && !initial.shortcuts && !initial.git) {
+      const blocked = Boolean(appearanceErrorRef.current || editorErrorRef.current || shortcutErrorRef.current || agentErrorRef.current || mcpErrorRef.current || gitErrorRef.current === GIT_IDENTITY_ERROR);
+      if (!blocked && saveStatusRef.current === "error") setStatus("idle");
+      return;
+    }
+    setStatus("saving");
+    let latest: AppSettings | null = null;
+    let savedAny = false;
+    let problem = false;
+    let aiSaved = false;
+    let appearanceFailed = false;
+    for (let pass = 0; pass < 5; pass += 1) {
+      const dirty = sectionDirty();
+      if (!dirty.app && !dirty.appearance && !dirty.editor && !dirty.agents && !dirty.mcp && !dirty.shortcuts && !dirty.git) break;
+      let wrote = false;
+      if (dirty.app || dirty.appearance) {
+        const result = await saveApp();
+        if (result.settings) latest = result.settings;
+        if (result.saved) wrote = true;
+        if (!result.ok) {
+          problem = true;
+          appearanceFailed = appearanceFailed || dirty.appearance;
+        }
+      }
+      if (dirty.editor) {
+        const result = await saveEditor();
+        if (result.settings) latest = result.settings;
+        if (result.saved) wrote = true;
+        if (!result.ok) problem = true;
+      }
+      if (dirty.shortcuts) {
+        const result = await saveShortcuts();
+        if (result.settings) latest = result.settings;
+        if (result.saved) wrote = true;
+        if (!result.ok) problem = true;
+      }
+      if (dirty.agents) {
+        const result = await saveAgents();
+        if (result.settings) latest = result.settings;
+        if (result.saved) wrote = true;
+        if (!result.ok) problem = true;
+      }
+      if (dirty.mcp) {
+        const result = await saveMcp();
+        if (result.settings) latest = result.settings;
+        if (result.saved) wrote = true;
+        if (!result.ok) problem = true;
+      }
+      if (dirty.git) {
+        const result = await saveGit();
+        if (result.ai) aiSaved = true;
+        if (result.busy) {
+          savedAny = savedAny || wrote;
+          window.setTimeout(() => enqueueRef.current(), AUTOSAVE_DELAY_MS);
+          break;
+        }
+        if (result.saved) wrote = true;
+        if (!result.ok) problem = true;
+      }
+      savedAny = savedAny || wrote;
+      if (!wrote || problem) break;
+    }
+    if (!mountedRef.current && appearanceFailed) {
+      applyAppearance(openedAppearance.current.theme, openedAppearance.current.colorMode);
+      applyExplorerMetrics(openedExplorer.current);
+      applyTerminalMetrics(openedTerminal.current);
+      applyStatusBarMetrics(openedStatusBar.current);
+    }
+    if (latest) onSaved(latest);
+    if (aiSaved) onAiSaved();
+    if (problem) setStatus("error");
+    else if (savedAny) setStatus("saved");
+    else setStatus("idle");
+  };
+
+  persistRef.current = persistDraft;
+
+  const enqueuePersist = () => {
+    const job = tailRef.current.then(() => persistRef.current());
+    tailRef.current = job.then(
+      () => undefined,
+      () => undefined,
+    );
+  };
+  enqueueRef.current = enqueuePersist;
+
+  const flushSave = () => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    enqueuePersist();
+  };
+
+  const autosaveKey = JSON.stringify({
+    settledFolder,
     zoom,
     theme,
     colorMode,
@@ -752,6 +1013,10 @@ export function SettingsPanel({
     terminal,
     statusBar,
     treeStyle,
+    editorDraft,
+    agentDraft,
+    mcpDraft,
+    shortcutDraft,
     name,
     email,
     defaultBranch,
@@ -759,6 +1024,16 @@ export function SettingsPanel({
     commitAgent,
     prompts,
   });
+
+  useEffect(() => {
+    if (loading) return;
+    const timer = window.setTimeout(() => enqueueRef.current(), AUTOSAVE_DELAY_MS);
+    timerRef.current = timer;
+    return () => {
+      window.clearTimeout(timer);
+      if (timerRef.current === timer) timerRef.current = null;
+    };
+  }, [loading, autosaveKey]);
 
   const revealExe = async () => {
     if (!exePath) {
@@ -802,13 +1077,10 @@ export function SettingsPanel({
               );
             })}
           </div>
-          <div id="settings-editor-actions" className="flex shrink-0 items-center gap-2">
-            <Button id="app-settings-cancel" variant="ghost" onClick={requestClose} disabled={!changed || busy}>
-              <span id="app-settings-cancel-label">Cancel</span>
-            </Button>
-            <Button id="app-settings-save" type="submit" form={panelId(tab)} variant="primary" disabled={!changed || busy || !showSave}>
-              <span id="app-settings-save-label">{saving ? "Saving…" : "Save"}</span>
-            </Button>
+          <div id="settings-editor-actions" className="flex shrink-0 items-center">
+            <p id="settings-save-status" className="min-w-28 text-right text-xs text-zinc-400" aria-live="polite">
+              {saveStatus === "saving" ? "Saving…" : saveStatus === "saved" ? "Saved" : saveStatus === "error" ? "Couldn't save" : ""}
+            </p>
           </div>
         </div>
       </div>
@@ -827,7 +1099,7 @@ export function SettingsPanel({
             setEditorError(null);
           }}
           onReset={() => setEditorDraft({ ...DEFAULT_EDITOR_SETTINGS })}
-          onSubmit={() => void saveEditor()}
+          onSubmit={flushSave}
         />
       ) : null}
 
@@ -840,7 +1112,7 @@ export function SettingsPanel({
             setAgentDraft((current) => ({ ...current, ...patch }));
             setAgentError(null);
           }}
-          onSubmit={() => void saveAgents()}
+          onSubmit={flushSave}
         />
       ) : null}
 
@@ -857,7 +1129,7 @@ export function SettingsPanel({
             setShortcutDraft(resetShortcuts(shortcutDraft));
             setShortcutError(null);
           }}
-          onSubmit={() => void saveShortcuts()}
+          onSubmit={flushSave}
         />
       ) : null}
 
@@ -870,7 +1142,7 @@ export function SettingsPanel({
             setMcpDraft(servers);
             setMcpError(null);
           }}
-          onSubmit={() => void saveMcp()}
+          onSubmit={flushSave}
         />
       ) : null}
 
@@ -896,10 +1168,13 @@ export function SettingsPanel({
           onClearFolder={() => {
             folderPreviewRef.current += 1;
             setFolder("");
+            setSettledFolder("");
             setWarning(null);
             setAppError(null);
           }}
-          onSubmit={() => void saveApp("app")}
+          onSubmit={() => {
+            void commitFolder(folder);
+          }}
         />
       ) : null}
 
@@ -922,7 +1197,7 @@ export function SettingsPanel({
           onTerminalChange={chooseTerminal}
           onStatusBarChange={chooseStatusBar}
           onOpenEditorSettings={() => showSection("editor")}
-          onSubmit={() => void saveApp("appearance")}
+          onSubmit={flushSave}
         />
       ) : null}
 
@@ -964,7 +1239,7 @@ export function SettingsPanel({
           onSignIn={() => void signIn()}
           onCancelSignIn={cancelSignIn}
           onSignOut={(account) => void signOut(account)}
-          onSubmit={() => void saveGit()}
+          onSubmit={flushSave}
         />
       ) : null}
 
@@ -995,6 +1270,45 @@ function openedSnapshot(theme: ThemeId, colorMode: ColorMode): SettingsSnapshot 
   };
 }
 
+function snapshotFrom(live: LiveSettings): SettingsSnapshot {
+  return {
+    folder: live.settledFolder,
+    zoom: live.zoom,
+    theme: live.theme,
+    colorMode: live.colorMode,
+    toolbarLabels: live.toolbarLabels,
+    explorer: live.explorer,
+    terminal: live.terminal,
+    statusBar: live.statusBar,
+    treeStyle: live.treeStyle,
+    name: live.name.trim(),
+    email: live.email.trim(),
+    defaultBranch: live.defaultBranch.trim(),
+    autocrlf: live.autocrlf,
+    commitAgent: live.commitAgent.trim(),
+    prompts: [live.prompts[0], live.prompts[1], live.prompts[2]],
+  };
+}
+
+function sameTreeStyle(left: TreeStyle, right: TreeStyle) {
+  return (
+    left.folderColorBackground === right.folderColorBackground &&
+    left.folderColorBackgroundUnique === right.folderColorBackgroundUnique &&
+    left.folderFontColor === right.folderFontColor &&
+    left.folderFontColorUnique === right.folderFontColorUnique &&
+    left.folderIndicator === right.folderIndicator
+  );
+}
+
+function withoutBlankAgents(draft: AgentSettingsDraft): AgentSettingsDraft {
+  const customAgents = draft.customAgents.filter((agent) => agent.name.trim() || agent.label.trim() || agent.command.trim());
+  return customAgents.length === draft.customAgents.length ? draft : { ...draft, customAgents };
+}
+
+function withoutBlankMcp(draft: McpServerDraft[]) {
+  return draft.filter((server) => server.name.trim() || server.command.trim() || server.url.trim() || server.envText.trim() || server.headersText.trim());
+}
+
 function tabHasChanges(tab: SettingsTab, saved: SettingsSnapshot, draft: SettingsSnapshot) {
   if (tab === "app") {
     return draft.folder !== saved.folder;
@@ -1005,6 +1319,7 @@ function tabHasChanges(tab: SettingsTab, saved: SettingsSnapshot, draft: Setting
       draft.theme !== saved.theme ||
       draft.colorMode !== saved.colorMode ||
       draft.toolbarLabels !== saved.toolbarLabels ||
+      !sameTreeStyle(draft.treeStyle, saved.treeStyle) ||
       !sameExplorerMetrics(draft.explorer, saved.explorer) ||
       !sameTerminalMetrics(draft.terminal, saved.terminal) ||
       !sameStatusBarMetrics(draft.statusBar, saved.statusBar)

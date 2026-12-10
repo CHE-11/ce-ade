@@ -331,6 +331,7 @@ export function WorkbenchPage() {
 
     { id: "split-editor", label: "Split editor right", group: "View", keybinding: "Mod+Backslash", disabled: !hasTabs, run: () => useEditor.getState().splitRight() },
     { id: "open-browser", label: "Open browser", group: "View", keywords: "web url page preview site", keybinding: "Mod+Shift+B", global: true, run: () => useEditor.getState().openBrowser("") },
+    { id: "open-terminal", label: "Open terminal", group: "View", keywords: "shell console pty tab", disabled: !hasProject, run: () => { if (projectPath) useEditor.getState().openTerminal(projectPath); } },
     { id: "toggle-side", label: "Toggle primary side bar", group: "View", keybinding: "Mod+B", global: true, run: () => useLayout.getState().toggleSide("left") },
     { id: "toggle-bottom", label: "Toggle bottom panel", group: "View", keybinding: "Mod+J", global: true, run: () => useLayout.getState().toggleBottom() },
     { id: "toggle-right", label: "Toggle secondary side bar", group: "View", keybinding: "Mod+Alt+B", global: true, run: () => useLayout.getState().toggleSide("right") },
@@ -342,6 +343,7 @@ export function WorkbenchPage() {
     { id: "show-tasks", label: "Show Tasks", group: "View", disabled: !hasProject, run: () => useLayout.getState().toggleTool("tasks") },
     { id: "show-skills", label: "Show Skills", group: "View", keywords: "agent instructions knowledge context", run: () => useLayout.getState().toggleTool("skills") },
     { id: "show-history", label: "Show Agent History", group: "View", keywords: "chats sessions conversations", run: () => useLayout.getState().toggleTool("history") },
+    { id: "show-acpx-test", label: "Show ACPX Test", group: "View", keywords: "acpx terminal command error debug agent cli", run: () => useLayout.getState().toggleTool("acpx") },
     { id: "show-activity", label: "Show activity log", group: "View", run: () => useLayout.getState().toggleBottom("activity") },
     { id: "reveal-active", label: "Reveal active file in Explorer", group: "View", disabled: !hasTabs, run: () => {
       const tab = activeTabOf(useEditor.getState());
@@ -519,7 +521,7 @@ export function WorkbenchPage() {
   });
 
   const zen = layout.zen;
-  const showsWithoutProject = (tool: typeof layout.left.active) => tool === "projects" || tool === "search" || tool === "skills" || tool === "history";
+  const showsWithoutProject = (tool: typeof layout.left.active) => tool === "projects" || tool === "search" || tool === "skills" || tool === "history" || tool === "acpx";
   const showLeft = layout.left.open && layout.left.order.length > 0 && !zen && (hasProject || showsWithoutProject(layout.left.active));
   const showRight = layout.right.open && layout.right.order.length > 0 && !zen && (hasProject || showsWithoutProject(layout.right.active));
   const showBottom = layout.bottomOpen && !zen;

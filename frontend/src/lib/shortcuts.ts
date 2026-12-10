@@ -57,6 +57,7 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
   { id: "command-palette", label: "Show all commands", group: "View", binding: "Mod+Shift+P" },
   { id: "split-editor", label: "Split editor right", group: "View", binding: "Mod+Backslash" },
   { id: "open-browser", label: "Open browser", group: "View", binding: "Mod+Shift+B" },
+  { id: "open-terminal", label: "Open terminal", group: "View", binding: "" },
   { id: "toggle-side", label: "Toggle primary side bar", group: "View", binding: "Mod+B" },
   { id: "toggle-bottom", label: "Toggle bottom panel", group: "View", binding: "Mod+J" },
   { id: "toggle-right", label: "Toggle secondary side bar", group: "View", binding: "Mod+Alt+B" },
@@ -68,6 +69,7 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
   { id: "show-tasks", label: "Show Tasks", group: "View", binding: "" },
   { id: "show-skills", label: "Show Skills", group: "View", binding: "" },
   { id: "show-history", label: "Show Agent History", group: "View", binding: "" },
+  { id: "show-acpx-test", label: "Show ACPX Test", group: "View", binding: "" },
   { id: "show-activity", label: "Show activity log", group: "View", binding: "" },
   { id: "reveal-active", label: "Reveal active file in Explorer", group: "View", binding: "" },
 

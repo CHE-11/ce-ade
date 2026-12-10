@@ -1,9 +1,10 @@
-import { GripVertical, Loader2, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { GripVertical, Loader2, Plus, RefreshCw, Trash2, Volume2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type { AgentModelQuote, AgentPermissionMode, AgentSettings, McpServer, ThinkingMode } from "../../../../types/git";
-import { BUILTIN_AGENTS, isThinkingLevel, orderAgents, selectableAgents, THINKING_LEVELS } from "../../lib/agent-models";
+import type { AgentCliStatus, AgentModelQuote, AgentPermissionMode, AgentSettings, McpServer, SessionModelCatalog, ThinkingMode } from "../../../../types/git";
+import { AGENT_ALERT_EVENTS, AGENT_SOUNDS, allowNotifications, isAgentSound, normalizeAgentAlerts, notificationPermission, playAgentSound, sendAgentNotification, type NotificationPermission } from "../../lib/agent-alerts";
+import { advertisedModelsFor, BUILTIN_AGENTS, isThinkingLevel, orderAgents, quotesForAdvertised, selectableAgents, THINKING_LEVELS } from "../../lib/agent-models";
 import { cn } from "../../lib/cn";
-import { listAgentModels } from "../../lib/git-client";
+import { agentAdvertisedModels, agentCliVersions, listAgentModels } from "../../lib/git-client";
 import { useAgents } from "../../lib/stores/agents";
 import { dragHas } from "../../lib/workbench-drag";
 import { AgentBrandIcon, hasAgentBrand } from "../Agent/AgentBrandIcon";
@@ -102,6 +103,7 @@ export function joinCommand(argv: string[]) {
 export function agentDraftFrom(settings: AgentSettings): AgentSettingsDraft {
   return {
     ...settings,
+    alerts: normalizeAgentAlerts(settings.alerts),
     models: { ...settings.models },
     thinking: { ...(settings.thinking ?? {}) },
     enabledAgents: settings.enabledAgents ? [...settings.enabledAgents] : null,
@@ -151,7 +153,7 @@ export function agentSettingsFromDraft(draft: AgentSettingsDraft, builtins: read
   const agentOrder = normalizeAgentOrder(draft.agentOrder);
   const allowed = enabledAgents === null ? known : new Set(enabledAgents.filter((name) => known.has(name)));
   const defaultAgent = allowed.has(draft.defaultAgent) ? draft.defaultAgent : [...allowed][0] ?? (known.has(draft.defaultAgent) ? draft.defaultAgent : builtins[0] ?? "codex");
-  return { settings: { defaultAgent, permissionMode: draft.permissionMode, policyJson, timeoutSecs, models, thinking, enabledAgents, agentOrder, customAgents, mcpServers } };
+  return { settings: { defaultAgent, permissionMode: draft.permissionMode, policyJson, timeoutSecs, models, thinking, enabledAgents, agentOrder, customAgents, mcpServers, alerts: normalizeAgentAlerts(draft.alerts) } };
 }
 
 type AgentSettingsTabProps = {
@@ -162,6 +164,22 @@ type AgentSettingsTabProps = {
   onSubmit: () => void;
 };
 
+function CliVersion({ id, status }: { id: string; status?: AgentCliStatus }) {
+  if (!status) return <span id={id} className="min-w-0 flex-1" />;
+  const title = status.latest ? `${status.installed} is installed. ${status.latest} is available.` : `${status.installed} is installed.`;
+  return (
+    <span id={id} title={title} className="min-w-0 flex-1 truncate font-mono text-[11px] text-zinc-500">
+      <span id={`${id}-installed`}>{status.installed}</span>
+      {status.latest ? (
+        <span id={`${id}-latest`} className="text-amber-300">
+          {" "}
+          → {status.latest}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
 const inputClass =
   "h-8 w-full rounded-md border border-zinc-700 bg-zinc-950 px-2.5 text-sm text-zinc-100 outline-none focus:border-sky-500 disabled:opacity-50";
 const labelClass = "mb-1 block text-xs text-zinc-400";
@@ -171,11 +189,16 @@ const headingClass = "text-[11px] font-semibold tracking-wide text-zinc-500 uppe
 export function AgentSettingsTab({ busy, value, error, onChange, onSubmit }: AgentSettingsTabProps) {
   const runtime = useAgents((state) => state.runtime);
   const [catalog, setCatalog] = useState<Record<string, AgentModelQuote[]>>({});
+  const [advertised, setAdvertised] = useState<SessionModelCatalog[] | null>(null);
+  const [clis, setClis] = useState<Record<string, AgentCliStatus>>({});
   const [modelsLoading, setModelsLoading] = useState(true);
   const [modelsError, setModelsError] = useState<string | null>(null);
   const [dragAgent, setDragAgent] = useState<string | null>(null);
   const [dropIndex, setDropIndex] = useState<number | null>(null);
+  const [notifyPermission, setNotifyPermission] = useState<NotificationPermission | null>(null);
+  const [notifyNote, setNotifyNote] = useState<string | null>(null);
   const modelsMounted = useRef(true);
+  const alerts = normalizeAgentAlerts(value.alerts);
 
   const loadModels = (refresh: boolean) => {
     setModelsLoading(true);
@@ -191,15 +214,33 @@ export function AgentSettingsTab({ busy, value, error, onChange, onSubmit }: Age
       .finally(() => {
         if (modelsMounted.current) setModelsLoading(false);
       });
+    void agentAdvertisedModels()
+      .then((sessions) => {
+        if (modelsMounted.current) setAdvertised(sessions);
+      })
+      .catch(() => {
+        if (modelsMounted.current) setAdvertised(null);
+      });
+    void agentCliVersions(refresh)
+      .then((statuses) => {
+        if (!modelsMounted.current) return;
+        setClis(Object.fromEntries(statuses.map((status) => [status.agent, status])));
+      })
+      .catch(() => undefined);
   };
 
   useEffect(() => {
     modelsMounted.current = true;
     loadModels(false);
+    void notificationPermission().then((permission) => {
+      if (modelsMounted.current) setNotifyPermission(permission);
+    });
     return () => {
       modelsMounted.current = false;
     };
   }, []);
+
+  const setAlert = (patch: Partial<typeof alerts>) => onChange({ alerts: { ...alerts, ...patch } });
   const runtimeLoading = useAgents((state) => state.runtimeLoading);
   const builtins = runtime?.builtinAgents.length ? runtime.builtinAgents : BUILTIN_AGENTS;
   const customNames = value.customAgents.map((agent) => agent.name.trim().toLowerCase()).filter(Boolean);
@@ -295,6 +336,127 @@ export function AgentSettingsTab({ busy, value, error, onChange, onSubmit }: Age
         </Button>
       </section>
 
+      <section id="agent-settings-alerts" className={sectionClass}>
+        <div id="agent-settings-alerts-header" className="flex items-center justify-between gap-2">
+          <h3 id="agent-settings-alerts-heading" className={headingClass}>
+            Alerts
+          </h3>
+          <Button
+            id="agent-settings-alerts-test"
+            size="xs"
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              setNotifyNote(null);
+              void sendAgentNotification("ce-ade", "Windows notifications are on.")
+                .then((permission) => {
+                  setNotifyPermission(permission);
+                  setNotifyNote(permission === "granted" ? "Sent a test notification." : "Windows blocked notifications. Allow ce-ade under Settings, System, Notifications.");
+                })
+                .catch(() => setNotifyNote("Windows could not show a notification."));
+            }}
+          >
+            Test notification
+          </Button>
+        </div>
+        <p id="agent-settings-alerts-hint" className="mt-1 text-xs text-zinc-500">
+          Play a sound and show a Windows notification when an agent finishes, needs a decision, or stops.
+        </p>
+        <label id="agent-settings-alerts-background-label" htmlFor="agent-settings-alerts-background" className="mt-3 flex cursor-pointer items-start gap-2 text-sm text-zinc-200">
+          <input
+            id="agent-settings-alerts-background"
+            type="checkbox"
+            checked={alerts.whenBackground}
+            disabled={busy}
+            onChange={(event) => setAlert({ whenBackground: event.target.checked })}
+            className="mt-0.5 size-4 shrink-0 accent-sky-500"
+          />
+          <span id="agent-settings-alerts-background-text">
+            Only when this window is in the background, or the chat is not on screen
+          </span>
+        </label>
+        <div id="agent-settings-alerts-list" className="mt-3 flex flex-col gap-2">
+          {AGENT_ALERT_EVENTS.map((event) => {
+            const rule = alerts[event.id];
+            return (
+              <div id={`agent-settings-alert-${event.id}`} key={event.id} className="rounded-md border border-zinc-800 px-2.5 py-2">
+                <div id={`agent-settings-alert-${event.id}-title`} className="flex items-baseline justify-between gap-3">
+                  <span id={`agent-settings-alert-${event.id}-label`} className="text-sm text-zinc-100">
+                    {event.label}
+                  </span>
+                  <span id={`agent-settings-alert-${event.id}-hint`} className="text-right text-xs text-zinc-500">
+                    {event.hint}
+                  </span>
+                </div>
+                <div id={`agent-settings-alert-${event.id}-controls`} className="mt-2 flex flex-wrap items-center gap-2">
+                  <label id={`agent-settings-alert-${event.id}-sound-label`} htmlFor={`agent-settings-alert-${event.id}-sound`} className="sr-only">
+                    {event.label} sound
+                  </label>
+                  <select
+                    id={`agent-settings-alert-${event.id}-sound`}
+                    aria-label={`${event.label} sound`}
+                    value={rule.sound}
+                    disabled={busy}
+                    onChange={(change) => {
+                      const sound = change.target.value;
+                      if (!isAgentSound(sound)) return;
+                      const next = { ...alerts };
+                      next[event.id] = { ...rule, sound };
+                      onChange({ alerts: next });
+                    }}
+                    className={cn(inputClass, "w-36 shrink-0")}
+                  >
+                    {AGENT_SOUNDS.map((sound) => (
+                      <option id={`agent-settings-alert-${event.id}-sound-${sound.id}`} key={sound.id} value={sound.id}>
+                        {sound.label}
+                      </option>
+                    ))}
+                  </select>
+                  <Button
+                    id={`agent-settings-alert-${event.id}-play`}
+                    size="xs"
+                    type="button"
+                    disabled={busy || rule.sound === "none"}
+                    title={rule.sound === "none" ? "Pick a sound to preview" : `Play ${rule.sound}`}
+                    onClick={() => playAgentSound(rule.sound)}
+                  >
+                    <Volume2 id={`agent-settings-alert-${event.id}-play-icon`} size={12} />
+                    Play
+                  </Button>
+                  <label id={`agent-settings-alert-${event.id}-notify-label`} htmlFor={`agent-settings-alert-${event.id}-notify`} className="flex cursor-pointer items-center gap-1.5 text-xs text-zinc-300">
+                    <input
+                      id={`agent-settings-alert-${event.id}-notify`}
+                      type="checkbox"
+                      checked={rule.notify}
+                      disabled={busy}
+                      onChange={(change) => {
+                        const notify = change.target.checked;
+                        const next = { ...alerts };
+                        next[event.id] = { ...rule, notify };
+                        onChange({ alerts: next });
+                        if (notify) {
+                          void allowNotifications().then((permission) => {
+                            setNotifyPermission(permission);
+                            if (permission === "denied") setNotifyNote("Windows blocked notifications. Allow ce-ade under Settings, System, Notifications.");
+                          });
+                        }
+                      }}
+                      className="size-4 accent-sky-500"
+                    />
+                    Windows notification
+                  </label>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+        {notifyPermission === "denied" || notifyNote ? (
+          <p id="agent-settings-alerts-note" className="mt-2 text-xs text-amber-200" role="status">
+            {notifyNote ?? "Windows blocked notifications. Allow ce-ade under Settings, System, Notifications."}
+          </p>
+        ) : null}
+      </section>
+
       <section id="agent-settings-defaults" className={sectionClass}>
         <h3 id="agent-settings-defaults-heading" className={headingClass}>
           Defaults
@@ -346,7 +508,7 @@ export function AgentSettingsTab({ busy, value, error, onChange, onSubmit }: Age
             </Button>
           </div>
           <p id="agent-settings-models-hint" className="mt-1 text-xs text-zinc-500">
-            Drag an agent to set its place in the editor agent menu. Check an agent to show it there. Current models are loaded from models.dev. Prices are USD per million tokens, input / output. Green is cheapest and rose is most expensive. Default leaves the model to the agent.
+            Drag an agent to set its place in the editor agent menu. Check an agent to show it there. After an agent reports the models it can use, only those models can be selected. Prices are USD per million tokens, input / output, when models.dev knows the model. Green is cheapest and rose is most expensive. Default leaves the model to the agent. An installed CLI shows its version, and a newer release when one is published.
           </p>
           {modelsError ? (
             <p id="agent-settings-models-error" className="mt-1 text-xs text-amber-200" role="status">
@@ -358,8 +520,11 @@ export function AgentSettingsTab({ busy, value, error, onChange, onSubmit }: Age
             <span id="agent-settings-models-header-agent" className="w-40 shrink-0">
               Agent
             </span>
-            <span id="agent-settings-models-header-model" className="min-w-0 flex-1">
+            <span id="agent-settings-models-header-model" className="w-64 shrink-0">
               Model
+            </span>
+            <span id="agent-settings-models-header-cli" className="min-w-0 flex-1">
+              CLI
             </span>
             <span id="agent-settings-models-header-thinking" className="w-36 shrink-0">
               Thinking
@@ -386,6 +551,9 @@ export function AgentSettingsTab({ busy, value, error, onChange, onSubmit }: Age
           >
             {ordered.map((agent, index) => {
               const model = value.models[agent] ?? "";
+              const accessible = advertised == null ? null : advertisedModelsFor(advertised, agent);
+              const models = quotesForAdvertised(catalog[agent] ?? [], accessible);
+              const unavailable = Boolean(model && accessible && !accessible.some((item) => item.id === model));
               return (
                 <div
                   id={`agent-settings-model-${agent}-field`}
@@ -448,11 +616,15 @@ export function AgentSettingsTab({ busy, value, error, onChange, onSubmit }: Age
                   <ModelCombobox
                     id={`agent-settings-model-${agent}`}
                     value={model}
-                    models={catalog[agent] ?? []}
+                    models={models}
                     loading={modelsLoading}
                     disabled={busy}
+                    allowCustom={accessible == null}
+                    className="w-64 shrink-0"
+                    title={unavailable ? `${model} is not available for ${agent}` : undefined}
                     onChange={(next) => onChange({ models: { ...value.models, [agent]: next } })}
                   />
+                  <CliVersion id={`agent-settings-cli-${agent}`} status={clis[agent]} />
                   <select
                     id={`agent-settings-thinking-${agent}`}
                     aria-label={`${agent} thinking`}

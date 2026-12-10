@@ -116,14 +116,6 @@ export function AgentTranscript({ session, project, logs, onRetry, onOpenDiff, s
         {items.map((item, index) => {
           const id = `agent-item-${item.id.replace(/[^\w-]/g, "_")}`;
           switch (item.kind) {
-            case "history":
-              return (
-                <div id={id} key={item.id} className={cn("rounded-md px-2.5 py-1.5 text-xs", item.role === "user" ? "self-end bg-zinc-800/60 text-zinc-300" : "text-zinc-500")}>
-                  <span id={`${id}-text`} className="line-clamp-4 whitespace-pre-wrap">
-                    {item.text}
-                  </span>
-                </div>
-              );
             case "user":
               return (
                 <div id={id} key={item.id} className="flex max-w-[92%] flex-col gap-1 self-end">
@@ -142,6 +134,18 @@ export function AgentTranscript({ session, project, logs, onRetry, onOpenDiff, s
                   {item.context.length > 0 ? (
                     <div id={`${id}-context`} className="flex flex-wrap justify-end gap-1">
                       {item.context.map((context) => {
+                        if (context.page) {
+                          return (
+                            <span
+                              id={`${id}-context-${context.id}`}
+                              key={context.id}
+                              className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10.5px] text-sky-300"
+                              title={`${context.page.selector}\n${context.page.url}`}
+                            >
+                              {context.page.name}
+                            </span>
+                          );
+                        }
                         const range = context.startLine ? `:${context.startLine}${context.endLine && context.endLine !== context.startLine ? `-${context.endLine}` : ""}` : "";
                         const label = `${context.folder ? `${context.path.replace(/\/+$/, "")}/` : context.path}${range}`;
                         return context.folder ? (

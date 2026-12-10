@@ -1,4 +1,4 @@
-import type { ThinkingMode } from "../../../types/git";
+import type { AdvertisedModel, AgentModelQuote, SessionModelCatalog, ThinkingMode } from "../../../types/git";
 
 export const THINKING_LEVELS: { id: ThinkingMode; label: string }[] = [
   { id: "none", label: "None" },
@@ -41,12 +41,61 @@ export function orderAgents(known: readonly string[], order: readonly string[] |
     .map((item) => item.name);
 }
 
+/** A missing list means every agent, matching a settings file that has no enabled list. */
+export function agentEnabled(name: string, enabledAgents: readonly string[] | null | undefined) {
+  if (enabledAgents == null) return true;
+  const key = name.trim().toLowerCase();
+  return key.length > 0 && enabledAgents.some((item) => item.trim().toLowerCase() === key);
+}
+
 /** Agents the editor menu offers. A missing list means every known agent, in `order` when one is saved. */
 export function selectableAgents(known: readonly string[], enabledAgents: readonly string[] | null | undefined, order?: readonly string[] | null) {
   const unique = orderAgents(known, order);
   if (enabledAgents == null) return unique;
-  const allowed = new Set(enabledAgents.map((name) => name.toLowerCase()));
-  return unique.filter((name) => allowed.has(name.toLowerCase()));
+  return unique.filter((name) => agentEnabled(name, enabledAgents));
+}
+
+function sameDir(left: string, right: string) {
+  const clean = (value: string) => value.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
+  return clean(left) === clean(right);
+}
+
+/**
+ * Models a picker may offer.
+ * The open chat's own catalog wins. Otherwise the agent's saved chats are combined, newest first.
+ * `null` means no chat has advertised models yet.
+ */
+export function advertisedModelsFor(
+  rows: readonly SessionModelCatalog[],
+  agent: string,
+  session?: { name: string; cwd?: string | null },
+): AdvertisedModel[] | null {
+  const mine = rows.filter((row) => row.agent.toLowerCase() === agent.trim().toLowerCase());
+  if (session?.name) {
+    const exact = mine.find((row) => row.session === session.name && (!session.cwd || !row.cwd || sameDir(row.cwd, session.cwd)));
+    if (exact) return exact.models;
+  }
+  if (mine.length === 0) return null;
+  const seen = new Set<string>();
+  const models: AdvertisedModel[] = [];
+  for (const row of mine) {
+    for (const model of row.models) {
+      const id = model.id.trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      models.push({ id, name: model.name.trim() || id });
+    }
+  }
+  return models;
+}
+
+/** Keeps catalog prices for advertised ids and appends advertised models the catalog does not know. */
+export function quotesForAdvertised(catalog: readonly AgentModelQuote[], advertised: readonly AdvertisedModel[] | null): AgentModelQuote[] {
+  if (!advertised) return [...catalog];
+  const byId = new Map(catalog.map((model) => [model.id, model]));
+  return advertised.map(
+    (model) => byId.get(model.id) ?? { id: model.id, name: model.name || model.id, inputPerMillion: Number.NaN, outputPerMillion: Number.NaN },
+  );
 }
 
 /** Output price per million tokens, used to color a model. */

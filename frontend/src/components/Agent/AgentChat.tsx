@@ -1,6 +1,7 @@
 import { Check, ChevronDown, Eraser, Loader2, MessageSquarePlus, RefreshCw, ScrollText, Sparkles, Trash2, X } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { BUILTIN_AGENTS, selectableAgents } from "../../lib/agent-models";
+import { chatLabel } from "../../lib/agent-summary";
 import { AgentBrandIcon, hasAgentBrand } from "./AgentBrandIcon";
 import { cn } from "../../lib/cn";
 import { sessionKey, useAgents, type SessionState, type TranscriptItem } from "../../lib/stores/agents";
@@ -116,7 +117,11 @@ export function AgentChat({ project, agent, sessionName, focusNonce, scope = "",
     ]),
   ];
   const runningNames = new Set(Object.values(states).filter((item) => item.agent === agent && item.running).map((item) => item.name));
-  const titleOf = (name: string) => (activeAgent === agent ? sessions.find((item) => item.name === name)?.title : undefined);
+  const titleOf = (name: string) => {
+    if (activeAgent !== agent) return undefined;
+    const session = sessions.find((item) => item.name === name);
+    return session ? chatLabel(session) : undefined;
+  };
 
   const openMenu = (kind: "agent" | "session", element: HTMLElement) => {
     const rect = element.getBoundingClientRect();
@@ -274,7 +279,7 @@ export function AgentChat({ project, agent, sessionName, focusNonce, scope = "",
                 id={domId(sid("session-picker-item"), name)}
                 key={name}
                 icon={name === sessionName ? <Check /> : runningNames.has(name) ? <Loader2 className="animate-spin" /> : <MessageSquarePlus className="opacity-40" />}
-                label={title ? `${name} · ${title}` : name}
+                label={title && title !== name ? title : name}
                 onClick={() => pick(agent, name)}
               />
             );

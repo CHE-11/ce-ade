@@ -1,4 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
   ChevronDown,
   ChevronRight,
@@ -29,8 +30,8 @@ import { useAgents } from "../../lib/stores/agents";
 import { activeTabOf, useEditor } from "../../lib/stores/editor";
 import { domId, messageOf } from "../../lib/tree";
 import type { Workspace } from "../../lib/use-git-ui";
-import { endPathDrag, isPathDrag, readPathDrag, writePathDrag } from "../../lib/workbench-drag";
-import { createFile, createFolder, deleteProjectPath, renameProjectPath } from "../../lib/workbench-client";
+import { dragHas, endPathDrag, isPathDrag, readPathDrag, writePathDrag } from "../../lib/workbench-drag";
+import { createFile, createFolder, deleteProjectPath, importPaths, renameProjectPath } from "../../lib/workbench-client";
 import { readState, writeState } from "../../lib/workspace-state";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "../ContextMenu";
 import { ActionConfirmDialog } from "../Dialogs/ActionConfirmDialog";
@@ -65,7 +66,10 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
   const [draft, setDraft] = useState<Draft | null>(null);
   const [pendingDelete, setPendingDelete] = useState<{ path: string; folder: boolean } | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
+  const [copying, setCopying] = useState(false);
   const treeRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const acceptedDrop = useRef(0);
   const expandedRef = useRef(expanded);
   expandedRef.current = expanded;
   const activePath = useEditor((state) => {
@@ -281,10 +285,63 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
       await load(dirName(from));
       await load(toFolder);
       setOpen(toFolder, true);
+      setSelected(to);
     } catch (caught) {
       workspace.reportError(messageOf(caught));
     }
   };
+
+  const importExternal = async (folder: string, sources: string[]) => {
+    const now = Date.now();
+    if (now - acceptedDrop.current < 400) return;
+    const paths = [...new Set(sources.map((item) => item.trim()).filter(Boolean))];
+    if (paths.length === 0) return;
+    acceptedDrop.current = now;
+    setCopying(true);
+    setDropTarget(null);
+    try {
+      const created = await importPaths(project, folder, paths);
+      if (created[0]) setSelected(created[0]);
+    } catch (caught) {
+      workspace.reportError(messageOf(caught));
+    } finally {
+      setCopying(false);
+      if (folder) setOpen(folder, true);
+      await load(folder);
+    }
+  };
+  const importExternalRef = useRef(importExternal);
+  importExternalRef.current = importExternal;
+
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    let cancel = false;
+    void getCurrentWebview()
+      .onDragDropEvent((event) => {
+        const payload = event.payload;
+        if (payload.type === "leave") {
+          setDropTarget(null);
+          return;
+        }
+        const folder = folderAtPoint(panelRef.current, payload.position);
+        if (payload.type === "drop") {
+          setDropTarget(null);
+          if (folder === null) return;
+          importExternalRef.current(folder, payload.paths);
+          return;
+        }
+        setDropTarget(folder);
+      })
+      .then((stop) => {
+        if (cancel) stop();
+        else unlisten = stop;
+      })
+      .catch(() => undefined);
+    return () => {
+      cancel = true;
+      unlisten?.();
+    };
+  }, []);
 
   const open = (entry: DirEntry, preview: boolean) => {
     setSelected(entry.relativePath);
@@ -351,6 +408,8 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
             <div id={domId("explorer-node", path)} key={path} role="none">
               <div
                 id={domId("explorer-row", path)}
+                data-explorer-drop={path}
+                data-explorer-folder={folder ? "true" : "false"}
                 role="treeitem"
                 aria-expanded={folder ? isOpen : undefined}
                 aria-selected={selected === path}
@@ -358,21 +417,9 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
                 onDragStart={(event: DragEvent) => {
                   writePathDrag(event.dataTransfer, path, folder);
                 }}
-                onDragEnd={() => endPathDrag()}
-                onDragOver={(event: DragEvent) => {
-                  if (!folder || !isPathDrag(event.dataTransfer.types)) return;
-                  event.preventDefault();
-                  event.dataTransfer.dropEffect = "move";
-                  setDropTarget(path);
-                }}
-                onDragLeave={() => setDropTarget((current) => (current === path ? null : current))}
-                onDrop={(event: DragEvent) => {
-                  const from = readPathDrag(event.dataTransfer)?.path ?? "";
+                onDragEnd={() => {
+                  endPathDrag();
                   setDropTarget(null);
-                  if (!folder || !from) return;
-                  event.preventDefault();
-                  event.stopPropagation();
-                  void movePath(from, path);
                 }}
                 onClick={() => open(entry, true)}
                 onDoubleClick={() => {
@@ -441,8 +488,38 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
   };
 
   return (
-    <div id="explorer-panel" className="flex min-h-0 flex-1 flex-col bg-zinc-900/50">
-      <div id="explorer-header" className="flex h-8 shrink-0 items-center gap-1 px-3">
+    <div
+      id="explorer-panel"
+      ref={panelRef}
+      onDragOver={(event) => {
+        const internal = isPathDrag(event.dataTransfer.types);
+        const external = dragHas(event.dataTransfer.types, "Files");
+        if (!internal && !external) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = internal ? "move" : "copy";
+        setDropTarget(dropFolder(event.target));
+      }}
+      onDragLeave={(event) => {
+        const next = event.relatedTarget;
+        if (next instanceof Node && event.currentTarget.contains(next)) return;
+        setDropTarget(null);
+      }}
+      onDrop={(event) => {
+        const from = isPathDrag(event.dataTransfer.types) ? (readPathDrag(event.dataTransfer)?.path ?? "") : "";
+        const paths = externalPaths(event.dataTransfer);
+        if (!from && paths.length === 0) return;
+        event.preventDefault();
+        const folder = dropFolder(event.target);
+        setDropTarget(null);
+        if (from) {
+          void movePath(from, folder);
+          return;
+        }
+        void importExternal(folder, paths);
+      }}
+      className="flex min-h-0 flex-1 flex-col bg-zinc-900/50"
+    >
+      <div id="explorer-header" className={cn("flex h-8 shrink-0 items-center gap-1 px-3", dropTarget === "" && "bg-sky-500/15")}>
         <span id="explorer-title" className="min-w-0 flex-1 truncate text-[11px] font-semibold tracking-wide text-zinc-400 uppercase" title={project}>
           {projectName}
         </span>
@@ -466,6 +543,11 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
           <ChevronsDownUp size={14} />
         </HeaderButton>
       </div>
+      {copying ? (
+        <p id="explorer-copying" className="px-3 py-1 text-xs text-zinc-500">
+          Copying…
+        </p>
+      ) : null}
       <div
         id="explorer-tree"
         ref={treeRef}
@@ -479,19 +561,7 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
             setMenu({ path: "", folder: true, x: event.clientX, y: event.clientY });
           }
         }}
-        onDragOver={(event) => {
-          if (!isPathDrag(event.dataTransfer.types)) return;
-          event.preventDefault();
-          event.dataTransfer.dropEffect = "move";
-        }}
-        onDrop={(event) => {
-          const from = readPathDrag(event.dataTransfer)?.path ?? "";
-          if (from && event.target === event.currentTarget) {
-            event.preventDefault();
-            void movePath(from, "");
-          }
-        }}
-        className="min-h-0 flex-1 overflow-auto pb-6 outline-none"
+        className={cn("min-h-0 flex-1 overflow-auto pb-6 outline-none", dropTarget === "" && "bg-sky-500/10 ring-1 ring-sky-500 ring-inset")}
       >
         {error ? (
           <p id="explorer-error" className="px-3 py-2 text-xs text-red-300">
@@ -616,6 +686,30 @@ function DraftInput({ draft, onChange, onCommit, onCancel }: { draft: Draft; onC
       style={{ height: "calc(var(--explorer-row-height) - 4px)", fontSize: "var(--explorer-text-size)" }}
     />
   );
+}
+
+function dropFolder(target: EventTarget | null) {
+  const element = target instanceof Element ? target : null;
+  const row = element?.closest<HTMLElement>("[data-explorer-drop]");
+  if (!row) return "";
+  const path = row.dataset.explorerDrop ?? "";
+  return row.dataset.explorerFolder === "true" ? path : dirName(path);
+}
+
+function folderAtPoint(panel: HTMLElement | null, position: { x: number; y: number }) {
+  if (!panel || panel.getClientRects().length === 0) return null;
+  const scale = window.devicePixelRatio || 1;
+  const x = position.x / scale;
+  const y = position.y / scale;
+  const rect = panel.getBoundingClientRect();
+  if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) return null;
+  const hit = document.elementFromPoint(x, y);
+  if (!(hit instanceof Element) || !panel.contains(hit)) return "";
+  return dropFolder(hit);
+}
+
+function externalPaths(data: DataTransfer) {
+  return [...data.files].map((file) => (file as File & { path?: string }).path?.trim() ?? "").filter(Boolean);
 }
 
 function explorerRowStyle(depth: number): CSSProperties {

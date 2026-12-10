@@ -1,4 +1,4 @@
-import { CircleHelp, Columns2, Copy, FolderSearch, GitCompare, GitGraph, GitPullRequest, Globe, Layers, MessageSquarePlus, Pin, PinOff, Settings, Sparkles, X, XCircle } from "lucide-react";
+import { CircleHelp, Columns2, Copy, FolderSearch, GitCompare, GitGraph, GitPullRequest, Globe, Layers, MessageSquarePlus, Pin, PinOff, Settings, Sparkles, SquareTerminal, X, XCircle } from "lucide-react";
 import { useState, type MouseEvent } from "react";
 import { TOOL_ICONS } from "../Workbench/tool-icons";
 import { closeTabsGuarded, diffDocumentPath, requestNewFile } from "../../lib/editor-actions";
@@ -40,6 +40,8 @@ function TabIcon({ tab }: { tab: Tab }) {
       return <Sparkles id={id} size={13} strokeWidth={1.75} className="shrink-0 text-violet-300" />;
     case "browser":
       return <Globe id={id} size={13} strokeWidth={1.75} className="shrink-0 text-sky-300" />;
+    case "terminal":
+      return <SquareTerminal id={id} size={13} strokeWidth={1.75} className={cn("shrink-0", tab.exited ? "text-zinc-600" : "text-emerald-400")} />;
     case "view": {
       const Icon = TOOL_ICONS[tab.tool];
       return <Icon id={id} size={13} strokeWidth={1.75} className="shrink-0 text-zinc-300" />;
@@ -53,8 +55,8 @@ function tabPath(tab: Tab, project: string) {
   return null;
 }
 
-/** Width of the pinned new-chat control, including the fade tabs slide under. */
-const TAB_PIN_WIDTH = "5.75rem";
+/** Width of the pinned browser, terminal, and new-chat controls, including the fade tabs slide under. */
+const TAB_PIN_WIDTH = "7.25rem";
 
 function revealTab(groupId: string, tabId: string) {
   const scroller = document.getElementById(`editor-tabs-scroll-${groupId}`);
@@ -131,7 +133,7 @@ export function EditorTabs({ group, focused, project, onReveal }: Props) {
               role="tab"
               aria-selected={active}
               data-tab-id={tabId}
-              title={path ?? tabTitle(tab)}
+              title={tab.kind === "terminal" ? tab.cwd : (path ?? tabTitle(tab))}
               onPointerDown={(event) => startTabGesture(event, tabId, tabTitle(tab))}
               onDragStart={(event) => event.preventDefault()}
               onMouseDown={(event: MouseEvent) => {
@@ -157,7 +159,13 @@ export function EditorTabs({ group, focused, project, onReveal }: Props) {
               <TabIcon tab={tab} />
               <span
                 id={domId("editor-tab-title", tabId)}
-                className={cn("truncate", preview && "italic", (doc?.deleted || tab.kind === "diff") && "text-amber-200/90", doc?.deleted && "line-through")}
+                className={cn(
+                  "truncate",
+                  preview && "italic",
+                  (doc?.deleted || tab.kind === "diff") && "text-amber-200/90",
+                  (doc?.deleted || (tab.kind === "terminal" && tab.exited)) && "line-through",
+                  tab.kind === "terminal" && tab.exited && "text-zinc-500",
+                )}
               >
                 {tabTitle(tab)}
               </span>
@@ -219,6 +227,17 @@ export function EditorTabs({ group, focused, project, onReveal }: Props) {
             className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
           >
             <Globe id={`editor-tab-browser-icon-${group.id}`} size={14} strokeWidth={1.75} />
+          </button>
+          <button
+            id={`editor-tab-terminal-${group.id}`}
+            type="button"
+            title="Open terminal"
+            aria-label="Open terminal"
+            disabled={!project}
+            onClick={() => useEditor.getState().openTerminal(project, { group: group.id })}
+            className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-40"
+          >
+            <SquareTerminal id={`editor-tab-terminal-icon-${group.id}`} size={14} strokeWidth={1.75} />
           </button>
           <button
             id={`editor-tab-new-${group.id}`}

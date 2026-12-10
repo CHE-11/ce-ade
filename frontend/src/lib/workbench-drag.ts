@@ -1,5 +1,4 @@
 export const TOOL_MIME = "application/x-ce-ade-tool";
-export const QUEUE_MIME = "application/x-ce-ade-queue";
 export const PATH_MIME = "application/x-ce-ade-path";
 export const TAB_MIME = "application/x-ce-ade-tab";
 

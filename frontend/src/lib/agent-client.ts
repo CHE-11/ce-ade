@@ -25,6 +25,10 @@ export function renameAgentSession(project: string, agent: string, name: string,
   return invoke<void>("agent_session_rename", { project, agent, name, recordId, title });
 }
 
+export function setAgentSessionSummary(project: string, agent: string, name: string, recordId: string, summary: string) {
+  return invoke<void>("agent_session_summary", { project, agent, name, recordId, summary });
+}
+
 export function agentSessionHistory(project: string, agent: string, name: string, limit = 50) {
   return invoke<unknown>("agent_session_history", { project, agent, name, limit });
 }

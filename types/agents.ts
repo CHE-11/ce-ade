@@ -17,6 +17,8 @@ export interface AgentSession {
   closed: boolean;
   lastUsedAt: string | null;
   title: string | null;
+  /** Short line for the latest request. Updated on every send. */
+  requestSummary: string | null;
 }
 
 /** Local queue-owner health. `running` includes acpx's JSON `alive`. */
@@ -76,9 +78,10 @@ export interface AgentEvent {
   message: AcpMessage;
 }
 
+/** One agent-log line. `sent` is a command line or stdin body ce-ade gave acpx. */
 export interface AgentLog {
   turnId: string;
-  stream: "stderr" | "stdout" | "ce-ade";
+  stream: "stderr" | "stdout" | "ce-ade" | "sent";
   line: string;
 }
 

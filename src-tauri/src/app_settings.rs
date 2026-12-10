@@ -283,6 +283,79 @@ impl Default for McpServer {
     }
 }
 
+/// Sound and Windows notification for one kind of agent outcome.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AgentAlertRule {
+    pub sound: String,
+    pub notify: bool,
+}
+
+impl Default for AgentAlertRule {
+    fn default() -> Self {
+        Self {
+            sound: String::new(),
+            notify: false,
+        }
+    }
+}
+
+fn default_done_alert() -> AgentAlertRule {
+    AgentAlertRule {
+        sound: "chime".to_string(),
+        notify: true,
+    }
+}
+
+fn default_attention_alert() -> AgentAlertRule {
+    AgentAlertRule {
+        sound: "bell".to_string(),
+        notify: true,
+    }
+}
+
+fn default_failure_alert() -> AgentAlertRule {
+    AgentAlertRule {
+        sound: "alert".to_string(),
+        notify: true,
+    }
+}
+
+fn default_cancelled_alert() -> AgentAlertRule {
+    AgentAlertRule {
+        sound: "none".to_string(),
+        notify: false,
+    }
+}
+
+/// What the app does when an agent turn ends. Missing from older settings files.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AgentAlerts {
+    #[serde(default = "default_true")]
+    pub when_background: bool,
+    #[serde(default = "default_done_alert")]
+    pub done: AgentAlertRule,
+    #[serde(default = "default_attention_alert")]
+    pub attention: AgentAlertRule,
+    #[serde(default = "default_failure_alert")]
+    pub failure: AgentAlertRule,
+    #[serde(default = "default_cancelled_alert")]
+    pub cancelled: AgentAlertRule,
+}
+
+impl Default for AgentAlerts {
+    fn default() -> Self {
+        Self {
+            when_background: true,
+            done: default_done_alert(),
+            attention: default_attention_alert(),
+            failure: default_failure_alert(),
+            cancelled: default_cancelled_alert(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AgentSettings {
@@ -295,13 +368,15 @@ pub struct AgentSettings {
     pub models: BTreeMap<String, String>,
     /// Agent name to reasoning effort. Missing agents use the adapter default.
     pub thinking: BTreeMap<String, String>,
-    /// Agents offered in the editor agent menu. `None` means every agent, so an older file stays unchanged.
+    /// Agents offered in the editor and scanned for chats. `None` means every agent, so an older file stays unchanged.
     pub enabled_agents: Option<Vec<String>>,
     /// Agent names in menu order. Empty means the built-in order, so an older file stays unchanged.
     pub agent_order: Vec<String>,
     pub custom_agents: Vec<CustomAgent>,
     /// MCP servers sent to the agent. The built-in browser server is added when a session starts.
     pub mcp_servers: Vec<McpServer>,
+    /// Sounds and Windows notifications for finished, waiting, failed, and cancelled turns.
+    pub alerts: AgentAlerts,
 }
 
 impl Default for AgentSettings {
@@ -317,8 +392,18 @@ impl Default for AgentSettings {
             agent_order: Vec::new(),
             custom_agents: Vec::new(),
             mcp_servers: Vec::new(),
+            alerts: AgentAlerts::default(),
         }
     }
+}
+
+/// `None` means every agent. A saved list is the only set acpx should be asked about.
+pub fn agent_enabled(agents: &AgentSettings, name: &str) -> bool {
+    let Some(enabled) = agents.enabled_agents.as_deref() else {
+        return true;
+    };
+    let name = name.trim();
+    !name.is_empty() && enabled.iter().any(|item| item.eq_ignore_ascii_case(name))
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -1394,6 +1479,27 @@ fn normalize_agent_settings(agents: &mut AgentSettings) {
     }
     agents.custom_agents = kept;
     agents.mcp_servers = normalize_mcp_servers(std::mem::take(&mut agents.mcp_servers));
+    normalize_agent_alerts(&mut agents.alerts);
+}
+
+const AGENT_SOUNDS: &[&str] = &[
+    "none", "chime", "bell", "pop", "ding", "soft", "knock", "alert",
+];
+
+fn normalize_agent_alerts(alerts: &mut AgentAlerts) {
+    let defaults = AgentAlerts::default();
+    alerts.done.sound = pick(&alerts.done.sound, AGENT_SOUNDS, &defaults.done.sound);
+    alerts.attention.sound = pick(
+        &alerts.attention.sound,
+        AGENT_SOUNDS,
+        &defaults.attention.sound,
+    );
+    alerts.failure.sound = pick(&alerts.failure.sound, AGENT_SOUNDS, &defaults.failure.sound);
+    alerts.cancelled.sound = pick(
+        &alerts.cancelled.sound,
+        AGENT_SOUNDS,
+        &defaults.cancelled.sound,
+    );
 }
 
 const MAX_MCP_SERVERS: usize = 40;
@@ -2033,6 +2139,46 @@ mod tests {
         assert_eq!(loaded.agents.mcp_servers[1].transport, "http");
         assert_eq!(loaded.agents.mcp_servers[1].url, "https://example.com/mcp");
         assert_eq!(loaded.agents.mcp_servers[1].headers[0].value, "Bearer x");
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn agent_enabled_treats_a_missing_list_as_every_agent() {
+        let mut agents = super::AgentSettings::default();
+        assert!(super::agent_enabled(&agents, "gemini"));
+        agents.enabled_agents = Some(vec!["codex".into(), "claude".into()]);
+        assert!(super::agent_enabled(&agents, "Codex"));
+        assert!(!super::agent_enabled(&agents, "gemini"));
+        assert!(!super::agent_enabled(&agents, "openclaw"));
+        assert!(!super::agent_enabled(&agents, "  "));
+    }
+
+    #[test]
+    fn missing_agent_alerts_use_defaults_and_unknown_sounds_fall_back() {
+        let directory = temp_folder("alerts");
+        let path = directory.join("ce-ade.json");
+        std::fs::write(&path, br#"{"agents":{"defaultAgent":"codex"}}"#).unwrap();
+        let loaded = super::read_portable_file(&path).unwrap().normalize();
+        assert_eq!(loaded.agents.alerts, super::AgentAlerts::default());
+        assert_eq!(loaded.agents.alerts.done.sound, "chime");
+        assert!(loaded.agents.alerts.done.notify);
+        assert!(loaded.agents.alerts.when_background);
+        assert!(!loaded.agents.alerts.cancelled.notify);
+
+        std::fs::write(
+            &path,
+            br#"{"agents":{"alerts":{"whenBackground":false,"done":{"sound":"nope","notify":false},"failure":{"sound":"pop","notify":true}}}}"#,
+        )
+        .unwrap();
+        let loaded = super::read_portable_file(&path).unwrap().normalize();
+        assert!(!loaded.agents.alerts.when_background);
+        assert_eq!(loaded.agents.alerts.done.sound, "chime");
+        assert!(!loaded.agents.alerts.done.notify);
+        assert_eq!(loaded.agents.alerts.attention.sound, "bell");
+        assert!(loaded.agents.alerts.attention.notify);
+        assert_eq!(loaded.agents.alerts.failure.sound, "pop");
+        assert!(loaded.agents.alerts.failure.notify);
+        assert_eq!(loaded.agents.alerts.cancelled.sound, "none");
         let _ = std::fs::remove_dir_all(&directory);
     }
 

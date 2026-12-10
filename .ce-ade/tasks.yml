@@ -1,5 +1,5 @@
-# Tasks for this project. Run, stop, and pin them from the Tasks side panel.
-# Set statusBar: true to keep a task on the status bar.
+# Tasks for this project. Run and stop them from the Tasks side panel.
+# Every task is shown on the status bar.
 # MCP servers for this project go in mcp.json next to this file.
 
 "Run Dev":

@@ -3,7 +3,13 @@ import { cn } from "../../lib/cn";
 import { useAgents } from "../../lib/stores/agents";
 import { domId } from "../../lib/tree";
 
-/** acpx stderr and ce-ade notes for each turn, newest at the bottom. */
+function turnHeading(turnId: string) {
+  if (turnId.startsWith("acpx-")) return `── acpx ${turnId.slice("acpx-".length)}`;
+  if (turnId.startsWith("git-")) return `── git ${turnId.slice(-8)}`;
+  return `── turn ${turnId.slice(-8)}`;
+}
+
+/** Commands ce-ade sends to acpx, plus acpx stderr and replies, newest at the bottom. */
 export function AgentLogView() {
   const logs = useAgents((state) => state.logs);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -30,19 +36,22 @@ export function AgentLogView() {
       <div id="agent-log-scroll" ref={scrollRef} className="min-h-0 flex-1 overflow-auto px-3 py-2 font-mono text-[11px] leading-5">
         {turns.length === 0 ? (
           <p id="agent-log-empty" className="text-zinc-600">
-            Messages acpx writes to stderr appear here while an agent works.
+            Commands and prompts sent to acpx appear here, with acpx's replies and stderr.
           </p>
         ) : (
           turns.map(([turnId, lines]) => (
             <section id={domId("agent-log-turn", turnId)} key={turnId} className="mb-2">
               <p id={domId("agent-log-turn-title", turnId)} className="text-zinc-600">
-                ── turn {turnId.slice(-8)}
+                {turnHeading(turnId)}
               </p>
               {lines.map((log, index) => (
                 <p
                   id={domId("agent-log-line", `${turnId}-${index}`)}
                   key={index}
-                  className={cn("break-all whitespace-pre-wrap", log.stream === "stderr" ? "text-amber-200/80" : log.stream === "ce-ade" ? "text-sky-300/80" : "text-zinc-400")}
+                  className={cn(
+                    "break-all whitespace-pre-wrap",
+                    log.stream === "sent" ? "text-emerald-300/90" : log.stream === "stderr" ? "text-amber-200/80" : log.stream === "ce-ade" ? "text-sky-300/80" : "text-zinc-400",
+                  )}
                 >
                   {log.line}
                 </p>

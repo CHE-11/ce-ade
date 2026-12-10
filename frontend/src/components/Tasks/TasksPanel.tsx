@@ -1,4 +1,4 @@
-import { FilePen, Pin, Play, RefreshCw, Square } from "lucide-react";
+import { FilePen, Play, RefreshCw, Square } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
 import type { ProjectTask } from "../../../../types/workbench";
 import { cn } from "../../lib/cn";
@@ -10,17 +10,15 @@ import { projectKey } from "../../lib/paths";
 import { writeTextFile } from "../../lib/workbench-client";
 
 const TASKS_TEMPLATE = `# Each task is a name, a shell command, and a color.
-# Set statusBar: true to keep that task on the status bar.
+# Every task is shown on the status bar.
 # These tasks are exposed to the agent as the tasks MCP.
 
 "Dev":
   command: "pnpm dev"
   color: "#cef413"
-  statusBar: true
 `;
 
 const NO_TASKS: ProjectTask[] = [];
-const NO_PINS: string[] = [];
 
 type Props = {
   project: string;
@@ -89,7 +87,6 @@ function HeaderButton({ id, label, onClick, children }: { id: string; label: str
 export function TasksPanel({ project }: Props) {
   const key = projectKey(project);
   const ade = useTasks((state) => state.loaded[key]);
-  const pins = useTasks((state) => state.pins[key]) ?? NO_PINS;
   const runs = useTasks((state) => state.runs);
   const activeTerminal = useTerminals((state) => state.active[key]);
   const [error, setError] = useState<string | null>(null);
@@ -219,8 +216,6 @@ export function TasksPanel({ project }: Props) {
               const slug = slugs[index];
               const run = runs[taskRunKey(project, task.name)];
               const running = Boolean(run?.running);
-              const filePinned = task.statusBar;
-              const pinned = filePinned || pins.includes(task.name);
               const active = Boolean(run?.terminalKey) && run?.terminalKey === activeTerminal;
               return (
                 <div
@@ -239,26 +234,6 @@ export function TasksPanel({ project }: Props) {
                       {run.exitCode}
                     </span>
                   ) : null}
-                  {filePinned ? (
-                    <span id={`task-file-pin-${slug}`} title="Shown on the status bar from tasks.yml" className="flex size-5 items-center justify-center text-zinc-300">
-                      <Pin id={`task-file-pin-icon-${slug}`} size={12} />
-                    </span>
-                  ) : (
-                    <button
-                      id={`task-pin-${slug}`}
-                      type="button"
-                      title={pinned ? "Hide from the status bar" : "Show on the status bar"}
-                      aria-label={pinned ? `Hide ${task.name} from the status bar` : `Show ${task.name} on the status bar`}
-                      aria-pressed={pinned}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        useTasks.getState().togglePin(project, task.name);
-                      }}
-                      className={cn("flex size-5 items-center justify-center rounded hover:bg-zinc-800", pinned ? "text-zinc-200" : "text-zinc-600 hover:text-zinc-300")}
-                    >
-                      <Pin id={`task-pin-icon-${slug}`} size={12} />
-                    </button>
-                  )}
                   <button
                     id={`task-run-${slug}`}
                     type="button"

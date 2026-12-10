@@ -26,14 +26,18 @@ import {
   newAgentSession,
   renameAgentSession,
   sendAgentPrompt,
+  setAgentSessionSummary,
   setAgentMode,
   setAgentModel,
 } from "../agent-client";
+import { agentEnabled } from "../agent-models";
 import { slashEffects } from "../agent-slash";
 import { workModeOf, type WorkModeId } from "../agent-work-modes";
 import { skillsCatalog, skillsForPrompt, skillsPrompt } from "./skills";
 import { newId, projectKey, relativeTo, sameProject } from "../paths";
+import { alertAgentTurn } from "../agent-alerts";
 import { activityKey, outcomeOf, type AgentActivity, type TurnRecord } from "../agent-activity";
+import { requestSummary } from "../agent-summary";
 import { messageOf } from "../tree";
 import { readState, writeState } from "../workspace-state";
 import { useSettings } from "./settings";
@@ -58,8 +62,7 @@ export type TranscriptItem =
   | ToolItem
   | { kind: "plan"; id: string; turnId: string; entries: AcpPlanEntry[] }
   | { kind: "permission"; id: string; turnId: string; title: string; toolKind: string }
-  | { kind: "result"; id: string; turnId: string; result: TurnResult; prompt: string; context: AgentContext[]; media: AgentAttachment[]; durationMs: number }
-  | { kind: "history"; id: string; role: string; text: string; at: string | null };
+  | { kind: "result"; id: string; turnId: string; result: TurnResult; prompt: string; context: AgentContext[]; media: AgentAttachment[]; durationMs: number };
 
 type Queued = { turnId: string; text: string; context: AgentContext[]; media: AgentAttachment[]; policyOverride: string | null; workMode: WorkModeId };
 
@@ -102,6 +105,8 @@ type AgentStore = {
   changed: Record<string, number>;
   /** Turn status by project, agent, and chat. Kept when the open project changes. */
   activity: Record<string, TurnRecord>;
+  /** Bumps when a chat's request summary is saved, so the projects tree reloads that project. */
+  summaryStamp: string;
   logs: Record<string, AgentLog[]>;
   setProject: (project: string | null) => void;
   refreshRuntime: () => Promise<void>;
@@ -125,6 +130,7 @@ type AgentStore = {
   /** Stops the turn in progress and runs this queued one as soon as that turn ends. */
   sendQueuedNow: (turnId: string, target?: { agent: string; session: string }) => void;
   addContext: (context: Omit<AgentContext, "id">) => void;
+  addPageContext: (page: { url: string; title: string; selector: string; name: string; role: string; text: string; html: string }) => void;
   addMedia: (media: Omit<AgentMedia, "id">) => void;
   removeMedia: (id: string) => void;
   showNotice: (notice: string | null) => void;
@@ -240,21 +246,45 @@ function savedActive(project: string): ActiveSession {
 
 function historyItems(raw: unknown): TranscriptItem[] {
   const entries = raw && typeof raw === "object" && Array.isArray((raw as { entries?: unknown }).entries) ? (raw as { entries: unknown[] }).entries : [];
-  return entries.flatMap((entry) => {
-    if (!entry || typeof entry !== "object") return [];
+  const items: TranscriptItem[] = [];
+  for (const entry of entries) {
+    if (!entry || typeof entry !== "object") continue;
     const record = entry as Record<string, unknown>;
-    const text = typeof record.textPreview === "string" ? record.textPreview : typeof record.text === "string" ? record.text : "";
-    if (!text) return [];
-    return [
-      {
-        kind: "history" as const,
-        id: newId("history"),
-        role: typeof record.role === "string" ? record.role : "agent",
-        text,
-        at: typeof record.timestamp === "string" ? record.timestamp : null,
-      },
-    ];
-  });
+    const kind = typeof record.kind === "string" ? record.kind : "";
+    const id = typeof record.id === "string" && record.id ? record.id : newId(kind || "history");
+    const text = typeof record.text === "string" ? record.text : typeof record.textPreview === "string" ? record.textPreview : "";
+    if (kind === "user" || (!kind && String(record.role ?? "").toLowerCase() === "user")) {
+      const shown = text.trim();
+      if (!shown) continue;
+      items.push({ kind: "user", id, turnId: "history", text: shown, context: [], media: [], at: 0 });
+      continue;
+    }
+    if (kind === "thought") {
+      const shown = text.trim();
+      if (!shown) continue;
+      items.push({ kind: "thought", id, turnId: "history", text: shown });
+      continue;
+    }
+    if (kind === "tool") {
+      const output = typeof record.output === "string" ? record.output : "";
+      items.push({
+        kind: "tool",
+        id,
+        turnId: "history",
+        title: typeof record.title === "string" && record.title ? record.title : "Tool call",
+        toolKind: typeof record.toolKind === "string" ? record.toolKind : "other",
+        status: typeof record.status === "string" ? record.status : "completed",
+        locations: [],
+        content: output ? [{ type: "content", content: { type: "text", text: output } }] : [],
+        rawInput: record.input ?? undefined,
+        rawOutput: undefined,
+      });
+      continue;
+    }
+    if (!text.trim()) continue;
+    items.push({ kind: "message", id, turnId: "history", text });
+  }
+  return items;
 }
 
 /** Builds the prompt text sent to acpx: skills, then a mode instruction, then attachments, then the user's message. */
@@ -264,6 +294,10 @@ export function composePrompt(text: string, context: AgentContext[], directive =
       ? text
       : `${context
           .map((item) => {
+            if (item.page) {
+              const label = item.page.name || item.page.selector;
+              return `Browser element on ${item.page.url}\n${item.page.selector}\n\`\`\`${item.language || "html"}\n${item.text ?? label}\n\`\`\``;
+            }
             const range = item.startLine ? `:${item.startLine}${item.endLine && item.endLine !== item.startLine ? `-${item.endLine}` : ""}` : "";
             const path = item.folder ? `${item.path.replace(/\/+$/, "")}/` : item.path;
             if (item.text === null) return `@${path}${range}`;
@@ -313,6 +347,56 @@ export const useAgents = create<AgentStore>((set, get) => {
 
   /** In-flight acpx creates, so the first prompt can wait for a record id without holding the tab closed. */
   const pendingSession = new Map<string, Promise<void>>();
+  /** Latest request summary already written, keyed by project, agent, and chat. */
+  const pendingSummaries = new Map<string, string>();
+  /** Record ids learned from a finished turn, used when the chat file did not exist at send time. */
+  const summaryRecords = new Map<string, string>();
+  /** Serial writes per chat, so a later request cannot be overwritten by an earlier one. */
+  const summaryJobs = new Map<string, Promise<void>>();
+  const summaryWanted = new Map<string, string>();
+
+  const summaryKey = (project: string, agent: string, name: string) => `${project}\0${agent}\0${name}`;
+
+  const withSummary = (project: string, agent: string, sessions: AgentSession[]) =>
+    sessions.map((item) => {
+      const summary = pendingSummaries.get(summaryKey(project, agent, item.name));
+      return summary && item.requestSummary !== summary ? { ...item, requestSummary: summary } : item;
+    });
+
+  const publishSummary = (project: string, agent: string, name: string, summary: string) => {
+    pendingSummaries.set(summaryKey(project, agent, name), summary);
+    const current = get().project;
+    const sessions = current && sameProject(current, project) && get().active.agent === agent ? withSummary(project, agent, get().sessions) : get().sessions;
+    set({ sessions, summaryStamp: `${projectKey(project)}\0${Date.now()}` });
+  };
+
+  const noteRequestSummary = (project: string, agent: string, name: string, summary: string) => {
+    const id = summaryKey(project, agent, name);
+    summaryWanted.set(id, summary);
+    const previous = summaryJobs.get(id) ?? Promise.resolve();
+    const job = previous
+      .catch(() => undefined)
+      .then(async () => {
+        if (summaryWanted.get(id) !== summary || pendingSummaries.get(id) === summary) return;
+        const creating = pendingSession.get(sessionKey(agent, name));
+        if (creating) await creating;
+        if (summaryWanted.get(id) !== summary) return;
+        let recordId = get().states[sessionKey(agent, name)]?.recordId ?? summaryRecords.get(id) ?? null;
+        if (!recordId && get().project && sameProject(get().project ?? "", project) && get().active.agent === agent) {
+          recordId = get().sessions.find((item) => item.name === name)?.recordId ?? null;
+        }
+        if (!recordId) {
+          const listed = await agentSessions(project, agent).catch(() => []);
+          recordId = listed.find((item) => item.name === name)?.recordId ?? null;
+        }
+        if (!recordId) return;
+        summaryRecords.set(id, recordId);
+        await setAgentSessionSummary(project, agent, name, recordId, summary);
+        if (summaryWanted.get(id) !== summary) return;
+        publishSummary(project, agent, name, summary);
+      });
+    summaryJobs.set(id, job);
+  };
 
   const provisionSession = (project: string, agent: string, sessionName: string, named: boolean) => {
     const key = sessionKey(agent, sessionName);
@@ -356,6 +440,10 @@ export const useAgents = create<AgentStore>((set, get) => {
       const kept: AgentContext[] = [];
       let dropped: string | null = null;
       for (const item of next.context) {
+        if (item.page) {
+          kept.push(item);
+          continue;
+        }
         const reason = await agentPathBlocked(project, item.path).catch(() => null);
         if (reason) dropped = reason;
         else kept.push(item);
@@ -421,6 +509,17 @@ export const useAgents = create<AgentStore>((set, get) => {
     const openProject = get().project;
     const watching = Boolean(openProject && sameProject(openProject, project) && get().active.agent === agent && get().active.name === session);
     remember(project, agent, session, outcomeOf(result.status, result.message), result.status === "done" ? watching : true);
+    void alertAgentTurn(useSettings.getState().agents, {
+      agent,
+      session,
+      status: result.status,
+      message: result.message,
+      prompt: turn.text,
+      watching,
+    }).catch(() => undefined);
+    if (result.recordId) summaryRecords.set(summaryKey(project, agent, session), result.recordId);
+    const pendingSummary = summaryWanted.get(summaryKey(project, agent, session));
+    if (pendingSummary) noteRequestSummary(project, agent, session, pendingSummary);
     const current = get().project;
     if (!current || !sameProject(current, project) || !get().states[key]) return;
     patchSession(key, (state) => ({
@@ -450,6 +549,12 @@ export const useAgents = create<AgentStore>((set, get) => {
       }
     }
     if (dropped) set({ activity });
+    for (const name of names) {
+      const id = summaryKey(project, agent, name);
+      pendingSummaries.delete(id);
+      summaryRecords.delete(id);
+      summaryWanted.delete(id);
+    }
     const current = get().project;
     if (!current || !sameProject(current, project)) return;
     const closed = new Set(names);
@@ -475,6 +580,7 @@ export const useAgents = create<AgentStore>((set, get) => {
     changed: {},
     logs: {},
     activity: {},
+    summaryStamp: "",
     setProject: (project) => {
       if (project === get().project) return;
       if (!project) {
@@ -505,9 +611,13 @@ export const useAgents = create<AgentStore>((set, get) => {
       const project = get().project;
       if (!project || !get().runtime?.ready) return;
       const agent = get().active.agent;
+      if (!agentEnabled(agent, useSettings.getState().agents.enabledAgents)) {
+        if (get().project === project && get().active.agent === agent) set({ sessions: [], sessionsLoading: false });
+        return;
+      }
       set({ sessionsLoading: true });
       try {
-        const sessions = await agentSessions(project, agent);
+        const sessions = withSummary(project, agent, await agentSessions(project, agent));
         if (get().project === project && get().active.agent === agent) set({ sessions });
       } catch {
         if (get().project === project) set({ sessions: [] });
@@ -579,10 +689,13 @@ export const useAgents = create<AgentStore>((set, get) => {
     send: (text, options = {}) => {
       const trimmed = text.trim();
       const media = options.media ?? get().media.map(attachmentOf);
-      if ((!trimmed && media.length === 0) || !get().project) return;
+      const project = get().project;
+      if ((!trimmed && media.length === 0) || !project) return;
       const agent = options.agent ?? get().active.agent;
       const name = options.session ?? get().active.name;
       const key = ensureState(agent, name);
+      const summary = requestSummary(trimmed, media);
+      if (summary) noteRequestSummary(project, agent, name, summary);
       const context = options.context ?? get().context;
       const workMode = options.workMode ?? get().workMode;
       const turnId = newId("turn");
@@ -683,6 +796,28 @@ export const useAgents = create<AgentStore>((set, get) => {
           else apply();
         })
         .catch(() => apply());
+    },
+    addPageContext: (page) => {
+      const name = page.name.trim() || page.role || page.selector;
+      const body = [page.html.trim(), page.text.trim()].filter(Boolean).join("\n");
+      const text = body || name;
+      const duplicate = get().context.some((item) => item.page?.url === page.url && item.page?.selector === page.selector && item.text === text);
+      if (duplicate) return;
+      set({
+        notice: null,
+        context: [
+          ...get().context,
+          {
+            id: newId("ctx"),
+            path: page.url,
+            startLine: null,
+            endLine: null,
+            text,
+            language: "html",
+            page: { url: page.url, title: page.title, selector: page.selector, name },
+          },
+        ],
+      });
     },
     addMedia: (media) => {
       const duplicate = get().media.some((item) => projectKey(item.path) === projectKey(media.path));

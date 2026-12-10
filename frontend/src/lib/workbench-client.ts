@@ -56,6 +56,11 @@ export function deleteProjectPath(project: string, path: string) {
   return invoke<void>("delete_project_path", { project, path });
 }
 
+/** Copies dropped files and folders into a project folder. An empty `folder` is the project root. */
+export function importPaths(project: string, folder: string, sources: string[]) {
+  return invoke<string[]>("import_paths", { project, folder, sources });
+}
+
 export function headFile(repo: string, path: string, previousPath: string | null = null) {
   return invoke<HeadFile>("head_file", { repo, path, previousPath });
 }

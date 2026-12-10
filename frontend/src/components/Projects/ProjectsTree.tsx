@@ -1,9 +1,11 @@
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Files, Folder, FolderOpen, FolderPlus, Globe, Loader2, MessageSquare, MessageSquareX, Pencil, Pin, PinOff, Sparkles, Trash2, X } from "lucide-react";
+import { ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Files, Folder, FolderOpen, FolderPlus, Globe, Loader2, MessageSquare, MessageSquareX, Pencil, Pin, PinOff, Sparkles, SquareTerminal, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type MouseEvent, type ReactNode } from "react";
 import type { AgentProcessStatus, AgentSession } from "../../../../types/agents";
 import type { Project } from "../../../../types/git";
 import { activityKey, chatStatus, pollSessionStatuses, projectChatStatuses, rollupActivity, type AgentActivity, type AgentActivityKind } from "../../lib/agent-activity";
+import { chatLabel } from "../../lib/agent-summary";
+import { selectableAgents } from "../../lib/agent-models";
 import { agentSessions } from "../../lib/agent-client";
 import { cn } from "../../lib/cn";
 import { closeProjectTabs, confirmLeaveProject, usePrompts } from "../../lib/editor-actions";
@@ -11,6 +13,7 @@ import { openSavedProject, openSavedProjectChat, openSavedProjectTab } from "../
 import { fileName, projectKey, sameProject } from "../../lib/paths";
 import { useAgents } from "../../lib/stores/agents";
 import { closeAgentEditorTabs, listedTabs, tabTitle, useEditor } from "../../lib/stores/editor";
+import { sideOf, useLayout } from "../../lib/stores/layout";
 import { orderedProjects, useActiveProject, useProjects } from "../../lib/stores/projects";
 import { useSettings } from "../../lib/stores/settings";
 import { domId, messageOf } from "../../lib/tree";
@@ -21,9 +24,6 @@ import { FileIcon } from "../Editor/FileIcon";
 
 type Props = {
   onAddProject: () => void;
-  /** Project whose file list is open beside this tree. */
-  filesProjectId: string | null;
-  onToggleFiles: (project: Project) => void;
 };
 
 type AgentChats = { name: string; sessions: AgentSession[]; error: string | null };
@@ -36,9 +36,8 @@ type ChatCache = {
 
 const TREE_KEY = "projects-tree";
 
-function chatLabel(session: AgentSession) {
-  const title = session.title?.trim();
-  return title || session.name || "Chat";
+function chatName(session: AgentSession) {
+  return session.title?.trim() || session.requestSummary?.trim() || session.name || "Chat";
 }
 
 function HeaderButton({ id, label, onClick, children }: { id: string; label: string; onClick: () => void; children: ReactNode }) {
@@ -58,9 +57,16 @@ function pointInTree(node: HTMLElement | null, position: { x: number; y: number 
   return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
 }
 
-export function ProjectsTree({ onAddProject, filesProjectId, onToggleFiles }: Props) {
+export function ProjectsTree({ onAddProject }: Props) {
   const projects = useProjects((state) => state.projects);
   const active = useActiveProject();
+  const explorerOpen = useLayout((state) => {
+    const explorerSide = sideOf(state, "explorer");
+    if (!explorerSide) return false;
+    const slot = state[explorerSide];
+    return slot.open && slot.active === "explorer";
+  });
+  const filesProjectId = explorerOpen ? (active?.id ?? null) : null;
   const runtime = useAgents((state) => state.runtime);
   const liveAgent = useAgents((state) => state.active.agent);
   const liveSessions = useAgents((state) => state.sessions);
@@ -76,6 +82,8 @@ export function ProjectsTree({ onAddProject, filesProjectId, onToggleFiles }: Pr
   const liveRunning = useMemo(() => new Set(liveRunningKey ? liveRunningKey.split("\n") : []), [liveRunningKey]);
   const [processStatus, setProcessStatus] = useState<Record<string, AgentProcessStatus>>({});
   const customAgents = useSettings((state) => state.agents.customAgents);
+  const enabledAgents = useSettings((state) => state.agents.enabledAgents);
+  const agentOrder = useSettings((state) => state.agents.agentOrder);
   const [expanded, setExpanded] = useState<Record<string, boolean>>(() => readState<Record<string, boolean>>(TREE_KEY, {}));
   const [collapsedAgents, setCollapsedAgents] = useState<Record<string, boolean>>({});
   const [chats, setChats] = useState<Record<string, ChatCache>>({});
@@ -91,14 +99,21 @@ export function ProjectsTree({ onAddProject, filesProjectId, onToggleFiles }: Pr
   const loads = useRef<Record<string, number>>({});
   const ordered = useMemo(() => orderedProjects(projects), [projects]);
   const agentNames = useMemo(() => {
-    const names = new Set<string>();
-    for (const name of runtime?.builtinAgents ?? []) names.add(name);
-    for (const agent of customAgents) {
-      if (agent.name.trim()) names.add(agent.name);
-    }
-    return [...names];
-  }, [runtime, customAgents]);
-  const liveKey = liveProject && active && projectKey(liveProject) === projectKey(active.path) ? `${liveAgent}:${liveSessions.map((item) => `${item.name}:${item.title ?? ""}`).join("|")}` : "";
+    const known: string[] = [];
+    const seen = new Set<string>();
+    const add = (name: string) => {
+      const trimmed = name.trim();
+      const key = trimmed.toLowerCase();
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      known.push(trimmed);
+    };
+    for (const name of runtime?.builtinAgents ?? []) add(name);
+    for (const agent of customAgents) add(agent.name);
+    return selectableAgents(known, enabledAgents, agentOrder);
+  }, [runtime, customAgents, enabledAgents, agentOrder]);
+  const liveKey = liveProject && active && projectKey(liveProject) === projectKey(active.path) ? `${liveAgent}:${liveSessions.map((item) => `${item.name}:${item.title ?? ""}:${item.requestSummary ?? ""}`).join("|")}` : "";
+  const summaryStamp = useAgents((state) => state.summaryStamp);
   const tabsByProject = useMemo(() => {
     const map = new Map<string, ReturnType<typeof listedTabs>>();
     for (const project of ordered) map.set(project.id, listedTabs(project.path));
@@ -164,6 +179,13 @@ export function ProjectsTree({ onAddProject, filesProjectId, onToggleFiles }: Pr
     loadProject(active);
   }, [active, liveKey, loadProject]);
 
+  useEffect(() => {
+    if (!summaryStamp) return;
+    const path = summaryStamp.split("\0")[0] ?? "";
+    const project = ordered.find((item) => projectKey(item.path) === path);
+    if (project) loadProject(project);
+  }, [summaryStamp, ordered, loadProject]);
+
   const targetStamp = useMemo(
     () =>
       ordered
@@ -217,10 +239,10 @@ export function ProjectsTree({ onAddProject, filesProjectId, onToggleFiles }: Pr
     void (async () => {
       if (!(await openSavedProject(project.id))) return;
       const store = useAgents.getState();
-      const agent =
-        (store.project && sameProject(store.project, project.path) ? store.active.agent : "") ||
-        useSettings.getState().agents.defaultAgent ||
-        agentNames[0];
+      const current = store.project && sameProject(store.project, project.path) ? store.active.agent : "";
+      const agent = [current, useSettings.getState().agents.defaultAgent, agentNames[0] ?? ""].find((name) =>
+        agentNames.some((item) => item.toLowerCase() === name.toLowerCase()),
+      );
       if (!agent) return;
       const name = store.createSession(agent);
       if (!name) return;
@@ -251,6 +273,23 @@ export function ProjectsTree({ onAddProject, filesProjectId, onToggleFiles }: Pr
 
   const notice = (text: string) => usePrompts.getState().setNotice(text);
 
+  const toggleFiles = (project: Project) => {
+    void (async () => {
+      const layout = useLayout.getState();
+      const explorerSide = sideOf(layout, "explorer");
+      const projectsSide = sideOf(layout, "projects");
+      const explorer = explorerSide ? layout[explorerSide] : null;
+      const showingThis = Boolean(explorer?.open && explorer.active === "explorer" && useProjects.getState().activeId === project.id);
+      if (showingThis) {
+        if (explorerSide && explorerSide === projectsSide) useLayout.getState().showTool("projects");
+        else useLayout.getState().toggleTool("explorer");
+        return;
+      }
+      if (!(await openSavedProject(project.id))) return;
+      useLayout.getState().showTool("explorer");
+    })();
+  };
+
   const closeChats = (project: Project, agent: AgentChats) => {
     const names = agent.sessions.map((session) => session.name);
     if (names.length === 0) return;
@@ -272,7 +311,7 @@ export function ProjectsTree({ onAddProject, filesProjectId, onToggleFiles }: Pr
   };
 
   const startRename = (chatKey: string, session: AgentSession) => {
-    const next = { key: chatKey, value: chatLabel(session) };
+    const next = { key: chatKey, value: session.title?.trim() || session.requestSummary?.trim() || session.name || "" };
     renameArmed.current = false;
     renamingRef.current = next;
     setRenaming(next);
@@ -286,7 +325,9 @@ export function ProjectsTree({ onAddProject, filesProjectId, onToggleFiles }: Pr
     setRenaming(null);
     if (!save) return;
     const title = current.value.trim();
-    if (title === chatLabel(session)) return;
+    const saved = session.title?.trim() ?? "";
+    if (title === saved) return;
+    if (!saved && (title === (session.requestSummary?.trim() ?? "") || title === chatName(session))) return;
     void (async () => {
       try {
         await useAgents.getState().renameChat(project.path, agent, session.name, session.recordId, title);
@@ -478,7 +519,7 @@ export function ProjectsTree({ onAddProject, filesProjectId, onToggleFiles }: Pr
                     title={filesProjectId === project.id ? "Hide files" : "Show files"}
                     onClick={(event) => {
                       event.stopPropagation();
-                      onToggleFiles(project);
+                      toggleFiles(project);
                     }}
                     className={cn(
                       "relative z-10 flex size-4 shrink-0 items-center justify-center rounded",
@@ -528,7 +569,7 @@ export function ProjectsTree({ onAddProject, filesProjectId, onToggleFiles }: Pr
                                   key={tabKey}
                                   role="treeitem"
                                   tabIndex={0}
-                                  title={tabTitle(tab)}
+                                  title={tab.kind === "terminal" ? tab.cwd : tabTitle(tab)}
                                   onClick={() => void openSavedProjectTab(project, tab)}
                                   onKeyDown={(event) => {
                                     if (event.key === "Enter" && event.target === event.currentTarget) void openSavedProjectTab(project, tab);
@@ -540,6 +581,8 @@ export function ProjectsTree({ onAddProject, filesProjectId, onToggleFiles }: Pr
                                     <FileIcon id={domId("project-tab-icon", tabKey)} path={iconPath} size={12} />
                                   ) : browser ? (
                                     <Globe id={domId("project-tab-icon", tabKey)} size={12} className="shrink-0 text-sky-300" />
+                                  ) : tab.kind === "terminal" ? (
+                                    <SquareTerminal id={domId("project-tab-icon", tabKey)} size={12} className={cn("shrink-0", tab.exited ? "text-zinc-600" : "text-emerald-400")} />
                                   ) : (
                                     <Files id={domId("project-tab-icon", tabKey)} size={12} className="shrink-0 text-zinc-500" />
                                   )}

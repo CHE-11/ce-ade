@@ -148,43 +148,78 @@ async function handle(message) {
   return null;
 }
 
-function write(message) {
-  const body = Buffer.from(JSON.stringify(message), "utf8");
-  process.stdout.write(`Content-Length: ${body.length}\r\n\r\n`);
-  process.stdout.write(body);
+function write(message, framing) {
+  const body = JSON.stringify(message);
+  if (framing === "headers") {
+    const bytes = Buffer.byteLength(body);
+    process.stdout.write(`Content-Length: ${bytes}\r\n\r\n${body}`);
+    return;
+  }
+  process.stdout.write(`${body}\n`);
+}
+
+function contentLength(header) {
+  const match = /content-length\s*:\s*(\d+)/i.exec(header);
+  return match ? Number(match[1]) : null;
+}
+
+/** Codex writes one JSON-RPC message per line. A Content-Length header is still accepted. */
+function takeFrame(buffer) {
+  let offset = 0;
+  while (offset < buffer.length) {
+    const newline = buffer.indexOf(0x0a, offset);
+    if (newline === -1) return null;
+    const line = buffer.subarray(offset, newline).toString("utf8").replace(/\r$/, "");
+    const trimmed = line.trim();
+    if (!trimmed) {
+      offset = newline + 1;
+      continue;
+    }
+    if (/^content-length\s*:/i.test(trimmed)) {
+      return takeHeaders(buffer, offset);
+    }
+    try {
+      return { message: JSON.parse(trimmed), framing: "lines", rest: buffer.subarray(newline + 1) };
+    } catch {
+      offset = newline + 1;
+    }
+  }
+  return { message: null, framing: "lines", rest: Buffer.alloc(0) };
+}
+
+function takeHeaders(buffer, offset) {
+  const crlf = buffer.indexOf("\r\n\r\n", offset);
+  const lf = buffer.indexOf("\n\n", offset);
+  if (crlf === -1 && lf === -1) return null;
+  const sep = crlf === -1 || (lf !== -1 && lf < crlf) ? lf : crlf;
+  const sepLength = sep === lf && lf !== -1 && (crlf === -1 || lf < crlf) ? 2 : 4;
+  const header = buffer.subarray(offset, sep).toString("utf8");
+  const length = contentLength(header);
+  if (length == null) return { message: null, framing: "headers", rest: buffer.subarray(sep + sepLength) };
+  const start = sep + sepLength;
+  if (buffer.length < start + length) return null;
+  const raw = buffer.subarray(start, start + length).toString("utf8");
+  try {
+    return { message: JSON.parse(raw), framing: "headers", rest: buffer.subarray(start + length) };
+  } catch {
+    return { message: null, framing: "headers", rest: buffer.subarray(start + length) };
+  }
 }
 
 let buffer = Buffer.alloc(0);
 process.stdin.on("data", (chunk) => {
   buffer = Buffer.concat([buffer, chunk]);
   for (;;) {
-    const headerEnd = buffer.indexOf("\r\n\r\n");
-    if (headerEnd === -1) {
-      return;
-    }
-    const header = buffer.subarray(0, headerEnd).toString("utf8");
-    const match = /content-length:\s*(\d+)/i.exec(header);
-    if (!match) {
-      buffer = buffer.subarray(headerEnd + 4);
+    const frame = takeFrame(buffer);
+    if (!frame) return;
+    buffer = frame.rest;
+    if (!frame.message) {
+      if (buffer.length === 0) return;
       continue;
     }
-    const length = Number(match[1]);
-    const start = headerEnd + 4;
-    if (buffer.length < start + length) {
-      return;
-    }
-    const raw = buffer.subarray(start, start + length).toString("utf8");
-    buffer = buffer.subarray(start + length);
-    let message;
-    try {
-      message = JSON.parse(raw);
-    } catch {
-      continue;
-    }
-    void handle(message).then((response) => {
-      if (response) {
-        write(response);
-      }
+    const framing = frame.framing;
+    void handle(frame.message).then((response) => {
+      if (response) write(response, framing);
     });
   }
 });

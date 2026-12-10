@@ -86,14 +86,14 @@ export function AppearanceSettingsTab({
         }}
       >
         <p id="appearance-settings-intro" className="text-sm leading-5 text-zinc-400">
-          Text size, color mode, theme, the file explorer, the terminal, and the status bar apply as you change them.
-          Save keeps the choice in ce-ade.json.
+          Text size, color mode, theme, the file explorer, the terminal, and the status bar apply as you change them and are
+          kept in ce-ade.json.
         </p>
 
         <SettingsSection
           id="appearance-settings-theme"
           title="Theme"
-          hint="Color mode and theme apply as you change them. Save keeps the choice."
+          hint="Color mode and theme apply as you change them and are kept in ce-ade.json."
         >
           <div id="app-settings-mode-block">
             <label id="app-settings-mode-label" className="mb-1 block text-xs font-medium text-zinc-400">
@@ -183,7 +183,7 @@ export function AppearanceSettingsTab({
         <SettingsSection
           id="appearance-settings"
           title="Appearance"
-          hint="Text size applies as you change it. Save keeps the choice."
+          hint="Text size applies as you change it and is kept in ce-ade.json."
         >
           <label id="app-settings-zoom-label" htmlFor="app-settings-zoom" className="mb-1 block text-xs font-medium text-zinc-400">
             Text size

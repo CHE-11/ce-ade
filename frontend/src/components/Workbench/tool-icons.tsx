@@ -1,4 +1,4 @@
-import { Files, Folders, GitBranch, History, Library, ListTodo, Search, type LucideIcon } from "lucide-react";
+import { Bug, Files, Folders, GitBranch, History, Library, ListTodo, Search, type LucideIcon } from "lucide-react";
 import type { ToolId } from "../../lib/stores/layout";
 
 export const TOOL_ICONS: Record<ToolId, LucideIcon> = {
@@ -9,4 +9,5 @@ export const TOOL_ICONS: Record<ToolId, LucideIcon> = {
   tasks: ListTodo,
   skills: Library,
   history: History,
+  acpx: Bug,
 };

@@ -1,10 +1,11 @@
-import { ArrowLeft, ArrowRight, ExternalLink, RotateCw } from "lucide-react";
+import { ArrowLeft, ArrowRight, Bug, Crosshair, ExternalLink, RotateCw, Send, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { browserAddress, browserLabel, consumeBrowserLocation } from "../../lib/browser-address";
-import { browserLayout, browserNavigate, browserOpen, browserOpenExternal, browserReload, releaseBrowser, retainBrowser, type BrowserBounds } from "../../lib/browser-client";
+import { browserLayout, browserNavigate, browserOpen, browserOpenExternal, browserPick, browserPickCancel, browserReload, browserDevtools, releaseBrowser, retainBrowser, type BrowserBounds, type BrowserElement } from "../../lib/browser-client";
 import { useTabDrag } from "../../lib/tab-drag";
 import { messageOf } from "../../lib/tree";
-import { useEditor, type BrowserEditorTab } from "../../lib/stores/editor";
+import { useAgents } from "../../lib/stores/agents";
+import { useEditor, type AgentEditorTab, type BrowserEditorTab } from "../../lib/stores/editor";
 
 const HIDDEN: BrowserBounds = { x: 0, y: 0, width: 1, height: 1 };
 
@@ -39,18 +40,38 @@ function boundsOf(node: HTMLElement): BrowserBounds | null {
   return { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
 }
 
+function openAgentTarget() {
+  const editor = useEditor.getState();
+  const visible = editor.groups
+    .map((group) => (group.active ? editor.tabs[group.active] : undefined))
+    .find((item): item is AgentEditorTab => item?.kind === "agent");
+  if (visible) return { agent: visible.agent, session: visible.session };
+  const any = Object.values(editor.tabs).find((item): item is AgentEditorTab => item.kind === "agent");
+  if (any) return { agent: any.agent, session: any.session };
+  const active = useAgents.getState().active;
+  if (active.agent && active.name) return { agent: active.agent, session: active.name };
+  return null;
+}
+
 export function BrowserTab({ tab, active }: Props) {
   const dragging = useTabDrag() !== null;
   const covered = useBrowserCovered(dragging);
   const surfaceRef = useRef<HTMLDivElement>(null);
   const opened = useRef(false);
+  const opening = useRef(false);
+  const mounted = useRef(true);
   const [hasFrame, setHasFrame] = useState(false);
   const [draft, setDraft] = useState(tab.url);
   const [focused, setFocused] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const [picking, setPicking] = useState(false);
+  const [picked, setPicked] = useState<BrowserElement | null>(null);
+  const pickGen = useRef(0);
   const [history, setHistory] = useState<{ pages: string[]; index: number }>(() => ({ pages: tab.url ? [tab.url] : [], index: 0 }));
   const fromHistory = useRef(false);
   const visible = active && !covered && Boolean(tab.url);
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
   const label = browserLabel(tab.key);
 
   useEffect(() => {
@@ -76,24 +97,35 @@ export function BrowserTab({ tab, active }: Props) {
   }, [label]);
 
   useEffect(() => {
-    if (!tab.url || !visible || opened.current) return;
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!tab.url || !visible || opened.current || opening.current) return;
     let cancelled = false;
     const load = async () => {
       const bounds = surfaceRef.current ? boundsOf(surfaceRef.current) : null;
-      if (!bounds) return;
+      if (!bounds || cancelled) return;
+      opening.current = true;
       try {
         await browserOpen(label, tab.url, bounds);
-        if (cancelled) {
+        if (!mounted.current) return;
+        opened.current = true;
+        consumeBrowserLocation(tab.key, tab.url);
+        if (!visibleRef.current) {
           void browserLayout(label, HIDDEN, false);
           return;
         }
-        opened.current = true;
-        consumeBrowserLocation(tab.key, tab.url);
         const placed = surfaceRef.current ? boundsOf(surfaceRef.current) : null;
         if (placed) void browserLayout(label, placed, true);
-        setProblem(null);
+        if (!cancelled) setProblem(null);
       } catch (caught) {
-        if (!cancelled) setProblem(messageOf(caught));
+        if (!cancelled && mounted.current) setProblem(messageOf(caught));
+      } finally {
+        opening.current = false;
       }
     };
     void load();
@@ -166,6 +198,45 @@ export function BrowserTab({ tab, active }: Props) {
     useEditor.getState().setBrowser(tab.id, { url: page });
   };
 
+  const startPick = () => {
+    if (!tab.url) return;
+    const gen = ++pickGen.current;
+    setPicking(true);
+    setPicked(null);
+    setProblem(null);
+    void browserPick(label)
+      .then((result) => {
+        if (pickGen.current !== gen) return;
+        setPicking(false);
+        if (result?.selector) setPicked(result);
+      })
+      .catch((caught) => {
+        if (pickGen.current !== gen) return;
+        setPicking(false);
+        setProblem(messageOf(caught));
+      });
+  };
+
+  const stopPick = () => {
+    pickGen.current += 1;
+    setPicking(false);
+    void browserPickCancel(label);
+  };
+
+  const sendPicked = () => {
+    if (!picked) return;
+    const target = openAgentTarget();
+    if (!target) {
+      setProblem("Open an agent chat first.");
+      return;
+    }
+    useAgents.getState().select(target.agent, target.session);
+    useEditor.getState().openAgent(target.agent, target.session);
+    useAgents.getState().addPageContext(picked);
+    setPicked(null);
+    setProblem(null);
+  };
+
   return (
     <div id={`browser-tab-${tab.key}`} className="flex min-h-0 min-w-0 flex-1 flex-col bg-zinc-900">
       <form
@@ -209,6 +280,29 @@ export function BrowserTab({ tab, active }: Props) {
         >
           <RotateCw id={`browser-reload-icon-${tab.key}`} size={14} />
         </button>
+        <button
+          id={`browser-devtools-${tab.key}`}
+          type="button"
+          title="Developer tools"
+          aria-label="Developer tools"
+          disabled={!tab.url}
+          onClick={() => void browserDevtools(label).catch((caught) => setProblem(messageOf(caught)))}
+          className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30"
+        >
+          <Bug id={`browser-devtools-icon-${tab.key}`} size={14} />
+        </button>
+        <button
+          id={`browser-select-${tab.key}`}
+          type="button"
+          title="Select an element to send to the agent"
+          aria-label="Select an element"
+          aria-pressed={picking}
+          disabled={!tab.url}
+          onClick={() => (picking ? stopPick() : startPick())}
+          className={picking ? "rounded bg-sky-900 p-1 text-sky-200" : "rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30"}
+        >
+          <Crosshair id={`browser-select-icon-${tab.key}`} size={14} />
+        </button>
         <input
           id={`browser-url-${tab.key}`}
           value={draft}
@@ -231,6 +325,37 @@ export function BrowserTab({ tab, active }: Props) {
           <ExternalLink id={`browser-external-icon-${tab.key}`} size={14} />
         </button>
       </form>
+      {picking || picked ? (
+        <div id={`browser-pick-${tab.key}`} className="flex shrink-0 items-center gap-2 border-b border-zinc-800 bg-zinc-950 px-2 py-1 text-xs text-zinc-300">
+          <Crosshair id={`browser-pick-icon-${tab.key}`} size={12} className="shrink-0 text-sky-300" />
+          <span id={`browser-pick-label-${tab.key}`} className="min-w-0 flex-1 truncate" title={picked ? `${picked.selector}\n${picked.url}` : undefined}>
+            {picking ? "Click an element in the page. Escape cancels." : `${picked?.role ?? ""} ${picked?.name ?? ""}`.trim()}
+          </span>
+          {picked ? (
+            <button
+              id={`browser-send-${tab.key}`}
+              type="button"
+              onClick={sendPicked}
+              className="flex shrink-0 items-center gap-1 rounded bg-sky-800 px-2 py-0.5 text-sky-100 hover:bg-sky-700"
+            >
+              <Send id={`browser-send-icon-${tab.key}`} size={12} />
+              Send to agent
+            </button>
+          ) : null}
+          <button
+            id={`browser-pick-dismiss-${tab.key}`}
+            type="button"
+            aria-label={picking ? "Cancel selection" : "Dismiss selection"}
+            onClick={() => {
+              if (picking) stopPick();
+              setPicked(null);
+            }}
+            className="rounded p-0.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-100"
+          >
+            <X id={`browser-pick-dismiss-icon-${tab.key}`} size={12} />
+          </button>
+        </div>
+      ) : null}
       {problem ? (
         <p id={`browser-error-${tab.key}`} className="shrink-0 border-b border-red-900/60 bg-red-950/40 px-3 py-1 text-xs text-red-200">
           {problem}

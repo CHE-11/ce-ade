@@ -22,7 +22,7 @@ function AppSkeleton() {
     <SkeletonPanel id="settings-panel-app" labelledBy="settings-tab-app" className="mt-4 flex flex-col gap-3">
       <TextSkeleton
         id="settings-skeleton-app-intro"
-        text="Save stores the settings folder in ce-ade.json. Pick another folder to share the file, for example on a network drive. Git settings stay in Git."
+        text="The settings folder is kept in ce-ade.json. Pick another folder to share the file, for example on a network drive. Git settings stay in Git."
         textClassName="text-sm leading-5"
       />
 
@@ -65,13 +65,13 @@ function AppearanceSkeleton() {
     <SkeletonPanel id="settings-panel-appearance" labelledBy="settings-tab-appearance" className="mt-4 flex flex-col gap-3">
       <TextSkeleton
         id="settings-skeleton-appearance-intro"
-        text="Text size, color mode, theme, the file explorer, and the terminal apply as you change them. Save keeps the choice in ce-ade.json."
+        text="Text size, color mode, theme, the file explorer, and the terminal apply as you change them and are kept in ce-ade.json."
         textClassName="text-sm leading-5"
       />
       <SkeletonSection
         id="settings-skeleton-appearance-theme"
         title="Theme"
-        hint="Color mode and theme apply as you change them. Save keeps the choice."
+        hint="Color mode and theme apply as you change them and are kept in ce-ade.json."
       >
         <div id="settings-skeleton-app-mode-block">
           <LineBone id="settings-skeleton-app-mode-label" text="Color mode" className="mb-1" textClassName="text-xs" width="w-20" />
@@ -109,7 +109,7 @@ function AppearanceSkeleton() {
       <SkeletonSection
         id="settings-skeleton-appearance"
         title="Appearance"
-        hint="Text size applies as you change it. Save keeps the choice."
+        hint="Text size applies as you change it and is kept in ce-ade.json."
       >
         <LineBone id="settings-skeleton-app-zoom-label" text="Text size" className="mb-1" textClassName="text-xs" width="w-16" />
         <div id="settings-skeleton-app-zoom-row" className="flex items-center gap-3">

@@ -1,3 +1,4 @@
+mod agent_cli;
 mod agent_ignore;
 mod agent_models;
 mod agent_rules;
@@ -198,6 +199,30 @@ fn save_ai_settings(
 #[tauri::command]
 async fn list_agent_models(refresh: bool) -> Result<Vec<agent_models::AgentModelGroup>, String> {
     agent_models::list_agent_models(refresh).await
+}
+
+#[tauri::command]
+fn agent_advertised_models(
+    app: tauri::AppHandle,
+) -> Result<Vec<agents::SessionModelCatalog>, String> {
+    let mut names: Vec<String> = agents::BUILTIN_AGENTS
+        .iter()
+        .map(|name| (*name).to_string())
+        .collect();
+    if let Ok(settings) = crate::app_settings::app_settings(&app) {
+        for agent in settings.agents.custom_agents {
+            let name = agent.name.trim();
+            if !name.is_empty() && !names.iter().any(|item| item.eq_ignore_ascii_case(name)) {
+                names.push(name.to_string());
+            }
+        }
+    }
+    Ok(agents::advertised_session_models(&names))
+}
+
+#[tauri::command]
+async fn agent_cli_versions(refresh: bool) -> Result<Vec<agent_cli::AgentCliStatus>, String> {
+    agent_cli::agent_cli_versions(refresh).await
 }
 
 #[tauri::command]
@@ -860,6 +885,15 @@ async fn delete_project_path(project: String, path: String) -> Result<(), String
 }
 
 #[tauri::command]
+async fn import_paths(
+    project: String,
+    folder: String,
+    sources: Vec<String>,
+) -> Result<Vec<String>, String> {
+    blocking(move || fs_edit::import_paths(Path::new(&project), &folder, &sources)).await
+}
+
+#[tauri::command]
 async fn index_project(
     app: tauri::AppHandle,
     project: String,
@@ -1065,10 +1099,20 @@ async fn agent_runtime_status() -> Result<agents::AgentRuntimeStatus, String> {
 
 #[tauri::command]
 async fn agent_sessions(
+    app: tauri::AppHandle,
     project: String,
     agent: String,
 ) -> Result<Vec<agents::AgentSession>, String> {
-    blocking(move || agents::sessions(&project, &agent)).await
+    blocking(move || {
+        // A settings read failure still lists, so a broken file does not hide chats.
+        if let Ok(settings) = app_settings::app_settings(&app) {
+            if !app_settings::agent_enabled(&settings.agents, &agent) {
+                return Ok(Vec::new());
+            }
+        }
+        agents::sessions(&project, &agent)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1110,6 +1154,18 @@ async fn agent_session_rename(
     title: String,
 ) -> Result<(), String> {
     blocking(move || agents::rename_session(&project, &agent, &name, &record_id, &title)).await
+}
+
+#[tauri::command]
+async fn agent_session_summary(
+    project: String,
+    agent: String,
+    name: String,
+    record_id: String,
+    summary: String,
+) -> Result<(), String> {
+    blocking(move || agents::set_request_summary(&project, &agent, &name, &record_id, &summary))
+        .await
 }
 
 #[tauri::command]
@@ -1380,15 +1436,18 @@ pub fn run() {
     separate_dev_instance(&mut context);
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_store::Builder::default().build())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/icon.png"))?;
             #[cfg(debug_assertions)]
             let icon = dev_taskbar_icon(&icon);
             browser::install(app.handle());
+            agents::install_emitter(app.handle().clone());
             if let Some(window) = app.get_webview_window("main") {
                 window.set_icon(icon)?;
                 // Windows debug builds already suffix the configured title in
@@ -1435,6 +1494,8 @@ pub fn run() {
             save_ai_settings,
             list_openai_models,
             list_agent_models,
+            agent_advertised_models,
+            agent_cli_versions,
             discover_repos,
             repo_statuses,
             repo_diff,
@@ -1512,6 +1573,7 @@ pub fn run() {
             create_folder,
             rename_project_path,
             delete_project_path,
+            import_paths,
             index_project,
             index_status,
             quick_open,
@@ -1537,6 +1599,7 @@ pub fn run() {
             agent_session_new,
             agent_session_close,
             agent_session_rename,
+            agent_session_summary,
             agent_session_history,
             agent_path_blocked,
             save_agent_media,
@@ -1553,7 +1616,10 @@ pub fn run() {
             browser::browser_reload,
             browser::browser_close,
             browser::browser_reply,
-            browser::browser_open_external
+            browser::browser_open_external,
+            browser::browser_devtools,
+            browser::browser_pick,
+            browser::browser_pick_cancel
         ])
         .build(context)
         .expect("error while building tauri application")

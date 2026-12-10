@@ -18,6 +18,7 @@ const SHORTCUTS: [string, string][] = [
   ["Search in files", "search-files"],
   ["Ask the agent", "agent-focus"],
   ["Open browser", "open-browser"],
+  ["Open terminal", "open-terminal"],
   ["Toggle terminal", "toggle-terminal"],
   ["Toggle side panel", "toggle-side"],
 ];

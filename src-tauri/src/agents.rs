@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -8,7 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use tauri::{AppHandle, Emitter};
 
 use crate::app_settings::{CustomAgent, McpPair, McpServer};
@@ -21,6 +22,10 @@ const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
 /// Pasted media is copied into a temp file before the prompt is built.
 const MAX_PASTED_BYTES: usize = 32 * 1024 * 1024;
 static MEDIA_SEQ: AtomicU64 = AtomicU64::new(1);
+static LOG_SEQ: AtomicU64 = AtomicU64::new(1);
+static EMITTER: OnceLock<AppHandle> = OnceLock::new();
+/// Command lines and stdin in the agent log stop here so a pasted image does not fill the panel.
+const SENT_LIMIT: usize = 16 * 1024;
 pub const BUILTIN_AGENTS: &[&str] = &[
     "codex", "claude", "gemini", "copilot", "cursor", "opencode", "pi", "openclaw",
 ];
@@ -48,6 +53,8 @@ pub struct AgentSession {
     pub closed: bool,
     pub last_used_at: Option<String>,
     pub title: Option<String>,
+    /// Short line for the latest request. Written ahead of `messages` so the chat list can read it.
+    pub request_summary: Option<String>,
 }
 
 /// Local queue-owner health from `acpx status`. `running` includes acpx's JSON `alive`.
@@ -89,7 +96,8 @@ pub struct PromptRequest {
     pub policy_override: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
-    /// Reasoning effort passed as `--config-option reasoning_effort=`.
+    /// Reasoning effort applied with `acpx <agent> set reasoning_effort` before the prompt.
+    /// `prompt` does not accept `--config-option`; that flag is only valid on `exec`.
     #[serde(default)]
     pub thinking: Option<String>,
     #[serde(default)]
@@ -231,6 +239,111 @@ fn validate_token(value: &str, what: &str) -> Result<(), String> {
     }
 }
 
+/// Keeps a handle so every acpx launch can write to the agent log, including commands that have no turn.
+pub fn install_emitter(app: AppHandle) {
+    let _ = EMITTER.set(app);
+}
+
+fn emitter() -> Option<&'static AppHandle> {
+    EMITTER.get()
+}
+
+fn emit_log(turn_id: &str, stream: &str, line: String) {
+    let Some(app) = emitter() else {
+        return;
+    };
+    let _ = app.emit(
+        "agent-log",
+        AgentLog {
+            turn_id,
+            stream,
+            line,
+        },
+    );
+}
+
+fn next_log_id() -> String {
+    format!("acpx-{}", LOG_SEQ.fetch_add(1, Ordering::Relaxed))
+}
+
+fn shell_arg(arg: &str) -> String {
+    if arg.is_empty() || arg.contains([' ', '\t', '"']) {
+        format!("\"{}\"", arg.replace('"', "\\\""))
+    } else {
+        arg.to_string()
+    }
+}
+
+fn format_command(program: &Path, prefix: &[String], args: &[String]) -> String {
+    let mut parts = Vec::with_capacity(1 + prefix.len() + args.len());
+    parts.push(shell_arg(&program.display().to_string()));
+    parts.extend(prefix.iter().map(|arg| shell_arg(arg)));
+    parts.extend(args.iter().map(|arg| shell_arg(arg)));
+    format!("→ {}", parts.join(" "))
+}
+
+/// Shortens a payload and replaces inline image bytes so the log stays readable.
+fn clip_payload(text: &str) -> String {
+    let redacted = redact_inline_data(text);
+    let mut chars = redacted.chars();
+    let clipped: String = chars.by_ref().take(SENT_LIMIT).collect();
+    let rest = chars.count();
+    if rest == 0 {
+        clipped
+    } else {
+        format!("{clipped}… ({rest} more characters)")
+    }
+}
+
+fn redact_inline_data(text: &str) -> String {
+    const NEEDLE: &str = "\"data\":\"";
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(index) = rest.find(NEEDLE) {
+        out.push_str(&rest[..index]);
+        out.push_str("\"data\":\"");
+        rest = &rest[index + NEEDLE.len()..];
+        let end = rest.find('"').unwrap_or(rest.len());
+        let data = &rest[..end];
+        if data.len() > 120 {
+            out.push_str(&format!("<{len} base64 chars>", len = data.len()));
+        } else {
+            out.push_str(data);
+        }
+        if end < rest.len() {
+            out.push('"');
+            rest = &rest[end + 1..];
+        } else {
+            rest = "";
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn emit_stream(turn_id: &str, stream: &str, text: &str) {
+    let mut kept = 0usize;
+    let mut omitted = 0usize;
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        if kept >= 80 {
+            omitted += 1;
+            continue;
+        }
+        emit_log(turn_id, stream, clip_payload(line));
+        kept += 1;
+    }
+    if omitted > 0 {
+        emit_log(
+            turn_id,
+            "ce-ade",
+            format!("… {omitted} more {stream} lines"),
+        );
+    }
+}
+
 fn base_args(project: &str, json: bool) -> Vec<String> {
     let mut args = vec!["--cwd".to_string(), project.to_string()];
     if json {
@@ -248,9 +361,26 @@ struct Output {
 }
 
 fn run(project: &str, args: &[String]) -> Result<Output, String> {
+    invoke_acpx(project, args, true)
+}
+
+/// Health probes. `acpx status` runs on a timer, so it stays out of the agent log.
+fn run_quiet(project: &str, args: &[String]) -> Result<Output, String> {
+    invoke_acpx(project, args, false)
+}
+
+fn invoke_acpx(project: &str, args: &[String], log: bool) -> Result<Output, String> {
     let runner = acpx()?;
     if !Path::new(project).is_dir() {
         return Err(format!("Project folder does not exist: {project}"));
+    }
+    let turn = next_log_id();
+    if log {
+        emit_log(
+            &turn,
+            "sent",
+            format_command(&runner.program, &runner.prefix, args),
+        );
     }
     let mut command = Command::new(&runner.program);
     command
@@ -261,9 +391,16 @@ fn run(project: &str, args: &[String]) -> Result<Output, String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     hide_window(&mut command);
-    let mut child = command
-        .spawn()
-        .map_err(|error| format!("Could not run acpx: {error}"))?;
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            let message = format!("Could not run acpx: {error}");
+            if log {
+                emit_log(&turn, "ce-ade", message.clone());
+            }
+            return Err(message);
+        }
+    };
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let out_thread = std::thread::spawn(move || read_all(stdout));
@@ -275,17 +412,39 @@ fn run(project: &str, args: &[String]) -> Result<Output, String> {
             Ok(None) if started.elapsed() > QUERY_TIMEOUT => {
                 stop_tree(&mut child);
                 let _ = child.wait();
+                if log {
+                    emit_log(&turn, "ce-ade", "acpx did not answer in time.".into());
+                }
                 return Err("acpx did not answer in time.".into());
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(40)),
-            Err(error) => return Err(format!("acpx failed: {error}")),
+            Err(error) => {
+                let message = format!("acpx failed: {error}");
+                if log {
+                    emit_log(&turn, "ce-ade", message.clone());
+                }
+                return Err(message);
+            }
         }
     };
-    Ok(Output {
+    let output = Output {
         code: status.code(),
         stdout: out_thread.join().unwrap_or_default(),
         stderr: err_thread.join().unwrap_or_default(),
-    })
+    };
+    if log {
+        emit_log(
+            &turn,
+            "ce-ade",
+            match output.code {
+                Some(code) => format!("← exit {code}"),
+                None => "← stopped".into(),
+            },
+        );
+        emit_stream(&turn, "stdout", &output.stdout);
+        emit_stream(&turn, "stderr", &output.stderr);
+    }
+    Ok(output)
 }
 
 fn read_all<R: Read>(reader: Option<R>) -> String {
@@ -453,6 +612,7 @@ pub(crate) fn session_from(value: &Value) -> Option<AgentSession> {
             &["lastUsedAt", "updatedAt", "lastPromptAt", "createdAt"],
         ),
         title: string_field(value, &["title", "summary"]),
+        request_summary: string_field(value, &["requestSummary", "request_summary"]),
     })
 }
 
@@ -467,46 +627,450 @@ fn parse_json_document(text: &str) -> Option<Value> {
         .find_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
 }
 
+/// Saved-record fields the chat list needs. `messages` and `acpx` hold the transcript and command catalog, so the reader stops there.
+struct SessionHeader {
+    record_id: String,
+    name: String,
+    cwd: String,
+    closed: bool,
+    last_used_at: Option<String>,
+    title: Option<String>,
+    request_summary: Option<String>,
+    agent_command: String,
+    updated_at: Option<String>,
+    created_at: Option<String>,
+}
+
+/// Chat list for one agent. Reads `~/.acpx/sessions/*.json` headers instead of `sessions list --local`,
+/// whose JSON output is the full record.
 pub fn sessions(project: &str, agent: &str) -> Result<Vec<AgentSession>, String> {
     validate_token(agent, "agent")?;
-    let mut args = base_args(project, true);
-    args.extend([
-        agent.to_string(),
-        "sessions".into(),
-        "list".into(),
-        "--local".into(),
-    ]);
-    let output = run(project, &args)?;
-    if output.code != Some(0) {
-        return Err(failure(&output));
+    let dir = sessions_dir()?;
+    local_sessions(
+        &dir,
+        project,
+        agent,
+        configured_agent_command(agent).as_deref(),
+    )
+}
+
+pub(crate) fn local_sessions(
+    dir: &Path,
+    project: &str,
+    agent: &str,
+    configured: Option<&str>,
+) -> Result<Vec<AgentSession>, String> {
+    if !dir.is_dir() {
+        return Ok(Vec::new());
     }
-    let value = parse_json_document(&output.stdout).unwrap_or(Value::Array(Vec::new()));
-    let items = match &value {
-        Value::Array(items) => items.clone(),
-        Value::Object(map) => map
-            .get("sessions")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default(),
-        _ => Vec::new(),
-    };
-    let mut sessions: Vec<AgentSession> = items
-        .iter()
-        .filter_map(session_from)
-        .filter(|session| {
-            !session.closed
-                && session.name != "ce-ade-git"
-                && (session.cwd.is_empty() || same_dir(&session.cwd, project))
-        })
-        .collect();
+    let mut sessions = Vec::new();
+    let entries =
+        std::fs::read_dir(dir).map_err(|error| format!("Could not read saved chats: {error}"))?;
+    for entry in entries {
+        let Ok(entry) = entry else { continue };
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+            continue;
+        };
+        if !valid_record_id(stem) {
+            continue;
+        }
+        let Some(header) = read_session_header(&path) else {
+            continue;
+        };
+        if header.record_id != stem || header.closed || header.name == "ce-ade-git" {
+            continue;
+        }
+        if !header.cwd.is_empty() && !same_dir(&header.cwd, project) {
+            continue;
+        }
+        if !owns_session(agent, &header.agent_command, configured) {
+            continue;
+        }
+        sessions.push(AgentSession {
+            record_id: header.record_id,
+            name: header.name,
+            cwd: header.cwd,
+            closed: false,
+            last_used_at: header
+                .last_used_at
+                .or(header.updated_at)
+                .or(header.created_at),
+            title: header.title,
+            request_summary: header.request_summary,
+        });
+    }
     sessions.sort_by(|left, right| right.last_used_at.cmp(&left.last_used_at));
     Ok(sessions)
+}
+
+fn read_session_header(path: &Path) -> Option<SessionHeader> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(24 * 1024).read_to_end(&mut bytes).ok()?;
+    header_from_prefix(&String::from_utf8_lossy(&bytes))
+}
+
+fn configured_agent_command(agent: &str) -> Option<String> {
+    let path = acpx_home().ok()?.join(".acpx").join("config.json");
+    let text = std::fs::read_to_string(path).ok()?;
+    let value: Value = serde_json::from_str(&text).ok()?;
+    let entry = value.get("agents")?.get(agent)?;
+    if let Some(parts) = string_list(entry.get("argv")) {
+        return Some(parts.join(" "));
+    }
+    let mut parts = Vec::new();
+    if let Some(command) = entry.get("command").and_then(Value::as_str) {
+        if !command.is_empty() {
+            parts.push(command.to_string());
+        }
+    }
+    if let Some(args) = string_list(entry.get("args")) {
+        parts.extend(args);
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" "))
+    }
+}
+
+fn string_list(value: Option<&Value>) -> Option<Vec<String>> {
+    let items = value?.as_array()?;
+    let parts: Vec<String> = items
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(str::to_string)
+        .collect();
+    if parts.is_empty() { None } else { Some(parts) }
+}
+
+/// A saved record belongs to an agent when its `agent_command` names that agent, or when it contains the configured launcher.
+pub(crate) fn owns_session(agent: &str, command: &str, configured: Option<&str>) -> bool {
+    if command_names_agent(command, agent) {
+        return true;
+    }
+    let Some(configured) = configured.map(str::trim).filter(|text| !text.is_empty()) else {
+        return false;
+    };
+    let command = command.to_ascii_lowercase();
+    distinctive_parts(configured)
+        .iter()
+        .any(|part| command.contains(part))
+}
+
+fn command_names_agent(command: &str, agent: &str) -> bool {
+    let command = command.to_ascii_lowercase();
+    let agent = agent.trim().to_ascii_lowercase();
+    if agent.len() < 2 {
+        return false;
+    }
+    let bytes = command.as_bytes();
+    let needle = agent.as_bytes();
+    let mut start = 0;
+    while let Some(found) = command[start..].find(&agent) {
+        let at = start + found;
+        let before_ok = at == 0 || !bytes[at - 1].is_ascii_alphanumeric();
+        let after = at + needle.len();
+        let after_ok = after >= bytes.len() || !bytes[after].is_ascii_alphanumeric();
+        if before_ok && after_ok {
+            return true;
+        }
+        start = at + needle.len();
+    }
+    false
+}
+
+fn distinctive_parts(command: &str) -> Vec<String> {
+    const LAUNCHERS: &[&str] = &[
+        "npx", "npx.cmd", "npm", "npm.cmd", "node", "node.exe", "bun", "pnpm", "uv", "uvx",
+        "python", "python3", "cmd", "acpx", "acpx.cmd", "acp",
+    ];
+    command
+        .split_whitespace()
+        .filter_map(|part| {
+            let part = part.trim_matches(['"', '\'']);
+            if part.is_empty() || part.starts_with('-') {
+                return None;
+            }
+            let name = Path::new(part)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or(part);
+            let lower = name.to_ascii_lowercase();
+            if lower.len() < 3 || LAUNCHERS.contains(&lower.as_str()) {
+                return None;
+            }
+            Some(lower)
+        })
+        .collect()
+}
+
+enum Scalar {
+    Text(String),
+    Bool(bool),
+    Empty,
+}
+
+struct JsonCursor<'a> {
+    text: &'a str,
+    index: usize,
+}
+
+impl<'a> JsonCursor<'a> {
+    fn peek(&self) -> Option<char> {
+        self.text[self.index..].chars().next()
+    }
+
+    fn bump(&mut self) -> Option<char> {
+        let ch = self.peek()?;
+        self.index += ch.len_utf8();
+        Some(ch)
+    }
+
+    fn skip_ws(&mut self) {
+        while matches!(self.peek(), Some(' ' | '\n' | '\r' | '\t')) {
+            self.bump();
+        }
+    }
+
+    fn consume(&mut self, expected: &str) -> bool {
+        if self.text[self.index..].starts_with(expected) {
+            self.index += expected.len();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn parse_string(&mut self) -> Option<String> {
+        if self.bump() != Some('"') {
+            return None;
+        }
+        let mut out = String::new();
+        loop {
+            match self.bump()? {
+                '"' => return Some(out),
+                '\\' => match self.bump()? {
+                    '"' => out.push('"'),
+                    '\\' => out.push('\\'),
+                    '/' => out.push('/'),
+                    'n' => out.push('\n'),
+                    'r' => out.push('\r'),
+                    't' => out.push('\t'),
+                    'u' => {
+                        let start = self.index;
+                        for _ in 0..4 {
+                            self.bump()?;
+                        }
+                        let code = u32::from_str_radix(&self.text[start..self.index], 16).ok()?;
+                        out.push(char::from_u32(code).unwrap_or('\u{FFFD}'));
+                    }
+                    other => out.push(other),
+                },
+                ch => out.push(ch),
+            }
+        }
+    }
+
+    fn skip_container(&mut self) -> bool {
+        let Some(open) = self.bump() else {
+            return false;
+        };
+        if open != '{' && open != '[' {
+            return false;
+        }
+        let mut depth = 1;
+        let mut in_string = false;
+        let mut escape = false;
+        while depth > 0 {
+            let Some(ch) = self.bump() else { return false };
+            if in_string {
+                if escape {
+                    escape = false;
+                } else if ch == '\\' {
+                    escape = true;
+                } else if ch == '"' {
+                    in_string = false;
+                }
+                continue;
+            }
+            match ch {
+                '"' => in_string = true,
+                '{' | '[' => depth += 1,
+                '}' | ']' => depth -= 1,
+                _ => {}
+            }
+        }
+        true
+    }
+
+    fn consume_colon(&mut self) -> bool {
+        self.skip_ws();
+        if self.bump() != Some(':') {
+            return false;
+        }
+        self.skip_ws();
+        true
+    }
+
+    fn skip_value(&mut self) -> bool {
+        self.skip_ws();
+        match self.peek() {
+            Some('{' | '[') => self.skip_container(),
+            Some(_) => self.parse_scalar().is_some(),
+            None => false,
+        }
+    }
+
+    fn parse_text(&mut self) -> Option<String> {
+        match self.parse_scalar()? {
+            Scalar::Text(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    fn parse_scalar(&mut self) -> Option<Scalar> {
+        match self.peek()? {
+            '"' => Some(Scalar::Text(self.parse_string()?)),
+            't' if self.consume("true") => Some(Scalar::Bool(true)),
+            'f' if self.consume("false") => Some(Scalar::Bool(false)),
+            'n' if self.consume("null") => Some(Scalar::Empty),
+            '-' | '0'..='9' => {
+                while matches!(self.peek(), Some('-' | '+' | '.' | 'e' | 'E' | '0'..='9')) {
+                    self.bump();
+                }
+                Some(Scalar::Empty)
+            }
+            _ => None,
+        }
+    }
+}
+
+fn header_from_prefix(text: &str) -> Option<SessionHeader> {
+    let mut cursor = JsonCursor { text, index: 0 };
+    cursor.skip_ws();
+    if cursor.bump() != Some('{') {
+        return None;
+    }
+    let mut header = SessionHeader {
+        record_id: String::new(),
+        name: String::new(),
+        cwd: String::new(),
+        closed: false,
+        last_used_at: None,
+        title: None,
+        request_summary: None,
+        agent_command: String::new(),
+        updated_at: None,
+        created_at: None,
+    };
+    loop {
+        cursor.skip_ws();
+        match cursor.peek() {
+            Some('}') | None => break,
+            Some(',') => {
+                cursor.bump();
+                continue;
+            }
+            _ => {}
+        }
+        let key = cursor.parse_string()?;
+        cursor.skip_ws();
+        if cursor.bump() != Some(':') {
+            return None;
+        }
+        cursor.skip_ws();
+        if key == "messages" || key == "acpx" {
+            break;
+        }
+        if matches!(cursor.peek(), Some('{' | '[')) {
+            if !cursor.skip_container() {
+                break;
+            }
+            continue;
+        }
+        let Some(value) = cursor.parse_scalar() else {
+            break;
+        };
+        let text = match value {
+            Scalar::Text(text) => Some(text),
+            Scalar::Bool(value) => {
+                if key == "closed" {
+                    header.closed = value;
+                }
+                None
+            }
+            Scalar::Empty => None,
+        };
+        let Some(text) = text else { continue };
+        match key.as_str() {
+            "acpx_record_id" | "acpxRecordId" => header.record_id = text,
+            "name" | "sessionName" | "session_name" => header.name = text,
+            "cwd" | "absoluteCwd" | "absolute_cwd" => header.cwd = text,
+            "last_used_at" | "lastUsedAt" => header.last_used_at = Some(text),
+            "updated_at" | "updatedAt" => header.updated_at = Some(text),
+            "created_at" | "createdAt" => header.created_at = Some(text),
+            "title" | "summary" if header.title.is_none() => {
+                header.title = Some(text).filter(|title| !title.is_empty());
+            }
+            "requestSummary" | "request_summary" => {
+                header.request_summary = Some(text).filter(|summary| !summary.is_empty());
+            }
+            "agent_command" | "agentCommand" => header.agent_command = text,
+            _ => {}
+        }
+    }
+    if header.record_id.is_empty() {
+        None
+    } else {
+        Some(header)
+    }
+}
+
+/// A loopback HTTP server that is not accepting connections is left out of the launch.
+/// Codex treats a failed MCP handshake as a startup error, which stops the chat.
+fn mcp_endpoint_open(server: &McpServer) -> bool {
+    if server.transport != "http" && server.transport != "sse" {
+        return true;
+    }
+    let Some(addresses) = loopback_endpoints(&server.url) else {
+        return true;
+    };
+    addresses
+        .into_iter()
+        .any(|address| TcpStream::connect_timeout(&address, Duration::from_millis(200)).is_ok())
+}
+
+fn loopback_endpoints(raw: &str) -> Option<Vec<SocketAddr>> {
+    let url = url::Url::parse(raw).ok()?;
+    let host = url.host_str()?.trim_matches(['[', ']']);
+    let port = url.port_or_known_default()?;
+    if host.eq_ignore_ascii_case("localhost") {
+        return Some(vec![
+            SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+            SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
+        ]);
+    }
+    if host == "127.0.0.1" {
+        return Some(vec![SocketAddr::from((Ipv4Addr::LOCALHOST, port))]);
+    }
+    if host.eq_ignore_ascii_case("::1") {
+        return Some(vec![SocketAddr::from((Ipv6Addr::LOCALHOST, port))]);
+    }
+    None
 }
 
 /// Writes enabled MCP servers to `~/.ce-ade/state/mcp/<project>.json` and returns `--mcp-config` args.
 /// Servers in the project's `.ce-ade/mcp.json` replace global servers with the same name.
 /// A project with tasks also gets the generated `tasks` server, and the browser server is always added
 /// so the agent can open editor tabs. Passing the file replaces acpx's own mcpServers for that launch.
+/// A loopback HTTP or SSE server is included only while its port accepts connections.
 fn mcp_args(app: &AppHandle, project: &str) -> Result<Vec<String>, String> {
     let settings = crate::app_settings::app_settings(app)?;
     let mut servers = crate::project_ade::merge_servers(
@@ -525,6 +1089,7 @@ fn mcp_args(app: &AppHandle, project: &str) -> Result<Vec<String>, String> {
         });
         servers.push(browser);
     }
+    servers.retain(mcp_endpoint_open);
     let path = crate::project_ade::mcp_state_path(project);
     if servers.is_empty() {
         if path.is_file() {
@@ -755,6 +1320,109 @@ pub(crate) fn write_session_title(path: &Path, title: Option<&str>) -> Result<()
     std::fs::write(path, bytes).map_err(|error| format!("Could not rename the chat: {error}"))
 }
 
+/// Puts a JSON value on `key` before `messages`, leaving the transcript bytes alone.
+fn put_header_string(text: &str, key: &str, raw_json: &str) -> Option<String> {
+    let mut cursor = JsonCursor { text, index: 0 };
+    cursor.skip_ws();
+    if cursor.bump() != Some('{') {
+        return None;
+    }
+    loop {
+        cursor.skip_ws();
+        match cursor.peek() {
+            Some('}') | None => break,
+            Some(',') => {
+                cursor.bump();
+                continue;
+            }
+            _ => {}
+        }
+        let found = cursor.parse_string()?;
+        if !cursor.consume_colon() {
+            return None;
+        }
+        let value_at = cursor.index;
+        if found == "messages" || found == "acpx" {
+            break;
+        }
+        if !cursor.skip_value() {
+            return None;
+        }
+        if found == key {
+            let mut out = String::with_capacity(text.len() + raw_json.len());
+            out.push_str(&text[..value_at]);
+            out.push_str(raw_json);
+            out.push_str(&text[cursor.index..]);
+            return Some(out);
+        }
+    }
+    let mut cursor = JsonCursor { text, index: 0 };
+    cursor.skip_ws();
+    if cursor.bump() != Some('{') {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len() + key.len() + raw_json.len() + 4);
+    out.push_str(&text[..cursor.index]);
+    out.push('"');
+    out.push_str(key);
+    out.push_str("\":");
+    out.push_str(raw_json);
+    if text[cursor.index..].trim_start().starts_with('}') {
+        out.push_str(&text[cursor.index..]);
+    } else {
+        out.push(',');
+        out.push_str(&text[cursor.index..]);
+    }
+    Some(out)
+}
+
+fn clip_summary(text: &str) -> Option<String> {
+    let clean = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if clean.is_empty() {
+        return None;
+    }
+    const LIMIT: usize = 80;
+    if clean.chars().count() <= LIMIT {
+        return Some(clean);
+    }
+    let clipped: String = clean.chars().take(LIMIT - 1).collect();
+    Some(format!("{}…", clipped.trim_end()))
+}
+
+pub(crate) fn write_session_summary(path: &Path, summary: Option<&str>) -> Result<(), String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|error| format!("Could not read the chat: {error}"))?;
+    let raw = match summary {
+        Some(text) => serde_json::to_string(text)
+            .map_err(|error| format!("Could not update the chat: {error}"))?,
+        None => "null".to_string(),
+    };
+    let updated = put_header_string(&text, "requestSummary", &raw)
+        .ok_or_else(|| "Chat record is not an object.".to_string())?;
+    std::fs::write(path, updated).map_err(|error| format!("Could not update the chat: {error}"))
+}
+
+/// Stores a short summary of the latest request. An empty summary leaves the saved line as it is.
+pub fn set_request_summary(
+    project: &str,
+    agent: &str,
+    name: &str,
+    record_id: &str,
+    summary: &str,
+) -> Result<(), String> {
+    validate_token(agent, "agent")?;
+    validate_token(name, "session name")?;
+    let Some(summary) = clip_summary(summary) else {
+        return Ok(());
+    };
+    let path = session_file(record_id)?;
+    let value = read_session_file(&path)?;
+    if !record_matches(&value, project, name) {
+        return Err("That chat record does not match this project.".into());
+    }
+    write_session_summary(&path, Some(&summary))
+}
+
 /// Sets the title stored on the acpx session record. An empty title clears it.
 pub fn rename_session(
     project: &str,
@@ -782,6 +1450,11 @@ pub fn session_history(
 ) -> Result<Value, String> {
     validate_token(agent, "agent")?;
     validate_token(name, "session name")?;
+    if let Some(record) = saved_record(project, agent, name) {
+        if record.get("messages").and_then(Value::as_array).is_some() {
+            return Ok(transcript_from_record(&record, project, limit));
+        }
+    }
     let mut args = base_args(project, true);
     args.extend([
         agent.to_string(),
@@ -795,7 +1468,410 @@ pub fn session_history(
     if output.code != Some(0) {
         return Err(failure(&output));
     }
-    Ok(parse_json_document(&output.stdout).unwrap_or(Value::Null))
+    let value = parse_json_document(&output.stdout).unwrap_or(Value::Null);
+    Ok(normalize_cli_history(value, project))
+}
+
+/// The newest saved record for this project, agent, and chat name.
+fn saved_record(project: &str, agent: &str, name: &str) -> Option<Value> {
+    let dir = sessions_dir().ok()?;
+    if !dir.is_dir() {
+        return None;
+    }
+    let configured = configured_agent_command(agent);
+    let mut best: Option<(bool, String, PathBuf)> = None;
+    let entries = fs::read_dir(&dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+            continue;
+        };
+        if !valid_record_id(stem) {
+            continue;
+        }
+        let Some(header) = read_session_header(&path) else {
+            continue;
+        };
+        if header.record_id != stem || header.name != name {
+            continue;
+        }
+        if !header.cwd.is_empty() && !same_dir(&header.cwd, project) {
+            continue;
+        }
+        if !owns_session(agent, &header.agent_command, configured.as_deref()) {
+            continue;
+        }
+        let stamp = header
+            .last_used_at
+            .clone()
+            .or(header.updated_at.clone())
+            .or(header.created_at.clone())
+            .unwrap_or_default();
+        let open = !header.closed;
+        let replace = match &best {
+            None => true,
+            Some((best_open, best_stamp, _)) => {
+                open > *best_open || (open == *best_open && stamp > *best_stamp)
+            }
+        };
+        if replace {
+            best = Some((open, stamp, path));
+        }
+    }
+    let (_, _, path) = best?;
+    read_session_file(&path).ok()
+}
+
+/// Turns a saved acpx record into the same parts a live transcript shows.
+pub(crate) fn transcript_from_record(value: &Value, project: &str, limit: u32) -> Value {
+    let Some(messages) = value.get("messages").and_then(Value::as_array) else {
+        return json!({ "entries": [] });
+    };
+    let limit = limit.clamp(1, 500) as usize;
+    let start = messages.len().saturating_sub(limit);
+    let mut entries = Vec::new();
+    for (index, message) in messages.iter().enumerate().skip(start) {
+        append_saved_message(&mut entries, message, project, index);
+    }
+    json!({ "entries": entries })
+}
+
+fn append_saved_message(entries: &mut Vec<Value>, message: &Value, project: &str, index: usize) {
+    let Some(object) = message.as_object() else {
+        return;
+    };
+    if let Some(user) = object.get("User").or_else(|| object.get("user")) {
+        let shown = display_user_text(project, &joined_text(user.get("content")))
+            .trim()
+            .to_string();
+        if shown.is_empty() {
+            return;
+        }
+        let id = user
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("history-user-{index}"));
+        entries.push(json!({ "kind": "user", "id": id, "text": shown }));
+        return;
+    }
+    let Some(agent) = object.get("Agent").or_else(|| object.get("agent")) else {
+        return;
+    };
+    let Some(content) = agent.get("content").and_then(Value::as_array) else {
+        return;
+    };
+    let results = agent.get("tool_results");
+    for (part_index, part) in content.iter().enumerate() {
+        append_saved_part(entries, part, results, index, part_index);
+    }
+}
+
+fn append_saved_part(
+    entries: &mut Vec<Value>,
+    part: &Value,
+    results: Option<&Value>,
+    index: usize,
+    part_index: usize,
+) {
+    let Some(object) = part.as_object() else {
+        return;
+    };
+    if let Some(value) = object.get("Text").or_else(|| object.get("text")) {
+        let text = part_text(value);
+        if text.trim().is_empty() {
+            return;
+        }
+        entries.push(json!({
+            "kind": "message",
+            "id": format!("history-{index}-{part_index}"),
+            "text": text,
+        }));
+        return;
+    }
+    if let Some(value) = object.get("Thinking").or_else(|| object.get("thinking")) {
+        let text = part_text(value).trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        entries.push(json!({
+            "kind": "thought",
+            "id": format!("history-{index}-{part_index}"),
+            "text": text,
+        }));
+        return;
+    }
+    let Some(tool) = object.get("ToolUse").or_else(|| object.get("tool_use")) else {
+        return;
+    };
+    let id = tool
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("history-tool-{index}-{part_index}"));
+    let title = tool
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|name| !name.is_empty())
+        .unwrap_or("Tool call");
+    let input = tool_input(tool);
+    let result = results.and_then(|results| results.get(&id));
+    let failed = result
+        .and_then(|result| result.get("is_error").or_else(|| result.get("isError")))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let output = result.map(tool_output_text).unwrap_or_default();
+    let mut entry = json!({
+        "kind": "tool",
+        "id": id,
+        "title": title,
+        "toolKind": tool_kind(title, &input),
+        "status": if failed { "failed" } else { "completed" },
+    });
+    if input.is_object() || input.is_array() {
+        entry["input"] = input;
+    }
+    if !output.is_empty() {
+        entry["output"] = Value::String(output);
+    }
+    entries.push(entry);
+}
+
+fn tool_input(tool: &Value) -> Value {
+    if let Some(input) = tool
+        .get("input")
+        .filter(|value| value.is_object() || value.is_array())
+    {
+        return input.clone();
+    }
+    tool.get("raw_input")
+        .or_else(|| tool.get("rawInput"))
+        .and_then(Value::as_str)
+        .and_then(|raw| serde_json::from_str(raw).ok())
+        .unwrap_or(Value::Null)
+}
+
+fn tool_kind(name: &str, input: &Value) -> &'static str {
+    let lower = name.to_ascii_lowercase();
+    if lower.starts_with("read") || lower.contains("read_file") || lower.contains("read file") {
+        return "read";
+    }
+    if lower.starts_with("edit") || lower.starts_with("write") || lower.contains("apply_patch") {
+        return "edit";
+    }
+    if lower.starts_with("delete") || lower.starts_with("remove") {
+        return "delete";
+    }
+    if lower.starts_with("move") || lower.starts_with("rename") {
+        return "move";
+    }
+    if lower.starts_with("search")
+        || lower.starts_with("grep")
+        || lower.starts_with("rg ")
+        || lower.starts_with("find")
+    {
+        return "search";
+    }
+    if lower.contains("fetch")
+        || lower.contains("browser")
+        || lower.contains("http")
+        || lower.starts_with("open ")
+        || lower.starts_with("web")
+    {
+        return "fetch";
+    }
+    if input.get("command").is_some() {
+        return "execute";
+    }
+    "other"
+}
+
+fn tool_output_text(result: &Value) -> String {
+    if let Some(text) = result
+        .pointer("/output/formatted_output")
+        .or_else(|| result.pointer("/output/formattedOutput"))
+        .and_then(Value::as_str)
+    {
+        return text.to_string();
+    }
+    if let Some(parts) = result
+        .pointer("/output/result/content")
+        .and_then(Value::as_array)
+    {
+        let text = parts
+            .iter()
+            .filter_map(|part| part.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !text.is_empty() {
+            return text;
+        }
+    }
+    if let Some(text) = result
+        .pointer("/content/Text")
+        .or_else(|| result.pointer("/content/text"))
+        .and_then(Value::as_str)
+    {
+        if let Ok(parsed) = serde_json::from_str::<Value>(text) {
+            if let Some(formatted) = parsed
+                .get("formatted_output")
+                .or_else(|| parsed.get("formattedOutput"))
+                .and_then(Value::as_str)
+            {
+                return formatted.to_string();
+            }
+        }
+        if text.chars().count() <= 8_000 {
+            return text.to_string();
+        }
+    }
+    String::new()
+}
+
+fn joined_text(content: Option<&Value>) -> String {
+    let Some(parts) = content.and_then(Value::as_array) else {
+        return String::new();
+    };
+    let mut text = String::new();
+    for part in parts {
+        let Some(object) = part.as_object() else {
+            continue;
+        };
+        let Some(value) = object.get("Text").or_else(|| object.get("text")) else {
+            continue;
+        };
+        let piece = part_text(value);
+        if piece.is_empty() {
+            continue;
+        }
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&piece);
+    }
+    text
+}
+
+fn part_text(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Object(map) => map
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        _ => String::new(),
+    }
+}
+
+/// The words the user typed. Rules, ignore lines, skills, and mode instructions stay off the bubble.
+fn display_user_text(project: &str, text: &str) -> String {
+    let text = crate::agent_ignore::unwrap_prompt(text);
+    let rules = crate::agent_rules::read_rules(Path::new(project));
+    let text = crate::agent_rules::unwrap_prompt(text, &rules);
+    strip_standing(&text).trim().to_string()
+}
+
+/// Leads from `skillsPrompt` and the work-mode directives in `agent-work-modes.ts`.
+const SKILL_LEADS: &[&str] = &[
+    "Skills and information from the user. Use them when they apply.\n\n",
+    "The user invoked these skills for this message. Follow them.\n\n",
+];
+const DIRECTIVES: &[&str] = &[
+    "Do not edit files or run commands that change anything. Research the codebase, ask any questions you need, then reply with a concrete implementation plan: the files to change, the steps, and the risks. Stop after the plan.",
+    "Answer from the codebase. Read and search only. Do not edit files, do not run commands that change anything, and do not write a patch unless asked.",
+    "Debug this. State a few hypotheses, add the smallest logging or checks that can distinguish them, and say what to reproduce. After there is runtime evidence, make a targeted fix and remove the temporary instrumentation. Do not guess a fix first.",
+    "Split this into independent workstreams. Do them one at a time in this session, in an order that avoids conflicts. For each workstream, say what it owns, do that work, then move on. Do not start a second agent process.",
+];
+
+fn strip_standing(text: &str) -> &str {
+    let mut rest = text;
+    loop {
+        let next = strip_one_skill_group(rest).or_else(|| strip_one_directive(rest));
+        let Some(next) = next else {
+            break;
+        };
+        if next == rest {
+            break;
+        }
+        rest = next;
+    }
+    if rest.trim().is_empty() { text } else { rest }
+}
+
+fn strip_one_skill_group(text: &str) -> Option<&str> {
+    let lead = SKILL_LEADS.iter().find(|lead| text.starts_with(**lead))?;
+    let mut cursor = &text[lead.len()..];
+    if !cursor.starts_with("### ") {
+        return None;
+    }
+    loop {
+        if !cursor.starts_with("### ") {
+            return Some(cursor);
+        }
+        let index = cursor.find("\n\n")?;
+        let next = &cursor[index + 2..];
+        if next.starts_with("### ") {
+            cursor = next;
+            continue;
+        }
+        return Some(next);
+    }
+}
+
+fn strip_one_directive(text: &str) -> Option<&str> {
+    let directive = DIRECTIVES
+        .iter()
+        .find(|directive| text.starts_with(**directive))?;
+    let rest = &text[directive.len()..];
+    Some(rest.strip_prefix("\n\n").unwrap_or(rest))
+}
+
+fn normalize_cli_history(value: Value, project: &str) -> Value {
+    let Some(entries) = value.get("entries").and_then(Value::as_array) else {
+        return json!({ "entries": [] });
+    };
+    let mapped = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(index, entry)| {
+            let role = entry.get("role").and_then(Value::as_str).unwrap_or("agent");
+            let text = entry
+                .get("textPreview")
+                .or_else(|| entry.get("text"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if text.is_empty() {
+                return None;
+            }
+            let user = role.eq_ignore_ascii_case("user");
+            let shown = if user {
+                display_user_text(project, text)
+            } else {
+                text.trim().to_string()
+            };
+            if shown.is_empty() {
+                return None;
+            }
+            let id = entry
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("history-{index}"));
+            Some(json!({
+                "kind": if user { "user" } else { "message" },
+                "id": id,
+                "text": shown,
+            }))
+        })
+        .collect::<Vec<_>>();
+    json!({ "entries": mapped })
 }
 
 fn control(
@@ -857,7 +1933,7 @@ pub fn status(
     args.push("status".into());
     args.push("-s".into());
     args.push(session.to_string());
-    let output = run(project, &args)?;
+    let output = run_quiet(project, &args)?;
     let value =
         parse_json_document(&output.stdout).unwrap_or_else(|| Value::String(output.stdout.clone()));
     if let Some(status) = process_status_from(&value) {
@@ -1062,14 +2138,6 @@ pub(crate) fn prompt_args(
         args.push("--model".into());
         args.push(model.trim().to_string());
     }
-    if let Some(thinking) = request
-        .thinking
-        .as_deref()
-        .filter(|thinking| !thinking.trim().is_empty())
-    {
-        args.push("--config-option".into());
-        args.push(format!("reasoning_effort={}", thinking.trim()));
-    }
     if request.timeout_secs > 0 {
         args.push("--timeout".into());
         args.push(request.timeout_secs.to_string());
@@ -1130,12 +2198,522 @@ fn content_text(content: &Value) -> Option<String> {
     }
 }
 
+struct AdvertisedConfig {
+    id: String,
+    current: Option<String>,
+    values: Vec<String>,
+}
+
+enum ObjectStep {
+    End,
+    Key(String),
+}
+
+/// Saved `acpx.config_options` for this chat, when the record publishes a catalog.
+/// `None` means there is no matching record yet, or the catalog has not been written.
+fn advertised_config(project: &str, agent: &str, name: &str) -> Option<Vec<AdvertisedConfig>> {
+    let dir = sessions_dir().ok()?;
+    if !dir.is_dir() {
+        return None;
+    }
+    let configured = configured_agent_command(agent);
+    let entries = std::fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+            continue;
+        };
+        if !valid_record_id(stem) {
+            continue;
+        }
+        let Some(header) = read_session_header(&path) else {
+            continue;
+        };
+        if header.record_id != stem || header.closed || header.name != name {
+            continue;
+        }
+        if !header.cwd.is_empty() && !same_dir(&header.cwd, project) {
+            continue;
+        }
+        if !owns_session(agent, &header.agent_command, configured.as_deref()) {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        return config_options_from_record(&text);
+    }
+    None
+}
+
+fn config_options_from_record(text: &str) -> Option<Vec<AdvertisedConfig>> {
+    let mut cursor = JsonCursor { text, index: 0 };
+    cursor.skip_ws();
+    if cursor.bump() != Some('{') {
+        return None;
+    }
+    loop {
+        match next_object_key(&mut cursor)? {
+            ObjectStep::End => return None,
+            ObjectStep::Key(key) => {
+                if !cursor.consume_colon() {
+                    return None;
+                }
+                if key == "acpx" {
+                    return config_options_in_acpx(&mut cursor);
+                }
+                if !cursor.skip_value() {
+                    return None;
+                }
+            }
+        }
+    }
+}
+
+fn config_options_in_acpx(cursor: &mut JsonCursor<'_>) -> Option<Vec<AdvertisedConfig>> {
+    cursor.skip_ws();
+    if cursor.bump() != Some('{') {
+        return None;
+    }
+    loop {
+        match next_object_key(cursor)? {
+            ObjectStep::End => return None,
+            ObjectStep::Key(key) => {
+                if !cursor.consume_colon() {
+                    return None;
+                }
+                if key == "config_options" || key == "configOptions" {
+                    return parse_config_options(cursor);
+                }
+                if !cursor.skip_value() {
+                    return None;
+                }
+            }
+        }
+    }
+}
+
+fn parse_config_options(cursor: &mut JsonCursor<'_>) -> Option<Vec<AdvertisedConfig>> {
+    cursor.skip_ws();
+    if cursor.bump() != Some('[') {
+        return None;
+    }
+    let mut options = Vec::new();
+    loop {
+        cursor.skip_ws();
+        match cursor.peek() {
+            Some(']') => {
+                cursor.bump();
+                return Some(options);
+            }
+            Some(',') => {
+                cursor.bump();
+            }
+            Some('{') => options.push(parse_config_option(cursor)?),
+            _ => return None,
+        }
+    }
+}
+
+fn parse_config_option(cursor: &mut JsonCursor<'_>) -> Option<AdvertisedConfig> {
+    cursor.skip_ws();
+    if cursor.bump() != Some('{') {
+        return None;
+    }
+    let mut option = AdvertisedConfig {
+        id: String::new(),
+        current: None,
+        values: Vec::new(),
+    };
+    loop {
+        match next_object_key(cursor)? {
+            ObjectStep::End => return Some(option),
+            ObjectStep::Key(key) => {
+                if !cursor.consume_colon() {
+                    return None;
+                }
+                match key.as_str() {
+                    "id" => option.id = cursor.parse_text()?,
+                    "currentValue" | "current_value" => {
+                        option.current = cursor.parse_text();
+                    }
+                    "options" => option.values = parse_choice_values(cursor)?,
+                    _ => {
+                        if !cursor.skip_value() {
+                            return None;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn parse_choice_values(cursor: &mut JsonCursor<'_>) -> Option<Vec<String>> {
+    cursor.skip_ws();
+    if cursor.bump() != Some('[') {
+        return None;
+    }
+    let mut values = Vec::new();
+    loop {
+        cursor.skip_ws();
+        match cursor.peek() {
+            Some(']') => {
+                cursor.bump();
+                return Some(values);
+            }
+            Some(',') => {
+                cursor.bump();
+            }
+            Some('{') => {
+                if let Some(value) = parse_choice_value(cursor)? {
+                    values.push(value);
+                }
+            }
+            _ => return None,
+        }
+    }
+}
+
+fn parse_choice_value(cursor: &mut JsonCursor<'_>) -> Option<Option<String>> {
+    cursor.skip_ws();
+    if cursor.bump() != Some('{') {
+        return None;
+    }
+    let mut value = None;
+    loop {
+        match next_object_key(cursor)? {
+            ObjectStep::End => return Some(value),
+            ObjectStep::Key(key) => {
+                if !cursor.consume_colon() {
+                    return None;
+                }
+                if key == "value" {
+                    value = cursor.parse_text();
+                } else if !cursor.skip_value() {
+                    return None;
+                }
+            }
+        }
+    }
+}
+
+fn next_object_key(cursor: &mut JsonCursor<'_>) -> Option<ObjectStep> {
+    loop {
+        cursor.skip_ws();
+        match cursor.peek() {
+            Some('}') => {
+                cursor.bump();
+                return Some(ObjectStep::End);
+            }
+            None => return None,
+            Some(',') => {
+                cursor.bump();
+            }
+            Some('"') => return Some(ObjectStep::Key(cursor.parse_string()?)),
+            _ => return None,
+        }
+    }
+}
+
+/// Codex only accepts `session/set_config_option` for ids it advertised. gpt-6.1-terra
+/// publishes mode, collaboration mode, and model, and rejects `reasoning_effort` with
+/// JSON-RPC -32602. Sending that call fails the turn before the prompt.
+fn reasoning_change_needed(level: &str, options: &[AdvertisedConfig]) -> bool {
+    let Some(option) = options
+        .iter()
+        .find(|option| option.id == "reasoning_effort" || option.id == "thought_level")
+    else {
+        return false;
+    };
+    if option.current.as_deref() == Some(level) {
+        return false;
+    }
+    option.values.is_empty() || option.values.iter().any(|value| value == level)
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AdvertisedModel {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionModelCatalog {
+    pub agent: String,
+    pub session: String,
+    pub cwd: String,
+    pub models: Vec<AdvertisedModel>,
+}
+
+/// Models each saved chat's agent advertised. Newest sessions come first.
+/// A chat whose record has no `available_models` is omitted.
+pub fn advertised_session_models(agents: &[String]) -> Vec<SessionModelCatalog> {
+    let Ok(dir) = sessions_dir() else {
+        return Vec::new();
+    };
+    if !dir.is_dir() {
+        return Vec::new();
+    }
+    let configured: Vec<Option<String>> = agents
+        .iter()
+        .map(|agent| configured_agent_command(agent))
+        .collect();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+            continue;
+        };
+        if !valid_record_id(stem) {
+            continue;
+        }
+        let Some(header) = read_session_header(&path) else {
+            continue;
+        };
+        if header.record_id != stem || header.closed || header.name.is_empty() {
+            continue;
+        }
+        let Some(index) = matching_agent(&header.agent_command, agents, &configured) else {
+            continue;
+        };
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Some(models) = advertised_models_from_record(&text) else {
+            continue;
+        };
+        let stamp = header
+            .last_used_at
+            .or(header.updated_at)
+            .or(header.created_at)
+            .unwrap_or_default();
+        found.push((
+            stamp,
+            SessionModelCatalog {
+                agent: agents[index].clone(),
+                session: header.name,
+                cwd: header.cwd,
+                models,
+            },
+        ));
+    }
+    found.sort_by(|left, right| {
+        right
+            .0
+            .cmp(&left.0)
+            .then_with(|| left.1.session.cmp(&right.1.session))
+    });
+    found.into_iter().map(|(_, catalog)| catalog).collect()
+}
+
+fn matching_agent(
+    command: &str,
+    agents: &[String],
+    configured: &[Option<String>],
+) -> Option<usize> {
+    let mut best = None;
+    for (index, agent) in agents.iter().enumerate() {
+        let configured = configured.get(index).and_then(|item| item.as_deref());
+        if !owns_session(agent, command, configured) {
+            continue;
+        }
+        let replace = best
+            .map(|current: usize| agent.len() > agents[current].len())
+            .unwrap_or(true);
+        if replace {
+            best = Some(index);
+        }
+    }
+    best
+}
+
+fn advertised_models_from_record(text: &str) -> Option<Vec<AdvertisedModel>> {
+    let mut cursor = JsonCursor { text, index: 0 };
+    cursor.skip_ws();
+    if cursor.bump() != Some('{') {
+        return None;
+    }
+    loop {
+        match next_object_key(&mut cursor)? {
+            ObjectStep::End => return None,
+            ObjectStep::Key(key) => {
+                if !cursor.consume_colon() {
+                    return None;
+                }
+                if key == "acpx" {
+                    return advertised_models_in_acpx(&mut cursor);
+                }
+                if !cursor.skip_value() {
+                    return None;
+                }
+            }
+        }
+    }
+}
+
+fn advertised_models_in_acpx(cursor: &mut JsonCursor<'_>) -> Option<Vec<AdvertisedModel>> {
+    cursor.skip_ws();
+    if cursor.bump() != Some('{') {
+        return None;
+    }
+    let mut ids = None;
+    let mut names = Vec::new();
+    loop {
+        match next_object_key(cursor)? {
+            ObjectStep::End => break,
+            ObjectStep::Key(key) => {
+                if !cursor.consume_colon() {
+                    return None;
+                }
+                match key.as_str() {
+                    "available_models" | "availableModels" => {
+                        ids = Some(parse_string_array(cursor)?)
+                    }
+                    "available_model_names" | "availableModelNames" => {
+                        names = parse_string_map(cursor)?;
+                    }
+                    _ => {
+                        if !cursor.skip_value() {
+                            return None;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let ids = ids?;
+    Some(
+        ids.into_iter()
+            .filter(|id| !id.is_empty())
+            .map(|id| {
+                let name = names
+                    .iter()
+                    .find(|(key, _)| key == &id)
+                    .map(|(_, name)| name.clone())
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or_else(|| id.clone());
+                AdvertisedModel { id, name }
+            })
+            .collect(),
+    )
+}
+
+fn parse_string_array(cursor: &mut JsonCursor<'_>) -> Option<Vec<String>> {
+    cursor.skip_ws();
+    if cursor.bump() != Some('[') {
+        return None;
+    }
+    let mut values = Vec::new();
+    loop {
+        cursor.skip_ws();
+        match cursor.peek() {
+            Some(']') => {
+                cursor.bump();
+                return Some(values);
+            }
+            Some(',') => {
+                cursor.bump();
+            }
+            Some('"') => values.push(cursor.parse_string()?),
+            _ => return None,
+        }
+    }
+}
+
+fn parse_string_map(cursor: &mut JsonCursor<'_>) -> Option<Vec<(String, String)>> {
+    cursor.skip_ws();
+    if cursor.bump() != Some('{') {
+        return None;
+    }
+    let mut pairs = Vec::new();
+    loop {
+        match next_object_key(cursor)? {
+            ObjectStep::End => return Some(pairs),
+            ObjectStep::Key(key) => {
+                if !cursor.consume_colon() {
+                    return None;
+                }
+                if let Some(value) = cursor.parse_text() {
+                    pairs.push((key, value));
+                } else if !cursor.skip_value() {
+                    return None;
+                }
+            }
+        }
+    }
+}
+
+fn rejected_config_option(output: &Output) -> bool {
+    let text = format!("{}\n{}", output.stdout, output.stderr);
+    text.contains("Invalid params") || text.contains("-32602")
+}
+
+/// `acpx prompt` rejects `--config-option` (exit 2). Persistent sessions take reasoning
+/// through `set reasoning_effort`. A missing session is exit 4; the prompt reports that
+/// and the caller creates the session before retrying.
+fn thinking_args(request: &PromptRequest, mcp: &[String]) -> Option<Vec<String>> {
+    let level = request
+        .thinking
+        .as_deref()
+        .map(str::trim)
+        .filter(|level| !level.is_empty())?;
+    let mut args = base_args(&request.project, true);
+    args.extend(mcp.iter().cloned());
+    args.extend([
+        request.agent.clone(),
+        "set".into(),
+        "reasoning_effort".into(),
+        level.to_string(),
+        "-s".into(),
+        request.session.clone(),
+    ]);
+    Some(args)
+}
+
+fn apply_thinking(app: &AppHandle, request: &PromptRequest) -> Result<(), String> {
+    let Some(level) = request
+        .thinking
+        .as_deref()
+        .map(str::trim)
+        .filter(|level| !level.is_empty())
+    else {
+        return Ok(());
+    };
+    validate_token(level, "thinking level")?;
+    if let Some(options) = advertised_config(&request.project, &request.agent, &request.session) {
+        if !reasoning_change_needed(level, &options) {
+            return Ok(());
+        }
+    }
+    let Some(args) = thinking_args(request, &mcp_args(app, &request.project)?) else {
+        return Ok(());
+    };
+    let output = run(&request.project, &args)?;
+    if matches!(output.code, Some(0) | Some(4)) || rejected_config_option(&output) {
+        return Ok(());
+    }
+    Err(failure(&output))
+}
+
 fn run_turn(
     app: &AppHandle,
     request: &PromptRequest,
     record_id: Option<&str>,
     quiet: bool,
 ) -> Result<(Attempt, String), String> {
+    apply_thinking(app, request)?;
     let runner = acpx()?;
     let (permission, policy_file) = permission_args(request)?;
     let mcp = mcp_args(app, &request.project)?;
@@ -1143,6 +2721,18 @@ fn run_turn(
     let mut argv = vec![runner.program.display().to_string()];
     argv.extend(runner.prefix.iter().cloned());
     argv.extend(args.iter().cloned());
+    emit_log(
+        &request.turn_id,
+        "sent",
+        format_command(&runner.program, &runner.prefix, &args),
+    );
+    if !request.prompt.is_empty() {
+        emit_log(
+            &request.turn_id,
+            "sent",
+            format!("stdin\n{}", clip_payload(&request.prompt)),
+        );
+    }
 
     let mut command = Command::new(&runner.program);
     command
@@ -1153,9 +2743,14 @@ fn run_turn(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     hide_window(&mut command);
-    let mut child = command
-        .spawn()
-        .map_err(|error| format!("Could not run acpx: {error}"))?;
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            let message = format!("Could not run acpx: {error}");
+            emit_log(&request.turn_id, "ce-ade", message.clone());
+            return Err(message);
+        }
+    };
     let mut stdin = child.stdin.take();
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
@@ -1176,23 +2771,12 @@ fn run_turn(
         });
     }
 
-    let err_app = app.clone();
     let err_turn = request.turn_id.clone();
-    let err_quiet = quiet;
     let err_thread = std::thread::spawn(move || {
         let mut collected = String::new();
         if let Some(stderr) = stderr {
             for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                if !err_quiet {
-                    let _ = err_app.emit(
-                        "agent-log",
-                        AgentLog {
-                            turn_id: &err_turn,
-                            stream: "stderr",
-                            line: line.clone(),
-                        },
-                    );
-                }
+                emit_log(&err_turn, "stderr", line.clone());
                 if collected.len() < STDERR_LIMIT {
                     collected.push_str(&line);
                     collected.push('\n');
@@ -1244,18 +2828,7 @@ fn run_turn(
                         );
                     }
                 }
-                Err(_) => {
-                    if !quiet {
-                        let _ = app.emit(
-                            "agent-log",
-                            AgentLog {
-                                turn_id: &request.turn_id,
-                                stream: "stdout",
-                                line: line.clone(),
-                            },
-                        );
-                    }
-                }
+                Err(_) => emit_log(&request.turn_id, "stdout", line.clone()),
             }
         }
     }
@@ -1274,7 +2847,29 @@ fn run_turn(
     if let Some(path) = policy_file {
         let _ = std::fs::remove_file(path);
     }
-    let status = status.map_err(|error| format!("acpx failed: {error}"))?;
+    let status = status.map_err(|error| {
+        let message = format!("acpx failed: {error}");
+        emit_log(&request.turn_id, "ce-ade", message.clone());
+        message
+    })?;
+    if quiet {
+        let text = reply.trim();
+        if !text.is_empty() {
+            emit_log(
+                &request.turn_id,
+                "ce-ade",
+                format!("← {}", clip_payload(text)),
+            );
+        }
+    }
+    emit_log(
+        &request.turn_id,
+        "ce-ade",
+        match status.code() {
+            Some(code) => format!("← exit {code}"),
+            None => "← stopped".into(),
+        },
+    );
     Ok((
         Attempt {
             code: status.code(),
@@ -1811,12 +3406,97 @@ pub(crate) fn sync_config_file(path: &Path, custom: &[CustomAgent]) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::{
-        AgentProcessState, PromptRequest, TurnStatus, error_message, find_record_id,
-        permission_args, prompt_args, session_from, status_for, sync_config_file,
+        AgentProcessState, PromptRequest, TurnStatus, advertised_models_from_record,
+        config_options_from_record, error_message, find_record_id, header_from_prefix,
+        local_sessions, owns_session, permission_args, prompt_args, reasoning_change_needed,
+        session_from, status_for, sync_config_file, thinking_args, write_session_summary,
         write_session_title,
     };
     use crate::app_settings::{CustomAgent, McpPair, McpServer};
     use serde_json::{Value, json};
+
+    #[test]
+    fn saved_messages_reopen_with_the_typed_text_and_live_parts() {
+        let record = json!({
+            "messages": [
+                {"User": {"id": "u1", "content": [{"Text": "Follow these project rules from .ce-ade on every turn.\n\n--- rules.md ---\n# Rules\r\n\r\nThe agent follows these rules on every turn in this project.\r\n\r\n-\n\n\nOpen the browser"}]}},
+                {"Agent": {
+                    "content": [
+                        {"Text": "I'll open it."},
+                        {"Thinking": {"text": "\n\n**Checking**", "signature": null}},
+                        {"ToolUse": {"id": "exec-1", "name": "git status --short", "input": {"command": "git status --short"}}}
+                    ],
+                    "tool_results": {
+                        "exec-1": {"is_error": false, "output": {"formatted_output": "ok\n", "exit_code": 0}}
+                    }
+                }},
+                {"User": {"id": "u2", "content": [{"Text": "Agent test"}]}},
+                {"Agent": {
+                    "content": [
+                        {"ToolUse": {"id": "browser-1", "name": "mcp.ce-ade-browser.open_browser", "input": {"server": "ce-ade-browser"}}},
+                        {"ToolUse": {"id": "bad-1", "name": "git status --short", "input": {"command": "git status --short"}}}
+                    ],
+                    "tool_results": {
+                        "browser-1": {"is_error": false, "output": {"result": {"content": [{"type": "text", "text": "opened"}]}}},
+                        "bad-1": {"is_error": true, "output": {"formatted_output": "denied", "exit_code": 1}}
+                    }
+                }}
+            ]
+        });
+        let value = super::transcript_from_record(&record, "C:/missing-project", 40);
+        let entries = value["entries"].as_array().unwrap();
+        assert_eq!(entries[0]["text"], "Open the browser");
+        assert_eq!(entries[0]["kind"], "user");
+        assert_eq!(entries[1]["kind"], "message");
+        assert_eq!(entries[1]["text"], "I'll open it.");
+        assert_eq!(entries[2]["kind"], "thought");
+        assert_eq!(entries[2]["text"], "**Checking**");
+        assert_eq!(entries[3]["kind"], "tool");
+        assert_eq!(entries[3]["toolKind"], "execute");
+        assert_eq!(entries[3]["status"], "completed");
+        assert_eq!(entries[3]["output"], "ok\n");
+        assert_eq!(entries[4]["text"], "Agent test");
+        assert_eq!(entries[5]["toolKind"], "fetch");
+        assert_eq!(entries[5]["output"], "opened");
+        assert_eq!(entries[6]["status"], "failed");
+
+        let newest = super::transcript_from_record(&record, "C:/missing-project", 1);
+        let only = newest["entries"].as_array().unwrap();
+        assert_eq!(only[0]["toolKind"], "fetch");
+        assert_eq!(only.last().unwrap()["status"], "failed");
+
+        let wrapped = "Paths matched by .ce-ade/.agentignore are blocked. Do not read, search, list, edit, or run commands that reveal them.\nsecrets/\n\nAnswer from the codebase. Read and search only. Do not edit files, do not run commands that change anything, and do not write a patch unless asked.\n\nWhat does this do?";
+        assert_eq!(super::display_user_text("C:/missing-project", wrapped), "What does this do?");
+        assert_eq!(
+            super::display_user_text(
+                "C:/missing-project",
+                "Skills and information from the user. Use them when they apply.\n\n### Style\nPrefer small diffs.\n\nfix the bug"
+            ),
+            "fix the bug"
+        );
+    }
+
+    #[test]
+    fn sent_commands_are_quoted_and_image_bytes_are_redacted() {
+        let line = super::format_command(
+            std::path::Path::new("C:/Program Files/acpx.exe"),
+            &["-y".into(), "acpx@latest".into()],
+            &[
+                "--cwd".into(),
+                "C:/My Repo".into(),
+                "codex".into(),
+                "prompt".into(),
+            ],
+        );
+        assert_eq!(
+            line,
+            "→ \"C:/Program Files/acpx.exe\" -y acpx@latest --cwd \"C:/My Repo\" codex prompt"
+        );
+        let payload = format!("{{\"type\":\"image\",\"data\":\"{}\"}}", "a".repeat(200));
+        let clipped = super::clip_payload(&payload);
+        assert!(clipped.contains("<200 base64 chars>"));
+        assert!(!clipped.contains(&"a".repeat(200)));
+    }
 
     fn request() -> PromptRequest {
         PromptRequest {
@@ -1891,6 +3571,99 @@ mod tests {
             AgentProcessState::NoSession
         );
         assert!(super::process_status_from(&json!({"action":"status_snapshot"})).is_none());
+    }
+
+    #[test]
+    fn reasoning_effort_is_not_a_prompt_flag() {
+        let mut request = request();
+        request.thinking = Some("medium".into());
+        let (permission, _) = permission_args(&request).unwrap();
+        let args = prompt_args(&request, request.record_id.as_deref(), &permission, &[]);
+        assert!(
+            !args
+                .iter()
+                .any(|arg| arg == "--config-option" || arg.contains("reasoning_effort"))
+        );
+        assert_eq!(
+            thinking_args(&request, &["--mcp-config".into(), "C:/mcp.json".into()]).unwrap(),
+            [
+                "--cwd",
+                "/repo",
+                "--format",
+                "json",
+                "--json-strict",
+                "--mcp-config",
+                "C:/mcp.json",
+                "codex",
+                "set",
+                "reasoning_effort",
+                "medium",
+                "-s",
+                "main",
+            ]
+        );
+    }
+
+    #[test]
+    fn reasoning_is_set_only_when_the_session_advertises_that_value() {
+        let record = r#"{
+            "name": "chat",
+            "messages": [{"text": "ignored"}],
+            "acpx": {
+                "current_model_id": "gpt-6.1-terra",
+                "config_options": [
+                    {"id": "mode", "currentValue": "agent", "options": [{"value": "agent"}]},
+                    {"id": "model", "currentValue": "gpt-6.1-terra", "options": [{"value": "gpt-6.1-terra"}]}
+                ]
+            }
+        }"#;
+        let terra = config_options_from_record(record).unwrap();
+        assert!(!reasoning_change_needed("medium", &terra));
+
+        let astra = r#"{
+            "messages": [],
+            "acpx": {
+                "configOptions": [
+                    {
+                        "id": "reasoning_effort",
+                        "currentValue": "medium",
+                        "options": [
+                            {"value": "low", "name": "Low"},
+                            {"value": "medium", "name": "Medium"},
+                            {"value": "high", "name": "High"}
+                        ]
+                    }
+                ]
+            }
+        }"#;
+        let offered = config_options_from_record(astra).unwrap();
+        assert!(!reasoning_change_needed("medium", &offered));
+        assert!(reasoning_change_needed("high", &offered));
+        assert!(!reasoning_change_needed("none", &offered));
+        assert!(config_options_from_record(r#"{"messages":[]}"#).is_none());
+    }
+
+    #[test]
+    fn advertised_models_come_from_the_session_catalog() {
+        let record = r#"{
+            "messages": [{"text": "ignored"}],
+            "acpx": {
+                "current_model_id": "gpt-6.1-terra",
+                "available_models": ["gpt-6.1-terra", "gpt-6-astra"],
+                "available_model_names": {"gpt-6.1-terra": "6.1 Terra", "gpt-6-astra": "6 Astra"}
+            }
+        }"#;
+        let models = advertised_models_from_record(record).unwrap();
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].id, "gpt-6.1-terra");
+        assert_eq!(models[0].name, "6.1 Terra");
+        assert_eq!(models[1].name, "6 Astra");
+        assert!(
+            advertised_models_from_record(
+                r#"{"messages":[],"acpx":{"current_model_id":"gpt-6.1-terra"}}"#
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -1975,6 +3748,45 @@ mod tests {
     }
 
     #[test]
+    fn a_down_loopback_mcp_server_is_left_out() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let open_port = listener.local_addr().unwrap().port();
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_port = closed.local_addr().unwrap().port();
+        drop(closed);
+
+        let down = McpServer {
+            name: "ce-browser".into(),
+            transport: "http".into(),
+            url: format!("http://127.0.0.1:{closed_port}/mcp"),
+            ..McpServer::default()
+        };
+        let up = McpServer {
+            name: "ce-browser".into(),
+            transport: "http".into(),
+            url: format!("http://127.0.0.1:{open_port}/mcp"),
+            ..McpServer::default()
+        };
+        let remote = McpServer {
+            name: "remote".into(),
+            transport: "http".into(),
+            url: "https://example.com/mcp".into(),
+            ..McpServer::default()
+        };
+        let local = McpServer {
+            name: "tasks".into(),
+            command: "node".into(),
+            ..McpServer::default()
+        };
+
+        assert!(!super::mcp_endpoint_open(&down));
+        assert!(super::mcp_endpoint_open(&up));
+        assert!(super::mcp_endpoint_open(&remote));
+        assert!(super::mcp_endpoint_open(&local));
+        drop(listener);
+    }
+
+    #[test]
     fn a_policy_override_is_written_to_a_file() {
         let mut request = request();
         request.policy_override = Some(r#"{"autoApprove":["edit"]}"#.into());
@@ -2009,6 +3821,71 @@ mod tests {
         assert_eq!(parsed[3]["result"]["stopReason"], "end_turn");
         let failed = json!({"jsonrpc":"2.0","id":"req-1","error":{"code":-32603,"message":"Internal error","data":{"details":"quota exceeded"}}});
         assert_eq!(error_message(&failed).as_deref(), Some("quota exceeded"));
+    }
+
+    #[test]
+    fn local_session_headers_skip_the_transcript_and_match_the_agent() {
+        let text = r#"{"acpx_record_id":"abc","agent_command":"npx -y --package=@agentclientprotocol/codex-acp@^1.1.5 -- codex-acp","cwd":"C:\\work\\ce-ade","name":"chat-1","created_at":"2026-01-01T00:00:00Z","last_used_at":"2026-02-01T00:00:00Z","closed":false,"title":"Docs","messages": INVALID,"acpx":{"available_commands":[]}}"#;
+        let header = header_from_prefix(text).unwrap();
+        assert_eq!(header.record_id, "abc");
+        assert_eq!(header.name, "chat-1");
+        assert_eq!(header.cwd, "C:\\work\\ce-ade");
+        assert_eq!(header.last_used_at.as_deref(), Some("2026-02-01T00:00:00Z"));
+        assert_eq!(header.title.as_deref(), Some("Docs"));
+        assert!(!header.closed);
+        assert!(owns_session("codex", &header.agent_command, None));
+        assert!(!owns_session("claude", &header.agent_command, None));
+        assert!(owns_session("pi", "npx --package=pi-acp -- pi-acp", None));
+        assert!(!owns_session(
+            "pi",
+            "npx -y --package=opencode-ai -- opencode acp",
+            None
+        ));
+        assert!(owns_session(
+            "helper",
+            "node C:\\bots\\run.js",
+            Some("node C:\\bots\\run.js")
+        ));
+
+        let dir = std::env::temp_dir().join(format!(
+            "ce-ade-sessions-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("abc.json"), text).unwrap();
+        std::fs::write(
+            dir.join("def.json"),
+            r#"{"acpx_record_id":"def","agent_command":"claude-agent-acp","cwd":"C:\\work\\ce-ade","name":"chat-2","closed":false,"title":"Other"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("old.json"),
+            r#"{"acpx_record_id":"old","agent_command":"codex-acp","cwd":"C:\\work\\ce-ade","name":"chat-old","closed":true}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("git.json"),
+            r#"{"acpx_record_id":"git","agent_command":"codex-acp","cwd":"C:\\work\\ce-ade","name":"ce-ade-git","closed":false}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("copy.json"),
+            r#"{"acpx_record_id":"abc","agent_command":"codex-acp","cwd":"C:\\work\\ce-ade","name":"copy","closed":false}"#,
+        )
+        .unwrap();
+        let found = local_sessions(&dir, "C:/work/ce-ade", "codex", None).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].record_id, "abc");
+        assert_eq!(found[0].title.as_deref(), Some("Docs"));
+        assert!(
+            local_sessions(&dir, "C:/elsewhere", "codex", None)
+                .unwrap()
+                .is_empty()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2079,6 +3956,53 @@ mod tests {
         write_session_title(&path, None).unwrap();
         let value: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert!(value["title"].is_null());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn request_summary_stays_ahead_of_the_transcript_and_updates() {
+        let dir = std::env::temp_dir().join(format!(
+            "ce-ade-session-summary-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("abc.json");
+        std::fs::write(
+            &path,
+            r#"{"acpx_record_id":"abc","name":"main","cwd":"C:/p","title":"Docs","messages":[{"text":"long transcript"}],"kept":1}"#,
+        )
+        .unwrap();
+        write_session_summary(&path, Some("Fix the tree label")).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let header = header_from_prefix(&text).unwrap();
+        assert_eq!(
+            header.request_summary.as_deref(),
+            Some("Fix the tree label")
+        );
+        assert_eq!(header.title.as_deref(), Some("Docs"));
+        let value: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(value["requestSummary"], "Fix the tree label");
+        assert_eq!(value["title"], "Docs");
+        assert_eq!(value["kept"], 1);
+        assert_eq!(value["messages"][0]["text"], "long transcript");
+        assert!(text.find("requestSummary").unwrap() < text.find("messages").unwrap());
+
+        write_session_summary(&path, Some("Update the chat summary")).unwrap();
+        let header = header_from_prefix(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            header.request_summary.as_deref(),
+            Some("Update the chat summary")
+        );
+        assert_eq!(header.title.as_deref(), Some("Docs"));
+
+        let older = header_from_prefix(
+            r#"{"acpx_record_id":"abc","name":"chat","title":"Docs","messages":[]}"#,
+        )
+        .unwrap();
+        assert!(older.request_summary.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
