@@ -97,7 +97,7 @@ fn node_command() -> Option<String> {
 }
 
 fn state_dir() -> PathBuf {
-    app_settings::default_settings_folder().join("state")
+    app_settings::state_folder()
 }
 
 fn bridge_file() -> PathBuf {

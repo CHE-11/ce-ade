@@ -4,6 +4,8 @@ use std::hash::{Hash, Hasher};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+#[cfg(debug_assertions)]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
@@ -27,6 +29,14 @@ const CURSOR_STYLES: &[&str] = &["line", "block", "underline"];
 const DEFAULT_VERBOSITY: &str = "quick";
 const DEFAULT_THINKING: &str = "low";
 const DEFAULT_ZOOM: u32 = 100;
+const DEFAULT_PROJECTS_ROW_HEIGHT: u32 = 22;
+const MIN_PROJECTS_ROW_HEIGHT: u32 = 16;
+const MAX_PROJECTS_ROW_HEIGHT: u32 = 40;
+const DEFAULT_PROJECTS_PADDING: u32 = 8;
+const MAX_PROJECTS_PADDING: u32 = 24;
+const DEFAULT_PROJECTS_TEXT_SIZE: u32 = 12;
+const MIN_PROJECTS_TEXT_SIZE: u32 = 8;
+const MAX_PROJECTS_TEXT_SIZE: u32 = 18;
 const DEFAULT_EXPLORER_ROW_HEIGHT: u32 = 22;
 const MIN_EXPLORER_ROW_HEIGHT: u32 = 16;
 const MAX_EXPLORER_ROW_HEIGHT: u32 = 40;
@@ -136,6 +146,7 @@ html[data-theme][data-mode=\"light\"] {
 */
 ";
 const COLOR_MODES: &[&str] = &["dark", "light", "system"];
+const LINK_TARGETS: &[&str] = &["internal", "default"];
 const THINKING_MODES: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 static SETTINGS_LOCK: Mutex<()> = Mutex::new(());
 
@@ -158,6 +169,8 @@ pub struct AppSettings {
     pub theme: String,
     pub color_mode: String,
     pub toolbar_labels: bool,
+    /// `internal` opens links in an editor tab. `default` opens them in the system browser.
+    pub link_target: String,
     pub folder_color_background: bool,
     pub folder_color_background_unique: bool,
     pub folder_font_color: bool,
@@ -165,6 +178,12 @@ pub struct AppSettings {
     pub folder_indicator: bool,
     /// Expanding a project in the Projects tree collapses every other project.
     pub single_project_open: bool,
+    /// Height of a row in the projects tree, in pixels.
+    pub projects_row_height: u32,
+    /// Horizontal inset of a row in the projects tree, in pixels.
+    pub projects_padding: u32,
+    /// Text size of a row in the projects tree, in pixels.
+    pub projects_text_size: u32,
     /// Height of a file row in the explorer sidebar, in pixels.
     pub explorer_row_height: u32,
     /// Horizontal inset of a file row in the explorer sidebar, in pixels.
@@ -502,6 +521,7 @@ pub struct AppSettingsPatch {
     pub last_opened_repo: Option<String>,
     pub keybindings: Option<BTreeMap<String, String>>,
     pub single_project_open: Option<bool>,
+    pub link_target: Option<String>,
 }
 
 impl Default for AppSettingsPatch {
@@ -518,6 +538,7 @@ impl Default for AppSettingsPatch {
             last_opened_repo: None,
             keybindings: None,
             single_project_open: None,
+            link_target: None,
         }
     }
 }
@@ -536,12 +557,17 @@ struct PortableFile {
     theme: String,
     color_mode: String,
     toolbar_labels: bool,
+    #[serde(default = "default_link_target")]
+    link_target: String,
     folder_color_background: bool,
     folder_color_background_unique: bool,
     folder_font_color: bool,
     folder_font_color_unique: bool,
     folder_indicator: bool,
     single_project_open: bool,
+    projects_row_height: u32,
+    projects_padding: u32,
+    projects_text_size: u32,
     explorer_row_height: u32,
     explorer_padding: u32,
     explorer_text_size: u32,
@@ -574,12 +600,16 @@ impl Default for PortableFile {
             theme: DEFAULT_THEME.to_string(),
             color_mode: DEFAULT_COLOR_MODE.to_string(),
             toolbar_labels: false,
+            link_target: default_link_target(),
             folder_color_background: false,
             folder_color_background_unique: false,
             folder_font_color: false,
             folder_font_color_unique: false,
             folder_indicator: false,
             single_project_open: false,
+            projects_row_height: DEFAULT_PROJECTS_ROW_HEIGHT,
+            projects_padding: DEFAULT_PROJECTS_PADDING,
+            projects_text_size: DEFAULT_PROJECTS_TEXT_SIZE,
             explorer_row_height: DEFAULT_EXPLORER_ROW_HEIGHT,
             explorer_padding: DEFAULT_EXPLORER_PADDING,
             explorer_text_size: DEFAULT_EXPLORER_TEXT_SIZE,
@@ -636,6 +666,9 @@ pub fn save_app_settings(
     folder_font_color: bool,
     folder_font_color_unique: bool,
     folder_indicator: bool,
+    projects_row_height: u32,
+    projects_padding: u32,
+    projects_text_size: u32,
     explorer_row_height: u32,
     explorer_padding: u32,
     explorer_text_size: u32,
@@ -700,6 +733,9 @@ pub fn save_app_settings(
                 file.folder_font_color = folder_font_color;
                 file.folder_font_color_unique = folder_font_color_unique;
                 file.folder_indicator = folder_indicator;
+                file.projects_row_height = projects_row_height;
+                file.projects_padding = projects_padding;
+                file.projects_text_size = projects_text_size;
                 file.explorer_row_height = explorer_row_height;
                 file.explorer_padding = explorer_padding;
                 file.explorer_text_size = explorer_text_size;
@@ -762,6 +798,9 @@ pub fn patch_app_settings(app: &AppHandle, patch: AppSettingsPatch) -> Result<()
         }
         if let Some(single) = patch.single_project_open {
             file.single_project_open = single;
+        }
+        if let Some(target) = patch.link_target {
+            file.link_target = target;
         }
         file.normalize_in_place();
         write_portable_file(&path, &file)
@@ -918,12 +957,16 @@ fn view_of(loaded: &Loaded) -> AppSettings {
         theme: file.theme.clone(),
         color_mode: file.color_mode.clone(),
         toolbar_labels: file.toolbar_labels,
+        link_target: file.link_target.clone(),
         folder_color_background: file.folder_color_background,
         folder_color_background_unique: file.folder_color_background_unique,
         folder_font_color: file.folder_font_color,
         folder_font_color_unique: file.folder_font_color_unique,
         folder_indicator: file.folder_indicator,
         single_project_open: file.single_project_open,
+        projects_row_height: file.projects_row_height,
+        projects_padding: file.projects_padding,
+        projects_text_size: file.projects_text_size,
         explorer_row_height: file.explorer_row_height,
         explorer_padding: file.explorer_padding,
         explorer_text_size: file.explorer_text_size,
@@ -943,7 +986,7 @@ fn view_of(loaded: &Loaded) -> AppSettings {
     }
 }
 
-/// `~/.ce-ade`, where settings, the theme stylesheet, and local state live by default.
+/// `~/.ce-ade`, where settings and the theme stylesheet live by default.
 pub fn default_settings_folder() -> PathBuf {
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .or_else(|| std::env::var_os("HOME"))
@@ -991,10 +1034,65 @@ pub(crate) fn settings_folder(app: &AppHandle) -> Result<String, String> {
     Ok(chosen)
 }
 
+/// Open tabs, the tasks bridge, and the browser bridge.
+///
+/// A debug build uses `state-dev` so `pnpm tauri dev` can run beside the
+/// installed app. Settings stay in the shared folder. The first debug launch
+/// copies `workspace-state.json` once, then the two windows save separately.
+pub fn state_folder() -> PathBuf {
+    default_settings_folder().join(state_folder_name())
+}
+
+fn state_folder_name() -> &'static str {
+    if cfg!(debug_assertions) {
+        "state-dev"
+    } else {
+        STATE_FOLDER_NAME
+    }
+}
+
 fn workspace_state_path() -> PathBuf {
-    default_settings_folder()
-        .join(STATE_FOLDER_NAME)
-        .join(WORKSPACE_STATE_FILE)
+    let folder = state_folder();
+    ensure_dev_workspace(&folder);
+    folder.join(WORKSPACE_STATE_FILE)
+}
+
+/// Copies the installed app's tabs into the debug state folder when that
+/// folder has none yet. Later saves stay on whichever window wrote them.
+fn ensure_dev_workspace(dev_state: &Path) {
+    #[cfg(debug_assertions)]
+    {
+        static STARTED: AtomicBool = AtomicBool::new(false);
+        if STARTED.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        copy_workspace_if_missing(
+            dev_state,
+            &default_settings_folder().join(STATE_FOLDER_NAME),
+        );
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = dev_state;
+    }
+}
+
+#[cfg(debug_assertions)]
+fn copy_workspace_if_missing(dev_state: &Path, release_state: &Path) {
+    let destination = dev_state.join(WORKSPACE_STATE_FILE);
+    if destination.exists() {
+        return;
+    }
+    let source = release_state.join(WORKSPACE_STATE_FILE);
+    if !source.is_file() {
+        return;
+    }
+    if let Some(parent) = destination.parent() {
+        if fs::create_dir_all(parent).is_err() {
+            return;
+        }
+    }
+    let _ = fs::copy(&source, &destination);
 }
 
 /// Open tabs, pane sizes, and the last project. It stays on this computer even when
@@ -1235,6 +1333,19 @@ impl PortableFile {
         self.commit_verbosity = normalize_verbosity(&self.commit_verbosity);
         self.selected_prompt = normalize_prompt(self.selected_prompt);
         self.font_zoom = clamp_zoom(self.font_zoom);
+        self.projects_row_height = clamp_explorer(
+            self.projects_row_height,
+            MIN_PROJECTS_ROW_HEIGHT,
+            MAX_PROJECTS_ROW_HEIGHT,
+            DEFAULT_PROJECTS_ROW_HEIGHT,
+        );
+        self.projects_padding = self.projects_padding.min(MAX_PROJECTS_PADDING);
+        self.projects_text_size = clamp_explorer(
+            self.projects_text_size,
+            MIN_PROJECTS_TEXT_SIZE,
+            MAX_PROJECTS_TEXT_SIZE,
+            DEFAULT_PROJECTS_TEXT_SIZE,
+        );
         self.explorer_row_height = clamp_explorer(
             self.explorer_row_height,
             MIN_EXPLORER_ROW_HEIGHT,
@@ -1295,6 +1406,7 @@ impl PortableFile {
         );
         self.theme = normalize_theme(&self.theme);
         self.color_mode = normalize_color_mode(&self.color_mode);
+        self.link_target = normalize_link_target(&self.link_target);
         if self.folder_color_background && self.folder_font_color {
             self.folder_font_color = false;
         }
@@ -1916,6 +2028,20 @@ fn normalize_color_mode(value: &str) -> String {
     }
 }
 
+fn default_link_target() -> String {
+    "internal".to_string()
+}
+
+/// Unknown or retired values open links in the editor. A missing key uses the same default.
+fn normalize_link_target(value: &str) -> String {
+    let value = value.trim().to_ascii_lowercase();
+    if LINK_TARGETS.contains(&value.as_str()) {
+        value
+    } else {
+        default_link_target()
+    }
+}
+
 fn normalize_verbosity(value: &str) -> String {
     if value.trim() == "descriptive" {
         "descriptive".to_string()
@@ -2109,6 +2235,9 @@ mod tests {
         assert_eq!(loaded.folder_font_color, false);
         assert_eq!(loaded.folder_font_color_unique, false);
         assert_eq!(loaded.folder_indicator, false);
+        assert_eq!(loaded.projects_row_height, 22);
+        assert_eq!(loaded.projects_padding, 8);
+        assert_eq!(loaded.projects_text_size, 12);
         assert_eq!(loaded.explorer_row_height, 22);
         assert_eq!(loaded.explorer_padding, 8);
         assert_eq!(loaded.explorer_text_size, 13);
@@ -2134,6 +2263,9 @@ mod tests {
         next.folder_font_color = true;
         next.folder_font_color_unique = true;
         next.folder_indicator = true;
+        next.projects_row_height = 99;
+        next.projects_padding = 4;
+        next.projects_text_size = 0;
         next.explorer_row_height = 99;
         next.explorer_padding = 4;
         next.explorer_text_size = 0;
@@ -2158,6 +2290,9 @@ mod tests {
         assert_eq!(saved.folder_font_color, false);
         assert_eq!(saved.folder_font_color_unique, true);
         assert_eq!(saved.folder_indicator, true);
+        assert_eq!(saved.projects_row_height, 40);
+        assert_eq!(saved.projects_padding, 4);
+        assert_eq!(saved.projects_text_size, 12);
         assert_eq!(saved.explorer_row_height, 40);
         assert_eq!(saved.explorer_padding, 4);
         assert_eq!(saved.explorer_text_size, 13);
@@ -2578,6 +2713,53 @@ mod tests {
         let again = super::read_portable_file(&path).unwrap().normalize();
         assert!(again.single_project_open);
         assert_eq!(again, next);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn link_target_defaults_internal_and_round_trips() {
+        let directory = temp_folder("link-target");
+        let path = directory.join("ce-ade.json");
+        std::fs::write(&path, br#"{"fontZoom":120}"#).unwrap();
+        let loaded = super::read_portable_file(&path).unwrap().normalize();
+        assert_eq!(loaded.link_target, "internal");
+        assert_eq!(loaded.font_zoom, 120);
+
+        let mut next = loaded;
+        next.link_target = "default".to_string();
+        write_portable_file(&path, &next).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("\"linkTarget\": \"default\""), "{saved}");
+        let again = super::read_portable_file(&path).unwrap().normalize();
+        assert_eq!(again.link_target, "default");
+        assert_eq!(again, next);
+
+        std::fs::write(&path, br#"{"linkTarget":"external"}"#).unwrap();
+        let fallback = super::read_portable_file(&path).unwrap().normalize();
+        assert_eq!(fallback.link_target, "internal");
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    fn a_debug_window_copies_tabs_once() {
+        let directory = temp_folder("state-split");
+        let release = directory.join("state");
+        let dev = directory.join("state-dev");
+        std::fs::create_dir_all(&release).unwrap();
+        let body = br#"{"activeProject":"ce-ade"}"#;
+        std::fs::write(release.join("workspace-state.json"), body).unwrap();
+        super::copy_workspace_if_missing(&dev, &release);
+        assert_eq!(
+            std::fs::read(dev.join("workspace-state.json")).unwrap(),
+            body
+        );
+        std::fs::write(dev.join("workspace-state.json"), b"{\"kept\":true}").unwrap();
+        super::copy_workspace_if_missing(&dev, &release);
+        assert_eq!(
+            std::fs::read(dev.join("workspace-state.json")).unwrap(),
+            b"{\"kept\":true}"
+        );
         let _ = std::fs::remove_dir_all(&directory);
     }
 

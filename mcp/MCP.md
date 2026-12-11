@@ -2,6 +2,8 @@
 
 The ce-ade MCP gives a local AI client read-only information about the running debug window: the current workspace, visible UI elements, and recent console warnings and errors. It cannot operate the UI or change repositories. It is intended for development and is unavailable in release builds.
 
+The installed app can edit this repository and launch that debug window with the **Run Dev** task. `.ce-ade/mcp.json` registers this server for the agent in the installed app, and `.ce-ade/rules.md` tells that agent how to start the window and read it. The debug window keeps its own tabs and bridges.
+
 ## Connect
 
 **There is no MCP URL to add.** This server uses standard input/output (stdio), so configure your MCP client to launch Node with the server script. A client that only accepts HTTP or SSE MCP URLs cannot connect to this server as it currently exists.
@@ -24,7 +26,7 @@ The ce-ade MCP gives a local AI client read-only information about the running d
    Replace the example path with your checkout path. Ensure `node` is on the client's PATH. The client starts the server; do not enter the script path as a URL.
 4. Enable or start **ce-ade** in the client and call `app_status` to check the connection.
 
-The repository already includes [Cursor configuration](../.cursor/mcp.json) and [VS Code configuration](../.vscode/mcp.json). In Cursor, enable **ce-ade** under Settings → MCP and reload if it is missing. In VS Code, run **MCP: List Servers** and start **ce-ade**, then enable its tools in chat. Open the repository as the workspace so the supplied paths resolve.
+The repository already includes [ce-ade configuration](../.ce-ade/mcp.json), [Cursor configuration](../.cursor/mcp.json), and [VS Code configuration](../.vscode/mcp.json). The ce-ade file launches `node` with `mcp/dev-server.mjs` relative to this checkout. In Cursor, enable **ce-ade** under Settings → MCP and reload if it is missing. In VS Code, run **MCP: List Servers** and start **ce-ade**, then enable its tools in chat. Open the repository as the workspace so the supplied paths resolve. An agent session that was already open does not see a newly added server until you close it and start another.
 
 ## Available tools
 

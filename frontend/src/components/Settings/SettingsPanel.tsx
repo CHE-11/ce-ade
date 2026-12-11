@@ -1,9 +1,10 @@
 import { open as openFolder } from "@tauri-apps/plugin-dialog";
 import { AlertCircle, Check, Loader2 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
 
 
 import { AgentSettingsTab, agentDraftFrom, agentSettingsFromDraft, type AgentSettingsDraft } from "./AgentSettingsTab";
+import { BrowserSettingsTab } from "./BrowserSettingsTab";
 import { McpSettingsTab, mcpDraftFrom, mcpSettingsFromDraft, type McpServerDraft } from "./McpSettingsTab";
 import { AppearanceSettingsTab } from "./AppearanceSettingsTab";
 import { AppSettingsTab } from "./AppSettingsTab";
@@ -35,6 +36,14 @@ import {
   sameExplorerMetrics,
 } from "@/lib/explorer-metrics";
 import {
+  ProjectsMetrics,
+  applyProjectsMetrics,
+  projectsMetricsFrom,
+  projectsMetricsFromSettings,
+  readProjectsMetrics,
+  sameProjectsMetrics,
+} from "@/lib/projects-metrics";
+import {
   StatusBarMetrics,
   applyStatusBarMetrics,
   readStatusBarMetrics,
@@ -52,11 +61,17 @@ import {
 } from "@/lib/terminal-metrics";
 import { TreeStyle, readTreeStyle, treeStyleFrom } from "@/lib/tree-style";
 import { readZoom, ZOOM_STEP, MAX_ZOOM, MIN_ZOOM } from "@/lib/zoom";
-import { AiPrompts, AppSettings, EditorSettings, GitSettings } from "../../../../types/git";
+import { normalizeLinkTarget } from "@/lib/link-target";
+import { openAppLink } from "@/lib/open-link";
+import { AiPrompts, AppSettings, EditorSettings, GitSettings, type LinkTarget } from "../../../../types/git";
 import { readToolbarLabels } from "../Toolbar/toolbar-labels";
 
 const AUTOSAVE_DELAY_MS = 400;
 const MIN_SAVE_SPIN_MS = 750;
+/** Share of a wheel notch applied while the pointer is over a range slider. */
+const RANGE_SCROLL_SCALE = 0.4;
+/** Fraction of the remaining distance covered each frame. Lower glides longer. */
+const RANGE_SCROLL_EASE = 0.18;
 const GIT_IDENTITY_ERROR = "Enter the name and email that should appear on commits.";
 
 const SETTINGS_TABS = [
@@ -66,6 +81,7 @@ const SETTINGS_TABS = [
   { id: "agents", label: "Agents" },
   { id: "mcp", label: "MCP" },
   { id: "git", label: "Git" },
+  { id: "browser", label: "Browser" },
 ] as const;
 
 export type SettingsTab = (typeof SETTINGS_TABS)[number]["id"];
@@ -76,6 +92,7 @@ type SettingsSnapshot = {
   theme: ThemeId;
   colorMode: ColorMode;
   toolbarLabels: boolean;
+  projects: ProjectsMetrics;
   explorer: ExplorerMetrics;
   terminal: TerminalMetrics;
   statusBar: StatusBarMetrics;
@@ -106,6 +123,7 @@ type LiveSettings = {
   theme: ThemeId;
   colorMode: ColorMode;
   toolbarLabels: boolean;
+  projects: ProjectsMetrics;
   explorer: ExplorerMetrics;
   terminal: TerminalMetrics;
   statusBar: StatusBarMetrics;
@@ -139,6 +157,8 @@ export function SettingsPanel({
   const [theme, setTheme] = useState<ThemeId>(openedAppearance.current.theme);
   const [colorMode, setColorMode] = useState<ColorMode>(openedAppearance.current.colorMode);
   const [toolbarLabels, setToolbarLabels] = useState(readToolbarLabels);
+  const openedProjects = useRef(readProjectsMetrics());
+  const [projects, setProjects] = useState<ProjectsMetrics>(openedProjects.current);
   const openedExplorer = useRef(readExplorerMetrics());
   const [explorer, setExplorer] = useState<ExplorerMetrics>(openedExplorer.current);
   const openedTerminal = useRef(readTerminalMetrics());
@@ -186,6 +206,8 @@ export function SettingsPanel({
   const [agentBaseline, setAgentBaseline] = useState(() => JSON.stringify(agentDraftFrom(useSettings.getState().agents)));
   const [agentDraft, setAgentDraft] = useState<AgentSettingsDraft>(() => agentDraftFrom(useSettings.getState().agents));
   const [agentError, setAgentError] = useState<string | null>(null);
+  const linkTarget = useSettings((state) => state.linkTarget);
+  const [browserError, setBrowserError] = useState<string | null>(null);
   const [mcpBaseline, setMcpBaseline] = useState(() => JSON.stringify(mcpDraftFrom(useSettings.getState().agents.mcpServers)));
   const [mcpDraft, setMcpDraft] = useState<McpServerDraft[]>(() => mcpDraftFrom(useSettings.getState().agents.mcpServers));
   const [mcpError, setMcpError] = useState<string | null>(null);
@@ -218,6 +240,7 @@ export function SettingsPanel({
     theme,
     colorMode,
     toolbarLabels,
+    projects,
     explorer,
     terminal,
     statusBar,
@@ -248,6 +271,7 @@ export function SettingsPanel({
     theme,
     colorMode,
     toolbarLabels,
+    projects,
     explorer,
     terminal,
     statusBar,
@@ -313,17 +337,48 @@ export function SettingsPanel({
   useEffect(() => {
     const body = bodyRef.current;
     if (!body) return;
+    let goal = body.scrollTop;
+    let frame = 0;
+
+    const stop = () => {
+      if (!frame) return;
+      window.cancelAnimationFrame(frame);
+      frame = 0;
+    };
+
+    const glide = () => {
+      const distance = goal - body.scrollTop;
+      if (Math.abs(distance) < 0.5) {
+        body.scrollTop = goal;
+        frame = 0;
+        return;
+      }
+      body.scrollTop += distance * RANGE_SCROLL_EASE;
+      frame = window.requestAnimationFrame(glide);
+    };
+
     const onWheel = (event: WheelEvent) => {
       const target = event.target;
-      if (!(target instanceof Element) || !target.closest("input[type='range']")) return;
+      if (!(target instanceof Element) || !target.closest("input[type='range']")) {
+        if (frame) {
+          stop();
+          goal = body.scrollTop;
+        }
+        return;
+      }
       if (!event.cancelable) return;
       event.preventDefault();
       const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? body.clientHeight : 1;
-      body.scrollTop += event.deltaY * unit;
-      body.scrollLeft += event.deltaX * unit;
+      const max = Math.max(0, body.scrollHeight - body.clientHeight);
+      const base = frame ? goal : body.scrollTop;
+      goal = Math.min(max, Math.max(0, base + event.deltaY * unit * RANGE_SCROLL_SCALE));
+      if (!frame) frame = window.requestAnimationFrame(glide);
     };
     body.addEventListener("wheel", onWheel, { passive: false });
-    return () => body.removeEventListener("wheel", onWheel);
+    return () => {
+      stop();
+      body.removeEventListener("wheel", onWheel);
+    };
   }, []);
 
   useEffect(() => {
@@ -341,6 +396,7 @@ export function SettingsPanel({
 
       if (appResult.status === "fulfilled") {
         const settings = appResult.value;
+        useSettings.setState({ linkTarget: normalizeLinkTarget(settings.linkTarget) });
         const shownFolder = folderOrBlank(settings.settingsFolder, settings.defaultSettingsFolder);
         setDefaultFolder(settings.defaultSettingsFolder);
         setFolder(shownFolder);
@@ -366,11 +422,15 @@ export function SettingsPanel({
           setZoom(nextZoom);
           setToolbarLabels(settings.toolbarLabels);
           setTreeStyle(nextTree);
+          const nextProjects = projectsMetricsFromSettings(settings);
           const nextExplorer = explorerMetricsFromSettings(settings);
           snapshot.zoom = nextZoom;
           snapshot.toolbarLabels = settings.toolbarLabels;
+          snapshot.projects = nextProjects;
           snapshot.explorer = nextExplorer;
           snapshot.treeStyle = nextTree;
+          setProjects(nextProjects);
+          openedProjects.current = nextProjects;
           setExplorer(nextExplorer);
           openedExplorer.current = nextExplorer;
           const nextTerminal = terminalMetricsFromSettings(settings);
@@ -386,6 +446,7 @@ export function SettingsPanel({
           setChat(nextChat);
           openedChat.current = nextChat;
           applyAppearance(appearance.theme, appearance.colorMode);
+          applyProjectsMetrics(nextProjects);
           applyExplorerMetrics(nextExplorer);
           applyTerminalMetrics(nextTerminal);
           applyStatusBarMetrics(nextStatusBar);
@@ -504,6 +565,12 @@ export function SettingsPanel({
     applyAppearance(theme, next);
   };
 
+  const chooseProjects = (patch: Partial<ProjectsMetrics>) => {
+    const next = projectsMetricsFrom({ ...projects, ...patch });
+    setProjects(next);
+    applyProjectsMetrics(next);
+  };
+
   const chooseExplorer = (patch: Partial<ExplorerMetrics>) => {
     const next = explorerMetricsFrom({ ...explorer, ...patch });
     setExplorer(next);
@@ -528,6 +595,20 @@ export function SettingsPanel({
     applyChatMetrics(next);
   };
 
+  const chooseLinkTarget = (next: LinkTarget) => {
+    if (next === useSettings.getState().linkTarget) return;
+    setBrowserError(null);
+    setStatus("saving");
+    void useSettings
+      .getState()
+      .saveLinkTarget(next)
+      .then(() => setStatus("saved"))
+      .catch((caught) => {
+        ifMounted(() => setBrowserError(messageOf(caught)));
+        setStatus("error");
+      });
+  };
+
   const applyFolderPreview = async (path: string) => {
     const token = (folderPreviewRef.current += 1);
     const preview = await previewAppSettings(path);
@@ -550,6 +631,9 @@ export function SettingsPanel({
     setZoom(clampDialogZoom(preview.fontZoom));
     setToolbarLabels(preview.toolbarLabels);
     setTreeStyle(treeStyleFrom(preview));
+    const nextProjects = projectsMetricsFromSettings(preview);
+    setProjects(nextProjects);
+    applyProjectsMetrics(nextProjects);
     const nextExplorer = explorerMetricsFromSettings(preview);
     setExplorer(nextExplorer);
     applyExplorerMetrics(nextExplorer);
@@ -639,6 +723,9 @@ export function SettingsPanel({
         colorMode: live.colorMode,
         toolbarLabels: live.toolbarLabels,
         ...live.treeStyle,
+        projectsRowHeight: live.projects.rowHeight,
+        projectsPadding: live.projects.padding,
+        projectsTextSize: live.projects.textSize,
         explorerRowHeight: live.explorer.rowHeight,
         explorerPadding: live.explorer.padding,
         explorerTextSize: live.explorer.textSize,
@@ -653,10 +740,15 @@ export function SettingsPanel({
         selectedPrompt: live.selectedPrompt,
         prompts: live.prompts,
       });
+      const nextProjects = projectsMetricsFromSettings(saved);
       const nextExplorer = explorerMetricsFromSettings(saved);
       const nextTerminal = terminalMetricsFromSettings(saved);
       const nextStatusBar = statusBarMetricsFromSettings(saved);
       const nextChat = chatMetricsFromSettings(saved);
+      if (sameProjectsMetrics(liveRef.current.projects, live.projects)) {
+        liveRef.current = { ...liveRef.current, projects: nextProjects };
+        ifMounted(() => setProjects(nextProjects));
+      }
       if (sameExplorerMetrics(liveRef.current.explorer, live.explorer)) {
         liveRef.current = { ...liveRef.current, explorer: nextExplorer };
         ifMounted(() => setExplorer(nextExplorer));
@@ -673,6 +765,7 @@ export function SettingsPanel({
         liveRef.current = { ...liveRef.current, chat: nextChat };
         ifMounted(() => setChat(nextChat));
       }
+      openedProjects.current = nextProjects;
       openedExplorer.current = nextExplorer;
       openedTerminal.current = nextTerminal;
       openedStatusBar.current = nextStatusBar;
@@ -684,6 +777,7 @@ export function SettingsPanel({
         theme: live.theme,
         colorMode: live.colorMode,
         toolbarLabels: live.toolbarLabels,
+        projects: sameProjectsMetrics(liveRef.current.projects, nextProjects) ? nextProjects : live.projects,
         explorer: sameExplorerMetrics(liveRef.current.explorer, nextExplorer) ? nextExplorer : live.explorer,
         terminal: sameTerminalMetrics(liveRef.current.terminal, nextTerminal) ? nextTerminal : live.terminal,
         statusBar: sameStatusBarMetrics(liveRef.current.statusBar, nextStatusBar) ? nextStatusBar : live.statusBar,
@@ -993,6 +1087,7 @@ export function SettingsPanel({
     }
     if (!mountedRef.current && appearanceFailed) {
       applyAppearance(openedAppearance.current.theme, openedAppearance.current.colorMode);
+      applyProjectsMetrics(openedProjects.current);
       applyExplorerMetrics(openedExplorer.current);
       applyTerminalMetrics(openedTerminal.current);
       applyStatusBarMetrics(openedStatusBar.current);
@@ -1030,6 +1125,7 @@ export function SettingsPanel({
     theme,
     colorMode,
     toolbarLabels,
+    projects,
     explorer,
     terminal,
     statusBar,
@@ -1073,7 +1169,12 @@ export function SettingsPanel({
   const saveStatusLabel = saveStatus === "saving" ? "Saving…" : saveStatus === "error" ? "Couldn't save" : "All changes saved";
 
   return (
-    <div id="settings-editor" className="flex min-h-0 flex-1 flex-col bg-zinc-900">
+    <div
+      id="settings-editor"
+      data-text-find=""
+      className="flex min-h-0 flex-1 flex-col bg-zinc-900"
+      onClick={(event) => openSettingsLink(event, (message) => setBrowserError(message))}
+    >
       <div id="settings-editor-toolbar" className="shrink-0 border-b border-zinc-800">
         <div id="settings-editor-toolbar-inner" className="mx-auto flex w-full max-w-6xl items-center gap-3 px-4 py-2">
           <div style={{width: "18px"}} id='settings-tabs-left' className="flex shrink-0 items-center">
@@ -1092,7 +1193,7 @@ export function SettingsPanel({
                   aria-controls={panelId(item.id)}
                   onClick={() => showSection(item.id)}
                   className={cn(
-                    "flex h-full min-w-0 flex-1 items-center justify-center px-2 text-sm",
+                    "flex h-full min-w-0 flex-1 items-center justify-center px-2 text-sm select-none",
                     selected ? "bg-sky-600 text-white" : "bg-zinc-950 text-zinc-300 hover:bg-zinc-800",
                   )}
                 >
@@ -1126,7 +1227,7 @@ export function SettingsPanel({
         {/* The tabs hard-code text-sm, which Tailwind 4 resolves through --text-sm. */}
         <div id="settings-editor-content" className="mx-auto flex w-full max-w-6xl flex-col px-4 py-3 text-sm [--text-sm:0.8125rem]">
 
-          {loading && tab !== "editor" && tab !== "agents" && tab !== "mcp" ? <SettingsTabSkeleton tab={tab} /> : null}
+          {loading && tab !== "editor" && tab !== "agents" && tab !== "mcp" && tab !== "browser" ? <SettingsTabSkeleton tab={tab} /> : null}
 
           {tab === "editor" ? (
             <EditorSettingsTab
@@ -1221,6 +1322,7 @@ export function SettingsPanel({
               zoom={zoom}
               theme={theme}
               colorMode={colorMode}
+              projects={projects}
               explorer={explorer}
               terminal={terminal}
               statusBar={statusBar}
@@ -1229,6 +1331,7 @@ export function SettingsPanel({
               onZoomChange={(value) => setZoom(clampDialogZoom(value))}
               onThemeChange={chooseTheme}
               onColorModeChange={chooseColorMode}
+              onProjectsChange={chooseProjects}
               onExplorerChange={chooseExplorer}
               onTerminalChange={chooseTerminal}
               onStatusBarChange={chooseStatusBar}
@@ -1236,6 +1339,10 @@ export function SettingsPanel({
               onOpenEditorSettings={() => showSection("editor")}
               onSubmit={flushSave}
             />
+          ) : null}
+
+          {tab === "browser" ? (
+            <BrowserSettingsTab busy={busy} value={linkTarget} error={browserError} onChange={chooseLinkTarget} />
           ) : null}
 
           {!loading && tab === "git" ? (
@@ -1280,6 +1387,12 @@ export function SettingsPanel({
             />
           ) : null}
 
+          {browserError && tab !== "browser" ? (
+            <p id="settings-link-error" className="mt-3 text-sm text-red-400" role="alert">
+              {browserError}
+            </p>
+          ) : null}
+
         </div>
       </div>
     </div>
@@ -1293,6 +1406,7 @@ function openedSnapshot(theme: ThemeId, colorMode: ColorMode): SettingsSnapshot 
     theme,
     colorMode,
     toolbarLabels: readToolbarLabels(),
+    projects: readProjectsMetrics(),
     explorer: readExplorerMetrics(),
     terminal: readTerminalMetrics(),
     statusBar: readStatusBarMetrics(),
@@ -1314,6 +1428,7 @@ function snapshotFrom(live: LiveSettings): SettingsSnapshot {
     theme: live.theme,
     colorMode: live.colorMode,
     toolbarLabels: live.toolbarLabels,
+    projects: live.projects,
     explorer: live.explorer,
     terminal: live.terminal,
     statusBar: live.statusBar,
@@ -1358,6 +1473,7 @@ function tabHasChanges(tab: SettingsTab, saved: SettingsSnapshot, draft: Setting
       draft.colorMode !== saved.colorMode ||
       draft.toolbarLabels !== saved.toolbarLabels ||
       !sameTreeStyle(draft.treeStyle, saved.treeStyle) ||
+      !sameProjectsMetrics(draft.projects, saved.projects) ||
       !sameExplorerMetrics(draft.explorer, saved.explorer) ||
       !sameTerminalMetrics(draft.terminal, saved.terminal) ||
       !sameStatusBarMetrics(draft.statusBar, saved.statusBar) ||
@@ -1417,4 +1533,16 @@ function clampDialogZoom(value: number) {
 
 function panelId(tab: SettingsTab) {
   return `settings-panel-${tab}`;
+}
+
+function openSettingsLink(event: MouseEvent, onError: (message: string) => void) {
+  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  const target = event.target;
+  if (!(target instanceof Element)) return;
+  const anchor = target.closest("a");
+  if (!(anchor instanceof HTMLAnchorElement)) return;
+  const href = anchor.getAttribute("href")?.trim() ?? "";
+  if (!/^https?:\/\//i.test(href)) return;
+  event.preventDefault();
+  void openAppLink(href).catch((caught: unknown) => onError(messageOf(caught)));
 }

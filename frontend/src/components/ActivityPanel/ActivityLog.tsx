@@ -165,7 +165,7 @@ export function ActivityLog({ logs, onClear, embedded = false }: Props) {
 
   if (embedded) {
     return (
-      <section id="batch-log" className="flex min-h-0 flex-1 flex-col bg-zinc-950">
+      <section id="batch-log" data-text-find="" className="flex min-h-0 flex-1 flex-col bg-zinc-950">
         <div id="batch-log-header" className="flex h-7 shrink-0 items-center justify-end px-2">
           <Button id="clear-log-button" variant="ghost" size="xs" onClick={onClear}>
             <span id="clear-log-label">Clear</span>
@@ -202,6 +202,7 @@ export function ActivityLog({ logs, onClear, embedded = false }: Props) {
   return (
     <section
       id="batch-log"
+      data-text-find=""
       style={collapsed ? undefined : { height }}
       className={cn("relative flex shrink-0 flex-col border-t border-zinc-800 bg-zinc-950", collapsed && "h-auto")}
     >

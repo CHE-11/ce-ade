@@ -62,7 +62,9 @@ Settings live in `~/.ce-ade/ce-ade.json`. The theme stylesheet `ce-ade.css` sits
 
 ## MCP
 
-The debug build can show Cursor or VS Code what is on screen: the workspace, the visible elements, and recent console errors. It is read-only and does not click, commit, or push. Start the app with `pnpm tauri dev` (the **Run Dev** task). `pnpm dev` only starts the web page, and that page is not the app.
+The debug build can show what is on screen: the workspace, the visible elements, and recent console errors. It is read-only and does not click, commit, or push. Start it with `pnpm tauri dev` (the **Run Dev** task). `pnpm dev` only starts the web page, and that page is not the app.
+
+Open this repo in the installed app and run **Run Dev**. The agent there gets the same tools from `.ce-ade/mcp.json`, and the project rules tell it to use them. The debug window keeps its own tabs and bridges, so it can run beside the installed app.
 
 `pnpm install` in the project root also installs the small server in `mcp/`.
 

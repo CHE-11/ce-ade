@@ -1,3 +1,8 @@
 {
-  "mcpServers": {}
+  "mcpServers": {
+    "ce-ade": {
+      "command": "node",
+      "args": ["mcp/dev-server.mjs"]
+    }
+  }
 }

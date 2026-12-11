@@ -3,7 +3,9 @@
 //! `tasks.yml` is a map of task name to a command, or to VS Code `tasks.json`
 //! keys (`command`, `dependsOn`, `group`, `options`, `presentation`, ...). `mcp.json` is the
 //! MCP servers for this project, merged over the servers in ce-ade.json when
-//! an agent starts.
+//! an agent starts. `${workspaceFolder}` in a command, argument, URL, or
+//! environment value expands to this project, and a relative command or
+//! argument is resolved from the project folder.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -119,8 +121,7 @@ pub fn mcp_state_path(project: &str) -> PathBuf {
         hash ^= u64::from(byte);
         hash = hash.wrapping_mul(0x100000001b3);
     }
-    app_settings::default_settings_folder()
-        .join("state")
+    app_settings::state_folder()
         .join("mcp")
         .join(format!("{hash:016x}.json"))
 }
@@ -191,7 +192,48 @@ pub fn mcp_servers(project: &str) -> Result<Vec<McpServer>, String> {
     if !path.is_file() {
         return Ok(Vec::new());
     }
-    parse_mcp(&read_limited(&path, ".ce-ade/mcp.json")?)
+    let mut servers = parse_mcp(&read_limited(&path, ".ce-ade/mcp.json")?)?;
+    expand_mcp_servers(&root, &mut servers);
+    Ok(servers)
+}
+
+/// Fills `${workspaceFolder}` and turns a relative command or argument into a
+/// path under `root`. Flags and a bare program name such as `node` stay as written.
+fn expand_mcp_servers(root: &Path, servers: &mut [McpServer]) {
+    let context = TaskContext {
+        root: crate::files::display_path(root),
+    };
+    for server in servers {
+        server.command = resolve_mcp_path(&context, &server.command);
+        for arg in &mut server.args {
+            *arg = resolve_mcp_path(&context, arg);
+        }
+        server.url = context.substitute(&server.url);
+        for pair in &mut server.env {
+            pair.value = context.substitute(&pair.value);
+        }
+        for pair in &mut server.headers {
+            pair.value = context.substitute(&pair.value);
+        }
+    }
+}
+
+fn resolve_mcp_path(context: &TaskContext, text: &str) -> String {
+    let text = context.substitute(text);
+    if !is_relative_mcp_path(&text) {
+        return text;
+    }
+    crate::files::display_path(&context.root.join(text))
+        .display()
+        .to_string()
+}
+
+fn is_relative_mcp_path(text: &str) -> bool {
+    if text.is_empty() || text.starts_with('-') || text.contains("://") {
+        return false;
+    }
+    let path = Path::new(text);
+    !path.is_absolute() && (text.starts_with('.') || text.contains('/') || text.contains('\\'))
 }
 
 /// Parses `tasks.yml`. Keys follow VS Code `tasks.json`. A bad key is a warning, not an error.
@@ -839,7 +881,8 @@ fn pair_value(value: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        ParsedTasks, TaskPresentation, load, merge_servers, parse_mcp, parse_tasks, project_key,
+        ParsedTasks, TaskPresentation, load, mcp_servers, merge_servers, parse_mcp, parse_tasks,
+        project_key,
     };
     use crate::app_settings::{McpPair, McpServer};
     use std::path::PathBuf;
@@ -1052,6 +1095,38 @@ mod tests {
         assert_eq!(listed[0].env[0].value, "secret");
         assert!(parse_mcp(r#"{"mcpServers":"nope"}"#).is_err());
         assert!(parse_mcp("{}").unwrap().is_empty());
+    }
+
+    #[test]
+    fn mcp_paths_expand_against_the_project() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("ce-ade-mcp-paths-{nanos}"));
+        std::fs::create_dir_all(root.join(".ce-ade")).unwrap();
+        std::fs::write(
+            root.join(".ce-ade").join("mcp.json"),
+            r#"{"mcpServers":{"ce-ade":{"command":"node","args":["${workspaceFolder}/mcp/dev-server.mjs","mcp/other.mjs","--stdio"],"env":{"ROOT":"${workspaceFolder}"}}}}"#,
+        )
+        .unwrap();
+        let servers = mcp_servers(root.to_str().unwrap()).unwrap();
+        let root_text = crate::files::display_path(&root)
+            .display()
+            .to_string()
+            .replace('\\', "/");
+        let script = servers[0].args[0].replace('\\', "/");
+        let other = servers[0].args[1].replace('\\', "/");
+        assert_eq!(servers[0].command, "node");
+        assert!(
+            script.starts_with(root_text.trim_end_matches('/')),
+            "{script}"
+        );
+        assert!(script.ends_with("/mcp/dev-server.mjs"), "{script}");
+        assert!(other.ends_with("/mcp/other.mjs"), "{other}");
+        assert_eq!(servers[0].args[2], "--stdio");
+        assert_eq!(servers[0].env[0].value.replace('\\', "/"), root_text);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

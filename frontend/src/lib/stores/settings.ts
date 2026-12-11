@@ -1,7 +1,8 @@
 import { create } from "zustand";
-import type { AgentSettings, AppSettings, EditorSettings, LanguageServerConfig } from "../../../../types/git";
+import type { AgentSettings, AppSettings, EditorSettings, LanguageServerConfig, LinkTarget } from "../../../../types/git";
 import { DEFAULT_AGENT_ALERTS, normalizeAgentAlerts } from "../agent-alerts";
 import { appSettings, patchAppSettings } from "../git-client";
+import { normalizeLinkTarget } from "../link-target";
 import { cleanKeybindings } from "../shortcuts";
 
 /** Matches `default_language_servers` in app_settings.rs. */
@@ -57,12 +58,14 @@ type SettingsStore = {
   agents: AgentSettings;
   keybindings: Record<string, string>;
   singleProjectOpen: boolean;
+  linkTarget: LinkTarget;
   load: () => Promise<AppSettings>;
   apply: (settings: AppSettings) => void;
   saveEditor: (editor: EditorSettings) => Promise<void>;
   saveAgents: (agents: AgentSettings) => Promise<void>;
   saveKeybindings: (keybindings: Record<string, string>) => Promise<void>;
   saveSingleProjectOpen: (singleProjectOpen: boolean) => Promise<void>;
+  saveLinkTarget: (linkTarget: LinkTarget) => Promise<void>;
 };
 
 export const useSettings = create<SettingsStore>((set, get) => ({
@@ -71,6 +74,7 @@ export const useSettings = create<SettingsStore>((set, get) => ({
   agents: DEFAULT_AGENT_SETTINGS,
   keybindings: {},
   singleProjectOpen: false,
+  linkTarget: "internal",
   load: async () => {
     const settings = await appSettings();
     get().apply(settings);
@@ -95,6 +99,7 @@ export const useSettings = create<SettingsStore>((set, get) => ({
       },
       keybindings: cleanKeybindings(settings.keybindings),
       singleProjectOpen: settings.singleProjectOpen === true,
+      linkTarget: normalizeLinkTarget(settings.linkTarget),
     });
   },
   saveEditor: async (editor) => {
@@ -120,6 +125,18 @@ export const useSettings = create<SettingsStore>((set, get) => ({
       await patchAppSettings({ singleProjectOpen });
     } catch (caught) {
       set({ singleProjectOpen: previous });
+      throw caught;
+    }
+    await get().load();
+  },
+  saveLinkTarget: async (linkTarget) => {
+    const previous = get().linkTarget;
+    const next = normalizeLinkTarget(linkTarget);
+    set({ linkTarget: next });
+    try {
+      await patchAppSettings({ linkTarget: next });
+    } catch (caught) {
+      set({ linkTarget: previous });
       throw caught;
     }
     await get().load();

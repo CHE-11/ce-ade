@@ -52,9 +52,11 @@ The Tasks panel does not list these servers. It exposes one generated server, `t
 
 ## The development server
 
-The debug build can show Cursor or VS Code what is on screen in the running ce-ade window: the workspace, the visible elements, and recent console errors. It is read-only. It does not click, type, commit, or push. A release build does not start it.
+The debug build can show what is on screen in the running ce-ade window: the workspace, the visible elements, and recent console errors. It is read-only. It does not click, type, commit, or push. A release build does not start it.
 
 Start the app from the repository root with `pnpm tauri dev` (the **Run Dev** task). `pnpm dev` only starts the web page, and that page is not the app. `pnpm install` at the repository root also installs the small server in `mcp/`.
+
+To work on ce-ade from the installed app, open this repository and run **Run Dev**. `.ce-ade/mcp.json` registers the `ce-ade` server, and `.ce-ade/rules.md` tells the agent to start that task and then call the tools below. The debug window keeps its own tabs, tasks bridge, and browser bridge, so it does not take over the installed app. Close the agent session and start it again after changing `.ce-ade/mcp.json`.
 
 ### Tools
 
@@ -65,7 +67,7 @@ Start the app from the repository root with `pnpm tauri dev` (the **Run Dev** ta
 
 ### Connect
 
-There is no MCP URL to add. The server speaks over standard input and output. This repository already includes the Cursor config in `.cursor/mcp.json` and the VS Code config in `.vscode/mcp.json`. Both launch `node` with `mcp/dev-server.mjs`.
+There is no MCP URL to add. The server speaks over standard input and output. This repository launches `node` with `mcp/dev-server.mjs` from `.ce-ade/mcp.json` for the installed app, and from `.cursor/mcp.json` and `.vscode/mcp.json` for Cursor and VS Code. A relative path in `.ce-ade/mcp.json` is resolved from the project folder. `${workspaceFolder}` in a command or argument is expanded to that folder too.
 
 In Cursor, open **Settings → MCP** and enable **ce-ade**. Reload the window if it is missing. It stays disconnected until the debug app is running. In VS Code, run **MCP: List Servers** and start **ce-ade**.
 

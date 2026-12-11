@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { installAgentAlertAudio } from "./lib/agent-alerts";
@@ -6,6 +7,7 @@ import { installDevConsole } from "./lib/dev-feedback";
 import { installInputGate } from "./lib/input-gate";
 import { installDisableInputSuggestions } from "./lib/disable-input-suggestions";
 import { applyExplorerMetrics, readExplorerMetrics } from "./lib/explorer-metrics";
+import { applyProjectsMetrics, readProjectsMetrics } from "./lib/projects-metrics";
 import { applyStatusBarMetrics, readStatusBarMetrics } from "./lib/status-bar-metrics";
 import { applyTerminalMetrics, readTerminalMetrics } from "./lib/terminal-metrics";
 import { applyZoom, readZoom } from "./lib/zoom";
@@ -18,11 +20,22 @@ installAgentAlertAudio();
 
 if (import.meta.env.DEV) {
   installDevConsole();
+  window.addEventListener("keydown", (event) => {
+    const inTerminal = event.target instanceof Element && Boolean(event.target.closest(".xterm"));
+    if (event.key === "F12" || (event.ctrlKey && event.shiftKey && event.code === "KeyI")) {
+      event.preventDefault();
+      void invoke("open_devtools").catch(() => undefined);
+    } else if (!inTerminal && !event.altKey && !event.metaKey && (event.key === "F5" || (event.ctrlKey && !event.shiftKey && event.code === "KeyR"))) {
+      event.preventDefault();
+      window.location.reload();
+    }
+  });
 }
 
 const appearance = readAppearance();
 applyAppearance(appearance.theme, appearance.colorMode);
 applyZoom(readZoom());
+applyProjectsMetrics(readProjectsMetrics());
 applyExplorerMetrics(readExplorerMetrics());
 applyTerminalMetrics(readTerminalMetrics());
 applyStatusBarMetrics(readStatusBarMetrics());

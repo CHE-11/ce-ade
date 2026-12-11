@@ -263,7 +263,7 @@ export function ACPXTestPanel({ project, visible, instance = "side" }: Props) {
   const commandsSize = Math.min(storedCommands, commandsMax);
 
   return (
-    <div id={root} className="flex min-h-0 min-w-0 flex-1 flex-col bg-zinc-950">
+    <div id={root} data-text-find="" className="flex min-h-0 min-w-0 flex-1 flex-col bg-zinc-950">
       <header id={`${root}-header`} className="flex h-8 shrink-0 items-center gap-2 border-b border-zinc-800/80 px-3">
         <SquareTerminal id={`${root}-header-icon`} size={14} className="text-zinc-400" />
         <h2 id={`${root}-title`} className="text-xs font-medium text-zinc-200">

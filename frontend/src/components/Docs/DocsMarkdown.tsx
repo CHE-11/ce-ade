@@ -1,25 +1,25 @@
 import type { Components } from "react-markdown";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { openGithubUrl } from "@/lib/git-client";
 import { DOC_PAGES, type DocPage } from "./catalog";
 
 type Props = {
   doc: DocPage;
   onOpen: (id: string, heading: string | null) => void;
+  onOpenUrl: (url: string) => void;
 };
 
-export function DocsMarkdown({ doc, onOpen }: Props) {
+export function DocsMarkdown({ doc, onOpen, onOpenUrl }: Props) {
   return (
     <div id={`docs-body-${doc.id}`} className="text-sm leading-relaxed wrap-break-word text-zinc-200">
-      <Markdown remarkPlugins={[remarkGfm]} components={buildComponents(doc, onOpen)}>
+      <Markdown remarkPlugins={[remarkGfm]} components={buildComponents(doc, onOpen, onOpenUrl)}>
         {doc.body}
       </Markdown>
     </div>
   );
 }
 
-function buildComponents(doc: DocPage, onOpen: (id: string, heading: string | null) => void): Components {
+function buildComponents(doc: DocPage, onOpen: (id: string, heading: string | null) => void, onOpenUrl: (url: string) => void): Components {
   const counts = { 1: 0, 2: 0, 3: 0, n: 0 };
   const nextId = (part: string) => {
     counts.n += 1;
@@ -92,7 +92,7 @@ function buildComponents(doc: DocPage, onOpen: (id: string, heading: string | nu
         href={href}
         className="text-sky-400 underline decoration-sky-400/40 underline-offset-2 hover:text-sky-300"
         onClick={(event) => {
-          if (href && openHref(href, doc.id, onOpen)) event.preventDefault();
+          if (href && openHref(href, doc.id, onOpen, onOpenUrl)) event.preventDefault();
         }}
       >
         {children}
@@ -142,7 +142,7 @@ function buildComponents(doc: DocPage, onOpen: (id: string, heading: string | nu
   };
 }
 
-function openHref(href: string, docId: string, onOpen: (id: string, heading: string | null) => void) {
+function openHref(href: string, docId: string, onOpen: (id: string, heading: string | null) => void, onOpenUrl: (url: string) => void) {
   let path = href;
   let hash = "";
   const hashAt = href.indexOf("#");
@@ -160,12 +160,8 @@ function openHref(href: string, docId: string, onOpen: (id: string, heading: str
     onOpen(id, hash || null);
     return true;
   }
-  if (href.startsWith("https://github.com/")) {
-    void openGithubUrl(href).catch(() => undefined);
-    return true;
-  }
   if (/^https?:\/\//i.test(href)) {
-    window.open(href, "_blank", "noopener,noreferrer");
+    onOpenUrl(href);
     return true;
   }
   return false;

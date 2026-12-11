@@ -1,0 +1,83 @@
+import { cn } from "@/lib/cn";
+import type { LinkTarget } from "../../../../types/git";
+
+const OPTIONS: { id: LinkTarget; label: string; hint: string }[] = [
+  {
+    id: "internal",
+    label: "Open links in internal browser",
+    hint: "Links open in an editor tab.",
+  },
+  {
+    id: "default",
+    label: "Open in default browser",
+    hint: "Links open in the browser set for this computer.",
+  },
+];
+
+type BrowserSettingsTabProps = {
+  busy: boolean;
+  value: LinkTarget;
+  error: string | null;
+  onChange: (value: LinkTarget) => void;
+};
+
+export function BrowserSettingsTab({ busy, value, error, onChange }: BrowserSettingsTabProps) {
+  return (
+    <form
+      id="settings-panel-browser"
+      role="tabpanel"
+      aria-labelledby="settings-tab-browser"
+      className="mt-4 flex flex-col gap-3"
+      onSubmit={(event) => event.preventDefault()}
+    >
+      <p id="browser-settings-intro" className="text-sm leading-5 text-zinc-400">
+        This choice applies to links in the terminal, markdown, documentation, and settings. It is kept in ce-ade.json.
+      </p>
+      <section id="browser-settings-links" className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-3">
+        <h3 id="browser-settings-links-heading" className="text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">
+          Links
+        </h3>
+        <div id="browser-settings-link-target" className="mt-3 flex flex-col gap-2" role="radiogroup" aria-labelledby="browser-settings-links-heading">
+          {OPTIONS.map((option) => {
+            const selected = value === option.id;
+            return (
+              <label
+                id={`browser-settings-link-target-${option.id}`}
+                key={option.id}
+                className={cn(
+                  "flex cursor-pointer items-start gap-2 rounded-md border px-3 py-2",
+                  selected ? "border-sky-500 bg-zinc-800" : "border-zinc-700 bg-zinc-950 hover:bg-zinc-900",
+                  busy && "cursor-not-allowed opacity-50",
+                )}
+              >
+                <input
+                  id={`browser-settings-link-target-${option.id}-input`}
+                  type="radio"
+                  name="browser-settings-link-target"
+                  value={option.id}
+                  checked={selected}
+                  disabled={busy}
+                  onChange={() => onChange(option.id)}
+                  className="mt-0.5 size-4 shrink-0 accent-sky-500"
+                />
+                <span id={`browser-settings-link-target-${option.id}-copy`} className="min-w-0">
+                  <span id={`browser-settings-link-target-${option.id}-label`} className="block text-sm text-zinc-100">
+                    {option.label}
+                  </span>
+                  <span id={`browser-settings-link-target-${option.id}-hint`} className="mt-0.5 block text-xs leading-4 text-zinc-500">
+                    {option.hint}
+                  </span>
+                </span>
+              </label>
+            );
+          })}
+        </div>
+      </section>
+      {error ? (
+        <p id="browser-settings-error" className="text-sm text-red-400" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </form>
+  );
+}

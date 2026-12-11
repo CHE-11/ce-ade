@@ -15,7 +15,7 @@ Install notes for the CLI itself are on [acpx.sh/install](https://acpx.sh/instal
 | --- | --- | --- |
 | `node`, `npm`, `npx` | Yes, for agents | Node.js 22.13 or newer. npm and npx ship with it. |
 | `acpx` | Recommended | The agent client. If it is missing, ce-ade falls back to `npx -y acpx@latest`. |
-| The agent CLI | For that agent | `codex`, `claude`, `gemini`, `copilot`, `cursor-agent`, `opencode`, `openclaw`, `agy`, or a custom command. |
+| The agent CLI | For that agent | `codex`, `claude`, `gemini`, `copilot`, `agent` (cursor agent), `opencode`, `openclaw`, `agy`, or a custom command. |
 | `git` | For Source Control | Status, diff, commit, pull, push, and clone. |
 | `gh` | Optional | Publishing and pull requests on GitHub. |
 
@@ -74,7 +74,7 @@ These are the commands ce-ade looks up for the built-in agents:
 | Claude Code | `claude` |
 | Gemini CLI | `gemini` |
 | GitHub Copilot | `copilot` |
-| Cursor | `cursor-agent`, or `agent` |
+| Cursor | `agent` |
 | OpenCode | `opencode` |
 | Pi | `pi` |
 | OpenClaw | `openclaw` |

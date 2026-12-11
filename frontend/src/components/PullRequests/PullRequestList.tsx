@@ -89,7 +89,7 @@ export function PullRequestList({
         : `${pulls.length} ${pulls.length === 1 ? "pull request" : "pull requests"}`;
 
   return (
-    <div id="pr-list-pane" className="flex min-h-0 flex-1 flex-col">
+    <div id="pr-list-pane" data-find-owner="" className="flex min-h-0 flex-1 flex-col">
       <div id="pr-list-toolbar" className="flex flex-col gap-2 border-b border-zinc-800 px-3 py-2">
         <div id="pr-list-toolbar-row" className="flex items-center gap-2">
           <div id="pr-list-states" role="tablist" aria-label="Pull request state" className="flex rounded-md border border-zinc-700 p-0.5">
@@ -141,6 +141,7 @@ export function PullRequestList({
             <Search id="pr-list-search-icon" className="size-3.5 shrink-0 text-zinc-500" />
             <input
               id="pr-list-search"
+              data-find-input=""
               type="search"
               value={query}
               onChange={(event) => onQuery(event.target.value)}

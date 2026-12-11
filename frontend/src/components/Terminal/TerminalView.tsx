@@ -1,10 +1,13 @@
 import { FitAddon } from "@xterm/addon-fit";
+import { SearchAddon, type ISearchOptions } from "@xterm/addon-search";
 import { Terminal, type ITheme } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { listen } from "@tauri-apps/api/event";
 import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { holdTerminalOutput, startTerminalOutput, subscribeTerminalOutput } from "../../lib/terminal-output";
-import { useEffect, useRef, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { FindBar } from "../Find/FindBar";
+import { CLOSE_TERMINAL_FIND, CLOSE_TEXT_FIND } from "../../lib/text-find";
 import type { TaskEnvVar, TerminalExit } from "../../../../types/workbench";
 import { cn } from "../../lib/cn";
 import { cssColor } from "../../lib/monaco/theme";
@@ -12,6 +15,7 @@ import { terminalKeyAction } from "../../lib/terminal-keys";
 import { TERMINAL_METRICS_EVENT, currentTerminalMetrics, type TerminalMetrics } from "../../lib/terminal-metrics";
 import { scaleByZoom } from "../../lib/zoom";
 import { messageOf } from "../../lib/tree";
+import { openAppLink } from "../../lib/open-link";
 import { closeTerminal, openTerminal, resizeTerminal, writeTerminal } from "../../lib/workbench-client";
 
 /** Fit reports NaN while the host is hidden. `??` leaves NaN in place, and the command then receives null. */
@@ -34,6 +38,20 @@ const ANSI_PATTERN = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|
 /** Output kept for matching a ready pattern that spans chunks. */
 const READY_WINDOW = 4096;
 
+function terminalSearchOptions(caseSensitive: boolean): ISearchOptions {
+  const match = cssColor("--app-amber-400", "#fbbf24");
+  const active = cssColor("--app-sky-500", "#0ea5e9");
+  return {
+    caseSensitive,
+    decorations: {
+      matchBackground: match,
+      matchOverviewRuler: match,
+      activeMatchBackground: active,
+      activeMatchColorOverviewRuler: active,
+    },
+  };
+}
+
 function readyMatcher(pattern: string | undefined) {
   if (!pattern) return null;
   try {
@@ -46,6 +64,8 @@ function readyMatcher(pattern: string | undefined) {
 type Props = {
   terminalKey: string;
   cwd: string;
+  /** Profile id or program to start. Empty uses the platform shell. */
+  shell?: string | null;
   /** Shell command to run instead of leaving an interactive prompt. */
   command?: string;
   env?: TaskEnvVar[];
@@ -71,6 +91,7 @@ type Props = {
 export function TerminalView({
   terminalKey,
   cwd,
+  shell,
   command,
   env,
   readyPattern,
@@ -88,7 +109,23 @@ export function TerminalView({
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
+  const searchRef = useRef<SearchAddon | null>(null);
   const idRef = useRef(0);
+  const findInputRef = useRef<HTMLInputElement>(null);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [findCase, setFindCase] = useState(false);
+  const [findCount, setFindCount] = useState(0);
+  const [findIndex, setFindIndex] = useState(-1);
+  const findQueryRef = useRef("");
+  const findCaseRef = useRef(false);
+  const findOpenRef = useRef(false);
+  const openFindRef = useRef<() => void>(() => {});
+  const findNextRef = useRef<() => void>(() => {});
+  const findPreviousRef = useRef<() => void>(() => {});
+  findQueryRef.current = findQuery;
+  findCaseRef.current = findCase;
+  findOpenRef.current = findOpen;
   const callbacks = useRef({ onOpened, onExit, onReady, onError });
   callbacks.current = { onOpened, onExit, onReady, onError };
 
@@ -104,14 +141,27 @@ export function TerminalView({
       scrollback: 10000,
       allowProposedApi: true,
       theme: terminalTheme(),
+      linkHandler: {
+        activate(_event, text) {
+          void openAppLink(text).catch((caught: unknown) => callbacks.current.onError(messageOf(caught)));
+        },
+      },
     });
     const fit = new FitAddon();
+    const search = new SearchAddon();
     term.loadAddon(fit);
+    term.loadAddon(search);
+    let disposed = false;
+    const searchResults = search.onDidChangeResults((event) => {
+      if (disposed) return;
+      setFindCount(event.resultCount);
+      setFindIndex(event.resultIndex);
+    });
     term.open(host);
     termRef.current = term;
     fitRef.current = fit;
+    searchRef.current = search;
     let opened = false;
-    let disposed = false;
     const pendingInput: string[] = [];
     const matcher = readyMatcher(readyPattern);
     const decoder = new TextDecoder();
@@ -175,6 +225,20 @@ export function TerminalView({
         paste();
         return false;
       }
+      if (action === "find") {
+        event.preventDefault();
+        event.stopPropagation();
+        openFindRef.current();
+        return false;
+      }
+      if (action === "find-next" || action === "find-previous") {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!findOpenRef.current) openFindRef.current();
+        else if (action === "find-previous") findPreviousRef.current();
+        else findNextRef.current();
+        return false;
+      }
       return true;
     });
     const onContextMenu = (event: MouseEvent) => {
@@ -231,7 +295,7 @@ export function TerminalView({
       .then(() => {
         if (disposed) return null;
         const size = measuredGrid(fit.proposeDimensions());
-        return openTerminal(cwd, size?.rows ?? 24, size?.cols ?? 100, null, command || null, env ?? null);
+        return openTerminal(cwd, size?.rows ?? 24, size?.cols ?? 100, shell || null, command || null, env ?? null);
       })
       .then((info) => {
         if (!info) return;
@@ -271,6 +335,8 @@ export function TerminalView({
       input.dispose();
       void unlistenExit.then((stop) => stop());
       if (idRef.current > 0) void closeTerminal(idRef.current);
+      searchResults.dispose();
+      searchRef.current = null;
       term.dispose();
       termRef.current = null;
     };
@@ -327,6 +393,49 @@ export function TerminalView({
     if (clearNonce > 0) termRef.current?.clear();
   }, [clearNonce]);
 
+  const runSearch = (direction: "next" | "previous", incremental: boolean) => {
+    const search = searchRef.current;
+    const query = findQueryRef.current;
+    if (!search || !query) return;
+    const options = { ...terminalSearchOptions(findCaseRef.current), incremental };
+    if (direction === "previous") search.findPrevious(query, options);
+    else search.findNext(query, options);
+  };
+  openFindRef.current = () => {
+    window.dispatchEvent(new Event(CLOSE_TERMINAL_FIND));
+    window.dispatchEvent(new Event(CLOSE_TEXT_FIND));
+    setFindOpen(true);
+    window.requestAnimationFrame(() => {
+      findInputRef.current?.focus();
+      findInputRef.current?.select();
+    });
+  };
+  findNextRef.current = () => runSearch("next", false);
+  findPreviousRef.current = () => runSearch("previous", false);
+
+  const closeFind = () => {
+    setFindOpen(false);
+    termRef.current?.focus();
+  };
+
+  useEffect(() => {
+    const onClose = () => setFindOpen(false);
+    window.addEventListener(CLOSE_TERMINAL_FIND, onClose);
+    return () => window.removeEventListener(CLOSE_TERMINAL_FIND, onClose);
+  }, []);
+
+  useEffect(() => {
+    const search = searchRef.current;
+    if (!search) return;
+    if (!findOpen || !findQuery) {
+      search.clearDecorations();
+      setFindCount(0);
+      setFindIndex(-1);
+      return;
+    }
+    search.findNext(findQuery, { ...terminalSearchOptions(findCase), incremental: true });
+  }, [findOpen, findQuery, findCase]);
+
   return (
     <div
       id={`terminal-host-${terminalKey}`}
@@ -335,8 +444,23 @@ export function TerminalView({
         if (event.target === event.currentTarget) termRef.current?.focus();
       }}
       style={visible ? style : undefined}
-      className={visible ? cn("flex min-h-0 min-w-0 flex-1 overflow-hidden py-1 pl-2", highlighted && "terminal-pane-active") : "hidden"}
+      className={visible ? cn("relative flex min-h-0 min-w-0 flex-1 overflow-hidden py-1 pl-2", highlighted && "terminal-pane-active") : "hidden"}
     >
+      {visible && findOpen ? (
+        <FindBar
+          id={`terminal-find-${terminalKey}`}
+          query={findQuery}
+          count={findCount}
+          index={findIndex}
+          caseSensitive={findCase}
+          inputRef={findInputRef}
+          onQuery={setFindQuery}
+          onCase={() => setFindCase((current) => !current)}
+          onPrevious={() => runSearch("previous", false)}
+          onNext={() => runSearch("next", false)}
+          onClose={closeFind}
+        />
+      ) : null}
       <div id={`terminal-grid-${terminalKey}`} ref={hostRef} className="h-full min-h-0 min-w-0 flex-1" />
     </div>
   );

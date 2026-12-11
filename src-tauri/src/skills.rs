@@ -8,7 +8,10 @@ use crate::files::display_path;
 /// The folder under the settings folder and under `.ce-ade` that holds one folder per skill.
 pub const SKILLS_FOLDER: &str = "skills";
 pub const SKILL_FILE: &str = "SKILL.md";
-const MAX_SKILL_FILE_BYTES: u64 = 256 * 1024;
+pub(crate) const MAX_SKILL_FILE_BYTES: u64 = 256 * 1024;
+pub(crate) const MAX_INSTALL_FILES: usize = 200;
+pub(crate) const MAX_INSTALL_FILE_BYTES: u64 = 2 * 1024 * 1024;
+pub(crate) const MAX_INSTALL_TOTAL_BYTES: u64 = 12 * 1024 * 1024;
 const MAX_FIELD_CHARS: usize = 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,7 +109,7 @@ fn root_for(roots: &SkillRoots, scope: SkillScope) -> Result<PathBuf, String> {
 }
 
 /// One path segment: no separators, no `..`, nothing Windows refuses in a folder name.
-fn check_folder(folder: &str) -> Result<&str, String> {
+pub(crate) fn check_folder(folder: &str) -> Result<&str, String> {
     let folder = folder.trim();
     let invalid = ['<', '>', '"', '|', '?', '*', ':', '/', '\\'];
     if folder.is_empty()
@@ -153,17 +156,19 @@ pub fn split_front_matter(text: &str) -> (Option<&str>, &str) {
     (None, text)
 }
 
-struct Parsed {
-    name: String,
-    description: String,
-    body: String,
+pub(crate) struct Parsed {
+    pub(crate) name: String,
+    pub(crate) description: String,
+    pub(crate) body: String,
 }
 
-fn parse_skill_file(text: &str) -> Result<Parsed, String> {
+pub(crate) fn parse_skill_file(text: &str) -> Result<Parsed, String> {
     let (front, body) = split_front_matter(text);
     let matter = match front {
         Some(front) if !front.trim().is_empty() => serde_yaml::from_str::<FrontMatter>(front)
-            .map_err(|error| format!("The front matter in {SKILL_FILE} is not valid YAML: {error}"))?,
+            .map_err(|error| {
+                format!("The front matter in {SKILL_FILE} is not valid YAML: {error}")
+            })?,
         _ => FrontMatter::default(),
     };
     Ok(Parsed {
@@ -173,7 +178,7 @@ fn parse_skill_file(text: &str) -> Result<Parsed, String> {
     })
 }
 
-fn read_skill_file(folder: &Path) -> Result<Option<String>, String> {
+pub(crate) fn read_skill_file(folder: &Path) -> Result<Option<String>, String> {
     let path = folder.join(SKILL_FILE);
     let Ok(meta) = fs::metadata(&path) else {
         return Ok(None);
@@ -186,7 +191,8 @@ fn read_skill_file(folder: &Path) -> Result<Option<String>, String> {
     }
     let bytes = fs::read(&path)
         .map_err(|error| format!("Could not read {}: {error}", display_path(&path).display()))?;
-    let (text, _) = crate::fs_edit::decode(&bytes).ok_or_else(|| format!("{SKILL_FILE} is not text."))?;
+    let (text, _) =
+        crate::fs_edit::decode(&bytes).ok_or_else(|| format!("{SKILL_FILE} is not text."))?;
     Ok(Some(text))
 }
 
@@ -315,6 +321,195 @@ pub fn move_skill(
     Ok(display_path(&target).display().to_string())
 }
 
+pub(crate) struct NewSkillFile {
+    pub path: String,
+    pub bytes: Vec<u8>,
+}
+
+pub(crate) enum InstallOne {
+    Installed {
+        folder: String,
+        path: String,
+        name: String,
+        replaced: bool,
+    },
+    Conflict {
+        folder: String,
+    },
+}
+
+/// A path inside a skill folder: `SKILL.md`, `scripts/run.py`. Rejects `..` and absolute paths.
+pub(crate) fn skill_relative(path: &str) -> Result<std::path::PathBuf, String> {
+    if path.is_empty() || path.starts_with('/') || path.starts_with('\\') {
+        return Err(format!("\"{path}\" is not a file in the skill."));
+    }
+    let mut out = std::path::PathBuf::new();
+    for part in path.split(['/', '\\']) {
+        if part.is_empty()
+            || part == "."
+            || part == ".."
+            || part.ends_with(' ')
+            || part.ends_with('.')
+            || reserved_windows(part)
+            || part
+                .chars()
+                .any(|ch| ['<', '>', '"', '|', '?', '*', ':'].contains(&ch) || ch.is_control())
+        {
+            return Err(format!("\"{path}\" is not a file in the skill."));
+        }
+        out.push(part);
+    }
+    if out.as_os_str().is_empty() {
+        return Err(format!("\"{path}\" is not a file in the skill."));
+    }
+    Ok(out)
+}
+
+fn reserved_windows(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name);
+    let upper = stem.to_ascii_uppercase();
+    matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (upper.len() == 4
+            && (upper.starts_with("COM") || upper.starts_with("LPT"))
+            && upper.as_bytes()[3].is_ascii_digit())
+}
+
+/// Writes a skill folder. An existing folder is left in place unless `replace` is set, in which
+/// case it goes to the Recycle Bin first.
+pub(crate) fn install_skill(
+    settings_folder: &Path,
+    project: Option<&Path>,
+    scope: SkillScope,
+    folder: &str,
+    files: &[NewSkillFile],
+    replace: bool,
+) -> Result<InstallOne, String> {
+    let folder = check_folder(folder)?.to_string();
+    if files.is_empty() || files.len() > MAX_INSTALL_FILES {
+        return Err(format!(
+            "A skill needs at least one file and at most {MAX_INSTALL_FILES}."
+        ));
+    }
+    if !files.iter().any(|file| file.path == SKILL_FILE) {
+        return Err(format!("This skill has no {SKILL_FILE}."));
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut total = 0u64;
+    let mut name = folder.clone();
+    for file in files {
+        skill_relative(&file.path)?;
+        if !seen.insert(file.path.clone()) {
+            return Err(format!("\"{}\" is listed twice.", file.path));
+        }
+        let len = file.bytes.len() as u64;
+        let limit = if file.path == SKILL_FILE {
+            MAX_SKILL_FILE_BYTES
+        } else {
+            MAX_INSTALL_FILE_BYTES
+        };
+        if len > limit {
+            return Err(format!("\"{}\" is too large to add.", file.path));
+        }
+        total += len;
+        if total > MAX_INSTALL_TOTAL_BYTES {
+            return Err(format!(
+                "This skill is larger than {} MB, so it was not added.",
+                MAX_INSTALL_TOTAL_BYTES / (1024 * 1024)
+            ));
+        }
+        if file.path == SKILL_FILE {
+            if let Some((text, _)) = crate::fs_edit::decode(&file.bytes) {
+                if let Ok(parsed) = parse_skill_file(&text) {
+                    if !parsed.name.is_empty() {
+                        name = parsed.name;
+                    }
+                }
+            }
+        }
+    }
+
+    let roots = roots(settings_folder, project)?;
+    let root = root_for(&roots, scope)?;
+    fs::create_dir_all(&root).map_err(|error| {
+        format!(
+            "Could not create {}: {error}",
+            display_path(&root).display()
+        )
+    })?;
+    let target = root.join(&folder);
+    if target.exists() && !replace {
+        return Ok(InstallOne::Conflict { folder });
+    }
+    if target.exists() && crate::files::is_same_path(&target, &root) {
+        return Err("The skills folder itself cannot be replaced.".into());
+    }
+
+    let staging = root.join(format!(".{folder}.importing"));
+    if staging.exists() {
+        fs::remove_dir_all(&staging).map_err(|error| {
+            format!(
+                "Could not clear {}: {error}",
+                display_path(&staging).display()
+            )
+        })?;
+    }
+    if let Err(error) = write_staging(&staging, files) {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(error);
+    }
+    let replaced = target.exists();
+    if replaced {
+        let shown = display_path(&target);
+        if let Err(error) = trash::delete(&shown) {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(format!(
+                "Could not move {} to the Recycle Bin: {error}",
+                shown.display()
+            ));
+        }
+    }
+    if let Err(error) = fs::rename(&staging, &target) {
+        return Err(format!(
+            "Could not write {}: {error}",
+            display_path(&target).display()
+        ));
+    }
+    Ok(InstallOne::Installed {
+        folder,
+        path: display_path(&target).display().to_string(),
+        name,
+        replaced,
+    })
+}
+
+fn write_staging(staging: &Path, files: &[NewSkillFile]) -> Result<(), String> {
+    fs::create_dir_all(staging).map_err(|error| {
+        format!(
+            "Could not create {}: {error}",
+            display_path(staging).display()
+        )
+    })?;
+    for file in files {
+        let relative = skill_relative(&file.path)?;
+        let target = staging.join(&relative);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(|error| {
+                format!(
+                    "Could not create {}: {error}",
+                    display_path(parent).display()
+                )
+            })?;
+        }
+        fs::write(&target, &file.bytes).map_err(|error| {
+            format!(
+                "Could not write {}: {error}",
+                display_path(&target).display()
+            )
+        })?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{SkillScope, body, list, move_skill, split_front_matter};
@@ -358,7 +553,11 @@ mod tests {
         .unwrap();
         fs::create_dir_all(settings.join("skills/empty")).unwrap();
         fs::create_dir_all(settings.join("skills/broken")).unwrap();
-        fs::write(settings.join("skills/broken/SKILL.md"), "---\nname: [\n---\n").unwrap();
+        fs::write(
+            settings.join("skills/broken/SKILL.md"),
+            "---\nname: [\n---\n",
+        )
+        .unwrap();
 
         let listing = list(&settings, Some(&project)).unwrap();
         assert_eq!(listing.skills.len(), 3);
@@ -367,12 +566,26 @@ mod tests {
         assert_eq!(first.name, "Postgres migrations");
         assert_eq!(first.description, "Writing migrations");
         assert!(first.error.is_none());
-        let broken = listing.skills.iter().find(|skill| skill.folder == "broken").unwrap();
+        let broken = listing
+            .skills
+            .iter()
+            .find(|skill| skill.folder == "broken")
+            .unwrap();
         assert!(broken.has_skill_file && broken.error.is_some());
-        let empty = listing.skills.iter().find(|skill| skill.folder == "empty").unwrap();
+        let empty = listing
+            .skills
+            .iter()
+            .find(|skill| skill.folder == "empty")
+            .unwrap();
         assert!(!empty.has_skill_file);
 
-        let read = body(&settings, Some(&project), SkillScope::Project, "postgres-migrations").unwrap();
+        let read = body(
+            &settings,
+            Some(&project),
+            SkillScope::Project,
+            "postgres-migrations",
+        )
+        .unwrap();
         assert_eq!(read.body, "Use the template.");
         assert!(body(&settings, Some(&project), SkillScope::Project, "../x").is_err());
         let _ = fs::remove_dir_all(&settings);
@@ -388,14 +601,95 @@ mod tests {
         fs::write(skill.join("SKILL.md"), "Body").unwrap();
         fs::write(skill.join("references/notes.md"), "Notes").unwrap();
 
-        move_skill(&settings, Some(&project), SkillScope::Always, "style", SkillScope::Project).unwrap();
+        move_skill(
+            &settings,
+            Some(&project),
+            SkillScope::Always,
+            "style",
+            SkillScope::Project,
+        )
+        .unwrap();
         assert!(!skill.exists());
-        assert!(project.join(".ce-ade/skills/style/references/notes.md").is_file());
+        assert!(
+            project
+                .join(".ce-ade/skills/style/references/notes.md")
+                .is_file()
+        );
 
         fs::create_dir_all(settings.join("skills/style")).unwrap();
-        assert!(move_skill(&settings, Some(&project), SkillScope::Project, "style", SkillScope::Always).is_err());
-        assert!(move_skill(&settings, None, SkillScope::Always, "style", SkillScope::Project).is_err());
+        assert!(
+            move_skill(
+                &settings,
+                Some(&project),
+                SkillScope::Project,
+                "style",
+                SkillScope::Always
+            )
+            .is_err()
+        );
+        assert!(
+            move_skill(
+                &settings,
+                None,
+                SkillScope::Always,
+                "style",
+                SkillScope::Project
+            )
+            .is_err()
+        );
         let _ = fs::remove_dir_all(&settings);
         let _ = fs::remove_dir_all(&project);
+    }
+
+    #[test]
+    fn installing_a_skill_writes_its_files_and_keeps_an_existing_folder() {
+        let settings = temp("install");
+        let files = vec![
+            super::NewSkillFile {
+                path: "SKILL.md".into(),
+                bytes: b"---\nname: Style\ndescription: Formatting\n---\n\nUse tabs.\n".to_vec(),
+            },
+            super::NewSkillFile {
+                path: "scripts/check.py".into(),
+                bytes: b"print(1)\n".to_vec(),
+            },
+        ];
+        let installed =
+            super::install_skill(&settings, None, SkillScope::Always, "style", &files, false)
+                .unwrap();
+        let super::InstallOne::Installed {
+            name,
+            replaced,
+            path,
+            ..
+        } = installed
+        else {
+            panic!("expected the skill to be written");
+        };
+        assert_eq!(name, "Style");
+        assert!(!replaced);
+        assert!(PathBuf::from(&path).join("scripts/check.py").is_file());
+        assert!(matches!(
+            super::install_skill(&settings, None, SkillScope::Always, "style", &files, false)
+                .unwrap(),
+            super::InstallOne::Conflict { .. }
+        ));
+        assert!(
+            super::install_skill(
+                &settings,
+                None,
+                SkillScope::Always,
+                "style",
+                &[super::NewSkillFile {
+                    path: "../SKILL.md".into(),
+                    bytes: b"x".to_vec()
+                }],
+                true,
+            )
+            .is_err()
+        );
+        assert!(super::skill_relative("scripts/check.py").is_ok());
+        assert!(super::skill_relative(r"..\SKILL.md").is_err());
+        let _ = fs::remove_dir_all(&settings);
     }
 }

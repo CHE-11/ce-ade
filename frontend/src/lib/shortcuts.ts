@@ -127,6 +127,7 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
   { id: "settings-agents", label: "Agent settings", group: "Settings", binding: "" },
   { id: "settings-mcp", label: "MCP settings", group: "Settings", binding: "" },
   { id: "settings-git", label: "Git settings", group: "Settings", binding: "" },
+  { id: "settings-browser", label: "Browser settings", group: "Settings", binding: "" },
   { id: "settings-ai", label: "AI commit settings", group: "Settings", binding: "" },
   { id: "check-updates", label: "Check for updates", group: "Settings", binding: "" },
 ];

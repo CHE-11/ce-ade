@@ -44,10 +44,10 @@ const SPECS: &[Spec] = &[
     },
     Spec {
         agent: "cursor",
-        programs: &["cursor-agent", "agent"],
+        programs: &["agent", "agent"],
         npm: None,
         cursor: true,
-        login: Some("cursor-agent login"),
+        login: Some("agent login"),
     },
     Spec {
         agent: "opencode",
@@ -616,10 +616,7 @@ fn cursor_auth(path: &Path) -> (AuthState, String) {
             "Using CURSOR_API_KEY from the environment.".into(),
         );
     }
-    (
-        AuthState::Unknown,
-        "cursor-agent status gave no answer.".into(),
-    )
+    (AuthState::Unknown, "agent status gave no answer.".into())
 }
 
 fn gemini_auth() -> (AuthState, String) {

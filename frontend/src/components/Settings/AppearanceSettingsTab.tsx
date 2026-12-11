@@ -10,6 +10,15 @@ import {
   MIN_EXPLORER_TEXT_SIZE,
 } from "@/lib/explorer-metrics";
 import {
+  MAX_PROJECTS_PADDING,
+  MAX_PROJECTS_ROW_HEIGHT,
+  MAX_PROJECTS_TEXT_SIZE,
+  MIN_PROJECTS_PADDING,
+  MIN_PROJECTS_ROW_HEIGHT,
+  MIN_PROJECTS_TEXT_SIZE,
+  ProjectsMetrics,
+} from "@/lib/projects-metrics";
+import {
   MAX_TERMINAL_FONT_SIZE,
   MAX_TERMINAL_LINE_HEIGHT,
   MIN_TERMINAL_FONT_SIZE,
@@ -49,6 +58,7 @@ type AppearanceSettingsTabProps = {
   zoom: number;
   theme: ThemeId;
   colorMode: ColorMode;
+  projects: ProjectsMetrics;
   explorer: ExplorerMetrics;
   terminal: TerminalMetrics;
   statusBar: StatusBarMetrics;
@@ -57,6 +67,7 @@ type AppearanceSettingsTabProps = {
   onZoomChange: (zoom: number) => void;
   onThemeChange: (theme: ThemeId) => void;
   onColorModeChange: (colorMode: ColorMode) => void;
+  onProjectsChange: (patch: Partial<ProjectsMetrics>) => void;
   onExplorerChange: (patch: Partial<ExplorerMetrics>) => void;
   onTerminalChange: (patch: Partial<TerminalMetrics>) => void;
   onStatusBarChange: (patch: Partial<StatusBarMetrics>) => void;
@@ -72,6 +83,7 @@ export function AppearanceSettingsTab({
   zoom,
   theme,
   colorMode,
+  projects,
   explorer,
   terminal,
   statusBar,
@@ -80,6 +92,7 @@ export function AppearanceSettingsTab({
   onZoomChange,
   onThemeChange,
   onColorModeChange,
+  onProjectsChange,
   onExplorerChange,
   onTerminalChange,
   onStatusBarChange,
@@ -103,8 +116,8 @@ export function AppearanceSettingsTab({
         }}
       >
         <p id="appearance-settings-intro" className="text-sm leading-5 text-zinc-400">
-          Text size, color mode, theme, the file explorer, the terminal, the status bar, and agent chats apply as you change
-          them and are kept in ce-ade.json.
+          Text size, color mode, theme, the projects tree, the file explorer, agent chats, the terminal, and the status bar
+          apply as you change them and are kept in ce-ade.json.
         </p>
 
         <SettingsSection
@@ -225,7 +238,7 @@ export function AppearanceSettingsTab({
             </span>
           </div>
           <p id="app-settings-zoom-hint" className="mt-1 text-xs text-zinc-500">
-            Ctrl plus and Ctrl minus change this while you work. It scales the editor font and line height, context menus, and the file explorer, terminal, and status bar sizes, by the same amount. The status bar shows the current size.
+            Ctrl plus and Ctrl minus change this while you work. It scales the editor font and line height, context menus, and the projects tree, file explorer, terminal, and status bar sizes, by the same amount. The status bar shows the current size.
           </p>
         </SettingsSection>
 
@@ -243,6 +256,45 @@ export function AppearanceSettingsTab({
             </button>
             .
           </p>
+        </SettingsSection>
+
+        <SettingsSection
+          id="appearance-settings-projects"
+          title="Projects"
+          hint="Row height, padding, and text size apply to the projects list as you change them."
+        >
+          <MetricSlider
+            id="projects-row-height"
+            label="Row height"
+            value={projects.rowHeight}
+            min={MIN_PROJECTS_ROW_HEIGHT}
+            max={MAX_PROJECTS_ROW_HEIGHT}
+            unit="px"
+            disabled={busy}
+            onChange={(rowHeight) => onProjectsChange({ rowHeight })}
+          />
+          <MetricSlider
+            id="projects-padding"
+            label="Padding"
+            value={projects.padding}
+            min={MIN_PROJECTS_PADDING}
+            max={MAX_PROJECTS_PADDING}
+            unit="px"
+            disabled={busy}
+            className="mt-4"
+            onChange={(padding) => onProjectsChange({ padding })}
+          />
+          <MetricSlider
+            id="projects-text-size"
+            label="Text size"
+            value={projects.textSize}
+            min={MIN_PROJECTS_TEXT_SIZE}
+            max={MAX_PROJECTS_TEXT_SIZE}
+            unit="px"
+            disabled={busy}
+            className="mt-4"
+            onChange={(textSize) => onProjectsChange({ textSize })}
+          />
         </SettingsSection>
 
         <SettingsSection
@@ -281,6 +333,58 @@ export function AppearanceSettingsTab({
             disabled={busy}
             className="mt-4"
             onChange={(textSize) => onExplorerChange({ textSize })}
+          />
+        </SettingsSection>
+
+        <SettingsSection
+          id="appearance-settings-chat"
+          title="Chat"
+          hint="Text size, line spacing, the space between messages, and the column width apply to agent chats as you change them."
+        >
+          <MetricSlider
+            id="chat-text-size"
+            label="Text size"
+            value={chat.textSize}
+            min={MIN_CHAT_TEXT_SIZE}
+            max={MAX_CHAT_TEXT_SIZE}
+            unit="px"
+            disabled={busy}
+            onChange={(textSize) => onChatChange({ textSize })}
+          />
+          <MetricSlider
+            id="chat-line-height"
+            label="Line spacing"
+            value={chat.lineHeight}
+            min={MIN_CHAT_LINE_HEIGHT}
+            max={MAX_CHAT_LINE_HEIGHT}
+            step={CHAT_LINE_HEIGHT_STEP}
+            unit="%"
+            disabled={busy}
+            className="mt-4"
+            onChange={(lineHeight) => onChatChange({ lineHeight })}
+          />
+          <MetricSlider
+            id="chat-message-gap"
+            label="Message spacing"
+            value={chat.messageGap}
+            min={MIN_CHAT_MESSAGE_GAP}
+            max={MAX_CHAT_MESSAGE_GAP}
+            unit="px"
+            disabled={busy}
+            className="mt-4"
+            onChange={(messageGap) => onChatChange({ messageGap })}
+          />
+          <MetricSlider
+            id="chat-width"
+            label="Column width"
+            value={chat.width}
+            min={MIN_CHAT_WIDTH}
+            max={MAX_CHAT_WIDTH}
+            step={CHAT_WIDTH_STEP}
+            unit="px"
+            disabled={busy}
+            className="mt-4"
+            onChange={(width) => onChatChange({ width })}
           />
         </SettingsSection>
 
@@ -338,58 +442,6 @@ export function AppearanceSettingsTab({
             disabled={busy}
             className="mt-4"
             onChange={(groupGap) => onStatusBarChange({ groupGap })}
-          />
-        </SettingsSection>
-
-        <SettingsSection
-          id="appearance-settings-chat"
-          title="Chat"
-          hint="Text size, line spacing, the space between messages, and the column width apply to agent chats as you change them."
-        >
-          <MetricSlider
-            id="chat-text-size"
-            label="Text size"
-            value={chat.textSize}
-            min={MIN_CHAT_TEXT_SIZE}
-            max={MAX_CHAT_TEXT_SIZE}
-            unit="px"
-            disabled={busy}
-            onChange={(textSize) => onChatChange({ textSize })}
-          />
-          <MetricSlider
-            id="chat-line-height"
-            label="Line spacing"
-            value={chat.lineHeight}
-            min={MIN_CHAT_LINE_HEIGHT}
-            max={MAX_CHAT_LINE_HEIGHT}
-            step={CHAT_LINE_HEIGHT_STEP}
-            unit="%"
-            disabled={busy}
-            className="mt-4"
-            onChange={(lineHeight) => onChatChange({ lineHeight })}
-          />
-          <MetricSlider
-            id="chat-message-gap"
-            label="Message spacing"
-            value={chat.messageGap}
-            min={MIN_CHAT_MESSAGE_GAP}
-            max={MAX_CHAT_MESSAGE_GAP}
-            unit="px"
-            disabled={busy}
-            className="mt-4"
-            onChange={(messageGap) => onChatChange({ messageGap })}
-          />
-          <MetricSlider
-            id="chat-width"
-            label="Column width"
-            value={chat.width}
-            min={MIN_CHAT_WIDTH}
-            max={MAX_CHAT_WIDTH}
-            step={CHAT_WIDTH_STEP}
-            unit="px"
-            disabled={busy}
-            className="mt-4"
-            onChange={(width) => onChatChange({ width })}
           />
         </SettingsSection>
       </form>

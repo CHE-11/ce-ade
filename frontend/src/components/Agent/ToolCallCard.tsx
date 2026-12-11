@@ -5,7 +5,6 @@ import {
   CircleCheck,
   CircleDashed,
   CircleX,
-  FileDiff,
   FilePen,
   FileSearch,
   FileText,
@@ -17,13 +16,13 @@ import {
   Wrench,
   type LucideIcon,
 } from "lucide-react";
-import { memo, useMemo, useState } from "react";
+import { memo, useState } from "react";
 import type { AcpToolContent } from "../../../../types/agents";
 import { cn } from "../../lib/cn";
-import { diffLines } from "../../lib/line-diff";
 import { relativeTo } from "../../lib/paths";
 import type { ToolItem } from "../../lib/stores/agents";
 import { useEditor } from "../../lib/stores/editor";
+import { FileChangeCard } from "./FileChangeCard";
 
 const KIND_ICONS: Record<string, LucideIcon> = {
   read: FileText,
@@ -36,8 +35,6 @@ const KIND_ICONS: Record<string, LucideIcon> = {
   fetch: Globe,
   other: Wrench,
 };
-
-const DIFF_LINE_LIMIT = 120;
 
 type Props = {
   item: ToolItem;
@@ -57,39 +54,6 @@ function StatusIcon({ id, status }: { id: string; status: string }) {
   return <CircleDashed id={id} size={12} className="shrink-0 text-zinc-500" />;
 }
 
-function DiffBlock({ id, content }: { id: string; content: AcpToolContent }) {
-  const rows = useMemo(() => diffLines(content.oldText ?? "", content.newText ?? "").filter((row) => row.kind !== "same"), [content.oldText, content.newText]);
-  const shown = rows.slice(0, DIFF_LINE_LIMIT);
-  return (
-    <div id={id} className="overflow-x-auto rounded border border-zinc-800 bg-zinc-950 font-mono text-[11px] leading-[1.45]">
-      {shown.map((row, index) => (
-        <div id={`${id}-row-${index}`} key={index}>
-          {row.remote !== null && row.kind !== "added" ? (
-            <div id={`${id}-old-${index}`} className="bg-red-500/10 px-2 whitespace-pre text-red-200">
-              - {row.remote}
-            </div>
-          ) : null}
-          {row.stash !== null && row.kind !== "removed" ? (
-            <div id={`${id}-new-${index}`} className="bg-emerald-500/10 px-2 whitespace-pre text-emerald-200">
-              + {row.stash}
-            </div>
-          ) : null}
-        </div>
-      ))}
-      {rows.length > shown.length ? (
-        <div id={`${id}-more`} className="px-2 py-0.5 text-zinc-500">
-          {rows.length - shown.length} more changed lines
-        </div>
-      ) : null}
-      {rows.length === 0 ? (
-        <div id={`${id}-same`} className="px-2 py-0.5 text-zinc-500">
-          No line changes.
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
 function outputText(content: AcpToolContent[]) {
   return content
     .map((item) => (item.type === "content" && item.content && typeof item.content.text === "string" ? item.content.text : ""))
@@ -97,14 +61,14 @@ function outputText(content: AcpToolContent[]) {
     .join("\n");
 }
 
-export const ToolCallCard = memo(function ToolCallCard({ item, project, onOpenDiff }: Props) {
+export const ToolCallCard = memo(function ToolCallCard({ item, project }: Props) {
   const [open, setOpen] = useState(item.status === "failed");
   const Icon = KIND_ICONS[item.toolKind] ?? Wrench;
   const diffs = item.content.filter((content) => content.type === "diff" && content.path);
   const text = outputText(item.content);
   const terminal = item.content.some((content) => content.type === "terminal");
   const id = `tool-${item.id.replace(/[^\w-]/g, "_")}`;
-  const hasBody = diffs.length > 0 || text.length > 0 || terminal || item.rawInput !== undefined;
+  const hasBody = text.length > 0 || terminal || (item.rawInput !== undefined && diffs.length === 0);
 
   return (
     <div id={id} className={cn("rounded-md border bg-zinc-900/60 text-xs", item.status === "failed" ? "border-red-500/30" : "border-zinc-800")}>
@@ -151,39 +115,26 @@ export const ToolCallCard = memo(function ToolCallCard({ item, project, onOpenDi
           })}
         </div>
       ) : null}
-      {open && hasBody ? (
-        <div id={`${id}-body`} className="flex flex-col gap-2 border-t border-zinc-800 px-2 py-2">
+      {diffs.length > 0 ? (
+        <div id={`${id}-diffs`} className="flex flex-col gap-1 px-2 pb-2">
           {diffs.map((content, index) => {
             const path = projectPath(project, content.path ?? "");
+            const missing = content.oldText == null && content.newText == null;
             return (
-              <div id={`${id}-diff-${index}`} key={`${content.path}:${index}`} className="flex flex-col gap-1">
-                <div id={`${id}-diff-header-${index}`} className="flex items-center gap-1.5">
-                  <span id={`${id}-diff-path-${index}`} className="min-w-0 flex-1 truncate font-mono text-[11px] text-zinc-300">
-                    {path}
-                  </span>
-                  <button
-                    id={`${id}-diff-open-${index}`}
-                    type="button"
-                    onClick={() => useEditor.getState().openFile(path)}
-                    className="flex items-center gap-1 rounded px-1 text-[11px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-                  >
-                    <FileText id={`${id}-diff-open-icon-${index}`} size={11} />
-                    Open
-                  </button>
-                  <button
-                    id={`${id}-diff-compare-${index}`}
-                    type="button"
-                    onClick={() => onOpenDiff(path)}
-                    className="flex items-center gap-1 rounded px-1 text-[11px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-                  >
-                    <FileDiff id={`${id}-diff-compare-icon-${index}`} size={11} />
-                    Diff
-                  </button>
-                </div>
-                <DiffBlock id={`${id}-diff-block-${index}`} content={content} />
-              </div>
+              <FileChangeCard
+                key={`${content.path}:${index}`}
+                id={`${id}-diff-${index}`}
+                path={path}
+                oldText={content.oldText}
+                newText={content.newText}
+                missing={missing}
+              />
             );
           })}
+        </div>
+      ) : null}
+      {open && hasBody ? (
+        <div id={`${id}-body`} className="flex flex-col gap-2 border-t border-zinc-800 px-2 py-2">
           {text ? (
             <pre id={`${id}-output`} className="max-h-64 overflow-auto rounded border border-zinc-800 bg-zinc-950 px-2 py-1.5 font-mono text-[11px] whitespace-pre-wrap text-zinc-300">
               {text.length > 8000 ? `${text.slice(0, 8000)}\n…` : text}

@@ -21,14 +21,14 @@ export type DiffTab = TabBase & {
 export type GraphTab = TabBase & { kind: "graph"; repo: string };
 export type PrsTab = TabBase & { kind: "prs"; repo: string; focus: number | null; nonce: number };
 export type StashTab = TabBase & { kind: "stash"; repo: string; stashId: string; label: string; path: string | null };
-export type SettingsSection = "app" | "appearance" | "editor" | "agents" | "mcp" | "git";
+export type SettingsSection = "app" | "appearance" | "editor" | "agents" | "mcp" | "git" | "browser";
 export type SettingsEditorTab = TabBase & { kind: "settings"; section: SettingsSection };
 export type DocsSection = "home";
 export type DocsEditorTab = TabBase & { kind: "docs"; section: DocsSection };
 export type AgentEditorTab = TabBase & { kind: "agent"; agent: string; session: string };
 export type BrowserEditorTab = TabBase & { kind: "browser"; key: string; url: string; title: string };
-/** An interactive shell. `shell` is empty until the process starts. */
-export type TerminalEditorTab = TabBase & { kind: "terminal"; key: string; cwd: string; title: string; shell: string; exited: boolean };
+/** An interactive shell. `program` is the menu id or executable to start. `shell` is empty until the process starts. */
+export type TerminalEditorTab = TabBase & { kind: "terminal"; key: string; cwd: string; title: string; shell: string; program: string; exited: boolean };
 /** A sidebar tool opened beside the rail. Each open is its own tab; the side panel stays mounted. */
 export type ViewEditorTab = TabBase & { kind: "view"; tool: ToolId; key: string };
 /** A file in the settings folder's `skills` folder, outside the project. `root` is that folder; `path` is relative to it. */
@@ -113,8 +113,8 @@ type EditorStore = {
   openBrowser: (url: string) => string;
   /** Updates the page or title of one browser tab. Returns false when the address is refused. */
   setBrowser: (tabId: string, patch: { url?: string; title?: string }) => boolean;
-  /** Opens another shell in `cwd`. Returns "" when the folder is blank or 12 terminals are already open. */
-  openTerminal: (cwd: string, options?: OpenOptions) => string;
+  /** Opens another shell in `cwd`. `shell` is a menu id or a program name. Returns "" when the folder is blank or 12 terminals are already open. */
+  openTerminal: (cwd: string, options?: OpenOptions & { shell?: string; title?: string }) => string;
   /** Records the shell that started, or that it exited. */
   setTerminal: (tabId: string, patch: { shell?: string; exited?: boolean }) => void;
   /** Focuses the session's tab, or opens one. A session has at most one tab. */
@@ -210,8 +210,9 @@ export function tabTitle(tab: Tab) {
       return name === "SKILL.md" && parts.length > 1 ? `${parts[parts.length - 2]}/SKILL.md` : name;
     }
     case "terminal": {
-      const name = tab.shell ? fileName(tab.shell).replace(/\.exe$/i, "") : "";
       const label = tab.title.trim() || "Terminal";
+      if (!/^Terminal( \d+)?$/.test(label)) return label;
+      const name = tab.shell ? fileName(tab.shell).replace(/\.exe$/i, "") : "";
       return name ? `${name} · ${label}` : label;
     }
     case "browser": {
@@ -441,7 +442,7 @@ function isSavedTab(value: unknown): value is TabDraft {
     case "stash":
       return typeof tab.repo === "string" && typeof tab.stashId === "string";
     case "settings":
-      return tab.section === "app" || tab.section === "appearance" || tab.section === "editor" || tab.section === "agents" || tab.section === "mcp" || tab.section === "git";
+      return tab.section === "app" || tab.section === "appearance" || tab.section === "editor" || tab.section === "agents" || tab.section === "mcp" || tab.section === "git" || tab.section === "browser";
     case "docs":
       return true;
     case "agent":
@@ -497,7 +498,17 @@ function restore(project: string) {
         if (seenTerminals.has(draft.key) || seenTerminals.size >= TERMINAL_TAB_LIMIT) continue;
         seenTerminals.add(draft.key);
         const title = typeof draft.title === "string" ? draft.title.replace(/[\u0000-\u001f]/g, "").slice(0, 80).trim() : "";
-        draft = { kind: "terminal", key: draft.key, cwd: draft.cwd, title: title || "Terminal", shell: "", exited: false, pinned: draft.pinned };
+        const savedProgram = "program" in draft && typeof draft.program === "string" ? draft.program : "";
+        draft = {
+          kind: "terminal",
+          key: draft.key,
+          cwd: draft.cwd,
+          title: title || "Terminal",
+          shell: "",
+          program: terminalProgram(savedProgram),
+          exited: false,
+          pinned: draft.pinned,
+        };
       }
       if (draft.kind === "agent" || draft.kind === "settings" || draft.kind === "docs" || draft.kind === "skill") {
         const unique = tabIdentity(draft);
@@ -580,6 +591,10 @@ function newTerminalKey() {
 
 function validTerminalCwd(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0 && value.length <= 1024 && !/[\u0000-\u001f]/.test(value);
+}
+
+function terminalProgram(value: string | undefined) {
+  return (value ?? "").replace(/[\u0000-\u001f]/g, "").trim().slice(0, 260);
 }
 
 /** Agent chats opened before a project was selected. They move into that first project. */
@@ -888,10 +903,14 @@ export const useEditor = create<EditorStore>((set, get) => {
       const directory = cwd.trim();
       const openTabs = Object.values(get().tabs).filter((tab) => tab.kind === "terminal");
       if (openTabs.length >= TERMINAL_TAB_LIMIT) return "";
+      const base = terminalProgram(options?.title).slice(0, 80) || "Terminal";
       const used = new Set(openTabs.map((tab) => tab.title));
-      let title = "Terminal";
-      for (let index = 2; used.has(title); index += 1) title = `Terminal ${index}`;
-      return open({ kind: "terminal", key: newTerminalKey(), cwd: directory, title, shell: "", exited: false }, options);
+      let title = base;
+      for (let index = 2; used.has(title); index += 1) title = `${base} ${index}`;
+      return open(
+        { kind: "terminal", key: newTerminalKey(), cwd: directory, title, shell: "", program: terminalProgram(options?.shell), exited: false },
+        options,
+      );
     },
     setTerminal: (tabId, patch) => {
       const tab = get().tabs[tabId];

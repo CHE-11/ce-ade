@@ -6,6 +6,7 @@ import type { FsChanged, IndexStatus } from "../../../types/workbench";
 import { focusedCodeEditor } from "../components/Editor/CodeEditor";
 import { EditorArea, EditorDropOverlay } from "../components/Editor/EditorArea";
 import { EditorPrompts } from "../components/Editor/EditorPrompts";
+import { TextFind } from "../components/Find/TextFind";
 import { InternetDownBar } from "../components/InternetDownBar";
 import { QuickOpen } from "../components/QuickOpen/QuickOpen";
 import { GitDialogs } from "../components/SourceControl/GitDialogs";
@@ -511,6 +512,7 @@ export function WorkbenchPage() {
     { id: "settings-agents", label: "Agent settings", group: "Settings", keywords: "acpx codex claude permissions", disabled: busy, run: () => ui.openSettings("agents") },
     { id: "settings-mcp", label: "MCP settings", group: "Settings", keywords: "mcp server tools stdio", disabled: busy, run: () => ui.openSettings("mcp") },
     { id: "settings-git", label: "Git settings", group: "Settings", keywords: "name email sign in agent prompt commit", disabled: busy, run: () => ui.openSettings("git") },
+    { id: "settings-browser", label: "Browser settings", group: "Settings", keywords: "links internal default browser url", disabled: busy, run: () => ui.openSettings("browser") },
     { id: "settings-ai", label: "AI commit settings", group: "Settings", keywords: "agent prompt commit", disabled: busy, run: () => ui.openSettings("git") },
     { id: "check-updates", label: "Check for updates", group: "Settings", disabled: updates.checking || updates.installing, run: () => void updates.checkForUpdate() },
   ] satisfies Command[]).map((command): Command => ({
@@ -587,6 +589,7 @@ export function WorkbenchPage() {
 
   return (
     <div id="app-shell" className="flex h-full flex-col bg-zinc-950 text-zinc-100">
+      <TextFind />
       <TopBar active={active ?? (allProjects && projectPath ? { id: "all-projects", name: "ALL PROJECTS", path: projectPath, pinned: false, lastOpenedAt: 0 } : null)} onQuickOpen={() => openQuick("")} onCommands={() => openQuick(">")} />
       {boot.error ? (
         <p id="app-boot-error" className="border-b border-red-900 bg-red-950/60 px-3 py-1.5 text-xs text-red-300">

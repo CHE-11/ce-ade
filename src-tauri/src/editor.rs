@@ -238,9 +238,9 @@ const AGENTS: &[AgentKind] = &[
         args: &[],
     },
     AgentKind {
-        id: "cursor-agent",
+        id: "agent",
         label: "Cursor CLI",
-        program: "cursor-agent",
+        program: "agent",
         args: &[],
     },
     AgentKind {

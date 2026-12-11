@@ -657,6 +657,9 @@ export interface AgentSettings {
   mcpServers: McpServer[];
 }
 
+/** Where http(s) links from the terminal, markdown, docs, and settings open. */
+export type LinkTarget = "internal" | "default";
+
 export interface AppSettings {
   settingsFolder: string;
   settingsFile: string;
@@ -676,6 +679,8 @@ export interface AppSettings {
   theme: string;
   colorMode: "dark" | "light" | "system";
   toolbarLabels: boolean;
+  /** `internal` opens links in an editor tab. `default` opens them in the system browser. */
+  linkTarget: LinkTarget;
   /** Tint each top-level folder and the rows inside it. */
   folderColorBackground: boolean;
   /** Give each top-level folder a different background color. */
@@ -688,6 +693,12 @@ export interface AppSettings {
   folderIndicator: boolean;
   /** Expanding a project in the Projects tree collapses every other project. */
   singleProjectOpen: boolean;
+  /** Height of a row in the projects tree, in pixels. */
+  projectsRowHeight: number;
+  /** Horizontal inset of a row in the projects tree, in pixels. */
+  projectsPadding: number;
+  /** Text size of a row in the projects tree, in pixels. */
+  projectsTextSize: number;
   /** Height of a file row in the explorer sidebar, in pixels. */
   explorerRowHeight: number;
   /** Horizontal inset of a file row in the explorer sidebar, in pixels. */

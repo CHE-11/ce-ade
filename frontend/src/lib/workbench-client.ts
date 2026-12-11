@@ -16,8 +16,13 @@ import type {
   ReplaceSummary,
   SearchOptions,
   SearchSummary,
+  ShellOption,
   SkillBody,
+  SkillInstallReport,
   SkillListing,
+  SkillMarketGroup,
+  SkillMarketHit,
+  SkillMarketPreview,
   SkillScope,
   TaskEnvVar,
   TerminalInfo,
@@ -146,6 +151,24 @@ function terminalCells(value: number, fallback: number) {
   return Math.min(65535, Math.floor(value));
 }
 
+let shellCache: { at: number; options: ShellOption[] } | null = null;
+let shellPending: Promise<ShellOption[]> | null = null;
+
+/** Installed shells for the terminal menu. The list is reused for a few seconds. */
+export function listTerminalShells() {
+  if (shellCache && Date.now() - shellCache.at < 15_000) return Promise.resolve(shellCache.options);
+  if (shellPending) return shellPending;
+  shellPending = invoke<ShellOption[]>("terminal_shells")
+    .then((options) => {
+      shellCache = { at: Date.now(), options };
+      return options;
+    })
+    .finally(() => {
+      shellPending = null;
+    });
+  return shellPending;
+}
+
 export function openTerminal(cwd: string, rows: number, cols: number, shell: string | null = null, command: string | null = null, env: TaskEnvVar[] | null = null) {
   return invoke<TerminalInfo>("terminal_open", { cwd, rows: terminalCells(rows, 24), cols: terminalCells(cols, 100), shell, command, env: env?.length ? env : null });
 }
@@ -177,6 +200,31 @@ export function readSkillBody(project: string | null, scope: SkillScope, folder:
 /** Moves a skill folder to the other list. Returns the new folder path. */
 export function moveSkill(project: string | null, from: SkillScope, folder: string, to: SkillScope) {
   return invoke<string>("skill_move", { project, from, folder, to });
+}
+
+/** Searches the skills.sh directory. Only GitHub-backed skills are returned. */
+export function searchMarketSkills(query: string) {
+  return invoke<SkillMarketHit[]>("skill_market_search", { query });
+}
+
+/** Skills in Claude, Codex, Cursor, and other agents' folders. */
+export function listLocalSkills(project: string | null) {
+  return invoke<SkillMarketGroup[]>("skill_market_local", { project });
+}
+
+/** Reads a GitHub link, a skills.sh link, `owner/repo`, or a folder path without copying it. */
+export function previewMarketSkill(source: string) {
+  return invoke<SkillMarketPreview>("skill_market_preview", { source });
+}
+
+/** Copies skills from a GitHub or skills.sh source. `folders` are preview ids or skill ids. */
+export function installMarketSkills(project: string | null, scope: SkillScope, source: string, folders: string[], replace: boolean) {
+  return invoke<SkillInstallReport>("skill_market_install", { project, scope, source, folders, replace });
+}
+
+/** Copies skill folders that are already on this computer. `paths` are absolute skill folders. */
+export function installLocalSkills(project: string | null, scope: SkillScope, paths: string[], replace: boolean) {
+  return invoke<SkillInstallReport>("skill_market_install_local", { project, scope, paths, replace });
 }
 
 export function runTask(project: string, name: string) {

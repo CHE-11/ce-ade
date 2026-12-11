@@ -1,10 +1,10 @@
 mod agent_cli;
-mod all_projects;
 mod agent_ignore;
 mod agent_models;
 mod agent_rules;
 mod agents;
 mod ai;
+mod all_projects;
 mod app_settings;
 mod batch;
 mod browser;
@@ -18,6 +18,7 @@ mod git;
 mod index;
 mod lsp;
 mod project_ade;
+mod skill_market;
 mod skills;
 mod task_bridge;
 mod tasks;
@@ -95,6 +96,9 @@ fn save_app_settings(
     folder_font_color: bool,
     folder_font_color_unique: bool,
     folder_indicator: bool,
+    projects_row_height: u32,
+    projects_padding: u32,
+    projects_text_size: u32,
     explorer_row_height: u32,
     explorer_padding: u32,
     explorer_text_size: u32,
@@ -121,6 +125,9 @@ fn save_app_settings(
         folder_font_color,
         folder_font_color_unique,
         folder_indicator,
+        projects_row_height,
+        projects_padding,
+        projects_text_size,
         explorer_row_height,
         explorer_padding,
         explorer_text_size,
@@ -1043,6 +1050,11 @@ async fn unwatch_project(project: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn terminal_shells() -> Result<Vec<terminal::ShellOption>, String> {
+    blocking(terminal::list_shells).await
+}
+
+#[tauri::command]
 async fn terminal_open(
     app: tauri::AppHandle,
     cwd: String,
@@ -1218,6 +1230,70 @@ async fn skill_move(
     .await
 }
 
+fn project_scope_open(scope: skills::SkillScope, project: &Option<String>) -> Result<(), String> {
+    if matches!(scope, skills::SkillScope::Project) && skill_project(project.clone()).is_none() {
+        return Err("Open a project to add a skill to it.".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn skill_market_search(query: String) -> Result<Vec<skill_market::SkillMarketHit>, String> {
+    skill_market::search(&query).await
+}
+
+#[tauri::command]
+async fn skill_market_local(
+    app: tauri::AppHandle,
+    project: Option<String>,
+) -> Result<Vec<skill_market::SkillMarketGroup>, String> {
+    let settings = PathBuf::from(app_settings::settings_folder(&app)?);
+    let project = skill_project(project);
+    blocking(move || Ok(skill_market::local_groups(&settings, project.as_deref()))).await
+}
+
+#[tauri::command]
+async fn skill_market_preview(source: String) -> Result<skill_market::SkillMarketPreview, String> {
+    skill_market::preview(&source).await
+}
+
+#[tauri::command]
+async fn skill_market_install(
+    app: tauri::AppHandle,
+    project: Option<String>,
+    scope: skills::SkillScope,
+    source: String,
+    folders: Vec<String>,
+    replace: bool,
+) -> Result<skill_market::SkillInstallReport, String> {
+    project_scope_open(scope, &project)?;
+    let settings = PathBuf::from(app_settings::settings_folder(&app)?);
+    let project_path = skill_project(project);
+    let prepared = skill_market::prepare_remote(&source, &folders).await?;
+    blocking(move || {
+        skill_market::commit(&settings, project_path.as_deref(), scope, prepared, replace)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn skill_market_install_local(
+    app: tauri::AppHandle,
+    project: Option<String>,
+    scope: skills::SkillScope,
+    paths: Vec<String>,
+    replace: bool,
+) -> Result<skill_market::SkillInstallReport, String> {
+    project_scope_open(scope, &project)?;
+    let settings = PathBuf::from(app_settings::settings_folder(&app)?);
+    let project_path = skill_project(project);
+    blocking(move || {
+        let prepared = skill_market::prepare_local(&paths)?;
+        skill_market::commit(&settings, project_path.as_deref(), scope, prepared, replace)
+    })
+    .await
+}
+
 #[tauri::command]
 async fn task_run(app: tauri::AppHandle, project: String, name: String) -> Result<(), String> {
     blocking(move || tasks::run(app, &project, &name)).await
@@ -1324,7 +1400,8 @@ async fn agent_path_blocked(project: String, path: String) -> Result<Option<Stri
             });
         }
         Ok(agent_ignore::block_reason(Path::new(&project), &path))
-    }).await
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1345,10 +1422,16 @@ async fn mention_search_projects(
                 hits.push(hit);
             }
         }
-        hits.sort_by(|left, right| right.score.cmp(&left.score).then_with(|| left.path.cmp(&right.path)));
+        hits.sort_by(|left, right| {
+            right
+                .score
+                .cmp(&left.score)
+                .then_with(|| left.path.cmp(&right.path))
+        });
         hits.truncate(limit);
         Ok(hits)
-    }).await
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1575,7 +1658,8 @@ fn chamfer(distance: &mut [u16], width: usize, height: usize) {
 
 /// Windows debug builds otherwise share the installed app's bundle id.
 /// The `.dev` id is only the instance lock. Settings stay in the release
-/// folders, and the webview uses its own profile so both processes can run.
+/// folders. Tabs, the tasks bridge, and the browser bridge use `state-dev`,
+/// and the webview uses its own profile, so both processes can run.
 #[cfg(all(windows, debug_assertions))]
 fn separate_dev_instance(context: &mut tauri::Context<tauri::Wry>) {
     use tauri::utils::config::{AppDirectoriesOverride, AppDirectoryOverrides};
@@ -1599,6 +1683,39 @@ fn separate_dev_instance(context: &mut tauri::Context<tauri::Wry>) {
             cache: None,
             log: None,
         }));
+}
+
+/// WebView2 draws its own find bar for Ctrl+F. Browser accelerator keys include
+/// that bar, plus print, reload, and browser zoom. Turning them off leaves the
+/// keystrokes for the page, where the editor, terminal, and panels find instead.
+#[cfg(windows)]
+fn disable_webview_find(window: &tauri::WebviewWindow) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings3;
+    use windows_core::Interface;
+    if let Err(error) = window.with_webview(|platform| {
+        let controller = platform.controller();
+        let disabled = (|| -> windows_core::Result<()> {
+            let core = unsafe { controller.CoreWebView2() }?;
+            let settings = unsafe { core.Settings() }?;
+            let settings = settings.cast::<ICoreWebView2Settings3>()?;
+            unsafe { settings.SetAreBrowserAcceleratorKeysEnabled(false) }?;
+            Ok(())
+        })();
+        if let Err(error) = disabled {
+            eprintln!("ce-ade could not disable the webview find bar: {error}");
+        }
+    }) {
+        eprintln!("ce-ade could not reach the webview to disable find: {error}");
+    }
+}
+
+/// Debug builds listen for F12 after browser accelerators are turned off.
+#[tauri::command]
+fn open_devtools(window: tauri::WebviewWindow) {
+    #[cfg(debug_assertions)]
+    window.open_devtools();
+    #[cfg(not(debug_assertions))]
+    let _ = window;
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -1640,6 +1757,8 @@ pub fn run() {
             });
             if let Some(window) = app.get_webview_window("main") {
                 window.set_icon(icon)?;
+                #[cfg(windows)]
+                disable_webview_find(&window);
                 // Windows debug builds already suffix the configured title in
                 // `separate_dev_instance`. Other debug builds still need a label.
                 #[cfg(all(debug_assertions, not(windows)))]
@@ -1779,6 +1898,7 @@ pub fn run() {
             replace_in_files,
             watch_project,
             unwatch_project,
+            terminal_shells,
             terminal_open,
             terminal_write,
             terminal_resize,
@@ -1792,6 +1912,11 @@ pub fn run() {
             skills_list,
             skill_body,
             skill_move,
+            skill_market_search,
+            skill_market_local,
+            skill_market_preview,
+            skill_market_install,
+            skill_market_install_local,
             task_run,
             task_stop,
             task_log,
@@ -1813,6 +1938,7 @@ pub fn run() {
             agent_status,
             dev_feedback_probe,
             dev_feedback_push,
+            open_devtools,
             browser::browser_open,
             browser::browser_layout,
             browser::browser_navigate,

@@ -1,6 +1,6 @@
 //! Localhost snapshot bridge for the debug build.
 //!
-//! The window pushes a JSON body. A Cursor MCP server reads it with the token
+//! The window pushes a JSON body. The `ce-ade` MCP server reads it with the token
 //! in `target/ce-ade-dev.json`. Release builds keep the command registered and
 //! reject every push, and they do not listen.
 

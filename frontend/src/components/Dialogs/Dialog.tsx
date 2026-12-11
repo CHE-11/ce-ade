@@ -75,6 +75,7 @@ export function Dialog({ id, title, open, onClose, onEnter, children, panelClass
     >
       <div
         id={id}
+        data-text-find=""
         role="dialog"
         aria-modal="true"
         aria-labelledby={`${id}-title`}

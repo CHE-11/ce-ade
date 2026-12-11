@@ -12,6 +12,7 @@ import type {
   Project,
   AppRelease,
   AppSettings,
+  LinkTarget,
   BatchProgress,
   BranchDeletion,
   BulkStashResult,
@@ -113,6 +114,9 @@ export function saveAppSettings(settings: {
   folderFontColor: boolean;
   folderFontColorUnique: boolean;
   folderIndicator: boolean;
+  projectsRowHeight: number;
+  projectsPadding: number;
+  projectsTextSize: number;
   explorerRowHeight: number;
   explorerPadding: number;
   explorerTextSize: number;
@@ -154,6 +158,7 @@ export function patchAppSettings(patch: {
   lastOpenedRepo?: string;
   keybindings?: Record<string, string>;
   singleProjectOpen?: boolean;
+  linkTarget?: LinkTarget;
 }) {
   return invoke<void>("patch_app_settings", { patch });
 }

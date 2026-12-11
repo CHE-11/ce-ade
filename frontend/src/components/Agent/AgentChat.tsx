@@ -1,5 +1,5 @@
-import { Check, ChevronDown, Eraser, Loader2, MessageSquarePlus, RefreshCw, ScrollText, Sparkles, Trash2, X } from "lucide-react";
-import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Check, ChevronDown, ChevronRight, Eraser, Loader2, MessageSquarePlus, RefreshCw, ScrollText, Sparkles, Trash2, X } from "lucide-react";
+import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { BUILTIN_AGENTS, selectableAgents } from "../../lib/agent-models";
 import { chatLabel } from "../../lib/agent-summary";
 import { AgentBrandIcon, hasAgentBrand } from "./AgentBrandIcon";
@@ -8,12 +8,14 @@ import { sessionKey, useAgents, type SessionState, type TranscriptItem } from ".
 import { agentTabFor, useEditor } from "../../lib/stores/editor";
 import { useLayout } from "../../lib/stores/layout";
 import { useSettings } from "../../lib/stores/settings";
-import { domId, messageOf } from "../../lib/tree";
+import { relativeTo } from "../../lib/paths";
+import { domId, messageOf, normalizePath } from "../../lib/tree";
 import { statPath, writeTextFile } from "../../lib/workbench-client";
 import { Button } from "../Button";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "../ContextMenu";
 import { AgentComposer } from "./AgentComposer";
 import { AgentTranscript } from "./AgentTranscript";
+import { FileChangeCard } from "./FileChangeCard";
 
 type Props = {
   project: string | null;
@@ -148,7 +150,7 @@ export function AgentChat({ project, agent, sessionName, focusNonce, scope = "",
   };
 
   return (
-    <section id={sid("agent-panel")} className="flex min-h-0 min-w-0 flex-1 flex-col bg-zinc-900">
+    <section id={sid("agent-panel")} data-text-find="" className="flex min-h-0 min-w-0 flex-1 flex-col bg-zinc-900">
       <header id={sid("agent-header")} className="flex h-9 shrink-0 items-center gap-1 border-b border-zinc-800 px-2">
         {hasAgentBrand(agent) ? (
           <AgentBrandIcon id={sid("agent-header-icon")} agent={agent} className={cn(session?.running && "agent-pulse")} />
@@ -308,6 +310,23 @@ export function AgentChat({ project, agent, sessionName, focusNonce, scope = "",
   );
 }
 
+function latestFileDiffs(project: string, items: TranscriptItem[]) {
+  const found = new Map<string, { oldText: string | null; newText: string | null }>();
+  for (const item of items) {
+    if (item.kind !== "tool") continue;
+    for (const content of item.content) {
+      if (content.type !== "diff" || !content.path) continue;
+      const relative = relativeTo(project, content.path) ?? content.path.replaceAll("\\", "/");
+      found.set(normalizePath(relative), { oldText: content.oldText ?? null, newText: content.newText ?? null });
+    }
+  }
+  return found;
+}
+
+function changeId(path: string) {
+  return path.replace(/[^\w-]+/g, "_");
+}
+
 function ChatBody({
   scope,
   project,
@@ -332,6 +351,14 @@ function ChatBody({
   onRetry: (text: string, policyOverride: string | null, context: Extract<TranscriptItem, { kind: "user" }>["context"], media: Extract<TranscriptItem, { kind: "user" }>["media"]) => void;
 }) {
   const sid = (id: string) => (scope ? `${scope}-${id}` : id);
+  const sessionIdentity = session ? `${session.agent}:${session.name}` : "";
+  const [filesOpen, setFilesOpen] = useState(false);
+  const [filesOpenFor, setFilesOpenFor] = useState(sessionIdentity);
+  if (filesOpenFor !== sessionIdentity) {
+    setFilesOpenFor(sessionIdentity);
+    setFilesOpen(false);
+  }
+  const fileDiffs = useMemo(() => (project && session ? latestFileDiffs(project, session.items) : new Map()), [project, session]);
   // Streamed output renders at low priority so keystrokes in the composer are never queued behind the transcript.
   const deferredSession = useDeferredValue(session);
   const transcriptSession = deferredSession?.key === session?.key ? deferredSession : session;
@@ -359,20 +386,63 @@ function ChatBody({
       ) : (
         <div id={sid("agent-transcript-placeholder")} className="flex-1" />
       )}
-      {changedCount > 0 ? (
-        <div id={sid("agent-changes")} className="flex shrink-0 items-center gap-2 border-t border-zinc-800 bg-violet-500/5 px-3 py-1.5 text-xs text-zinc-300">
-          <Sparkles id={sid("agent-changes-icon")} size={12} className="shrink-0 text-violet-300" />
-          <span id={sid("agent-changes-label")} className="min-w-0 flex-1 truncate">
-            {changedCount === 1 ? "1 file changed by the agent" : `${changedCount} files changed by the agent`}
-          </span>
-          <button id={sid("agent-changes-review")} type="button" onClick={() => useLayout.getState().showTool("scm")} className="rounded px-1.5 py-0.5 text-sky-300 hover:bg-zinc-800">
-            Review changes
-          </button>
-          <button id={sid("agent-changes-dismiss")} type="button" aria-label="Dismiss" onClick={() => {
-            if (session) useAgents.getState().clearChanged({ agent: session.agent, session: session.name });
-          }} className="rounded p-0.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200">
-            <X id={sid("agent-changes-dismiss-icon")} size={12} />
-          </button>
+      {changedCount > 0 && session ? (
+        <div id={sid("agent-changes")} className="flex shrink-0 flex-col border-t border-zinc-800 bg-zinc-950/80">
+          <div id={sid("agent-changes-bar")} className="flex items-center gap-1 px-2 py-1">
+            <button
+              id={sid("agent-changes-toggle")}
+              type="button"
+              aria-expanded={filesOpen}
+              onClick={() => setFilesOpen((current) => !current)}
+              className="flex min-w-0 flex-1 items-center gap-1.5 rounded px-1 py-0.5 text-left text-xs text-zinc-200 hover:bg-zinc-800/80"
+            >
+              {filesOpen ? (
+                <ChevronDown id={sid("agent-changes-chevron")} size={12} className="shrink-0 text-zinc-500" />
+              ) : (
+                <ChevronRight id={sid("agent-changes-chevron")} size={12} className="shrink-0 text-zinc-500" />
+              )}
+              <span id={sid("agent-changes-label")} className="min-w-0 truncate">
+                {changedCount === 1 ? "1 File" : `${changedCount} Files`}
+              </span>
+            </button>
+            <button
+              id={sid("agent-changes-review")}
+              type="button"
+              onClick={() => useLayout.getState().showTool("scm")}
+              className="rounded px-1.5 py-0.5 text-xs text-sky-300 hover:bg-zinc-800"
+            >
+              Review
+            </button>
+            <button
+              id={sid("agent-changes-dismiss")}
+              type="button"
+              aria-label="Dismiss"
+              onClick={() => useAgents.getState().clearChanged({ agent: session.agent, session: session.name })}
+              className="rounded p-0.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
+            >
+              <X id={sid("agent-changes-dismiss-icon")} size={12} />
+            </button>
+          </div>
+          {filesOpen ? (
+            <div id={sid("agent-changes-list")} className="flex max-h-72 flex-col gap-1 overflow-auto px-2 pb-2">
+              {Object.entries(session.changed)
+                .sort((left, right) => left[1] - right[1])
+                .map(([path], index) => {
+                  const pair = fileDiffs.get(normalizePath(path));
+                  const missing = !pair || (pair.oldText == null && pair.newText == null);
+                  return (
+                    <FileChangeCard
+                      key={path}
+                      id={sid(`agent-change-${index}-${changeId(path)}`)}
+                      path={path}
+                      oldText={pair?.oldText}
+                      newText={pair?.newText}
+                      missing={missing}
+                    />
+                  );
+                })}
+            </div>
+          ) : null}
         </div>
       ) : null}
       <AgentComposer scope={scope} project={project} session={session} disabled={!runtimeReady} focusNonce={focusNonce} />

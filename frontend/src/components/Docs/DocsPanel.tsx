@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { cn } from "@/lib/cn";
 import type { DocsSection } from "@/lib/stores/editor";
 import { DOC_PAGES, type DocHeading, type DocPage } from "./catalog";
+import { openAppLink } from "@/lib/open-link";
 import { DocsMarkdown } from "./DocsMarkdown";
 
 type Props = {
@@ -93,7 +94,7 @@ export function DocsPanel({ initialTab = "home" }: Props) {
 
   if (!doc) {
     return (
-      <div id="docs-editor" className="flex min-h-0 min-w-0 flex-1 bg-zinc-900">
+      <div id="docs-editor" data-text-find="" className="flex min-h-0 min-w-0 flex-1 bg-zinc-900">
         <p id="docs-empty" className="px-6 py-4 text-sm text-zinc-500">
           No documentation pages are available.
         </p>
@@ -102,7 +103,7 @@ export function DocsPanel({ initialTab = "home" }: Props) {
   }
 
   return (
-    <div id="docs-editor" className="flex min-h-0 min-w-0 flex-1 bg-zinc-900">
+    <div id="docs-editor" data-text-find="" className="flex min-h-0 min-w-0 flex-1 bg-zinc-900">
       <div id={`docs-panel-${initialTab}`} className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
         <nav id="docs-outline" aria-label="Documentation outline" className="flex w-56 max-w-[42%] shrink-0 flex-col border-r border-zinc-800">
           <div id="docs-outline-header" className="flex h-8 shrink-0 items-center border-b border-zinc-800 px-3">
@@ -118,7 +119,13 @@ export function DocsPanel({ initialTab = "home" }: Props) {
         </nav>
         <div id="docs-reader" ref={readerRef} role="region" aria-label={doc.title} className="min-h-0 min-w-0 flex-1 overflow-y-auto">
           <article id={`docs-article-${doc.id}`} className="mx-auto w-full max-w-3xl px-8 pt-6 pb-[40vh]">
-            <DocsMarkdown doc={doc} onOpen={open} />
+            <DocsMarkdown
+              doc={doc}
+              onOpen={open}
+              onOpenUrl={(url) => {
+                void openAppLink(url).catch(() => undefined);
+              }}
+            />
           </article>
         </div>
       </div>

@@ -10,6 +10,7 @@
   color: "#8fbce1"
 "Run Dev":
   command: "pnpm tauri dev"
+  detail: "Debug window beside this app. The ce-ade MCP tools read it."
   color: "#cef413"
   isBackground: true
   readyPattern: "Finished .*dev.* profile"
@@ -26,6 +27,7 @@
   color: "#c49816"
 "Build":
   command: "pnpm build:exe"
+  detail: "Signed Windows installer. This does not start the debug window."
   color: "#35f835"
 "Publish":
   command: "pnpm publish:exe"

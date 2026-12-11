@@ -1,5 +1,6 @@
 import { CircleHelp, Columns2, Copy, FolderSearch, GitCompare, GitGraph, GitPullRequest, Globe, Layers, MessageSquarePlus, Pin, PinOff, Settings, Sparkles, SquareTerminal, X, XCircle } from "lucide-react";
 import { memo, useState, type MouseEvent } from "react";
+import type { ShellOption } from "../../../../types/workbench";
 import { useShallow } from "zustand/react/shallow";
 import { TOOL_ICONS } from "../Workbench/tool-icons";
 import { closeTabsGuarded, diffDocumentPath, requestNewFile } from "../../lib/editor-actions";
@@ -9,7 +10,8 @@ import { useAgents } from "../../lib/stores/agents";
 import { MAX_GROUPS, tabTitle, useEditor, type Group, type Tab } from "../../lib/stores/editor";
 import { useRailDrag } from "../../lib/rail-drag";
 import { startTabGesture, useTabDrag } from "../../lib/tab-drag";
-import { domId } from "../../lib/tree";
+import { listTerminalShells } from "../../lib/workbench-client";
+import { domId, messageOf } from "../../lib/tree";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "../ContextMenu";
 import { FileIcon } from "./FileIcon";
 
@@ -113,10 +115,27 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
   const agentChanged = useAgents((state) => state.changed);
   const unpinned = (ids: string[]) => ids.filter((id) => !tabs[id]?.pinned);
   const [menu, setMenu] = useState<{ tabId: string; x: number; y: number } | null>(null);
+  const [shellMenu, setShellMenu] = useState<{ x: number; y: number; right: number } | null>(null);
+  const [shellOptions, setShellOptions] = useState<ShellOption[] | null>(null);
+  const [shellError, setShellError] = useState("");
   const drag = useTabDrag();
   const rail = useRailDrag();
   const railStrip = rail?.editor?.tabGroupId === group.id ? rail.editor.dropIndex : null;
   const stripDrop = drag?.tabGroupId === group.id ? drag.dropIndex : railStrip;
+
+  const openShellMenu = (event: MouseEvent<HTMLButtonElement>) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    setShellMenu({ x: rect.right, y: rect.bottom + 4, right: rect.right });
+    void listTerminalShells()
+      .then((options) => {
+        setShellOptions(options);
+        setShellError("");
+      })
+      .catch((caught: unknown) => {
+        setShellError(messageOf(caught));
+        setShellOptions((current) => (current && current.length > 0 ? current : fallbackShells()));
+      });
+  };
 
   const menuTab = menu ? tabs[menu.tabId] : null;
   const menuPath = menuTab ? tabPath(menuTab, project) : null;
@@ -254,8 +273,10 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
             type="button"
             title="Open terminal"
             aria-label="Open terminal"
+            aria-haspopup="menu"
+            aria-expanded={shellMenu !== null}
             disabled={!project}
-            onClick={() => useEditor.getState().openTerminal(project, { group: group.id })}
+            onClick={openShellMenu}
             className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-40"
           >
             <SquareTerminal id={`editor-tab-terminal-icon-${group.id}`} size={14} strokeWidth={1.75} />
@@ -273,6 +294,20 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
           </button>
         </div>
       </div>
+      {shellMenu ? (
+        <TerminalShellMenu
+          groupId={group.id}
+          anchor={shellMenu}
+          options={shellOptions}
+          error={shellError}
+          onClose={() => setShellMenu(null)}
+          onChoose={(option) => {
+            setShellMenu(null);
+            if (!project) return;
+            useEditor.getState().openTerminal(project, { group: group.id, shell: option.id, title: option.label });
+          }}
+        />
+      ) : null}
       {menu && menuTab ? (
         <ContextMenu id="editor-tab-menu" label="Tab actions" x={menu.x} y={menu.y} onClose={closeMenu}>
           <ContextMenuItem id="editor-tab-menu-close" icon={<X />} label="Close" trailing={<Kbd text="Ctrl+W" />} onClick={run(() => void closeTabsGuarded([menu.tabId]))} />
@@ -359,6 +394,116 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
     </div>
   );
 });
+
+const WINDOWS = typeof navigator !== "undefined" && /windows/i.test(navigator.userAgent);
+
+function fallbackShells(): ShellOption[] {
+  if (WINDOWS) {
+    return [
+      { id: "powershell.exe", label: "PowerShell", detail: "5.1", group: "Windows", program: "powershell.exe", defaultShell: true },
+      { id: "cmd.exe", label: "Command Prompt", detail: "cmd", group: "Windows", program: "cmd.exe", defaultShell: false },
+    ];
+  }
+  return [
+    { id: "zsh", label: "zsh", detail: "zsh", group: "Unix", program: "zsh", defaultShell: false },
+    { id: "bash", label: "Bash", detail: "bash", group: "Unix", program: "bash", defaultShell: true },
+    { id: "sh", label: "sh", detail: "sh", group: "Unix", program: "sh", defaultShell: false },
+  ];
+}
+
+function shellGroupLabel(name: string) {
+  if (name === "Unix") return WINDOWS ? "Linux and Bash" : "Unix";
+  return name;
+}
+
+function shellGroups(options: ShellOption[]) {
+  const order = ["Windows", "Unix", "Other"];
+  const groups: { name: string; options: ShellOption[] }[] = [];
+  for (const option of options) {
+    const name = option.group || "Other";
+    const existing = groups.find((group) => group.name === name);
+    if (existing) existing.options.push(option);
+    else groups.push({ name, options: [option] });
+  }
+  const rank = (name: string) => {
+    const index = order.indexOf(name);
+    return index < 0 ? order.length : index;
+  };
+  groups.sort((left, right) => rank(left.name) - rank(right.name));
+  return groups;
+}
+
+function TerminalShellMenu({
+  groupId,
+  anchor,
+  options,
+  error,
+  onClose,
+  onChoose,
+}: {
+  groupId: string;
+  anchor: { x: number; y: number; right: number };
+  options: ShellOption[] | null;
+  error: string;
+  onClose: () => void;
+  onChoose: (option: ShellOption) => void;
+}) {
+  const ready = options === null ? null : options.length > 0 ? options : fallbackShells();
+  const groups = ready ? shellGroups(ready) : [];
+  return (
+    <ContextMenu
+      key={ready === null ? "loading" : String(ready.length)}
+      id={`editor-terminal-menu-${groupId}`}
+      label="Open terminal"
+      x={anchor.x}
+      y={anchor.y}
+      anchorRight={anchor.right}
+      className="max-h-80 min-w-60 overflow-y-auto"
+      onClose={onClose}
+    >
+      <div id={`editor-terminal-menu-title-${groupId}`} className="px-2 pt-1 pb-0.5 text-[10px] font-semibold tracking-wide text-zinc-500 uppercase">
+        Open terminal
+      </div>
+      {error ? (
+        <p id={`editor-terminal-menu-error-${groupId}`} title={error} className="px-2 py-1 text-[10px] text-zinc-500">
+          Showing the shells that are always available.
+        </p>
+      ) : null}
+      {ready === null ? (
+        <p id={`editor-terminal-menu-loading-${groupId}`} className="px-2 py-1.5 text-xs text-zinc-500">
+          Looking for shells…
+        </p>
+      ) : (
+        groups.map((group, index) => (
+          <div id={domId(`editor-terminal-group-${groupId}`, group.name)} key={group.name}>
+            {index > 0 ? <ContextMenuSeparator id={domId(`editor-terminal-separator-${groupId}`, group.name)} /> : null}
+            <div id={domId(`editor-terminal-group-label-${groupId}`, group.name)} className="px-2 pt-1.5 pb-0.5 text-[10px] font-semibold tracking-wide text-zinc-500 uppercase">
+              {shellGroupLabel(group.name)}
+            </div>
+            {group.options.map((option) => {
+              const itemId = domId(`editor-terminal-shell-${groupId}`, option.id);
+              return (
+                <ContextMenuItem
+                  key={option.id}
+                  id={itemId}
+                  icon={<SquareTerminal />}
+                  label={option.label}
+                  title={option.program}
+                  trailing={
+                    <span id={`${itemId}-hint`} className="pl-3 text-[0.85em] text-zinc-500">
+                      {option.defaultShell ? "Default" : option.detail}
+                    </span>
+                  }
+                  onClick={() => onChoose(option)}
+                />
+              );
+            })}
+          </div>
+        ))
+      )}
+    </ContextMenu>
+  );
+}
 
 function Kbd({ text }: { text: string }) {
   return (

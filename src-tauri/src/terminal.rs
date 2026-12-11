@@ -24,7 +24,9 @@ struct Session {
 }
 
 fn session_lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 #[derive(Clone, Serialize)]
@@ -90,6 +92,596 @@ fn default_shell() -> String {
     }
 }
 
+/// A shell the terminal menu can start. `id` is what the webview sends back.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShellOption {
+    pub id: String,
+    pub label: String,
+    pub detail: String,
+    pub group: String,
+    pub program: String,
+    /// The shell opened when the user has not picked one.
+    pub default_shell: bool,
+}
+
+#[derive(Clone)]
+struct Profile {
+    id: String,
+    label: String,
+    detail: String,
+    group: &'static str,
+    program: PathBuf,
+    args: Vec<String>,
+}
+
+/// Shells that can be started on this machine. Missing programs are left out.
+pub fn list_shells() -> Result<Vec<ShellOption>, String> {
+    let found = profiles();
+    let preferred = preferred_id(&found);
+    Ok(found
+        .into_iter()
+        .map(|profile| ShellOption {
+            default_shell: preferred.as_deref() == Some(profile.id.as_str()),
+            program: files::display_path(&profile.program)
+                .to_string_lossy()
+                .into_owned(),
+            id: profile.id,
+            label: profile.label,
+            detail: profile.detail,
+            group: profile.group.to_string(),
+        })
+        .collect())
+}
+
+fn profiles() -> Vec<Profile> {
+    let mut found = local_profiles();
+    let insert_at = found
+        .iter()
+        .position(|profile| {
+            matches!(
+                profile.id.as_str(),
+                "bash"
+                    | "zsh"
+                    | "fish"
+                    | "sh"
+                    | "dash"
+                    | "ksh"
+                    | "tcsh"
+                    | "nu"
+                    | "elvish"
+                    | "xonsh"
+            )
+        })
+        .unwrap_or(found.len());
+    for (offset, profile) in wsl_profiles().into_iter().enumerate() {
+        found.insert(insert_at + offset, profile);
+    }
+    found
+}
+
+fn preferred_id(profiles: &[Profile]) -> Option<String> {
+    #[cfg(windows)]
+    let wanted = "powershell".to_string();
+    #[cfg(not(windows))]
+    let wanted = std::env::var("SHELL")
+        .ok()
+        .and_then(|shell| {
+            let shell = PathBuf::from(shell);
+            profiles
+                .iter()
+                .find(|profile| same_program(&profile.program, &shell))
+                .map(|profile| profile.id.clone())
+        })
+        .or_else(|| {
+            ["zsh", "bash", "sh"]
+                .into_iter()
+                .find(|id| profiles.iter().any(|profile| profile.id == *id))
+                .map(str::to_string)
+        })
+        .unwrap_or_default();
+    if profiles.iter().any(|profile| profile.id == wanted) {
+        Some(wanted)
+    } else {
+        profiles.first().map(|profile| profile.id.clone())
+    }
+}
+
+fn resolve_shell(requested: &str) -> Result<(String, Vec<String>), String> {
+    if requested.len() > 260
+        || requested
+            .chars()
+            .any(|character| matches!(character, '\n' | '\r' | '\0'))
+    {
+        return Err("The shell must be one program.".into());
+    }
+    let direct =
+        requested.contains(['\\', '/']) || requested.to_ascii_lowercase().ends_with(".exe");
+    if !direct {
+        if let Some(profile) = profiles()
+            .into_iter()
+            .find(|profile| profile.id == requested)
+        {
+            return Ok((
+                files::display_path(&profile.program)
+                    .to_string_lossy()
+                    .into_owned(),
+                profile.args,
+            ));
+        }
+        if requested.starts_with("wsl:") {
+            return Err("That shell is not installed.".into());
+        }
+    }
+    Ok((requested.to_string(), Vec::new()))
+}
+
+fn local_profiles() -> Vec<Profile> {
+    let mut found = Vec::new();
+    if let Some(program) = powershell_program() {
+        push_unique(
+            &mut found,
+            Profile {
+                id: "powershell".into(),
+                label: "PowerShell".into(),
+                detail: "5.1".into(),
+                group: "Windows",
+                program,
+                args: Vec::new(),
+            },
+        );
+    }
+    if let Some(program) = pwsh_program() {
+        push_unique(
+            &mut found,
+            Profile {
+                id: "pwsh".into(),
+                label: if cfg!(windows) {
+                    "PowerShell 7".into()
+                } else {
+                    "PowerShell".into()
+                },
+                detail: "7".into(),
+                group: if cfg!(windows) { "Windows" } else { "Other" },
+                program,
+                args: Vec::new(),
+            },
+        );
+    }
+    if let Some(program) = cmd_program() {
+        push_unique(
+            &mut found,
+            Profile {
+                id: "cmd".into(),
+                label: "Command Prompt".into(),
+                detail: "cmd".into(),
+                group: "Windows",
+                program,
+                args: Vec::new(),
+            },
+        );
+    }
+    for profile in windows_unix_profiles() {
+        push_unique(&mut found, profile);
+    }
+    for (id, label, detail, group, name) in [
+        ("bash", "Bash", "bash", "Unix", "bash"),
+        ("zsh", "zsh", "zsh", "Unix", "zsh"),
+        ("fish", "Fish", "fish", "Unix", "fish"),
+        ("sh", "sh", "sh", "Unix", "sh"),
+        ("dash", "dash", "dash", "Unix", "dash"),
+        ("ksh", "ksh", "ksh", "Unix", "ksh"),
+        ("tcsh", "tcsh", "tcsh", "Unix", "tcsh"),
+        ("nu", "Nushell", "nu", "Other", "nu"),
+        ("elvish", "Elvish", "elvish", "Other", "elvish"),
+        ("xonsh", "Xonsh", "xonsh", "Other", "xonsh"),
+    ] {
+        if let Some(profile) = named_profile(id, label, detail, group, name) {
+            push_unique(&mut found, profile);
+        }
+    }
+    found
+}
+
+fn push_unique(profiles: &mut Vec<Profile>, profile: Profile) {
+    if profiles.iter().any(|existing| existing.id == profile.id) {
+        return;
+    }
+    if !profile.id.starts_with("wsl:")
+        && profiles.iter().any(|existing| {
+            !existing.id.starts_with("wsl:") && same_program(&existing.program, &profile.program)
+        })
+    {
+        return;
+    }
+    profiles.push(profile);
+}
+
+fn same_program(left: &Path, right: &Path) -> bool {
+    if let (Ok(left), Ok(right)) = (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
+        return left == right;
+    }
+    left == right
+        || left
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&right.to_string_lossy())
+}
+
+fn named_profile(
+    id: &str,
+    label: &str,
+    detail: &str,
+    group: &'static str,
+    name: &str,
+) -> Option<Profile> {
+    which(name).map(|program| Profile {
+        id: id.into(),
+        label: label.into(),
+        detail: detail.into(),
+        group,
+        program,
+        args: Vec::new(),
+    })
+}
+
+fn executable(path: &Path) -> bool {
+    let Ok(metadata) = path.metadata() else {
+        return false;
+    };
+    if !metadata.is_file() || metadata.len() == 0 {
+        return false;
+    }
+    !path
+        .to_string_lossy()
+        .to_ascii_lowercase()
+        .contains("windowsapps")
+}
+
+fn which(name: &str) -> Option<PathBuf> {
+    let name = name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let direct = Path::new(name);
+    if direct.is_absolute() {
+        return executable(direct).then(|| direct.to_path_buf());
+    }
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|value| std::env::split_paths(&value).collect())
+        .unwrap_or_default();
+    if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+        let home = PathBuf::from(home);
+        dirs.push(home.join(".cargo").join("bin"));
+        dirs.push(home.join(".local").join("bin"));
+        dirs.push(home.join("scoop").join("shims"));
+    }
+    #[cfg(windows)]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            dirs.push(PathBuf::from(local).join("pnpm"));
+        }
+        let has_extension = Path::new(name).extension().is_some();
+        for dir in dirs {
+            if has_extension {
+                let candidate = dir.join(name);
+                if executable(&candidate) {
+                    return Some(candidate);
+                }
+                continue;
+            }
+            for extension in ["exe", "cmd", "bat", "com"] {
+                let candidate = dir.join(format!("{name}.{extension}"));
+                if executable(&candidate) {
+                    return Some(candidate);
+                }
+            }
+        }
+        return None;
+    }
+    #[cfg(not(windows))]
+    {
+        dirs.extend([
+            PathBuf::from("/opt/homebrew/bin"),
+            PathBuf::from("/usr/local/bin"),
+            PathBuf::from("/usr/bin"),
+            PathBuf::from("/bin"),
+        ]);
+        for dir in &dirs {
+            let candidate = dir.join(name);
+            if executable(&candidate) {
+                return Some(candidate);
+            }
+        }
+        None
+    }
+}
+
+fn env_dir(key: &str) -> Option<PathBuf> {
+    std::env::var_os(key).map(PathBuf::from)
+}
+
+fn first_file(candidates: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
+    candidates.into_iter().find(|path| executable(path))
+}
+
+fn powershell_program() -> Option<PathBuf> {
+    which("powershell").or_else(|| {
+        env_dir("SystemRoot").and_then(|root| {
+            let path = root
+                .join("System32")
+                .join("WindowsPowerShell")
+                .join("v1.0")
+                .join("powershell.exe");
+            executable(&path).then_some(path)
+        })
+    })
+}
+
+fn cmd_program() -> Option<PathBuf> {
+    which("cmd").or_else(|| {
+        env_dir("SystemRoot").and_then(|root| {
+            let path = root.join("System32").join("cmd.exe");
+            executable(&path).then_some(path)
+        })
+    })
+}
+
+fn pwsh_program() -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(found) = which("pwsh") {
+        candidates.push(found);
+    }
+    for key in ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"] {
+        if let Some(root) = env_dir(key) {
+            candidates.push(root.join("PowerShell").join("7").join(if cfg!(windows) {
+                "pwsh.exe"
+            } else {
+                "pwsh"
+            }));
+        }
+    }
+    if let Some(local) = env_dir("LOCALAPPDATA") {
+        candidates.push(
+            local
+                .join("Microsoft")
+                .join("WinGet")
+                .join("Links")
+                .join("pwsh.exe"),
+        );
+    }
+    first_file(candidates)
+}
+
+#[cfg(windows)]
+fn windows_unix_profiles() -> Vec<Profile> {
+    let mut found = Vec::new();
+    let mut git_bash = Vec::new();
+    for key in ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"] {
+        if let Some(root) = env_dir(key) {
+            git_bash.push(root.join("Git").join("bin").join("bash.exe"));
+        }
+    }
+    if let Some(local) = env_dir("LOCALAPPDATA") {
+        git_bash.push(
+            local
+                .join("Programs")
+                .join("Git")
+                .join("bin")
+                .join("bash.exe"),
+        );
+    }
+    if let Some(git) = which("git") {
+        if let Some(parent) = git.parent() {
+            git_bash.push(parent.join("..").join("bin").join("bash.exe"));
+            git_bash.push(parent.join("bash.exe"));
+        }
+    }
+    if let Some(program) = first_file(git_bash) {
+        found.push(Profile {
+            id: "git-bash".into(),
+            label: "Git Bash".into(),
+            detail: "bash".into(),
+            group: "Unix",
+            program,
+            args: Vec::new(),
+        });
+    }
+    for (id, label, paths) in [
+        (
+            "msys2",
+            "MSYS2",
+            [r"C:\msys64\usr\bin\bash.exe", r"C:\msys32\usr\bin\bash.exe"],
+        ),
+        (
+            "cygwin",
+            "Cygwin",
+            [r"C:\cygwin64\bin\bash.exe", r"C:\cygwin\bin\bash.exe"],
+        ),
+    ] {
+        if let Some(program) = first_file(paths.into_iter().map(PathBuf::from)) {
+            found.push(Profile {
+                id: id.into(),
+                label: label.into(),
+                detail: "bash".into(),
+                group: "Unix",
+                program,
+                args: Vec::new(),
+            });
+        }
+    }
+    found
+}
+
+#[cfg(not(windows))]
+fn windows_unix_profiles() -> Vec<Profile> {
+    Vec::new()
+}
+
+#[cfg(any(windows, test))]
+fn parse_wsl_list(text: &str) -> Vec<(String, bool)> {
+    let mut found = Vec::new();
+    for raw in text.lines() {
+        let line = raw
+            .trim()
+            .trim_matches('\u{feff}')
+            .trim_matches('\0')
+            .trim();
+        let Some((name, default)) = parse_distro_line(line) else {
+            continue;
+        };
+        if found
+            .iter()
+            .any(|(existing, _): &(String, bool)| existing.eq_ignore_ascii_case(&name))
+        {
+            continue;
+        }
+        found.push((name, default));
+    }
+    found.sort_by(|left, right| {
+        right.1.cmp(&left.1).then_with(|| {
+            left.0
+                .to_ascii_lowercase()
+                .cmp(&right.0.to_ascii_lowercase())
+        })
+    });
+    found
+}
+
+#[cfg(any(windows, test))]
+fn parse_distro_line(line: &str) -> Option<(String, bool)> {
+    let default = line.starts_with('*');
+    let line = line.trim_start_matches('*').trim();
+    if line.is_empty() || line.to_ascii_lowercase().starts_with("name") {
+        return None;
+    }
+    let parts: Vec<&str> = line.split_whitespace().collect();
+    if parts.len() < 3 {
+        return None;
+    }
+    let version = parts.last()?;
+    let state = parts[parts.len() - 2];
+    if !version.chars().all(|character| character.is_ascii_digit()) {
+        return None;
+    }
+    if !matches!(
+        state.to_ascii_lowercase().as_str(),
+        "running" | "stopped" | "installing" | "converting"
+    ) {
+        return None;
+    }
+    let name = parts[..parts.len() - 2].join(" ");
+    valid_distro(&name).then_some((name, default))
+}
+
+#[cfg(any(windows, test))]
+fn valid_distro(name: &str) -> bool {
+    if name.is_empty() || name.len() > 80 || name.starts_with('-') {
+        return false;
+    }
+    let lower = name.to_ascii_lowercase();
+    if lower.contains("docker-desktop") {
+        return false;
+    }
+    name.chars()
+        .all(|character| character.is_ascii_graphic() || character == ' ')
+}
+
+#[cfg(windows)]
+fn wsl_profiles() -> Vec<Profile> {
+    static CACHE: OnceLock<Mutex<Option<(std::time::Instant, Vec<Profile>)>>> = OnceLock::new();
+    let slot = CACHE.get_or_init(|| Mutex::new(None));
+    let mut guard = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((at, profiles)) = guard.as_ref() {
+        if at.elapsed() < std::time::Duration::from_secs(30) {
+            return profiles.clone();
+        }
+    }
+    let profiles = load_wsl_profiles();
+    *guard = Some((std::time::Instant::now(), profiles.clone()));
+    profiles
+}
+
+#[cfg(not(windows))]
+fn wsl_profiles() -> Vec<Profile> {
+    Vec::new()
+}
+
+#[cfg(windows)]
+fn load_wsl_profiles() -> Vec<Profile> {
+    let Some(program) = which("wsl").or_else(|| {
+        env_dir("SystemRoot").and_then(|root| {
+            let path = root.join("System32").join("wsl.exe");
+            executable(&path).then_some(path)
+        })
+    }) else {
+        return Vec::new();
+    };
+    let Some(text) = read_wsl_list(&program) else {
+        return Vec::new();
+    };
+    parse_wsl_list(&text)
+        .into_iter()
+        .map(|(name, _default)| Profile {
+            id: format!("wsl:{name}"),
+            label: name.clone(),
+            detail: "WSL".into(),
+            group: "Unix",
+            program: program.clone(),
+            args: vec!["-d".into(), name],
+        })
+        .collect()
+}
+
+#[cfg(windows)]
+fn read_wsl_list(program: &Path) -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new(program)
+        .args(["--list", "--verbose"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(0x0800_0000)
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let (sender, receiver) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let mut buffer = Vec::new();
+        let _ = stdout.read_to_end(&mut buffer);
+        let _ = sender.send(buffer);
+    });
+    match receiver.recv_timeout(std::time::Duration::from_millis(800)) {
+        Ok(bytes) => {
+            let _ = child.wait();
+            Some(decode_output(&bytes))
+        }
+        Err(_) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            None
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+fn decode_output(bytes: &[u8]) -> String {
+    let bytes = bytes.strip_prefix(&[0xFF, 0xFE]).unwrap_or(bytes);
+    let wide = bytes.len() >= 4
+        && bytes
+            .chunks(2)
+            .any(|chunk| chunk.len() == 2 && chunk[1] == 0);
+    if wide {
+        let units: Vec<u16> = bytes
+            .chunks_exact(2)
+            .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
 #[cfg(windows)]
 fn windows_build() -> Option<u32> {
     static BUILD: OnceLock<Option<u32>> = OnceLock::new();
@@ -112,7 +704,9 @@ fn windows_build() -> Option<u32> {
 
 /// Lines of a task command, so the terminal shows what it is running. The shell does not echo `-Command`.
 fn command_lines(run: &str) -> impl Iterator<Item = &str> {
-    run.lines().map(str::trim_end).filter(|line| !line.trim().is_empty())
+    run.lines()
+        .map(str::trim_end)
+        .filter(|line| !line.trim().is_empty())
 }
 
 /// PowerShell treats the typographic single quotes as quotes too, so each one is doubled.
@@ -120,7 +714,10 @@ fn powershell_quote(text: &str) -> String {
     let mut quoted = String::with_capacity(text.len() + 2);
     quoted.push('\'');
     for character in text.chars() {
-        if matches!(character, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+        if matches!(
+            character,
+            '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}'
+        ) {
             quoted.push(character);
         }
         quoted.push(character);
@@ -133,7 +730,12 @@ fn posix_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
-fn shell_command(cwd: &Path, shell: &str, run: Option<&str>) -> Result<CommandBuilder, String> {
+fn shell_command(
+    cwd: &Path,
+    shell: &str,
+    prefix: &[String],
+    run: Option<&str>,
+) -> Result<CommandBuilder, String> {
     if let Some(script) = run {
         if script.is_empty()
             || script.len() > 16 * 1024
@@ -143,11 +745,17 @@ fn shell_command(cwd: &Path, shell: &str, run: Option<&str>) -> Result<CommandBu
         }
     }
     let mut command = CommandBuilder::new(shell);
+    for arg in prefix {
+        command.arg(arg);
+    }
     let name = Path::new(shell)
         .file_stem()
         .map(|stem| stem.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
-    if name == "powershell" || name == "pwsh" {
+    if name == "wsl" && run.is_none() {
+        command.arg("--cd");
+        command.arg(cwd.as_os_str());
+    } else if name == "powershell" || name == "pwsh" {
         command.arg("-NoLogo");
         if run.is_some() {
             command.arg("-NoProfile");
@@ -168,6 +776,9 @@ fn shell_command(cwd: &Path, shell: &str, run: Option<&str>) -> Result<CommandBu
             script.push_str(run);
         }
         command.arg(script);
+    } else if run.is_none() && login_bash(shell) {
+        command.arg("--login");
+        command.arg("-i");
     } else if let Some(run) = run {
         let mut script = r"printf '\033[90m> %s\033[0m\n'".to_string();
         for line in command_lines(run) {
@@ -183,6 +794,19 @@ fn shell_command(cwd: &Path, shell: &str, run: Option<&str>) -> Result<CommandBu
     command.env("COLORTERM", "truecolor");
     command.cwd(cwd);
     Ok(command)
+}
+
+/// Git Bash, MSYS2, and Cygwin need a login shell so their profile puts the Unix tools on PATH.
+fn login_bash(shell: &str) -> bool {
+    let name = Path::new(shell)
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    if name != "bash" {
+        return false;
+    }
+    let lower = shell.replace('/', "\\").to_ascii_lowercase();
+    lower.contains("\\git\\") || lower.contains("\\msys") || lower.contains("\\cygwin")
 }
 
 fn shutdown(session: Session) {
@@ -281,18 +905,12 @@ pub fn open_session(
     if lock().len() >= MAX_SESSIONS {
         return Err("Too many terminals are open. Close one first.".into());
     }
-    let shell = shell
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(default_shell);
-    if shell
-        .chars()
-        .any(|character| matches!(character, '\n' | '\r' | '\0'))
-    {
-        return Err("The shell must be one program.".into());
-    }
-    let mut command = shell_command(&cwd, &shell, run)?;
+    let requested = shell.map(str::trim).filter(|value| !value.is_empty());
+    let (shell, prefix) = match requested {
+        Some(value) => resolve_shell(value)?,
+        None => (default_shell(), Vec::new()),
+    };
+    let mut command = shell_command(&cwd, &shell, &prefix, run)?;
     for pair in env {
         let name = pair.name.trim();
         if name.is_empty() || name.contains(['=', '\0']) || pair.value.contains('\0') {
@@ -344,8 +962,7 @@ pub fn write_session(id: u64, data: &str) -> Result<(), String> {
         Arc::clone(&session.writer)
     };
     let mut sink = session_lock(&writer);
-    sink
-        .write_all(data.as_bytes())
+    sink.write_all(data.as_bytes())
         .and_then(|()| sink.flush())
         .map_err(|error| format!("Could not write to the terminal: {error}"))
 }
@@ -377,8 +994,16 @@ pub fn close_all() {
 
 #[cfg(test)]
 mod tests {
-    use super::{pty_size, shell_command};
+    use super::{local_profiles, parse_wsl_list, pty_size, shell_command};
     use std::path::Path;
+
+    fn argv(command: portable_pty::CommandBuilder) -> Vec<String> {
+        command
+            .get_argv()
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect()
+    }
 
     #[test]
     fn pty_size_rejects_zero() {
@@ -389,43 +1014,112 @@ mod tests {
 
     #[test]
     fn powershell_gets_utf8_output() {
-        let command = shell_command(Path::new("."), "powershell.exe", None).unwrap();
-        let argv: Vec<String> = command
-            .get_argv()
-            .iter()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect();
-        assert!(argv.iter().any(|arg| arg == "-NoExit"));
-        let plain = shell_command(Path::new("."), "bash", None).unwrap();
+        let command = shell_command(Path::new("."), "powershell.exe", &[], None).unwrap();
+        assert!(argv(command).iter().any(|arg| arg == "-NoExit"));
+        let plain = shell_command(Path::new("."), "bash", &[], None).unwrap();
         assert_eq!(plain.get_argv().len(), 1);
     }
 
     #[test]
     fn a_task_command_runs_in_the_shell_and_can_exit() {
-        let command = shell_command(Path::new("."), "powershell.exe", Some("pnpm dev")).unwrap();
-        let argv: Vec<String> = command
-            .get_argv()
-            .iter()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect();
-        assert!(!argv.iter().any(|arg| arg == "-NoExit"));
-        assert!(argv.iter().any(|arg| arg.contains("pnpm dev")));
-        assert!(shell_command(Path::new("."), "powershell.exe", Some("")).is_err());
+        let command =
+            shell_command(Path::new("."), "powershell.exe", &[], Some("pnpm dev")).unwrap();
+        let args = argv(command);
+        assert!(!args.iter().any(|arg| arg == "-NoExit"));
+        assert!(args.iter().any(|arg| arg.contains("pnpm dev")));
+        assert!(shell_command(Path::new("."), "powershell.exe", &[], Some("")).is_err());
     }
 
     #[test]
     fn a_task_command_is_echoed_before_it_runs() {
-        let command =
-            shell_command(Path::new("."), "powershell.exe", Some("cd src-tauri\ncargo audit --file 'Cargo.lock'\n")).unwrap();
-        let script = command.get_argv().last().unwrap().to_string_lossy().into_owned();
+        let command = shell_command(
+            Path::new("."),
+            "powershell.exe",
+            &[],
+            Some("cd src-tauri\ncargo audit --file 'Cargo.lock'\n"),
+        )
+        .unwrap();
+        let script = command
+            .get_argv()
+            .last()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
         let echo_cd = script.find("Write-Host '> cd src-tauri'").unwrap();
-        let echo_audit = script.find("Write-Host '> cargo audit --file ''Cargo.lock'''").unwrap();
+        let echo_audit = script
+            .find("Write-Host '> cargo audit --file ''Cargo.lock'''")
+            .unwrap();
         let run = script.rfind("cd src-tauri\ncargo audit").unwrap();
         assert!(echo_cd < echo_audit && echo_audit < run);
 
-        let posix = shell_command(Path::new("."), "bash", Some("echo 'hi'")).unwrap();
-        let script = posix.get_argv().last().unwrap().to_string_lossy().into_owned();
+        let posix = shell_command(Path::new("."), "bash", &[], Some("echo 'hi'")).unwrap();
+        let script = posix
+            .get_argv()
+            .last()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
         assert!(script.starts_with(r"printf '\033[90m> %s\033[0m\n' 'echo '\''hi'\'''"));
         assert!(script.ends_with("\necho 'hi'"));
+    }
+
+    #[test]
+    fn git_bash_starts_as_a_login_shell() {
+        let command = shell_command(
+            Path::new("."),
+            r"C:\Program Files\Git\bin\bash.exe",
+            &[],
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            argv(command),
+            vec![
+                r"C:\Program Files\Git\bin\bash.exe".to_string(),
+                "--login".to_string(),
+                "-i".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn wsl_opens_the_distro_in_the_working_directory() {
+        let command = shell_command(
+            Path::new(r"C:\repo"),
+            "wsl.exe",
+            &["-d".into(), "Ubuntu".into()],
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            argv(command),
+            vec![
+                "wsl.exe".to_string(),
+                "-d".to_string(),
+                "Ubuntu".to_string(),
+                "--cd".to_string(),
+                Path::new(r"C:\repo")
+                    .as_os_str()
+                    .to_string_lossy()
+                    .into_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn wsl_list_reads_distros() {
+        let text = "  NAME            STATE           VERSION\n* Ubuntu          Running         2\n  Ubuntu 22.04    Stopped         2\n  docker-desktop  Running         2\n";
+        assert_eq!(
+            parse_wsl_list(text),
+            vec![("Ubuntu".into(), true), ("Ubuntu 22.04".into(), false)]
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_offers_powershell_and_command_prompt() {
+        let shells = local_profiles();
+        assert!(shells.iter().any(|shell| shell.id == "powershell"));
+        assert!(shells.iter().any(|shell| shell.id == "cmd"));
     }
 }

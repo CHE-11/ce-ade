@@ -61,8 +61,6 @@ export function CodeEditor({ project, groupId, tab, focused, visible, repos, git
 
     let cursorTimer = 0;
     let selecting = false;
-    let scrolling = false;
-    let scrollTimer = 0;
     const chromeOptions = (quiet: boolean): editor.IEditorOptions => {
       if (quiet) {
         return {
@@ -118,8 +116,6 @@ export function CodeEditor({ project, groupId, tab, focused, visible, repos, git
         if (Math.abs(moveEvent.clientX - originX) + Math.abs(moveEvent.clientY - originY) < 3) return;
         selecting = true;
         window.clearTimeout(cursorTimer);
-        window.clearTimeout(scrollTimer);
-        scrolling = false;
         // Whitespace marks and indent guides measure every column on each move.
         // Smooth scrolling makes an edge-drag reveal trail the pointer.
         if (!suspendChrome.current) setChrome(true);
@@ -140,47 +136,6 @@ export function CodeEditor({ project, groupId, tab, focused, visible, repos, git
       window.addEventListener("pointercancel", up);
     };
     host.addEventListener("pointerdown", onPointerDown);
-
-    const endScroll = () => {
-      window.clearTimeout(scrollTimer);
-      scrollTimer = 0;
-      if (!scrolling || selecting) return;
-      scrolling = false;
-      setChrome(false);
-    };
-    const beginScroll = () => {
-      if (selecting) return;
-      window.clearTimeout(scrollTimer);
-      if (!scrolling) {
-        scrolling = true;
-        setChrome(true);
-      }
-      scrollTimer = window.setTimeout(endScroll, 160);
-    };
-    const onWheel = (event: WheelEvent) => {
-      const target = event.target instanceof Element ? event.target : null;
-      if (!target?.closest(".monaco-editor")) return;
-      beginScroll();
-    };
-    const onScrollPointerDown = (event: PointerEvent) => {
-      if (event.button !== 0) return;
-      const target = event.target instanceof Element ? event.target : null;
-      if (!target?.closest(".scrollbar")) return;
-      window.clearTimeout(scrollTimer);
-      if (!selecting && !scrolling) {
-        scrolling = true;
-        setChrome(true);
-      }
-      const up = () => {
-        window.removeEventListener("pointerup", up);
-        window.removeEventListener("pointercancel", up);
-        endScroll();
-      };
-      window.addEventListener("pointerup", up);
-      window.addEventListener("pointercancel", up);
-    };
-    host.addEventListener("wheel", onWheel, { capture: true, passive: true });
-    host.addEventListener("pointerdown", onScrollPointerDown, true);
 
     const disposables = [
       instance.onDidChangeCursorSelection(reportCursor),
@@ -215,13 +170,10 @@ export function CodeEditor({ project, groupId, tab, focused, visible, repos, git
     return () => {
       const current = tabRef.current;
       writeViewState(current.id, instance.saveViewState());
-      window.clearTimeout(scrollTimer);
       window.clearTimeout(cursorTimer);
       stopGesture?.();
       suspendChrome.current = false;
-      host.removeEventListener("wheel", onWheel, true);
       host.removeEventListener("pointerdown", onPointerDown);
-      host.removeEventListener("pointerdown", onScrollPointerDown, true);
       for (const disposable of disposables) disposable.dispose();
       gutterRef.current?.dispose();
       gutterRef.current = null;

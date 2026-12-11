@@ -18,7 +18,7 @@ use tauri::webview::{Color, NewWindowResponse, PageLoadEvent, PermissionResponse
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl};
 use url::Url;
 
-use crate::app_settings::{McpServer, default_settings_folder};
+use crate::app_settings::{McpServer, state_folder};
 
 pub const MCP_FLAG: &str = "--ce-ade-browser-mcp";
 pub const SERVER_NAME: &str = "ce-ade-browser";
@@ -51,7 +51,7 @@ pub fn install(app: &AppHandle) {
     let browser = Arc::new(Browser {
         app: app.clone(),
         token: random_token(),
-        directory: default_settings_folder().join("state").join("browsers"),
+        directory: state_folder().join("browsers"),
         waiters: Mutex::new(HashMap::new()),
     });
     *host()

@@ -130,6 +130,10 @@ export function setShortcutCapture(active: boolean) {
   shortcutCapture = active;
 }
 
+export function isShortcutCapture() {
+  return shortcutCapture;
+}
+
 function typingOutsideEditor(target: EventTarget | null) {
   if (!(target instanceof HTMLElement)) return false;
   if (target.closest(".monaco-editor") || target.closest(".xterm")) return false;

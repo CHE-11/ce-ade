@@ -15,6 +15,7 @@
   RefreshCw,
   Sparkles,
   SquareSlash,
+  Store,
   TextCursorInput,
   ToggleLeft,
   ToggleRight,
@@ -23,6 +24,7 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import type { DirEntry } from "../../../../types/git";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "../ContextMenu";
+import { SkillMarketDialog } from "./SkillMarketDialog";
 import { ActionConfirmDialog } from "../Dialogs/ActionConfirmDialog";
 import { attachToAgent } from "../../lib/agent-context";
 import { slashCommands } from "../../lib/agent-slash";
@@ -120,6 +122,7 @@ export function SkillsPanel({ project, instance }: { project: string | null; ins
   const [notice, setNotice] = useState<string | null>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
   const [menu, setMenu] = useState<Menu | null>(null);
+  const [market, setMarket] = useState(false);
   const closeMenu = useCallback(() => setMenu(null), []);
   const expandedRef = useRef(expanded);
   const draftRef = useRef(draft);
@@ -453,6 +456,7 @@ export function SkillsPanel({ project, instance }: { project: string | null; ins
       return (
         <ContextMenu id={sid("skills-menu")} {...common}>
           <ContextMenuItem id={sid("skills-menu-new-skill")} icon={<Plus />} label="New skill…" disabled={!roots} onClick={pick(() => setDraft({ mode: "skill", scope, value: "" }))} />
+          <ContextMenuItem id={sid("skills-menu-market")} icon={<Store />} label="Add from the marketplace…" onClick={pick(() => setMarket(true))} />
           <ContextMenuItem id={sid("skills-menu-reload")} icon={<RefreshCw />} label="Reload skills" onClick={pick(() => void refresh())} />
           <ContextMenuSeparator id={sid("skills-menu-separator-1")} />
           <ContextMenuItem
@@ -679,7 +683,7 @@ export function SkillsPanel({ project, instance }: { project: string | null; ins
         {creating ? nameInput(`skills-new-skill-${scope}`, 0, <Folder id={sid(`skills-new-skill-icon-${scope}`)} size={13} className="shrink-0 text-zinc-500" />, "Skill name, such as postgres-migrations") : null}
         {list.length === 0 && !creating ? (
           <p id={sid(`skills-${scope}-empty`)} className="px-3 py-1 text-xs text-zinc-600">
-            {scope === "project" ? "No skills in .ce-ade/skills yet." : "No skills in the settings folder yet."}
+            {scope === "project" ? "No skills in .ce-ade/skills yet. Use the store button to add one." : "No skills in the settings folder yet. Use the store button to add one."}
           </p>
         ) : null}
         {list.map((skill) => (
@@ -721,11 +725,21 @@ export function SkillsPanel({ project, instance }: { project: string | null; ins
   const pendingSkill = pending && isTopLevel(pending.path);
 
   return (
-    <div id={sid("skills-panel")} className="flex min-h-0 flex-1 flex-col select-none">
+    <div id={sid("skills-panel")} data-text-find="" className="flex min-h-0 flex-1 flex-col select-none">
       <div id={sid("skills-header")} className="flex h-8 shrink-0 items-center gap-1 px-3">
         <span id={sid("skills-title")} className="min-w-0 flex-1 truncate text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">
           Skills
         </span>
+        <button
+          id={sid("skills-market")}
+          type="button"
+          title="Add a skill from skills.sh, GitHub, Claude, Codex, or Cursor"
+          aria-label="Add a skill from the marketplace"
+          onClick={() => setMarket(true)}
+          className={cn(actionClass, "size-6")}
+        >
+          <Store id={sid("skills-market-icon")} size={14} />
+        </button>
         <button
           id={sid("skills-new")}
           type="button"
@@ -762,6 +776,17 @@ export function SkillsPanel({ project, instance }: { project: string | null; ins
         {renderSection("always")}
       </div>
       {renderMenu()}
+      {market ? (
+        <SkillMarketDialog
+          project={project}
+          skills={skills}
+          sid={sid}
+          onClose={() => setMarket(false)}
+          onInstalled={(scope, folders) => {
+            for (const folder of folders) expand(scope, folder);
+          }}
+        />
+      ) : null}
       <ActionConfirmDialog
         id={sid("skills-delete-dialog")}
         title={pendingSkill ? "Delete skill" : pending?.folder ? "Delete folder" : "Delete file"}

@@ -71,7 +71,7 @@ export function ShortcutsPanel({ active }: Props) {
   }, [draft, baseline]);
 
   return (
-    <div id="shortcuts-panel" className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <div id="shortcuts-panel" data-text-find="" className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div id="shortcuts-header" className="flex h-8 shrink-0 items-center px-3">
         <span id="shortcuts-panel-title" className="text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">
           Keyboard Shortcuts

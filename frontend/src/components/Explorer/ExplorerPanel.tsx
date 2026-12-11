@@ -501,6 +501,7 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
   return (
     <div
       id="explorer-panel"
+      data-text-find=""
       ref={panelRef}
       onDragOver={(event) => {
         const internal = isPathDrag(event.dataTransfer.types);

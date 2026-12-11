@@ -1,6 +1,6 @@
 import { ChevronDown, ChevronRight, FilePen, Play, RefreshCw, Square } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
-import type { ProjectTask } from "../../../../types/workbench";
+import type { ProjectMcp, ProjectTask } from "../../../../types/workbench";
 import { cn } from "../../lib/cn";
 import { useEditor } from "../../lib/stores/editor";
 import { taskRunKey, useTasks, type TaskRunState } from "../../lib/stores/tasks";
@@ -244,6 +244,46 @@ function TasksMcp({ tasks, tasksError, tasksFile }: { tasks: ProjectTask[]; task
   );
 }
 
+function ProjectServers({ servers, error }: { servers: ProjectMcp[]; error: string | null }) {
+  if (!error && servers.length === 0) return null;
+  return (
+    <section id="project-mcp" className="shrink-0 border-b border-zinc-800/80 px-3 py-2">
+      <div id="project-mcp-header" className="flex h-6 items-center gap-2">
+        <span id="project-mcp-title" className="text-[10px] font-semibold tracking-wide text-zinc-500 uppercase">
+          Project MCP
+        </span>
+      </div>
+      {error ? (
+        <p id="project-mcp-error" className="text-xs text-amber-300">
+          {error}
+        </p>
+      ) : (
+        <ul id="project-mcp-list" className="flex flex-col">
+          {servers.map((server) => {
+            const slug = slugOf(server.name);
+            return (
+              <li id={`project-mcp-${slug}`} key={server.name} className="flex h-6 items-center gap-2">
+                <span id={`project-mcp-name-${slug}`} className="min-w-0 flex-1 truncate text-xs text-zinc-300">
+                  {server.name}
+                </span>
+                <span id={`project-mcp-transport-${slug}`} className="text-[10px] tracking-wide text-zinc-500 uppercase">
+                  {server.transport}
+                </span>
+                <span id={`project-mcp-state-${slug}`} className={cn("shrink-0 text-[10px] tracking-wide uppercase", server.enabled ? "text-zinc-300" : "text-zinc-600")}>
+                  {server.enabled ? "on" : "off"}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <p id="project-mcp-copy" className="text-xs text-zinc-500">
+        From .ce-ade/mcp.json. Enabled servers reach a new agent session.
+      </p>
+    </section>
+  );
+}
+
 function HeaderButton({ id, label, onClick, children }: { id: string; label: string; onClick: () => void; children: ReactNode }) {
   return (
     <button id={id} type="button" title={label} aria-label={label} onClick={onClick} className="flex size-6 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200">
@@ -303,7 +343,7 @@ export function TasksPanel({ project }: Props) {
 
   if (!ade) {
     return (
-      <div id="tasks-panel" className="flex min-h-0 flex-1 flex-col">
+      <div id="tasks-panel" data-text-find="" className="flex min-h-0 flex-1 flex-col">
         <div id="tasks-header" className="flex h-8 shrink-0 items-center px-3">
           <span id="tasks-title" className="text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">
             Tasks
@@ -318,7 +358,7 @@ export function TasksPanel({ project }: Props) {
 
   if (!ade.adeDir) {
     return (
-      <div id="tasks-panel" className="flex min-h-0 flex-1 flex-col">
+      <div id="tasks-panel" data-text-find="" className="flex min-h-0 flex-1 flex-col">
         <div id="tasks-header" className="flex h-8 shrink-0 items-center gap-1 px-3">
           <span id="tasks-title" className="min-w-0 flex-1 truncate text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">
             Tasks
@@ -350,7 +390,7 @@ export function TasksPanel({ project }: Props) {
   }
 
   return (
-    <div id="tasks-panel" className="flex min-h-0 flex-1 flex-col">
+    <div id="tasks-panel" data-text-find="" className="flex min-h-0 flex-1 flex-col">
       <div id="tasks-header" className="flex h-8 shrink-0 items-center gap-1 px-3">
         <span id="tasks-title" className="min-w-0 flex-1 truncate text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">
           Tasks
@@ -383,6 +423,7 @@ export function TasksPanel({ project }: Props) {
       ) : null}
 
       <TasksMcp tasks={tasks} tasksError={ade?.tasksError ?? null} tasksFile={Boolean(ade?.tasksFile)} />
+      <ProjectServers servers={ade.mcp} error={ade.mcpError} />
 
       {!ade?.tasksFile && !ade?.tasksError ? (
         <div id="tasks-empty" className="flex flex-1 flex-col gap-2 px-3 py-3">

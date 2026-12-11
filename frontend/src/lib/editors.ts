@@ -27,7 +27,7 @@ export const EDITORS = [
   { id: "goose", label: "Goose", group: "Agents" },
   { id: "gemini", label: "Gemini CLI", group: "Agents" },
   { id: "copilot", label: "GitHub Copilot CLI", group: "Agents" },
-  { id: "cursor-agent", label: "Cursor CLI", group: "Agents" },
+  { id: "agent", label: "Cursor CLI", group: "Agents" },
   { id: "amp", label: "Amp", group: "Agents" },
   { id: "aider", label: "Aider", group: "Agents" },
   { id: "crush", label: "Crush", group: "Agents" },

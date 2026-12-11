@@ -15,7 +15,7 @@ export function beforeWorkspaceFlush(fn: () => void) {
   beforeFlush = fn;
 }
 
-/** Loads `~/.ce-ade/state/workspace-state.json` once. Later calls share the same result. */
+/** Loads saved tabs, layout, and the last project once. Later calls share the same result. */
 export function loadWorkspaceState() {
   loading ??= workspaceState()
     .then((loaded) => {

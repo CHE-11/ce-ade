@@ -5,7 +5,7 @@ alwaysApply: true
 
 # Dev feedback
 
-When ce-ade is running from `pnpm tauri dev` (VS Code task **Run Dev**), use the `ce-ade` MCP tools to check UI work:
+When ce-ade is running from `pnpm tauri dev` (the **Run Dev** task), use the `ce-ade` MCP tools to check UI work. The installed app gets this server from `.ce-ade/mcp.json` and can start that task itself.
 
 - `app_status` — whether the debug window is up, and how old the snapshot is
 - `workspace` — roots, selection, active repo, dialogs, activity log

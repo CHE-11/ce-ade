@@ -1087,7 +1087,7 @@ fn loopback_endpoints(raw: &str) -> Option<Vec<SocketAddr>> {
     None
 }
 
-/// Writes enabled MCP servers to `~/.ce-ade/state/mcp/<project>.json` and returns `--mcp-config` args.
+/// Writes enabled MCP servers to the state folder's `mcp/<project>.json` and returns `--mcp-config` args.
 /// Servers in the project's `.ce-ade/mcp.json` replace global servers with the same name.
 /// A project with tasks also gets the generated `tasks` server, and the browser server is always added
 /// so the agent can open editor tabs. Passing the file replaces acpx's own mcpServers for that launch.
@@ -1360,7 +1360,11 @@ fn read_session_summary(dir: &Path, record_id: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_string())
 }
 
-pub(crate) fn write_session_summary(dir: &Path, record_id: &str, summary: &str) -> Result<(), String> {
+pub(crate) fn write_session_summary(
+    dir: &Path,
+    record_id: &str,
+    summary: &str,
+) -> Result<(), String> {
     crate::fs_edit::atomic_write(&summary_file(dir, record_id), summary.as_bytes())
 }
 
@@ -4141,12 +4145,18 @@ mod tests {
         std::fs::write(&path, record).unwrap();
         let found = local_sessions(&dir, "C:/p", "codex", None).unwrap();
         assert_eq!(found.len(), 1);
-        assert_eq!(found[0].request_summary.as_deref(), Some("Fix the tree label"));
+        assert_eq!(
+            found[0].request_summary.as_deref(),
+            Some("Fix the tree label")
+        );
         assert_eq!(found[0].title.as_deref(), Some("Docs"));
 
         write_session_summary(&dir, "abc", "Update the chat summary").unwrap();
         let found = local_sessions(&dir, "C:/p", "codex", None).unwrap();
-        assert_eq!(found[0].request_summary.as_deref(), Some("Update the chat summary"));
+        assert_eq!(
+            found[0].request_summary.as_deref(),
+            Some("Update the chat summary")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

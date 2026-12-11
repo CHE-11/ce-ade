@@ -1,0 +1,48 @@
+import { readState, writeState } from "../../lib/workspace-state";
+
+export const PROJECTS_TREE_VIEW_KEY = "projects-tree-view";
+
+/** `split` keeps file tabs under Open tabs. `flat` lists file tabs and chats together. */
+export type TabsLayout = "split" | "flat";
+/** `provider` nests chats under each agent. `flat` lists every chat together. */
+export type AgentsLayout = "provider" | "flat";
+
+export type ProjectsTreeView = {
+  tabs: TabsLayout;
+  agents: AgentsLayout;
+  /** Hide file tabs in the projects tree. Editor tabs stay open. */
+  agentsOnly: boolean;
+  chatDetails: boolean;
+  pinnedFirst: boolean;
+  recentFirst: boolean;
+  runningFirst: boolean;
+};
+
+const DEFAULT_PROJECTS_TREE_VIEW: ProjectsTreeView = {
+  tabs: "split",
+  agents: "provider",
+  agentsOnly: false,
+  chatDetails: false,
+  pinnedFirst: false,
+  recentFirst: false,
+  runningFirst: false,
+};
+
+/** Older saves and unknown values fall back to the current tree. */
+export function readProjectsTreeView(): ProjectsTreeView {
+  const saved = readState<Partial<ProjectsTreeView>>(PROJECTS_TREE_VIEW_KEY, {});
+  return {
+    tabs: saved.tabs === "flat" ? "flat" : DEFAULT_PROJECTS_TREE_VIEW.tabs,
+    agents: saved.agents === "flat" ? "flat" : DEFAULT_PROJECTS_TREE_VIEW.agents,
+    agentsOnly: saved.agentsOnly === true,
+    chatDetails: saved.chatDetails === true,
+    pinnedFirst: saved.pinnedFirst === true,
+    recentFirst: saved.recentFirst === true,
+    runningFirst: saved.runningFirst === true,
+  };
+}
+
+export function writeProjectsTreeView(view: ProjectsTreeView) {
+  const saved = readState<Record<string, unknown>>(PROJECTS_TREE_VIEW_KEY, {});
+  writeState(PROJECTS_TREE_VIEW_KEY, { ...saved, ...view });
+}

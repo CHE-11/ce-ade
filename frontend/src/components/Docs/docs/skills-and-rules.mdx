@@ -139,6 +139,18 @@ Each folder directly inside one of those is one skill. ce-ade reads the folder l
 - Drag a file or folder onto another folder of the same skill list to move it. Drag a whole skill onto the other list to move it between the project and the settings folder.
 - **Delete** asks first, then moves the skill, folder, or file to the Recycle Bin.
 
+### Add a skill from the web
+
+The store button on the Skills panel opens **Add skills**. A skill written for Claude, Codex, Cursor, or another agent is the same kind of folder: a `SKILL.md` plus any files it names. ce-ade copies that folder into **This project** or **Every project**. The original stays where it was.
+
+- Search skills.sh and click **Add** on a result. The search box also takes a GitHub link, a skills.sh link, `owner/repo`, or `owner/repo/skill`. Press Enter to look it up. When a repository holds several skills, tick the ones you want and click **Add selected**.
+- **On this computer** lists skills already installed for Claude (`.claude/skills`), Codex (`.codex/skills`), Cursor (`.cursor/skills`), and the shared `.agents/skills` folder, plus Gemini and Copilot when those folders exist. The same folders inside the open project are listed too. **Add** copies one into ce-ade.
+- **This project** writes `.ce-ade/skills`, so you can commit the skill with the repo. **Every project** writes the settings folder, so it is there in every project on this computer.
+- If a skill with that folder name is already in the list, the button says **Replace**. Replacing moves the old folder to the Recycle Bin.
+- A skill is instructions the agent will follow. Open its `SKILL.md` and read it. New skills are on, so clear the checkbox if you only want it when you call it with `/name`.
+
+A skill larger than 12 MB, or with more than 200 files, is left out. `SKILL.md` itself still has to be under 256 KB.
+
 ### On and off
 
 The checkbox beside each skill turns it on or off. This choice is saved on this computer, not in the skill's files.
@@ -185,3 +197,5 @@ Paths listed in `.ce-ade/.agentignore` are hidden from the agent whatever the ru
 - **A `/` command is missing.** The skill needs a readable `SKILL.md` and a name with letters or digits. Another skill may already use that command, or the name may be `plan` or `ask`.
 - **A skill is missing in another project.** Project skills belong to the project's `.ce-ade/skills`. Drag the skill onto **Every project** to use it everywhere.
 - **A teammate does not get my skill.** Skills in the settings folder stay on your computer. Drag the skill onto **This project** and commit `.ce-ade/skills`.
+- **A link will not add.** Use a public github.com or skills.sh link, or `owner/repo`. Private repositories stay on GitHub. If GitHub's rate limit is reached, wait and try again.
+- **Replace is the only way to update.** Adding a skill again asks to replace the folder. The previous folder goes to the Recycle Bin.

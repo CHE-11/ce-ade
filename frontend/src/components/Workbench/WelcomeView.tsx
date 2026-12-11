@@ -42,7 +42,7 @@ export function WelcomeView({ project, onOpenProject, onAddProject, onCloneProje
   const newAgentTitle = !project ? "Open a project to start an agent" : !runtimeReady ? "The agent runtime is not ready" : "Start a new agent chat";
 
   return (
-    <div id="welcome-view" className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-10">
+    <div id="welcome-view" data-text-find="" className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-10">
       <div id="welcome-content" className="flex w-full max-w-2xl flex-col gap-8">
         <div id="welcome-header" className="flex items-center gap-4">
           <AppLogo id="welcome-logo" className="size-14" />

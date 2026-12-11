@@ -158,7 +158,7 @@ export function GitGraph({ path, refreshToken, branch, changedCount, untrackedCo
   const countLabel = !graph ? "" : needle ? `${matchIndexes.length} of ${total}` : graph.truncated ? `${total}+ commits` : `${total} ${total === 1 ? "commit" : "commits"}`;
 
   return (
-    <section id="git-graph" className="flex min-h-0 min-w-0 flex-1">
+    <section id="git-graph" data-find-owner="" className="flex min-h-0 min-w-0 flex-1">
       <aside id="git-graph-tree-pane" style={{ width: treePane.width }} className="relative flex min-h-0 shrink-0 flex-col border-r border-zinc-800">
         <GitGraphTree
           path={path}

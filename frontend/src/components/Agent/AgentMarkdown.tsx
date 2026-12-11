@@ -2,7 +2,7 @@ import { memo } from "react";
 import Markdown, { type Components } from "react-markdown";
 import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
-import { openGithubUrl } from "../../lib/git-client";
+import { openAppLink } from "../../lib/open-link";
 import { relativeTo } from "../../lib/paths";
 import { useEditor } from "../../lib/stores/editor";
 
@@ -29,7 +29,7 @@ function buildComponents(id: string, project: string | null): Components {
         onClick={(event) => {
           event.preventDefault();
           if (!href) return;
-          if (href.startsWith("https://github.com/")) void openGithubUrl(href).catch(() => undefined);
+          if (/^https?:\/\//i.test(href)) void openAppLink(href).catch(() => undefined);
           else if (!openReference(href, project)) void navigator.clipboard.writeText(href);
         }}
       >

@@ -158,6 +158,7 @@ export function GitGraphTree({
           <Search id="git-graph-search-icon" className="size-3.5 shrink-0 text-zinc-500" />
           <input
             id="git-graph-search-input"
+            data-find-input=""
             type="text"
             value={query}
             onChange={(event) => onQuery(event.target.value)}

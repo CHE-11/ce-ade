@@ -333,7 +333,7 @@ export function AgentHistoryPanel({ project, active }: Props) {
   const current = useAgents.getState();
 
   return (
-    <div id="agent-history-panel" className="flex min-h-0 flex-1 flex-col select-none">
+    <div id="agent-history-panel" data-text-find="" className="flex min-h-0 flex-1 flex-col select-none">
       <div id="agent-history-header" className="flex h-8 shrink-0 items-center gap-1 px-3">
         <span id="agent-history-title" className="min-w-0 flex-1 truncate text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">
           Agent history

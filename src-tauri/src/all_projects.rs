@@ -3,9 +3,7 @@ use std::path::{Path, PathBuf};
 use serde_json::json;
 
 pub fn root() -> PathBuf {
-    crate::app_settings::default_settings_folder()
-        .join("state")
-        .join("all-projects")
+    crate::app_settings::state_folder().join("all-projects")
 }
 
 pub fn is_root(path: &str) -> bool {
@@ -31,7 +29,10 @@ pub fn sync(projects: Vec<String>) -> Result<String, String> {
             paths.push(path);
         }
     }
-    let listed: Vec<String> = paths.iter().map(|path| path.display().to_string()).collect();
+    let listed: Vec<String> = paths
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect();
     let manifest = serde_json::to_vec_pretty(&json!({ "projects": listed }))
         .map_err(|error| error.to_string())?;
     crate::fs_edit::atomic_write(&root.join("projects.json"), &manifest)?;
@@ -46,7 +47,8 @@ pub fn roots() -> Vec<PathBuf> {
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(&manifest) else {
         return Vec::new();
     };
-    value.get("projects")
+    value
+        .get("projects")
         .and_then(serde_json::Value::as_array)
         .into_iter()
         .flatten()
@@ -57,18 +59,27 @@ pub fn roots() -> Vec<PathBuf> {
 pub fn refresh_rules() -> Result<(), String> {
     let root = root();
     let projects = roots();
-    let mut rules = String::from("This workspace contains independent project roots. Use their absolute paths when reading or changing files. Apply each project's rules and ignore patterns only to that project. The roots can change between turns.\n\n");
+    let mut rules = String::from(
+        "This workspace contains independent project roots. Use their absolute paths when reading or changing files. Apply each project's rules and ignore patterns only to that project. The roots can change between turns.\n\n",
+    );
     for project in &projects {
         rules.push_str(&format!("- {}\n", project.display()));
     }
     for project in &projects {
         let own_rules = crate::agent_rules::read_rules(project);
         if !own_rules.is_empty() {
-            rules.push_str(&format!("\nRules for {}:\n{own_rules}\n", project.display()));
+            rules.push_str(&format!(
+                "\nRules for {}:\n{own_rules}\n",
+                project.display()
+            ));
         }
         let ignored = project.join(".ce-ade").join(".agentignore");
         if let Ok(lines) = std::fs::read_to_string(ignored) {
-            let lines: Vec<&str> = lines.lines().filter(|line| !line.trim().is_empty() && !line.trim().starts_with('#')).take(200).collect();
+            let lines: Vec<&str> = lines
+                .lines()
+                .filter(|line| !line.trim().is_empty() && !line.trim().starts_with('#'))
+                .take(200)
+                .collect();
             if !lines.is_empty() {
                 rules.push_str(&format!("\nDo not read, search, list, edit, or reveal paths matching these ignore patterns under {}:\n{}\n", project.display(), lines.join("\n")));
             }

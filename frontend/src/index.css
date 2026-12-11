@@ -52,6 +52,11 @@
 /* Zinc dark is the default and matches Tailwind's palette. Shade numbers are roles: 950 is the page, 100 is primary text. */
 :root {
   color-scheme: dark;
+  --projects-row-height: 22px;
+  --projects-padding: 8px;
+  --projects-text-size: 12px;
+  --projects-indent: 20px;
+  --projects-label-offset: 38px;
   --explorer-row-height: 22px;
   --explorer-padding: 8px;
   --explorer-text-size: 13px;
@@ -562,6 +567,20 @@ textarea {
 .xterm .xterm-scrollable-element > .scrollbar > .slider:hover,
 .xterm .xterm-scrollable-element > .scrollbar > .slider.active {
   background-color: var(--app-zinc-400);
+}
+
+.text-find-relative {
+  position: relative;
+}
+
+::highlight(ce-ade-find) {
+  background-color: color-mix(in oklch, var(--app-amber-400) 70%, transparent);
+  color: var(--app-zinc-950);
+}
+
+::highlight(ce-ade-find-current) {
+  background-color: var(--app-sky-500);
+  color: #fff;
 }
 
 /* Same Windows bar on the tab list. Reset it so the webkit thumb is the one that paints. */

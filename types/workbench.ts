@@ -130,6 +130,17 @@ export interface TerminalInfo {
   windowsBuild: number | null;
 }
 
+/** A shell the terminal menu can start. `id` is sent back when that shell is opened. */
+export interface ShellOption {
+  id: string;
+  label: string;
+  detail: string;
+  group: string;
+  program: string;
+  /** The shell opened when the user has not picked one. */
+  defaultShell: boolean;
+}
+
 export interface TerminalChunk {
   id: number;
   /** Base64 bytes. */
@@ -230,6 +241,60 @@ export interface SkillBody {
   /** SKILL.md without its front matter. */
   body: string;
   path: string;
+}
+
+/** One skills.sh result. `source` is `owner/repo` on GitHub. */
+export interface SkillMarketHit {
+  id: string;
+  name: string;
+  source: string;
+  skillId: string;
+  installs: number;
+}
+
+/** A skill that can be copied into ce-ade. `id` is a repo path, `.`, or an absolute folder. */
+export interface SkillMarketSkill {
+  id: string;
+  folder: string;
+  name: string;
+  description: string;
+  origin: string;
+  files: number;
+  notice: string | null;
+  /** True when the skill is too large or has no SKILL.md. */
+  blocked: boolean;
+}
+
+/** Skills already installed for another agent on this computer or in the open project. */
+export interface SkillMarketGroup {
+  platform: string;
+  /** `This computer` or `This project`. */
+  place: string;
+  root: string;
+  skills: SkillMarketSkill[];
+  notice: string | null;
+}
+
+export interface SkillMarketPreview {
+  /** `remote` for GitHub and skills.sh, `local` for a folder path. */
+  kind: string;
+  label: string;
+  skills: SkillMarketSkill[];
+  notice: string | null;
+}
+
+export interface InstalledMarketSkill {
+  folder: string;
+  name: string;
+  path: string;
+  scope: SkillScope;
+  replaced: boolean;
+}
+
+export interface SkillInstallReport {
+  installed: InstalledMarketSkill[];
+  conflicts: string[];
+  errors: string[];
 }
 
 /** `.ce-ade` tasks and MCP for one project, plus tasks started in this session. */

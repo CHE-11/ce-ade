@@ -268,6 +268,7 @@ const EditorGroup = memo(function EditorGroup({
             <TerminalView
               terminalKey={item.key}
               cwd={item.cwd}
+              shell={item.program || null}
               visible={tab?.id === item.id}
               focusNonce={tab?.id === item.id ? 1 : 0}
               clearNonce={0}

@@ -274,7 +274,7 @@ export function SearchPanel({ project, projects, seed, active, instance }: Props
   const toggle = (key: "regex" | "caseSensitive" | "wholeWord") => setOptions((current) => ({ ...current, [key]: !current[key] }));
 
   return (
-    <div id="search-panel" className="flex min-h-0 flex-1 flex-col">
+    <div id="search-panel" data-find-owner="" className="flex min-h-0 flex-1 flex-col">
       <div id="search-header" className="flex h-8 shrink-0 items-center gap-1 px-3">
         <span id="search-title" className="flex-1 text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">
           {project ? "Search" : "All projects"}
@@ -307,6 +307,7 @@ export function SearchPanel({ project, projects, seed, active, instance }: Props
           <div id="search-query-box" className="flex items-center rounded border border-zinc-700 bg-zinc-950 focus-within:border-sky-500">
             <input
               id="search-query"
+              data-find-input=""
               ref={inputRef}
               value={query}
               spellCheck={false}

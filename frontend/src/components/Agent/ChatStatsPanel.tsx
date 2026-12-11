@@ -74,7 +74,7 @@ export function ChatStatsPanel({ project, visible, instance }: Props) {
 
   if (!project) {
     return (
-      <div id={sid("chat-stats-panel")} className="flex min-h-0 flex-1 flex-col">
+      <div id={sid("chat-stats-panel")} data-text-find="" className="flex min-h-0 flex-1 flex-col">
         <Empty sid={sid} id="chat-stats-no-project">
           Open a project to see chat stats.
         </Empty>
@@ -89,7 +89,7 @@ export function ChatStatsPanel({ project, visible, instance }: Props) {
   };
 
   return (
-    <div id={sid("chat-stats-panel")} className="@container flex min-h-0 flex-1 flex-col select-none">
+    <div id={sid("chat-stats-panel")} data-text-find="" className="@container flex min-h-0 flex-1 flex-col select-none">
       <div id={sid("chat-stats-header")} className="flex h-8 shrink-0 items-center gap-1 px-3">
         <span id={sid("chat-stats-heading")} className="min-w-0 flex-1 truncate text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">
           Chat stats

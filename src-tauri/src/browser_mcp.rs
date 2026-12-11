@@ -14,7 +14,7 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
 
-use crate::app_settings::default_settings_folder;
+use crate::app_settings::state_folder;
 use crate::browser::MCP_FLAG;
 
 struct Endpoint {
@@ -315,7 +315,7 @@ fn required_text(args: &Value, name: &str) -> Result<String, String> {
 }
 
 fn live_endpoint() -> Result<Endpoint, String> {
-    let directory = default_settings_folder().join("state").join("browsers");
+    let directory = state_folder().join("browsers");
     let mut endpoints = read_endpoints(&directory);
     endpoints.sort_by(|left, right| right.modified.cmp(&left.modified));
     if endpoints.is_empty() {

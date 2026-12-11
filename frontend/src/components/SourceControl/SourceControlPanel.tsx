@@ -162,7 +162,7 @@ export function SourceControlPanel({ workspace, ui, instance }: SourceControlPan
   );
 
   return (
-    <div id="scm-panel" className="flex min-h-0 flex-1 flex-col">
+    <div id="scm-panel" data-text-find="" className="flex min-h-0 flex-1 flex-col">
       {multiRepo ? (
         <section id="scm-repos" className={cn("flex min-h-0 flex-col border-b border-zinc-800", reposOpen && "max-h-[42%]")}>
           <button

@@ -21,7 +21,7 @@ export function AgentLogView() {
   }, [logs]);
 
   return (
-    <div id="agent-log" className="flex min-h-0 flex-1 flex-col">
+    <div id="agent-log" data-text-find="" className="flex min-h-0 flex-1 flex-col">
       <div id="agent-log-toolbar" className="flex h-7 shrink-0 items-center justify-end border-b border-zinc-800/60 px-2">
         <button
           id="agent-log-clear"

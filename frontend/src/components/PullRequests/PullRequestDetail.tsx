@@ -4,11 +4,11 @@ import type { PullRequestDetail as PullRequestDetailData } from "../../../../typ
 import { cn } from "../../lib/cn";
 import {
   checkoutPullRequest,
-  openGithubUrl,
   pullRequestDetail,
   setPullRequestDraft,
   updatePullRequest,
 } from "../../lib/git-client";
+import { openAppLink } from "../../lib/open-link";
 import { shortSha, stateLabel, stateTone, type RunPullRequestAction } from "../../lib/pull-requests";
 import { absoluteTime, relativeTime } from "../../lib/time";
 import { messageOf } from "../../lib/tree";
@@ -91,7 +91,7 @@ export function PullRequestDetail({ path, number, reloadToken, busy, run, onChan
   };
 
   const openOnGithub = (url: string) => {
-    void openGithubUrl(url).catch((caught: unknown) => setActionError(messageOf(caught)));
+    void openAppLink(url).catch((caught: unknown) => setActionError(messageOf(caught)));
   };
 
   if (!detail) {
@@ -126,7 +126,7 @@ export function PullRequestDetail({ path, number, reloadToken, busy, run, onChan
   ];
 
   return (
-    <section id="pr-detail" className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <section id="pr-detail" data-text-find="" className="flex min-h-0 min-w-0 flex-1 flex-col">
       <header id="pr-detail-header" className="border-b border-zinc-800 px-4 py-3">
         {editingTitle ? (
           <form
