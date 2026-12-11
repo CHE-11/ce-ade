@@ -1,5 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { relativeTo, sameProject } from "./paths";
+import { useProjects } from "./stores/projects";
 import type { LspDetection, LspExitEvent, LspLogEvent, LspMessageEvent, LspSession } from "../../../types/git";
 import type {
   BinaryFile,
@@ -25,7 +27,22 @@ import type {
 } from "../../../types/workbench";
 
 export function readTextFile(project: string, path: string) {
-  return invoke<TextFile>("read_text_file", { project, path });
+  return invoke<TextFile>("read_text_file", fileLocation(project, path));
+}
+
+function fileLocation(project: string, path: string) {
+  const state = useProjects.getState();
+  if (state.allProjectsPath && sameProject(project, state.allProjectsPath)) {
+    for (const saved of state.projects) {
+      const relative = relativeTo(saved.path, path);
+      if (relative !== null) return { project: saved.path, path: relative };
+    }
+  }
+  return { project, path };
+}
+
+export function allProjectsWorkspace(projects: string[]) {
+  return invoke<string>("all_projects_workspace", { projects });
 }
 
 export function writeTextFile(request: {
@@ -36,15 +53,16 @@ export function writeTextFile(request: {
   eol: LineEnding;
   expectedMtimeMs: number | null;
 }) {
-  return invoke<WriteResult>("write_text_file", request);
+  const location = fileLocation(request.project, request.path);
+  return invoke<WriteResult>("write_text_file", { ...request, ...location });
 }
 
 export function readBinaryFile(project: string, path: string) {
-  return invoke<BinaryFile>("read_binary_file", { project, path });
+  return invoke<BinaryFile>("read_binary_file", fileLocation(project, path));
 }
 
 export function statPath(project: string, path: string) {
-  return invoke<FileStat>("stat_path", { project, path });
+  return invoke<FileStat>("stat_path", fileLocation(project, path));
 }
 
 export function createFile(project: string, path: string) {
@@ -87,6 +105,10 @@ export function quickOpen(project: string, query: string, limit: number, recent:
 /** `@query` searches files and folders. `@/query` sets `foldersOnly` and skips files. */
 export function mentionSearch(project: string, query: string, kind: MentionKind, limit: number, recent: string[]) {
   return invoke<MentionHit[]>("mention_search", { project, query, kind, limit, recent });
+}
+
+export function mentionSearchProjects(query: string, kind: MentionKind, limit: number) {
+  return invoke<MentionHit[]>("mention_search_projects", { query, kind, limit });
 }
 
 export function indexedFiles(project: string) {

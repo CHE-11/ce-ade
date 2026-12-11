@@ -26,6 +26,14 @@ export function joinPath(root: string, relative: string) {
   return root.endsWith(separator) ? `${root}${tail}` : `${root}${separator}${tail}`;
 }
 
+export function isAbsolutePath(path: string) {
+  return path.startsWith("\\\\") || path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path);
+}
+
+export function filePath(root: string, path: string) {
+  return isAbsolutePath(path) ? path : joinPath(root, path);
+}
+
 /** Forward-slash path of `path` inside `root`, or null when it is outside. */
 export function relativeTo(root: string, path: string) {
   const base = normalizePath(root);
@@ -65,7 +73,7 @@ export function isImagePath(path: string) {
 
 /** The innermost repository holding a project file, with the file's path inside that repository. */
 export function repoForPath(repos: string[], project: string, relative: string) {
-  const full = joinPath(project, relative);
+  const full = filePath(project, relative);
   let best: { repo: string; path: string } | null = null;
   for (const repo of repos) {
     const inside = relativeTo(repo, full);

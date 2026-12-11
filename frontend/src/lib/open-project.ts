@@ -4,9 +4,9 @@ import { switchDocumentsProject } from "./monaco/documents";
 import { sameProject } from "./paths";
 import { useAgents } from "./stores/agents";
 import { tabIdentity, useEditor, type Tab } from "./stores/editor";
-import { useProjects } from "./stores/projects";
+import { ALL_PROJECTS_ID, useProjects } from "./stores/projects";
 
-type FileTarget = { preview?: boolean; line?: number; column?: number; endColumn?: number };
+type FileTarget = { preview?: boolean; group?: string; line?: number; column?: number; endColumn?: number };
 
 /** Points the editor and agent stores at `path` before a tab opens, so a later project effect does not restore something else. */
 function bindProject(path: string) {
@@ -45,6 +45,15 @@ async function openCommandFoldersNow(folders: string[]) {
 
 /** Opens a saved project. Returns false when unsaved work keeps the current one open. */
 export async function openSavedProject(id: string) {
+  if (id === ALL_PROJECTS_ID) {
+    const state = useProjects.getState();
+    const path = state.allProjectsPath;
+    if (!path || state.projects.length < 2) return false;
+    if (state.activeId !== id && !(await confirmLeaveProject())) return false;
+    state.openAll();
+    bindProject(path);
+    return true;
+  }
   const project = useProjects.getState().projects.find((item) => item.id === id);
   if (!project) return false;
   if (id === useProjects.getState().activeId) return true;

@@ -93,8 +93,8 @@ export function AgentChat({ project, agent, sessionName, focusNonce, scope = "",
   const sessions = useAgents((state) => state.sessions);
   const states = useAgents((state) => state.states);
   const logs = useAgents((state) => state.logs);
-  const changedCount = useAgents((state) => Object.keys(state.changed).length);
   const session = useAgents((state) => state.states[sessionKey(agent, sessionName)] ?? null);
+  const changedCount = Object.keys(session?.changed ?? {}).length;
   const activeAgent = useAgents((state) => state.active.agent);
   const customAgents = useSettings((state) => state.agents.customAgents);
   const enabledAgents = useSettings((state) => state.agents.enabledAgents);
@@ -368,7 +368,9 @@ function ChatBody({
           <button id={sid("agent-changes-review")} type="button" onClick={() => useLayout.getState().showTool("scm")} className="rounded px-1.5 py-0.5 text-sky-300 hover:bg-zinc-800">
             Review changes
           </button>
-          <button id={sid("agent-changes-dismiss")} type="button" aria-label="Dismiss" onClick={() => useAgents.getState().clearChanged()} className="rounded p-0.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200">
+          <button id={sid("agent-changes-dismiss")} type="button" aria-label="Dismiss" onClick={() => {
+            if (session) useAgents.getState().clearChanged({ agent: session.agent, session: session.name });
+          }} className="rounded p-0.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200">
             <X id={sid("agent-changes-dismiss-icon")} size={12} />
           </button>
         </div>

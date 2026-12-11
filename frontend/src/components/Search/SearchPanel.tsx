@@ -6,8 +6,9 @@ import type { SearchBatch, SearchHit, SearchOptions, SearchSummary } from "../..
 import { cn } from "../../lib/cn";
 import { documentsChangedOnDisk } from "../../lib/monaco/documents";
 import { openSavedProjectFile } from "../../lib/open-project";
-import { dirName, fileName, sameProject } from "../../lib/paths";
+import { dirName, fileName, joinPath, sameProject } from "../../lib/paths";
 import { useEditor } from "../../lib/stores/editor";
+import { ALL_PROJECTS_ID, useProjects } from "../../lib/stores/projects";
 import { domId, messageOf } from "../../lib/tree";
 import { cancelSearch, replaceInFiles, searchProjects, searchText } from "../../lib/workbench-client";
 import { endPathDrag, writePathDrag } from "../../lib/workbench-drag";
@@ -219,7 +220,8 @@ export function SearchPanel({ project, projects, seed, active, instance }: Props
     const docs = useEditor.getState().docs;
     const dirty = targets.filter((target) => {
       const root = target.project || editorProject;
-      return Boolean(editorProject && root && sameProject(root, editorProject) && docs[target.path]?.dirty);
+      const path = useProjects.getState().activeId === ALL_PROJECTS_ID && root ? joinPath(root, target.path) : target.path;
+      return Boolean(editorProject && root && (sameProject(root, editorProject) || useProjects.getState().activeId === ALL_PROJECTS_ID) && docs[path]?.dirty);
     });
     const writable = targets.filter((target) => !dirty.some((item) => item.path === target.path && item.project === target.project));
     if (writable.length === 0) {
@@ -244,6 +246,7 @@ export function SearchPanel({ project, projects, seed, active, instance }: Props
         replacements += result.replacements;
         failed.push(...result.failed);
         if (editorProject && sameProject(editorProject, root)) await documentsChangedOnDisk(editorProject, paths);
+        else if (editorProject && useProjects.getState().activeId === ALL_PROJECTS_ID) await documentsChangedOnDisk(editorProject, paths.map((path) => joinPath(root, path)));
       }
       const skipped = dirty.length > 0 ? ` Skipped ${dirty.length} file${dirty.length === 1 ? "" : "s"} with unsaved edits.` : "";
       const failedText = failed.length > 0 ? ` Could not write ${failed.join(", ")}.` : "";
@@ -257,6 +260,10 @@ export function SearchPanel({ project, projects, seed, active, instance }: Props
   const openHit = (file: FileHits, hit: SearchHit, preview: boolean) => {
     const first = hit.ranges[0];
     const location = { preview, line: hit.line, column: hit.column, endColumn: first ? hit.column + (first[1] - first[0]) : undefined };
+    if (!project && file.project && useProjects.getState().activeId === ALL_PROJECTS_ID) {
+      useEditor.getState().openFile(joinPath(file.project, file.path), location);
+      return;
+    }
     if (!project && file.project) {
       void openSavedProjectFile(file.project, file.path, location);
       return;

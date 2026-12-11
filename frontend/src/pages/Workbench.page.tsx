@@ -34,7 +34,7 @@ import {
 } from "../lib/editor-actions";
 import { documentsChangedOnDisk, switchDocumentsProject } from "../lib/monaco/documents";
 import { watchMonacoTheme } from "../lib/monaco/theme";
-import { projectKey, repoForPath, sameProject } from "../lib/paths";
+import { joinPath, projectKey, repoForPath, sameProject } from "../lib/paths";
 import { useRailDragActive } from "../lib/rail-drag";
 import { startAgentEventPump, useActiveSession, useAgents } from "../lib/stores/agents";
 import { useProjectIndex } from "../lib/stores/project-index";
@@ -42,16 +42,16 @@ import { startTaskPump, useTasks } from "../lib/stores/tasks";
 import { activeTabOf, dirtyPaths, tabTitle, useEditor } from "../lib/stores/editor";
 import { LAYOUT_LIMITS, useLayout } from "../lib/stores/layout";
 import { useSkills } from "../lib/stores/skills";
-import { useActiveProject, useProjects } from "../lib/stores/projects";
+import { useActiveProject, useAllProjectsActive, useProjects } from "../lib/stores/projects";
 import { useSettings } from "../lib/stores/settings";
 import { useTerminals } from "../lib/stores/terminals";
 import { takeCliOpen } from "../lib/git-client";
-import { openCommandFolders } from "../lib/open-project";
+import { openCommandFolders, openSavedProject } from "../lib/open-project";
 import { messageOf } from "../lib/tree";
 import { useAppUpdate } from "../lib/use-app-update";
 import { useGitUi } from "../lib/use-git-ui";
 import { useWorkspace } from "../lib/use-workspace";
-import { indexProject, unwatchProject, watchProject } from "../lib/workbench-client";
+import { allProjectsWorkspace, indexProject, unwatchProject, watchProject } from "../lib/workbench-client";
 import { flushWorkspaceState, loadWorkspaceState } from "../lib/workspace-state";
 
 type QuickOpenPicker = "projects" | null;
@@ -100,8 +100,11 @@ function useBootstrap() {
 export function WorkbenchPage() {
   const boot = useBootstrap();
   const active = useActiveProject();
-  const savedProjectCount = useProjects((state) => state.projects.length);
-  const projectPath = active?.path ?? null;
+  const projects = useProjects((state) => state.projects);
+  const savedProjectCount = projects.length;
+  const allProjects = useAllProjectsActive();
+  const allProjectsPath = useProjects((state) => state.allProjectsPath);
+  const projectPath = active?.path ?? (allProjects ? allProjectsPath : null);
   const layout = useLayout();
   const railDrag = useRailDragActive();
   const editorProject = useEditor((state) => state.project);
@@ -121,7 +124,7 @@ export function WorkbenchPage() {
   const [rightWidth, setRightWidth] = useState(layout.right.width);
   const [bottomHeight, setBottomHeight] = useState(layout.bottomHeight);
 
-  const roots = useMemo(() => (projectPath ? [projectPath] : []), [projectPath]);
+  const roots = useMemo(() => allProjects ? projects.map((project) => project.path) : projectPath ? [projectPath] : [], [allProjects, projects, projectPath]);
   const addProject = useCallback(async (path: string) => {
     const current = useProjects.getState();
     const existing = current.projects.find((project) => sameProject(project.path, path));
@@ -133,14 +136,27 @@ export function WorkbenchPage() {
   const ui = useGitUi(workspace);
   const updates = useAppUpdate();
 
+  useEffect(() => {
+    if (!boot.ready || projects.length < 2) return;
+    let current = true;
+    void allProjectsWorkspace(projects.map((project) => project.path))
+      .then((path) => {
+        if (current) useProjects.getState().setAllProjectsPath(path);
+      })
+      .catch((caught) => {
+        if (current) workspace.reportError(messageOf(caught));
+      });
+    return () => { current = false; };
+  }, [boot.ready, projects]);
+
   useEffect(() => setLeftWidth(layout.left.width), [layout.left.width]);
   useEffect(() => setRightWidth(layout.right.width), [layout.right.width]);
   useEffect(() => setBottomHeight(layout.bottomHeight), [layout.bottomHeight]);
 
   useEffect(() => {
-    const base = active ? `ce-ade - ${active.name}` : "ce-ade";
+    const base = active ? `ce-ade - ${active.name}` : allProjects ? "ce-ade - ALL PROJECTS" : "ce-ade";
     document.title = import.meta.env.DEV ? `${base} (DEV MODE)` : base;
-  }, [active]);
+  }, [active, allProjects]);
 
   const workspaceRef = useRef(workspace);
   workspaceRef.current = workspace;
@@ -199,8 +215,8 @@ export function WorkbenchPage() {
   useEffect(() => {
     if (!boot.ready) return;
     useLayout.getState().hydrate(projectPath ? projectKey(projectPath) : null);
-    useSkills.getState().setProject(projectPath);
-  }, [boot.ready, projectPath]);
+    useSkills.getState().setProject(allProjects ? null : projectPath);
+  }, [boot.ready, projectPath, allProjects]);
 
   useLayoutEffect(() => {
     if (useEditor.getState().project !== projectPath) {
@@ -219,19 +235,28 @@ export function WorkbenchPage() {
     setIndex(null);
     if (!projectPath) return;
     let current = true;
-    void watchProject(projectPath).catch((caught) => workspaceRef.current.reportError(messageOf(caught)));
-    void indexProject(projectPath)
-      .then((status) => {
-        if (current) setIndex(status);
-      })
-      .catch((caught) => {
-        if (current) workspaceRef.current.reportError(messageOf(caught));
+    const watched = allProjects ? projects.map((project) => project.path) : [projectPath];
+    for (const root of watched) void watchProject(root).catch((caught) => workspaceRef.current.reportError(messageOf(caught)));
+    if (allProjects) {
+      void Promise.allSettled(projects.map((project) => indexProject(project.path))).then((results) => {
+        if (!current) return;
+        const completed = results.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
+        setIndex({ project: projectKey(projectPath), ready: true, count: completed.reduce((sum, item) => sum + item.count, 0), truncated: completed.some((item) => item.truncated) });
       });
+    } else {
+      void indexProject(projectPath)
+        .then((status) => {
+          if (current) setIndex(status);
+        })
+        .catch((caught) => {
+          if (current) workspaceRef.current.reportError(messageOf(caught));
+        });
+    }
     return () => {
       current = false;
-      void unwatchProject(projectPath).catch(() => undefined);
+      for (const root of watched) void unwatchProject(root).catch(() => undefined);
     };
-  }, [projectPath]);
+  }, [projectPath, allProjects, projects]);
 
   useEffect(() => {
     if (!projectPath) return;
@@ -244,11 +269,15 @@ export function WorkbenchPage() {
       listen<IndexStatus>("index-ready", (event) => onIndex(event.payload)),
       listen<FsChanged>("fs-changed", (event) => {
         const payload = event.payload;
-        if (!sameProject(payload.project, projectPath)) return;
-        void documentsChangedOnDisk(projectPath, payload.overflow ? null : payload.paths);
+        if (!allProjects && !sameProject(payload.project, projectPath)) return;
+        if (allProjects && !projects.some((project) => sameProject(project.path, payload.project))) return;
+        void documentsChangedOnDisk(
+          allProjects ? projectPath : payload.project,
+          payload.overflow ? null : allProjects ? payload.paths.map((path) => joinPath(payload.project, path)) : payload.paths,
+        );
         workspaceRef.current.checkForChanges();
         if (payload.git || payload.overflow) setGitToken(String(Date.now()));
-        if (payload.overflow || payload.paths.some((path) => path === ".ce-ade/tasks.yml" || path === ".ce-ade/tasks.yaml" || path === ".ce-ade/mcp.json")) {
+        if (!allProjects && (payload.overflow || payload.paths.some((path) => path === ".ce-ade/tasks.yml" || path === ".ce-ade/tasks.yaml" || path === ".ce-ade/mcp.json"))) {
           void useTasks.getState().load(projectPath).catch((caught) => workspaceRef.current.reportError(messageOf(caught)));
         }
       }),
@@ -256,19 +285,19 @@ export function WorkbenchPage() {
     return () => {
       for (const stop of stops) void stop.then((unlisten) => unlisten());
     };
-  }, [projectPath]);
+  }, [projectPath, allProjects, projects]);
 
   useEffect(() => {
-    if (!boot.ready || !projectPath) return;
+    if (!boot.ready || !projectPath || allProjects) return;
     void useTasks.getState().load(projectPath).catch((caught) => workspaceRef.current.reportError(messageOf(caught)));
-  }, [boot.ready, projectPath]);
+  }, [boot.ready, projectPath, allProjects]);
 
   useEffect(() => {
-    if (!projectPath || workspace.activePath || workspace.repos.length === 0) return;
+    if (!projectPath || allProjects || workspace.activePath || workspace.repos.length === 0) return;
     const root = workspace.repos.find((repo) => sameProject(repo.path, projectPath)) ?? workspace.repos[0];
     workspace.selectRepo(root.path, "replace");
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectPath, workspace.activePath, workspace.repos]);
+  }, [projectPath, allProjects, workspace.activePath, workspace.repos]);
 
   const focusAgent = useCallback(() => {
     const { agent, name } = useAgents.getState().active;
@@ -320,9 +349,7 @@ export function WorkbenchPage() {
     else useEditor.getState().openFile(path);
   };
   const switchProject = async (id: string) => {
-    if (id === useProjects.getState().activeId) return;
-    if (!(await confirmLeaveProject())) return;
-    useProjects.getState().open(id);
+    await openSavedProject(id);
   };
   const closeProject = async () => {
     if (!(await confirmLeaveProject("close the project"))) return;
@@ -337,8 +364,9 @@ export function WorkbenchPage() {
 
   const busy = ui.busy;
   const hasProject = projectPath !== null;
-  const hasActive = workspace.activePath !== null;
-  const hasRepos = workspace.repos.length > 0;
+  const hasSingleProject = active !== null;
+  const hasActive = !allProjects && workspace.activePath !== null;
+  const hasRepos = !allProjects && workspace.repos.length > 0;
   const hasTabs = useEditor((state) => Object.keys(state.tabs).length > 0);
   const keybindings = useSettings((state) => state.keybindings);
 
@@ -352,8 +380,8 @@ export function WorkbenchPage() {
     { id: "next-tab-page", label: "Next tab (page)", group: "Go", keybinding: "Mod+PageDown", global: true, run: () => cycleTab(1) },
     { id: "previous-tab-page", label: "Previous tab (page)", group: "Go", keybinding: "Mod+PageUp", global: true, run: () => cycleTab(-1) },
 
-    { id: "new-file", label: "New file", group: "File", keybinding: "Mod+Shift+N", global: true, disabled: !hasProject, run: () => requestNewFile(false) },
-    { id: "new-folder", label: "New folder", group: "File", disabled: !hasProject, run: () => requestNewFile(true) },
+    { id: "new-file", label: "New file", group: "File", keybinding: "Mod+Shift+N", global: true, disabled: !hasSingleProject, run: () => requestNewFile(false) },
+    { id: "new-folder", label: "New folder", group: "File", disabled: !hasSingleProject, run: () => requestNewFile(true) },
     { id: "save", label: "Save", group: "File", keybinding: "Mod+S", global: true, disabled: !hasTabs, run: () => void saveActive() },
     { id: "save-all", label: "Save all", group: "File", keybinding: "Mod+K S", global: true, disabled: !hasTabs, run: () => void saveAll() },
     { id: "revert", label: "Revert file", group: "File", keywords: "discard reload undo changes", disabled: !hasTabs, run: () => void revertActive() },
@@ -396,14 +424,14 @@ export function WorkbenchPage() {
     { id: "create-repo", label: "Create repository", group: "Project", keywords: "new repo", disabled: busy, run: () => ui.setCreateRepoOpen(true) },
     { id: "create-gist", label: "Create gist", group: "Project", disabled: busy, run: () => ui.setCreateGistOpen(true) },
     { id: "close-project", label: "Close project", group: "Project", disabled: !hasProject, run: () => void closeProject() },
-    { id: "reindex", label: "Rebuild file index", group: "Project", keywords: "quick open refresh", disabled: !hasProject, run: () => {
+    { id: "reindex", label: "Rebuild file index", group: "Project", keywords: "quick open refresh", disabled: !hasSingleProject, run: () => {
       if (projectPath) void indexProject(projectPath).then(setIndex).catch((caught) => workspace.reportError(messageOf(caught)));
     } },
-    { id: "reveal-project", label: "Reveal project in file manager", group: "Project", disabled: !hasProject, run: () => {
+    { id: "reveal-project", label: "Reveal project in file manager", group: "Project", disabled: !hasSingleProject, run: () => {
       if (projectPath) void workspace.revealInExplorer(projectPath);
     } },
 
-    { id: "refresh", label: "Refresh repositories", group: "Git", keywords: "scan reload fetch", disabled: busy || !hasProject, run: () => void workspace.refresh() },
+    { id: "refresh", label: "Refresh repositories", group: "Git", keywords: "scan reload fetch", disabled: busy || !hasSingleProject, run: () => void workspace.refresh() },
     { id: "pull-active", label: "Pull", group: "Git", disabled: busy || !hasActive, run: () => workspace.requestPullActive() },
     { id: "push-active", label: "Push", group: "Git", disabled: busy || !hasActive, run: () => workspace.requestPushActive() },
     { id: "pull-all", label: "Pull all repositories", group: "Git", disabled: busy || !hasRepos, run: () => workspace.requestPullAll() },
@@ -590,7 +618,7 @@ export function WorkbenchPage() {
 
   return (
     <div id="app-shell" className="flex h-full flex-col bg-zinc-950 text-zinc-100">
-      <TopBar active={active} onQuickOpen={() => openQuick("")} onCommands={() => openQuick(">")} />
+      <TopBar active={active ?? (allProjects && projectPath ? { id: "all-projects", name: "ALL PROJECTS", path: projectPath, pinned: false, lastOpenedAt: 0 } : null)} onQuickOpen={() => openQuick("")} onCommands={() => openQuick(">")} />
       {boot.error ? (
         <p id="app-boot-error" className="border-b border-red-900 bg-red-950/60 px-3 py-1.5 text-xs text-red-300">
           Settings could not be read: {boot.error}
@@ -623,8 +651,9 @@ export function WorkbenchPage() {
             <div id="side-panel-container" className="flex min-h-0 shrink-0 flex-col border-r border-zinc-800" style={{ width: leftWidth }}>
               <SidePanel
                 side="left"
-                project={active?.path ?? null}
-                projectName={active?.name ?? ""}
+                project={projectPath}
+                projectName={active?.name ?? (allProjects ? "ALL PROJECTS" : "")}
+                allProjects={allProjects}
                 workspace={workspace}
                 ui={ui}
                 explorerReveal={explorerReveal}
@@ -648,11 +677,11 @@ export function WorkbenchPage() {
         ) : null}
 
         <main id="center-column" className="flex min-h-0 min-w-0 flex-1 flex-col">
-          {showEditor && active ? (
+          {showEditor && projectPath ? (
             <EditorArea
-              key={active.id}
-              project={active.path}
-              projectName={active.name}
+              key={active?.id ?? "all-projects"}
+              project={projectPath}
+              projectName={active?.name ?? "ALL PROJECTS"}
               workspace={workspace}
               ui={ui}
               repos={repoPaths}
@@ -669,7 +698,7 @@ export function WorkbenchPage() {
               onAddProject={() => void workspace.chooseFolder()}
               welcome={welcome}
             />
-          ) : !active && utilityOpen ? (
+          ) : !projectPath && utilityOpen ? (
             <EditorArea
               key="utility"
               project=""
@@ -732,8 +761,9 @@ export function WorkbenchPage() {
             <div id="side-panel-container-right" className="flex min-h-0 shrink-0 flex-col border-l border-zinc-800" style={{ width: rightWidth }}>
               <SidePanel
                 side="right"
-                project={active?.path ?? null}
-                projectName={active?.name ?? ""}
+                project={projectPath}
+                projectName={active?.name ?? (allProjects ? "ALL PROJECTS" : "")}
+                allProjects={allProjects}
                 workspace={workspace}
                 ui={ui}
                 explorerReveal={explorerReveal}
@@ -749,7 +779,7 @@ export function WorkbenchPage() {
         ) : null}
       </div>
 
-      {!zen ? <WorkbenchStatusBar workspace={workspace} ui={ui} updates={updates} index={index} hasProject={hasProject} onFocusAgent={focusAgent} /> : null}
+      {!zen ? <WorkbenchStatusBar workspace={workspace} ui={ui} updates={updates} index={index} hasProject={hasProject} allProjects={allProjects} onFocusAgent={focusAgent} /> : null}
 
       <EditorPrompts />
       <GitDialogs workspace={workspace} ui={ui} updates={updates} defaultParent={projectPath ?? ""} />

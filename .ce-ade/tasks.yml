@@ -5,6 +5,9 @@
 # Set showInStatusBar: false to keep a task off the status bar.
 # MCP servers for this project go in mcp.json next to this file.
 
+"Install Deps":
+  command: "pnpm install"
+  color: "#8fbce1"
 "Run Dev":
   command: "pnpm tauri dev"
   color: "#cef413"

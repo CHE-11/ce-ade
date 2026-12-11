@@ -19,6 +19,7 @@ type Props = {
   updates: AppUpdates;
   index: IndexStatus | null;
   hasProject: boolean;
+  allProjects: boolean;
   onFocusAgent: () => void;
 };
 
@@ -54,7 +55,7 @@ function Item({ id, title, onClick, children, className }: { id: string; title?:
   );
 }
 
-export function WorkbenchStatusBar({ workspace, ui, updates, index, hasProject, onFocusAgent }: Props) {
+export function WorkbenchStatusBar({ workspace, ui, updates, index, hasProject, allProjects, onFocusAgent }: Props) {
   const zoom = useFontZoom();
   const [version, setVersion] = useState<string | null>(null);
   const tab = useEditor((state) => activeTabOf(state));
@@ -92,7 +93,7 @@ export function WorkbenchStatusBar({ workspace, ui, updates, index, hasProject, 
       className="flex min-h-6 shrink-0 items-stretch justify-between border-t border-zinc-800 bg-zinc-950 leading-none text-zinc-400 select-none"
     >
       <div id="status-left" className="flex min-w-0 items-stretch gap-[var(--status-bar-group-gap)] overflow-hidden">
-        {status || !workspace.gitReady ? (
+        {!allProjects && (status || !workspace.gitReady) ? (
           <Group id="status-group-git">
             {status ? (
               <Item
@@ -124,7 +125,7 @@ export function WorkbenchStatusBar({ workspace, ui, updates, index, hasProject, 
             ) : null}
           </Group>
         ) : null}
-        {hasProject ? (
+        {hasProject && !allProjects ? (
           <Group id="status-group-index">
             <Item
               id="status-index"
@@ -162,7 +163,7 @@ export function WorkbenchStatusBar({ workspace, ui, updates, index, hasProject, 
           </Group>
         ) : null}
       </div>
-      {hasProject ? <TaskStatusItems /> : null}
+      {hasProject && !allProjects ? <TaskStatusItems /> : null}
       <div id="status-right" className="flex shrink-0 items-stretch gap-[var(--status-bar-group-gap)]">
         {showDoc ? (
           <Group id="status-group-editor">

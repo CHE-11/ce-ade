@@ -1,7 +1,7 @@
 import type { editor as MonacoEditor } from "monaco-editor";
 import { useEditor } from "../stores/editor";
 import { useSettings } from "../stores/settings";
-import { isImagePath, joinPath } from "../paths";
+import { filePath, isImagePath } from "../paths";
 import { messageOf } from "../tree";
 import { readTextFile, statPath, writeTextFile } from "../workbench-client";
 import { attachModel, filesChanged, modelSaved, switchProject } from "../lsp/manager";
@@ -24,7 +24,7 @@ function key(project: string, path: string) {
 }
 
 export function modelUri(project: string, path: string) {
-  return monaco.Uri.file(joinPath(project, path));
+  return monaco.Uri.file(filePath(project, path));
 }
 
 export function documentModel(project: string, path: string) {

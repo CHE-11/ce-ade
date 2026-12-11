@@ -1,7 +1,7 @@
 import type { editor, languages } from "monaco-editor";
 import type { LspTextEdit, LspWorkspaceEdit } from "../../../../types/lsp";
 import { loadDocument } from "../monaco/documents";
-import { relativeTo } from "../paths";
+import { editorPathForFile } from "../stores/projects";
 import { canonicalUri, modelForUri, toRange } from "./convert";
 
 /** A project file the server named, loaded as a model so Monaco can edit or preview it. */
@@ -10,7 +10,7 @@ export async function ensureModel(project: string, uri: string): Promise<editor.
   if (existing) return existing;
   const target = canonicalUri(uri);
   if (target.scheme !== "file") return null;
-  const path = relativeTo(project, target.fsPath);
+  const path = editorPathForFile(project, target.fsPath);
   if (path === null || path === "") return null;
   return loadDocument(project, path);
 }

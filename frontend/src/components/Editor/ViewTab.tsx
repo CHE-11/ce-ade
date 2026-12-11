@@ -1,10 +1,11 @@
 import { TOOL_LABELS, type ToolId } from "../../lib/stores/layout";
-import { useProjects } from "../../lib/stores/projects";
+import { useAllProjectsActive, useProjects } from "../../lib/stores/projects";
 import type { GitUi, Workspace } from "../../lib/use-git-ui";
 import { ACPXTestPanel } from "../Agent/ACPXTestPanel";
 import { AgentHistoryPanel } from "../Agent/AgentHistoryPanel";
 import { ChatStatsPanel } from "../Agent/ChatStatsPanel";
 import { ExplorerPanel } from "../Explorer/ExplorerPanel";
+import { MultiRootExplorerPanel } from "../Explorer/MultiRootExplorerPanel";
 import { ProjectsTree } from "../Projects/ProjectsTree";
 import { SearchPanel } from "../Search/SearchPanel";
 import { SkillsPanel } from "../Skills/SkillsPanel";
@@ -27,9 +28,10 @@ type Props = {
 };
 
 function NeedsProject({ id, label }: { id: string; label: string }) {
+  const allProjects = useAllProjectsActive();
   return (
     <div id={id} className="flex flex-1 items-center justify-center px-6 text-center text-xs text-zinc-500">
-      Open a project to use {label}.
+      {allProjects ? `Please select one Project to use ${label}.` : `Open a project to use ${label}.`}
     </div>
   );
 }
@@ -37,6 +39,7 @@ function NeedsProject({ id, label }: { id: string; label: string }) {
 /** A second copy of a sidebar tool. The rail icon and the side panel stay as they were. */
 export function ViewTab({ id, tool, project, projectName, workspace, ui, explorerReveal, searchSeed, active, onOpenTerminal, onAddProject }: Props) {
   const projects = useProjects((state) => state.projects);
+  const allProjects = useAllProjectsActive();
   const root = project || null;
 
   let body = null;
@@ -45,23 +48,25 @@ export function ViewTab({ id, tool, project, projectName, workspace, ui, explore
       body = <ProjectsTree onAddProject={onAddProject} />;
       break;
     case "explorer":
-      body = root ? (
+      body = allProjects ? (
+        <MultiRootExplorerPanel projects={projects} workspace={workspace} reveal={explorerReveal} onOpenTerminal={onOpenTerminal} />
+      ) : root ? (
         <ExplorerPanel project={root} projectName={projectName || root} workspace={workspace} reveal={explorerReveal} onOpenTerminal={onOpenTerminal} />
       ) : (
         <NeedsProject id={`${id}-empty`} label={TOOL_LABELS.explorer} />
       );
       break;
     case "search":
-      body = <SearchPanel project={root} projects={projects} seed={searchSeed} active={active} instance={id} />;
+      body = <SearchPanel project={allProjects ? null : root} projects={projects} seed={searchSeed} active={active} instance={id} />;
       break;
     case "scm":
-      body = <SourceControlPanel workspace={workspace} ui={ui} instance={id} />;
+      body = allProjects ? <NeedsProject id={`${id}-empty`} label={TOOL_LABELS.scm} /> : <SourceControlPanel workspace={workspace} ui={ui} instance={id} />;
       break;
     case "tasks":
-      body = root ? <TasksPanel project={root} /> : <NeedsProject id={`${id}-empty`} label={TOOL_LABELS.tasks} />;
+      body = root && !allProjects ? <TasksPanel project={root} /> : <NeedsProject id={`${id}-empty`} label={TOOL_LABELS.tasks} />;
       break;
     case "skills":
-      body = <SkillsPanel project={root} instance={id} />;
+      body = <SkillsPanel project={allProjects ? null : root} instance={id} />;
       break;
     case "history":
       body = <AgentHistoryPanel project={root} active={active} />;

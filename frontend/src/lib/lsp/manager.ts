@@ -2,8 +2,9 @@ import type { editor, IDisposable, IPosition, IRange } from "monaco-editor";
 import type { LanguageServerConfig } from "../../../../types/git";
 import type { LspDiagnostic } from "../../../../types/lsp";
 import { monaco } from "../monaco/setup";
-import { joinPath, relativeTo } from "../paths";
+import { filePath } from "../paths";
 import { useEditor } from "../stores/editor";
+import { editorPathForFile } from "../stores/projects";
 import { lspKey, useLsp, type LspServerStatus } from "../stores/lsp";
 import { useSettings } from "../stores/settings";
 import { lspStart, lspStopProject, onLspExit, onLspLog, onLspMessage } from "../workbench-client";
@@ -113,7 +114,7 @@ function initialize() {
     openCodeEditor(_source, resource, selection) {
       const project = useEditor.getState().project;
       if (!project || resource.scheme !== "file") return false;
-      const path = relativeTo(project, resource.fsPath);
+      const path = editorPathForFile(project, resource.fsPath);
       if (!path) return false;
       useEditor.getState().openFile(path, positionOf(selection));
       return true;
@@ -317,7 +318,7 @@ export function modelSaved(model: editor.ITextModel) {
 }
 
 export function filesChanged(project: string, paths: string[]) {
-  const uris = paths.map((path) => monaco.Uri.file(joinPath(project, path)).toString());
+  const uris = paths.map((path) => monaco.Uri.file(filePath(project, path)).toString());
   for (const entry of entries.values()) {
     if (entry.project === project && entry.client?.ready) entry.client.filesChanged(uris);
   }

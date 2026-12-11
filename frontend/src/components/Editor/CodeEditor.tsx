@@ -7,7 +7,6 @@ import { BASE_EDITOR_OPTIONS, editorOptions } from "../../lib/monaco/options";
 import { monaco, setupMonaco } from "../../lib/monaco/setup";
 import { MONACO_THEME } from "../../lib/monaco/theme";
 import { repoForPath } from "../../lib/paths";
-import { useAgents } from "../../lib/stores/agents";
 import { useEditor, type FileTab } from "../../lib/stores/editor";
 import { useSettings } from "../../lib/stores/settings";
 import { headFile } from "../../lib/workbench-client";
@@ -137,10 +136,6 @@ export function CodeEditor({ project, groupId, tab, focused, repos, gitToken }: 
   useEffect(() => {
     if (focused && modelPath) editorRef.current?.focus();
   }, [focused, modelPath]);
-
-  useEffect(() => {
-    if (modelPath) useAgents.getState().clearChanged(modelPath);
-  }, [modelPath]);
 
   useEffect(() => {
     const gutter = gutterRef.current;

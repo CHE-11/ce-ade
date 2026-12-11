@@ -48,6 +48,7 @@ type Props = {
   /** Path to expand to and select, with a nonce so the same path can be revealed twice. */
   reveal: { path: string; nonce: number } | null;
   onOpenTerminal: (cwd: string) => void;
+  onOpenFile?: (path: string, options?: { preview?: boolean; group?: string }) => void;
 };
 
 function parentsOf(path: string) {
@@ -55,7 +56,7 @@ function parentsOf(path: string) {
   return parts.slice(0, -1).map((_, index) => parts.slice(0, index + 1).join("/"));
 }
 
-export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenTerminal }: Props) {
+export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenTerminal, onOpenFile }: Props) {
   const stateKey = `explorer:${projectKey(project)}`;
   const [entries, setEntries] = useState<Record<string, DirEntry[]>>({});
   const [expanded, setExpanded] = useState<Record<string, boolean>>(() => readState<Record<string, boolean>>(stateKey, {}));
@@ -234,7 +235,8 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
       if (current.mode === "file") {
         await createFile(project, path);
         await load(current.parent);
-        useEditor.getState().openFile(path);
+        if (onOpenFile) onOpenFile(path);
+        else useEditor.getState().openFile(path);
       } else if (current.mode === "folder") {
         await createFolder(project, path);
         await load(current.parent);
@@ -349,7 +351,8 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
       setOpen(entry.relativePath, !expanded[entry.relativePath]);
       return;
     }
-    useEditor.getState().openFile(entry.relativePath, { preview });
+    if (onOpenFile) onOpenFile(entry.relativePath, { preview });
+    else useEditor.getState().openFile(entry.relativePath, { preview });
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -415,7 +418,7 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
                 aria-selected={selected === path}
                 draggable={!renaming}
                 onDragStart={(event: DragEvent) => {
-                  writePathDrag(event.dataTransfer, path, folder);
+                  writePathDrag(event.dataTransfer, onOpenFile ? joinPath(project, path) : path, folder);
                 }}
                 onDragEnd={() => {
                   endPathDrag();
@@ -423,7 +426,10 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
                 }}
                 onClick={() => open(entry, true)}
                 onDoubleClick={() => {
-                  if (!folder) useEditor.getState().openFile(path, { preview: false });
+                  if (!folder) {
+                    if (onOpenFile) onOpenFile(path, { preview: false });
+                    else useEditor.getState().openFile(path, { preview: false });
+                  }
                 }}
                 onContextMenu={(event) => {
                   event.preventDefault();
@@ -512,7 +518,8 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
         const folder = dropFolder(event.target);
         setDropTarget(null);
         if (from) {
-          void movePath(from, folder);
+          const source = onOpenFile ? relativeTo(project, from) : from;
+          if (source) void movePath(source, folder);
           return;
         }
         void importExternal(folder, paths);
@@ -590,11 +597,13 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
                   onClick={run(() => {
                     const state = useEditor.getState();
                     if (state.groups.length < 2) {
-                      state.openFile(menu.path);
+                      if (onOpenFile) onOpenFile(menu.path);
+                      else state.openFile(menu.path);
                       state.splitRight();
                     } else {
                       const other = state.groups.find((group) => group.id !== state.activeGroup);
-                      state.openFile(menu.path, { group: other?.id });
+                      if (onOpenFile) onOpenFile(menu.path, { group: other?.id });
+                      else state.openFile(menu.path, { group: other?.id });
                     }
                   })}
                 />
@@ -603,7 +612,7 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
                 id="explorer-menu-agent"
                 icon={<Sparkles />}
                 label="Add to agent context"
-                onClick={run(() => attachToAgent({ path: menu.path, startLine: null, endLine: null, text: null, language: "" }))}
+                onClick={run(() => attachToAgent({ path: onOpenFile ? joinPath(project, menu.path) : menu.path, startLine: null, endLine: null, text: null, language: "" }))}
               />
               <ContextMenuItem
                 id="explorer-menu-terminal"

@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { mediaFromPath, mediaInfo } from "./agent-media";
-import { joinPath } from "./paths";
+import { filePath } from "./paths";
 import { useAgents } from "./stores/agents";
 import { MAX_GROUPS, useEditor, type SplitDirection } from "./stores/editor";
 
@@ -142,7 +142,7 @@ function attachFileTab(path: string) {
   useAgents.getState().addContext({ path, startLine: null, endLine: null, text: null, language: "" });
   if (!mediaInfo(path)) return;
   const project = useAgents.getState().project;
-  void mediaFromPath(project, project ? joinPath(project, path) : path).then((result) => {
+  void mediaFromPath(project, project ? filePath(project, path) : path).then((result) => {
     if ("media" in result) useAgents.getState().addMedia(result.media);
     else useAgents.getState().showNotice(result.error);
   });

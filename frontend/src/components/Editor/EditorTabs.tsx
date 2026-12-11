@@ -3,7 +3,7 @@ import { useState, type MouseEvent } from "react";
 import { TOOL_ICONS } from "../Workbench/tool-icons";
 import { closeTabsGuarded, diffDocumentPath, requestNewFile } from "../../lib/editor-actions";
 import { cn } from "../../lib/cn";
-import { joinPath } from "../../lib/paths";
+import { filePath } from "../../lib/paths";
 import { useAgents } from "../../lib/stores/agents";
 import { MAX_GROUPS, tabTitle, useEditor, type Group, type Tab } from "../../lib/stores/editor";
 import { useRailDrag } from "../../lib/rail-drag";
@@ -323,7 +323,7 @@ export function EditorTabs({ group, focused, project, onReveal }: Props) {
                 id="editor-tab-menu-copy-path"
                 icon={<Copy />}
                 label="Copy path"
-                onClick={run(() => void navigator.clipboard.writeText(joinPath(project, menuPath)))}
+                onClick={run(() => void navigator.clipboard.writeText(filePath(project, menuPath)))}
               />
               <ContextMenuItem
                 id="editor-tab-menu-copy-relative"

@@ -1,6 +1,6 @@
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ArrowUp, AtSign, Bot, Brain, Bug, Check, Film, GripVertical, Library, ListPlus, ListTree, Loader2, MessageCircle, MousePointerClick, Paperclip, Pencil, Shield, Square, Users, X } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import type { AgentModelQuote, AgentPermissionMode, SessionModelCatalog, ThinkingMode } from "../../../../types/git";
 import type { MentionHit, MentionKind } from "../../../../types/workbench";
 import { clipboardMediaFiles, mediaFromFile, mediaFromPath, mediaInfo, pickMediaPaths } from "../../lib/agent-media";
@@ -15,11 +15,12 @@ import { useAgents, type SessionState } from "../../lib/stores/agents";
 import { useLayout } from "../../lib/stores/layout";
 import { useSentSkillCount, useSkills } from "../../lib/stores/skills";
 import { useEditor } from "../../lib/stores/editor";
+import { useAllProjectsActive } from "../../lib/stores/projects";
 import { indexingLabel, useProjectIndex } from "../../lib/stores/project-index";
 import { useTabDrag } from "../../lib/tab-drag";
 import { useSettings } from "../../lib/stores/settings";
 import { domId } from "../../lib/tree";
-import { mentionSearch } from "../../lib/workbench-client";
+import { mentionSearch, mentionSearchProjects } from "../../lib/workbench-client";
 import { readState, writeState } from "../../lib/workspace-state";
 import { dragHas, isPathDrag, readPathDrag } from "../../lib/workbench-drag";
 import { ContextMenu, ContextMenuItem } from "../ContextMenu";
@@ -32,6 +33,16 @@ const PERMISSIONS: { mode: AgentPermissionMode; label: string; hint: string; col
   { mode: "approve-all", label: "Allow all", hint: "The agent can edit files and run commands.", color: "text-red-400" },
   { mode: "policy", label: "Custom policy", hint: "Uses the JSON policy from Agent settings.", color: "text-violet-300" },
 ];
+
+const WORK_MODE_COLORS: Record<WorkModeId, string> = {
+  plan: "text-yellow-400",
+  ask: "text-green-400",
+  agent: "text-purple-400",
+  debug: "text-orange-400",
+  swarm: "text-red-400",
+};
+
+const MemoModelCombobox = memo(ModelCombobox);
 
 type Props = {
   project: string | null;
@@ -71,16 +82,25 @@ function readDraft(key: string) {
   return typeof value === "string" ? value : "";
 }
 
-export function AgentComposer({ project, session, disabled, focusNonce, scope = "" }: Props) {
+export const AgentComposer = memo(function AgentComposer({ project, session, disabled, focusNonce, scope = "" }: Props) {
   const sid = (id: string) => (scope ? `${scope}-${id}` : id);
   const draftId = project && session ? composerDraftKey(project, session.agent, session.name) : null;
   const [text, setTextState] = useState(() => (draftId ? readDraft(draftId) : ""));
   const textRef = useRef(text);
   const draftIdRef = useRef(draftId);
+  const draftSaveTimer = useRef<number | null>(null);
   if (draftIdRef.current === draftId) textRef.current = text;
+  const flushDraft = () => {
+    if (draftSaveTimer.current !== null) {
+      window.clearTimeout(draftSaveTimer.current);
+      draftSaveTimer.current = null;
+    }
+    if (draftIdRef.current) writeState(draftIdRef.current, textRef.current);
+  };
   const setDraftText = (value: string) => {
     textRef.current = value;
-    if (draftIdRef.current) writeState(draftIdRef.current, value);
+    if (draftSaveTimer.current !== null) window.clearTimeout(draftSaveTimer.current);
+    draftSaveTimer.current = window.setTimeout(flushDraft, 400);
     setTextState(value);
   };
   const [mention, setMention] = useState<ParsedMention | null>(null);
@@ -103,16 +123,20 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
   const notice = useAgents((state) => state.notice);
   const activeAgent = useAgents((state) => state.active.agent);
   const agent = session?.agent ?? activeAgent;
-  const target = session ? { agent: session.agent, session: session.name } : undefined;
+  const target = useMemo(() => (session ? { agent: session.agent, session: session.name } : undefined), [session?.agent, session?.name]);
+  const setModel = useCallback((next: string) => {
+    void useAgents.getState().setModel(next, target);
+  }, [target]);
   const agentSettings = useSettings((state) => state.agents);
   const recent = useEditor((state) => state.recent);
   const editorTabs = useEditor((state) => state.tabs);
   const indexStatus = useProjectIndex((state) => state.status);
+  const allProjects = useAllProjectsActive();
   const indexForProject = project && indexStatus?.project === projectKey(project) ? indexStatus : null;
   const indexReady = Boolean(indexForProject?.ready);
   const running = Boolean(session?.running);
   const permission = PERMISSIONS.find((item) => item.mode === agentSettings.permissionMode) ?? PERMISSIONS[0];
-  const model = agentSettings.models[agent] ?? "";
+  const model = session?.model ?? agentSettings.models[agent] ?? "";
   const accessible = useMemo(
     () => (advertised == null ? null : advertisedModelsFor(advertised, agent, session ? { name: session.name, cwd: project } : undefined)),
     [advertised, agent, session?.name, project],
@@ -131,7 +155,7 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
   const thinkingOverride = session?.thinking ?? null;
   const thinkingValue = thinkingOverride ?? savedThinking;
   const thinking = thinkingValue ? THINKING_LEVELS.find((level) => level.id === thinkingValue) : undefined;
-  const workMode = useAgents((state) => state.workMode);
+  const workMode = session?.workMode ?? "agent";
   const sentSkills = useSentSkillCount();
   const skills = useSkills((state) => state.skills);
   const allSlashCommands = useMemo(() => slashCommands(skills), [skills]);
@@ -170,7 +194,6 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
 
   useLayoutEffect(() => {
     if (draftIdRef.current !== draftId) {
-      if (draftIdRef.current) writeState(draftIdRef.current, textRef.current);
       const next = draftId ? readDraft(draftId) : "";
       draftIdRef.current = draftId;
       textRef.current = next;
@@ -179,7 +202,7 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
       setSlash(null);
     }
     return () => {
-      if (draftIdRef.current) writeState(draftIdRef.current, textRef.current);
+      flushDraft();
     };
   }, [draftId]);
 
@@ -227,11 +250,6 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
   }, [running, agent, session?.name]);
 
   useEffect(() => {
-    if (modelsLoading || !accessible || !modelUnavailable) return;
-    void useAgents.getState().setModel("", session ? { agent: session.agent, session: session.name } : undefined);
-  }, [modelsLoading, accessible, modelUnavailable, session?.agent, session?.name]);
-
-  useEffect(() => {
     if (focusNonce > 0) textareaRef.current?.focus();
   }, [focusNonce]);
 
@@ -276,13 +294,16 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
     };
   }, [scope]);
 
-  useLayoutEffect(() => {
-    const area = textareaRef.current;
-    if (!area) return;
-    const scrollTop = area.scrollTop;
-    area.style.height = "auto";
-    area.style.height = `${Math.min(240, area.scrollHeight)}px`;
-    area.scrollTop = scrollTop;
+  useEffect(() => {
+    const frame = window.requestAnimationFrame(() => {
+      const area = textareaRef.current;
+      if (!area) return;
+      const scrollTop = area.scrollTop;
+      area.style.height = "auto";
+      area.style.height = `${Math.min(240, area.scrollHeight)}px`;
+      area.scrollTop = scrollTop;
+    });
+    return () => window.cancelAnimationFrame(frame);
   }, [text]);
 
   useEffect(() => {
@@ -294,7 +315,7 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
     const media = mention.filter === "image";
     let cancelled = false;
     const timer = window.setTimeout(() => {
-      void mentionSearch(project, mention.query, kind, media ? 500 : MENTION_LIMIT, recent.slice(0, 20))
+      void (allProjects ? mentionSearchProjects(mention.query, kind, media ? 500 : MENTION_LIMIT) : mentionSearch(project, mention.query, kind, media ? 500 : MENTION_LIMIT, recent.slice(0, 20)))
         .then((result) => {
           if (!cancelled) {
             setHits(media ? mediaHits(result, MENTION_LIMIT) : result);
@@ -309,7 +330,7 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [mention, project, recent, indexReady]);
+  }, [mention, project, recent, indexReady, allProjects]);
 
   const updateMention = (value: string, caret: number) => {
     const next = parseMention(value.slice(0, caret));
@@ -387,6 +408,7 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
     if (disabled || (!text.trim() && media.length === 0)) return;
     useAgents.getState().send(text, target);
     setDraftText("");
+    flushDraft();
     setMention(null);
     setSlash(null);
   };
@@ -423,7 +445,7 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
       setPathOver(false);
       if (!dragged?.path) return;
       useAgents.getState().addContext({ path: dragged.path, startLine: null, endLine: null, text: null, language: "", folder: dragged.folder });
-      if (!dragged.folder && mediaInfo(dragged.path)) void rememberPaths([project ? joinPath(project, dragged.path) : dragged.path], true);
+      if (!dragged.folder && mediaInfo(dragged.path)) void rememberPaths([allProjects ? dragged.path : project ? joinPath(project, dragged.path) : dragged.path], true);
       return;
     }
     const files = [...event.dataTransfer.files];
@@ -545,6 +567,7 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
             updateMention(value, caret);
             updateSlash(value, caret);
           }}
+          onBlur={flushDraft}
           onKeyDown={(event) => {
             const mentionOpen = Boolean(mention && mentionItems.length > 0);
             const indexingMention = mentionIndexing || mentionLocal;
@@ -576,7 +599,7 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
             }
             if (event.key === "Tab" && event.shiftKey && !mentionOpen && !slashOpen) {
               event.preventDefault();
-              useAgents.getState().setWorkMode(nextWorkMode(useAgents.getState().workMode).id);
+              useAgents.getState().setWorkMode(nextWorkMode(workMode).id, target);
               return;
             }
             if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -645,14 +668,14 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
               const rect = event.currentTarget.getBoundingClientRect();
               setMenu({ kind: "work", x: rect.left, y: rect.top, right: rect.right });
             }}
-            className="flex h-6 max-w-28 items-center gap-1 rounded px-1.5 text-[11px] text-zinc-400 hover:bg-zinc-800"
+            className={cn("flex h-6 max-w-28 items-center gap-1 rounded px-1.5 text-[11px] hover:bg-zinc-800", WORK_MODE_COLORS[work.id])}
           >
             <WorkModeIcon id={sid("agent-work-mode-icon")} mode={work.id} />
             <span id={sid("agent-work-mode-label")} className="truncate">
               {work.label}
             </span>
           </button>
-          <ModelCombobox
+          <MemoModelCombobox
             id={sid("agent-model")}
             value={model}
             models={catalog}
@@ -661,7 +684,7 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
             compact
             allowCustom={accessible == null}
             title={modelsError ?? (modelUnavailable ? `${model} is not available for ${agent}` : accessible ? "Models this agent can use" : "Model for this agent")}
-            onChange={(next) => void useAgents.getState().setModel(next, target)}
+            onChange={setModel}
           />
           <button
             id={sid("agent-thinking")}
@@ -788,11 +811,13 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
             <ContextMenuItem
               id={sid(`agent-work-mode-${item.id}`)}
               key={item.id}
-              icon={<WorkModeIcon id={sid(`agent-work-mode-${item.id}-glyph`)} mode={item.id} className={item.id === work.id ? "text-sky-400" : undefined} />}
+              icon={<WorkModeIcon id={sid(`agent-work-mode-${item.id}-glyph`)} mode={item.id} className={WORK_MODE_COLORS[item.id]} />}
               label={item.label}
               title={item.hint}
+              labelClassName={WORK_MODE_COLORS[item.id]}
+              trailing={item.id === work.id ? <Check id={sid(`agent-work-mode-${item.id}-check`)} className="size-3.5 text-zinc-300" /> : null}
               onClick={() => {
-                useAgents.getState().setWorkMode(item.id);
+                useAgents.getState().setWorkMode(item.id, target);
                 setMenu(null);
               }}
             />
@@ -801,7 +826,20 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
       ) : null}
     </div>
   );
-}
+}, (previous, next) =>
+  previous.project === next.project &&
+  previous.disabled === next.disabled &&
+  previous.focusNonce === next.focusNonce &&
+  previous.scope === next.scope &&
+  previous.session?.agent === next.session?.agent &&
+  previous.session?.name === next.session?.name &&
+  previous.session?.recordId === next.session?.recordId &&
+  previous.session?.running === next.session?.running &&
+  previous.session?.queue === next.session?.queue &&
+  previous.session?.model === next.session?.model &&
+  previous.session?.thinking === next.session?.thinking &&
+  previous.session?.workMode === next.session?.workMode,
+);
 
 const EMPTY_FILTER_LABEL: Partial<Record<MentionFilter["id"], string>> = {
   open: "No open files match",
@@ -945,7 +983,7 @@ type QueueGesture = {
   frame: number;
 };
 
-function AgentQueue({ id, queue, target }: { id: string; queue: SessionState["queue"]; target: QueueTarget }) {
+const AgentQueue = memo(function AgentQueue({ id, queue, target }: { id: string; queue: SessionState["queue"]; target: QueueTarget }) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [dragId, setDragId] = useState<string | null>(null);
@@ -1270,7 +1308,7 @@ function AgentQueue({ id, queue, target }: { id: string; queue: SessionState["qu
       })}
     </ul>
   );
-}
+});
 
 function SlashGlyph({ id, command }: { id: string; command: SlashCommand }) {
   const props = { id, size: 12 };

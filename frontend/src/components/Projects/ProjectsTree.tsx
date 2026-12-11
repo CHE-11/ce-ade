@@ -17,6 +17,7 @@ import {
   FolderOpenDot,
   FolderPlus,
   Globe,
+  List,
   Loader2,
   MessageSquare,
   MessageSquarePlus,
@@ -43,11 +44,11 @@ import { cn } from "../../lib/cn";
 import { closeProjectTabs, confirmLeaveProject, diffDocumentPath, usePrompts } from "../../lib/editor-actions";
 import { revealInExplorer } from "../../lib/git-client";
 import { openSavedProject, openSavedProjectChat, openSavedProjectTab } from "../../lib/open-project";
-import { fileName, joinPath, projectKey, sameProject } from "../../lib/paths";
+import { fileName, filePath, joinPath, projectKey, sameProject } from "../../lib/paths";
 import { useAgents } from "../../lib/stores/agents";
 import { activeTabOf, closeAgentEditorTabs, listedTabs, tabTitle, useEditor, type Tab } from "../../lib/stores/editor";
 import { sideOf, useLayout } from "../../lib/stores/layout";
-import { orderedProjects, useActiveProject, useProjects } from "../../lib/stores/projects";
+import { ALL_PROJECTS_ID, useProjects } from "../../lib/stores/projects";
 import { useSettings } from "../../lib/stores/settings";
 import { domId, messageOf } from "../../lib/tree";
 import { statPath } from "../../lib/workbench-client";
@@ -97,7 +98,7 @@ function filled(value: string | null | undefined) {
 function tabLocations(projectPath: string, tab: Tab) {
   switch (tab.kind) {
     case "file": {
-      const copy = joinPath(projectPath, tab.path);
+      const copy = filePath(projectPath, tab.path);
       return { copy: filled(copy), relative: filled(tab.path), reveal: filled(copy) };
     }
     case "diff": {
@@ -170,14 +171,15 @@ function pointInTree(node: HTMLElement | null, position: { x: number; y: number 
 
 export function ProjectsTree({ onAddProject }: Props) {
   const projects = useProjects((state) => state.projects);
-  const active = useActiveProject();
+  const activeId = useProjects((state) => state.activeId);
+  const allProjectsPath = useProjects((state) => state.allProjectsPath);
   const explorerOpen = useLayout((state) => {
     const explorerSide = sideOf(state, "explorer");
     if (!explorerSide) return false;
     const slot = state[explorerSide];
     return slot.open && slot.active === "explorer";
   });
-  const filesProjectId = explorerOpen ? (active?.id ?? null) : null;
+  const filesProjectId = explorerOpen ? activeId : null;
   const runtime = useAgents((state) => state.runtime);
   const liveAgent = useAgents((state) => state.active.agent);
   const liveSessions = useAgents((state) => state.sessions);
@@ -198,6 +200,7 @@ export function ProjectsTree({ onAddProject }: Props) {
   const singleOpen = useSettings((state) => state.singleProjectOpen);
   const [expanded, setExpanded] = useState<Record<string, boolean>>(() => readState<Record<string, boolean>>(TREE_KEY, {}));
   const [collapsedAgents, setCollapsedAgents] = useState<Record<string, boolean>>({});
+  const [showDetails, setShowDetails] = useState(false);
   const [chats, setChats] = useState<Record<string, ChatCache>>({});
   const [menu, setMenu] = useState<TreeMenu | null>(null);
   const [dragOver, setDragOver] = useState(false);
@@ -220,7 +223,14 @@ export function ProjectsTree({ onAddProject }: Props) {
   const loads = useRef<Record<string, number>>({});
   /** Chats whose acpx close is still running. A reload must not bring them back. */
   const closing = useRef(new Set<string>());
-  const ordered = useMemo(() => orderedProjects(projects), [projects]);
+  const ordered = useMemo(
+    () => [...projects].sort((left, right) => (left.name || fileName(left.path)).localeCompare(right.name || fileName(right.path), undefined, { sensitivity: "base" })),
+    [projects],
+  );
+  const projectRows = useMemo(() => {
+    if (ordered.length < 2 || !allProjectsPath) return ordered;
+    return [{ id: ALL_PROJECTS_ID, name: "ALL PROJECTS", path: allProjectsPath, pinned: false, lastOpenedAt: 0 }, ...ordered];
+  }, [ordered, allProjectsPath]);
   const agentNames = useMemo(() => {
     const known: string[] = [];
     const seen = new Set<string>();
@@ -235,13 +245,13 @@ export function ProjectsTree({ onAddProject }: Props) {
     for (const agent of customAgents) add(agent.name);
     return selectableAgents(known, enabledAgents, agentOrder);
   }, [runtime, customAgents, enabledAgents, agentOrder]);
-  const liveKey = liveProject && active && projectKey(liveProject) === projectKey(active.path) ? `${liveAgent}:${liveSessions.map((item) => `${item.name}:${item.title ?? ""}:${item.requestSummary ?? ""}`).join("|")}` : "";
+  const liveKey = liveProject && projectRows.some((project) => project.id === activeId && projectKey(liveProject) === projectKey(project.path)) ? `${liveAgent}:${liveSessions.map((item) => `${item.name}:${item.title ?? ""}:${item.requestSummary ?? ""}`).join("|")}` : "";
   const summaryStamp = useAgents((state) => state.summaryStamp);
   const tabsByProject = useMemo(() => {
     const map = new Map<string, ReturnType<typeof listedTabs>>();
-    for (const project of ordered) map.set(project.id, listedTabs(project.path));
+    for (const project of projectRows) map.set(project.id, listedTabs(project.path));
     return map;
-  }, [ordered, tabStamp, active?.path, savedRevision]);
+  }, [projectRows, tabStamp, activeId, savedRevision]);
 
   const setOpen = (key: string, open: boolean) => {
     setExpanded((current) => {
@@ -254,8 +264,9 @@ export function ProjectsTree({ onAddProject }: Props) {
   };
 
   useEffect(() => {
-    if (!active) return;
-    const key = projectKey(active.path);
+    const selected = projectRows.find((project) => project.id === activeId);
+    if (!selected) return;
+    const key = projectKey(selected.path);
     setExpanded((current) => {
       const onlyThis = Object.keys(current).every((item) => item === key);
       if (current[key] && (!singleOpen || onlyThis)) return current;
@@ -263,7 +274,7 @@ export function ProjectsTree({ onAddProject }: Props) {
       writeState(TREE_KEY, next);
       return next;
     });
-  }, [active?.path, singleOpen]);
+  }, [activeId, projectRows, singleOpen]);
 
   const toggleSingleOpen = () => {
     void useSettings
@@ -303,35 +314,36 @@ export function ProjectsTree({ onAddProject }: Props) {
   }, [agentNames, runtime?.message]);
 
   useEffect(() => {
-    for (const project of ordered) loadProject(project);
-  }, [ordered, loadProject]);
+    for (const project of projectRows) loadProject(project);
+  }, [projectRows, loadProject]);
 
   useEffect(() => {
-    if (!active || !liveKey) return;
-    loadProject(active);
-  }, [active, liveKey, loadProject]);
+    if (!liveKey) return;
+    const selected = projectRows.find((project) => project.id === activeId);
+    if (selected) loadProject(selected);
+  }, [activeId, projectRows, liveKey, loadProject]);
 
   useEffect(() => {
     if (!summaryStamp) return;
     const path = summaryStamp.split("\0")[0] ?? "";
-    const project = ordered.find((item) => projectKey(item.path) === path);
+    const project = projectRows.find((item) => projectKey(item.path) === path);
     if (project) loadProject(project);
-  }, [summaryStamp, ordered, loadProject]);
+  }, [summaryStamp, projectRows, loadProject]);
 
   const targetStamp = useMemo(
     () =>
-      ordered
+      projectRows
         .map((project) => {
           const agents = chats[projectKey(project.path)]?.agents ?? [];
           return `${projectKey(project.path)}:${agents.flatMap((agent) => agent.sessions.map((session) => `${agent.name}/${session.name}`)).join(",")}`;
         })
         .join("|"),
-    [ordered, chats],
+    [projectRows, chats],
   );
   const chatsRef = useRef(chats);
-  const orderedRef = useRef(ordered);
+  const orderedRef = useRef(projectRows);
   chatsRef.current = chats;
-  orderedRef.current = ordered;
+  orderedRef.current = projectRows;
 
   useEffect(() => {
     if (!runtime?.ready) return;
@@ -422,7 +434,7 @@ export function ProjectsTree({ onAddProject }: Props) {
 
   const expandAll = () => {
     const next: Record<string, boolean> = {};
-    for (const project of ordered) next[projectKey(project.path)] = true;
+    for (const project of projectRows) next[projectKey(project.path)] = true;
     setExpanded(next);
     writeState(TREE_KEY, next);
     setCollapsedAgents({});
@@ -632,25 +644,29 @@ export function ProjectsTree({ onAddProject }: Props) {
                 startAgent(project);
               }}
             />
-            <ContextMenuItem
-              id={domId("project-menu-pin", project.id)}
-              icon={project.pinned ? <PinOff /> : <Pin />}
-              label={project.pinned ? "Unpin" : "Pin"}
-              onClick={() => {
-                close();
-                void useProjects.getState().togglePin(project.id);
-              }}
-            />
-            <ContextMenuItem
-              id={domId("project-menu-remove", project.id)}
-              icon={<Trash2 />}
-              label="Remove"
-              danger
-              onClick={() => {
-                close();
-                removeProject(project);
-              }}
-            />
+            {project.id === ALL_PROJECTS_ID ? null : (
+              <>
+                <ContextMenuItem
+                  id={domId("project-menu-pin", project.id)}
+                  icon={project.pinned ? <PinOff /> : <Pin />}
+                  label={project.pinned ? "Unpin" : "Pin"}
+                  onClick={() => {
+                    close();
+                    void useProjects.getState().togglePin(project.id);
+                  }}
+                />
+                <ContextMenuItem
+                  id={domId("project-menu-remove", project.id)}
+                  icon={<Trash2 />}
+                  label="Remove"
+                  danger
+                  onClick={() => {
+                    close();
+                    removeProject(project);
+                  }}
+                />
+              </>
+            )}
           </ContextMenu>
         );
       }
@@ -976,6 +992,14 @@ export function ProjectsTree({ onAddProject }: Props) {
           Projects
         </div>
         <HeaderButton
+          id="projects-details"
+          label={showDetails ? "Hide chat details" : "Show chat details"}
+          pressed={showDetails}
+          onClick={() => setShowDetails((current) => !current)}
+        >
+          <List id="projects-details-icon" size={14} />
+        </HeaderButton>
+        <HeaderButton
           id="projects-single-open"
           label={singleOpen ? "Keep one project open: on" : "Keep one project open: off"}
           pressed={singleOpen}
@@ -1001,12 +1025,12 @@ export function ProjectsTree({ onAddProject }: Props) {
             Add a folder, or drop one here. Each project keeps its own editor tabs, files, and chats.
           </p>
         ) : (
-          ordered.map((project) => {
+          projectRows.map((project) => {
             const key = projectKey(project.path);
             const open = Boolean(expanded[key]);
             const cache = chats[key];
             const shown = (cache?.agents ?? []).filter((agent) => agent.sessions.length > 0 || agent.error);
-            const current = active?.id === project.id;
+            const current = activeId === project.id;
             const sessions = (cache?.agents ?? []).flatMap((agent) => agent.sessions.map((session) => ({ agent: agent.name, session: session.name })));
             const summary = rollupActivity(projectChatStatuses(project.path, sessions, activity, processStatus, liveProject, liveRunning));
             const tabs = tabsByProject.get(project.id) ?? [];
@@ -1231,7 +1255,8 @@ export function ProjectsTree({ onAddProject }: Props) {
                                         if (event.key === "Enter" && event.target === event.currentTarget) void openSavedProjectChat(project, agent.name, session.name);
                                       }}
                                       className={cn(
-                                        "group flex h-[22px] w-full cursor-pointer items-center gap-1 pr-2 text-left text-xs hover:bg-zinc-800/60",
+                                        "group flex w-full cursor-pointer items-center gap-1 pr-2 text-left text-xs hover:bg-zinc-800/60",
+                                        showDetails ? "min-h-[22px] py-1" : "h-[22px]",
                                         focused ? "font-bold text-zinc-100" : "text-zinc-400 hover:text-zinc-200",
                                       )}
                                       style={{ paddingLeft: 50 }}
@@ -1269,7 +1294,7 @@ export function ProjectsTree({ onAddProject }: Props) {
                                           className="min-w-0 flex-1 bg-transparent text-xs text-zinc-100 outline-none select-text"
                                         />
                                       ) : (
-                                        <span id={domId("project-chat-name", chatKey)} className={cn("min-w-0 flex-1 truncate", focused && "underline decoration-zinc-100 underline-offset-2")}>
+                                        <span id={domId("project-chat-name", chatKey)} className={cn("min-w-0 flex-1", showDetails ? "break-words whitespace-normal" : "truncate", focused && "underline decoration-zinc-100 underline-offset-2")}>
                                           {chatLabel(session)}
                                         </span>
                                       )}

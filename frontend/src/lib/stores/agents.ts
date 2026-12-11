@@ -31,7 +31,7 @@ import {
   setAgentMode,
   setAgentModel,
 } from "../agent-client";
-import { agentEnabled, defaultThinking } from "../agent-models";
+import { agentEnabled, defaultThinking, isThinkingLevel } from "../agent-models";
 import { slashEffects } from "../agent-slash";
 import { workModeOf, type WorkModeId } from "../agent-work-modes";
 import { invokedSkillsPrompt, skillsCatalog, skillsCatalogPrompt, skillsForPrompt } from "./skills";
@@ -44,6 +44,7 @@ import { useChatStats } from "./chat-stats";
 import { messageOf } from "../tree";
 import { readState, writeState } from "../workspace-state";
 import { useSettings } from "./settings";
+import { useProjects } from "./projects";
 
 export type ToolItem = {
   kind: "tool";
@@ -86,6 +87,11 @@ export type SessionState = {
   mode: string | null;
   /** Thinking level picked in the composer for this chat. `null` uses the model's saved default. */
   thinking: ThinkingMode | null;
+  model: string;
+  /** Files changed by this chat and awaiting review. */
+  changed: Record<string, number>;
+  /** Composer mode selected for this chat. Captured onto each queued turn. */
+  workMode: WorkModeId;
 };
 
 type ActiveSession = { agent: string; name: string };
@@ -104,8 +110,6 @@ type AgentStore = {
   media: AgentMedia[];
   /** Set when a path was refused because of `.ce-ade/.agentignore`. */
   notice: string | null;
-  /** Composer mode for this project. Captured onto each queued turn. */
-  workMode: WorkModeId;
   /** Project-relative paths an agent edited, with the time of the last edit. */
   changed: Record<string, number>;
   /** Turn status by project, agent, and chat. Kept when the open project changes. */
@@ -127,7 +131,7 @@ type AgentStore = {
   /** Sets the chat title shown in the projects tree. An empty title clears it. */
   renameChat: (project: string, agent: string, name: string, recordId: string, title: string) => Promise<void>;
   send: (text: string, options?: { policyOverride?: string | null; context?: AgentContext[]; media?: AgentAttachment[]; agent?: string; session?: string; workMode?: WorkModeId }) => void;
-  setWorkMode: (mode: WorkModeId) => void;
+  setWorkMode: (mode: WorkModeId, target?: { agent: string; session: string }) => void;
   cancel: (target?: { agent: string; session: string }) => Promise<void>;
   /** Stops a chat's turn in any project, not only the open one. */
   stopChat: (project: string, agent: string, name: string) => Promise<void>;
@@ -147,7 +151,7 @@ type AgentStore = {
   setModel: (model: string, target?: { agent: string; session: string }) => Promise<void>;
   setMode: (mode: string) => Promise<void>;
   setThinking: (level: ThinkingMode | null, target?: { agent: string; session: string }) => void;
-  clearChanged: (path?: string) => void;
+  clearChanged: (target?: { agent: string; session: string }) => void;
   applyEvents: (events: AgentEvent[]) => void;
   applyLogs: (logs: AgentLog[]) => void;
   clearLogs: () => void;
@@ -161,8 +165,8 @@ export function sessionKey(agent: string, name: string) {
   return `${agent}:${name}`;
 }
 
-function emptySession(agent: string, name: string): SessionState {
-  return { key: sessionKey(agent, name), agent, name, recordId: null, items: [], running: null, queue: [], historyLoaded: false, error: null, mode: null, thinking: null };
+function emptySession(agent: string, name: string, workMode: WorkModeId, model: string, thinking: ThinkingMode | null, changed: Record<string, number>): SessionState {
+  return { key: sessionKey(agent, name), agent, name, recordId: null, items: [], running: null, queue: [], historyLoaded: false, error: null, mode: null, thinking, model, changed, workMode };
 }
 
 function textOf(content: AcpContent | undefined) {
@@ -304,8 +308,50 @@ export function composePrompt(text: string, context: AgentContext[], directive =
   return prefix ? `${prefix}\n\n${body}` : body;
 }
 
-function savedWorkMode(project: string): WorkModeId {
-  return workModeOf(readState<string>(`agent-work-mode:${project}`, "agent")).id;
+function workModeKey(project: string, agent: string, name: string) {
+  return `agent-work-mode:${projectKey(project)}\0${agent}\0${name}`;
+}
+
+function savedWorkMode(project: string, agent: string, name: string): WorkModeId {
+  return workModeOf(readState<string | null>(workModeKey(project, agent, name), null)).id;
+}
+
+function chatOptionsKey(project: string, agent: string, name: string) {
+  return `agent-chat-options:${projectKey(project)}\0${agent}\0${name}`;
+}
+
+function savedChatOptions(project: string, agent: string, name: string) {
+  const raw = readState<unknown>(chatOptionsKey(project, agent, name), null);
+  const saved = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+  const changed = saved.changed && typeof saved.changed === "object" && !Array.isArray(saved.changed)
+    ? Object.fromEntries(Object.entries(saved.changed).filter(([path, at]) => Boolean(path) && typeof at === "number" && Number.isFinite(at))) as Record<string, number>
+    : {};
+  return {
+    model: typeof saved.model === "string" ? saved.model : useSettings.getState().agents.models[agent] ?? "",
+    thinking: typeof saved.thinking === "string" && isThinkingLevel(saved.thinking) ? saved.thinking : null,
+    changed,
+  };
+}
+
+function saveChatOptions(project: string, state: SessionState) {
+  writeState(chatOptionsKey(project, state.agent, state.name), { model: state.model, thinking: state.thinking, changed: state.changed });
+}
+
+function combinedChanged(states: Record<string, SessionState>) {
+  const changed: Record<string, number> = {};
+  for (const state of Object.values(states)) {
+    for (const [path, at] of Object.entries(state.changed)) changed[path] = Math.max(changed[path] ?? 0, at);
+  }
+  return changed;
+}
+
+function migrateProjectWorkMode(project: string, agent: string, name: string) {
+  const oldKey = `agent-work-mode:${project}`;
+  const oldMode = readState<string | null>(oldKey, null);
+  if (!oldMode) return;
+  const key = workModeKey(project, agent, name);
+  if (readState<string | null>(key, null) === null) writeState(key, workModeOf(oldMode).id);
+  writeState(oldKey, null);
 }
 
 export const useAgents = create<AgentStore>((set, get) => {
@@ -317,7 +363,13 @@ export const useAgents = create<AgentStore>((set, get) => {
 
   const ensureState = (agent: string, name: string) => {
     const key = sessionKey(agent, name);
-    if (!get().states[key]) set({ states: { ...get().states, [key]: emptySession(agent, name) } });
+    const project = get().project;
+    if (!get().states[key]) {
+      const options = project ? savedChatOptions(project, agent, name) : { model: "", thinking: null, changed: {} };
+      const states = { ...get().states, [key]: emptySession(agent, name, project ? savedWorkMode(project, agent, name) : "agent", options.model, options.thinking, options.changed) };
+      if (project) saveChatOptions(project, states[key]);
+      set({ states, changed: combinedChanged(states) });
+    }
     return key;
   };
 
@@ -432,13 +484,14 @@ export const useAgents = create<AgentStore>((set, get) => {
       items: [...current.items, { kind: "user" as const, id: newId("user"), turnId: next.turnId, text: next.text, context: next.context, media: next.media, at: startedAt }].slice(-ITEM_LIMIT),
     }));
     remember(project, agentName, sessionName, { kind: "running", label: "Running", detail: null }, true);
-    const turnModel = settings.models[agentName]?.trim() || null;
+    const turnModel = state.model.trim() || null;
+    const turnThinking = state.thinking ?? defaultThinking(settings, agentName, state.model);
     useChatStats.getState().beginTurn(project, agentName, sessionName, {
       turnId: next.turnId,
       startedAt,
       prompt: next.text,
       model: turnModel,
-      thinking: state.thinking ?? defaultThinking(settings, agentName, settings.models[agentName] ?? ""),
+      thinking: turnThinking,
       context: next.context,
       media: next.media,
     });
@@ -457,7 +510,8 @@ export const useAgents = create<AgentStore>((set, get) => {
       const keptMedia: AgentAttachment[] = [];
       for (const item of next.media) {
         const relative = relativeTo(project, item.path);
-        const reason = relative ? await agentPathBlocked(project, relative).catch(() => null) : null;
+        const inAllProjects = project === useProjects.getState().allProjectsPath && useProjects.getState().projects.some((entry) => relativeTo(entry.path, item.path) !== null);
+        const reason = relative || inAllProjects ? await agentPathBlocked(project, inAllProjects ? item.path : relative!).catch(() => null) : null;
         if (reason) dropped = reason;
         else keptMedia.push(item);
       }
@@ -492,8 +546,8 @@ export const useAgents = create<AgentStore>((set, get) => {
           permissionMode: next.policyOverride ? settings.permissionMode : (modeForTurn.permission ?? settings.permissionMode),
           policyJson: settings.policyJson,
           policyOverride: next.policyOverride,
-          model: settings.models[state.agent]?.trim() || null,
-          thinking: get().states[key]?.thinking ?? defaultThinking(settings, state.agent, settings.models[state.agent] ?? ""),
+          model: turnModel,
+          thinking: turnThinking,
           timeoutSecs: settings.timeoutSecs,
           attachments: keptMedia,
         });
@@ -565,13 +619,15 @@ export const useAgents = create<AgentStore>((set, get) => {
       pendingSummaries.delete(id);
       summaryRecords.delete(id);
       summaryWanted.delete(id);
+      writeState(workModeKey(project, agent, name), null);
+      writeState(chatOptionsKey(project, agent, name), null);
     }
     const current = get().project;
     if (!current || !sameProject(current, project)) return;
     const closed = new Set(names);
     const states = { ...get().states };
     for (const name of closed) delete states[sessionKey(agent, name)];
-    set({ states });
+    set({ states, changed: combinedChanged(states) });
     if (get().active.agent === agent && closed.has(get().active.name)) get().select(agent, DEFAULT_SESSION);
     void get().refreshSessions();
   };
@@ -587,7 +643,6 @@ export const useAgents = create<AgentStore>((set, get) => {
     context: [],
     media: [],
     notice: null,
-    workMode: "agent",
     changed: {},
     logs: {},
     activity: {},
@@ -597,12 +652,13 @@ export const useAgents = create<AgentStore>((set, get) => {
       useChatStats.getState().hydrate(project);
       if (!project) {
         for (const item of get().media) releasePreview(item.previewUrl);
-        set({ project: null, sessions: [], states: {}, context: [], media: [], notice: null, changed: {}, logs: {}, workMode: "agent" });
+        set({ project: null, sessions: [], states: {}, context: [], media: [], notice: null, changed: {}, logs: {} });
         return;
       }
       const active = savedActive(project);
+      migrateProjectWorkMode(project, active.agent, active.name);
       for (const item of get().media) releasePreview(item.previewUrl);
-      set({ project, active, sessions: [], states: {}, context: [], media: [], notice: null, changed: {}, logs: {}, workMode: savedWorkMode(project) });
+      set({ project, active, sessions: [], states: {}, context: [], media: [], notice: null, changed: {}, logs: {} });
       ensureState(active.agent, active.name);
       void get().refreshSessions();
       void loadHistory(active.agent, active.name);
@@ -709,7 +765,7 @@ export const useAgents = create<AgentStore>((set, get) => {
       const summary = requestSummary(trimmed, media);
       if (summary) noteRequestSummary(project, agent, name, summary);
       const context = options.context ?? get().context;
-      const workMode = options.workMode ?? get().workMode;
+      const workMode = options.workMode ?? get().states[key]?.workMode ?? "agent";
       const turnId = newId("turn");
       patchSession(key, (state) => ({ queue: [...state.queue, { turnId, text: trimmed, context, media, policyOverride: options.policyOverride ?? null, workMode }] }));
       const patch: { context?: AgentContext[]; media?: AgentMedia[] } = {};
@@ -860,20 +916,22 @@ export const useAgents = create<AgentStore>((set, get) => {
       const name = target?.session ?? get().active.name;
       patchSession(sessionKey(agent, name), () => ({ items: [], error: null }));
     },
-    setWorkMode: (mode) => {
+    setWorkMode: (mode, target) => {
+      const agent = target?.agent ?? get().active.agent;
+      const name = target?.session ?? get().active.name;
+      const key = ensureState(agent, name);
       const next = workModeOf(mode).id;
-      set({ workMode: next });
+      patchSession(key, () => ({ workMode: next }));
       const project = get().project;
-      if (project) writeState(`agent-work-mode:${project}`, next);
+      if (project) writeState(workModeKey(project, agent, name), next);
     },
     setModel: async (model, target) => {
       const project = get().project;
       const agent = target?.agent ?? get().active.agent;
       const name = target?.session ?? get().active.name;
-      const settings = useSettings.getState().agents;
-      const key = sessionKey(agent, name);
-      if (get().states[key]?.thinking) patchSession(key, () => ({ thinking: null }));
-      await useSettings.getState().saveAgents({ ...settings, models: { ...settings.models, [agent]: model } });
+      const key = ensureState(agent, name);
+      patchSession(key, () => ({ model, thinking: null }));
+      if (project) saveChatOptions(project, get().states[key]);
       if (!project || !model.trim()) return;
       try {
         await setAgentModel(project, agent, name, model.trim());
@@ -884,6 +942,8 @@ export const useAgents = create<AgentStore>((set, get) => {
     setThinking: (level, target) => {
       const key = ensureState(target?.agent ?? get().active.agent, target?.session ?? get().active.name);
       patchSession(key, () => ({ thinking: level }));
+      const project = get().project;
+      if (project) saveChatOptions(project, get().states[key]);
     },
     setMode: async (mode) => {
       const project = get().project;
@@ -897,20 +957,19 @@ export const useAgents = create<AgentStore>((set, get) => {
         patchSession(key, () => ({ error: messageOf(caught) }));
       }
     },
-    clearChanged: (path) => {
-      if (!path) {
-        set({ changed: {} });
-        return;
-      }
-      const changed = { ...get().changed };
-      delete changed[path];
-      set({ changed });
+    clearChanged: (target) => {
+      const key = sessionKey(target?.agent ?? get().active.agent, target?.session ?? get().active.name);
+      const state = get().states[key];
+      if (!state || Object.keys(state.changed).length === 0) return;
+      const states = { ...get().states, [key]: { ...state, changed: {} } };
+      const project = get().project;
+      if (project) saveChatOptions(project, states[key]);
+      set({ states, changed: combinedChanged(states) });
     },
     applyEvents: (events) => {
       if (events.length === 0) return;
       const states = { ...get().states };
       const project = get().project;
-      const changed = { ...get().changed };
       let touched = false;
       const stats = useChatStats.getState();
       const toolTurns = new Map<string, string>();
@@ -928,18 +987,22 @@ export const useAgents = create<AgentStore>((set, get) => {
             const toolId = (update as { toolCallId: string }).toolCallId;
             const tool = items.find((item): item is ToolItem => item.kind === "tool" && item.id === toolId);
             if (tool && tool.status === "completed") {
+              let toolChanged = false;
               for (const path of editedPaths(tool)) {
                 const relative = relativeTo(project, path) ?? (path.includes(":") || path.startsWith("/") ? null : path.replaceAll("\\", "/"));
                 if (relative) {
-                  changed[relative] = Date.now();
+                  const current = states[owner.key];
+                  states[owner.key] = { ...current, changed: { ...current.changed, [relative]: Date.now() } };
                   touched = true;
+                  toolChanged = true;
                 }
               }
+              if (toolChanged) saveChatOptions(project, states[owner.key]);
             }
           }
         }
       }
-      set(touched ? { states, changed } : { states });
+      set(touched ? { states, changed: combinedChanged(states) } : { states });
       for (const [turnId, key] of toolTurns) {
         const items = states[key]?.items;
         if (items) stats.syncTools(turnId, items);

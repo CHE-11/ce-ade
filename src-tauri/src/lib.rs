@@ -1,4 +1,5 @@
 mod agent_cli;
+mod all_projects;
 mod agent_ignore;
 mod agent_models;
 mod agent_rules;
@@ -1308,7 +1309,44 @@ async fn agent_session_history(
 
 #[tauri::command]
 async fn agent_path_blocked(project: String, path: String) -> Result<Option<String>, String> {
-    blocking(move || Ok(agent_ignore::block_reason(Path::new(&project), &path))).await
+    blocking(move || {
+        if all_projects::is_root(&project) {
+            return Ok(match all_projects::project_for(&path) {
+                Some((root, relative)) => agent_ignore::block_reason(&root, &relative),
+                None => Some("The path is outside the open projects.".into()),
+            });
+        }
+        Ok(agent_ignore::block_reason(Path::new(&project), &path))
+    }).await
+}
+
+#[tauri::command]
+async fn mention_search_projects(
+    query: String,
+    kind: index::MentionKind,
+    limit: usize,
+) -> Result<Vec<index::MentionHit>, String> {
+    blocking(move || {
+        let limit = limit.clamp(1, 500);
+        let mut hits = Vec::new();
+        for root in all_projects::roots() {
+            for mut hit in index::mention_search(&root, &query, kind, limit, &[]) {
+                let prefix = root.display().to_string();
+                let shift = prefix.chars().count() as u32 + 1;
+                hit.indices = hit.indices.into_iter().map(|index| index + shift).collect();
+                hit.path = root.join(&hit.path).display().to_string();
+                hits.push(hit);
+            }
+        }
+        hits.sort_by(|left, right| right.score.cmp(&left.score).then_with(|| left.path.cmp(&right.path)));
+        hits.truncate(limit);
+        Ok(hits)
+    }).await
+}
+
+#[tauri::command]
+async fn all_projects_workspace(projects: Vec<String>) -> Result<String, String> {
+    blocking(move || all_projects::sync(projects)).await
 }
 
 #[tauri::command]
@@ -1726,6 +1764,7 @@ pub fn run() {
             index_status,
             quick_open,
             mention_search,
+            mention_search_projects,
             indexed_files,
             search_text,
             search_projects,
@@ -1758,6 +1797,7 @@ pub fn run() {
             agent_session_summary,
             agent_session_history,
             agent_path_blocked,
+            all_projects_workspace,
             save_agent_media,
             agent_prompt,
             agent_cancel,

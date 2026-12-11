@@ -3254,6 +3254,9 @@ pub fn prompt(app: &AppHandle, mut request: PromptRequest) -> Result<TurnResult,
     if request.prompt.trim().is_empty() && request.attachments.is_empty() {
         return Err("Type a prompt first.".into());
     }
+    if crate::all_projects::is_root(&request.project) {
+        crate::all_projects::refresh_rules()?;
+    }
     let root = Path::new(&request.project);
     let text =
         crate::agent_ignore::wrap_prompt(root, &crate::agent_rules::prepend(root, &request.prompt));
