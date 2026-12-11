@@ -698,6 +698,8 @@ pub(crate) fn local_sessions(
         if !owns_session(agent, &header.agent_command, configured) {
             continue;
         }
+        let request_summary =
+            read_session_summary(dir, &header.record_id).or(header.request_summary);
         sessions.push(AgentSession {
             record_id: header.record_id,
             name: header.name,
@@ -708,7 +710,7 @@ pub(crate) fn local_sessions(
                 .or(header.updated_at)
                 .or(header.created_at),
             title: header.title,
-            request_summary: header.request_summary,
+            request_summary,
         });
     }
     sessions.sort_by(|left, right| right.last_used_at.cmp(&left.last_used_at));
@@ -1237,17 +1239,11 @@ pub fn new_session(
     session_command(project, agent, "new", name, &mcp)
 }
 
-pub fn close_session(
-    app: &AppHandle,
-    project: &str,
-    agent: &str,
-    name: &str,
-) -> Result<(), String> {
+/// Close never starts an agent, so it skips the MCP config and its port probes.
+pub fn close_session(project: &str, agent: &str, name: &str) -> Result<(), String> {
     validate_token(agent, "agent")?;
     validate_token(name, "session name")?;
-    let mcp = mcp_args(app, project)?;
     let mut args = base_args(project, true);
-    args.extend(mcp);
     args.extend([
         agent.to_string(),
         "sessions".into(),
@@ -1339,62 +1335,6 @@ pub(crate) fn write_session_title(path: &Path, title: Option<&str>) -> Result<()
     std::fs::write(path, bytes).map_err(|error| format!("Could not rename the chat: {error}"))
 }
 
-/// Puts a JSON value on `key` before `messages`, leaving the transcript bytes alone.
-fn put_header_string(text: &str, key: &str, raw_json: &str) -> Option<String> {
-    let mut cursor = JsonCursor { text, index: 0 };
-    cursor.skip_ws();
-    if cursor.bump() != Some('{') {
-        return None;
-    }
-    loop {
-        cursor.skip_ws();
-        match cursor.peek() {
-            Some('}') | None => break,
-            Some(',') => {
-                cursor.bump();
-                continue;
-            }
-            _ => {}
-        }
-        let found = cursor.parse_string()?;
-        if !cursor.consume_colon() {
-            return None;
-        }
-        let value_at = cursor.index;
-        if found == "messages" || found == "acpx" {
-            break;
-        }
-        if !cursor.skip_value() {
-            return None;
-        }
-        if found == key {
-            let mut out = String::with_capacity(text.len() + raw_json.len());
-            out.push_str(&text[..value_at]);
-            out.push_str(raw_json);
-            out.push_str(&text[cursor.index..]);
-            return Some(out);
-        }
-    }
-    let mut cursor = JsonCursor { text, index: 0 };
-    cursor.skip_ws();
-    if cursor.bump() != Some('{') {
-        return None;
-    }
-    let mut out = String::with_capacity(text.len() + key.len() + raw_json.len() + 4);
-    out.push_str(&text[..cursor.index]);
-    out.push('"');
-    out.push_str(key);
-    out.push_str("\":");
-    out.push_str(raw_json);
-    if text[cursor.index..].trim_start().starts_with('}') {
-        out.push_str(&text[cursor.index..]);
-    } else {
-        out.push(',');
-        out.push_str(&text[cursor.index..]);
-    }
-    Some(out)
-}
-
 fn clip_summary(text: &str) -> Option<String> {
     let clean = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if clean.is_empty() {
@@ -1408,17 +1348,20 @@ fn clip_summary(text: &str) -> Option<String> {
     Some(format!("{}…", clipped.trim_end()))
 }
 
-pub(crate) fn write_session_summary(path: &Path, summary: Option<&str>) -> Result<(), String> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|error| format!("Could not read the chat: {error}"))?;
-    let raw = match summary {
-        Some(text) => serde_json::to_string(text)
-            .map_err(|error| format!("Could not update the chat: {error}"))?,
-        None => "null".to_string(),
-    };
-    let updated = put_header_string(&text, "requestSummary", &raw)
-        .ok_or_else(|| "Chat record is not an object.".to_string())?;
-    std::fs::write(path, updated).map_err(|error| format!("Could not update the chat: {error}"))
+/// acpx rewrites its record from memory while a turn runs, which drops keys it does not know.
+/// The summary lives in a file ce-ade owns next to the record instead. Not `.json`, so chat scans skip it.
+fn summary_file(dir: &Path, record_id: &str) -> PathBuf {
+    dir.join(format!("{record_id}.ce-ade-summary"))
+}
+
+fn read_session_summary(dir: &Path, record_id: &str) -> Option<String> {
+    let text = std::fs::read_to_string(summary_file(dir, record_id)).ok()?;
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_string())
+}
+
+pub(crate) fn write_session_summary(dir: &Path, record_id: &str, summary: &str) -> Result<(), String> {
+    crate::fs_edit::atomic_write(&summary_file(dir, record_id), summary.as_bytes())
 }
 
 /// Stores a short summary of the latest request. An empty summary leaves the saved line as it is.
@@ -1439,7 +1382,7 @@ pub fn set_request_summary(
     if !record_matches(&value, project, name) {
         return Err("That chat record does not match this project.".into());
     }
-    write_session_summary(&path, Some(&summary))
+    write_session_summary(&sessions_dir()?, record_id, &summary)
 }
 
 /// Sets the title stored on the acpx session record. An empty title clears it.
@@ -1797,10 +1740,15 @@ fn display_user_text(project: &str, text: &str) -> String {
 }
 
 /// Leads from `skillsPrompt` and the work-mode directives in `agent-work-modes.ts`.
+/// The first two are from messages written before skills were folders.
 const SKILL_LEADS: &[&str] = &[
     "Skills and information from the user. Use them when they apply.\n\n",
     "The user invoked these skills for this message. Follow them.\n\n",
+    "Skills from the user. Each one is a folder with a SKILL.md. When a skill's description fits the task, read its SKILL.md first, then read other files in that folder only as needed.\n\n",
+    "The user invoked these skills for this message. Follow them. Read other files in a skill's folder when its instructions point to them.\n\n",
 ];
+/// Closes a skill group in `skillsPrompt`, so skill text with blank lines is stripped whole.
+const SKILL_GROUP_END: &str = "<!-- end of skills -->";
 const DIRECTIVES: &[&str] = &[
     "Do not edit files or run commands that change anything. Research the codebase, ask any questions you need, then reply with a concrete implementation plan: the files to change, the steps, and the risks. Stop after the plan.",
     "Answer from the codebase. Read and search only. Do not edit files, do not run commands that change anything, and do not write a patch unless asked.",
@@ -1828,6 +1776,10 @@ fn strip_one_skill_group(text: &str) -> Option<&str> {
     let mut cursor = &text[lead.len()..];
     if !cursor.starts_with("### ") {
         return None;
+    }
+    if let Some(index) = cursor.find(SKILL_GROUP_END) {
+        let rest = &cursor[index + SKILL_GROUP_END.len()..];
+        return Some(rest.trim_start_matches(['\r', '\n']));
     }
     loop {
         if !cursor.starts_with("### ") {
@@ -3546,6 +3498,18 @@ pub(crate) fn sync_config_file(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn skill_groups_with_blank_lines_are_stripped_from_the_bubble() {
+        let text = format!(
+            "{}### Migrations\nWriting migrations\nFolder: C:/s/migrations\n\n<!-- end of skills -->\n\n{}### Style\nUse tabs.\n\nNever spaces.\n\n<!-- end of skills -->\n\nAdd a table",
+            super::SKILL_LEADS[2],
+            super::SKILL_LEADS[3]
+        );
+        assert_eq!(super::strip_standing(&text), "Add a table");
+        let old = format!("{}### Old\nBody\n\nHello", super::SKILL_LEADS[0]);
+        assert_eq!(super::strip_standing(&old), "Hello");
+    }
+
     use super::{
         AgentProcessState, PromptRequest, TurnStatus, advertised_models_from_record,
         config_options_from_record, error_message, find_record_id, header_from_prefix,
@@ -4158,7 +4122,7 @@ mod tests {
     }
 
     #[test]
-    fn request_summary_stays_ahead_of_the_transcript_and_updates() {
+    fn request_summary_survives_acpx_rewriting_the_record() {
         let dir = std::env::temp_dir().join(format!(
             "ce-ade-session-summary-{}",
             std::time::SystemTime::now()
@@ -4168,40 +4132,33 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("abc.json");
-        std::fs::write(
-            &path,
-            r#"{"acpx_record_id":"abc","name":"main","cwd":"C:/p","title":"Docs","messages":[{"text":"long transcript"}],"kept":1}"#,
+        let record = r#"{"acpx_record_id":"abc","agent_command":"codex-acp","name":"main","cwd":"C:/p","title":"Docs","messages":[{"text":"long transcript"}]}"#;
+        std::fs::write(&path, record).unwrap();
+        write_session_summary(&dir, "abc", "Fix the tree label").unwrap();
+        std::fs::write(&path, record).unwrap();
+        let found = local_sessions(&dir, "C:/p", "codex", None).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].request_summary.as_deref(), Some("Fix the tree label"));
+        assert_eq!(found[0].title.as_deref(), Some("Docs"));
+
+        write_session_summary(&dir, "abc", "Update the chat summary").unwrap();
+        let found = local_sessions(&dir, "C:/p", "codex", None).unwrap();
+        assert_eq!(found[0].request_summary.as_deref(), Some("Update the chat summary"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_older_record_keeps_its_inline_summary() {
+        let header = header_from_prefix(
+            r#"{"acpx_record_id":"abc","name":"chat","requestSummary":"Old line","title":"Docs","messages":[]}"#,
         )
         .unwrap();
-        write_session_summary(&path, Some("Fix the tree label")).unwrap();
-        let text = std::fs::read_to_string(&path).unwrap();
-        let header = header_from_prefix(&text).unwrap();
-        assert_eq!(
-            header.request_summary.as_deref(),
-            Some("Fix the tree label")
-        );
-        assert_eq!(header.title.as_deref(), Some("Docs"));
-        let value: Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(value["requestSummary"], "Fix the tree label");
-        assert_eq!(value["title"], "Docs");
-        assert_eq!(value["kept"], 1);
-        assert_eq!(value["messages"][0]["text"], "long transcript");
-        assert!(text.find("requestSummary").unwrap() < text.find("messages").unwrap());
-
-        write_session_summary(&path, Some("Update the chat summary")).unwrap();
-        let header = header_from_prefix(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(
-            header.request_summary.as_deref(),
-            Some("Update the chat summary")
-        );
-        assert_eq!(header.title.as_deref(), Some("Docs"));
-
+        assert_eq!(header.request_summary.as_deref(), Some("Old line"));
         let older = header_from_prefix(
             r#"{"acpx_record_id":"abc","name":"chat","title":"Docs","messages":[]}"#,
         )
         .unwrap();
         assert!(older.request_summary.is_none());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -1,50 +1,45 @@
 import { create } from "zustand";
-import { newId, projectKey } from "../paths";
+import type { SkillEntry, SkillRoots, SkillScope } from "../../../../types/workbench";
+import { projectKey } from "../paths";
+import { messageOf } from "../tree";
+import { createFolder, listSkills, readSkillBody, statPath, writeTextFile } from "../workbench-client";
 import { readState, writeState } from "../workspace-state";
 
-export type SkillScope = "project" | "always";
+export type { SkillScope };
 
-export type Skill = {
-  id: string;
-  name: string;
-  /** When the agent should use this. */
-  description: string;
-  /** Instructions and information sent with agent messages. */
-  body: string;
-  enabled: boolean;
-};
+/** A skill folder plus whether it is sent with agent messages. */
+export type Skill = SkillEntry & { id: string; enabled: boolean };
 
-type SkillPatch = {
-  name?: string;
-  description?: string;
-  body?: string;
-  enabled?: boolean;
-  scope?: SkillScope;
-};
+export const SKILL_FILE = "SKILL.md";
+/** Where project skills live, relative to the project. */
+export const PROJECT_SKILLS_DIR = ".ce-ade/skills";
+const BODY_LIMIT = 12000;
 
-export const SKILL_LIMITS = {
-  name: 80,
-  description: 400,
-  body: 12000,
-  count: 40,
-};
-
-const ALWAYS_KEY = "agent-skills";
+/** Skills turned off, by `skillKey`. A skill not listed here is on. */
+const DISABLED_KEY = "agent-skills-disabled";
+/** Workspace-state keys whose older JSON skills were already written out as folders. */
+const MIGRATED_KEY = "agent-skills-migrated";
+const LEGACY_ALWAYS_KEY = "agent-skills";
 
 type SkillsStore = {
   ready: boolean;
+  loading: boolean;
   project: string | null;
-  always: Skill[];
-  projectSkills: Skill[];
-  /** Loads saved skills. A repeat call for the same project keeps unsaved edits. */
+  roots: SkillRoots | null;
+  skills: Skill[];
+  error: string | null;
+  disabled: Record<string, true>;
+  /** Bumps after every listing so the explorer reloads open folders. */
+  revision: number;
+  /** Loads skills for a project. A repeat call for the same project does nothing. */
   setProject: (project: string | null) => void;
-  /** Returns the new id, or null when that list is full. */
-  create: (scope: SkillScope) => string | null;
-  update: (id: string, patch: SkillPatch) => void;
-  remove: (id: string) => void;
+  refresh: () => Promise<void>;
+  setEnabled: (skill: Skill, enabled: boolean) => void;
+  /** Keeps a skill turned off after its folder is renamed or moved to the other list. */
+  carryDisabled: (from: string, to: string) => void;
 };
 
-function projectStorageKey(project: string) {
+function legacyProjectKey(project: string) {
   return `agent-skills:${projectKey(project)}`;
 }
 
@@ -53,170 +48,255 @@ function sameProjectScope(left: string | null, right: string | null) {
   return projectKey(left) === projectKey(right);
 }
 
-function text(value: unknown, limit: number) {
-  return typeof value === "string" ? value.slice(0, limit) : "";
+/** On/off key for a skill folder. Project skills are keyed per project. */
+export function skillKey(project: string | null, scope: SkillScope, folder: string) {
+  return scope === "project" && project ? `project:${projectKey(project)}/${folder}` : `always/${folder}`;
 }
 
-/** Keeps skills an older file can still describe. A bad entry is skipped. */
-function parseSkills(value: unknown): Skill[] {
+/** Where a file inside a skill is written: the project (for project skills) or the settings skills folder. */
+export function skillFileTarget(roots: SkillRoots, project: string | null, scope: SkillScope, relative: string) {
+  const inner = relative.replace(/^\/+/, "");
+  if (scope === "project") {
+    if (!project) throw new Error("Open a project to use its skills.");
+    return { base: project, path: inner ? `${PROJECT_SKILLS_DIR}/${inner}` : PROJECT_SKILLS_DIR };
+  }
+  return { base: roots.always, path: inner };
+}
+
+/** Folder name for a skill name: lowercase letters, digits, and hyphens. */
+export function skillFolderName(name: string) {
+  return (
+    name
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 60) || "skill"
+  );
+}
+
+export function uniqueFolder(base: string, taken: Set<string>) {
+  const lower = new Set([...taken].map((name) => name.toLowerCase()));
+  if (!lower.has(base.toLowerCase())) return base;
+  for (let index = 2; ; index += 1) {
+    const next = `${base}-${index}`;
+    if (!lower.has(next.toLowerCase())) return next;
+  }
+}
+
+function yamlValue(value: string) {
+  const flat = value.replace(/\s+/g, " ").trim();
+  return /^[A-Za-z0-9][\w .,()/'-]*$/.test(flat) && !/:\s/.test(flat) ? flat : JSON.stringify(flat);
+}
+
+/** SKILL.md text with `name` and `description` front matter. */
+export function skillMarkdown(name: string, description: string, body: string) {
+  const text = body.trim();
+  return `---\nname: ${yamlValue(name)}\ndescription: ${yamlValue(description)}\n---\n\n${text ? `${text}\n` : ""}`;
+}
+
+export function newSkillMarkdown(name: string) {
+  return skillMarkdown(
+    name,
+    "Say when the agent should use this skill.",
+    `# ${name}\n\nInstructions for the agent. Put longer material in references/, scripts in scripts/, and templates in assets/, and say here when to read them.`,
+  );
+}
+
+type LegacySkill = { name: string; description: string; body: string; enabled: boolean };
+
+function legacySkills(value: unknown): LegacySkill[] {
   const list = Array.isArray(value)
     ? value
     : value && typeof value === "object" && Array.isArray((value as { skills?: unknown }).skills)
       ? (value as { skills: unknown[] }).skills
       : [];
-  const skills: Skill[] = [];
+  const skills: LegacySkill[] = [];
   for (const item of list) {
     if (!item || typeof item !== "object") continue;
     const record = item as Record<string, unknown>;
-    const id = typeof record.id === "string" ? record.id.trim() : "";
-    if (!id || skills.some((skill) => skill.id === id)) continue;
-    skills.push({
-      id,
-      name: text(record.name, SKILL_LIMITS.name),
-      description: text(record.description, SKILL_LIMITS.description),
-      body: text(record.body, SKILL_LIMITS.body),
-      enabled: record.enabled !== false,
-    });
+    const text = (key: string) => (typeof record[key] === "string" ? (record[key] as string) : "");
+    const skill = { name: text("name").trim(), description: text("description").trim(), body: text("body"), enabled: record.enabled !== false };
+    if (!skill.name && !skill.description && !skill.body.trim()) continue;
+    skills.push(skill);
   }
   return skills;
 }
 
-function saveSkills(key: string, skills: Skill[]) {
-  writeState(key, { skills });
+/** Writes skills saved by older versions as folders, once per list. The old entries are left in place. */
+async function migrateLegacy(project: string | null, listing: { roots: SkillRoots; skills: SkillEntry[] }) {
+  const migrated = { ...readState<Record<string, true>>(MIGRATED_KEY, {}) };
+  const lists: [string, SkillScope][] = [[LEGACY_ALWAYS_KEY, "always"]];
+  if (project) lists.push([legacyProjectKey(project), "project"]);
+  let wrote = false;
+  const disabled = { ...readState<Record<string, true>>(DISABLED_KEY, {}) };
+  for (const [key, scope] of lists) {
+    if (migrated[key]) continue;
+    const legacy = legacySkills(readState(key, null));
+    const taken = new Set(listing.skills.filter((skill) => skill.scope === scope).map((skill) => skill.folder));
+    for (const skill of legacy) {
+      const folder = uniqueFolder(skillFolderName(skill.name), taken);
+      const target = skillFileTarget(listing.roots, project, scope, `${folder}/${SKILL_FILE}`);
+      await writeTextFile({
+        project: target.base,
+        path: target.path,
+        text: skillMarkdown(skill.name || folder, skill.description, skill.body),
+        encoding: "utf-8",
+        eol: "lf",
+        expectedMtimeMs: null,
+      });
+      taken.add(folder);
+      if (!skill.enabled) disabled[skillKey(project, scope, folder)] = true;
+      wrote = true;
+    }
+    migrated[key] = true;
+  }
+  writeState(MIGRATED_KEY, migrated);
+  writeState(DISABLED_KEY, disabled);
+  return wrote;
 }
 
-/** True when this skill is included in agent messages. */
+function withState(entries: SkillEntry[], project: string | null, disabled: Record<string, true>): Skill[] {
+  return entries.map((entry) => {
+    const id = skillKey(project, entry.scope, entry.folder);
+    return { ...entry, id, enabled: !disabled[id] };
+  });
+}
+
+/** True when this skill is listed for the agent with each message. */
 export function skillIsSent(skill: Skill) {
-  return skill.enabled && (skill.description.trim().length > 0 || skill.body.trim().length > 0);
+  return skill.enabled && skill.hasSkillFile && !skill.error;
 }
 
 export function useSentSkillCount() {
-  return useSkills((state) => state.always.filter(skillIsSent).length + state.projectSkills.filter(skillIsSent).length);
+  return useSkills((state) => state.skills.filter(skillIsSent).length);
 }
 
-function listedSkills(project: string | null) {
-  const state = useSkills.getState();
-  const current = Boolean(state.ready && project && state.project && projectKey(state.project) === projectKey(project));
-  const always = state.ready ? state.always : parseSkills(readState(ALWAYS_KEY, null));
-  const projectSkills = current ? state.projectSkills : project ? parseSkills(readState(projectStorageKey(project), null)) : [];
-  return { always, projectSkills };
-}
-
-/** Enabled skills for `project`: ones saved for every project, then ones saved for this project. */
-export function skillsForPrompt(project: string | null) {
-  const { always, projectSkills } = listedSkills(project);
-  return [...always, ...projectSkills].filter(skillIsSent);
-}
-
-/** Skills a `/name` command can name. Project skills come first. Includes skills that are off for ordinary messages. */
-export function skillsCatalog(project: string | null) {
-  const { always, projectSkills } = listedSkills(project);
-  return [...projectSkills, ...always].filter((skill) => skill.description.trim().length > 0 || skill.body.trim().length > 0);
-}
-
-function skillBlock(skill: Skill) {
-  const lines = [`### ${skill.name.trim() || "Untitled skill"}`];
-  const description = skill.description.trim();
-  const body = skill.body.trim();
-  if (description) lines.push(description);
-  if (body) lines.push(body);
-  return lines.length > 1 ? lines.join("\n") : "";
-}
-
-/** Standing text placed ahead of the work-mode instruction. */
-export function skillsPrompt(skills: Skill[], lead = "Skills and information from the user. Use them when they apply.") {
-  const blocks = skills.map(skillBlock).filter(Boolean);
-  if (blocks.length === 0) return "";
-  return `${lead}\n\n${blocks.join("\n\n")}`;
-}
-
-function locate(always: Skill[], projectSkills: Skill[], id: string) {
-  if (always.some((skill) => skill.id === id)) return "always" as const;
-  if (projectSkills.some((skill) => skill.id === id)) return "project" as const;
-  return null;
-}
+let loadToken = 0;
 
 export const useSkills = create<SkillsStore>((set, get) => ({
   ready: false,
+  loading: false,
   project: null,
-  always: [],
-  projectSkills: [],
+  roots: null,
+  skills: [],
+  error: null,
+  disabled: {},
+  revision: 0,
   setProject: (project) => {
     const next = project ?? null;
     if (get().ready && sameProjectScope(get().project, next)) return;
-    set({
-      ready: true,
-      project: next,
-      always: parseSkills(readState(ALWAYS_KEY, null)),
-      projectSkills: next ? parseSkills(readState(projectStorageKey(next), null)) : [],
-    });
-  },
-  create: (scope) => {
-    const state = get();
-    const target = scope === "project" && state.project ? "project" : "always";
-    const list = target === "project" ? state.projectSkills : state.always;
-    if (list.length >= SKILL_LIMITS.count) return null;
-    const skill: Skill = { id: newId("skill"), name: "", description: "", body: "", enabled: true };
-    if (target === "always") {
-      const always = [...state.always, skill];
-      set({ always });
-      saveSkills(ALWAYS_KEY, always);
-      return skill.id;
-    }
-    const projectSkills = [...state.projectSkills, skill];
-    set({ projectSkills });
-    if (state.project) saveSkills(projectStorageKey(state.project), projectSkills);
-    return skill.id;
-  },
-  update: (id, patch) => {
-    const state = get();
-    const from = locate(state.always, state.projectSkills, id);
-    if (!from) return;
-    const current = (from === "always" ? state.always : state.projectSkills).find((skill) => skill.id === id);
-    if (!current) return;
-    const requested = patch.scope ?? from;
-    const scope = requested === "project" && !state.project ? from : requested;
-    if (scope !== from) {
-      const destination = scope === "always" ? state.always : state.projectSkills;
-      if (destination.length >= SKILL_LIMITS.count) return;
-    }
-    const next: Skill = {
-      ...current,
-      name: text(patch.name ?? current.name, SKILL_LIMITS.name),
-      description: text(patch.description ?? current.description, SKILL_LIMITS.description),
-      body: text(patch.body ?? current.body, SKILL_LIMITS.body),
-      enabled: patch.enabled ?? current.enabled,
-    };
-    if (scope === from) {
-      if (scope === "always") {
-        const always = state.always.map((skill) => (skill.id === id ? next : skill));
-        set({ always });
-        saveSkills(ALWAYS_KEY, always);
-        return;
+    set({ ready: true, project: next, skills: [], roots: null, error: null, disabled: readState<Record<string, true>>(DISABLED_KEY, {}) });
+    void (async () => {
+      const token = ++loadToken;
+      try {
+        const listing = await listSkills(next);
+        if (token !== loadToken) return;
+        if (await migrateLegacy(next, listing)) set({ disabled: readState<Record<string, true>>(DISABLED_KEY, {}) });
+      } catch (caught) {
+        if (token === loadToken) set({ error: messageOf(caught) });
       }
-      const projectSkills = state.projectSkills.map((skill) => (skill.id === id ? next : skill));
-      set({ projectSkills });
-      if (state.project) saveSkills(projectStorageKey(state.project), projectSkills);
-      return;
-    }
-    const always = scope === "always" ? [...state.always, next] : state.always.filter((skill) => skill.id !== id);
-    const projectSkills = scope === "project" ? [...state.projectSkills, next] : state.projectSkills.filter((skill) => skill.id !== id);
-    set({ always, projectSkills });
-    saveSkills(ALWAYS_KEY, always);
-    if (state.project) saveSkills(projectStorageKey(state.project), projectSkills);
+      if (token === loadToken) await get().refresh();
+    })();
   },
-  remove: (id) => {
-    const state = get();
-    const from = locate(state.always, state.projectSkills, id);
-    if (!from) return;
-    if (from === "always") {
-      const always = state.always.filter((skill) => skill.id !== id);
-      set({ always });
-      saveSkills(ALWAYS_KEY, always);
-      return;
+  refresh: async () => {
+    const project = get().project;
+    const token = ++loadToken;
+    set({ loading: true });
+    try {
+      const listing = await listSkills(project);
+      if (token !== loadToken || !sameProjectScope(project, get().project)) return;
+      set((state) => ({
+        loading: false,
+        roots: listing.roots,
+        skills: withState(listing.skills, project, state.disabled),
+        error: null,
+        revision: state.revision + 1,
+      }));
+    } catch (caught) {
+      if (token === loadToken) set({ loading: false, error: messageOf(caught) });
     }
-    const projectSkills = state.projectSkills.filter((skill) => skill.id !== id);
-    set({ projectSkills });
-    if (state.project) saveSkills(projectStorageKey(state.project), projectSkills);
+  },
+  setEnabled: (skill, enabled) => {
+    const disabled = { ...get().disabled };
+    if (enabled) delete disabled[skill.id];
+    else disabled[skill.id] = true;
+    writeState(DISABLED_KEY, disabled);
+    set((state) => ({ disabled, skills: state.skills.map((item) => (item.id === skill.id ? { ...item, enabled } : item)) }));
+  },
+  carryDisabled: (from, to) => {
+    const current = get().disabled;
+    if (!current[from] || from === to) return;
+    const disabled = { ...current, [to]: true as const };
+    delete disabled[from];
+    writeState(DISABLED_KEY, disabled);
+    set({ disabled });
   },
 }));
+
+/** Creates `<root>/<folder>/SKILL.md` from a template. Returns the folder name. */
+export async function createSkill(scope: SkillScope, name: string) {
+  const { roots, project, skills } = useSkills.getState();
+  if (!roots) throw new Error("Skills are still loading.");
+  const taken = new Set(skills.filter((skill) => skill.scope === scope).map((skill) => skill.folder));
+  const folder = uniqueFolder(skillFolderName(name), taken);
+  const target = skillFileTarget(roots, project, scope, `${folder}/${SKILL_FILE}`);
+  await writeTextFile({ project: target.base, path: target.path, text: newSkillMarkdown(name.trim() || folder), encoding: "utf-8", eol: "lf", expectedMtimeMs: null });
+  await useSkills.getState().refresh();
+  return folder;
+}
+
+/** Creates an empty folder inside a skill, such as `references`. */
+export async function createSkillFolder(scope: SkillScope, relative: string) {
+  const { roots, project } = useSkills.getState();
+  if (!roots) throw new Error("Skills are still loading.");
+  const target = skillFileTarget(roots, project, scope, relative);
+  const stat = await statPath(target.base, target.path);
+  if (stat.exists) throw new Error(`${relative} already exists.`);
+  await createFolder(target.base, target.path);
+}
+
+/** Skills the agent can be told about with each message. */
+export function skillsForPrompt() {
+  return useSkills.getState().skills.filter(skillIsSent);
+}
+
+/** Skills a `/name` command can name, including ones turned off for ordinary messages. */
+export function skillsCatalog() {
+  return useSkills.getState().skills.filter((skill) => skill.hasSkillFile && !skill.error);
+}
+
+/** Closes each group so the transcript can hide skill text that has blank lines. Matches `SKILL_GROUP_END` in agents.rs. */
+const GROUP_END = "<!-- end of skills -->";
+const CATALOG_LEAD =
+  "Skills from the user. Each one is a folder with a SKILL.md. When a skill's description fits the task, read its SKILL.md first, then read other files in that folder only as needed.";
+const INVOKED_LEAD = "The user invoked these skills for this message. Follow them. Read other files in a skill's folder when its instructions point to them.";
+
+function skillFilePath(skill: Skill) {
+  return `${skill.path.replace(/[\\/]+$/, "")}${skill.path.includes("\\") ? "\\" : "/"}${SKILL_FILE}`;
+}
+
+/** Name, description, and SKILL.md path for each skill. The agent reads the files it needs. */
+export function skillsCatalogPrompt(skills: Skill[]) {
+  if (skills.length === 0) return "";
+  const blocks = skills.map((skill) => [`### ${skill.name.trim() || skill.folder}`, skill.description.trim() || "No description.", `SKILL.md: ${skillFilePath(skill)}`].join("\n"));
+  return `${CATALOG_LEAD}\n\n${blocks.join("\n\n")}\n\n${GROUP_END}`;
+}
+
+/** The full SKILL.md of each skill named with `/name`. A skill that cannot be read is listed by path instead. */
+export async function invokedSkillsPrompt(project: string | null, skills: Skill[]) {
+  if (skills.length === 0) return "";
+  const blocks = await Promise.all(
+    skills.map(async (skill) => {
+      const title = `### ${skill.name.trim() || skill.folder}`;
+      try {
+        const read = await readSkillBody(project, skill.scope, skill.folder);
+        const body = read.body.length > BODY_LIMIT ? `${read.body.slice(0, BODY_LIMIT)}\n\n(SKILL.md is longer. Read the rest at ${skillFilePath(skill)}.)` : read.body;
+        return [title, `Folder: ${read.path}`, read.description, body].filter(Boolean).join("\n");
+      } catch {
+        return [title, `Read ${skillFilePath(skill)} and follow it.`].join("\n");
+      }
+    }),
+  );
+  return `${INVOKED_LEAD}\n\n${blocks.join("\n\n")}\n\n${GROUP_END}`;
+}

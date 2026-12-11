@@ -1,19 +1,32 @@
 # Tasks for this project. Run and stop them from the Tasks side panel.
-# Every task is shown on the status bar.
+# Keys follow VS Code tasks.json: dependsOn, dependsOrder, group, detail, hide,
+# isBackground, readyPattern, options (cwd, env), and presentation (group, reveal, close).
+# Tasks with the same presentation.group open side by side in one split terminal.
+# Set showInStatusBar: false to keep a task off the status bar.
 # MCP servers for this project go in mcp.json next to this file.
 
 "Run Dev":
   command: "pnpm tauri dev"
   color: "#cef413"
+  group: build
+  isBackground: true
+  readyPattern: "Finished .*dev.* profile"
 "Typescript Check":
   command: "pnpm ts:check"
   color: "#16c498"
+  group: test
+"Dev + Check":
+  dependsOn: ["Run Dev", "Typescript Check"]
+  detail: "Dev app and type check, side by side"
+  color: "#cef413"
+  showInStatusBar: false
 "Bump":
   command: "pnpm version:bump"
   color: "#c49816"
 "Build":
   command: "pnpm build:exe"
   color: "#35f835"
+  group: { kind: build, isDefault: true }
 "Publish":
   command: "pnpm publish:exe"
   color: "#c084fc"
@@ -22,6 +35,7 @@
     cd src-tauri
     cargo audit --file "Cargo.lock"
   color: "#ffb22d"
+  group: test
 "Cargo Clean":
   command: |
     cd src-tauri
@@ -30,3 +44,4 @@
 "Check":
   command: "pnpm ts:check"
   color: "#16c498"
+  group: test

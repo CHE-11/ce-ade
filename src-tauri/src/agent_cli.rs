@@ -79,14 +79,52 @@ const SPECS: &[Spec] = &[
     },
 ];
 
-/// The Antigravity installer puts `agy` here without adding it to PATH.
+/// Install folders that are not always on PATH.
 fn install_locations(agent: &str) -> Vec<PathBuf> {
     match agent {
         "antigravity" if cfg!(windows) => std::env::var_os("LOCALAPPDATA")
             .map(|base| vec![PathBuf::from(base).join("agy").join("bin").join("agy.exe")])
             .unwrap_or_default(),
+        "opencode" => opencode_candidate_paths(
+            std::env::var_os("LOCALAPPDATA")
+                .map(PathBuf::from)
+                .as_deref(),
+            std::env::var_os("APPDATA").map(PathBuf::from).as_deref(),
+            home_dir().as_deref(),
+        ),
         _ => Vec::new(),
     }
+}
+
+/// Global shims for the OpenCode CLI. pnpm and npm put these next to their other globals,
+/// and that directory is often missing from a desktop app's PATH.
+fn opencode_candidate_paths(
+    local_app_data: Option<&Path>,
+    app_data: Option<&Path>,
+    home: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if let Some(local) = local_app_data {
+        let pnpm = local.join("pnpm");
+        paths.push(pnpm.join("opencode.cmd"));
+        paths.push(pnpm.join("opencode.exe"));
+    }
+    if let Some(app_data) = app_data {
+        let npm = app_data.join("npm");
+        paths.push(npm.join("opencode.cmd"));
+        paths.push(npm.join("opencode.exe"));
+    }
+    if let Some(home) = home {
+        paths.push(
+            home.join(".local")
+                .join("share")
+                .join("pnpm")
+                .join("opencode"),
+        );
+        paths.push(home.join("Library").join("pnpm").join("opencode"));
+        paths.push(home.join(".local").join("bin").join("opencode"));
+    }
+    paths
 }
 
 /// `program` on PATH. Unlike `resolve_program`, this is None on every platform when the file is missing.
@@ -121,9 +159,14 @@ pub(crate) fn antigravity_runtime_on_path() -> bool {
     .is_some()
 }
 
-/// The `opencode` CLI on PATH.
+/// The installed OpenCode CLI. acpx's built-in command is `npx opencode-ai`, a different
+/// package that does not load the providers this CLI is signed in to.
 pub(crate) fn opencode_program() -> Option<PathBuf> {
-    on_path("opencode")
+    on_path("opencode").or_else(|| {
+        install_locations("opencode")
+            .into_iter()
+            .find(|path| path.is_file())
+    })
 }
 
 struct Spec {
@@ -844,9 +887,10 @@ fn cursor_version_from_install(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        cursor_version_from_install, first_line, json_object, mentions_signed_out, tidy_detail,
-        version_is_newer, version_text,
+        cursor_version_from_install, first_line, json_object, mentions_signed_out,
+        opencode_candidate_paths, tidy_detail, version_is_newer, version_text,
     };
+    use std::path::Path;
 
     #[test]
     fn sign_in_text_is_read_without_leaking_keys() {
@@ -899,6 +943,29 @@ mod tests {
             "2026.12.04-aaaaaaa"
         ));
         assert!(!version_is_newer("not-a-version", "1.0.0"));
+    }
+
+    #[test]
+    fn opencode_candidates_include_the_pnpm_and_npm_shims() {
+        let paths = opencode_candidate_paths(
+            Some(Path::new("C:/Users/me/AppData/Local")),
+            Some(Path::new("C:/Users/me/AppData/Roaming")),
+            Some(Path::new("C:/Users/me")),
+        );
+        let text: Vec<String> = paths
+            .iter()
+            .map(|path| path.to_string_lossy().replace('\\', "/"))
+            .collect();
+        assert!(text.iter().any(|path| path.ends_with("pnpm/opencode.cmd")));
+        assert!(text.iter().any(|path| path.ends_with("npm/opencode.cmd")));
+        assert!(
+            text.iter()
+                .any(|path| path.ends_with(".local/share/pnpm/opencode"))
+        );
+        assert!(
+            text.iter()
+                .any(|path| path.ends_with("Library/pnpm/opencode"))
+        );
     }
 
     #[test]

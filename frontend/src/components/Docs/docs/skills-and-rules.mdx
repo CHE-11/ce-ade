@@ -1,0 +1,187 @@
+---
+title: Skills and rules
+order: 4
+---
+
+# Skills and rules
+
+Rules and skills both give the agent your own instructions, so it follows your conventions without you typing them each time. They differ in where they live and how much the agent receives.
+
+- **Rules** are Markdown files in the project's `.ce-ade` folder. Every message in that project includes their full text. They sit in the repository, so everyone who clones it gets the same rules.
+- **Skills** are folders. Each one has a `SKILL.md` and can hold scripts, reference files, and templates. The agent gets a short list of the skills that are on, with each one's name, description, and path, and reads a skill's files when its description fits the task. Calling a skill with `/name` sends its whole `SKILL.md`.
+
+Neither one shows in your message bubble in the transcript. The agent receives them, but the transcript shows only what you typed.
+
+## When to use each
+
+Use a rule when the instruction belongs to the code and should hold for every task:
+
+- How the project is laid out, and which folder holds what
+- Naming, formatting, and style the code already follows
+- Commands to build, test, and run the project
+- Things the agent must never do here, such as editing generated files or adding dependencies without asking
+
+Use a skill for a procedure or body of knowledge that is only needed for some tasks:
+
+- A procedure with steps, such as writing a migration, cutting a release, or reviewing a pull request
+- Material too long to send on every turn, such as an API's quirks, a schema, or a style guide
+- Scripts the agent should run instead of rewriting, such as a validator or a generator
+- Your own habits for every project, kept in the settings folder instead of a repository
+
+| | Rules | Skills |
+| --- | --- | --- |
+| Stored in | `.ce-ade/rules.md` and `.ce-ade/rules/*.md` | `.ce-ade/skills/<name>/` in the project, or `skills/<name>/` in the settings folder |
+| Shared through git | Yes | Project skills, yes. Settings folder skills, no |
+| Sent | Full text, every message | Name, description, and path while on. Full `SKILL.md` with `/name` |
+| Size limit | 48,000 characters for all rules together | `SKILL.md` up to 256 KB. `/name` sends the first 12,000 characters |
+
+## Rules
+
+### Create the rules file
+
+Open the agent panel and click the scroll icon in its header. If `.ce-ade/rules.md` does not exist yet, ce-ade creates it from a short template and opens it in the editor. You can also create the file yourself.
+
+```markdown
+# Rules
+
+The agent follows these rules on every turn in this project.
+
+- Use pnpm, not npm or yarn.
+- Frontend code is in `frontend/src`. Shared types are in `types/`.
+- Run `pnpm test` after changing anything under `src/`.
+- Do not edit files in `generated/`.
+```
+
+### Split rules into several files
+
+Every `.md` file in `.ce-ade/rules/` is included too. Use separate files when the rules cover different areas, such as `frontend.md`, `rust.md`, and `testing.md`, so each one stays short and easy to review.
+
+```text
+my-project/
+  .ce-ade/
+    rules.md
+    rules/
+      frontend.md
+      rust.md
+      testing.md
+```
+
+`rules.md` comes first. The files in `rules/` follow in name order, ignoring case. To control the order, start the names with a number, such as `10-style.md` and `20-tests.md`. The agent sees each file under a header with its name, such as `--- rules/frontend.md ---`.
+
+Only files ending in `.md` are read. Files that are empty or only whitespace are skipped. Subfolders inside `rules/` are not read. The rules come from the project folder you opened, not from nested repositories inside it.
+
+### When changes take effect
+
+ce-ade reads the rules again for every message. Save the file and the next message uses the new text. You do not need to restart the session.
+
+All rules together can hold 48,000 characters. When they are longer, the text stops at the limit and the agent is told that the rest was left out. Files later in the order are the ones cut, so put the most important rules in `rules.md`.
+
+### Writing good rules
+
+- Write one instruction per line, as a plain sentence.
+- Say what to do, not only what to avoid. "Use `cn()` to merge class names" is easier to follow than "don't concatenate class strings".
+- Show a short example when a pattern is hard to describe.
+- Keep rules about this project. Your personal preferences fit better as a skill in the settings folder.
+- Remove rules the project no longer follows. The agent obeys stale rules too.
+
+## Skills
+
+### What a skill looks like
+
+A skill is a folder. Only `SKILL.md` is required. The other folders are a convention: the agent finds them because `SKILL.md` says when to use them.
+
+```text
+postgres-migrations/
+  SKILL.md                    required
+  scripts/
+    validate.py
+    generate-migration.py
+  references/
+    conventions.md
+    schema.sql
+  assets/
+    migration-template.sql
+  agents/
+    openai.yaml               settings for one provider
+```
+
+`SKILL.md` starts with front matter that names the skill and says when to use it. The rest is the instructions.
+
+```markdown
+---
+name: postgres-migrations
+description: Writing or reviewing Postgres migrations for this service.
+---
+
+# Postgres migrations
+
+1. Read references/conventions.md before writing SQL.
+2. Start from assets/migration-template.sql.
+3. Run scripts/validate.py on the new file and fix what it reports.
+```
+
+The `description` matters most. It is all the agent sees until it decides to open the skill, so say plainly which tasks the skill is for.
+
+### Where skills live
+
+The **Skills** panel is a file explorer over two folders:
+
+- **This project**: `.ce-ade/skills/` in the open project. These are files in the repository, so committing them shares them with your team. They open as normal editor tabs.
+- **Every project**: `skills/` in the settings folder, `~/.ce-ade/skills` unless you moved the settings folder. These stay on this computer and are available in every project.
+
+Each folder directly inside one of those is one skill. ce-ade reads the folder list again when the window gets focus, after every change in the panel, and when you click the reload button, so skills you add outside ce-ade show up too.
+
+### Create and organize skills
+
+- Click **+** next to **This project** or **Every project**, type a name, and press Enter. ce-ade creates the folder with a `SKILL.md` template and opens it.
+- Click a skill to expand it. Hover over a skill or folder for **New file**, **New folder**, **Rename**, and **Delete**. The pencil on a skill opens its `SKILL.md`, and creates one if the folder has none.
+- Click a file to open it. Double-click to keep its tab open.
+- Drag a file or folder onto another folder of the same skill list to move it. Drag a whole skill onto the other list to move it between the project and the settings folder.
+- **Delete** asks first, then moves the skill, folder, or file to the Recycle Bin.
+
+### On and off
+
+The checkbox beside each skill turns it on or off. This choice is saved on this computer, not in the skill's files.
+
+- **On**: the skill is listed for the agent with every message. The panel shows how many are listed.
+- **Off**: the skill is listed only when you call it.
+
+A skill needs a `SKILL.md` that ce-ade can read before it is listed. A folder without one, or with front matter that is not valid YAML, shows the problem under its name.
+
+### Call a skill with `/`
+
+Type `/` in the composer to list commands. `/plan` and `/ask` come first, then one command per skill. Pick one, or keep typing to filter by name. You can also write `@skill:name` anywhere in the message.
+
+```text
+/postgres-migrations add an orders table
+```
+
+That message includes the skill's whole `SKILL.md`, even when the skill is off, and the agent is told you asked for it. The `/postgres-migrations` text stays in your message.
+
+The command comes from the skill's `name` in lowercase, with spaces and symbols turned into dashes. `plan` and `ask` are kept for those modes. When two skills would get the same command, the project's skill wins.
+
+### Skills from older versions
+
+Skills made before skills were folders are written out once, the first time this version opens them. Each becomes a folder with a `SKILL.md`: skills for every project go to the settings folder, and project skills go to that project's `.ce-ade/skills`. Skills that were off stay off. The old entries are left in ce-ade's state and are not read again.
+
+## What the agent receives
+
+For each message, ce-ade puts the parts in this order:
+
+1. Rules from `.ce-ade/rules.md`, then `.ce-ade/rules/*.md`
+2. The list of skills that are on: name, description, and the path to each `SKILL.md`, project skills first
+3. The full `SKILL.md` of skills you called with `/name` in this message
+4. The instruction for the current mode, such as plan or ask
+5. Files and selections you attached
+6. Your message
+
+Paths listed in `.ce-ade/.agentignore` are hidden from the agent whatever the rules or skills say.
+
+## Troubleshooting
+
+- **The agent ignores a rule.** Check that the file ends in `.md` and sits in `.ce-ade/` or `.ce-ade/rules/`, not a subfolder. Make the rule more specific, or move it into `rules.md` if the rules are near the 48,000 character limit.
+- **The agent does not use a skill.** Make sure it is on and that its `description` names the kind of task you asked for. Call it with `/name` to send the whole `SKILL.md`.
+- **A skill shows a warning.** Add a `SKILL.md` to the folder, or fix its front matter so the lines between the two `---` lines are valid YAML.
+- **A `/` command is missing.** The skill needs a readable `SKILL.md` and a name with letters or digits. Another skill may already use that command, or the name may be `plan` or `ask`.
+- **A skill is missing in another project.** Project skills belong to the project's `.ce-ade/skills`. Drag the skill onto **Every project** to use it everywhere.
+- **A teammate does not get my skill.** Skills in the settings folder stay on your computer. Drag the skill onto **This project** and commit `.ce-ade/skills`.

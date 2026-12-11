@@ -8,11 +8,16 @@ import type {
   IndexStatus,
   LineEnding,
   MentionHit,
+  MentionKind,
   ProjectAde,
   QuickOpenHit,
   ReplaceSummary,
   SearchOptions,
   SearchSummary,
+  SkillBody,
+  SkillListing,
+  SkillScope,
+  TaskEnvVar,
   TerminalInfo,
   TextEncoding,
   TextFile,
@@ -80,8 +85,8 @@ export function quickOpen(project: string, query: string, limit: number, recent:
 }
 
 /** `@query` searches files and folders. `@/query` sets `foldersOnly` and skips files. */
-export function mentionSearch(project: string, query: string, foldersOnly: boolean, limit: number, recent: string[]) {
-  return invoke<MentionHit[]>("mention_search", { project, query, foldersOnly, limit, recent });
+export function mentionSearch(project: string, query: string, kind: MentionKind, limit: number, recent: string[]) {
+  return invoke<MentionHit[]>("mention_search", { project, query, kind, limit, recent });
 }
 
 export function indexedFiles(project: string) {
@@ -119,8 +124,8 @@ function terminalCells(value: number, fallback: number) {
   return Math.min(65535, Math.floor(value));
 }
 
-export function openTerminal(cwd: string, rows: number, cols: number, shell: string | null = null, command: string | null = null) {
-  return invoke<TerminalInfo>("terminal_open", { cwd, rows: terminalCells(rows, 24), cols: terminalCells(cols, 100), shell, command });
+export function openTerminal(cwd: string, rows: number, cols: number, shell: string | null = null, command: string | null = null, env: TaskEnvVar[] | null = null) {
+  return invoke<TerminalInfo>("terminal_open", { cwd, rows: terminalCells(rows, 24), cols: terminalCells(cols, 100), shell, command, env: env?.length ? env : null });
 }
 
 export function writeTerminal(id: number, data: string) {
@@ -137,6 +142,19 @@ export function closeTerminal(id: number) {
 
 export function projectAde(project: string) {
   return invoke<ProjectAde>("project_ade", { project });
+}
+
+export function listSkills(project: string | null) {
+  return invoke<SkillListing>("skills_list", { project });
+}
+
+export function readSkillBody(project: string | null, scope: SkillScope, folder: string) {
+  return invoke<SkillBody>("skill_body", { project, scope, folder });
+}
+
+/** Moves a skill folder to the other list. Returns the new folder path. */
+export function moveSkill(project: string | null, from: SkillScope, folder: string, to: SkillScope) {
+  return invoke<string>("skill_move", { project, from, folder, to });
 }
 
 export function runTask(project: string, name: string) {

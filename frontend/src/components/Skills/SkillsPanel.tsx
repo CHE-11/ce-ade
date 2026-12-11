@@ -1,354 +1,982 @@
-import { Check, ChevronLeft, Plus, Trash2 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+﻿import {
+  ArrowRightLeft,
+  Check,
+  ChevronRight,
+  Columns2,
+  Copy,
+  ExternalLink,
+  FilePlus,
+  FileText,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Sparkles,
+  SquareSlash,
+  TextCursorInput,
+  ToggleLeft,
+  ToggleRight,
+  Trash2,
+} from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import type { DirEntry } from "../../../../types/git";
+import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "../ContextMenu";
+import { ActionConfirmDialog } from "../Dialogs/ActionConfirmDialog";
+import { attachToAgent } from "../../lib/agent-context";
+import { slashCommands } from "../../lib/agent-slash";
 import { cn } from "../../lib/cn";
-import { SKILL_LIMITS, skillIsSent, useSkills, type Skill, type SkillScope } from "../../lib/stores/skills";
+import { listDirectory, revealInExplorer } from "../../lib/git-client";
+import { disposeDocument, renameDocument } from "../../lib/monaco/documents";
+import { dirName, fileName, joinPath } from "../../lib/paths";
+import { useEditor } from "../../lib/stores/editor";
+import {
+  createSkill,
+  createSkillFolder,
+  newSkillMarkdown,
+  PROJECT_SKILLS_DIR,
+  SKILL_FILE,
+  skillFileTarget,
+  skillIsSent,
+  skillKey,
+  skillsCatalog,
+  useSkills,
+  type Skill,
+  type SkillScope,
+} from "../../lib/stores/skills";
+import { messageOf } from "../../lib/tree";
+import { createFile, deleteProjectPath, moveSkill, renameProjectPath, writeTextFile } from "../../lib/workbench-client";
 
-const fieldClass = "w-full rounded border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-xs text-zinc-100 outline-none placeholder:text-zinc-600 focus:border-sky-600";
+/** Paths below are relative to a skills root: `<skill folder>/<file or folder>`. */
+type Draft =
+  | { mode: "skill"; scope: SkillScope; value: string }
+  | { mode: "file" | "folder"; scope: SkillScope; parent: string; value: string }
+  | { mode: "rename"; scope: SkillScope; target: string; value: string };
 
-function skillLabel(skill: Skill) {
-  return skill.name.trim() || "Untitled skill";
+type Pending = { scope: SkillScope; path: string; folder: boolean };
+/** `dir` is "" for the list itself. */
+type DropTarget = { scope: SkillScope; dir: string };
+type Drag = { scope: SkillScope; path: string; folder: boolean; target: DropTarget | null };
+type MenuTarget = { kind: "section"; scope: SkillScope } | { kind: "skill"; id: string } | { kind: "entry"; scope: SkillScope; path: string; folder: boolean };
+type Menu = MenuTarget & { x: number; y: number };
+
+const DRAG_THRESHOLD = 4;
+const SCOPE_TITLE: Record<SkillScope, string> = { project: "This project", always: "Every project" };
+const actionClass = "flex size-5 shrink-0 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200";
+const NAME_INVALID = /[<>:"|?*\\/\u0000-\u001f]/;
+
+function dirKey(scope: SkillScope, dir: string) {
+  return `${scope}:${dir}`;
+}
+
+function joinRel(parent: string, name: string) {
+  return parent ? `${parent}/${name}` : name;
+}
+
+function inside(path: string, parent: string) {
+  return path === parent || path.startsWith(`${parent}/`);
+}
+
+function isTopLevel(path: string) {
+  return !path.includes("/");
+}
+
+/** A whole skill can move to the other list; anything else moves into a folder of the same list. */
+function dropFor(drag: Drag, target: DropTarget | null): DropTarget | null {
+  if (!target) return null;
+  if (drag.scope !== target.scope) return isTopLevel(drag.path) ? { scope: target.scope, dir: "" } : null;
+  if (target.dir === "" || target.dir === dirName(drag.path)) return null;
+  if (drag.folder && inside(target.dir, drag.path)) return null;
+  return target;
+}
+
+function targetAt(x: number, y: number): DropTarget | null {
+  const element = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-skill-drop-scope]");
+  const scope = element?.dataset.skillDropScope;
+  if (!element || (scope !== "project" && scope !== "always")) return null;
+  return { scope, dir: element.dataset.skillDropDir ?? "" };
+}
+
+function nameError(value: string) {
+  if (!value) return "Enter a name.";
+  if (NAME_INVALID.test(value)) return "Names cannot contain < > : \" | ? * / \\ or control characters.";
+  if (value === "." || value === ".." || /[ .]$/.test(value)) return "Names cannot end with a space or a period.";
+  return null;
 }
 
 export function SkillsPanel({ project, instance }: { project: string | null; instance?: string }) {
+  const sid = useCallback((id: string) => (instance ? `${instance}-${id}` : id), [instance]);
   const ready = useSkills((state) => state.ready);
-  const always = useSkills((state) => state.always);
-  const projectSkills = useSkills((state) => state.projectSkills);
+  const roots = useSkills((state) => state.roots);
+  const skills = useSkills((state) => state.skills);
+  const loadError = useSkills((state) => state.error);
+  const loading = useSkills((state) => state.loading);
+  const revision = useSkills((state) => state.revision);
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  const [children, setChildren] = useState<Record<string, DirEntry[]>>({});
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [pending, setPending] = useState<Pending | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [drag, setDrag] = useState<Drag | null>(null);
+  const [menu, setMenu] = useState<Menu | null>(null);
+  const closeMenu = useCallback(() => setMenu(null), []);
+  const expandedRef = useRef(expanded);
+  const draftRef = useRef(draft);
+  const suppressClick = useRef(false);
+  const endDrag = useRef<(() => void) | null>(null);
+  expandedRef.current = expanded;
+  draftRef.current = draft;
 
   useEffect(() => {
     useSkills.getState().setProject(project);
   }, [project, ready]);
-  const [editing, setEditing] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [focusName, setFocusName] = useState(false);
-  const editingSkill = [...projectSkills, ...always].find((skill) => skill.id === editing) ?? null;
-  const editingScope: SkillScope | null = editingSkill ? (projectSkills.some((skill) => skill.id === editingSkill.id) ? "project" : "always") : null;
 
   useEffect(() => {
-    if (editing && !editingSkill) setEditing(null);
-  }, [editing, editingSkill]);
+    setExpanded(new Set());
+    setChildren({});
+    setDraft(null);
+    setMenu(null);
+  }, [project]);
 
-  const create = (scope: SkillScope) => {
-    const id = useSkills.getState().create(scope);
-    if (!id) {
-      setNotice(`This list holds ${SKILL_LIMITS.count} skills. Remove one to add another.`);
-      return;
+  useEffect(() => {
+    const onFocus = () => void useSkills.getState().refresh();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      endDrag.current?.();
+    };
+  }, []);
+
+  const locate = useCallback(
+    (scope: SkillScope, relative: string) => {
+      if (!roots) throw new Error("Skills are still loading.");
+      return skillFileTarget(roots, project, scope, relative);
+    },
+    [roots, project],
+  );
+
+  const loadDir = useCallback(
+    async (scope: SkillScope, dir: string) => {
+      const key = dirKey(scope, dir);
+      try {
+        const target = locate(scope, dir);
+        const entries = await listDirectory(target.base, target.path);
+        setChildren((current) => ({ ...current, [key]: entries.map((entry) => ({ ...entry, relativePath: joinRel(dir, entry.name) })) }));
+      } catch {
+        setChildren((current) => {
+          const next = { ...current };
+          delete next[key];
+          return next;
+        });
+      }
+    },
+    [locate],
+  );
+
+  useEffect(() => {
+    if (!roots) return;
+    for (const key of expandedRef.current) {
+      const split = key.indexOf(":");
+      void loadDir(key.slice(0, split) as SkillScope, key.slice(split + 1));
     }
-    setNotice(null);
-    setEditing(id);
-    setFocusName(true);
+  }, [revision, roots, loadDir]);
+
+  const refresh = () => useSkills.getState().refresh();
+
+  const expand = (scope: SkillScope, dir: string) => {
+    const key = dirKey(scope, dir);
+    if (!expandedRef.current.has(key)) setExpanded((current) => new Set(current).add(key));
+    void loadDir(scope, dir);
   };
 
-  if (editingSkill && editingScope) {
-    return (
-      <SkillEditor
-        skill={editingSkill}
-        scope={editingScope}
-        project={project}
-        instance={instance}
-        focusName={focusName}
-        onFocused={() => setFocusName(false)}
-        onBack={() => setEditing(null)}
-        onRemove={() => {
-          useSkills.getState().remove(editingSkill.id);
-          setEditing(null);
-        }}
-      />
-    );
-  }
+  const toggle = (scope: SkillScope, dir: string) => {
+    if (suppressClick.current) return;
+    const key = dirKey(scope, dir);
+    if (expandedRef.current.has(key)) {
+      setExpanded((current) => {
+        const next = new Set(current);
+        next.delete(key);
+        return next;
+      });
+      return;
+    }
+    expand(scope, dir);
+  };
 
-  const sent = [...projectSkills, ...always].filter(skillIsSent).length;
-  const none = projectSkills.length === 0 && always.length === 0;
+  const openFile = (scope: SkillScope, relative: string, preview: boolean) => {
+    if (suppressClick.current || !roots) return;
+    if (scope === "project") useEditor.getState().openFile(`${PROJECT_SKILLS_DIR}/${relative}`, { preview });
+    else useEditor.getState().openSkillFile(roots.always, relative);
+  };
 
-  return (
-    <div id="skills-panel" className="flex min-h-0 flex-1 flex-col">
-      <div id="skills-header" className="flex h-8 shrink-0 items-center gap-1 px-3">
-        <span id="skills-title" className="min-w-0 flex-1 truncate text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">
-          Skills
-        </span>
-        <button
-          id="skills-new"
-          type="button"
-          title={project ? "New skill for this project" : "New skill for every project"}
-          aria-label="New skill"
-          onClick={() => create(project ? "project" : "always")}
-          className="flex size-6 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
-        >
-          <Plus id="skills-new-icon" size={14} />
-        </button>
-      </div>
-      {notice ? (
-        <p id="skills-notice" className="shrink-0 px-3 pb-2 text-xs text-amber-300">
-          {notice}
-        </p>
-      ) : null}
-      {none ? null : (
-        <p id="skills-hint" className="shrink-0 px-3 pb-2 text-[11px] leading-4 text-zinc-500">
-          {sent > 0 ? `${sent} ${sent === 1 ? "skill is" : "skills are"} sent with each agent message.` : "Turn a skill on to send it with each agent message."}
-        </p>
-      )}
-      <div id="skills-list" className="min-h-0 flex-1 overflow-y-auto pb-2">
-        {project ? (
-          <SkillSection
-            id="skills-project"
-            title="This project"
-            empty={none ? "" : "No skills for this project yet."}
-            skills={projectSkills}
-            onOpen={setEditing}
-          />
-        ) : (
-          <p id="skills-no-project" className="px-3 pb-3 text-xs text-zinc-500">
-            Open a project to keep skills with that folder.
-          </p>
-        )}
-        <SkillSection id="skills-always" title="Every project" empty={none ? "" : "No skills for every project yet."} skills={always} onOpen={setEditing} />
-        {none ? (
-          <div id="skills-empty" className="flex flex-col gap-2 px-3 pt-1">
-            <p id="skills-empty-copy" className="text-xs leading-5 text-zinc-500">
-              Skills give the agent instructions and information. A name, when to use it, and the text you want included.
-            </p>
-            <button
-              id="skills-empty-new"
-              type="button"
-              onClick={() => create(project ? "project" : "always")}
-              className="self-start rounded bg-zinc-800 px-2 py-1 text-xs text-zinc-200 hover:bg-zinc-700"
-            >
-              New skill
-            </button>
-          </div>
-        ) : null}
-      </div>
-    </div>
-  );
-}
+  const retargetTabs = (scope: SkillScope, from: string, to: string) => {
+    if (!roots) return;
+    if (scope === "always") {
+      useEditor.getState().renameSkillFiles(roots.always, from, to);
+      return;
+    }
+    if (!project) return;
+    const fromPath = `${PROJECT_SKILLS_DIR}/${from}`;
+    const toPath = `${PROJECT_SKILLS_DIR}/${to}`;
+    useEditor.getState().renamePath(fromPath, toPath);
+    renameDocument(project, fromPath, toPath);
+  };
 
-function SkillSection({ id, title, empty, skills, onOpen }: { id: string; title: string; empty: string; skills: Skill[]; onOpen: (id: string) => void }) {
-  return (
-    <section id={id} className="pb-2">
-      <div id={`${id}-header`} className="flex h-6 items-center px-3">
-        <span id={`${id}-title`} className="text-[10px] font-semibold tracking-wide text-zinc-500 uppercase">
-          {title}
-        </span>
-      </div>
-      {skills.length === 0 && empty ? (
-        <p id={`${id}-empty`} className="px-3 py-1 text-xs text-zinc-600">
-          {empty}
-        </p>
-      ) : null}
-      {skills.map((skill) => (
-        <SkillRow key={skill.id} skill={skill} onOpen={() => onOpen(skill.id)} />
-      ))}
-    </section>
-  );
-}
+  const closeTabs = (scope: SkillScope, path: string) => {
+    if (!roots) return;
+    if (scope === "always") {
+      useEditor.getState().closeSkillFiles(roots.always, path);
+      return;
+    }
+    if (!project) return;
+    const full = `${PROJECT_SKILLS_DIR}/${path}`;
+    const state = useEditor.getState();
+    const ids = Object.values(state.tabs)
+      .filter((tab) => tab.kind === "file" && inside(tab.path, full))
+      .map((tab) => tab.id);
+    if (ids.length > 0) state.closeTabs(ids);
+    for (const doc of Object.keys(state.docs)) {
+      if (inside(doc, full)) disposeDocument(project, doc);
+    }
+  };
 
-function SkillRow({ skill, onOpen }: { skill: Skill; onOpen: () => void }) {
-  const label = skillLabel(skill);
-  const sent = skillIsSent(skill);
-  return (
-    <div
-      id={`skill-row-${skill.id}`}
-      title={skill.description.trim() || label}
-      onClick={onOpen}
-      className="flex w-full cursor-pointer items-start gap-2 px-3 py-1.5 text-left hover:bg-zinc-900/70"
-    >
-      <button
-        id={`skill-toggle-${skill.id}`}
-        type="button"
-        aria-pressed={skill.enabled}
-        aria-label={skill.enabled ? `Stop sending ${label}` : `Send ${label} to the agent`}
-        title={skill.enabled ? "Sent with each agent message" : "Not sent"}
-        onClick={(event) => {
-          event.stopPropagation();
-          useSkills.getState().update(skill.id, { enabled: !skill.enabled });
-        }}
-        className={cn("mt-0.5 flex size-3.5 shrink-0 items-center justify-center rounded border", skill.enabled ? "border-sky-500 bg-sky-600 text-white" : "border-zinc-600 text-transparent hover:border-zinc-400")}
-      >
-        <Check id={`skill-toggle-icon-${skill.id}`} size={10} strokeWidth={3} />
-      </button>
-      <span id={`skill-copy-${skill.id}`} className="min-w-0 flex-1">
-        <span id={`skill-name-${skill.id}`} className={cn("block truncate text-xs", sent ? "text-zinc-200" : "text-zinc-500")}>
-          {label}
-        </span>
-        {skill.description.trim() ? (
-          <span id={`skill-description-${skill.id}`} className="block truncate text-[11px] text-zinc-500">
-            {skill.description.trim()}
-          </span>
-        ) : null}
-      </span>
-    </div>
-  );
-}
+  const forget = (scope: SkillScope, path: string) => {
+    setExpanded((current) => new Set([...current].filter((key) => !inside(key, dirKey(scope, path)))));
+  };
 
-function fieldId(instance: string | undefined, id: string) {
-  return instance ? `${instance}-${id}` : id;
-}
+  const run = async (work: () => Promise<void>) => {
+    try {
+      await work();
+      setNotice(null);
+    } catch (caught) {
+      setNotice(messageOf(caught));
+    }
+  };
 
-function SkillEditor({
-  skill,
-  scope,
-  project,
-  instance,
-  focusName,
-  onFocused,
-  onBack,
-  onRemove,
-}: {
-  skill: Skill;
-  scope: SkillScope;
-  project: string | null;
-  instance?: string;
-  focusName: boolean;
-  onFocused: () => void;
-  onBack: () => void;
-  onRemove: () => void;
-}) {
-  const nameRef = useRef<HTMLInputElement>(null);
-  const onFocusedRef = useRef(onFocused);
-  const [confirming, setConfirming] = useState(false);
-  const [scopeNotice, setScopeNotice] = useState<string | null>(null);
-  const sent = skillIsSent(skill);
-  const label = skillLabel(skill);
-  onFocusedRef.current = onFocused;
-
-  useEffect(() => {
-    setConfirming(false);
-    setScopeNotice(null);
-  }, [skill.id]);
-
-  useEffect(() => {
-    if (!focusName) return;
-    nameRef.current?.focus();
-    onFocusedRef.current();
-  }, [focusName]);
-
-  const update = (patch: { name?: string; description?: string; body?: string; enabled?: boolean; scope?: SkillScope }) => {
-    setConfirming(false);
-    if (patch.scope && patch.scope !== scope) {
-      const state = useSkills.getState();
-      const destination = patch.scope === "always" ? state.always : state.projectSkills;
-      if (destination.length >= SKILL_LIMITS.count) {
-        setScopeNotice(`That list holds ${SKILL_LIMITS.count} skills. Remove one there first.`);
+  const submit = async () => {
+    const current = draftRef.current;
+    if (!current) return;
+    draftRef.current = null;
+    setDraft(null);
+    const value = current.value.trim();
+    if (!value) return;
+    if (current.mode !== "skill") {
+      const problem = nameError(value);
+      if (problem) {
+        setNotice(problem);
         return;
       }
     }
-    setScopeNotice(null);
-    useSkills.getState().update(skill.id, patch);
+    await run(async () => {
+      if (current.mode === "skill") {
+        const folder = await createSkill(current.scope, value);
+        expand(current.scope, folder);
+        openFile(current.scope, `${folder}/${SKILL_FILE}`, false);
+        return;
+      }
+      if (current.mode === "file" || current.mode === "folder") {
+        const relative = joinRel(current.parent, value);
+        if (current.mode === "file") {
+          const target = locate(current.scope, relative);
+          await createFile(target.base, target.path);
+        } else {
+          await createSkillFolder(current.scope, relative);
+        }
+        expand(current.scope, current.parent);
+        await refresh();
+        if (current.mode === "file") openFile(current.scope, relative, false);
+        return;
+      }
+      if (current.mode !== "rename") return;
+      const to = joinRel(dirName(current.target), value);
+      if (to === current.target) return;
+      const from = locate(current.scope, current.target);
+      await renameProjectPath(from.base, from.path, locate(current.scope, to).path);
+      retargetTabs(current.scope, current.target, to);
+      forget(current.scope, current.target);
+      if (isTopLevel(current.target)) useSkills.getState().carryDisabled(skillKey(project, current.scope, current.target), skillKey(project, current.scope, to));
+      await refresh();
+    });
   };
 
-  return (
-    <div id="skills-editor" className="flex min-h-0 flex-1 flex-col">
-      <div id="skills-editor-header" className="flex h-8 shrink-0 items-center gap-1 px-2">
-        <button
-          id="skills-back"
-          type="button"
-          aria-label="Back to skills"
-          title="Back to skills"
-          onClick={onBack}
-          className="flex size-6 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
-        >
-          <ChevronLeft id="skills-back-icon" size={15} />
-        </button>
-        <span id="skills-editor-title" className="min-w-0 flex-1 truncate text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">
-          {label}
-        </span>
+  const editSkill = async (skill: Skill) => {
+    const relative = `${skill.folder}/${SKILL_FILE}`;
+    if (!skill.hasSkillFile) {
+      await run(async () => {
+        const target = locate(skill.scope, relative);
+        await writeTextFile({ project: target.base, path: target.path, text: newSkillMarkdown(skill.folder), encoding: "utf-8", eol: "lf", expectedMtimeMs: null });
+        await refresh();
+      });
+    }
+    openFile(skill.scope, relative, false);
+  };
+
+  const confirmDelete = async () => {
+    const current = pending;
+    setPending(null);
+    if (!current) return;
+    await run(async () => {
+      closeTabs(current.scope, current.path);
+      const target = locate(current.scope, current.path);
+      await deleteProjectPath(target.base, target.path);
+      forget(current.scope, current.path);
+      await refresh();
+    });
+  };
+
+  const drop = async (moving: Drag, target: DropTarget) => {
+    await run(async () => {
+      if (moving.scope !== target.scope) {
+        closeTabs(moving.scope, moving.path);
+        await moveSkill(project, moving.scope, moving.path, target.scope);
+        useSkills.getState().carryDisabled(skillKey(project, moving.scope, moving.path), skillKey(project, target.scope, moving.path));
+        forget(moving.scope, moving.path);
+      } else {
+        const to = joinRel(target.dir, fileName(moving.path));
+        const from = locate(moving.scope, moving.path);
+        await renameProjectPath(from.base, from.path, locate(moving.scope, to).path);
+        retargetTabs(moving.scope, moving.path, to);
+        forget(moving.scope, moving.path);
+        expand(moving.scope, target.dir);
+      }
+      await refresh();
+    });
+  };
+
+  const startDrag = (event: ReactPointerEvent<HTMLElement>, scope: SkillScope, path: string, folder: boolean) => {
+    if (event.button !== 0 || (event.target as HTMLElement).closest("button, input")) return;
+    endDrag.current?.();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    let started = false;
+    let current: Drag = { scope, path, folder, target: null };
+
+    const onMove = (move: PointerEvent) => {
+      if (!started) {
+        if (Math.hypot(move.clientX - startX, move.clientY - startY) < DRAG_THRESHOLD) return;
+        started = true;
+      }
+      current = { ...current, target: dropFor(current, targetAt(move.clientX, move.clientY)) };
+      setDrag(current);
+    };
+    const finish = (commit: boolean) => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("keydown", onKey);
+      endDrag.current = null;
+      if (!started) return;
+      suppressClick.current = true;
+      window.setTimeout(() => {
+        suppressClick.current = false;
+      }, 0);
+      setDrag(null);
+      if (commit && current.target) void drop(current, current.target);
+    };
+    const onUp = () => finish(true);
+    const onCancel = () => finish(false);
+    const onKey = (key: KeyboardEvent) => {
+      if (key.key === "Escape") finish(false);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("keydown", onKey);
+    endDrag.current = () => finish(false);
+  };
+
+  const isDropTarget = (scope: SkillScope, dir: string) => drag?.target?.scope === scope && drag.target.dir === dir;
+
+  const openMenu = (event: ReactMouseEvent<HTMLElement>, target: MenuTarget) => {
+    if ((event.target as HTMLElement).closest("input")) return;
+    event.preventDefault();
+    event.stopPropagation();
+    endDrag.current?.();
+    setMenu({ ...target, x: event.clientX, y: event.clientY });
+  };
+
+  const menuOn = (target: MenuTarget) => {
+    if (!menu || menu.kind !== target.kind) return false;
+    if (menu.kind === "skill" && target.kind === "skill") return menu.id === target.id;
+    if (menu.kind === "entry" && target.kind === "entry") return menu.scope === target.scope && menu.path === target.path;
+    return menu.kind === "section" && target.kind === "section" && menu.scope === target.scope;
+  };
+
+  const pick = (work: () => void) => () => {
+    setMenu(null);
+    work();
+  };
+
+  const rootOf = (scope: SkillScope) => (scope === "always" ? roots?.always : roots?.project) ?? null;
+
+  const fullPath = (scope: SkillScope, relative: string) => {
+    const root = rootOf(scope);
+    return root ? joinPath(root, relative) : null;
+  };
+
+  const copyText = (text: string) => void run(() => navigator.clipboard.writeText(text));
+
+  const reveal = (path: string) => void run(() => revealInExplorer(path));
+
+  const projectFile = (relative: string) => `${PROJECT_SKILLS_DIR}/${relative}`;
+
+  const openToSide = (relative: string) => {
+    const path = projectFile(relative);
+    const state = useEditor.getState();
+    if (state.groups.length < 2) {
+      state.openFile(path);
+      state.splitRight();
+      return;
+    }
+    const other = state.groups.find((group) => group.id !== state.activeGroup);
+    state.openFile(path, { group: other?.id });
+  };
+
+  const addToAgent = (relative: string) => attachToAgent({ path: projectFile(relative), startLine: null, endLine: null, text: null, language: "" });
+
+  const startNew = (mode: "file" | "folder", scope: SkillScope, parent: string) => {
+    expand(scope, parent);
+    setDraft({ mode, scope, parent, value: "" });
+  };
+
+  const moveTo = (skill: Skill, scope: SkillScope) => void drop({ scope: skill.scope, path: skill.folder, folder: true, target: null }, { scope, dir: "" });
+
+  const renderMenu = () => {
+    if (!menu) return null;
+    const common = { label: "Skill actions", x: menu.x, y: menu.y, onClose: closeMenu, scrollParentId: sid("skills-list") };
+
+    if (menu.kind === "section") {
+      const { scope } = menu;
+      const root = rootOf(scope);
+      const empty = !skills.some((skill) => skill.scope === scope);
+      return (
+        <ContextMenu id={sid("skills-menu")} {...common}>
+          <ContextMenuItem id={sid("skills-menu-new-skill")} icon={<Plus />} label="New skill…" disabled={!roots} onClick={pick(() => setDraft({ mode: "skill", scope, value: "" }))} />
+          <ContextMenuItem id={sid("skills-menu-reload")} icon={<RefreshCw />} label="Reload skills" onClick={pick(() => void refresh())} />
+          <ContextMenuSeparator id={sid("skills-menu-separator-1")} />
+          <ContextMenuItem
+            id={sid("skills-menu-reveal-root")}
+            icon={<ExternalLink />}
+            label="Reveal skills folder"
+            title={empty ? "The folder is created with the first skill." : (root ?? undefined)}
+            disabled={!root || empty}
+            onClick={pick(() => root && reveal(root))}
+          />
+          <ContextMenuItem id={sid("skills-menu-copy-root")} icon={<Copy />} label="Copy folder path" disabled={!root} onClick={pick(() => root && copyText(root))} />
+        </ContextMenu>
+      );
+    }
+
+    if (menu.kind === "skill") {
+      const skill = skills.find((item) => item.id === menu.id);
+      if (!skill) return null;
+      const other: SkillScope = skill.scope === "project" ? "always" : "project";
+      const command = slashCommands(skillsCatalog()).find((item) => item.skillId === skill.id)?.id ?? null;
+      return (
+        <ContextMenu id={sid("skills-menu")} {...common}>
+          <ContextMenuItem id={sid("skills-menu-edit")} icon={<Pencil />} label={skill.hasSkillFile ? "Edit SKILL.md" : "Create SKILL.md"} onClick={pick(() => void editSkill(skill))} />
+          <ContextMenuItem
+            id={sid("skills-menu-toggle")}
+            icon={skill.enabled ? <ToggleLeft /> : <ToggleRight />}
+            label={skill.enabled ? "Stop listing for the agent" : "List for the agent"}
+            onClick={pick(() => useSkills.getState().setEnabled(skill, !skill.enabled))}
+          />
+          <ContextMenuItem
+            id={sid("skills-menu-copy-command")}
+            icon={<SquareSlash />}
+            label={command ? `Copy /${command}` : "Copy command"}
+            title={command ? "Paste it into the composer to send this skill with a message." : "A skill needs a valid SKILL.md and a name with letters or digits to get a command."}
+            disabled={!command}
+            onClick={pick(() => command && copyText(`/${command}`))}
+          />
+          {skill.scope === "project" && skill.hasSkillFile ? (
+            <ContextMenuItem id={sid("skills-menu-agent")} icon={<Sparkles />} label="Add SKILL.md to agent context" onClick={pick(() => addToAgent(`${skill.folder}/${SKILL_FILE}`))} />
+          ) : null}
+          <ContextMenuSeparator id={sid("skills-menu-separator-1")} />
+          <ContextMenuItem id={sid("skills-menu-new-file")} icon={<FilePlus />} label="New file…" onClick={pick(() => startNew("file", skill.scope, skill.folder))} />
+          <ContextMenuItem id={sid("skills-menu-new-folder")} icon={<FolderPlus />} label="New folder…" onClick={pick(() => startNew("folder", skill.scope, skill.folder))} />
+          <ContextMenuSeparator id={sid("skills-menu-separator-2")} />
+          <ContextMenuItem
+            id={sid("skills-menu-move")}
+            icon={<ArrowRightLeft />}
+            label={`Move to ${SCOPE_TITLE[other]}`}
+            title={other === "project" && !project ? "Open a project to move a skill into it." : undefined}
+            disabled={other === "project" && !project}
+            onClick={pick(() => moveTo(skill, other))}
+          />
+          <ContextMenuItem id={sid("skills-menu-reveal")} icon={<ExternalLink />} label="Reveal in file manager" onClick={pick(() => reveal(skill.path))} />
+          <ContextMenuItem id={sid("skills-menu-copy-path")} icon={<Copy />} label="Copy path" onClick={pick(() => copyText(skill.path))} />
+          <ContextMenuSeparator id={sid("skills-menu-separator-3")} />
+          <ContextMenuItem
+            id={sid("skills-menu-rename")}
+            icon={<TextCursorInput />}
+            label="Rename folder…"
+            onClick={pick(() => setDraft({ mode: "rename", scope: skill.scope, target: skill.folder, value: skill.folder }))}
+          />
+          <ContextMenuItem id={sid("skills-menu-delete")} icon={<Trash2 />} label="Delete skill" danger onClick={pick(() => setPending({ scope: skill.scope, path: skill.folder, folder: true }))} />
+        </ContextMenu>
+      );
+    }
+
+    const { scope, path, folder } = menu;
+    const absolute = fullPath(scope, path);
+    const relative = scope === "project" ? projectFile(path) : path;
+    return (
+      <ContextMenu id={sid("skills-menu")} {...common}>
+        {folder ? (
+          <>
+            <ContextMenuItem id={sid("skills-menu-new-file")} icon={<FilePlus />} label="New file…" onClick={pick(() => startNew("file", scope, path))} />
+            <ContextMenuItem id={sid("skills-menu-new-folder")} icon={<FolderPlus />} label="New folder…" onClick={pick(() => startNew("folder", scope, path))} />
+          </>
+        ) : (
+          <>
+            <ContextMenuItem id={sid("skills-menu-open")} icon={<FileText />} label="Open" onClick={pick(() => openFile(scope, path, false))} />
+            {scope === "project" ? (
+              <>
+                <ContextMenuItem id={sid("skills-menu-open-side")} icon={<Columns2 />} label="Open to the side" onClick={pick(() => openToSide(path))} />
+                <ContextMenuItem id={sid("skills-menu-agent")} icon={<Sparkles />} label="Add to agent context" onClick={pick(() => addToAgent(path))} />
+              </>
+            ) : null}
+          </>
+        )}
+        <ContextMenuSeparator id={sid("skills-menu-separator-1")} />
+        <ContextMenuItem id={sid("skills-menu-reveal")} icon={<ExternalLink />} label="Reveal in file manager" disabled={!absolute} onClick={pick(() => absolute && reveal(absolute))} />
+        <ContextMenuItem id={sid("skills-menu-copy-path")} icon={<Copy />} label="Copy path" disabled={!absolute} onClick={pick(() => absolute && copyText(absolute))} />
+        <ContextMenuItem
+          id={sid("skills-menu-copy-relative")}
+          icon={<Copy />}
+          label="Copy relative path"
+          title={scope === "project" ? "Relative to the project" : "Relative to the skills folder"}
+          onClick={pick(() => copyText(relative))}
+        />
+        <ContextMenuSeparator id={sid("skills-menu-separator-2")} />
+        <ContextMenuItem id={sid("skills-menu-rename")} icon={<TextCursorInput />} label="Rename…" onClick={pick(() => setDraft({ mode: "rename", scope, target: path, value: fileName(path) }))} />
+        <ContextMenuItem
+          id={sid("skills-menu-delete")}
+          icon={<Trash2 />}
+          label={folder ? "Delete folder" : "Delete file"}
+          danger
+          onClick={pick(() => setPending({ scope, path, folder }))}
+        />
+      </ContextMenu>
+    );
+  };
+
+  const nameInput = (id: string, depth: number, icon: ReactNode, placeholder: string) =>
+    draft ? (
+      <div id={sid(`${id}-row`)} className="flex items-center gap-1.5 py-0.5 pr-2" style={{ paddingLeft: 12 + depth * 12 }}>
+        {icon}
+        <input
+          id={sid(id)}
+          autoFocus
+          value={draft.value}
+          placeholder={placeholder}
+          onChange={(event) => setDraft({ ...draft, value: event.target.value })}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") void submit();
+            if (event.key === "Escape") setDraft(null);
+          }}
+          onBlur={() => void submit()}
+          className="h-6 min-w-0 flex-1 rounded border border-sky-600 bg-zinc-950 px-1.5 text-xs text-zinc-100 outline-none"
+        />
       </div>
-      <div id="skills-editor-body" className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-3 pb-3">
+    ) : null;
+
+  const renderEntries = (scope: SkillScope, dir: string, depth: number): ReactNode => {
+    const entries = children[dirKey(scope, dir)];
+    const creating = draft && (draft.mode === "file" || draft.mode === "folder") && draft.scope === scope && draft.parent === dir ? draft : null;
+    return (
+      <>
+        {creating
+          ? nameInput(
+              `skills-new-${scope}-${dir}`,
+              depth,
+              creating.mode === "folder" ? <Folder id={sid(`skills-new-icon-${scope}-${dir}`)} size={13} className="shrink-0 text-zinc-500" /> : <FileText id={sid(`skills-new-icon-${scope}-${dir}`)} size={13} className="shrink-0 text-zinc-500" />,
+              creating.mode === "folder" ? "Folder name" : "File name",
+            )
+          : null}
+        {entries === undefined ? (
+          <p id={sid(`skills-loading-${scope}-${dir}`)} className="py-0.5 text-[11px] text-zinc-600" style={{ paddingLeft: 12 + depth * 12 + 18 }}>
+            Loading…
+          </p>
+        ) : entries.length === 0 && !creating ? (
+          <p id={sid(`skills-empty-${scope}-${dir}`)} className="py-0.5 text-[11px] text-zinc-600" style={{ paddingLeft: 12 + depth * 12 + 18 }}>
+            Empty folder
+          </p>
+        ) : (
+          entries.map((entry) => (
+            <EntryRow
+              key={entry.relativePath}
+              sid={sid}
+              scope={scope}
+              entry={entry}
+              depth={depth}
+              open={expanded.has(dirKey(scope, entry.relativePath))}
+              dragging={drag?.scope === scope && drag.path === entry.relativePath}
+              dropHere={entry.kind === "folder" && isDropTarget(scope, entry.relativePath)}
+              active={menuOn({ kind: "entry", scope, path: entry.relativePath, folder: entry.kind === "folder" })}
+              onContextMenu={(event) => openMenu(event, { kind: "entry", scope, path: entry.relativePath, folder: entry.kind === "folder" })}
+              renaming={draft?.mode === "rename" && draft.scope === scope && draft.target === entry.relativePath ? draft.value : null}
+              onRenameChange={(value) => draft && setDraft({ ...draft, value })}
+              onRenameSubmit={() => void submit()}
+              onRenameCancel={() => setDraft(null)}
+              onToggle={() => toggle(scope, entry.relativePath)}
+              onOpen={(preview) => openFile(scope, entry.relativePath, preview)}
+              onNewFile={() => {
+                expand(scope, entry.relativePath);
+                setDraft({ mode: "file", scope, parent: entry.relativePath, value: "" });
+              }}
+              onNewFolder={() => {
+                expand(scope, entry.relativePath);
+                setDraft({ mode: "folder", scope, parent: entry.relativePath, value: "" });
+              }}
+              onRename={() => setDraft({ mode: "rename", scope, target: entry.relativePath, value: entry.name })}
+              onDelete={() => setPending({ scope, path: entry.relativePath, folder: entry.kind === "folder" })}
+              onPointerDown={(event) => startDrag(event, scope, entry.relativePath, entry.kind === "folder")}
+            >
+              {entry.kind === "folder" && expanded.has(dirKey(scope, entry.relativePath)) ? renderEntries(scope, entry.relativePath, depth + 1) : null}
+            </EntryRow>
+          ))
+        )}
+      </>
+    );
+  };
+
+  const renderSection = (scope: SkillScope) => {
+    const list = skills.filter((skill) => skill.scope === scope);
+    const root = scope === "always" ? roots?.always : roots?.project;
+    const creating = draft?.mode === "skill" && draft.scope === scope;
+    return (
+      <section
+        id={sid(`skills-${scope}`)}
+        data-skill-drop-scope={scope}
+        data-skill-drop-dir=""
+        onContextMenu={(event) => openMenu(event, { kind: "section", scope })}
+        className={cn("pb-2", isDropTarget(scope, "") && "bg-sky-500/10 ring-1 ring-sky-500/40 ring-inset")}
+      >
+        <div id={sid(`skills-${scope}-header`)} className={cn("group/section flex h-6 items-center gap-1 px-3", menuOn({ kind: "section", scope }) && "bg-zinc-800/70")}>
+          <span id={sid(`skills-${scope}-title`)} className="min-w-0 flex-1 truncate text-[10px] font-semibold tracking-wide text-zinc-500 uppercase" title={root ?? undefined}>
+            {SCOPE_TITLE[scope]}
+          </span>
+          <button
+            id={sid(`skills-${scope}-new`)}
+            type="button"
+            title={`New skill in ${root ?? SCOPE_TITLE[scope]}`}
+            aria-label={`New skill for ${SCOPE_TITLE[scope].toLowerCase()}`}
+            disabled={!roots}
+            onClick={() => setDraft({ mode: "skill", scope, value: "" })}
+            className={cn(actionClass, "disabled:opacity-40")}
+          >
+            <Plus id={sid(`skills-${scope}-new-icon`)} size={13} />
+          </button>
+        </div>
+        {root ? (
+          <p id={sid(`skills-${scope}-path`)} className="truncate px-3 pb-1 text-[10px] text-zinc-600" title={root}>
+            {root}
+          </p>
+        ) : null}
+        {creating ? nameInput(`skills-new-skill-${scope}`, 0, <Folder id={sid(`skills-new-skill-icon-${scope}`)} size={13} className="shrink-0 text-zinc-500" />, "Skill name, such as postgres-migrations") : null}
+        {list.length === 0 && !creating ? (
+          <p id={sid(`skills-${scope}-empty`)} className="px-3 py-1 text-xs text-zinc-600">
+            {scope === "project" ? "No skills in .ce-ade/skills yet." : "No skills in the settings folder yet."}
+          </p>
+        ) : null}
+        {list.map((skill) => (
+          <SkillFolderRow
+            key={skill.id}
+            sid={sid}
+            skill={skill}
+            open={expanded.has(dirKey(scope, skill.folder))}
+            dragging={drag?.scope === scope && drag.path === skill.folder}
+            dropHere={isDropTarget(scope, skill.folder)}
+            active={menuOn({ kind: "skill", id: skill.id })}
+            onContextMenu={(event) => openMenu(event, { kind: "skill", id: skill.id })}
+            renaming={draft?.mode === "rename" && draft.scope === scope && draft.target === skill.folder ? draft.value : null}
+            onRenameChange={(value) => draft && setDraft({ ...draft, value })}
+            onRenameSubmit={() => void submit()}
+            onRenameCancel={() => setDraft(null)}
+            onToggle={() => toggle(scope, skill.folder)}
+            onEdit={() => void editSkill(skill)}
+            onNewFile={() => {
+              expand(scope, skill.folder);
+              setDraft({ mode: "file", scope, parent: skill.folder, value: "" });
+            }}
+            onNewFolder={() => {
+              expand(scope, skill.folder);
+              setDraft({ mode: "folder", scope, parent: skill.folder, value: "" });
+            }}
+            onRename={() => setDraft({ mode: "rename", scope, target: skill.folder, value: skill.folder })}
+            onDelete={() => setPending({ scope, path: skill.folder, folder: true })}
+            onPointerDown={(event) => startDrag(event, scope, skill.folder, true)}
+          >
+            {expanded.has(dirKey(scope, skill.folder)) ? renderEntries(scope, skill.folder, 1) : null}
+          </SkillFolderRow>
+        ))}
+      </section>
+    );
+  };
+
+  const sent = skills.filter(skillIsSent).length;
+  const pendingSkill = pending && isTopLevel(pending.path);
+
+  return (
+    <div id={sid("skills-panel")} className="flex min-h-0 flex-1 flex-col select-none">
+      <div id={sid("skills-header")} className="flex h-8 shrink-0 items-center gap-1 px-3">
+        <span id={sid("skills-title")} className="min-w-0 flex-1 truncate text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">
+          Skills
+        </span>
         <button
-          id="skills-enabled"
+          id={sid("skills-new")}
+          type="button"
+          title={project ? "New skill for this project" : "New skill for every project"}
+          aria-label="New skill"
+          disabled={!roots}
+          onClick={() => setDraft({ mode: "skill", scope: project ? "project" : "always", value: "" })}
+          className={cn(actionClass, "size-6 disabled:opacity-40")}
+        >
+          <Plus id={sid("skills-new-icon")} size={14} />
+        </button>
+        <button id={sid("skills-refresh")} type="button" title="Reload skills from disk" aria-label="Reload skills" onClick={() => void refresh()} className={cn(actionClass, "size-6")}>
+          <RefreshCw id={sid("skills-refresh-icon")} size={13} className={cn(loading && "animate-spin")} />
+        </button>
+      </div>
+      {notice || loadError ? (
+        <p id={sid("skills-notice")} className="shrink-0 px-3 pb-2 text-xs text-amber-300">
+          {notice ?? loadError}
+        </p>
+      ) : null}
+      <p id={sid("skills-hint")} className="shrink-0 px-3 pb-2 text-[11px] leading-4 text-zinc-500">
+        {sent > 0
+          ? `${sent} ${sent === 1 ? "skill is" : "skills are"} listed for the agent. It reads a skill's files when the description fits.`
+          : "Each skill is a folder with a SKILL.md. Turn one on to list it for the agent."}
+      </p>
+      <div id={sid("skills-list")} className={cn("min-h-0 flex-1 overflow-y-auto pb-2", drag && "cursor-grabbing [&_*]:cursor-grabbing")}>
+        {project ? (
+          renderSection("project")
+        ) : (
+          <p id={sid("skills-no-project")} className="px-3 pb-3 text-xs text-zinc-500">
+            Open a project to keep skills in its .ce-ade/skills folder.
+          </p>
+        )}
+        {renderSection("always")}
+      </div>
+      {renderMenu()}
+      <ActionConfirmDialog
+        id={sid("skills-delete-dialog")}
+        title={pendingSkill ? "Delete skill" : pending?.folder ? "Delete folder" : "Delete file"}
+        copy={
+          pending
+            ? pendingSkill
+              ? `Move the "${pending.path}" skill and all of its files to the Recycle Bin?`
+              : `Move ${pending.path} ${pending.folder ? "and everything in it " : ""}to the Recycle Bin?`
+            : ""
+        }
+        confirmLabel="Delete"
+        confirmTone="destructive"
+        open={pending !== null}
+        onClose={() => setPending(null)}
+        onConfirm={() => void confirmDelete()}
+      />
+    </div>
+  );
+}
+
+type RowActions = {
+  sid: (id: string) => string;
+  open: boolean;
+  dragging: boolean;
+  dropHere: boolean;
+  /** Its context menu is open. */
+  active: boolean;
+  renaming: string | null;
+  onRenameChange: (value: string) => void;
+  onRenameSubmit: () => void;
+  onRenameCancel: () => void;
+  onToggle: () => void;
+  onNewFile: () => void;
+  onNewFolder: () => void;
+  onRename: () => void;
+  onDelete: () => void;
+  onPointerDown: (event: ReactPointerEvent<HTMLElement>) => void;
+  onContextMenu: (event: ReactMouseEvent<HTMLElement>) => void;
+  children: ReactNode;
+};
+
+function RenameInput({ id, value, onChange, onSubmit, onCancel }: { id: string; value: string; onChange: (value: string) => void; onSubmit: () => void; onCancel: () => void }) {
+  return (
+    <input
+      id={id}
+      autoFocus
+      value={value}
+      onClick={(event) => event.stopPropagation()}
+      onChange={(event) => onChange(event.target.value)}
+      onFocus={(event) => {
+        const dot = event.target.value.lastIndexOf(".");
+        event.target.setSelectionRange(0, dot > 0 ? dot : event.target.value.length);
+      }}
+      onKeyDown={(event) => {
+        event.stopPropagation();
+        if (event.key === "Enter") onSubmit();
+        if (event.key === "Escape") onCancel();
+      }}
+      onBlur={onSubmit}
+      className="h-5 min-w-0 flex-1 rounded border border-sky-600 bg-zinc-950 px-1 text-xs text-zinc-100 outline-none"
+    />
+  );
+}
+
+function RowButton({ id, label, onClick, children, danger }: { id: string; label: string; onClick: () => void; children: ReactNode; danger?: boolean }) {
+  return (
+    <button
+      id={id}
+      type="button"
+      title={label}
+      aria-label={label}
+      onClick={(event) => {
+        event.stopPropagation();
+        onClick();
+      }}
+      className={cn(actionClass, danger && "hover:text-red-300")}
+    >
+      {children}
+    </button>
+  );
+}
+
+function SkillFolderRow({ skill, onEdit, ...row }: RowActions & { skill: Skill; onEdit: () => void }) {
+  const { sid } = row;
+  const key = `${skill.scope}-${skill.folder}`;
+  const label = skill.name.trim() || skill.folder;
+  const sent = skillIsSent(skill);
+  const detail = skill.error ?? skill.description;
+  return (
+    <div id={sid(`skill-${key}`)}>
+      <div
+        id={sid(`skill-row-${key}`)}
+        data-skill-drop-scope={skill.scope}
+        data-skill-drop-dir={skill.folder}
+        title={skill.path}
+        onClick={row.onToggle}
+        onPointerDown={row.onPointerDown}
+        onContextMenu={row.onContextMenu}
+        className={cn(
+          "group flex w-full cursor-pointer items-start gap-1.5 py-1 pr-2 pl-1.5 hover:bg-zinc-900/70",
+          row.active && "bg-zinc-800/70",
+          row.dragging && "opacity-40",
+          row.dropHere && "bg-sky-500/15 ring-1 ring-sky-500/50 ring-inset",
+        )}
+      >
+        <ChevronRight id={sid(`skill-chevron-${key}`)} size={13} className={cn("mt-0.5 shrink-0 text-zinc-500 transition-transform", row.open && "rotate-90")} />
+        <button
+          id={sid(`skill-toggle-${key}`)}
           type="button"
           aria-pressed={skill.enabled}
-          onClick={() => update({ enabled: !skill.enabled })}
-          className="flex items-center gap-2 self-start rounded py-0.5 text-xs text-zinc-300 hover:text-zinc-100"
-        >
-          <span
-            id="skills-enabled-box"
-            className={cn("flex size-3.5 items-center justify-center rounded border", skill.enabled ? "border-sky-500 bg-sky-600 text-white" : "border-zinc-600 text-transparent")}
-          >
-            <Check id="skills-enabled-icon" size={10} strokeWidth={3} />
-          </span>
-          <span id="skills-enabled-label">{sent ? "Sent with each message" : skill.enabled ? "Add text to send this" : "Not sent"}</span>
-        </button>
-        <label id={fieldId(instance, "skills-name-label")} htmlFor={fieldId(instance, "skills-name")} className="flex flex-col gap-1 text-[10px] font-semibold tracking-wide text-zinc-500 uppercase">
-          Name
-          <input
-            id={fieldId(instance, "skills-name")}
-            ref={nameRef}
-            value={skill.name}
-            maxLength={SKILL_LIMITS.name}
-            placeholder="Commit style"
-            onChange={(event) => update({ name: event.target.value })}
-            className={fieldClass}
-          />
-        </label>
-        <label id={fieldId(instance, "skills-description-label")} htmlFor={fieldId(instance, "skills-description")} className="flex flex-col gap-1 text-[10px] font-semibold tracking-wide text-zinc-500 uppercase">
-          When to use it
-          <input
-            id={fieldId(instance, "skills-description")}
-            value={skill.description}
-            maxLength={SKILL_LIMITS.description}
-            placeholder="Writing commit messages in this repo"
-            onChange={(event) => update({ description: event.target.value })}
-            className={fieldClass}
-          />
-        </label>
-        <label id={fieldId(instance, "skills-body-label")} htmlFor={fieldId(instance, "skills-body")} className="flex min-h-40 flex-1 flex-col gap-1 text-[10px] font-semibold tracking-wide text-zinc-500 uppercase">
-          Information
-          <textarea
-            id={fieldId(instance, "skills-body")}
-            value={skill.body}
-            maxLength={SKILL_LIMITS.body}
-            placeholder="Instructions, facts, and conventions the agent should follow."
-            onChange={(event) => update({ body: event.target.value })}
-            className={cn(fieldClass, "min-h-32 flex-1 resize-none leading-5")}
-          />
-        </label>
-        <div id="skills-scope" className="flex flex-col gap-1">
-          <span id="skills-scope-label" className="text-[10px] font-semibold tracking-wide text-zinc-500 uppercase">
-            Where it applies
-          </span>
-          <div id="skills-scope-choices" className="flex overflow-hidden rounded border border-zinc-800">
-            <button
-              id="skills-scope-project"
-              type="button"
-              aria-pressed={scope === "project"}
-              disabled={!project}
-              title={project ? "Send only while this project is open" : "Open a project to keep a skill with it"}
-              onClick={() => update({ scope: "project" })}
-              className={cn("h-7 flex-1 text-[11px]", scope === "project" ? "bg-zinc-800 text-zinc-100" : "text-zinc-400 hover:bg-zinc-900", !project && "cursor-not-allowed opacity-40")}
-            >
-              This project
-            </button>
-            <button
-              id="skills-scope-always"
-              type="button"
-              aria-pressed={scope === "always"}
-              title="Send in every project on this computer"
-              onClick={() => update({ scope: "always" })}
-              className={cn("h-7 flex-1 border-l border-zinc-800 text-[11px]", scope === "always" ? "bg-zinc-800 text-zinc-100" : "text-zinc-400 hover:bg-zinc-900")}
-            >
-              Every project
-            </button>
-          </div>
-          <p id="skills-scope-hint" className={cn("text-[11px] leading-4", scopeNotice ? "text-amber-300" : "text-zinc-500")}>
-            {scopeNotice ?? (scope === "always" ? "Included for every project on this computer." : "Included only while this project is open.")}
-          </p>
-        </div>
-        <button
-          id="skills-delete"
-          type="button"
-          onClick={() => {
-            if (!confirming) {
-              setConfirming(true);
-              return;
-            }
-            onRemove();
+          aria-label={skill.enabled ? `Stop listing ${label} for the agent` : `List ${label} for the agent`}
+          title={skill.enabled ? "Listed for the agent with each message" : "Not listed for the agent"}
+          onClick={(event) => {
+            event.stopPropagation();
+            useSkills.getState().setEnabled(skill, !skill.enabled);
           }}
-          className="mt-1 flex h-7 items-center gap-1.5 self-start rounded px-1 text-xs text-zinc-500 hover:bg-zinc-900 hover:text-red-300"
+          className={cn(
+            "mt-0.5 flex size-3.5 shrink-0 items-center justify-center rounded border",
+            skill.enabled ? "border-sky-500 bg-sky-600 text-white" : "border-zinc-600 text-transparent hover:border-zinc-400",
+          )}
         >
-          <Trash2 id="skills-delete-icon" size={12} />
-          <span id="skills-delete-label">{confirming ? "Delete this skill?" : "Delete skill"}</span>
+          <Check id={sid(`skill-toggle-icon-${key}`)} size={10} strokeWidth={3} />
         </button>
+        <span id={sid(`skill-copy-${key}`)} className="min-w-0 flex-1">
+          {row.renaming !== null ? (
+            <RenameInput id={sid(`skill-rename-${key}`)} value={row.renaming} onChange={row.onRenameChange} onSubmit={row.onRenameSubmit} onCancel={row.onRenameCancel} />
+          ) : (
+            <span id={sid(`skill-name-${key}`)} className={cn("block truncate text-xs", sent ? "text-zinc-200" : "text-zinc-500")}>
+              {label}
+              {label !== skill.folder ? <span id={sid(`skill-folder-${key}`)} className="ml-1.5 text-[10px] text-zinc-600">{skill.folder}</span> : null}
+            </span>
+          )}
+          {detail ? (
+            <span id={sid(`skill-description-${key}`)} className={cn("block truncate text-[11px]", skill.error ? "text-amber-300/80" : "text-zinc-500")} title={detail}>
+              {detail}
+            </span>
+          ) : null}
+        </span>
+        <span id={sid(`skill-actions-${key}`)} className="flex shrink-0 items-center gap-0.5 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100">
+          <RowButton id={sid(`skill-edit-${key}`)} label={skill.hasSkillFile ? "Edit SKILL.md" : "Create SKILL.md"} onClick={onEdit}>
+            <Pencil id={sid(`skill-edit-icon-${key}`)} size={12} />
+          </RowButton>
+          <RowButton id={sid(`skill-new-file-${key}`)} label="New file" onClick={row.onNewFile}>
+            <FilePlus id={sid(`skill-new-file-icon-${key}`)} size={12} />
+          </RowButton>
+          <RowButton id={sid(`skill-new-folder-${key}`)} label="New folder" onClick={row.onNewFolder}>
+            <FolderPlus id={sid(`skill-new-folder-icon-${key}`)} size={12} />
+          </RowButton>
+          <RowButton id={sid(`skill-rename-button-${key}`)} label="Rename folder" onClick={row.onRename}>
+            <TextCursorInput id={sid(`skill-rename-icon-${key}`)} size={12} />
+          </RowButton>
+          <RowButton id={sid(`skill-delete-${key}`)} label="Delete skill" onClick={row.onDelete} danger>
+            <Trash2 id={sid(`skill-delete-icon-${key}`)} size={12} />
+          </RowButton>
+        </span>
       </div>
+      {row.children}
+    </div>
+  );
+}
+
+function EntryRow({ scope, entry, depth, onOpen, ...row }: RowActions & { scope: SkillScope; entry: DirEntry; depth: number; onOpen: (preview: boolean) => void }) {
+  const { sid } = row;
+  const key = `${scope}-${entry.relativePath}`;
+  const folder = entry.kind === "folder";
+  const Icon = folder ? (row.open ? FolderOpen : Folder) : FileText;
+  return (
+    <div id={sid(`skill-entry-${key}`)}>
+      <div
+        id={sid(`skill-entry-row-${key}`)}
+        data-skill-drop-scope={scope}
+        data-skill-drop-dir={folder ? entry.relativePath : dirName(entry.relativePath)}
+        onClick={() => (folder ? row.onToggle() : onOpen(true))}
+        onDoubleClick={() => {
+          if (!folder) onOpen(false);
+        }}
+        onPointerDown={row.onPointerDown}
+        onContextMenu={row.onContextMenu}
+        className={cn(
+          "group flex h-6 w-full cursor-pointer items-center gap-1.5 pr-2 hover:bg-zinc-900/70",
+          row.active && "bg-zinc-800/70",
+          row.dragging && "opacity-40",
+          row.dropHere && "bg-sky-500/15 ring-1 ring-sky-500/50 ring-inset",
+        )}
+        style={{ paddingLeft: 6 + depth * 12 }}
+      >
+        <ChevronRight id={sid(`skill-entry-chevron-${key}`)} size={13} className={cn("shrink-0 text-zinc-500 transition-transform", !folder && "invisible", row.open && "rotate-90")} />
+        <Icon id={sid(`skill-entry-icon-${key}`)} size={13} className={cn("shrink-0", folder ? "text-zinc-400" : entry.name === SKILL_FILE ? "text-sky-300" : "text-zinc-500")} />
+        {row.renaming !== null ? (
+          <RenameInput id={sid(`skill-entry-rename-${key}`)} value={row.renaming} onChange={row.onRenameChange} onSubmit={row.onRenameSubmit} onCancel={row.onRenameCancel} />
+        ) : (
+          <span id={sid(`skill-entry-name-${key}`)} className="min-w-0 flex-1 truncate text-xs text-zinc-300">
+            {entry.name}
+          </span>
+        )}
+        <span id={sid(`skill-entry-actions-${key}`)} className="flex shrink-0 items-center gap-0.5 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100">
+          {folder ? (
+            <>
+              <RowButton id={sid(`skill-entry-new-file-${key}`)} label="New file" onClick={row.onNewFile}>
+                <FilePlus id={sid(`skill-entry-new-file-icon-${key}`)} size={12} />
+              </RowButton>
+              <RowButton id={sid(`skill-entry-new-folder-${key}`)} label="New folder" onClick={row.onNewFolder}>
+                <FolderPlus id={sid(`skill-entry-new-folder-icon-${key}`)} size={12} />
+              </RowButton>
+            </>
+          ) : null}
+          <RowButton id={sid(`skill-entry-rename-button-${key}`)} label="Rename" onClick={row.onRename}>
+            <TextCursorInput id={sid(`skill-entry-rename-icon-${key}`)} size={12} />
+          </RowButton>
+          <RowButton id={sid(`skill-entry-delete-${key}`)} label={folder ? "Delete folder" : "Delete file"} onClick={row.onDelete} danger>
+            <Trash2 id={sid(`skill-entry-delete-icon-${key}`)} size={12} />
+          </RowButton>
+        </span>
+      </div>
+      {row.children}
     </div>
   );
 }

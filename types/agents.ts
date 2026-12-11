@@ -141,3 +141,93 @@ export type AcpUpdate =
     }
   | { sessionUpdate: "plan"; entries: AcpPlanEntry[] }
   | { sessionUpdate: string; [key: string]: unknown };
+
+/** Usage an adapter reports in `usage_update` or a prompt result. Adapters differ in key style, so every field is optional. */
+export interface AcpUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  totalTokens?: number;
+  thoughtTokens?: number;
+  cachedReadTokens?: number;
+  cachedWriteTokens?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+  total_tokens?: number;
+  thought_tokens?: number;
+  reasoning_tokens?: number;
+  cached_read_tokens?: number;
+  cache_read_input_tokens?: number;
+  cached_write_tokens?: number;
+  cache_creation_input_tokens?: number;
+  [key: string]: unknown;
+}
+
+/** Token counts for one turn or a sum of turns. `null` means the agent did not report that count. */
+export interface TokenUsage {
+  input: number | null;
+  output: number | null;
+  total: number | null;
+  thought: number | null;
+  cachedRead: number | null;
+  cachedWrite: number | null;
+}
+
+/** Context occupancy from the latest `usage_update`. Not a token total. */
+export interface ContextWindow {
+  used: number;
+  size: number;
+}
+
+export interface ChatCost {
+  amount: number;
+  currency: string;
+}
+
+/**
+ * Where a turn's information came from.
+ * `context` and `media` were attached by the user, `skill` was injected into the prompt,
+ * and the rest came from the agent's tool calls.
+ */
+export type ChatSourceKind = "context" | "media" | "read" | "edit" | "search" | "web" | "skill";
+
+export interface ChatSource {
+  kind: ChatSourceKind;
+  label: string;
+  /** Project-relative or absolute file path. */
+  path?: string;
+  url?: string;
+  line?: number;
+  /** Times this source was used. */
+  count: number;
+}
+
+export interface TurnStats {
+  turnId: string;
+  startedAt: number;
+  durationMs: number;
+  /** `null` while the turn runs. */
+  status: TurnStatus | null;
+  stopReason: string | null;
+  model: string | null;
+  thinking: string | null;
+  /** First 160 characters of the user's message. */
+  prompt: string;
+  usage: TokenUsage;
+  cost: ChatCost | null;
+  /** Tool calls by ACP tool kind. */
+  toolCalls: Record<string, number>;
+  permissionRequests: number;
+  sources: ChatSource[];
+}
+
+/** Saved stats for one chat. */
+export interface ChatStats {
+  version: 1;
+  agent: string;
+  session: string;
+  turns: TurnStats[];
+  context: ContextWindow | null;
+  /** Session cost from the latest `usage_update`. Adapters report it as a running total. */
+  cost: ChatCost | null;
+  updatedAt: number;
+}

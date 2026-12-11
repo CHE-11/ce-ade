@@ -68,6 +68,9 @@ export interface MentionHit {
   folder: boolean;
 }
 
+/** Which paths `@` mention search lists. */
+export type MentionKind = "all" | "files" | "folders";
+
 export interface SearchOptions {
   regex: boolean;
   caseSensitive: boolean;
@@ -123,6 +126,8 @@ export interface TerminalInfo {
   id: number;
   cwd: string;
   shell: string;
+  /** Windows build behind ConPTY. Null on other platforms. */
+  windowsBuild: number | null;
 }
 
 export interface TerminalChunk {
@@ -133,15 +138,50 @@ export interface TerminalChunk {
 
 export interface TerminalExit {
   id: number;
+  /** Exit code of the shell, when it could be read. */
+  code: number | null;
 }
 
-/** A shell task from `<project>/.ce-ade/tasks.yml`. */
+export interface TaskEnvVar {
+  name: string;
+  value: string;
+}
+
+/** VS Code `presentation` for a task. */
+export interface TaskPresentation {
+  /** Tasks with the same group share one split terminal. Empty for no group. */
+  group: string;
+  /** `always`, `silent` (only when the task fails), or `never`. */
+  reveal: "always" | "silent" | "never";
+  focus: boolean;
+  clear: boolean;
+  /** Close the terminal when the task exits with code 0. */
+  close: boolean;
+}
+
+/** A shell task from `<project>/.ce-ade/tasks.yml`. Keys follow VS Code `tasks.json`. */
 export interface ProjectTask {
   name: string;
+  /** Empty for a compound task that only runs `dependsOn`. */
   command: string;
   color: string;
-  /** Older tasks.yml files may set this. Every task is shown on the status bar. */
+  /** Shown on the status bar. True unless the file turns it off. */
   statusBar: boolean;
+  /** Task group kind such as `build` or `test`. Empty when ungrouped. */
+  group: string;
+  isDefault: boolean;
+  detail: string;
+  /** Hidden from the Tasks panel. It can still run as a dependency. */
+  hide: boolean;
+  /** Absolute working directory. */
+  cwd: string;
+  env: TaskEnvVar[];
+  dependsOn: string[];
+  dependsOrder: "parallel" | "sequence";
+  isBackground: boolean;
+  /** A background task counts as ready once its output matches this pattern. */
+  readyPattern: string;
+  presentation: TaskPresentation;
 }
 
 /** An MCP server declared in `<project>/.ce-ade/mcp.json`. Secrets stay on disk. */
@@ -158,10 +198,46 @@ export interface TaskRun {
   error: string | null;
 }
 
+/** `project` is `<project>/.ce-ade/skills`; `always` is `<settings folder>/skills`. */
+export type SkillScope = "project" | "always";
+
+export interface SkillRoots {
+  always: string;
+  /** Null when no project is open. The folder may not exist yet. */
+  project: string | null;
+}
+
+/** One skill folder. `name` and `description` come from its SKILL.md front matter. */
+export interface SkillEntry {
+  scope: SkillScope;
+  folder: string;
+  /** Absolute path of the skill folder. */
+  path: string;
+  name: string;
+  description: string;
+  hasSkillFile: boolean;
+  error: string | null;
+}
+
+export interface SkillListing {
+  roots: SkillRoots;
+  skills: SkillEntry[];
+}
+
+export interface SkillBody {
+  name: string;
+  description: string;
+  /** SKILL.md without its front matter. */
+  body: string;
+  path: string;
+}
+
 /** `.ce-ade` tasks and MCP for one project, plus tasks started in this session. */
 export interface ProjectAde {
   tasks: ProjectTask[];
   tasksError: string | null;
+  /** Problems with single tasks or keys. The rest of the file still loads. */
+  tasksWarnings: string[];
   tasksFile: boolean;
   mcp: ProjectMcp[];
   mcpError: string | null;

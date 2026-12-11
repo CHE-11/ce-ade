@@ -1,4 +1,4 @@
-import { FilePen, Play, RefreshCw, Square } from "lucide-react";
+import { ChevronDown, ChevronRight, FilePen, Play, RefreshCw, Square } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
 import type { ProjectTask } from "../../../../types/workbench";
 import { cn } from "../../lib/cn";
@@ -10,12 +10,16 @@ import { projectKey } from "../../lib/paths";
 import { writeTextFile } from "../../lib/workbench-client";
 
 const TASKS_TEMPLATE = `# Each task is a name, a shell command, and a color.
-# Every task is shown on the status bar.
+# Keys follow VS Code tasks.json: dependsOn, dependsOrder, group, detail, hide,
+# isBackground, readyPattern, options (cwd, env), and presentation (group, reveal, close).
+# Tasks with the same presentation.group open side by side in one split terminal.
+# Set showInStatusBar: false to keep a task off the status bar.
 # These tasks are exposed to the agent as the tasks MCP.
 
 "Dev":
   command: "pnpm dev"
   color: "#cef413"
+  group: build
 `;
 
 const NO_TASKS: ProjectTask[] = [];
@@ -39,7 +43,158 @@ function taskSlugs(names: string[]) {
   });
 }
 
-const TASK_TOOLS = ["list_tasks", "run_task", "stop_task", "task_status", "task_log"];
+function slugOf(name: string) {
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "task";
+}
+
+type TaskSection = {
+  /** Group kind, or empty for ungrouped tasks. */
+  kind: string;
+  tasks: ProjectTask[];
+};
+
+const KIND_ORDER = ["build", "test"];
+
+/** Visible tasks by group kind: build, test, other kinds by name, then ungrouped. File order within each. */
+function taskSections(tasks: ProjectTask[]): TaskSection[] {
+  const byKind = new Map<string, ProjectTask[]>();
+  for (const task of tasks) {
+    if (task.hide) continue;
+    const list = byKind.get(task.group) ?? [];
+    list.push(task);
+    byKind.set(task.group, list);
+  }
+  const rank = (kind: string) => {
+    if (!kind) return KIND_ORDER.length + 1;
+    const index = KIND_ORDER.indexOf(kind);
+    return index >= 0 ? index : KIND_ORDER.length;
+  };
+  return [...byKind.entries()]
+    .sort(([left], [right]) => rank(left) - rank(right) || left.localeCompare(right))
+    .map(([kind, list]) => ({ kind, tasks: list }));
+}
+
+function sectionTitle(kind: string) {
+  if (!kind) return "Other";
+  return kind.charAt(0).toUpperCase() + kind.slice(1);
+}
+
+function runFailure(run: TaskRunState | undefined) {
+  if (!run || run.running || run.stopped) return null;
+  if (run.exitCode != null && run.exitCode !== 0) return String(run.exitCode);
+  return run.error ? "!" : null;
+}
+
+type TaskRowProps = {
+  project: string;
+  task: ProjectTask;
+  slug: string;
+  runs: Record<string, TaskRunState>;
+  activeTerminal: string | undefined;
+  byName: Map<string, ProjectTask>;
+  slugByName: Map<string, string>;
+  onRunOrStop: (name: string, run: TaskRunState | undefined) => void;
+};
+
+function TaskRow({ project, task, slug, runs, activeTerminal, byName, slugByName, onRunOrStop }: TaskRowProps) {
+  const run = runs[taskRunKey(project, task.name)];
+  const running = Boolean(run?.running);
+  const active = Boolean(run?.terminalKey) && run?.terminalKey === activeTerminal;
+  const failure = runFailure(run);
+  const compound = task.dependsOn.length > 0;
+  const summary = compound
+    ? `Runs ${task.dependsOn.length} ${task.dependsOn.length === 1 ? "task" : "tasks"}${task.dependsOn.length > 1 ? ` in ${task.dependsOrder}` : ""}${task.command ? ", then its command" : ""}`
+    : "";
+  const title = [task.command || summary, task.detail, run?.error].filter(Boolean).join("\n");
+  return (
+    <div id={`task-item-${slug}`}>
+      <div
+        id={`task-row-${slug}`}
+        title={title}
+        onClick={() => useTasks.getState().show(project, task.name)}
+        className={cn("flex w-full cursor-pointer items-center gap-2 px-3 py-0.5 text-left text-xs", active ? "bg-zinc-900 text-zinc-100" : "text-zinc-300 hover:bg-zinc-900/70")}
+      >
+        <span id={`task-color-${slug}`} className={cn("size-2 shrink-0 rounded-full", running && "agent-pulse")} style={{ backgroundColor: task.color }} />
+        <span id={`task-text-${slug}`} className="flex min-w-0 flex-1 flex-col">
+          <span id={`task-name-${slug}`} className="flex min-w-0 items-center gap-1.5">
+            <span id={`task-label-${slug}`} className="min-w-0 truncate">
+              {task.name}
+            </span>
+            {task.isDefault ? (
+              <span id={`task-default-${slug}`} className="shrink-0 rounded bg-zinc-800 px-1 text-[9px] tracking-wide text-zinc-400 uppercase">
+                default
+              </span>
+            ) : null}
+          </span>
+          {task.detail || summary ? (
+            <span id={`task-detail-${slug}`} className="truncate text-[10px] text-zinc-500">
+              {task.detail || summary}
+            </span>
+          ) : null}
+        </span>
+        {failure ? (
+          <span id={`task-exit-${slug}`} className="shrink-0 text-[10px] text-red-400 tabular-nums">
+            {failure}
+          </span>
+        ) : null}
+        <button
+          id={`task-run-${slug}`}
+          type="button"
+          title={running ? "Stop" : compound ? "Run with its dependencies" : "Run in terminal"}
+          aria-label={running ? `Stop ${task.name}` : `Run ${task.name}`}
+          onClick={(event) => {
+            event.stopPropagation();
+            onRunOrStop(task.name, run);
+          }}
+          className="flex size-5 shrink-0 items-center justify-center rounded text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+        >
+          {running ? <Square id={`task-stop-icon-${slug}`} size={11} /> : <Play id={`task-play-icon-${slug}`} size={12} />}
+        </button>
+      </div>
+      {compound ? (
+        <ul id={`task-deps-${slug}`} className="ml-5 border-l border-zinc-800">
+          {task.dependsOn.map((name, index) => {
+            const dependency = byName.get(name);
+            const depSlug = `${slug}-${slugByName.get(name) ?? "task"}`;
+            const depRun = runs[taskRunKey(project, name)];
+            const depRunning = Boolean(depRun?.running);
+            const depFailure = runFailure(depRun);
+            return (
+              <li
+                id={`task-dep-${depSlug}`}
+                key={name}
+                title={dependency?.command || name}
+                onClick={() => useTasks.getState().show(project, name)}
+                className="flex cursor-pointer items-center gap-1.5 py-0.5 pr-3 pl-2 text-[11px] text-zinc-400 hover:bg-zinc-900/70 hover:text-zinc-200"
+              >
+                {task.dependsOrder === "sequence" ? (
+                  <span id={`task-dep-step-${depSlug}`} className="w-3 shrink-0 text-right text-[10px] text-zinc-600 tabular-nums">
+                    {index + 1}
+                  </span>
+                ) : null}
+                <span
+                  id={`task-dep-color-${depSlug}`}
+                  className={cn("size-1.5 shrink-0 rounded-full", depRunning && "agent-pulse", depRun?.ready && depRunning && "ring-1 ring-emerald-400/60")}
+                  style={{ backgroundColor: dependency?.color }}
+                />
+                <span id={`task-dep-name-${depSlug}`} className="min-w-0 flex-1 truncate">
+                  {name}
+                </span>
+                {depFailure ? (
+                  <span id={`task-dep-exit-${depSlug}`} className="shrink-0 text-[10px] text-red-400 tabular-nums">
+                    {depFailure}
+                  </span>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
+const TASK_TOOLS = ["list_tasks", "tasks_schema", "run_task", "stop_task", "task_status", "task_log"];
 
 function TasksMcp({ tasks, tasksError, tasksFile }: { tasks: ProjectTask[]; tasksError: string | null; tasksFile: boolean }) {
   const exposed = tasksFile && !tasksError && tasks.length > 0;
@@ -90,8 +245,24 @@ export function TasksPanel({ project }: Props) {
   const runs = useTasks((state) => state.runs);
   const activeTerminal = useTerminals((state) => state.active[key]);
   const [error, setError] = useState<string | null>(null);
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const tasks = ade?.tasks ?? NO_TASKS;
-  const slugs = useMemo(() => taskSlugs(tasks.map((task) => task.name)), [tasks]);
+  const slugByName = useMemo(() => {
+    const slugs = taskSlugs(tasks.map((task) => task.name));
+    return new Map(tasks.map((task, index) => [task.name, slugs[index] ?? "task"]));
+  }, [tasks]);
+  const byName = useMemo(() => new Map(tasks.map((task) => [task.name, task])), [tasks]);
+  const sections = useMemo(() => taskSections(tasks), [tasks]);
+  const showHeaders = sections.some((section) => section.kind);
+
+  const toggleSection = (kind: string) => {
+    setCollapsed((current) => {
+      const next = new Set(current);
+      if (next.has(kind)) next.delete(kind);
+      else next.add(kind);
+      return next;
+    });
+  };
 
   const reload = () => {
     setError(null);
@@ -188,6 +359,15 @@ export function TasksPanel({ project }: Props) {
           {ade.tasksError}
         </p>
       ) : null}
+      {ade.tasksWarnings.length > 0 ? (
+        <ul id="tasks-warnings" className="max-h-24 shrink-0 overflow-y-auto px-3 pb-2 text-xs text-amber-300/90">
+          {ade.tasksWarnings.map((warning, index) => (
+            <li id={`tasks-warning-${index}`} key={`${index}-${warning}`}>
+              {warning}
+            </li>
+          ))}
+        </ul>
+      ) : null}
 
       <TasksMcp tasks={tasks} tasksError={ade?.tasksError ?? null} tasksFile={Boolean(ade?.tasksFile)} />
 
@@ -212,42 +392,44 @@ export function TasksPanel({ project }: Props) {
                 No tasks in .ce-ade/tasks.yml.
               </p>
             ) : null}
-            {tasks.map((task, index) => {
-              const slug = slugs[index];
-              const run = runs[taskRunKey(project, task.name)];
-              const running = Boolean(run?.running);
-              const active = Boolean(run?.terminalKey) && run?.terminalKey === activeTerminal;
+            {sections.map((section) => {
+              const open = !collapsed.has(section.kind);
+              const sectionId = section.kind ? slugOf(section.kind) : "ungrouped";
               return (
-                <div
-                  id={`task-row-${slug}`}
-                  key={task.name}
-                  title={task.command}
-                  onClick={() => useTasks.getState().show(project, task.name)}
-                  className={cn("flex w-full cursor-pointer items-center gap-2 px-3 py-0.5 text-left text-xs", active ? "bg-zinc-900 text-zinc-100" : "text-zinc-300 hover:bg-zinc-900/70")}
-                >
-                  <span id={`task-color-${slug}`} className={cn("size-2 shrink-0 rounded-full", running && "agent-pulse")} style={{ backgroundColor: task.color }} />
-                  <span id={`task-name-${slug}`} className="min-w-0 flex-1 truncate">
-                    {task.name}
-                  </span>
-                  {run && !running && run.exitCode != null && run.exitCode !== 0 ? (
-                    <span id={`task-exit-${slug}`} className="shrink-0 text-[10px] text-red-400 tabular-nums">
-                      {run.exitCode}
-                    </span>
+                <section id={`tasks-section-${sectionId}`} key={section.kind || "-"}>
+                  {showHeaders ? (
+                    <button
+                      id={`tasks-section-toggle-${sectionId}`}
+                      type="button"
+                      aria-expanded={open}
+                      onClick={() => toggleSection(section.kind)}
+                      className="flex h-6 w-full items-center gap-1 px-2 text-[10px] font-semibold tracking-wide text-zinc-500 uppercase hover:text-zinc-300"
+                    >
+                      {open ? <ChevronDown id={`tasks-section-open-${sectionId}`} size={12} /> : <ChevronRight id={`tasks-section-closed-${sectionId}`} size={12} />}
+                      <span id={`tasks-section-title-${sectionId}`} className="min-w-0 flex-1 truncate text-left">
+                        {sectionTitle(section.kind)}
+                      </span>
+                      <span id={`tasks-section-count-${sectionId}`} className="tabular-nums">
+                        {section.tasks.length}
+                      </span>
+                    </button>
                   ) : null}
-                  <button
-                    id={`task-run-${slug}`}
-                    type="button"
-                    title={running ? "Stop" : "Run in terminal"}
-                    aria-label={running ? `Stop ${task.name}` : `Run ${task.name}`}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      runOrStop(task.name, run);
-                    }}
-                    className="flex size-5 items-center justify-center rounded text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-                  >
-                    {running ? <Square id={`task-stop-icon-${slug}`} size={11} /> : <Play id={`task-play-icon-${slug}`} size={12} />}
-                  </button>
-                </div>
+                  {open
+                    ? section.tasks.map((task) => (
+                        <TaskRow
+                          key={task.name}
+                          project={project}
+                          task={task}
+                          slug={slugByName.get(task.name) ?? "task"}
+                          runs={runs}
+                          activeTerminal={activeTerminal}
+                          byName={byName}
+                          slugByName={slugByName}
+                          onRunOrStop={runOrStop}
+                        />
+                      ))
+                    : null}
+                </section>
               );
             })}
           </div>

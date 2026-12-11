@@ -381,6 +381,7 @@ export function WorkbenchPage() {
     { id: "show-tasks", label: "Show Tasks", group: "View", disabled: !hasProject, run: () => useLayout.getState().toggleTool("tasks") },
     { id: "show-skills", label: "Show Skills", group: "View", keywords: "agent instructions knowledge context", run: () => useLayout.getState().toggleTool("skills") },
     { id: "show-history", label: "Show Agent History", group: "View", keywords: "chats sessions conversations", run: () => useLayout.getState().toggleTool("history") },
+    { id: "show-chat-stats", label: "Show Chat Stats", group: "View", keywords: "tokens usage cost context sources agent chat statistics", run: () => useLayout.getState().toggleTool("chatstats") },
     { id: "show-acpx-test", label: "Show ACPX Test", group: "View", keywords: "acpx terminal command error debug agent cli", run: () => useLayout.getState().toggleTool("acpx") },
     { id: "show-activity", label: "Show activity log", group: "View", run: () => useLayout.getState().toggleBottom("activity") },
     { id: "reveal-active", label: "Reveal active file in Explorer", group: "View", disabled: !hasTabs, run: () => {
@@ -559,7 +560,7 @@ export function WorkbenchPage() {
   });
 
   const zen = layout.zen;
-  const showsWithoutProject = (tool: typeof layout.left.active) => tool === "projects" || tool === "search" || tool === "skills" || tool === "history" || tool === "acpx";
+  const showsWithoutProject = (tool: typeof layout.left.active) => tool === "projects" || tool === "search" || tool === "skills" || tool === "history" || tool === "chatstats" || tool === "acpx";
   const showLeft = layout.left.open && layout.left.order.length > 0 && !zen && (hasProject || showsWithoutProject(layout.left.active));
   const showRight = layout.right.open && layout.right.order.length > 0 && !zen && (hasProject || showsWithoutProject(layout.right.active));
   const showBottom = layout.bottomOpen && !zen;

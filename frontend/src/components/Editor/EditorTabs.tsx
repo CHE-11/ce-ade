@@ -46,6 +46,10 @@ function TabIcon({ tab }: { tab: Tab }) {
       const Icon = TOOL_ICONS[tab.tool];
       return <Icon id={id} size={13} strokeWidth={1.75} className="shrink-0 text-zinc-300" />;
     }
+    case "skill": {
+      const Icon = TOOL_ICONS.skills;
+      return <Icon id={id} size={13} strokeWidth={1.75} className="shrink-0 text-amber-300" />;
+    }
   }
 }
 

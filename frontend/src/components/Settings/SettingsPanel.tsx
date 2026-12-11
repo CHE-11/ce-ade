@@ -1102,7 +1102,7 @@ export function SettingsPanel({
                     selected ? "bg-sky-600 text-white" : "bg-zinc-950 text-zinc-300 hover:bg-zinc-800",
                   )}
                 >
-                  <span id={`settings-tab-${item.id}-label`} className="truncate">
+                  <span id={`settings-tab-${item.id}-label`} className="truncate text-xs font-medium">
                     {item.label}
                   </span>
                 </button>

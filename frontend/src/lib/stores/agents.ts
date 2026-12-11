@@ -34,11 +34,13 @@ import {
 import { agentEnabled, defaultThinking } from "../agent-models";
 import { slashEffects } from "../agent-slash";
 import { workModeOf, type WorkModeId } from "../agent-work-modes";
-import { skillsCatalog, skillsForPrompt, skillsPrompt } from "./skills";
+import { invokedSkillsPrompt, skillsCatalog, skillsCatalogPrompt, skillsForPrompt } from "./skills";
 import { newId, projectKey, relativeTo, sameProject } from "../paths";
 import { alertAgentTurn } from "../agent-alerts";
 import { activityKey, outcomeOf, type AgentActivity, type TurnRecord } from "../agent-activity";
 import { requestSummary } from "../agent-summary";
+import { editedPaths } from "../chat-stats";
+import { useChatStats } from "./chat-stats";
 import { messageOf } from "../tree";
 import { readState, writeState } from "../workspace-state";
 import { useSettings } from "./settings";
@@ -108,7 +110,7 @@ type AgentStore = {
   changed: Record<string, number>;
   /** Turn status by project, agent, and chat. Kept when the open project changes. */
   activity: Record<string, TurnRecord>;
-  /** Bumps when a chat's request summary is saved, so the projects tree reloads that project. */
+  /** Bumps when a chat's request summary is saved or a turn ends, so the projects tree reloads that project. */
   summaryStamp: string;
   logs: Record<string, AgentLog[]>;
   setProject: (project: string | null) => void;
@@ -169,18 +171,6 @@ function textOf(content: AcpContent | undefined) {
   if (content.type === "resource_link" && typeof content.uri === "string") return `[${String(content.name ?? content.uri)}](${content.uri})`;
   if (content.type === "image") return "[image]";
   return "";
-}
-
-/** Paths a tool call wrote, from diff content and edit-kind locations. */
-function editedPaths(item: ToolItem) {
-  const paths = new Set<string>();
-  for (const content of item.content) {
-    if (content.type === "diff" && content.path) paths.add(content.path);
-  }
-  if (item.toolKind === "edit" || item.toolKind === "delete" || item.toolKind === "move") {
-    for (const location of item.locations) paths.add(location.path);
-  }
-  return [...paths];
 }
 
 function turnIdFor(states: Record<string, SessionState>, turnId: string) {
@@ -442,6 +432,16 @@ export const useAgents = create<AgentStore>((set, get) => {
       items: [...current.items, { kind: "user" as const, id: newId("user"), turnId: next.turnId, text: next.text, context: next.context, media: next.media, at: startedAt }].slice(-ITEM_LIMIT),
     }));
     remember(project, agentName, sessionName, { kind: "running", label: "Running", detail: null }, true);
+    const turnModel = settings.models[agentName]?.trim() || null;
+    useChatStats.getState().beginTurn(project, agentName, sessionName, {
+      turnId: next.turnId,
+      startedAt,
+      prompt: next.text,
+      model: turnModel,
+      thinking: state.thinking ?? defaultThinking(settings, agentName, settings.models[agentName] ?? ""),
+      context: next.context,
+      media: next.media,
+    });
     void (async () => {
       const kept: AgentContext[] = [];
       let dropped: string | null = null;
@@ -471,12 +471,13 @@ export const useAgents = create<AgentStore>((set, get) => {
           };
         });
       }
-      const slash = slashEffects(next.text, skillsCatalog(project));
+      const slash = slashEffects(next.text, skillsCatalog());
       const modeForTurn = workModeOf(slash.mode ?? next.workMode);
       const invoked = new Set(slash.skills.map((skill) => skill.id));
-      const standing = skillsForPrompt(project).filter((skill) => !invoked.has(skill.id));
-      const skills = [skillsPrompt(standing), skillsPrompt(slash.skills, "The user invoked these skills for this message. Follow them.")].filter(Boolean).join("\n\n");
+      const standing = skillsForPrompt().filter((skill) => !invoked.has(skill.id));
+      const skills = [skillsCatalogPrompt(standing), await invokedSkillsPrompt(project, slash.skills)].filter(Boolean).join("\n\n");
       const prompt = composePrompt(next.text, kept, modeForTurn.directive, skills);
+      useChatStats.getState().noteInputs(next.turnId, kept, keptMedia, [...standing, ...slash.skills].map((skill) => skill.name));
       const creating = pendingSession.get(key);
       if (creating) await creating;
       if (!get().states[key]) return;
@@ -526,7 +527,10 @@ export const useAgents = create<AgentStore>((set, get) => {
     if (result.recordId) summaryRecords.set(summaryKey(project, agent, session), result.recordId);
     const pendingSummary = summaryWanted.get(summaryKey(project, agent, session));
     if (pendingSummary) noteRequestSummary(project, agent, session, pendingSummary);
+    set({ summaryStamp: `${projectKey(project)}\0${Date.now()}` });
     const current = get().project;
+    const turnItems = current && sameProject(current, project) ? (get().states[key]?.items ?? null) : null;
+    useChatStats.getState().finishTurn(result, Date.now() - startedAt, turnItems);
     if (!current || !sameProject(current, project) || !get().states[key]) return;
     patchSession(key, (state) => ({
       running: state.running?.turnId === result.turnId ? null : state.running,
@@ -555,6 +559,7 @@ export const useAgents = create<AgentStore>((set, get) => {
       }
     }
     if (dropped) set({ activity });
+    useChatStats.getState().dropChats(project, agent, names);
     for (const name of names) {
       const id = summaryKey(project, agent, name);
       pendingSummaries.delete(id);
@@ -589,6 +594,7 @@ export const useAgents = create<AgentStore>((set, get) => {
     summaryStamp: "",
     setProject: (project) => {
       if (project === get().project) return;
+      useChatStats.getState().hydrate(project);
       if (!project) {
         for (const item of get().media) releasePreview(item.previewUrl);
         set({ project: null, sessions: [], states: {}, context: [], media: [], notice: null, changed: {}, logs: {}, workMode: "agent" });
@@ -906,9 +912,14 @@ export const useAgents = create<AgentStore>((set, get) => {
       const project = get().project;
       const changed = { ...get().changed };
       let touched = false;
+      const stats = useChatStats.getState();
+      const toolTurns = new Map<string, string>();
       for (const event of events) {
         const owner = turnIdFor(states, event.turnId);
         if (!owner) continue;
+        stats.applyEvent(event);
+        const updateKind = event.message.params?.update?.sessionUpdate;
+        if (updateKind === "tool_call" || updateKind === "tool_call_update" || event.message.method === "session/request_permission") toolTurns.set(event.turnId, owner.key);
         const items = applyUpdate(owner.items, event.turnId, event);
         if (items !== owner.items) {
           states[owner.key] = { ...owner, items: items.length > ITEM_LIMIT ? items.slice(-ITEM_LIMIT) : items };
@@ -929,6 +940,10 @@ export const useAgents = create<AgentStore>((set, get) => {
         }
       }
       set(touched ? { states, changed } : { states });
+      for (const [turnId, key] of toolTurns) {
+        const items = states[key]?.items;
+        if (items) stats.syncTools(turnId, items);
+      }
     },
     applyLogs: (logs) => {
       if (logs.length === 0) return;

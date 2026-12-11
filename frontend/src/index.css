@@ -628,6 +628,10 @@ textarea {
   inset: -3px 0;
 }
 
+.terminal-pane-active {
+  box-shadow: inset 0 1px 0 color-mix(in oklch, var(--app-sky-400) 60%, transparent);
+}
+
 .splitter:hover::after,
 .splitter:focus-visible::after {
   background: color-mix(in oklch, var(--app-sky-400) 70%, transparent);

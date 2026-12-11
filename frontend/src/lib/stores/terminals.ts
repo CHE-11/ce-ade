@@ -1,5 +1,9 @@
 import { create } from "zustand";
+import type { TaskEnvVar } from "../../../../types/workbench";
 import { fileName, newId, projectKey } from "../paths";
+
+/** Panes one split group can hold side by side. */
+export const MAX_SPLIT_PANES = 4;
 
 export type TerminalTab = {
   key: string;
@@ -14,12 +18,33 @@ export type TerminalTab = {
   command: string;
   /** Task name when this terminal was opened for a task. */
   task: string;
+  /** Split group. Tabs in the same group show side by side. A lone tab's group is its own key. */
+  group: string;
+  env: TaskEnvVar[];
+  /** The tab reports ready once its output matches this pattern. */
+  readyPattern: string;
+  ready: boolean;
+  exitCode: number | null;
+  /** Task color for the tab dot. Empty for a plain shell. */
+  color: string;
 };
 
 type TerminalOptions = {
   title?: string;
   command?: string;
   task?: string;
+  /** Join this split group, by name. Tabs with the same name in one project share a group. */
+  group?: string;
+  env?: TaskEnvVar[];
+  readyPattern?: string;
+  color?: string;
+  /** Leave the active tab alone. */
+  background?: boolean;
+};
+
+export type TerminalGroup = {
+  id: string;
+  tabs: TerminalTab[];
 };
 
 type TerminalStore = {
@@ -27,25 +52,82 @@ type TerminalStore = {
   active: Record<string, string>;
   focusNonce: number;
   clearNonce: Record<string, number>;
+  /** Pane widths per split group, as fractions in tab order. */
+  paneSizes: Record<string, number[]>;
   add: (project: string, cwd?: string, options?: TerminalOptions) => string;
+  /** Opens a new shell beside `key`, in the same split group. */
+  split: (key: string) => string | null;
+  /** Moves `key` out of its split group into a group of its own. */
+  unsplit: (key: string) => void;
+  resizePanes: (group: string, sizes: number[]) => void;
   remove: (key: string) => void;
   activate: (project: string, key: string) => void;
   opened: (key: string, id: number, shell: string) => void;
-  exited: (key: string) => void;
+  exited: (key: string, code?: number | null) => void;
+  ready: (key: string) => void;
   clear: (key: string) => void;
   focus: () => void;
 };
+
+export function namedGroup(owner: string, name: string) {
+  return `${owner}\ngroup:${name}`;
+}
+
+/** Split groups of one project's tabs, in the order their first tab appears. */
+export function terminalGroups(tabs: TerminalTab[]): TerminalGroup[] {
+  const groups: TerminalGroup[] = [];
+  const byId = new Map<string, TerminalGroup>();
+  for (const tab of tabs) {
+    let group = byId.get(tab.group);
+    if (!group) {
+      group = { id: tab.group, tabs: [] };
+      byId.set(tab.group, group);
+      groups.push(group);
+    }
+    group.tabs.push(tab);
+  }
+  return groups;
+}
+
+/** Fractions for `count` panes. Saved sizes are used only when they still fit the group. */
+export function paneFractions(saved: number[] | undefined, count: number) {
+  if (saved && saved.length === count && saved.every((size) => size > 0)) {
+    const total = saved.reduce((sum, size) => sum + size, 0);
+    return saved.map((size) => size / total);
+  }
+  return Array.from({ length: count }, () => 1 / count);
+}
+
+function lastIndexOfGroup(terminals: TerminalTab[], group: string) {
+  for (let index = terminals.length - 1; index >= 0; index -= 1) {
+    if (terminals[index]?.group === group) return index;
+  }
+  return -1;
+}
+
+function groupSize(terminals: TerminalTab[], group: string) {
+  return terminals.filter((item) => item.group === group).length;
+}
+
+function withoutSizes(sizes: Record<string, number[]>, ...groups: string[]) {
+  const next = { ...sizes };
+  for (const group of groups) delete next[group];
+  return next;
+}
 
 export const useTerminals = create<TerminalStore>((set, get) => ({
   terminals: [],
   active: {},
   focusNonce: 0,
   clearNonce: {},
+  paneSizes: {},
   add: (project, cwd, options) => {
     const owner = projectKey(project);
     const key = newId("term");
     const count = get().terminals.filter((terminal) => terminal.project === owner).length;
     const directory = cwd ?? project;
+    const wanted = options?.group ? namedGroup(owner, options.group) : "";
+    const group = wanted && groupSize(get().terminals, wanted) < MAX_SPLIT_PANES ? wanted : key;
     const terminal: TerminalTab = {
       key,
       project: owner,
@@ -56,28 +138,91 @@ export const useTerminals = create<TerminalStore>((set, get) => ({
       exited: false,
       command: options?.command ?? "",
       task: options?.task ?? "",
+      group,
+      env: options?.env ?? [],
+      readyPattern: options?.readyPattern ?? "",
+      ready: false,
+      exitCode: null,
+      color: options?.color ?? "",
     };
-    set({ terminals: [...get().terminals, terminal], active: { ...get().active, [owner]: key }, focusNonce: get().focusNonce + 1 });
+    const terminals = [...get().terminals];
+    const lastInGroup = lastIndexOfGroup(terminals, group);
+    if (lastInGroup >= 0) terminals.splice(lastInGroup + 1, 0, terminal);
+    else terminals.push(terminal);
+    const background = options?.background && get().active[owner];
+    set({
+      terminals,
+      active: background ? get().active : { ...get().active, [owner]: key },
+      focusNonce: background ? get().focusNonce : get().focusNonce + 1,
+      paneSizes: withoutSizes(get().paneSizes, group),
+    });
     return key;
   },
+  split: (key) => {
+    const source = get().terminals.find((item) => item.key === key);
+    if (!source || groupSize(get().terminals, source.group) >= MAX_SPLIT_PANES) return null;
+    const next = newId("term");
+    const terminal: TerminalTab = {
+      key: next,
+      project: source.project,
+      cwd: source.cwd,
+      title: fileName(source.cwd) || "Terminal",
+      shell: "",
+      id: 0,
+      exited: false,
+      command: "",
+      task: "",
+      group: source.group,
+      env: [],
+      readyPattern: "",
+      ready: false,
+      exitCode: null,
+      color: "",
+    };
+    const terminals = [...get().terminals];
+    const index = terminals.findIndex((item) => item.key === key);
+    terminals.splice(index + 1, 0, terminal);
+    set({
+      terminals,
+      active: { ...get().active, [source.project]: next },
+      focusNonce: get().focusNonce + 1,
+      paneSizes: withoutSizes(get().paneSizes, source.group),
+    });
+    return next;
+  },
+  unsplit: (key) => {
+    const source = get().terminals.find((item) => item.key === key);
+    if (!source || source.group === key || groupSize(get().terminals, source.group) < 2) return;
+    const terminals = get().terminals.filter((item) => item.key !== key);
+    const lastInGroup = lastIndexOfGroup(terminals, source.group);
+    terminals.splice(lastInGroup + 1, 0, { ...source, group: key });
+    set({ terminals, paneSizes: withoutSizes(get().paneSizes, source.group) });
+  },
+  resizePanes: (group, sizes) => set({ paneSizes: { ...get().paneSizes, [group]: sizes } }),
   remove: (key) => {
     const terminal = get().terminals.find((item) => item.key === key);
     if (!terminal) return;
     const terminals = get().terminals.filter((item) => item.key !== key);
     const active = { ...get().active };
     if (active[terminal.project] === key) {
-      const sibling = terminals.filter((item) => item.project === terminal.project).at(-1);
+      const groupmate = terminals.find((item) => item.group === terminal.group);
+      const sibling = groupmate ?? terminals.filter((item) => item.project === terminal.project).at(-1);
       if (sibling) active[terminal.project] = sibling.key;
       else delete active[terminal.project];
     }
-    set({ terminals, active });
+    set({ terminals, active, paneSizes: withoutSizes(get().paneSizes, terminal.group) });
   },
   activate: (project, key) => set({ active: { ...get().active, [projectKey(project)]: key }, focusNonce: get().focusNonce + 1 }),
   opened: (key, id, shell) =>
     set({
-      terminals: get().terminals.map((item) => (item.key === key ? { ...item, id, shell, exited: false } : item)),
+      terminals: get().terminals.map((item) => (item.key === key ? { ...item, id, shell, exited: false, exitCode: null } : item)),
     }),
-  exited: (key) => set({ terminals: get().terminals.map((item) => (item.key === key ? { ...item, exited: true } : item)) }),
+  exited: (key, code = null) =>
+    set({ terminals: get().terminals.map((item) => (item.key === key ? { ...item, exited: true, exitCode: code ?? item.exitCode } : item)) }),
+  ready: (key) => {
+    if (!get().terminals.some((item) => item.key === key && !item.ready)) return;
+    set({ terminals: get().terminals.map((item) => (item.key === key ? { ...item, ready: true } : item)) });
+  },
   clear: (key) => set({ clearNonce: { ...get().clearNonce, [key]: (get().clearNonce[key] ?? 0) + 1 } }),
   focus: () => set({ focusNonce: get().focusNonce + 1 }),
 }));

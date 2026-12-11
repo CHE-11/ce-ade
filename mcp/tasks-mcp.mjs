@@ -6,15 +6,69 @@ import { readFileSync } from "node:fs";
 const bridgePath = process.env.CE_ADE_TASKS_BRIDGE ?? "";
 const project = process.env.CE_ADE_PROJECT ?? "";
 
+const INSTRUCTIONS = `This project keeps ce-ade settings in a .ce-ade folder at the project root:
+- .ce-ade/tasks.yml: named shell tasks. These tools run, stop, and read them.
+- .ce-ade/mcp.json: MCP servers for this project, as { "mcpServers": { "<name>": { "command", "args", "env" } or { "url", "headers" } } }.
+- .ce-ade/rules.md and .ce-ade/rules/*.md: rules sent ahead of every prompt.
+To add or change a task, edit .ce-ade/tasks.yml yourself. Its keys follow VS Code tasks.json; call tasks_schema for the full reference before writing one. ce-ade reloads the file when it is saved. After editing, call list_tasks: its "warnings" list names keys or dependencies that were ignored, so fix those. The task tool list reaches a new agent session only, so added or renamed tasks can be run from the next session.`;
+
+const SCHEMA = `.ce-ade/tasks.yml is a YAML map. Each key is a task name (up to 40 tasks, names compared without case).
+The value is a command string, or a map with these keys (all optional except that a task needs command or dependsOn):
+
+command: shell command. Several lines allowed. Runs in PowerShell on Windows, the login shell elsewhere.
+args: list of extra arguments added after command. Arguments with spaces are quoted.
+color: hex dot color, #rgb, #rrggbb or #rrggbbaa. Default #8fbce1.
+detail: short description shown under the name.
+group: kind such as build or test, or { kind: build, isDefault: true }. The panel lists tasks under one heading per kind.
+hide: true keeps it out of the Tasks panel. It can still run as a dependency.
+showInStatusBar: false keeps it off the status bar (aliases: show_in_taskbar, showInTaskbar, statusBar, options.statusbar.hide).
+dependsOn: task name or list of names that run first.
+dependsOrder: parallel (default, start all at once) or sequence (one after another; a failure stops the chain).
+isBackground: true for long-running tasks such as dev servers. Dependents wait until it is ready, not until it exits.
+readyPattern: regex. A task is ready once a line of its output matches. Also read from problemMatcher.background.endsPattern.
+options.cwd: working directory. Relative paths start at the project folder.
+options.env: map of environment variables.
+presentation.group: tasks with the same group open side by side in one split terminal. Parallel dependencies share a group automatically.
+presentation.reveal: always (default), silent (show only on failure), or never.
+presentation.focus: true shows the terminal even when reveal is not always.
+presentation.close: true closes the terminal when the task exits with code 0.
+windows / osx / linux: map of the keys above that replace them on that platform.
+
+Variables in command, args, options.cwd and options.env: \${workspaceFolder}, \${workspaceFolderBasename}, \${pathSeparator}, \${env:NAME}.
+A bad value falls back to its default and is reported in list_tasks warnings; it never rejects the file. Unknown and circular dependencies are dropped.
+
+Example:
+"Dev All":
+  dependsOn: ["Run Dev", "Watch Types"]
+  detail: "App and type checker, side by side"
+"Run Dev":
+  command: "pnpm dev"
+  color: "#cef413"
+  group: build
+  isBackground: true
+  readyPattern: "ready in \\\\d+"
+"Watch Types":
+  command: "pnpm exec tsc --noEmit --watch"
+  options:
+    cwd: "\${workspaceFolder}/frontend"
+  hide: true`;
+
 const tools = [
   {
     name: "list_tasks",
-    description: "Tasks declared in this project's .ce-ade/tasks.yml, including whether each one is running.",
+    description:
+      "Tasks declared in this project's .ce-ade/tasks.yml, including whether each one is running, its group, and the tasks it depends on (dependsOn, run in dependsOrder). Also returns warnings for keys or dependencies the file got wrong.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "tasks_schema",
+    description: "Reference for writing .ce-ade/tasks.yml: every key, its values, variables, and an example. Read it before adding or changing a task.",
     inputSchema: { type: "object", properties: {} },
   },
   {
     name: "run_task",
-    description: "Start a task from .ce-ade/tasks.yml in ce-ade. A task that is already running is left running.",
+    description:
+      "Start a task from .ce-ade/tasks.yml in ce-ade. Its dependsOn tasks start first, in parallel or in sequence. A task that is already running is left running.",
     inputSchema: {
       type: "object",
       properties: { name: { type: "string", description: "Task name from tasks.yml." } },
@@ -23,7 +77,7 @@ const tools = [
   },
   {
     name: "stop_task",
-    description: "Stop a task that ce-ade is running.",
+    description: "Stop a task that ce-ade is running, and the dependencies it started.",
     inputSchema: {
       type: "object",
       properties: { name: { type: "string", description: "Task name from tasks.yml." } },
@@ -80,6 +134,9 @@ async function call(path, body) {
 
 async function runTool(name, args) {
   const task = typeof args?.name === "string" ? args.name : "";
+  if (name === "tasks_schema") {
+    return SCHEMA;
+  }
   if (name === "list_tasks" || name === "task_status") {
     const listed = await call(`/tasks?project=${encodeURIComponent(project)}`);
     if (name === "task_status" && task) {
@@ -117,7 +174,8 @@ async function handle(message) {
       result: {
         protocolVersion: params?.protocolVersion ?? "2024-11-05",
         capabilities: { tools: {} },
-        serverInfo: { name: "tasks", version: "1.0.0" },
+        serverInfo: { name: "tasks", version: "1.1.0" },
+        instructions: INSTRUCTIONS,
       },
     });
   }
@@ -128,7 +186,7 @@ async function handle(message) {
     try {
       const data = await runTool(params?.name, params?.arguments ?? {});
       return resultFor(id, {
-        result: { content: [{ type: "text", text: JSON.stringify(data, null, 2) }] },
+        result: { content: [{ type: "text", text: typeof data === "string" ? data : JSON.stringify(data, null, 2) }] },
       });
     } catch (error) {
       return resultFor(id, {

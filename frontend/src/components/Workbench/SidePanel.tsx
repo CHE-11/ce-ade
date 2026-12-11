@@ -4,6 +4,7 @@ import { useProjects } from "../../lib/stores/projects";
 import type { GitUi, Workspace } from "../../lib/use-git-ui";
 import { ACPXTestPanel } from "../Agent/ACPXTestPanel";
 import { AgentHistoryPanel } from "../Agent/AgentHistoryPanel";
+import { ChatStatsPanel } from "../Agent/ChatStatsPanel";
 import { ExplorerPanel } from "../Explorer/ExplorerPanel";
 import { ProjectsTree } from "../Projects/ProjectsTree";
 import { SearchPanel } from "../Search/SearchPanel";
@@ -66,6 +67,11 @@ export function SidePanel({ side, project, projectName, workspace, ui, explorerR
       {order.includes("history") ? (
         <div id={side === "left" ? "side-view-history" : "side-view-history-right"} className={cn("min-h-0 flex-1 flex-col", view === "history" ? "flex" : "hidden")}>
           <AgentHistoryPanel project={project} active={view === "history"} />
+        </div>
+      ) : null}
+      {order.includes("chatstats") ? (
+        <div id={side === "left" ? "side-view-chatstats" : "side-view-chatstats-right"} className={cn("min-h-0 flex-1 flex-col", view === "chatstats" ? "flex" : "hidden")}>
+          <ChatStatsPanel project={project} visible={view === "chatstats"} instance={side === "left" ? undefined : "right"} />
         </div>
       ) : null}
       {order.includes("acpx") ? (

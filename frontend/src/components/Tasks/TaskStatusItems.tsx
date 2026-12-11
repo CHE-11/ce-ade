@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import type { ProjectTask } from "../../../../types/workbench";
 import { cn } from "../../lib/cn";
 import { projectKey } from "../../lib/paths";
@@ -6,12 +7,13 @@ import { taskRunKey, useTasks } from "../../lib/stores/tasks";
 
 const NO_TASKS: ProjectTask[] = [];
 
-/** Every task for the active project, in the status bar. */
+/** Tasks for the active project that are shown on the status bar. */
 export function TaskStatusItems() {
   const project = useActiveProject();
   const path = project?.path ?? null;
   const key = path ? projectKey(path) : "";
-  const tasks = useTasks((state) => (path ? state.loaded[key]?.tasks : undefined)) ?? NO_TASKS;
+  const loaded = useTasks((state) => (path ? state.loaded[key]?.tasks : undefined)) ?? NO_TASKS;
+  const tasks = useMemo(() => loaded.filter((task) => task.statusBar), [loaded]);
   const runs = useTasks((state) => state.runs);
   if (!path || tasks.length === 0) return null;
 
@@ -27,7 +29,13 @@ export function TaskStatusItems() {
             id={`status-task-${slug}`}
             key={task.name}
             type="button"
-            title={running ? `${task.name} — click to stop` : failed ? `${task.name} — ${run?.error}` : `${task.name} — click to run\n${task.command}`}
+            title={
+              running
+                ? `${task.name} — click to stop`
+                : failed
+                  ? `${task.name} — ${run?.error}`
+                  : `${task.name} — click to run\n${task.command || `Runs ${task.dependsOn.join(", ")}`}`
+            }
             onClick={() => {
               const action = running ? useTasks.getState().stop(path, task.name) : useTasks.getState().run(path, task.name);
               void action.catch(() => undefined);

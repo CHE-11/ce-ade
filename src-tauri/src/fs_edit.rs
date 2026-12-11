@@ -542,6 +542,12 @@ fn import_one(project: &Path, folder: &str, dest: &Path, source: &str) -> Result
     Ok(relative)
 }
 
+/// Copies a folder and everything in it. Symlinked folders that loop are copied once.
+pub(crate) fn copy_folder(source: &Path, target: &Path) -> Result<(), String> {
+    let mut seen = HashSet::new();
+    copy_tree(source, target, &mut seen)
+}
+
 fn copy_tree(source: &Path, target: &Path, seen: &mut HashSet<PathBuf>) -> Result<(), String> {
     let meta = fs::metadata(source)
         .map_err(|error| format!("Could not open {}: {error}", display_path(source).display()))?;

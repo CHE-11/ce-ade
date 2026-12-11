@@ -5,22 +5,19 @@ order: 2
 
 # Tasks
 
-A task is a named shell command for the open project. The Tasks panel lists them and runs them in a terminal. Every task is also shown on the status bar.
+A task is a named shell command for the open project. The Tasks panel lists them and runs them in a terminal. A task can also run other tasks first, and tasks can open side by side in one split terminal. Tasks are shown on the status bar unless the file turns that off.
 
 ## Where they live
 
 Tasks are read from `.ce-ade/tasks.yml` in the project folder. If that file is missing, `.ce-ade/tasks.yaml` is used instead. The Tasks panel can create `.ce-ade/tasks.yml` for you, including the `.ce-ade` folder when the project does not have one yet.
 
-Open the pencil in the panel header to edit the file. Saving it refreshes the list. A file that is not a map of names shows the error in the panel and lists no tasks until it parses.
+Open the pencil in the panel header to edit the file. Saving it refreshes the list. A file that is not a map of names shows the error in the panel and lists no tasks until it parses. A problem with one task or one key shows as a warning above the list. The rest of the file still loads.
 
 ## The file
 
-Each entry is a task name. The value is the command, either as a string or as a `command` field. `color` is the dot shown beside the name. Every task is shown on the status bar.
+Each entry is a task name. The value is the command, either as a string or as a `command` field. `color` is the dot shown beside the name.
 
 ```yaml
-# Each task is a name, a shell command, and a color.
-# Every task is shown on the status bar.
-
 "Dev":
   command: "pnpm dev"
   color: "#cef413"
@@ -28,19 +25,76 @@ Each entry is a task name. The value is the command, either as a string or as a 
 "Test": "pnpm test"
 ```
 
-A command can be several lines. The color is a hex value: `#rgb`, `#rrggbb`, or `#rrggbbaa`. Anything else falls back to `#8fbce1`. An older file may still say `statusBar` or `status_bar`. The file still loads, and every task is shown.
+A command can be several lines. The color is a hex value: `#rgb`, `#rrggbb`, or `#rrggbbaa`. Anything else falls back to `#8fbce1`.
 
-The file holds up to 40 tasks, in the order they are written. A name is compared without regard to case, and a repeated name is skipped. An empty command is skipped. A command longer than 16 KB is skipped.
+The file holds up to 40 tasks, in the order they are written. A name is compared without regard to case, and a repeated name is skipped. A task needs a command or `dependsOn`. A command longer than 16 KB is skipped.
+
+## VS Code keys
+
+The other keys use the names from VS Code `tasks.json`, so you can copy a task across. Every key is optional. A value that does not make sense falls back to its default and shows a warning.
+
+| Key | Meaning |
+| --- | --- |
+| `args` | Extra arguments added after `command`. An argument with spaces is quoted. |
+| `dependsOn` | A task name or a list of names to run first. |
+| `dependsOrder` | `parallel` (the default) starts every dependency at once. `sequence` runs them one after another. |
+| `group` | A kind such as `build` or `test`, or `{ kind: build, isDefault: true }`. The panel lists tasks under one heading per kind. |
+| `detail` | A short description shown under the name. |
+| `hide` | `true` keeps the task out of the Tasks panel. It can still run as a dependency. |
+| `isBackground` | The task keeps running, like a dev server. A dependent task waits until it is ready instead of until it exits. |
+| `readyPattern` | A regex. A background task is ready once a line of output matches it. It is also read from `problemMatcher.background.endsPattern`. |
+| `showInStatusBar` | `false` keeps the task off the status bar. `show_in_taskbar`, `showInTaskbar`, `statusBar`, and `options.statusbar.hide` work too. |
+| `options.cwd` | The working directory. A relative path starts at the project folder. |
+| `options.env` | Environment variables for the command. |
+| `presentation.group` | Tasks with the same group open side by side in one split terminal. |
+| `presentation.reveal` | `always` (the default) shows the terminal. `silent` shows it only when the task fails. `never` leaves it in the background. |
+| `presentation.focus` | `true` shows the terminal even when `reveal` is not `always`. |
+| `presentation.close` | `true` closes the terminal when the task exits with code 0. |
+| `windows`, `osx`, `linux` | Keys here replace the ones above on that platform. |
+
+`${workspaceFolder}`, `${workspaceFolderBasename}`, `${pathSeparator}`, and `${env:NAME}` are filled in inside `command`, `args`, `options.cwd`, and `options.env`.
+
+```yaml
+"Dev All":
+  dependsOn: ["Run Dev", "Watch Types"]
+  detail: "App and type checker, side by side"
+
+"Run Dev":
+  command: "pnpm tauri dev"
+  color: "#cef413"
+  group: build
+  isBackground: true
+  readyPattern: "Finished .*dev.* profile"
+
+"Watch Types":
+  command: "pnpm exec tsc --noEmit --watch"
+  options:
+    cwd: "${workspaceFolder}/frontend"
+  hide: true
+
+"Release":
+  dependsOn: ["Check", "Build"]
+  dependsOrder: sequence
+  showInStatusBar: false
+```
 
 ## Run and stop
 
-Play runs the command in a terminal titled with the task name. The terminal's working directory is the project folder. On Windows the shell is PowerShell. On macOS and Linux it is your login shell.
+Play runs the command in a terminal titled with the task name. The terminal's working directory is the project folder, or `options.cwd`. On Windows the shell is PowerShell. On macOS and Linux it is your login shell.
+
+A task with `dependsOn` starts its dependencies first, then its own command if it has one. Under that task, the panel lists each dependency with its own status dot. In `sequence`, a dependency that fails stops the chain, and the row shows the error. Stop on that task also stops the dependencies it started.
 
 Click the row to bring that terminal forward while it is open. Stop ends it, and closing the terminal stops it too. When a task exits with an error, the row shows the exit code.
 
+## Split terminals
+
+The dependencies of a `parallel` task open side by side in one terminal group. Tasks that share a `presentation.group` do too. Each pane has its own shell and scrollback. Drag the line between panes to resize them, and double-click it to make them equal again.
+
+The split button in the terminal tab bar opens another shell beside the active one. In the tab list, the tabs of one group sit under one bracket. Hover a tab and click the unsplit button to move it into a terminal of its own. A group holds up to four panes.
+
 ## Status bar
 
-Every task is shown on the status bar, in the order written in the file. Click a task there to run it, or to stop it when it is already running. The dot uses the task color and pulses while the command is running. A failed run turns the label red.
+Tasks are shown on the status bar in the order written in the file. Set `showInStatusBar: false` to leave one off. Click a task there to run it, or to stop it when it is already running. The dot uses the task color and pulses while the command is running. A failed run turns the label red.
 
 ## Tasks MCP
 
@@ -48,13 +102,16 @@ ce-ade builds an MCP server named `tasks` from `.ce-ade/tasks.yml`. You do not a
 
 The next agent session receives it. Close an open session and start it again after you add, remove, or rename a task, so the agent reloads the tools. The server needs `node` on PATH. A server already named `tasks` is replaced by this one for that session. Every other server is left as it is. See [MCP](mcp.mdx).
 
-A call runs inside ce-ade. `run_task` starts that task's command in the project folder and keeps the output for `task_log`. On Windows the shell is PowerShell. On macOS and Linux it is `sh -lc`. There is no terminal tab for that process. Play in the panel still opens a terminal of its own, and that terminal is a separate run. The agent can only start a name that is in the file.
+A call runs inside ce-ade. `run_task` starts that task's command in its working directory and keeps the output for `task_log`. Its `dependsOn` tasks start first, in the same order as in the panel. On Windows the shell is PowerShell. On macOS and Linux it is `sh -lc`. There is no terminal tab for that process. Play in the panel still opens a terminal of its own, and that terminal is a separate run. The agent can only start a name that is in the file.
+
+When a session starts, the server tells the agent what the `.ce-ade` folder holds and that it can edit `tasks.yml` itself. After an edit, the agent reads the file's warnings from `list_tasks` and fixes them.
 
 ### Tools
 
-- `list_tasks` returns every task: name, command, whether it is running, the last exit code, and any error from starting it.
-- `run_task` takes `name` and starts that task. A task the agent already started is left running. At most 16 of these runs go at once.
-- `stop_task` takes `name` and stops the run the agent started.
+- `list_tasks` returns every task: name, command, detail, group, `dependsOn`, `dependsOrder`, whether it is a background task, whether it is running, the last exit code, and any error from starting it. It also returns `warnings` for keys or dependencies in the file that were ignored.
+- `tasks_schema` returns the reference for writing `tasks.yml`: every key, its values, the variables, and an example.
+- `run_task` takes `name` and starts that task and its dependencies. A task the agent already started is left running. At most 16 commands run at once.
+- `stop_task` takes `name` and stops the run the agent started, and the dependencies that run started.
 - `task_status` takes an optional `name`. With a name it returns that one task. Without a name it returns every task.
 - `task_log` takes `name` and returns output the task has written in this app session. The log keeps the latest 400 lines. A task that has not run yet has none.
 

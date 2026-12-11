@@ -26,6 +26,7 @@ const BINDING_IDS: Partial<Record<ToolId, string>> = {
   search: "search-files",
   scm: "show-scm",
   history: "show-history",
+  chatstats: "show-chat-stats",
   acpx: "show-acpx-test",
 };
 

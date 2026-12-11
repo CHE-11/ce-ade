@@ -17,6 +17,7 @@ mod git;
 mod index;
 mod lsp;
 mod project_ade;
+mod skills;
 mod task_bridge;
 mod tasks;
 mod terminal;
@@ -956,7 +957,7 @@ async fn quick_open(
 async fn mention_search(
     project: String,
     query: String,
-    folders_only: bool,
+    kind: index::MentionKind,
     limit: usize,
     recent: Vec<String>,
 ) -> Result<Vec<index::MentionHit>, String> {
@@ -964,7 +965,7 @@ async fn mention_search(
         Ok(index::mention_search(
             Path::new(&project),
             &query,
-            folders_only,
+            kind,
             limit.clamp(1, 500),
             &recent,
         ))
@@ -1041,6 +1042,7 @@ async fn terminal_open(
     cols: u16,
     shell: Option<String>,
     command: Option<String>,
+    env: Option<Vec<app_settings::McpPair>>,
 ) -> Result<terminal::TerminalInfo, String> {
     blocking(move || {
         terminal::open_session(
@@ -1050,6 +1052,7 @@ async fn terminal_open(
             cols,
             shell.as_deref(),
             command.as_deref(),
+            &env.unwrap_or_default(),
         )
     })
     .await
@@ -1130,6 +1133,7 @@ async fn lsp_detect(programs: Vec<String>) -> Result<Vec<lsp::LspDetection>, Str
 struct ProjectAdeResponse {
     tasks: Vec<project_ade::ProjectTask>,
     tasks_error: Option<String>,
+    tasks_warnings: Vec<String>,
     tasks_file: bool,
     mcp: Vec<project_ade::ProjectMcp>,
     mcp_error: Option<String>,
@@ -1145,6 +1149,7 @@ async fn project_ade(project: String) -> Result<ProjectAdeResponse, String> {
         Ok(ProjectAdeResponse {
             tasks: files.tasks,
             tasks_error: files.tasks_error,
+            tasks_warnings: files.tasks_warnings,
             tasks_file: files.tasks_file,
             mcp: files.mcp,
             mcp_error: files.mcp_error,
@@ -1152,6 +1157,55 @@ async fn project_ade(project: String) -> Result<ProjectAdeResponse, String> {
             ade_dir: files.ade_dir,
             runs: tasks::snapshots(&project),
         })
+    })
+    .await
+}
+
+fn skill_project(project: Option<String>) -> Option<PathBuf> {
+    project
+        .map(|project| project.trim().to_string())
+        .filter(|project| !project.is_empty())
+        .map(PathBuf::from)
+}
+
+#[tauri::command]
+async fn skills_list(
+    app: tauri::AppHandle,
+    project: Option<String>,
+) -> Result<skills::SkillListing, String> {
+    let settings = PathBuf::from(app_settings::settings_folder(&app)?);
+    blocking(move || skills::list(&settings, skill_project(project).as_deref())).await
+}
+
+#[tauri::command]
+async fn skill_body(
+    app: tauri::AppHandle,
+    project: Option<String>,
+    scope: skills::SkillScope,
+    folder: String,
+) -> Result<skills::SkillBody, String> {
+    let settings = PathBuf::from(app_settings::settings_folder(&app)?);
+    blocking(move || skills::body(&settings, skill_project(project).as_deref(), scope, &folder))
+        .await
+}
+
+#[tauri::command]
+async fn skill_move(
+    app: tauri::AppHandle,
+    project: Option<String>,
+    from: skills::SkillScope,
+    folder: String,
+    to: skills::SkillScope,
+) -> Result<String, String> {
+    let settings = PathBuf::from(app_settings::settings_folder(&app)?);
+    blocking(move || {
+        skills::move_skill(
+            &settings,
+            skill_project(project).as_deref(),
+            from,
+            &folder,
+            to,
+        )
     })
     .await
 }
@@ -1215,13 +1269,8 @@ async fn agent_session_new(
 }
 
 #[tauri::command]
-async fn agent_session_close(
-    app: tauri::AppHandle,
-    project: String,
-    agent: String,
-    name: String,
-) -> Result<(), String> {
-    blocking(move || agents::close_session(&app, &project, &agent, &name)).await
+async fn agent_session_close(project: String, agent: String, name: String) -> Result<(), String> {
+    blocking(move || agents::close_session(&project, &agent, &name)).await
 }
 
 #[tauri::command]
@@ -1694,6 +1743,9 @@ pub fn run() {
             lsp_stop_project,
             lsp_detect,
             project_ade,
+            skills_list,
+            skill_body,
+            skill_move,
             task_run,
             task_stop,
             task_log,

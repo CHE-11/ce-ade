@@ -3,6 +3,7 @@ import { useState, type PointerEvent as ReactPointerEvent, type ReactNode } from
 import { AgentChat } from "../Agent/AgentChat";
 import { DocsPanel } from "../Docs/DocsPanel";
 import { SettingsPanel } from "../Settings/SettingsPanel";
+import { SkillFileEditor } from "./SkillFileEditor";
 import { TerminalView } from "../Terminal/TerminalView";
 import { cn } from "../../lib/cn";
 import { diffDocumentPath } from "../../lib/editor-actions";
@@ -217,6 +218,8 @@ function EditorGroup({
         onOpenSettings={onOpenAgentSettings}
       />
     );
+  } else if (tab.kind === "skill") {
+    body = <SkillFileEditor key={tab.id} tab={tab} focused={focused} />;
   }
 
   return (

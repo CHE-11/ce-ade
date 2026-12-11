@@ -113,6 +113,16 @@ pub struct MentionHit {
     pub folder: bool,
 }
 
+/// Which paths an `@` mention lists. `folders` is the `@/` and `@dir:` form.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MentionKind {
+    #[default]
+    All,
+    Files,
+    Folders,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SearchOptions {
@@ -550,11 +560,11 @@ pub fn quick_open(
         .collect()
 }
 
-/// Files and folders for `@` mentions. `folders_only` is the `@/` form and skips files.
+/// Files and folders for `@` mentions, narrowed to one kind by `@file:` or `@dir:`.
 pub fn mention_search(
     project: &Path,
     query: &str,
-    folders_only: bool,
+    kind: MentionKind,
     limit: usize,
     recent: &[String],
 ) -> Vec<MentionHit> {
@@ -576,7 +586,7 @@ pub fn mention_search(
         .filter(|path| !crate::agent_ignore::is_blocked(project, path, true))
         .cloned()
         .collect();
-    mention_hits(&files, &folders, query, folders_only, limit, recent)
+    mention_hits(&files, &folders, query, kind, limit, recent)
 }
 
 struct Ranked<'a> {
@@ -589,23 +599,23 @@ fn mention_hits(
     files: &[String],
     folders: &[String],
     query: &str,
-    folders_only: bool,
+    kind: MentionKind,
     limit: usize,
     recent: &[String],
 ) -> Vec<MentionHit> {
     let limit = limit.clamp(1, 500);
     let query = query.trim().trim_end_matches('/');
     if query.is_empty() {
-        return if folders_only {
-            empty_folders(folders, recent, limit)
-        } else {
-            empty_mentions(files, folders, recent, limit)
+        return match kind {
+            MentionKind::All => empty_mentions(files, folders, recent, limit),
+            MentionKind::Files => empty_files(files, recent, limit),
+            MentionKind::Folders => empty_folders(folders, recent, limit),
         };
     }
 
     let pattern = Pattern::parse(query, CaseMatching::Smart, Normalization::Smart);
     let mut ranked = Vec::new();
-    if !folders_only {
+    if kind != MentionKind::Folders {
         for (score, index) in score_paths(files, &pattern, recent) {
             ranked.push(Ranked {
                 score,
@@ -614,12 +624,14 @@ fn mention_hits(
             });
         }
     }
-    for (score, index) in score_paths(folders, &pattern, recent) {
-        ranked.push(Ranked {
-            score: score.saturating_add(folder_recent_bonus(&folders[index], recent)),
-            path: &folders[index],
-            folder: true,
-        });
+    if kind != MentionKind::Files {
+        for (score, index) in score_paths(folders, &pattern, recent) {
+            ranked.push(Ranked {
+                score: score.saturating_add(folder_recent_bonus(&folders[index], recent)),
+                path: &folders[index],
+                folder: true,
+            });
+        }
     }
     ranked.sort_unstable_by(|left, right| {
         right
@@ -1264,8 +1276,8 @@ pub fn replace_in_files(
 #[cfg(test)]
 mod tests {
     use super::{
-        SearchOptions, folders_of, make_hit, mention_hits, replace_in_files, replace_regex,
-        walk_files, widen_glob,
+        MentionKind, SearchOptions, folders_of, make_hit, mention_hits, replace_in_files,
+        replace_regex, walk_files, widen_glob,
     };
     use std::fs;
 
@@ -1340,7 +1352,7 @@ mod tests {
             ]
         );
 
-        let mixed = mention_hits(&files, &folders, "search", false, 12, &[]);
+        let mixed = mention_hits(&files, &folders, "search", MentionKind::All, 12, &[]);
         assert!(
             mixed
                 .iter()
@@ -1352,7 +1364,7 @@ mod tests {
                 && (hit.path == "src/search.ts" || hit.path == "src/search/index.ts")),
             "{mixed:?}"
         );
-        let components = mention_hits(&files, &folders, "components", false, 12, &[]);
+        let components = mention_hits(&files, &folders, "components", MentionKind::All, 12, &[]);
         assert!(
             components
                 .iter()
@@ -1361,12 +1373,19 @@ mod tests {
         );
         assert!(components.iter().any(|hit| !hit.folder), "{components:?}");
 
-        let only = mention_hits(&files, &folders, "search/", true, 12, &[]);
+        let only = mention_hits(&files, &folders, "search/", MentionKind::Folders, 12, &[]);
         assert!(!only.is_empty());
         assert!(only.iter().all(|hit| hit.folder), "{only:?}");
         assert!(only.iter().any(|hit| hit.path == "src/search"), "{only:?}");
 
-        let named = mention_hits(&files, &folders, "SearchBox", false, 8, &[]);
+        let only_files = mention_hits(&files, &folders, "search", MentionKind::Files, 12, &[]);
+        assert!(!only_files.is_empty());
+        assert!(only_files.iter().all(|hit| !hit.folder), "{only_files:?}");
+        let empty_files = mention_hits(&files, &folders, "", MentionKind::Files, 12, &[]);
+        assert_eq!(empty_files.len(), files.len());
+        assert!(empty_files.iter().all(|hit| !hit.folder), "{empty_files:?}");
+
+        let named = mention_hits(&files, &folders, "SearchBox", MentionKind::All, 8, &[]);
         assert_eq!(
             named.first().map(|hit| hit.path.as_str()),
             Some("src/components/SearchBox.tsx")
@@ -1376,7 +1395,7 @@ mod tests {
             &files,
             &folders,
             "",
-            true,
+            MentionKind::Folders,
             8,
             &["src/components/SearchBox.tsx".into()],
         );

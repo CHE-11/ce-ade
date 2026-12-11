@@ -270,13 +270,22 @@ fn route(raw: &str, app: &AppHandle, token: &str) -> (u16, String) {
                         json!({
                             "name": task.name,
                             "command": task.command,
+                            "detail": task.detail,
+                            "group": task.group,
+                            "dependsOn": task.depends_on,
+                            "dependsOrder": task.depends_order,
+                            "isBackground": task.is_background,
+                            "readyPattern": task.ready_pattern,
                             "running": run.is_some_and(|run| run.running),
                             "exitCode": run.and_then(|run| run.exit_code),
                             "error": run.and_then(|run| run.error.clone()),
                         })
                     })
                     .collect();
-                (200, json!({ "tasks": tasks }).to_string())
+                (
+                    200,
+                    json!({ "tasks": tasks, "warnings": files.tasks_warnings }).to_string(),
+                )
             }
             Err(error) => (400, json!({ "error": error }).to_string()),
         },

@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { flushWorkspaceState, readState, writeState } from "../workspace-state";
 
-export type ToolId = "projects" | "explorer" | "search" | "scm" | "tasks" | "skills" | "history" | "acpx";
+export type ToolId = "projects" | "explorer" | "search" | "scm" | "tasks" | "skills" | "history" | "chatstats" | "acpx";
 export type SideId = "left" | "right";
 export type BottomTab = "terminal" | "agent" | "activity";
 
@@ -22,9 +22,9 @@ export type LayoutState = {
 };
 
 const KEY = "layout";
-const TOOLS: ToolId[] = ["projects", "explorer", "search", "scm", "tasks", "skills", "history", "acpx"];
+const TOOLS: ToolId[] = ["projects", "explorer", "search", "scm", "tasks", "skills", "history", "chatstats", "acpx"];
 const LEFT_DEFAULT: ToolId[] = ["projects", "explorer", "search", "scm", "tasks"];
-const RIGHT_DEFAULT: ToolId[] = ["skills", "history", "acpx"];
+const RIGHT_DEFAULT: ToolId[] = ["skills", "history", "chatstats", "acpx"];
 const BOTTOM_TABS: BottomTab[] = ["terminal", "agent", "activity"];
 
 export const TOOL_LABELS: Record<ToolId, string> = {
@@ -35,6 +35,7 @@ export const TOOL_LABELS: Record<ToolId, string> = {
   tasks: "Tasks",
   skills: "Skills",
   history: "Agent History",
+  chatstats: "Chat Stats",
   acpx: "ACPX Test",
 };
 

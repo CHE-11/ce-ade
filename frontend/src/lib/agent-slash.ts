@@ -32,9 +32,9 @@ export function slashCommands(skills: Skill[]): SlashCommand[] {
   });
   const taken = new Set(commands.map((command) => command.id));
   for (const skill of skills) {
-    const id = skillSlashId(skill.name);
+    const id = skillSlashId(skill.name) || skillSlashId(skill.folder);
     if (!id || taken.has(id)) continue;
-    if (!skill.description.trim() && !skill.body.trim()) continue;
+    if (!skill.hasSkillFile || skill.error) continue;
     taken.add(id);
     commands.push({
       kind: "skill",
@@ -53,15 +53,16 @@ export function filterSlashCommands(commands: SlashCommand[], query: string) {
   return matched.slice(0, 12);
 }
 
-/** Mode and skills named in `text`. The last `/plan` or `/ask` wins. The tokens stay in the message. */
+/** Mode and skills named in `text` by `/name` or `@skill:name`. The last `/plan` or `/ask` wins. The tokens stay in the message. */
 export function slashEffects(text: string, skills: Skill[]): { mode: SlashModeId | null; skills: Skill[] } {
   const byId = new Map(slashCommands(skills).map((command) => [command.id, command]));
   let mode: SlashModeId | null = null;
   const picked: Skill[] = [];
   const seen = new Set<string>();
-  for (const match of text.matchAll(/(?:^|\s)\/([a-z0-9-]+)/gi)) {
-    const command = byId.get(match[1].toLowerCase());
+  for (const match of text.matchAll(/(?:^|\s)(\/|@skills?:)([a-z0-9-]+)/gi)) {
+    const command = byId.get(match[2].toLowerCase());
     if (!command) continue;
+    if (match[1] !== "/" && command.kind !== "skill") continue;
     if (command.kind === "mode" && (command.id === "plan" || command.id === "ask")) mode = command.id;
     else if (command.skillId && !seen.has(command.skillId)) {
       const skill = skills.find((item) => item.id === command.skillId);

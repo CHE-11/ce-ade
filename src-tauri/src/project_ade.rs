@@ -1,9 +1,11 @@
 //! Project settings that live in `<project>/.ce-ade`.
 //!
-//! `tasks.yml` is a map of task name to command and color. `mcp.json` is the
+//! `tasks.yml` is a map of task name to a command, or to VS Code `tasks.json`
+//! keys (`command`, `dependsOn`, `group`, `options`, `presentation`, ...). `mcp.json` is the
 //! MCP servers for this project, merged over the servers in ce-ade.json when
 //! an agent starts.
 
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -19,11 +21,59 @@ const DEFAULT_COLOR: &str = "#8fbce1";
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct TaskPresentation {
+    /// Tasks with the same group share one split terminal.
+    pub group: String,
+    /// `always`, `silent` (only when the task fails), or `never`.
+    pub reveal: String,
+    pub focus: bool,
+    pub clear: bool,
+    /// Close the terminal when the task exits with code 0.
+    pub close: bool,
+}
+
+impl Default for TaskPresentation {
+    fn default() -> Self {
+        Self {
+            group: String::new(),
+            reveal: "always".into(),
+            focus: false,
+            clear: false,
+            close: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ProjectTask {
     pub name: String,
+    /// Empty for a compound task that only runs `depends_on`.
     pub command: String,
     pub color: String,
     pub status_bar: bool,
+    /// VS Code task group kind, such as `build` or `test`. Empty when ungrouped.
+    pub group: String,
+    pub is_default: bool,
+    pub detail: String,
+    /// Hidden from the Tasks panel. It can still run as a dependency.
+    pub hide: bool,
+    /// Absolute working directory.
+    pub cwd: String,
+    pub env: Vec<McpPair>,
+    pub depends_on: Vec<String>,
+    /// `parallel` or `sequence`.
+    pub depends_order: String,
+    pub is_background: bool,
+    /// A background task counts as ready once a line matches this pattern.
+    pub ready_pattern: String,
+    pub presentation: TaskPresentation,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ParsedTasks {
+    pub tasks: Vec<ProjectTask>,
+    pub warnings: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -39,6 +89,8 @@ pub struct ProjectMcp {
 pub struct ProjectFiles {
     pub tasks: Vec<ProjectTask>,
     pub tasks_error: Option<String>,
+    /// Problems with single tasks or keys. The rest of the file still loads.
+    pub tasks_warnings: Vec<String>,
     pub tasks_file: bool,
     pub mcp: Vec<ProjectMcp>,
     pub mcp_error: Option<String>,
@@ -89,15 +141,15 @@ pub fn merge_servers(global: Vec<McpServer>, project: Vec<McpServer>) -> Vec<Mcp
 
 pub fn load(project: &str) -> Result<ProjectFiles, String> {
     let root = require_dir(project)?;
-    let (tasks, tasks_error, tasks_file) = match tasks_path(&root) {
+    let (tasks, tasks_warnings, tasks_error, tasks_file) = match tasks_path(&root) {
         Some(path) => match read_limited(&path, ".ce-ade/tasks.yml") {
-            Ok(text) => match parse_tasks(&text) {
-                Ok(tasks) => (tasks, None, true),
-                Err(error) => (Vec::new(), Some(error), true),
+            Ok(text) => match parse_tasks(&text, &root) {
+                Ok(parsed) => (parsed.tasks, parsed.warnings, None, true),
+                Err(error) => (Vec::new(), Vec::new(), Some(error), true),
             },
-            Err(error) => (Vec::new(), Some(error), true),
+            Err(error) => (Vec::new(), Vec::new(), Some(error), true),
         },
-        None => (Vec::new(), None, false),
+        None => (Vec::new(), Vec::new(), None, false),
     };
     let mcp_path = root.join(".ce-ade").join("mcp.json");
     let (mcp, mcp_error, mcp_file) = if mcp_path.is_file() {
@@ -114,6 +166,7 @@ pub fn load(project: &str) -> Result<ProjectFiles, String> {
     Ok(ProjectFiles {
         tasks,
         tasks_error,
+        tasks_warnings,
         tasks_file,
         mcp,
         mcp_error,
@@ -122,16 +175,13 @@ pub fn load(project: &str) -> Result<ProjectFiles, String> {
     })
 }
 
-pub fn task_named(project: &str, name: &str) -> Result<ProjectTask, String> {
+/// Every task in the project, for resolving dependencies.
+pub fn all_tasks(project: &str) -> Result<Vec<ProjectTask>, String> {
     let files = load(project)?;
-    if let Some(error) = files.tasks_error {
-        return Err(error);
+    match files.tasks_error {
+        Some(error) => Err(error),
+        None => Ok(files.tasks),
     }
-    files
-        .tasks
-        .into_iter()
-        .find(|task| task.name == name)
-        .ok_or_else(|| format!("No task named \"{name}\" in .ce-ade/tasks.yml."))
 }
 
 /// Servers from `.ce-ade/mcp.json`. A missing file is an empty list.
@@ -144,48 +194,425 @@ pub fn mcp_servers(project: &str) -> Result<Vec<McpServer>, String> {
     parse_mcp(&read_limited(&path, ".ce-ade/mcp.json")?)
 }
 
-pub fn parse_tasks(text: &str) -> Result<Vec<ProjectTask>, String> {
+/// Parses `tasks.yml`. Keys follow VS Code `tasks.json`. A bad key is a warning, not an error.
+pub fn parse_tasks(text: &str, root: &Path) -> Result<ParsedTasks, String> {
     let text = text.trim_start_matches('\u{feff}').trim();
     if text.is_empty() {
-        return Ok(Vec::new());
+        return Ok(ParsedTasks::default());
     }
     let value: serde_yaml::Value =
         serde_yaml::from_str(text).map_err(|error| format!(".ce-ade/tasks.yml: {error}"))?;
     if value.is_null() {
-        return Ok(Vec::new());
+        return Ok(ParsedTasks::default());
     }
     let Some(map) = value.as_mapping() else {
         return Err(".ce-ade/tasks.yml must be a map of task names.".into());
     };
+    let context = TaskContext {
+        root: crate::files::display_path(root),
+    };
     let mut tasks = Vec::new();
-    let mut names = std::collections::HashSet::new();
+    let mut warnings = Vec::new();
+    let mut names = HashSet::new();
     for (key, spec) in map {
         if tasks.len() >= MAX_TASKS {
+            warnings.push(format!("Only the first {MAX_TASKS} tasks are loaded."));
             break;
         }
         let name = yaml_name(key);
-        if name.is_empty() || !names.insert(name.to_ascii_lowercase()) {
+        if name.is_empty() {
             continue;
         }
-        let Some(command) = task_command(spec) else {
-            continue;
-        };
-        if command.is_empty() || command.len() > MAX_COMMAND || command.chars().any(|ch| ch == '\0')
-        {
+        if !names.insert(name.to_ascii_lowercase()) {
+            warnings.push(format!(
+                "\"{name}\" is listed twice. The first one is used."
+            ));
             continue;
         }
-        let (color, status_bar) = match spec {
-            serde_yaml::Value::Mapping(fields) => (task_color(fields), task_status_bar(fields)),
-            _ => (DEFAULT_COLOR.to_string(), false),
-        };
-        tasks.push(ProjectTask {
-            name,
-            command,
-            color,
-            status_bar,
-        });
+        if let Some(task) = parse_task(name, spec, &context, &mut warnings) {
+            tasks.push(task);
+        }
     }
-    Ok(tasks)
+    resolve_dependencies(&mut tasks, &mut warnings);
+    Ok(ParsedTasks { tasks, warnings })
+}
+
+struct TaskContext {
+    root: PathBuf,
+}
+
+impl TaskContext {
+    fn substitute(&self, text: &str) -> String {
+        let root = self.root.display().to_string();
+        let base = self
+            .root
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let mut out = text
+            .replace("${workspaceFolder}", &root)
+            .replace("${workspaceRoot}", &root)
+            .replace("${workspaceFolderBasename}", &base)
+            .replace("${pathSeparator}", std::path::MAIN_SEPARATOR_STR);
+        while let Some(start) = out.find("${env:") {
+            let Some(length) = out[start..].find('}') else {
+                break;
+            };
+            let variable = &out[start + 6..start + length];
+            let value = std::env::var(variable).unwrap_or_default();
+            out.replace_range(start..start + length + 1, &value);
+        }
+        out
+    }
+
+    fn cwd(&self, raw: Option<String>) -> String {
+        let Some(raw) = raw.map(|text| self.substitute(text.trim())) else {
+            return self.root.display().to_string();
+        };
+        if raw.is_empty() {
+            return self.root.display().to_string();
+        }
+        let path = Path::new(&raw);
+        let joined = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            self.root.join(path)
+        };
+        crate::files::display_path(&joined).display().to_string()
+    }
+}
+
+fn platform_key() -> &'static str {
+    if cfg!(windows) {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "osx"
+    } else {
+        "linux"
+    }
+}
+
+fn parse_task(
+    name: String,
+    spec: &serde_yaml::Value,
+    context: &TaskContext,
+    warnings: &mut Vec<String>,
+) -> Option<ProjectTask> {
+    let empty = serde_yaml::Mapping::new();
+    let fields = match spec {
+        serde_yaml::Value::String(_) => &empty,
+        serde_yaml::Value::Mapping(fields) => fields,
+        _ => {
+            warnings.push(format!(
+                "\"{name}\" must be a command or a map of task keys."
+            ));
+            return None;
+        }
+    };
+    let platform = yaml_map(fields, platform_key());
+    let lookup = |key: &str| {
+        platform
+            .and_then(|map| map.get(key))
+            .or_else(|| fields.get(key))
+    };
+
+    let mut command = match spec {
+        serde_yaml::Value::String(command) => command.trim().to_string(),
+        _ => lookup("command")
+            .and_then(value_text)
+            .map(|command| command.trim().to_string())
+            .unwrap_or_default(),
+    };
+    let args = value_strings(lookup("args"));
+    if !command.is_empty() && !args.is_empty() {
+        let quoted: Vec<String> = args.iter().map(|arg| quote_arg(arg)).collect();
+        command = format!("{command} {}", quoted.join(" "));
+    }
+    let mut command = context.substitute(&command);
+    if command.len() > MAX_COMMAND || command.contains('\0') {
+        warnings.push(format!("\"{name}\" has a command that cannot run."));
+        command.clear();
+    }
+
+    let options = lookup("options").and_then(serde_yaml::Value::as_mapping);
+    let statusbar = options.and_then(|map| yaml_map(map, "statusbar"));
+    let cwd = context.cwd(options.and_then(|map| map.get("cwd")).and_then(value_text));
+    let mut env = Vec::new();
+    for source in [options.and_then(|map| map.get("env")), lookup("env")] {
+        for (key, value) in source
+            .and_then(serde_yaml::Value::as_mapping)
+            .into_iter()
+            .flatten()
+        {
+            let key = yaml_name(key);
+            if key.is_empty() || key.contains('=') {
+                continue;
+            }
+            let value = context.substitute(&value_text(value).unwrap_or_default());
+            env.retain(|pair: &McpPair| pair.name != key);
+            env.push(McpPair { name: key, value });
+        }
+    }
+
+    let color = match lookup("color").and_then(value_text) {
+        Some(color) if is_hex_color(color.trim()) => color.trim().to_ascii_lowercase(),
+        Some(_) => {
+            warnings.push(format!(
+                "\"{name}\" has a color that is not a hex value like #8fbce1."
+            ));
+            DEFAULT_COLOR.to_string()
+        }
+        None => statusbar
+            .and_then(|map| map.get("color"))
+            .and_then(value_text)
+            .map(|color| color.trim().to_ascii_lowercase())
+            .filter(|color| is_hex_color(color))
+            .unwrap_or_else(|| DEFAULT_COLOR.to_string()),
+    };
+    let status_bar = [
+        "showInStatusBar",
+        "show_in_status_bar",
+        "showInTaskbar",
+        "show_in_taskbar",
+        "statusBar",
+        "status_bar",
+    ]
+    .iter()
+    .find_map(|key| value_flag(lookup(key)))
+    .or_else(|| value_flag(statusbar.and_then(|map| map.get("hide"))).map(|hide| !hide))
+    .unwrap_or(true);
+
+    let (group, is_default) = match lookup("group") {
+        Some(serde_yaml::Value::Mapping(map)) => (
+            map.get("kind").and_then(value_text).unwrap_or_default(),
+            map.get("isDefault")
+                .is_some_and(|value| value_flag(Some(value)).unwrap_or(value.is_string())),
+        ),
+        Some(value) => (value_text(value).unwrap_or_default(), false),
+        None => (String::new(), false),
+    };
+    let group = group.trim().to_ascii_lowercase();
+    let group = if group == "none" {
+        String::new()
+    } else {
+        group
+    };
+
+    let mut depends_on: Vec<String> = Vec::new();
+    for dependency in value_strings(lookup("dependsOn")) {
+        if !depends_on
+            .iter()
+            .any(|item| item.eq_ignore_ascii_case(&dependency))
+        {
+            depends_on.push(dependency);
+        }
+    }
+    let depends_order = match lookup("dependsOrder").and_then(value_text) {
+        None => "parallel".to_string(),
+        Some(order) => match order.trim().to_ascii_lowercase().as_str() {
+            "sequence" => "sequence".to_string(),
+            "parallel" => "parallel".to_string(),
+            _ => {
+                warnings.push(format!(
+                    "\"{name}\" has dependsOrder \"{order}\". Use parallel or sequence."
+                ));
+                "parallel".to_string()
+            }
+        },
+    };
+
+    let ready_pattern = lookup("readyPattern")
+        .and_then(value_text)
+        .or_else(|| problem_matcher_end(lookup("problemMatcher")))
+        .unwrap_or_default();
+    let ready_pattern = if ready_pattern.is_empty() || regex::Regex::new(&ready_pattern).is_ok() {
+        ready_pattern
+    } else {
+        warnings.push(format!(
+            "\"{name}\" has a readyPattern that is not a valid regex."
+        ));
+        String::new()
+    };
+
+    let presentation = parse_presentation(&name, lookup("presentation"), warnings);
+
+    if command.is_empty() && depends_on.is_empty() {
+        if !fields.is_empty() || matches!(spec, serde_yaml::Value::String(_)) {
+            warnings.push(format!("\"{name}\" needs a command or dependsOn."));
+        }
+        return None;
+    }
+
+    Some(ProjectTask {
+        name,
+        command,
+        color,
+        status_bar,
+        group,
+        is_default,
+        detail: lookup("detail")
+            .and_then(value_text)
+            .map(|text| text.trim().chars().take(200).collect())
+            .unwrap_or_default(),
+        hide: value_flag(lookup("hide")).unwrap_or(false),
+        cwd,
+        env,
+        depends_on,
+        depends_order,
+        is_background: value_flag(lookup("isBackground")).unwrap_or(false),
+        ready_pattern,
+        presentation,
+    })
+}
+
+fn parse_presentation(
+    name: &str,
+    value: Option<&serde_yaml::Value>,
+    warnings: &mut Vec<String>,
+) -> TaskPresentation {
+    let mut presentation = TaskPresentation::default();
+    let Some(map) = value.and_then(serde_yaml::Value::as_mapping) else {
+        return presentation;
+    };
+    presentation.group = map
+        .get("group")
+        .and_then(value_text)
+        .map(|group| group.trim().chars().take(80).collect())
+        .unwrap_or_default();
+    if let Some(reveal) = map.get("reveal").and_then(value_text) {
+        match reveal.trim().to_ascii_lowercase().as_str() {
+            "always" | "silent" | "never" => {
+                presentation.reveal = reveal.trim().to_ascii_lowercase()
+            }
+            _ => warnings.push(format!(
+                "\"{name}\" has presentation.reveal \"{reveal}\". Use always, silent, or never."
+            )),
+        }
+    }
+    presentation.focus = value_flag(map.get("focus")).unwrap_or(false);
+    presentation.clear = value_flag(map.get("clear")).unwrap_or(false);
+    presentation.close = value_flag(map.get("close")).unwrap_or(false);
+    presentation
+}
+
+/// The background `endsPattern` from a VS Code problem matcher, so a copied task keeps its ready signal.
+fn problem_matcher_end(value: Option<&serde_yaml::Value>) -> Option<String> {
+    match value? {
+        serde_yaml::Value::Sequence(items) => items
+            .iter()
+            .find_map(|item| problem_matcher_end(Some(item))),
+        serde_yaml::Value::Mapping(map) => {
+            let ends = yaml_map(map, "background")?.get("endsPattern")?;
+            match ends {
+                serde_yaml::Value::Mapping(pattern) => pattern.get("regexp").and_then(value_text),
+                other => value_text(other),
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Drops unknown and circular dependencies, then tasks left with nothing to run.
+fn resolve_dependencies(tasks: &mut Vec<ProjectTask>, warnings: &mut Vec<String>) {
+    let names: Vec<String> = tasks.iter().map(|task| task.name.clone()).collect();
+    for task in tasks.iter_mut() {
+        let own = task.name.clone();
+        let mut kept = Vec::new();
+        for dependency in task.depends_on.drain(..) {
+            if dependency.eq_ignore_ascii_case(&own) {
+                warnings.push(format!(
+                    "\"{own}\" depends on itself. That dependency is ignored."
+                ));
+                continue;
+            }
+            match names
+                .iter()
+                .find(|name| name.eq_ignore_ascii_case(&dependency))
+            {
+                Some(name) => kept.push(name.clone()),
+                None => warnings.push(format!(
+                    "\"{own}\" depends on \"{dependency}\", which is not in tasks.yml."
+                )),
+            }
+        }
+        task.depends_on = kept;
+    }
+
+    let index: HashMap<String, usize> = names
+        .iter()
+        .enumerate()
+        .map(|(position, name)| (name.clone(), position))
+        .collect();
+    let mut state = vec![0u8; tasks.len()];
+    for start in 0..tasks.len() {
+        if state[start] == 0 {
+            break_cycles(start, tasks, &index, &mut state, warnings);
+        }
+    }
+
+    loop {
+        let before = tasks.len();
+        let mut dropped = Vec::new();
+        tasks.retain(|task| {
+            let keep = !task.command.is_empty() || !task.depends_on.is_empty();
+            if !keep {
+                dropped.push(task.name.clone());
+            }
+            keep
+        });
+        if tasks.len() == before {
+            break;
+        }
+        for name in &dropped {
+            warnings.push(format!("\"{name}\" has nothing left to run."));
+        }
+        for task in tasks.iter_mut() {
+            task.depends_on
+                .retain(|dependency| !dropped.contains(dependency));
+        }
+    }
+}
+
+fn break_cycles(
+    at: usize,
+    tasks: &mut [ProjectTask],
+    index: &HashMap<String, usize>,
+    state: &mut [u8],
+    warnings: &mut Vec<String>,
+) {
+    state[at] = 1;
+    let dependencies = tasks[at].depends_on.clone();
+    let mut kept = Vec::new();
+    for dependency in dependencies {
+        let Some(&next) = index.get(&dependency) else {
+            continue;
+        };
+        if state[next] == 1 {
+            warnings.push(format!(
+                "\"{}\" and \"{dependency}\" depend on each other. \"{}\" skips \"{dependency}\".",
+                tasks[at].name, tasks[at].name
+            ));
+            continue;
+        }
+        if state[next] == 0 {
+            break_cycles(next, tasks, index, state, warnings);
+        }
+        kept.push(dependency);
+    }
+    tasks[at].depends_on = kept;
+    state[at] = 2;
+}
+
+fn quote_arg(arg: &str) -> String {
+    if arg.is_empty() {
+        return "\"\"".into();
+    }
+    let quoted = arg.starts_with('"') || arg.starts_with('\'');
+    if !quoted && arg.chars().any(char::is_whitespace) {
+        format!("\"{arg}\"")
+    } else {
+        arg.to_string()
+    }
 }
 
 pub fn parse_mcp(text: &str) -> Result<Vec<McpServer>, String> {
@@ -259,29 +686,12 @@ fn yaml_name(key: &serde_yaml::Value) -> String {
     text.trim().chars().take(80).collect()
 }
 
-fn task_command(spec: &serde_yaml::Value) -> Option<String> {
-    match spec {
-        serde_yaml::Value::String(command) => Some(command.trim().to_string()),
-        serde_yaml::Value::Mapping(fields) => {
-            yaml_text(fields, "command").map(|command| command.trim().to_string())
-        }
-        _ => None,
-    }
+fn yaml_map<'a>(fields: &'a serde_yaml::Mapping, key: &str) -> Option<&'a serde_yaml::Mapping> {
+    fields.get(key).and_then(serde_yaml::Value::as_mapping)
 }
 
-fn task_color(fields: &serde_yaml::Mapping) -> String {
-    match yaml_text(fields, "color") {
-        Some(color) if is_hex_color(color.trim()) => color.trim().to_ascii_lowercase(),
-        _ => DEFAULT_COLOR.to_string(),
-    }
-}
-
-fn task_status_bar(fields: &serde_yaml::Mapping) -> bool {
-    yaml_flag(fields, "statusBar") || yaml_flag(fields, "status_bar")
-}
-
-fn yaml_text(fields: &serde_yaml::Mapping, key: &str) -> Option<String> {
-    match fields.get(serde_yaml::Value::String(key.to_string()))? {
+fn value_text(value: &serde_yaml::Value) -> Option<String> {
+    match value {
         serde_yaml::Value::String(text) => Some(text.clone()),
         serde_yaml::Value::Number(number) => Some(number.to_string()),
         serde_yaml::Value::Bool(flag) => Some(flag.to_string()),
@@ -289,13 +699,29 @@ fn yaml_text(fields: &serde_yaml::Mapping, key: &str) -> Option<String> {
     }
 }
 
-fn yaml_flag(fields: &serde_yaml::Mapping, key: &str) -> bool {
-    match fields.get(serde_yaml::Value::String(key.to_string())) {
-        Some(serde_yaml::Value::Bool(flag)) => *flag,
-        Some(serde_yaml::Value::String(text)) => {
-            matches!(text.trim().to_ascii_lowercase().as_str(), "true" | "yes")
-        }
-        _ => false,
+/// A string or a list of strings.
+fn value_strings(value: Option<&serde_yaml::Value>) -> Vec<String> {
+    let items: Vec<String> = match value {
+        Some(serde_yaml::Value::Sequence(items)) => items.iter().filter_map(value_text).collect(),
+        Some(other) => value_text(other).into_iter().collect(),
+        None => Vec::new(),
+    };
+    items
+        .into_iter()
+        .map(|item| item.trim().to_string())
+        .filter(|item| !item.is_empty())
+        .collect()
+}
+
+fn value_flag(value: Option<&serde_yaml::Value>) -> Option<bool> {
+    match value? {
+        serde_yaml::Value::Bool(flag) => Some(*flag),
+        serde_yaml::Value::String(text) => match text.trim().to_ascii_lowercase().as_str() {
+            "true" | "yes" => Some(true),
+            "false" | "no" => Some(false),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -412,8 +838,11 @@ fn pair_value(value: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{load, merge_servers, parse_mcp, parse_tasks, project_key};
+    use super::{
+        ParsedTasks, TaskPresentation, load, merge_servers, parse_mcp, parse_tasks, project_key,
+    };
     use crate::app_settings::{McpPair, McpServer};
+    use std::path::PathBuf;
 
     const SAMPLE: &str = r##"
 "Run Dev":
@@ -430,14 +859,22 @@ mod tests {
 "Plain": "pnpm test"
 "##;
 
+    fn root() -> PathBuf {
+        std::env::temp_dir().join("ce-ade-tasks-root")
+    }
+
+    fn parse(text: &str) -> ParsedTasks {
+        parse_tasks(text, &root()).unwrap()
+    }
+
     #[test]
     fn tasks_keep_file_order_commands_and_colors() {
-        let tasks = parse_tasks(SAMPLE).unwrap();
+        let tasks = parse(SAMPLE).tasks;
         assert_eq!(tasks.len(), 3);
         assert_eq!(tasks[0].name, "Run Dev");
         assert_eq!(tasks[0].command, "pnpm tauri dev");
         assert_eq!(tasks[0].color, "#cef413");
-        assert!(!tasks[0].status_bar);
+        assert!(tasks[0].status_bar);
         assert_eq!(
             tasks[1].command,
             "cd src-tauri\ncargo audit --file \"Cargo.lock\""
@@ -449,11 +886,142 @@ mod tests {
     }
 
     #[test]
+    fn an_old_file_loads_with_defaults() {
+        let tasks = parse(SAMPLE).tasks;
+        let task = &tasks[0];
+        assert_eq!(task.group, "");
+        assert!(task.depends_on.is_empty());
+        assert_eq!(task.depends_order, "parallel");
+        assert_eq!(task.presentation, TaskPresentation::default());
+        assert_eq!(task.cwd, root().display().to_string());
+        assert!(!task.hide);
+        assert!(!task.is_background);
+    }
+
+    #[test]
     fn a_bad_color_falls_back_and_a_bad_file_is_an_error() {
-        let tasks = parse_tasks("\"Build\":\n  command: pnpm build\n  color: red\n").unwrap();
-        assert_eq!(tasks[0].color, "#8fbce1");
-        assert!(parse_tasks("- just a list").is_err());
-        assert!(parse_tasks("").unwrap().is_empty());
+        let parsed = parse("\"Build\":\n  command: pnpm build\n  color: red\n");
+        assert_eq!(parsed.tasks[0].color, "#8fbce1");
+        assert_eq!(parsed.warnings.len(), 1);
+        assert!(parse_tasks("- just a list", &root()).is_err());
+        assert!(parse("").tasks.is_empty());
+    }
+
+    #[test]
+    fn vs_code_keys_are_read() {
+        let parsed = parse(
+            r##"
+"Build":
+  command: cargo
+  args: ["build", "--manifest-path", "${workspaceFolder}/my dir/Cargo.toml"]
+  group: { kind: build, isDefault: true }
+  detail: Release build
+  options:
+    cwd: src-tauri
+    env: { RUST_LOG: info }
+    statusbar: { hide: true, color: "#123456" }
+  presentation: { group: dev, reveal: silent, close: true }
+"Dev":
+  command: pnpm dev
+  isBackground: true
+  problemMatcher:
+    background: { endsPattern: "ready in \\d+" }
+  show_in_taskbar: false
+  hide: true
+  group: test
+"##,
+        );
+        assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+        let build = &parsed.tasks[0];
+        let root = root().display().to_string();
+        assert_eq!(
+            build.command,
+            format!("cargo build --manifest-path \"{root}/my dir/Cargo.toml\"")
+        );
+        assert_eq!(build.group, "build");
+        assert!(build.is_default);
+        assert_eq!(build.detail, "Release build");
+        assert!(build.cwd.ends_with("src-tauri"));
+        assert_eq!(build.env[0].name, "RUST_LOG");
+        assert!(!build.status_bar);
+        assert_eq!(build.color, "#123456");
+        assert_eq!(build.presentation.group, "dev");
+        assert_eq!(build.presentation.reveal, "silent");
+        assert!(build.presentation.close);
+        let dev = &parsed.tasks[1];
+        assert!(dev.is_background);
+        assert_eq!(dev.ready_pattern, "ready in \\d+");
+        assert!(!dev.status_bar);
+        assert!(dev.hide);
+        assert_eq!(dev.group, "test");
+    }
+
+    #[test]
+    fn compound_tasks_resolve_dependencies() {
+        let parsed = parse(
+            r#"
+"All":
+  dependsOn: ["dev", "Check", "Missing"]
+  dependsOrder: sequence
+"Dev": pnpm dev
+"Check": pnpm check
+"Self":
+  dependsOn: Self
+"#,
+        );
+        assert_eq!(parsed.tasks.len(), 3);
+        let all = &parsed.tasks[0];
+        assert!(all.command.is_empty());
+        assert_eq!(all.depends_on, vec!["Dev", "Check"]);
+        assert_eq!(all.depends_order, "sequence");
+        assert!(
+            parsed
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("Missing"))
+        );
+        assert!(
+            parsed
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("itself"))
+        );
+    }
+
+    #[test]
+    fn cycles_are_broken() {
+        let parsed = parse(
+            r#"
+"A":
+  command: a
+  dependsOn: B
+"B":
+  command: b
+  dependsOn: A
+"#,
+        );
+        assert_eq!(parsed.tasks.len(), 2);
+        assert_eq!(parsed.tasks[0].depends_on, vec!["B"]);
+        assert!(parsed.tasks[1].depends_on.is_empty());
+        assert_eq!(parsed.warnings.len(), 1);
+    }
+
+    #[test]
+    fn bad_values_fall_back_with_warnings() {
+        let parsed = parse(
+            r#"
+"A":
+  command: a
+  dependsOrder: sideways
+  readyPattern: "(["
+  presentation: { reveal: loud }
+"#,
+        );
+        let task = &parsed.tasks[0];
+        assert_eq!(task.depends_order, "parallel");
+        assert_eq!(task.ready_pattern, "");
+        assert_eq!(task.presentation.reveal, "always");
+        assert_eq!(parsed.warnings.len(), 3);
     }
 
     #[test]

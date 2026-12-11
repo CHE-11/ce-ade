@@ -1,9 +1,10 @@
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { ArrowUp, Bot, Brain, Bug, Check, Film, GripVertical, Library, ListPlus, ListTree, Loader2, MessageCircle, MousePointerClick, Paperclip, Pencil, Shield, Square, Users, X } from "lucide-react";
+import { ArrowUp, AtSign, Bot, Brain, Bug, Check, Film, GripVertical, Library, ListPlus, ListTree, Loader2, MessageCircle, MousePointerClick, Paperclip, Pencil, Shield, Square, Users, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import type { AgentModelQuote, AgentPermissionMode, SessionModelCatalog, ThinkingMode } from "../../../../types/git";
-import type { MentionHit } from "../../../../types/workbench";
+import type { MentionHit, MentionKind } from "../../../../types/workbench";
 import { clipboardMediaFiles, mediaFromFile, mediaFromPath, mediaInfo, pickMediaPaths } from "../../lib/agent-media";
+import { localScore, mediaHits, mentionFilter, parseMention, rankPaths, suggestFilters, type MentionFilter, type ParsedMention } from "../../lib/agent-mentions";
 import { advertisedModelsFor, defaultThinking, quotesForAdvertised, THINKING_LEVELS } from "../../lib/agent-models";
 import { filterSlashCommands, slashCommands, type SlashCommand } from "../../lib/agent-slash";
 import { nextWorkMode, WORK_MODES, type WorkModeId } from "../../lib/agent-work-modes";
@@ -41,8 +42,25 @@ type Props = {
   scope?: string;
 };
 
-type Mention = { start: number; query: string; foldersOnly: boolean };
 type Slash = { start: number; query: string };
+
+type MentionItem =
+  | { kind: "filter"; key: string; filter: MentionFilter }
+  | { kind: "path"; key: string; hit: MentionHit }
+  | { kind: "skill"; key: string; command: SlashCommand };
+
+const MENTION_LIMIT = 12;
+
+function pathItem(hit: MentionHit): MentionItem {
+  return { kind: "path", key: `${hit.folder ? "folder" : "file"}:${hit.path}`, hit };
+}
+
+/** Index kind for a mention, or null when the list comes from editor or skill state. */
+function mentionSearchKind(mention: ParsedMention): MentionKind | null {
+  if (!mention.filter) return "all";
+  if (mention.filter === "image") return "files";
+  return mentionFilter(mention.filter).kind ?? null;
+}
 
 function composerDraftKey(project: string, agent: string, name: string) {
   return `agent-draft:${project}\0${agent}\0${name}`;
@@ -65,7 +83,7 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
     if (draftIdRef.current) writeState(draftIdRef.current, value);
     setTextState(value);
   };
-  const [mention, setMention] = useState<Mention | null>(null);
+  const [mention, setMention] = useState<ParsedMention | null>(null);
   const [slash, setSlash] = useState<Slash | null>(null);
   const [pathOver, setPathOver] = useState(false);
   const [hits, setHits] = useState<MentionHit[]>([]);
@@ -88,6 +106,7 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
   const target = session ? { agent: session.agent, session: session.name } : undefined;
   const agentSettings = useSettings((state) => state.agents);
   const recent = useEditor((state) => state.recent);
+  const editorTabs = useEditor((state) => state.tabs);
   const indexStatus = useProjectIndex((state) => state.status);
   const indexForProject = project && indexStatus?.project === projectKey(project) ? indexStatus : null;
   const indexReady = Boolean(indexForProject?.ready);
@@ -114,11 +133,38 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
   const thinking = thinkingValue ? THINKING_LEVELS.find((level) => level.id === thinkingValue) : undefined;
   const workMode = useAgents((state) => state.workMode);
   const sentSkills = useSentSkillCount();
-  const projectSkills = useSkills((state) => state.projectSkills);
-  const alwaysSkills = useSkills((state) => state.always);
-  const allSlashCommands = useMemo(() => slashCommands([...projectSkills, ...alwaysSkills]), [projectSkills, alwaysSkills]);
+  const skills = useSkills((state) => state.skills);
+  const allSlashCommands = useMemo(() => slashCommands(skills), [skills]);
   const slashQuery = slash?.query ?? null;
   const slashHits = useMemo(() => (slashQuery == null ? [] : filterSlashCommands(allSlashCommands, slashQuery)), [allSlashCommands, slashQuery]);
+  const openPaths = useMemo(() => {
+    const paths = Object.values(editorTabs).flatMap((tab) => (tab.kind === "file" ? [tab.path] : []));
+    const rank = (path: string) => {
+      const index = recent.indexOf(path);
+      return index < 0 ? Number.MAX_SAFE_INTEGER : index;
+    };
+    return paths.sort((left, right) => rank(left) - rank(right));
+  }, [editorTabs, recent]);
+  const searchKind = mention ? mentionSearchKind(mention) : null;
+  const mentionItems = useMemo<MentionItem[]>(() => {
+    if (!mention) return [];
+    const filters: MentionItem[] = mention.filter ? [] : suggestFilters(mention.query).map((filter) => ({ kind: "filter", key: `filter:${filter.id}`, filter }));
+    if (mention.filter === "open") return rankPaths(openPaths, mention.query, MENTION_LIMIT).map(pathItem);
+    if (mention.filter === "recent") return rankPaths(recent, mention.query, MENTION_LIMIT).map(pathItem);
+    if (mention.filter === "skill") {
+      const ranked: { command: SlashCommand; score: number }[] = [];
+      for (const command of allSlashCommands) {
+        if (command.kind !== "skill") continue;
+        const score = Math.max(localScore(command.id, mention.query) ?? -1, localScore(command.label, mention.query) ?? -1);
+        if (score >= 0) ranked.push({ command, score });
+      }
+      ranked.sort((left, right) => right.score - left.score);
+      return ranked.slice(0, MENTION_LIMIT).map(({ command }) => ({ kind: "skill", key: `skill:${command.skillId ?? command.id}`, command }));
+    }
+    return [...filters, ...hits.map(pathItem)];
+  }, [mention, hits, openPaths, recent, allSlashCommands]);
+  const mentionIndexing = Boolean(mention && searchKind && !indexReady);
+  const mentionLocal = Boolean(mention && !searchKind);
   const work = WORK_MODES.find((item) => item.id === workMode) ?? WORK_MODES[1];
   const tabOver = useTabDrag()?.composerId === sid("agent-composer");
 
@@ -240,16 +286,18 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
   }, [text]);
 
   useEffect(() => {
-    if (!mention || !project || !indexReady) {
+    const kind = mention ? mentionSearchKind(mention) : null;
+    if (!mention || !kind || !project || !indexReady) {
       setHits([]);
       return;
     }
+    const media = mention.filter === "image";
     let cancelled = false;
     const timer = window.setTimeout(() => {
-      void mentionSearch(project, mention.query, mention.foldersOnly, 12, recent.slice(0, 20))
+      void mentionSearch(project, mention.query, kind, media ? 500 : MENTION_LIMIT, recent.slice(0, 20))
         .then((result) => {
           if (!cancelled) {
-            setHits(result);
+            setHits(media ? mediaHits(result, MENTION_LIMIT) : result);
             setSelected(0);
           }
         })
@@ -264,19 +312,9 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
   }, [mention, project, recent, indexReady]);
 
   const updateMention = (value: string, caret: number) => {
-    const before = value.slice(0, caret);
-    const match = /(^|\s)@([^\s@]*)$/.exec(before);
-    if (!match) {
-      setMention(null);
-      return;
-    }
-    const raw = match[2];
-    const foldersOnly = raw.startsWith("/");
-    setMention({
-      start: caret - raw.length - 1,
-      query: foldersOnly ? raw.slice(1).replace(/\/+$/, "") : raw,
-      foldersOnly,
-    });
+    const next = parseMention(value.slice(0, caret));
+    setMention(next);
+    if (next) setSelected(0);
   };
 
   const updateSlash = (value: string, caret: number) => {
@@ -304,10 +342,34 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
     }, 0);
   };
 
-  const pickMention = (hit: MentionHit) => {
+  const pickMention = (item: MentionItem) => {
     if (!mention) return;
     const area = textareaRef.current;
     const caret = area?.selectionStart ?? text.length;
+    if (item.kind === "filter") {
+      const token = `@${item.filter.aliases[0]}:`;
+      setDraftText(`${text.slice(0, mention.start)}${token}${text.slice(caret)}`);
+      setMention({ start: mention.start, query: "", filter: item.filter.id });
+      setSelected(0);
+      window.setTimeout(() => {
+        const position = mention.start + token.length;
+        area?.focus();
+        area?.setSelectionRange(position, position);
+      }, 0);
+      return;
+    }
+    if (item.kind === "skill") {
+      const token = `@skill:${item.command.id}`;
+      setDraftText(`${text.slice(0, mention.start)}${token} ${text.slice(caret)}`);
+      setMention(null);
+      window.setTimeout(() => {
+        const position = mention.start + token.length + 1;
+        area?.focus();
+        area?.setSelectionRange(position, position);
+      }, 0);
+      return;
+    }
+    const hit = item.hit;
     const label = hit.folder ? `${hit.path}/` : hit.path;
     const next = `${text.slice(0, mention.start)}@${label} ${text.slice(caret)}`;
     setDraftText(next);
@@ -475,7 +537,7 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
           rows={2}
           disabled={disabled}
           spellCheck
-          placeholder={disabled ? "Set up acpx to talk to an agent" : running ? "Queue a follow-up…" : `Ask ${agent}… (@ file, paste an image, /plan)`}
+          placeholder={disabled ? "Set up acpx to talk to an agent" : running ? "Queue a follow-up…" : `Ask ${agent}… (@ file, @dir:, @skill:, paste an image, /plan)`}
           onChange={(event) => {
             const value = event.target.value;
             const caret = event.target.selectionStart;
@@ -484,11 +546,11 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
             updateSlash(value, caret);
           }}
           onKeyDown={(event) => {
-            const mentionOpen = Boolean(mention && hits.length > 0);
-            const indexingMention = Boolean(mention && !indexReady);
-            const slashOpen = Boolean(slash && slashHits.length > 0 && !mentionOpen && !indexingMention);
+            const mentionOpen = Boolean(mention && mentionItems.length > 0);
+            const indexingMention = mentionIndexing || mentionLocal;
+            const slashOpen = Boolean(slash && slashHits.length > 0 && !mention);
             if (mentionOpen || slashOpen) {
-              const count = mentionOpen ? hits.length : slashHits.length;
+              const count = mentionOpen ? mentionItems.length : slashHits.length;
               if (event.key === "ArrowDown" || event.key === "ArrowUp") {
                 event.preventDefault();
                 setSelected((current) => (current + (event.key === "ArrowDown" ? 1 : count - 1)) % count);
@@ -496,7 +558,7 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
               }
               if (event.key === "Enter" || (event.key === "Tab" && !event.shiftKey)) {
                 event.preventDefault();
-                if (mentionOpen) pickMention(hits[selected] ?? hits[0]);
+                if (mentionOpen) pickMention(mentionItems[selected % count] ?? mentionItems[0]);
                 else pickSlash(slashHits[selected] ?? slashHits[0]);
                 return;
               }
@@ -507,7 +569,7 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
                 return;
               }
             }
-            if (indexingMention && event.key === "Escape") {
+            if (mention && indexingMention && event.key === "Escape") {
               event.preventDefault();
               setMention(null);
               return;
@@ -530,14 +592,15 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
           }}
           className="block max-h-60 min-h-[44px] w-full resize-none bg-transparent px-2.5 py-2 text-[13px] text-zinc-100 outline-none placeholder:text-zinc-600 disabled:opacity-50"
         />
-        {mention && (hits.length > 0 || !indexReady) ? (
+        {mention && (mentionItems.length > 0 || mentionIndexing || mentionLocal) ? (
           <MentionPopover
             id={sid("agent-mentions")}
-            indexing={indexReady ? null : indexingLabel(indexForProject)}
-            foldersOnly={mention.foldersOnly}
-            hits={hits}
-            selected={selected}
+            indexing={mentionIndexing ? indexingLabel(indexForProject) : null}
+            filter={mention.filter ? mentionFilter(mention.filter) : null}
+            items={mentionItems}
+            selected={mentionItems.length > 0 ? selected % mentionItems.length : 0}
             onPick={pickMention}
+            onHover={setSelected}
           />
         ) : null}
         {slash && slashHits.length > 0 && !mention ? (
@@ -740,63 +803,120 @@ export function AgentComposer({ project, session, disabled, focusNonce, scope = 
   );
 }
 
+const EMPTY_FILTER_LABEL: Partial<Record<MentionFilter["id"], string>> = {
+  open: "No open files match",
+  recent: "No recent files match",
+  skill: "No skills match. Add one in the Skills panel.",
+};
+
 function MentionPopover({
   id,
   indexing,
-  foldersOnly,
-  hits,
+  filter,
+  items,
   selected,
   onPick,
+  onHover,
 }: {
   id: string;
-  /** Shown in place of results while this project's file index is still walking. */
+  /** Shown below any filter suggestions while this project's file index is still walking. */
   indexing: string | null;
-  foldersOnly: boolean;
-  hits: MentionHit[];
+  filter: MentionFilter | null;
+  items: MentionItem[];
   selected: number;
-  onPick: (hit: MentionHit) => void;
+  onPick: (item: MentionItem) => void;
+  onHover: (index: number) => void;
 }) {
+  const empty = filter ? EMPTY_FILTER_LABEL[filter.id] : undefined;
   return (
-    <div id={id} className="absolute right-0 bottom-full left-0 z-30 mb-1 max-h-56 overflow-auto rounded-md border border-zinc-700 bg-zinc-900 shadow-2xl">
+    <div id={id} className="absolute right-0 bottom-full left-0 z-30 mb-1 max-h-64 overflow-auto rounded-md border border-zinc-700 bg-zinc-900 shadow-2xl">
+      {filter ? (
+        <div id={`${id}-filter`} className="flex items-center gap-1.5 border-b border-zinc-800 px-2 py-1 text-[10px] tracking-wide text-zinc-500 uppercase">
+          <span id={`${id}-filter-label`}>{filter.label}</span>
+          <span id={`${id}-filter-token`} className="font-mono normal-case text-zinc-600">
+            @{filter.aliases[0]}:
+          </span>
+        </div>
+      ) : null}
+      {items.length > 0 ? (
+        <ul id={`${id}-list`} role="listbox" className="py-1">
+          {items.map((item, index) => (
+            <li
+              id={domId("agent-mention", item.key)}
+              key={item.key}
+              role="option"
+              aria-selected={index === selected}
+              onMouseDown={(event) => {
+                event.preventDefault();
+                onPick(item);
+              }}
+              onMouseEnter={() => onHover(index)}
+              className={cn("flex cursor-pointer items-center gap-2 px-2 py-1 text-xs", index === selected ? "bg-sky-500/20 text-zinc-100" : "text-zinc-300")}
+            >
+              <MentionRow item={item} active={index === selected} />
+            </li>
+          ))}
+        </ul>
+      ) : null}
       {indexing ? (
         <div id={`${id}-indexing`} className="flex items-center gap-2 px-2 py-2 text-xs text-zinc-400">
           <Loader2 id={`${id}-indexing-icon`} size={12} className="shrink-0 animate-spin" />
           <span id={`${id}-indexing-label`}>{indexing}</span>
         </div>
-      ) : (
-        <>
-          {foldersOnly ? (
-            <div id={`${id}-folders`} className="border-b border-zinc-800 px-2 py-1 text-[10px] tracking-wide text-zinc-500 uppercase">
-              Folders
-            </div>
-          ) : null}
-          <ul id={`${id}-list`} role="listbox" className="py-1">
-            {hits.map((hit, index) => (
-              <li
-                id={domId("agent-mention", `${hit.folder ? "folder" : "file"}:${hit.path}`)}
-                key={`${hit.folder ? "folder" : "file"}:${hit.path}`}
-                role="option"
-                aria-selected={index === selected}
-                onMouseDown={(event) => {
-                  event.preventDefault();
-                  onPick(hit);
-                }}
-                className={cn("flex cursor-pointer items-center gap-2 px-2 py-1 text-xs", index === selected ? "bg-sky-500/20 text-zinc-100" : "text-zinc-300")}
-              >
-                <FileIcon id={domId("agent-mention-icon", `${hit.folder ? "folder" : "file"}:${hit.path}`)} path={hit.path} folder={hit.folder} size={12} />
-                <span id={domId("agent-mention-name", `${hit.folder ? "folder" : "file"}:${hit.path}`)} className="shrink-0">
-                  {fileName(hit.path)}
-                  {hit.folder ? "/" : ""}
-                </span>
-                <span id={domId("agent-mention-path", `${hit.folder ? "folder" : "file"}:${hit.path}`)} className="truncate text-zinc-500">
-                  {hit.folder ? `${hit.path}/` : hit.path}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
+      ) : null}
+      {!indexing && items.length === 0 && empty ? (
+        <div id={`${id}-empty`} className="px-2 py-2 text-xs text-zinc-500">
+          {empty}
+        </div>
+      ) : null}
     </div>
+  );
+}
+
+function MentionRow({ item, active }: { item: MentionItem; active: boolean }) {
+  if (item.kind === "filter") {
+    return (
+      <>
+        <AtSign id={domId("agent-mention-icon", item.key)} size={12} className="shrink-0 text-sky-300" />
+        <span id={domId("agent-mention-name", item.key)} className="shrink-0 font-mono">
+          @{item.filter.aliases[0]}:
+        </span>
+        <span id={domId("agent-mention-path", item.key)} className="min-w-0 flex-1 truncate text-zinc-500">
+          {item.filter.hint}
+        </span>
+        {active ? (
+          <kbd id={domId("agent-mention-tab", item.key)} className="shrink-0 rounded border border-zinc-700 px-1 font-sans text-[10px] text-zinc-500">
+            Tab
+          </kbd>
+        ) : null}
+      </>
+    );
+  }
+  if (item.kind === "skill") {
+    return (
+      <>
+        <Library id={domId("agent-mention-icon", item.key)} size={12} className="shrink-0 text-violet-300" />
+        <span id={domId("agent-mention-name", item.key)} className="shrink-0">
+          {item.command.label}
+        </span>
+        <span id={domId("agent-mention-path", item.key)} className="truncate text-zinc-500">
+          {item.command.hint}
+        </span>
+      </>
+    );
+  }
+  const hit = item.hit;
+  return (
+    <>
+      <FileIcon id={domId("agent-mention-icon", item.key)} path={hit.path} folder={hit.folder} size={12} />
+      <span id={domId("agent-mention-name", item.key)} className="shrink-0">
+        {fileName(hit.path)}
+        {hit.folder ? "/" : ""}
+      </span>
+      <span id={domId("agent-mention-path", item.key)} className="truncate text-zinc-500">
+        {hit.folder ? `${hit.path}/` : hit.path}
+      </span>
+    </>
   );
 }
 

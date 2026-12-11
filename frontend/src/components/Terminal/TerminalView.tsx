@@ -3,8 +3,9 @@ import { Terminal, type ITheme } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { listen } from "@tauri-apps/api/event";
 import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { useEffect, useRef } from "react";
-import type { TerminalChunk, TerminalExit } from "../../../../types/workbench";
+import { useEffect, useRef, type CSSProperties } from "react";
+import type { TaskEnvVar, TerminalChunk, TerminalExit } from "../../../../types/workbench";
+import { cn } from "../../lib/cn";
 import { cssColor } from "../../lib/monaco/theme";
 import { terminalKeyAction } from "../../lib/terminal-keys";
 import { TERMINAL_METRICS_EVENT, currentTerminalMetrics, type TerminalMetrics } from "../../lib/terminal-metrics";
@@ -34,29 +35,67 @@ export function terminalTheme(): ITheme {
   };
 }
 
+const ANSI_PATTERN = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g;
+/** Output kept for matching a ready pattern that spans chunks. */
+const READY_WINDOW = 4096;
+
+function readyMatcher(pattern: string | undefined) {
+  if (!pattern) return null;
+  try {
+    return new RegExp(pattern);
+  } catch {
+    return null;
+  }
+}
+
 type Props = {
   terminalKey: string;
   cwd: string;
   /** Shell command to run instead of leaving an interactive prompt. */
   command?: string;
+  env?: TaskEnvVar[];
+  /** Calls `onReady` once the output matches this pattern. */
+  readyPattern?: string;
   visible: boolean;
   /** Bumps when the terminal should take focus. */
   focusNonce: number;
   /** Bumps when the user asks to clear the screen. */
   clearNonce: number;
+  /** Layout for a pane inside a split group. */
+  style?: CSSProperties;
+  /** Outlines the pane that has focus in a split group. */
+  highlighted?: boolean;
+  onActivate?: () => void;
   onOpened: (key: string, id: number, shell: string) => void;
-  onExit: (key: string) => void;
+  onExit: (key: string, code: number | null) => void;
+  onReady?: (key: string) => void;
   onError: (message: string) => void;
 };
 
 /** One shell session. It stays mounted while hidden so the process and scrollback survive tab switches. */
-export function TerminalView({ terminalKey, cwd, command, visible, focusNonce, clearNonce, onOpened, onExit, onError }: Props) {
+export function TerminalView({
+  terminalKey,
+  cwd,
+  command,
+  env,
+  readyPattern,
+  visible,
+  focusNonce,
+  clearNonce,
+  style,
+  highlighted = false,
+  onActivate,
+  onOpened,
+  onExit,
+  onReady,
+  onError,
+}: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const idRef = useRef(0);
-  const callbacks = useRef({ onOpened, onExit, onError });
-  callbacks.current = { onOpened, onExit, onError };
+  const callbacks = useRef({ onOpened, onExit, onReady, onError });
+  callbacks.current = { onOpened, onExit, onReady, onError };
 
   useEffect(() => {
     const host = hostRef.current;
@@ -80,18 +119,35 @@ export function TerminalView({ terminalKey, cwd, command, visible, focusNonce, c
     let disposed = false;
     const pendingOutput: TerminalChunk[] = [];
     const pendingInput: string[] = [];
+    const matcher = readyMatcher(readyPattern);
+    const decoder = new TextDecoder();
+    let recent = "";
+    let ready = false;
+
+    const write = (data: string) => {
+      const bytes = decodeChunk(data);
+      term.write(bytes);
+      if (!matcher || ready) return;
+      recent = (recent + decoder.decode(bytes, { stream: true }).replace(ANSI_PATTERN, "")).slice(-READY_WINDOW);
+      if (matcher.test(recent)) {
+        ready = true;
+        recent = "";
+        callbacks.current.onReady?.(terminalKey);
+      }
+    };
 
     const unlistenData = listen<TerminalChunk>("terminal-data", (event) => {
       if (!opened) {
         pendingOutput.push(event.payload);
         return;
       }
-      if (event.payload.id === idRef.current) term.write(decodeChunk(event.payload.data));
+      if (event.payload.id === idRef.current) write(event.payload.data);
     });
     const unlistenExit = listen<TerminalExit>("terminal-exit", (event) => {
       if (event.payload.id !== idRef.current || disposed) return;
-      term.write("\r\n\x1b[2m[The process exited.]\x1b[0m\r\n");
-      callbacks.current.onExit(terminalKey);
+      const code = event.payload.code ?? null;
+      term.write(code != null && code !== 0 ? `\r\n\x1b[2m[The process exited with code ${code}.]\x1b[0m\r\n` : "\r\n\x1b[2m[The process exited.]\x1b[0m\r\n");
+      callbacks.current.onExit(terminalKey, code);
     });
 
     const paste = () => {
@@ -158,17 +214,24 @@ export function TerminalView({ terminalKey, cwd, command, visible, focusNonce, c
     themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-theme", "style"] });
 
     if (host.offsetParent) fit.fit();
-    const size = measuredGrid(fit.proposeDimensions());
-    void openTerminal(cwd, size?.rows ?? 24, size?.cols ?? 100, null, command || null)
+    // The shell starts writing as soon as it opens. Events that arrive before the listeners are registered are dropped.
+    void Promise.all([unlistenData, unlistenExit])
+      .then(() => {
+        if (disposed) return null;
+        const size = measuredGrid(fit.proposeDimensions());
+        return openTerminal(cwd, size?.rows ?? 24, size?.cols ?? 100, null, command || null, env ?? null);
+      })
       .then((info) => {
+        if (!info) return;
         if (disposed) {
           void closeTerminal(info.id);
           return;
         }
+        if (info.windowsBuild != null) term.options.windowsPty = { backend: "conpty", buildNumber: info.windowsBuild };
         idRef.current = info.id;
         opened = true;
         for (const chunk of pendingOutput) {
-          if (chunk.id === info.id) term.write(decodeChunk(chunk.data));
+          if (chunk.id === info.id) write(chunk.data);
         }
         pendingOutput.length = 0;
         const queued = pendingInput.join("");
@@ -181,7 +244,7 @@ export function TerminalView({ terminalKey, cwd, command, visible, focusNonce, c
         if (!disposed) {
           term.write(`\x1b[31m${messageOf(caught)}\x1b[0m\r\n`);
           callbacks.current.onError(messageOf(caught));
-          callbacks.current.onExit(terminalKey);
+          callbacks.current.onExit(terminalKey, null);
         }
       });
 
@@ -241,5 +304,13 @@ export function TerminalView({ terminalKey, cwd, command, visible, focusNonce, c
     if (clearNonce > 0) termRef.current?.clear();
   }, [clearNonce]);
 
-  return <div id={`terminal-host-${terminalKey}`} ref={hostRef} className={visible ? "min-h-0 flex-1 overflow-hidden py-1 pl-2" : "hidden"} />;
+  return (
+    <div
+      id={`terminal-host-${terminalKey}`}
+      ref={hostRef}
+      onPointerDown={onActivate}
+      style={visible ? style : undefined}
+      className={visible ? cn("min-h-0 min-w-0 flex-1 overflow-hidden py-1 pl-2", highlighted && "terminal-pane-active") : "hidden"}
+    />
+  );
 }

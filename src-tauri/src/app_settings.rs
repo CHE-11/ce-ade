@@ -936,7 +936,7 @@ fn write_pointer(app: &AppHandle, folder: &str) -> Result<(), String> {
 }
 
 /// The folder that holds `ce-ade.json`: the one the user chose, or `~/.ce-ade`.
-fn settings_folder(app: &AppHandle) -> Result<String, String> {
+pub(crate) fn settings_folder(app: &AppHandle) -> Result<String, String> {
     let store = app
         .store(POINTER_STORE)
         .map_err(|error| error.to_string())?;
@@ -2443,11 +2443,18 @@ mod tests {
     fn missing_model_visibility_and_thinking_stay_empty_and_saved_values_round_trip() {
         let directory = temp_folder("model-prefs");
         let path = directory.join("ce-ade.json");
-        std::fs::write(&path, br#"{"agents":{"defaultAgent":"claude","thinking":{"claude":"high"}}}"#).unwrap();
+        std::fs::write(
+            &path,
+            br#"{"agents":{"defaultAgent":"claude","thinking":{"claude":"high"}}}"#,
+        )
+        .unwrap();
         let loaded = super::read_portable_file(&path).unwrap().normalize();
         assert!(loaded.agents.hidden_models.is_empty());
         assert!(loaded.agents.model_thinking.is_empty());
-        assert_eq!(loaded.agents.thinking.get("claude").map(String::as_str), Some("high"));
+        assert_eq!(
+            loaded.agents.thinking.get("claude").map(String::as_str),
+            Some("high")
+        );
 
         std::fs::write(
             &path,
@@ -2465,7 +2472,9 @@ mod tests {
         assert_eq!(codex.len(), 1);
         assert_eq!(codex.get("gpt-5").map(String::as_str), Some("low"));
         assert_eq!(
-            loaded.agents.model_thinking["claude"].get("opus").map(String::as_str),
+            loaded.agents.model_thinking["claude"]
+                .get("opus")
+                .map(String::as_str),
             Some("max")
         );
         super::write_portable_file(&path, &loaded).unwrap();

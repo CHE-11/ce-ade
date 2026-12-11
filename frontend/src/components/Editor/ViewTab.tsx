@@ -3,6 +3,7 @@ import { useProjects } from "../../lib/stores/projects";
 import type { GitUi, Workspace } from "../../lib/use-git-ui";
 import { ACPXTestPanel } from "../Agent/ACPXTestPanel";
 import { AgentHistoryPanel } from "../Agent/AgentHistoryPanel";
+import { ChatStatsPanel } from "../Agent/ChatStatsPanel";
 import { ExplorerPanel } from "../Explorer/ExplorerPanel";
 import { ProjectsTree } from "../Projects/ProjectsTree";
 import { SearchPanel } from "../Search/SearchPanel";
@@ -64,6 +65,9 @@ export function ViewTab({ id, tool, project, projectName, workspace, ui, explore
       break;
     case "history":
       body = <AgentHistoryPanel project={root} active={active} />;
+      break;
+    case "chatstats":
+      body = <ChatStatsPanel project={root} visible={active} instance={id} />;
       break;
     case "acpx":
       body = <ACPXTestPanel project={root} visible={active} instance={id} />;

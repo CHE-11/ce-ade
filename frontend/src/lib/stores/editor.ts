@@ -30,7 +30,21 @@ export type BrowserEditorTab = TabBase & { kind: "browser"; key: string; url: st
 export type TerminalEditorTab = TabBase & { kind: "terminal"; key: string; cwd: string; title: string; shell: string; exited: boolean };
 /** A sidebar tool opened beside the rail. Each open is its own tab; the side panel stays mounted. */
 export type ViewEditorTab = TabBase & { kind: "view"; tool: ToolId; key: string };
-export type Tab = FileTab | DiffTab | GraphTab | PrsTab | StashTab | SettingsEditorTab | DocsEditorTab | AgentEditorTab | BrowserEditorTab | TerminalEditorTab | ViewEditorTab;
+/** A file in the settings folder's `skills` folder, outside the project. `root` is that folder; `path` is relative to it. */
+export type SkillEditorTab = TabBase & { kind: "skill"; root: string; path: string };
+export type Tab =
+  | FileTab
+  | DiffTab
+  | GraphTab
+  | PrsTab
+  | StashTab
+  | SettingsEditorTab
+  | DocsEditorTab
+  | AgentEditorTab
+  | BrowserEditorTab
+  | TerminalEditorTab
+  | ViewEditorTab
+  | SkillEditorTab;
 type TabDraft = Tab extends infer T ? (T extends Tab ? Omit<T, "id"> : never) : never;
 
 export type Group = { id: string; tabs: string[]; active: string | null };
@@ -86,6 +100,12 @@ type EditorStore = {
   openStash: (repo: string, stashId: string, label: string, path: string | null) => string;
   openSettings: (section: SettingsSection) => string;
   openDocs: (section: DocsSection) => string;
+  /** Focuses the tab for a file under the settings skills folder, or opens one. */
+  openSkillFile: (root: string, path: string) => string;
+  /** Points skill file tabs at `to` after `from` (a file or folder) was renamed or moved. */
+  renameSkillFiles: (root: string, from: string, to: string, toRoot?: string) => void;
+  /** Closes skill file tabs for `path` and everything under it. */
+  closeSkillFiles: (root: string, path: string) => void;
   /** Opens another copy of a sidebar tool as an editor tab. The sidebar is left alone. */
   openView: (tool: ToolId, options?: { group?: string; index?: number }) => string;
   /** Opens another browser tab. An empty address starts blank. Returns "" when the address is refused or 12 tabs are already open. */
@@ -154,7 +174,13 @@ export function tabIdentity(tab: TabDraft | Tab) {
       return `terminal:${tab.key}`;
     case "view":
       return `view:${tab.tool}:${tab.key}`;
+    case "skill":
+      return `skill:${tab.root}\u0000${tab.path}`;
   }
+}
+
+function insidePath(path: string, parent: string) {
+  return path === parent || path.startsWith(`${parent}/`);
 }
 
 export function tabTitle(tab: Tab) {
@@ -177,6 +203,11 @@ export function tabTitle(tab: Tab) {
       return `${tab.agent} · ${tab.session}`;
     case "view":
       return TOOL_LABELS[tab.tool];
+    case "skill": {
+      const parts = tab.path.split("/");
+      const name = parts[parts.length - 1] ?? tab.path;
+      return name === "SKILL.md" && parts.length > 1 ? `${parts[parts.length - 2]}/SKILL.md` : name;
+    }
     case "terminal": {
       const name = tab.shell ? fileName(tab.shell).replace(/\.exe$/i, "") : "";
       const label = tab.title.trim() || "Terminal";
@@ -195,7 +226,7 @@ export function tabTitle(tab: Tab) {
   }
 }
 
-/** Tabs saved for a project, in sidebar order. Agent chats, settings, documentation, and side views are left out. */
+/** Tabs saved for a project, in sidebar order. Agent chats, settings, documentation, side views, and skills are left out. */
 export function listedTabs(projectPath: string) {
   const state = useEditor.getState();
   const live = state.project !== null && sameProject(state.project, projectPath);
@@ -204,11 +235,15 @@ export function listedTabs(projectPath: string) {
   for (const group of source.groups) {
     for (const id of group.tabs) {
       const tab = source.tabs[id];
-      if (!tab || tab.kind === "agent" || tab.kind === "settings" || tab.kind === "docs" || tab.kind === "view") continue;
+      if (!tab || tab.kind === "agent" || tab.kind === "settings" || tab.kind === "docs" || tab.kind === "view" || tab.kind === "skill") continue;
       tabs.push(tab);
     }
   }
   return tabs;
+}
+
+export function skillTabFor(tabs: Record<string, Tab>, root: string, path: string) {
+  return Object.values(tabs).find((tab): tab is SkillEditorTab => tab.kind === "skill" && tab.root === root && tab.path === path) ?? null;
 }
 
 export function agentTabFor(tabs: Record<string, Tab>, agent: string, session: string) {
@@ -416,6 +451,14 @@ function isSavedTab(value: unknown): value is TabDraft {
       return typeof tab.key === "string" && /^t[0-9a-f]{16}$/.test(tab.key) && validTerminalCwd(tab.cwd);
     case "view":
       return isToolId(tab.tool) && typeof tab.key === "string" && /^v[0-9a-f]{16}$/.test(tab.key);
+    case "skill":
+      return (
+        typeof tab.root === "string" &&
+        tab.root.trim().length > 0 &&
+        typeof tab.path === "string" &&
+        tab.path.trim().length > 0 &&
+        !tab.path.split("/").includes("..")
+      );
     default:
       return false;
   }
@@ -454,7 +497,7 @@ function restore(project: string) {
         const title = typeof draft.title === "string" ? draft.title.replace(/[\u0000-\u001f]/g, "").slice(0, 80).trim() : "";
         draft = { kind: "terminal", key: draft.key, cwd: draft.cwd, title: title || "Terminal", shell: "", exited: false, pinned: draft.pinned };
       }
-      if (draft.kind === "agent" || draft.kind === "settings" || draft.kind === "docs") {
+      if (draft.kind === "agent" || draft.kind === "settings" || draft.kind === "docs" || draft.kind === "skill") {
         const unique = tabIdentity(draft);
         if (seenUnique.has(unique)) continue;
         seenUnique.add(unique);
@@ -595,6 +638,13 @@ export const useEditor = create<EditorStore>((set, get) => {
     }
     if (draft.kind === "agent") {
       const existing = agentTabFor(get().tabs, draft.agent, draft.session);
+      if (existing) {
+        focusExisting(existing.id);
+        return existing.id;
+      }
+    }
+    if (draft.kind === "skill") {
+      const existing = skillTabFor(get().tabs, draft.root, draft.path);
       if (existing) {
         focusExisting(existing.id);
         return existing.id;
@@ -762,6 +812,23 @@ export const useEditor = create<EditorStore>((set, get) => {
     openStash: (repo, stashId, label, path) => open({ kind: "stash", repo, stashId, label, path }),
     openSettings: (section) => open({ kind: "settings", section }),
     openDocs: (section) => open({ kind: "docs", section }),
+    openSkillFile: (root, path) => open({ kind: "skill", root, path }),
+    renameSkillFiles: (root, from, to, toRoot = root) => {
+      const tabs = { ...get().tabs };
+      let changed = false;
+      for (const [id, tab] of Object.entries(tabs)) {
+        if (tab.kind !== "skill" || tab.root !== root || !insidePath(tab.path, from)) continue;
+        tabs[id] = { ...tab, root: toRoot, path: `${to}${tab.path.slice(from.length)}` };
+        changed = true;
+      }
+      if (changed) commit({ tabs });
+    },
+    closeSkillFiles: (root, path) => {
+      const ids = Object.values(get().tabs)
+        .filter((tab) => tab.kind === "skill" && tab.root === root && insidePath(tab.path, path))
+        .map((tab) => tab.id);
+      if (ids.length > 0) get().closeTabs(ids);
+    },
     openView: (tool, options) => {
       const state = get();
       const groupId = options?.group && state.groups.some((group) => group.id === options.group) ? options.group : state.activeGroup;
@@ -904,7 +971,10 @@ export const useEditor = create<EditorStore>((set, get) => {
       const state = get();
       const current = state.groups.find((group) => group.id === state.activeGroup) ?? state.groups[0];
       const activeTab = current.active ? state.tabs[current.active] : null;
-      if (activeTab && (activeTab.kind === "agent" || activeTab.kind === "settings" || activeTab.kind === "docs" || activeTab.kind === "browser" || activeTab.kind === "terminal")) {
+      if (
+        activeTab &&
+        (activeTab.kind === "agent" || activeTab.kind === "settings" || activeTab.kind === "docs" || activeTab.kind === "browser" || activeTab.kind === "terminal" || activeTab.kind === "skill")
+      ) {
         const alone = current.tabs.filter((id) => id !== activeTab.id).length === 0;
         if (alone || state.groups.length >= MAX_GROUPS) {
           const target = neighborGroup(state.tree, current.id);
