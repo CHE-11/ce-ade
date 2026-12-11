@@ -31,6 +31,8 @@ type TasksStore = {
   load: (project: string) => Promise<void>;
   /** Runs a task in a terminal. Its `dependsOn` tasks run first. */
   run: (project: string, name: string) => Promise<void>;
+  /** Stops a running task, then starts it again. */
+  rerun: (project: string, name: string) => Promise<void>;
   stop: (project: string, name: string) => Promise<void>;
   /** Shows the terminal that is running this task. */
   show: (project: string, name: string) => void;
@@ -46,6 +48,7 @@ type TasksStore = {
 const LOG_LIMIT = 400;
 
 let nextGeneration = 1;
+const rerunning = new Set<string>();
 
 const emptyAde = (): ProjectAde => ({
   tasks: [],
@@ -189,6 +192,7 @@ function launchTerminal(project: string, task: ProjectTask, group: string | unde
     env: task.env,
     readyPattern: task.readyPattern,
     color: task.color,
+    longRunning: task.isBackground,
     background: !reveal,
   });
   if (reveal) revealTerminal(project, terminalKey);
@@ -298,6 +302,17 @@ export const useTasks = create<TasksStore>((set, get) => ({
     await startTask(project, name, undefined);
     set((state) => ({ selected: { ...state.selected, [projectKey(project)]: name } }));
   },
+  rerun: async (project, name) => {
+    const key = taskRunKey(project, name);
+    if (rerunning.has(key)) return;
+    rerunning.add(key);
+    try {
+      if (get().runs[key]?.running) await get().stop(project, name);
+      await get().run(project, name);
+    } finally {
+      rerunning.delete(key);
+    }
+  },
   stop: async (project, name) => {
     const key = taskRunKey(project, name);
     const run = get().runs[key];
@@ -335,7 +350,11 @@ export const useTasks = create<TasksStore>((set, get) => ({
     if (!owner?.task || removed) return;
     const failed = code != null && code !== 0;
     if (failed && owner.task.presentation.reveal === "silent") revealTerminal(owner.project, terminalKey);
-    if (!failed && code === 0 && owner.task.presentation.close) useTerminals.getState().remove(terminalKey);
+    if (!failed && code === 0 && owner.task.presentation.close) {
+      useTerminals.getState().remove(terminalKey);
+      return;
+    }
+    if (!failed && !owner.task.isBackground) returnToWorkingTerminal(owner.project, terminalKey);
   },
   terminalReady: (terminalKey) => {
     set((state) => {
@@ -389,6 +408,15 @@ export const useTasks = create<TasksStore>((set, get) => ({
     });
   },
 }));
+
+/** Leaves a finished one-shot task for an interactive shell that is still running. */
+function returnToWorkingTerminal(project: string, finishedKey: string) {
+  const state = useTerminals.getState();
+  const owner = projectKey(project);
+  if (state.active[owner] !== finishedKey) return;
+  const shell = [...state.terminals].reverse().find((item) => item.project === owner && item.key !== finishedKey && !item.exited && item.task === "");
+  if (shell) state.activate(project, shell.key);
+}
 
 function revealTerminal(project: string, terminalKey: string) {
   const layout = useLayout.getState();

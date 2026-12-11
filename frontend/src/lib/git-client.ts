@@ -12,6 +12,7 @@ import type {
   Project,
   AppRelease,
   AppSettings,
+  CodeRunnerSettings,
   LinkTarget,
   BatchProgress,
   BranchDeletion,
@@ -106,6 +107,7 @@ export function appSettings() {
 export function saveAppSettings(settings: {
   settingsFolder: string;
   fontZoom: number;
+  baseFontSize: number;
   theme: string;
   colorMode: "dark" | "light" | "system";
   toolbarLabels: boolean;
@@ -120,6 +122,9 @@ export function saveAppSettings(settings: {
   explorerRowHeight: number;
   explorerPadding: number;
   explorerTextSize: number;
+  searchRowHeight: number;
+  searchSpacing: number;
+  searchTextSize: number;
   terminalFontSize: number;
   terminalLineHeight: number;
   statusBarTextSize: number;
@@ -153,6 +158,7 @@ export function patchAppSettings(patch: {
   clearSelectedPrompt?: boolean;
   projects?: Project[];
   editor?: EditorSettings;
+  codeRunner?: CodeRunnerSettings;
   agents?: AgentSettings;
   removedRepos?: string[];
   lastOpenedRepo?: string;

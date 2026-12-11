@@ -3,13 +3,18 @@ import { flushWorkspaceState, readState, writeState } from "../workspace-state";
 
 export type ToolId = "projects" | "explorer" | "search" | "scm" | "tasks" | "skills" | "history" | "chatstats" | "acpx";
 export type SideId = "left" | "right";
+/** Where an activity-rail icon sits on its side. */
+export type RailBand = "top" | "bottom";
 export type BottomTab = "terminal" | "agent" | "activity";
 
 export type SideState = {
   open: boolean;
   width: number;
   active: ToolId | null;
+  /** Every tool on this side. The first `topCount` icons sit at the top of the rail; the rest sit at the bottom. */
   order: ToolId[];
+  /** Icons before this index are at the top of the rail. Older layouts omit it and keep every icon at the top. */
+  topCount: number;
 };
 
 export type LayoutState = {
@@ -18,12 +23,14 @@ export type LayoutState = {
   bottomOpen: boolean;
   bottomHeight: number;
   bottomTab: BottomTab;
-  /** Keyboard shortcuts covers the primary side bar. It is not a reorderable tool. */
-  shortcutsOpen: boolean;
+  /** Width of the terminal list beside the shell. */
+  terminalTabsWidth: number;
   zen: boolean;
 };
 
 const KEY = "layout";
+/** Activity-rail captions. Stored beside the shared layout. */
+const RAIL_LABELS_KEY = "railLabels";
 const TOOLS: ToolId[] = ["projects", "explorer", "search", "scm", "tasks", "skills", "history", "chatstats", "acpx"];
 const LEFT_DEFAULT: ToolId[] = ["projects", "explorer", "search", "scm", "tasks"];
 const RIGHT_DEFAULT: ToolId[] = ["skills", "history", "chatstats", "acpx"];
@@ -45,17 +52,22 @@ export const LAYOUT_LIMITS = {
   side: { min: 180, max: 900, initial: 280 },
   right: { min: 180, max: 900, initial: 400 },
   bottom: { min: 120, max: 900, initial: 260 },
+  terminalTabs: { min: 140, max: 480, initial: 176 },
 };
 
 const DEFAULTS: LayoutState = {
-  left: { open: true, width: LAYOUT_LIMITS.side.initial, active: "explorer", order: [...LEFT_DEFAULT] },
-  right: { open: false, width: LAYOUT_LIMITS.right.initial, active: "skills", order: [...RIGHT_DEFAULT] },
+  left: { open: true, width: LAYOUT_LIMITS.side.initial, active: "explorer", order: [...LEFT_DEFAULT], topCount: LEFT_DEFAULT.length },
+  right: { open: false, width: LAYOUT_LIMITS.right.initial, active: "skills", order: [...RIGHT_DEFAULT], topCount: RIGHT_DEFAULT.length },
   bottomOpen: false,
   bottomHeight: LAYOUT_LIMITS.bottom.initial,
   bottomTab: "terminal",
-  shortcutsOpen: false,
+  terminalTabsWidth: LAYOUT_LIMITS.terminalTabs.initial,
   zen: false,
 };
+
+function readRailLabels() {
+  return readState<unknown>(RAIL_LABELS_KEY, false) === true;
+}
 
 function clamp(value: unknown, limits: { min: number; max: number; initial: number }) {
   return typeof value === "number" && Number.isFinite(value) ? Math.min(limits.max, Math.max(limits.min, Math.round(value))) : limits.initial;
@@ -78,8 +90,18 @@ function readOrder(value: unknown) {
   return order;
 }
 
-/** Each tool lives on one side. Missing tools are appended to the side they start on. */
-function assignTools(leftOrder: ToolId[], rightOrder: ToolId[]) {
+/** Keeps `topCount` inside the order. A missing or bad value means every icon is at the top. */
+function clampTopCount(value: unknown, length: number) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return length;
+  return Math.max(0, Math.min(length, Math.round(value)));
+}
+
+function sameTools(left: ToolId[], right: ToolId[]) {
+  return left.length === right.length && left.every((item, index) => item === right[index]);
+}
+
+/** Each tool lives on one side. Missing tools join the top of the side they start on. */
+function assignTools(leftOrder: ToolId[], rightOrder: ToolId[], leftTop: number, rightTop: number) {
   const seen = new Set<ToolId>();
   const left: ToolId[] = [];
   const right: ToolId[] = [];
@@ -93,12 +115,21 @@ function assignTools(leftOrder: ToolId[], rightOrder: ToolId[]) {
     seen.add(tool);
     right.push(tool);
   }
+  const extrasLeft: ToolId[] = [];
+  const extrasRight: ToolId[] = [];
   for (const tool of TOOLS) {
     if (seen.has(tool)) continue;
-    if (LEFT_DEFAULT.includes(tool)) left.push(tool);
-    else right.push(tool);
+    if (LEFT_DEFAULT.includes(tool)) extrasLeft.push(tool);
+    else extrasRight.push(tool);
   }
-  return { left, right };
+  const lt = clampTopCount(leftTop, left.length);
+  const rt = clampTopCount(rightTop, right.length);
+  return {
+    left: [...left.slice(0, lt), ...extrasLeft, ...left.slice(lt)],
+    right: [...right.slice(0, rt), ...extrasRight, ...right.slice(rt)],
+    leftTop: lt + extrasLeft.length,
+    rightTop: rt + extrasRight.length,
+  };
 }
 
 function activeOf(order: ToolId[], active: unknown): ToolId | null {
@@ -106,15 +137,16 @@ function activeOf(order: ToolId[], active: unknown): ToolId | null {
   return isTool(active) && order.includes(active) ? active : order[0];
 }
 
-type RawSide = { open?: unknown; width?: unknown; active?: unknown; order?: unknown; withExplorer?: unknown };
+type RawSide = { open?: unknown; width?: unknown; active?: unknown; order?: unknown; topCount?: unknown; withExplorer?: unknown };
 
 /** Older layouts stored `withExplorer` when Projects and Explorer shared a side. That flag is ignored; a side keeps one active tool. */
-function sideFrom(raw: RawSide | undefined, fallback: SideState, limits: { min: number; max: number; initial: number }, order: ToolId[]): SideState {
+function sideFrom(raw: RawSide | undefined, fallback: SideState, limits: { min: number; max: number; initial: number }, order: ToolId[], topCount: number): SideState {
   return {
     open: order.length > 0 && (typeof raw?.open === "boolean" ? raw.open : fallback.open),
     width: clamp(raw?.width, limits),
     active: activeOf(order, raw?.active ?? fallback.active),
     order,
+    topCount: clampTopCount(topCount, order.length),
   };
 }
 
@@ -123,11 +155,8 @@ export function toolIsShowing(slot: Pick<SideState, "open" | "active">, tool: To
   return Boolean(slot.open && slot.active === tool);
 }
 
-let scope: string | null = null;
-
-function scopedKey(project: string | null) {
-  return project ? `${KEY}:${project}` : KEY;
-}
+/** The first load applies the saved layout. Later calls leave it alone so switching projects does not move panels. */
+let layoutHydrated = false;
 
 type RawLayout = {
   left?: RawSide;
@@ -140,19 +169,20 @@ type RawLayout = {
   bottomOpen?: unknown;
   bottomHeight?: unknown;
   bottomTab?: unknown;
+  terminalTabsWidth?: unknown;
+  /** Older layouts covered the primary side bar with keyboard shortcuts. The view is an editor tab now. */
   shortcutsOpen?: unknown;
 };
 
-/** Reads the saved layout for a project, then the last layout used anywhere. Older files that stored one side and a separate agent panel are mapped onto the two sides. */
-export function savedLayout(project: string | null = null): LayoutState {
-  const raw = readState<RawLayout | null>(scopedKey(project), null) ?? readState<RawLayout | null>(KEY, null) ?? {};
+/** Reads the shared layout. Older files that stored one side and a separate agent panel are mapped onto the two sides. Per-project copies are left in the file and ignored. */
+export function savedLayout(): LayoutState {
+  const raw = readState<RawLayout | null>(KEY, null) ?? {};
   const modern = raw.left !== undefined || raw.right !== undefined;
+  const leftOrder = readOrder(raw.left?.order) ?? [...LEFT_DEFAULT];
+  const rightOrder = readOrder(raw.right?.order) ?? [...RIGHT_DEFAULT];
   const orders = modern
-    ? assignTools(readOrder(raw.left?.order) ?? [...LEFT_DEFAULT], readOrder(raw.right?.order) ?? [...RIGHT_DEFAULT])
-    : assignTools(
-        [...LEFT_DEFAULT],
-        [...RIGHT_DEFAULT],
-      );
+    ? assignTools(leftOrder, rightOrder, clampTopCount(raw.left?.topCount, leftOrder.length), clampTopCount(raw.right?.topCount, rightOrder.length))
+    : assignTools([...LEFT_DEFAULT], [...RIGHT_DEFAULT], LEFT_DEFAULT.length, RIGHT_DEFAULT.length);
   const leftActive = modern ? raw.left?.active : isTool(raw.sideView) ? raw.sideView : DEFAULTS.left.active;
   const rightActive = modern ? raw.right?.active : null;
   return {
@@ -161,17 +191,19 @@ export function savedLayout(project: string | null = null): LayoutState {
       DEFAULTS.left,
       LAYOUT_LIMITS.side,
       orders.left,
+      orders.leftTop,
     ),
     right: sideFrom(
       modern ? raw.right : { open: raw.agentOpen, width: raw.agentWidth, active: rightActive },
       DEFAULTS.right,
       LAYOUT_LIMITS.right,
       orders.right,
+      orders.rightTop,
     ),
     bottomOpen: typeof raw.bottomOpen === "boolean" ? raw.bottomOpen : DEFAULTS.bottomOpen,
     bottomHeight: clamp(raw.bottomHeight, LAYOUT_LIMITS.bottom),
     bottomTab: BOTTOM_TABS.includes(raw.bottomTab as BottomTab) ? (raw.bottomTab as BottomTab) : DEFAULTS.bottomTab,
-    shortcutsOpen: raw.shortcutsOpen === true,
+    terminalTabsWidth: clamp(raw.terminalTabsWidth, LAYOUT_LIMITS.terminalTabs),
     zen: false,
   };
 }
@@ -187,35 +219,37 @@ export function otherSide(side: SideId): SideId {
 }
 
 type LayoutStore = LayoutState & {
-  /** Loads the layout saved for `project` (a `projectKey`), or the global layout. */
-  hydrate: (project?: string | null) => void;
+  /** Small captions under activity-rail icons. */
+  railLabels: boolean;
+  /** Loads the shared layout once. Switching projects does not change it. */
+  hydrate: () => void;
   update: (patch: Partial<LayoutState>) => void;
   setSideWidth: (side: SideId, width: number) => void;
   /** Opens a tool, or closes it when it is already showing. A side shows one tool at a time. */
   toggleTool: (tool: ToolId) => void;
   showTool: (tool: ToolId) => void;
-  /** Opens the keyboard shortcuts panel on the primary side, or closes that side when it is already showing. */
-  toggleShortcuts: () => void;
-  /** Opens the keyboard shortcuts panel on the primary side. */
-  showShortcuts: () => void;
   toggleSide: (side: SideId) => void;
-  /** Moves a tool to `side`, inserting it at `index` in that side's order. Moving onto a side opens it. */
-  moveTool: (tool: ToolId, side: SideId, index?: number) => void;
+  /** Moves a tool to `side`, inserting it at `index` in that side's top or bottom band. Moving onto a side opens it. */
+  moveTool: (tool: ToolId, side: SideId, index?: number, band?: RailBand) => void;
   toggleBottom: (tab?: BottomTab) => void;
   toggleZen: () => void;
+  toggleRailLabels: () => void;
 };
 
 function save(state: LayoutState) {
-  const rest = {
+  writeState(KEY, {
     left: state.left,
     right: state.right,
     bottomOpen: state.bottomOpen,
     bottomHeight: state.bottomHeight,
     bottomTab: state.bottomTab,
-    shortcutsOpen: state.shortcutsOpen,
-  };
-  writeState(KEY, rest);
-  if (scope) writeState(scopedKey(scope), rest);
+    terminalTabsWidth: state.terminalTabsWidth,
+  });
+}
+
+function railBands(order: ToolId[], topCount: number) {
+  const count = clampTopCount(topCount, order.length);
+  return { top: order.slice(0, count), bottom: order.slice(count) };
 }
 
 function place(order: ToolId[], tool: ToolId, index: number) {
@@ -235,9 +269,11 @@ export const useLayout = create<LayoutStore>((set, get) => {
     ...DEFAULTS,
     left: { ...DEFAULTS.left, order: [...DEFAULTS.left.order] },
     right: { ...DEFAULTS.right, order: [...DEFAULTS.right.order] },
-    hydrate: (project = null) => {
-      scope = project;
-      set({ ...savedLayout(project), zen: get().zen });
+    railLabels: false,
+    hydrate: () => {
+      if (layoutHydrated) return;
+      layoutHydrated = true;
+      set({ ...savedLayout(), zen: get().zen, railLabels: readRailLabels() });
     },
     update,
     setSideWidth: (side, width) => {
@@ -250,10 +286,6 @@ export const useLayout = create<LayoutStore>((set, get) => {
       const side = sideOf(state, tool);
       if (!side) return;
       const slot = state[side];
-      if (state.shortcutsOpen && side === "left") {
-        update({ zen: false, shortcutsOpen: false, [side]: { ...slot, open: true, active: tool } });
-        return;
-      }
       if (state.zen) {
         update({ zen: false, [side]: { ...slot, open: true, active: tool } });
         return;
@@ -269,20 +301,7 @@ export const useLayout = create<LayoutStore>((set, get) => {
       const side = sideOf(state, tool);
       if (!side) return;
       const slot = state[side];
-      update({ zen: false, ...(side === "left" ? { shortcutsOpen: false } : {}), [side]: { ...slot, open: true, active: tool } });
-    },
-    toggleShortcuts: () => {
-      const state = get();
-      const showing = state.shortcutsOpen && state.left.open && !state.zen;
-      if (showing) {
-        update({ shortcutsOpen: false, left: { ...state.left, open: false } });
-        return;
-      }
-      update({ zen: false, shortcutsOpen: true, left: { ...state.left, open: true } });
-    },
-    showShortcuts: () => {
-      const left = get().left;
-      update({ zen: false, shortcutsOpen: true, left: { ...left, open: true } });
+      update({ zen: false, [side]: { ...slot, open: true, active: tool } });
     },
     toggleSide: (side) => {
       const slot = get()[side];
@@ -293,32 +312,41 @@ export const useLayout = create<LayoutStore>((set, get) => {
         [side]: { ...slot, open, active: open ? (slot.active ?? slot.order[0]) : slot.active },
       });
     },
-    moveTool: (tool, side, index) => {
+    moveTool: (tool, side, index, band) => {
       const state = get();
       const from = sideOf(state, tool);
       if (!from) return;
-      const destination = place(state[side].order, tool, index ?? state[side].order.length + (from === side ? 0 : 1));
+      const source = railBands(state[from].order, state[from].topCount);
+      const targetBand: RailBand = band ?? (source.bottom.includes(tool) ? "bottom" : "top");
+      const sourceTop = source.top.filter((item) => item !== tool);
+      const sourceBottom = source.bottom.filter((item) => item !== tool);
       if (from === side) {
-        const current = state[side].order;
-        if (destination.length === current.length && destination.every((item, at) => item === current[at])) return;
-        update({ [side]: { ...state[side], order: destination } });
+        const top = targetBand === "top" ? place(source.top, tool, index ?? source.top.length) : sourceTop;
+        const bottom = targetBand === "bottom" ? place(source.bottom, tool, index ?? source.bottom.length) : sourceBottom;
+        const order = [...top, ...bottom];
+        if (sameTools(order, state[side].order) && top.length === source.top.length && sameTools(top, source.top) && sameTools(bottom, source.bottom)) return;
+        update({ [side]: { ...state[side], order, topCount: top.length } });
         void flushWorkspaceState();
         return;
       }
-      const sourceOrder = state[from].order.filter((item) => item !== tool);
+      const dest = railBands(state[side].order, state[side].topCount);
+      const top = targetBand === "top" ? place(dest.top, tool, index ?? dest.top.length) : dest.top;
+      const bottom = targetBand === "bottom" ? place(dest.bottom, tool, index ?? dest.bottom.length) : dest.bottom;
+      const sourceOrder = [...sourceTop, ...sourceBottom];
       const limits = side === "left" ? LAYOUT_LIMITS.side : LAYOUT_LIMITS.right;
       update({
         zen: false,
-        ...(side === "left" ? { shortcutsOpen: false } : {}),
         [from]: {
           ...state[from],
           order: sourceOrder,
+          topCount: sourceTop.length,
           open: sourceOrder.length > 0 ? state[from].open : false,
           active: state[from].active === tool ? (sourceOrder[0] ?? null) : state[from].active,
         },
         [side]: {
           ...state[side],
-          order: destination,
+          order: [...top, ...bottom],
+          topCount: top.length,
           open: true,
           active: tool,
           width: clamp(state[side].width, limits),
@@ -335,5 +363,10 @@ export const useLayout = create<LayoutStore>((set, get) => {
       update({ bottomOpen: !bottomOpen, bottomTab: tab ?? bottomTab, zen: false });
     },
     toggleZen: () => set({ zen: !get().zen }),
+    toggleRailLabels: () => {
+      const railLabels = !get().railLabels;
+      set({ railLabels });
+      writeState(RAIL_LABELS_KEY, railLabels);
+    },
   };
 });

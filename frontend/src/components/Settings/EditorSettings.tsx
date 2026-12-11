@@ -3,8 +3,9 @@ import type { EditorAutoSave, EditorCursorStyle, EditorLineNumbers, EditorSettin
 import { DEFAULT_EDITOR_FONT } from "../../lib/monaco/options";
 import { NumberInput } from "../NumberInput";
 import { LanguageServersSection } from "./LanguageServersSection";
+import { ChangedMark, useChangedClass } from "./setting-changed";
 
-type EditorSettingsTabProps = {
+type EditorSettingsProps = {
   busy: boolean;
   value: EditorSettings;
   error: string | null;
@@ -15,12 +16,17 @@ type EditorSettingsTabProps = {
 
 const inputClass =
   "h-8 w-full rounded-md border border-zinc-700 bg-zinc-950 px-2.5 text-sm text-zinc-100 outline-none focus:border-sky-500 disabled:opacity-50";
-const labelClass = "mb-1 block text-xs text-zinc-400";
+const labelClass = "mb-1 flex items-center text-xs text-zinc-400";
+
+function cnLabel(changed: string) {
+  return ["flex cursor-pointer items-center gap-2 text-sm text-zinc-200", changed].filter(Boolean).join(" ");
+}
 
 function Section({ id, title, hint, children }: { id: string; title: string; hint?: string; children: ReactNode }) {
   return (
     <section id={id} className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-3">
-      <h3 id={`${id}-heading`} className="text-[11px] font-semibold tracking-wide text-zinc-500 uppercase">
+      <h3 id={`${id}-heading`} className="flex items-center text-[11px] font-semibold tracking-wide text-zinc-500 uppercase">
+        <ChangedMark id={id} />
         {title}
       </h3>
       {hint ? (
@@ -36,8 +42,10 @@ function Section({ id, title, hint, children }: { id: string; title: string; hin
 }
 
 function Toggle({ id, label, checked, disabled, onChange }: { id: string; label: string; checked: boolean; disabled: boolean; onChange: (checked: boolean) => void }) {
+  const markId = `${id}-label`;
   return (
-    <label id={`${id}-label`} htmlFor={id} className="flex cursor-pointer items-center gap-2 text-sm text-zinc-200">
+    <label id={markId} htmlFor={id} className={cnLabel(useChangedClass(markId))}>
+      <ChangedMark id={markId} />
       <input id={id} type="checkbox" checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)} className="size-4 accent-sky-500" />
       {label}
     </label>
@@ -65,9 +73,11 @@ function NumberField({
   hint?: string;
   onChange: (value: number) => void;
 }) {
+  const fieldId = `${id}-field`;
   return (
-    <div id={`${id}-field`}>
+    <div id={fieldId} className={useChangedClass(fieldId)}>
       <label id={`${id}-label`} htmlFor={id} className={labelClass}>
+        <ChangedMark id={fieldId} />
         {label}
       </label>
       <NumberInput id={id} value={value} min={min} max={max} step={step} disabled={disabled} onChange={onChange} className={inputClass} />
@@ -95,9 +105,11 @@ function SelectField<T extends string>({
   disabled: boolean;
   onChange: (value: T) => void;
 }) {
+  const fieldId = `${id}-field`;
   return (
-    <div id={`${id}-field`}>
+    <div id={fieldId} className={useChangedClass(fieldId)}>
       <label id={`${id}-label`} htmlFor={id} className={labelClass}>
+        <ChangedMark id={fieldId} />
         {label}
       </label>
       <select id={id} value={value} disabled={disabled} onChange={(event) => onChange(event.target.value as T)} className={inputClass}>
@@ -112,7 +124,7 @@ function SelectField<T extends string>({
 }
 
 /** Editor preferences. They apply to every open editor as soon as they are saved. */
-export function EditorSettingsTab({ busy, value, error, onChange, onReset, onSubmit }: EditorSettingsTabProps) {
+export function EditorSettings({ busy, value, error, onChange, onReset, onSubmit }: EditorSettingsProps) {
   return (
     <form
       id="settings-panel-editor"
@@ -129,8 +141,9 @@ export function EditorSettingsTab({ busy, value, error, onChange, onReset, onSub
       </p>
 
       <Section id="editor-settings-text" title="Text">
-        <div id="editor-settings-font-field" className="sm:col-span-2">
+        <div id="editor-settings-font-field" className={`sm:col-span-2 ${useChangedClass("editor-settings-font-field")}`}>
           <label id="editor-settings-font-label" htmlFor="editor-settings-font" className={labelClass}>
+            <ChangedMark id="editor-settings-font-field" />
             Font family
           </label>
           <input

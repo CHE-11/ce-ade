@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { disposeDocument, revertDocument, saveDocument, type SaveOutcome } from "./monaco/documents";
+import { useAgents } from "./stores/agents";
 import { activeTabOf, dirtyPaths, useEditor, type Tab } from "./stores/editor";
 import { useLayout } from "./stores/layout";
 import { fileName, sameProject } from "./paths";
@@ -132,6 +133,45 @@ function documentPathOf(tab: Tab | undefined, root: string) {
   return null;
 }
 
+type ProjectChatDismiss = (project: string, agent: string, names: string[]) => void;
+
+let projectChatDismiss: ProjectChatDismiss | null = null;
+
+/** The projects tree registers this so a closed editor chat tab leaves that tree as well. */
+export function registerProjectChatDismiss(handler: ProjectChatDismiss) {
+  projectChatDismiss = handler;
+  return () => {
+    if (projectChatDismiss === handler) projectChatDismiss = null;
+  };
+}
+
+function dismissProjectChats(project: string, agent: string, names: string[]) {
+  if (names.length === 0) return;
+  if (projectChatDismiss) {
+    projectChatDismiss(project, agent, names);
+    return;
+  }
+  void useAgents.getState().closeChats(project, agent, names);
+}
+
+/** Chats whose editor tab is gone should leave the projects tree too. A chat still open in another group stays. */
+function dismissClosedChats(project: string, tabs: Record<string, Tab>, closedIds: ReadonlySet<string>) {
+  const still = new Set(
+    Object.values(useEditor.getState().tabs)
+      .filter((tab): tab is Extract<Tab, { kind: "agent" }> => tab.kind === "agent")
+      .map((tab) => `${tab.agent}\0${tab.session}`),
+  );
+  const byAgent = new Map<string, string[]>();
+  for (const id of closedIds) {
+    const tab = tabs[id];
+    if (!tab || tab.kind !== "agent" || still.has(`${tab.agent}\0${tab.session}`)) continue;
+    const names = byAgent.get(tab.agent) ?? [];
+    if (!names.includes(tab.session)) names.push(tab.session);
+    byAgent.set(tab.agent, names);
+  }
+  for (const [agent, names] of byAgent) dismissProjectChats(project, agent, names);
+}
+
 /** Closes tabs, asking about unsaved files that no remaining tab shows. */
 export async function closeTabsGuarded(tabIds: string[]) {
   const state = useEditor.getState();
@@ -159,6 +199,7 @@ export async function closeTabsGuarded(tabIds: string[]) {
   }
   useEditor.getState().closeTabs(tabIds);
   for (const path of orphaned) disposeDocument(root, path);
+  dismissClosedChats(root, state.tabs, closing);
   return true;
 }
 

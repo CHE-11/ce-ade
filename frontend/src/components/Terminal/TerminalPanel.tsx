@@ -1,13 +1,33 @@
-import { Columns2, Eraser, Plus, SquareSplitHorizontal, SquareTerminal, Trash2, X } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Columns2, Eraser, Plus, RotateCcw, SquareSplitHorizontal, SquareTerminal, Trash2, X } from "lucide-react";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { cn } from "../../lib/cn";
 import { fileName, projectKey } from "../../lib/paths";
+import { LAYOUT_LIMITS, useLayout } from "../../lib/stores/layout";
+import { useTasks } from "../../lib/stores/tasks";
 import { MAX_SPLIT_PANES, paneFractions, terminalGroups, useTerminals, type TerminalTab } from "../../lib/stores/terminals";
-import { domId } from "../../lib/tree";
+import { domId, messageOf } from "../../lib/tree";
 import { Splitter } from "../Workbench/Splitter";
+import { TerminalShellControl } from "./TerminalShellControl";
 import { TerminalView } from "./TerminalView";
 
 const MIN_PANE = 80;
+
+type TerminalDrag = { key: string; title: string; x: number; y: number; target: string | null };
+
+/** The visible pane under the pointer, when `sourceKey` can join its split group. */
+function paneUnder(x: number, y: number, sourceKey: string) {
+  const el = document.elementFromPoint(x, y);
+  if (!(el instanceof Element)) return null;
+  const host = el.closest<HTMLElement>("[id^='terminal-host-']");
+  const targetKey = host?.id.startsWith("terminal-host-") ? host.id.slice("terminal-host-".length) : "";
+  if (!targetKey) return null;
+  const terminals = useTerminals.getState().terminals;
+  const source = terminals.find((item) => item.key === sourceKey);
+  const target = terminals.find((item) => item.key === targetKey);
+  if (!source || !target || source.key === target.key || source.project !== target.project || source.group === target.group) return null;
+  if (terminals.filter((item) => item.group === target.group).length >= MAX_SPLIT_PANES) return null;
+  return targetKey;
+}
 
 type Props = {
   project: string | null;
@@ -30,6 +50,10 @@ export function TerminalPanel({ project, visible, onError }: Props) {
   const fractions = paneFractions(activeTab ? paneSizes[activeTab.group] : undefined, panes.length);
   const split = panes.length > 1;
   const groups = terminalGroups(mine);
+  const storedTabsWidth = useLayout((state) => state.terminalTabsWidth);
+  const [tabsWidth, setTabsWidth] = useState(storedTabsWidth);
+  const [drag, setDrag] = useState<TerminalDrag | null>(null);
+  useEffect(() => setTabsWidth(storedTabsWidth), [storedTabsWidth]);
 
   const viewsRef = useRef<HTMLDivElement>(null);
   const publishedWidth = useRef(0);
@@ -71,7 +95,7 @@ export function TerminalPanel({ project, visible, onError }: Props) {
 
   return (
     <div id="terminal-panel" className="flex min-h-0 flex-1">
-      <div id="terminal-views" ref={viewsRef} className="flex min-h-0 min-w-0 flex-1 flex-row bg-zinc-950">
+      <div id="terminal-views" ref={viewsRef} className="flex min-h-0 min-w-0 flex-1 flex-row bg-chrome">
         {!project ? (
           <p id="terminal-empty" className="m-auto text-xs text-zinc-500">
             Open a project to start a terminal.
@@ -86,6 +110,8 @@ export function TerminalPanel({ project, visible, onError }: Props) {
               terminalKey={terminal.key}
               cwd={terminal.cwd}
               command={terminal.command}
+              longRunning={terminal.longRunning}
+              shell={terminal.program || null}
               env={terminal.env}
               readyPattern={terminal.readyPattern}
               visible={shown}
@@ -93,6 +119,7 @@ export function TerminalPanel({ project, visible, onError }: Props) {
               clearNonce={clearNonce[terminal.key] ?? 0}
               style={shown ? { order: index * 2, flexGrow: fractions[index] ?? 1, flexBasis: 0 } : undefined}
               highlighted={split && terminal.key === activeKey}
+              dropHighlight={drag?.target === terminal.key}
               onActivate={project && terminal.key !== activeKey ? () => useTerminals.getState().activate(project, terminal.key) : undefined}
               onOpened={useTerminals.getState().opened}
               onExit={useTerminals.getState().exited}
@@ -123,11 +150,36 @@ export function TerminalPanel({ project, visible, onError }: Props) {
           : null}
       </div>
       {project ? (
-        <div id="terminal-tabs" className="flex w-44 shrink-0 flex-col border-l border-zinc-800 bg-zinc-950">
+        <>
+          <Splitter
+            id="terminal-tabs-splitter"
+            orientation="vertical"
+            size={tabsWidth}
+            min={LAYOUT_LIMITS.terminalTabs.min}
+            max={LAYOUT_LIMITS.terminalTabs.max}
+            invert
+            onResize={(size) => {
+              const column = document.getElementById("terminal-tabs");
+              if (column) column.style.width = `${size}px`;
+            }}
+            onCommit={(size) => {
+              setTabsWidth(size);
+              useLayout.getState().update({ terminalTabsWidth: size });
+            }}
+            onReset={() => useLayout.getState().update({ terminalTabsWidth: LAYOUT_LIMITS.terminalTabs.initial })}
+            label="Resize terminal list"
+          />
+          <div id="terminal-tabs" className="flex shrink-0 flex-col border-l border-zinc-800 bg-chrome" style={{ width: tabsWidth }}>
           <div id="terminal-tabs-actions" className="flex h-7 shrink-0 items-center justify-end gap-0.5 px-1">
-            <IconButton id="terminal-new" label="New terminal (Ctrl+Shift+`)" onClick={() => useTerminals.getState().add(project)}>
-              <Plus size={13} />
-            </IconButton>
+            <TerminalShellControl
+              id="terminal-new"
+              label="New terminal (Ctrl+Shift+`)"
+              icon={<Plus id="terminal-new-icon" size={13} />}
+              buttonClassName="flex size-6 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
+              chevronClassName="flex h-6 w-4 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
+              onOpen={() => useTerminals.getState().add(project)}
+              onChoose={(option) => useTerminals.getState().add(project, undefined, { shell: option.id, title: option.label })}
+            />
             {activeKey ? (
               <>
                 <IconButton
@@ -150,12 +202,12 @@ export function TerminalPanel({ project, visible, onError }: Props) {
           <ul id="terminal-tab-list" className="terminal-tab-list min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain">
             {groups.map((group) =>
               group.tabs.length === 1 && group.tabs[0] ? (
-                <TerminalTabRow key={group.tabs[0].key} project={project} terminal={group.tabs[0]} active={group.tabs[0].key === activeKey} grouped={false} />
+                <TerminalTabRow key={group.tabs[0].key} project={project} terminal={group.tabs[0]} active={group.tabs[0].key === activeKey} grouped={false} onError={onError} onDrag={setDrag} />
               ) : (
                 <li id={domId("terminal-group", group.id)} key={group.id}>
                   <ul id={domId("terminal-group-tabs", group.id)} className="ml-2 border-l border-zinc-700">
                     {group.tabs.map((terminal) => (
-                      <TerminalTabRow key={terminal.key} project={project} terminal={terminal} active={terminal.key === activeKey} grouped />
+                      <TerminalTabRow key={terminal.key} project={project} terminal={terminal} active={terminal.key === activeKey} grouped onError={onError} onDrag={setDrag} />
                     ))}
                   </ul>
                 </li>
@@ -163,21 +215,99 @@ export function TerminalPanel({ project, visible, onError }: Props) {
             )}
           </ul>
         </div>
+        </>
+      ) : null}
+      {drag ? (
+        <div
+          id="terminal-tab-drag-ghost"
+          className="pointer-events-none fixed z-50 flex max-w-56 items-center rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs text-zinc-100 shadow-lg select-none"
+          style={{ left: drag.x + 10, top: drag.y + 14 }}
+        >
+          <span id="terminal-tab-drag-ghost-title" className="truncate">
+            {drag.title}
+          </span>
+        </div>
       ) : null}
     </div>
   );
 }
 
-function TerminalTabRow({ project, terminal, active, grouped }: { project: string; terminal: TerminalTab; active: boolean; grouped: boolean }) {
+function TerminalTabRow({
+  project,
+  terminal,
+  active,
+  grouped,
+  onError,
+  onDrag,
+}: {
+  project: string;
+  terminal: TerminalTab;
+  active: boolean;
+  grouped: boolean;
+  onError: (message: string) => void;
+  onDrag: (drag: TerminalDrag | null) => void;
+}) {
   const failed = terminal.exited && terminal.exitCode != null && terminal.exitCode !== 0;
+  const swallow = useRef(false);
+  const stopDrag = useRef<(() => void) | null>(null);
+  useEffect(() => () => stopDrag.current?.(), []);
+  const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    if (event.target instanceof Element && event.target.closest("button")) return;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    let moved = false;
+    let target: string | null = null;
+    const move = (pointer: PointerEvent) => {
+      if (!moved && Math.hypot(pointer.clientX - startX, pointer.clientY - startY) < 4) return;
+      if (!moved) {
+        moved = true;
+        document.body.classList.add("tab-dragging");
+      }
+      target = paneUnder(pointer.clientX, pointer.clientY, terminal.key);
+      onDrag({ key: terminal.key, title: terminalLabel(terminal), x: pointer.clientX, y: pointer.clientY, target });
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      stopDrag.current = null;
+      document.body.classList.remove("tab-dragging");
+      if (moved) {
+        swallow.current = true;
+        window.setTimeout(() => {
+          swallow.current = false;
+        }, 0);
+        if (target) useTerminals.getState().join(terminal.key, target);
+      }
+      onDrag(null);
+    };
+    stopDrag.current?.();
+    stopDrag.current = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      document.body.classList.remove("tab-dragging");
+      onDrag(null);
+    };
+    event.currentTarget.setPointerCapture(event.pointerId);
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+  };
   return (
     <li id={domId("terminal-tab", terminal.key)}>
       <div
         id={domId("terminal-tab-row", terminal.key)}
         role="tab"
         aria-selected={active}
-        onClick={() => useTerminals.getState().activate(project, terminal.key)}
-        className={cn("group flex h-6 cursor-pointer items-center gap-1.5 px-2 text-xs", active ? "bg-zinc-800/80 text-zinc-100" : "text-zinc-400 hover:bg-zinc-800/50")}
+        onPointerDown={onPointerDown}
+        onDragStart={(event) => event.preventDefault()}
+        onClick={() => {
+          if (swallow.current) return;
+          useTerminals.getState().activate(project, terminal.key);
+        }}
+        className={cn("group flex h-6 cursor-pointer items-center gap-1.5 px-2 text-xs select-none", active ? "bg-zinc-800/80 text-zinc-100" : "text-zinc-400 hover:bg-zinc-800/50")}
         title={failed ? `${terminal.cwd}\nExited with code ${terminal.exitCode}` : terminal.cwd}
       >
         {terminal.color ? (
@@ -189,9 +319,27 @@ function TerminalTabRow({ project, terminal, active, grouped }: { project: strin
         ) : (
           <SquareTerminal id={domId("terminal-tab-icon", terminal.key)} size={12} className={terminal.exited ? "text-zinc-600" : "text-emerald-400"} />
         )}
-        <span id={domId("terminal-tab-title", terminal.key)} className={cn("min-w-0 flex-1 truncate", terminal.exited && "text-zinc-600 line-through", failed && "text-red-400/70")}>
-          {terminal.shell ? `${fileName(terminal.shell).replace(/\.exe$/i, "")} · ${terminal.title}` : terminal.title}
+        <span id={domId("terminal-tab-title", terminal.key)} className={cn("min-w-0 flex-1 truncate select-none", terminal.exited && "text-zinc-600 line-through", failed && "text-red-400/70")}>
+          {terminalLabel(terminal)}
         </span>
+        {terminal.task ? (
+          <button
+            id={domId("terminal-tab-rerun", terminal.key)}
+            type="button"
+            title={`Rerun ${terminal.task}`}
+            aria-label={`Rerun ${terminal.task}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              void useTasks
+                .getState()
+                .rerun(project, terminal.task)
+                .catch((caught: unknown) => onError(messageOf(caught)));
+            }}
+            className="shrink-0 rounded p-0.5 text-zinc-500 hover:bg-zinc-700 hover:text-zinc-100"
+          >
+            <RotateCcw id={domId("terminal-tab-rerun-icon", terminal.key)} size={11} />
+          </button>
+        ) : null}
         {grouped ? (
           <button
             id={domId("terminal-tab-unsplit", terminal.key)}
@@ -222,6 +370,13 @@ function TerminalTabRow({ project, terminal, active, grouped }: { project: strin
       </div>
     </li>
   );
+}
+
+function terminalLabel(terminal: TerminalTab) {
+  const title = terminal.title.trim() || "Terminal";
+  const name = terminal.shell ? fileName(terminal.shell).replace(/\.exe$/i, "") : "";
+  if (!name || title.toLowerCase().includes(name.toLowerCase())) return title;
+  return `${name} · ${title}`;
 }
 
 function IconButton({ id, label, onClick, disabled = false, children }: { id: string; label: string; onClick: () => void; disabled?: boolean; children: ReactNode }) {

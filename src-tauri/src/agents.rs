@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tauri::{AppHandle, Emitter};
 
-use crate::app_settings::{CustomAgent, McpPair, McpServer};
+use crate::app_settings::{CustomAgent, McpPair, McpServer, normalize_always_ask};
 
 const STDERR_LIMIT: usize = 64 * 1024;
 const CANCEL_GRACE: Duration = Duration::from_secs(8);
@@ -99,7 +99,11 @@ pub struct PromptRequest {
     pub permission_mode: String,
     #[serde(default)]
     pub policy_json: String,
-    /// A one-turn policy, for "Allow and retry". Replaces the permission mode for this turn.
+    /// Tool names and command heads denied on top of the permission mode.
+    /// "Allow and retry" sets `policy_override` and these are not applied.
+    #[serde(default)]
+    pub always_ask: Vec<String>,
+    /// A one-turn policy, for "Allow and retry". Replaces the saved policy for this turn.
     #[serde(default)]
     pub policy_override: Option<String>,
     #[serde(default)]
@@ -1389,6 +1393,127 @@ pub fn set_request_summary(
     write_session_summary(&sessions_dir()?, record_id, &summary)
 }
 
+fn is_user_message(message: &Value) -> bool {
+    message
+        .as_object()
+        .is_some_and(|object| object.contains_key("User") || object.contains_key("user"))
+}
+
+fn user_message_text(project: &str, message: &Value) -> String {
+    let user = message.get("User").or_else(|| message.get("user"));
+    display_user_text(
+        project,
+        &joined_text(user.and_then(|value| value.get("content"))),
+    )
+}
+
+/// Keeps `keep_users` user turns. The agent reply after the last kept user is dropped when `drop_last_reply` is set.
+pub(crate) fn truncate_message_list(messages: &[Value], keep_users: usize, drop_last_reply: bool) -> Vec<Value> {
+    if keep_users == 0 {
+        return Vec::new();
+    }
+    let mut kept = Vec::new();
+    let mut users = 0usize;
+    for message in messages {
+        if is_user_message(message) {
+            if users >= keep_users {
+                break;
+            }
+            users += 1;
+            kept.push(message.clone());
+            continue;
+        }
+        if drop_last_reply && users >= keep_users {
+            break;
+        }
+        kept.push(message.clone());
+    }
+    kept
+}
+
+/// The saved messages that remain when the chat returns to one user message.
+/// `user_index` is that message among the user messages currently on screen, and `user_count` is how many are on screen.
+/// The saved record can be longer. The on-screen messages are the tail of it.
+pub(crate) fn kept_messages(
+    messages: &[Value],
+    project: &str,
+    user_index: usize,
+    user_count: usize,
+    text: &str,
+    drop_last_reply: bool,
+) -> Result<Vec<Value>, String> {
+    let positions: Vec<usize> = messages
+        .iter()
+        .enumerate()
+        .filter(|(_, message)| is_user_message(message))
+        .map(|(index, _)| index)
+        .collect();
+    if positions.is_empty() {
+        return Err("That message is not in the saved chat.".into());
+    }
+    let wanted = text.trim();
+    let offset = positions.len().saturating_sub(user_count);
+    let mut which = offset.saturating_add(user_index).min(positions.len() - 1);
+    let shown = |index: usize| user_message_text(project, &messages[positions[index]]);
+    if shown(which) != wanted {
+        let found = positions.iter().enumerate().min_by_key(|(index, position)| {
+            let distance = index.abs_diff(which);
+            let matches = user_message_text(project, &messages[**position]) == wanted;
+            (u8::from(!matches), distance)
+        });
+        let Some((index, position)) = found else {
+            return Err("That message is not in the saved chat.".into());
+        };
+        if user_message_text(project, &messages[*position]) != wanted {
+            return Err("That message is not in the saved chat.".into());
+        }
+        which = index;
+    }
+    let keep_users = if drop_last_reply { which + 1 } else { which };
+    Ok(truncate_message_list(messages, keep_users, drop_last_reply))
+}
+
+/// Drops saved turns after a message so reopening the chat stays at that spot.
+pub fn truncate_session(
+    project: &str,
+    agent: &str,
+    name: &str,
+    record_id: &str,
+    user_index: u32,
+    user_count: u32,
+    text: &str,
+    drop_last_reply: bool,
+) -> Result<(), String> {
+    validate_token(agent, "agent")?;
+    validate_token(name, "session name")?;
+    let path = session_file(record_id)?;
+    let mut value = read_session_file(&path)?;
+    if !record_matches(&value, project, name) {
+        return Err("That chat record does not match this project.".into());
+    }
+    let messages = value
+        .get("messages")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let kept = kept_messages(
+        &messages,
+        project,
+        user_index as usize,
+        user_count as usize,
+        text,
+        drop_last_reply,
+    )?;
+    let Some(record) = value.as_object_mut() else {
+        return Err("Chat record is not an object.".into());
+    };
+    record.insert("messages".into(), Value::Array(kept));
+    let mut bytes = serde_json::to_vec_pretty(&value)
+        .map_err(|error| format!("Could not update the chat: {error}"))?;
+    bytes.push(b'\n');
+    crate::fs_edit::atomic_write(&path, &bytes)
+}
+
 /// Sets the title stored on the acpx session record. An empty title clears it.
 pub fn rename_session(
     project: &str,
@@ -2054,17 +2179,71 @@ pub fn status_for(code: Option<i32>, cancelled: bool) -> TurnStatus {
     }
 }
 
+/// Adds always-ask names to `autoDeny` and drops them from `autoApprove`.
+/// `autoDeny` is checked first, so these names are denied in Allow all and when an autoApprove rule would match.
+fn merge_always_ask(base: Option<&str>, patterns: &[String]) -> Result<String, String> {
+    let mut policy: Map<String, Value> = match base {
+        Some(text) => serde_json::from_str(text)
+            .map_err(|error| format!("The permission policy is not a JSON object: {error}"))?,
+        None => Map::new(),
+    };
+    let blocked: HashSet<String> = patterns
+        .iter()
+        .map(|item| item.to_ascii_lowercase())
+        .collect();
+    if let Some(Value::Array(items)) = policy.get_mut("autoApprove") {
+        items.retain(|item| match item.as_str() {
+            Some(text) => !blocked.contains(text.trim().to_ascii_lowercase().as_str()),
+            None => true,
+        });
+    }
+    let mut deny = match policy.remove("autoDeny") {
+        Some(Value::Array(items)) => items,
+        Some(other) => {
+            policy.insert("autoDeny".into(), other);
+            return Err("The permission policy autoDeny list is not an array.".into());
+        }
+        None => Vec::new(),
+    };
+    let mut seen: HashSet<String> = deny
+        .iter()
+        .filter_map(|item| item.as_str().map(|text| text.trim().to_ascii_lowercase()))
+        .collect();
+    for pattern in patterns {
+        if seen.insert(pattern.to_ascii_lowercase()) {
+            deny.push(Value::String(pattern.clone()));
+        }
+    }
+    policy.insert("autoDeny".into(), Value::Array(deny));
+    serde_json::to_string(&policy)
+        .map_err(|error| format!("Could not write the permission policy: {error}"))
+}
+
 fn permission_args(request: &PromptRequest) -> Result<(Vec<String>, Option<PathBuf>), String> {
-    let policy = request
+    let overridden = request
         .policy_override
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .map(str::to_string)
-        .or_else(|| {
-            (request.permission_mode == "policy").then(|| request.policy_json.trim().to_string())
-        })
-        .filter(|value| !value.is_empty());
+        .map(str::to_string);
+    let base = if overridden.is_some() {
+        overridden.clone()
+    } else if request.permission_mode == "policy" {
+        let trimmed = request.policy_json.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    } else {
+        None
+    };
+    let patterns = if overridden.is_some() {
+        Vec::new()
+    } else {
+        normalize_always_ask(request.always_ask.clone())
+    };
+    let policy = if patterns.is_empty() {
+        base
+    } else {
+        Some(merge_always_ask(base.as_deref(), &patterns)?)
+    };
     if let Some(policy) = policy {
         serde_json::from_str::<Map<String, Value>>(&policy)
             .map_err(|error| format!("The permission policy is not a JSON object: {error}"))?;
@@ -2074,13 +2253,13 @@ fn permission_args(request: &PromptRequest) -> Result<(Vec<String>, Option<PathB
             .unwrap_or(0);
         let path =
             std::env::temp_dir().join(format!("ce-ade-policy-{}-{nanos}.json", std::process::id()));
-        std::fs::write(&path, policy)
+        std::fs::write(&path, &policy)
             .map_err(|error| format!("Could not write the permission policy: {error}"))?;
         let mut args = vec![
             "--permission-policy".to_string(),
             path.display().to_string(),
         ];
-        if request.policy_override.is_some() && request.permission_mode != "policy" {
+        if request.permission_mode != "policy" && (overridden.is_some() || !patterns.is_empty()) {
             args.push(mode_flag(&request.permission_mode).to_string());
         }
         return Ok((args, Some(path)));
@@ -3334,6 +3513,7 @@ pub fn ask(
         prompt: prompt.to_string(),
         permission_mode: "approve-reads".into(),
         policy_json: String::new(),
+        always_ask: Vec::new(),
         policy_override: None,
         model,
         thinking,
@@ -3572,6 +3752,18 @@ mod tests {
         assert_eq!(entries[5]["output"], "opened");
         assert_eq!(entries[6]["status"], "failed");
 
+        let messages = record["messages"].as_array().unwrap();
+        let reverted = super::kept_messages(messages, "C:/missing-project", 0, 2, "Open the browser", true).unwrap();
+        assert_eq!(reverted.len(), 1);
+        assert_eq!(reverted[0]["User"]["id"], "u1");
+        let edited = super::kept_messages(messages, "C:/missing-project", 1, 2, "Agent test", false).unwrap();
+        assert_eq!(edited.len(), 2);
+        assert!(edited[1].get("Agent").is_some());
+        let tail = super::kept_messages(messages, "C:/missing-project", 0, 1, "Agent test", true).unwrap();
+        assert_eq!(tail.len(), 3);
+        assert_eq!(tail[2]["User"]["id"], "u2");
+        assert!(super::kept_messages(messages, "C:/missing-project", 0, 2, "missing", true).is_err());
+
         let newest = super::transcript_from_record(&record, "C:/missing-project", 1);
         let only = newest["entries"].as_array().unwrap();
         assert_eq!(only[0]["toolKind"], "fetch");
@@ -3623,6 +3815,7 @@ mod tests {
             prompt: "hi".into(),
             permission_mode: "approve-reads".into(),
             policy_json: String::new(),
+            always_ask: Vec::new(),
             policy_override: None,
             model: Some("gpt-5".into()),
             thinking: None,
@@ -3920,6 +4113,49 @@ mod tests {
         let _ = std::fs::remove_file(file);
         request.policy_override = Some("[1]".into());
         assert!(permission_args(&request).is_err());
+    }
+
+    #[test]
+    fn always_ask_is_denied_without_replacing_the_mode() {
+        let mut request = request();
+        request.permission_mode = "approve-all".into();
+        request.always_ask = vec![
+            "doppler".into(),
+            "Doppler".into(),
+            "sudo".into(),
+            "bad token".into(),
+        ];
+        let (permission, file) = permission_args(&request).unwrap();
+        let file = file.unwrap();
+        let policy: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(policy["autoDeny"], json!(["doppler", "sudo"]));
+        assert_eq!(permission[0], "--permission-policy");
+        assert!(permission.iter().any(|arg| arg == "--approve-all"));
+        let _ = std::fs::remove_file(&file);
+
+        request.permission_mode = "policy".into();
+        request.policy_json = r#"{"autoApprove":["execute","doppler"],"autoDeny":["delete"],"defaultAction":"approve"}"#.into();
+        request.always_ask = vec!["doppler".into(), "sudo".into()];
+        let (permission, file) = permission_args(&request).unwrap();
+        let file = file.unwrap();
+        let policy: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(policy["autoApprove"], json!(["execute"]));
+        assert_eq!(policy["autoDeny"], json!(["delete", "doppler", "sudo"]));
+        assert_eq!(policy["defaultAction"], "approve");
+        assert!(!permission.iter().any(|arg| {
+            arg == "--approve-all" || arg == "--approve-reads" || arg == "--deny-all"
+        }));
+        let _ = std::fs::remove_file(&file);
+
+        request.policy_override = Some(r#"{"defaultAction":"approve"}"#.into());
+        request.always_ask = vec!["doppler".into()];
+        let (_permission, file) = permission_args(&request).unwrap();
+        let file = file.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            r#"{"defaultAction":"approve"}"#
+        );
+        let _ = std::fs::remove_file(file);
     }
 
     #[test]

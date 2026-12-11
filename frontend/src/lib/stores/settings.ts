@@ -1,6 +1,8 @@
 import { create } from "zustand";
-import type { AgentSettings, AppSettings, EditorSettings, LanguageServerConfig, LinkTarget } from "../../../../types/git";
+import type { AgentSettings, AppSettings, CodeRunnerSettings, EditorSettings, LanguageServerConfig, LinkTarget } from "../../../../types/git";
 import { DEFAULT_AGENT_ALERTS, normalizeAgentAlerts } from "../agent-alerts";
+import { DEFAULT_ALWAYS_ASK, normalizeAlwaysAsk } from "../agent-security";
+import { defaultCodeRunner, normalizeCodeRunner } from "../code-runner";
 import { appSettings, patchAppSettings } from "../git-client";
 import { normalizeLinkTarget } from "../link-target";
 import { cleanKeybindings } from "../shortcuts";
@@ -40,6 +42,7 @@ export const DEFAULT_AGENT_SETTINGS: AgentSettings = {
   defaultAgent: "codex",
   permissionMode: "approve-reads",
   policyJson: "",
+  alwaysAsk: [...DEFAULT_ALWAYS_ASK],
   timeoutSecs: 0,
   models: {},
   thinking: {},
@@ -55,6 +58,7 @@ export const DEFAULT_AGENT_SETTINGS: AgentSettings = {
 type SettingsStore = {
   settings: AppSettings | null;
   editor: EditorSettings;
+  codeRunner: CodeRunnerSettings;
   agents: AgentSettings;
   keybindings: Record<string, string>;
   singleProjectOpen: boolean;
@@ -62,6 +66,7 @@ type SettingsStore = {
   load: () => Promise<AppSettings>;
   apply: (settings: AppSettings) => void;
   saveEditor: (editor: EditorSettings) => Promise<void>;
+  saveCodeRunner: (codeRunner: CodeRunnerSettings) => Promise<void>;
   saveAgents: (agents: AgentSettings) => Promise<void>;
   saveKeybindings: (keybindings: Record<string, string>) => Promise<void>;
   saveSingleProjectOpen: (singleProjectOpen: boolean) => Promise<void>;
@@ -71,6 +76,7 @@ type SettingsStore = {
 export const useSettings = create<SettingsStore>((set, get) => ({
   settings: null,
   editor: DEFAULT_EDITOR_SETTINGS,
+  codeRunner: defaultCodeRunner(),
   agents: DEFAULT_AGENT_SETTINGS,
   keybindings: {},
   singleProjectOpen: false,
@@ -84,6 +90,7 @@ export const useSettings = create<SettingsStore>((set, get) => ({
     set({
       settings,
       editor: { ...DEFAULT_EDITOR_SETTINGS, ...settings.editor },
+      codeRunner: normalizeCodeRunner(settings.codeRunner),
       agents: {
         ...DEFAULT_AGENT_SETTINGS,
         ...settings.agents,
@@ -96,6 +103,7 @@ export const useSettings = create<SettingsStore>((set, get) => ({
         customAgents: settings.agents.customAgents ?? [],
         mcpServers: settings.agents.mcpServers ?? [],
         alerts: normalizeAgentAlerts(settings.agents.alerts),
+        alwaysAsk: normalizeAlwaysAsk(settings.agents.alwaysAsk),
       },
       keybindings: cleanKeybindings(settings.keybindings),
       singleProjectOpen: settings.singleProjectOpen === true,
@@ -105,6 +113,12 @@ export const useSettings = create<SettingsStore>((set, get) => ({
   saveEditor: async (editor) => {
     set({ editor });
     await patchAppSettings({ editor });
+    await get().load();
+  },
+  saveCodeRunner: async (codeRunner) => {
+    const next = normalizeCodeRunner(codeRunner);
+    set({ codeRunner: next });
+    await patchAppSettings({ codeRunner: next });
     await get().load();
   },
   saveAgents: async (agents) => {

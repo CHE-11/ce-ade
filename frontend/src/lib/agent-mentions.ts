@@ -93,3 +93,86 @@ export function rankPaths(paths: string[], query: string, limit: number): Mentio
 export function mediaHits(hits: MentionHit[], limit: number) {
   return hits.filter((hit) => !hit.folder && mediaInfo(hit.path)).slice(0, limit);
 }
+
+export type MentionSpan = { token: string; start: number; end: number };
+
+function mentionTokenPattern() {
+  return /(^|\s)@([^\s@]+)/g;
+}
+
+/** Completed `@path` tokens. `start` is the `@`. */
+export function mentionSpans(text: string): MentionSpan[] {
+  const spans: MentionSpan[] = [];
+  for (const match of text.matchAll(mentionTokenPattern())) {
+    const start = (match.index ?? 0) + match[1].length;
+    spans.push({ token: match[2], start, end: start + match[2].length + 1 });
+  }
+  return spans;
+}
+
+export type ComposerPart = { kind: "text"; text: string } | { kind: "mention"; token: string };
+
+/**
+ * Splits composer text into words and mention chips.
+ * The token that contains `caret` stays text so the mention menu can keep editing it.
+ * Pass null when nothing is being edited and every token should be a chip.
+ */
+export function composerParts(text: string, caret: number | null): ComposerPart[] {
+  const parts: ComposerPart[] = [];
+  let cursor = 0;
+  for (const span of mentionSpans(text)) {
+    if (caret != null && caret >= span.start && caret <= span.end) continue;
+    if (span.start > cursor) parts.push({ kind: "text", text: text.slice(cursor, span.start) });
+    parts.push({ kind: "mention", token: span.token });
+    cursor = span.end;
+  }
+  if (cursor < text.length) parts.push({ kind: "text", text: text.slice(cursor) });
+  return parts;
+}
+
+/** Drops one `@token` and a single neighboring space so the sentence does not keep a double gap. */
+export function removeMentionSpan(text: string, start: number, end: number): { text: string; caret: number } {
+  let from = start;
+  let to = end;
+  const spaceBefore = from > 0 && text[from - 1] === " ";
+  const spaceAfter = to < text.length && text[to] === " ";
+  if (spaceBefore && (spaceAfter || to === text.length)) from -= 1;
+  else if (spaceAfter) to += 1;
+  return { text: text.slice(0, from) + text.slice(to), caret: from };
+}
+
+/**
+ * The browser deleted a chip and left the spaces around it.
+ * Returns the cleaned sentence when `next` is `previous` with exactly one mention token removed.
+ */
+export function tidyMentionDeletion(previous: string, next: string): { text: string; caret: number } | null {
+  if (previous === next) return null;
+  const matches = mentionSpans(previous).filter((span) => previous.slice(0, span.start) + previous.slice(span.end) === next);
+  if (matches.length !== 1) return null;
+  const span = matches[0];
+  return removeMentionSpan(previous, span.start, span.end);
+}
+
+export function mentionTokenLabel(token: string) {
+  const skill = /^skill:/i.test(token);
+  if (skill) {
+    const name = token.slice(token.indexOf(":") + 1);
+    return { label: name || "skill", title: `@${token}`, path: token, folder: false, skill: true };
+  }
+  const folder = token.endsWith("/");
+  const path = folder ? token.slice(0, -1) : token;
+  const name = fileName(path) || path;
+  return { label: folder ? `${name}/` : name, title: folder ? `${path}/` : path, path, folder, skill: false };
+}
+
+/** Composer text with mention tokens shown as file names, for a one-line preview. */
+export function displayMentions(text: string) {
+  return text.replace(mentionTokenPattern(), (_match, lead: string, token: string) => `${lead}${mentionTokenLabel(token).label}`);
+}
+
+/** Whole-file context that a composer `@token` stands for, or null for selections and browser elements. */
+export function contextMentionToken(item: { page?: unknown; text: string | null; startLine: number | null; endLine: number | null; path: string; folder?: boolean }) {
+  if (item.page || item.text != null || item.startLine != null || item.endLine != null) return null;
+  const path = item.path.replace(/[\\/]+$/, "");
+  return item.folder ? `${path}/` : path;
+}

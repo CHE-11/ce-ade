@@ -1,11 +1,12 @@
-﻿import { fileManagerLabel } from "@/lib/changes";
+import { fileManagerLabel } from "@/lib/changes";
 import { cn } from "@/lib/cn";
 import { FolderSearch, Loader2, RefreshCcw, Trash2 } from "lucide-react";
 import type { ReactNode } from "react";
 import { Button } from "../Button";
+import { ChangedMark, useChangedClass } from "./setting-changed";
 
 
-type AppSettingsTabProps = {
+type AppSettingsProps = {
   busy: boolean;
   exePath: string;
   version: string;
@@ -26,7 +27,7 @@ type AppSettingsTabProps = {
   onSubmit: () => void;
 };
 
-export function AppSettingsTab({
+export function AppSettings({
   busy,
   exePath,
   version,
@@ -44,7 +45,7 @@ export function AppSettingsTab({
   singleProjectOpen,
   onSingleProjectOpenChange,
   onSubmit,
-}: AppSettingsTabProps) {
+}: AppSettingsProps) {
   const activeFolder = folder.trim() || defaultFolder;
   const settingsFile = settingsFilePath(activeFolder);
   const revealLabel = fileManagerLabel();
@@ -119,11 +120,13 @@ export function AppSettingsTab({
           title="Settings folder"
           hint={`Leave this blank to use ${defaultFolder || "the .ce-ade folder in your home folder"}. Clear the folder to stop using a shared file without deleting it.`}
         >
-          <label id="app-settings-folder-label" htmlFor="app-settings-folder-input" className="mb-1 block text-xs font-medium text-zinc-400">
-            Folder
-          </label>
-          <div id="app-settings-folder-row" className="flex items-center gap-2">
-            <div id="app-settings-folder-field" className="relative min-w-0 flex-1">
+          <div id="app-settings-folder-field" className={useChangedClass("app-settings-folder-field")}>
+            <label id="app-settings-folder-label" htmlFor="app-settings-folder-input" className="mb-1 flex items-center text-xs font-medium text-zinc-400">
+              <ChangedMark id="app-settings-folder-field" />
+              Folder
+            </label>
+            <div id="app-settings-folder-row" className="flex items-center gap-2">
+              <div id="app-settings-folder-input-wrap" className="relative min-w-0 flex-1">
               <input
                 id="app-settings-folder-input"
                 value={folder}
@@ -162,10 +165,12 @@ export function AppSettingsTab({
           <p id="app-settings-folder-file" className="mt-2 truncate font-mono text-xs text-zinc-500" title={settingsFile || undefined}>
             {settingsFile ? `Settings file: ${settingsFile}` : "Settings file: ~/.ce-ade/ce-ade.json"}
           </p>
+          </div>
         </SettingsSection>
 
         <SettingsSection id="app-settings-projects" title="Projects">
-          <label id="app-settings-single-project-label" htmlFor="app-settings-single-project" className="flex cursor-pointer items-start gap-2 text-sm text-zinc-200">
+          <label id="app-settings-single-project-label" htmlFor="app-settings-single-project" className={`flex cursor-pointer items-start gap-2 text-sm text-zinc-200 ${useChangedClass("app-settings-single-project-label")}`}>
+            <ChangedMark id="app-settings-single-project-label" />
             <input
               id="app-settings-single-project"
               type="checkbox"
@@ -195,7 +200,8 @@ export function AppSettingsTab({
 function SettingsSection({ id, title, hint, children }: { id: string; title: string; hint?: string; children: ReactNode }) {
   return (
     <section id={id} className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-3">
-      <h3 id={`${id}-heading`} className="text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">
+      <h3 id={`${id}-heading`} className="flex items-center text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">
+        <ChangedMark id={id} />
         {title}
       </h3>
       {hint ? (

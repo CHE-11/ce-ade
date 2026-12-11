@@ -3,7 +3,7 @@ import { useState } from "react";
 import type { McpPair, McpServer, McpTransport } from "../../../../types/git";
 import { cn } from "../../lib/cn";
 import { Button } from "../Button";
-import { joinCommand, splitCommand } from "./AgentSettingsTab";
+import { joinCommand, splitCommand } from "./AgentSettings";
 
 export type McpServerDraft = {
   key: string;
@@ -140,7 +140,7 @@ function isHttpUrl(url: string) {
   return /^https?:\/\//i.test(url) && url.length <= 2000 && !/[\u0000-\u001f]/.test(url);
 }
 
-type McpSettingsTabProps = {
+type McpSettingsProps = {
   busy: boolean;
   value: McpServerDraft[];
   error: string | null;
@@ -148,7 +148,7 @@ type McpSettingsTabProps = {
   onSubmit: () => void;
 };
 
-export function McpSettingsTab({ busy, value, error, onChange, onSubmit }: McpSettingsTabProps) {
+export function McpSettings({ busy, value, error, onChange, onSubmit }: McpSettingsProps) {
   const update = (key: string, patch: Partial<McpServerDraft>) => {
     onChange(value.map((server) => (server.key === key ? { ...server, ...patch } : server)));
   };

@@ -7,7 +7,7 @@ type SettingsTabId = "app" | "appearance" | "git";
 
 const PROMPT_SLOTS = 3;
 
-export function SettingsTabSkeleton({ tab }: { tab: SettingsTabId }) {
+export function SettingsSkeleton({ tab }: { tab: SettingsTabId }) {
   if (tab === "appearance") {
     return <AppearanceSkeleton />;
   }
@@ -65,7 +65,7 @@ function AppearanceSkeleton() {
     <SkeletonPanel id="settings-panel-appearance" labelledBy="settings-tab-appearance" className="mt-4 flex flex-col gap-3">
       <TextSkeleton
         id="settings-skeleton-appearance-intro"
-        text="Text size, color mode, theme, the projects tree, the file explorer, agent chats, the terminal, and the status bar apply as you change them and are kept in ce-ade.json."
+        text="Text size, color mode, theme, the projects tree, the file explorer, search results, agent chats, the terminal, and the status bar apply as you change them and are kept in ce-ade.json."
         textClassName="text-sm leading-5"
       />
       <SkeletonSection
@@ -109,9 +109,14 @@ function AppearanceSkeleton() {
       <SkeletonSection
         id="settings-skeleton-appearance"
         title="Appearance"
-        hint="Text size applies as you change it and is kept in ce-ade.json."
+        hint="The base size is what fonts start from. Text size scales the whole app from that size."
       >
-        <LineBone id="settings-skeleton-app-zoom-label" text="Text size" className="mb-1" textClassName="text-xs" width="w-16" />
+        <LineBone id="settings-skeleton-app-base-font-label" text="Base font size" className="mb-1" textClassName="text-xs" width="w-24" />
+        <div id="settings-skeleton-app-base-font-row" className="flex items-center gap-2">
+          <Bone id="settings-skeleton-app-base-font" className="h-8 w-24 rounded-md" />
+          <LineBone id="settings-skeleton-app-base-font-unit" text="px" textClassName="text-sm" width="w-4" />
+        </div>
+        <LineBone id="settings-skeleton-app-zoom-label" text="Text size" className="mt-4 mb-1" textClassName="text-xs" width="w-16" />
         <div id="settings-skeleton-app-zoom-row" className="flex items-center gap-3">
           <div id="settings-skeleton-app-zoom" className="relative min-w-0 flex-1">
             <input id="settings-skeleton-app-zoom-spacer" type="range" tabIndex={-1} aria-hidden="true" className="invisible w-full" />
@@ -156,6 +161,15 @@ function AppearanceSkeleton() {
         <SliderBone id="settings-skeleton-explorer-row-height" label="Row height" />
         <SliderBone id="settings-skeleton-explorer-padding" label="Padding" className="mt-4" />
         <SliderBone id="settings-skeleton-explorer-text-size" label="Text size" className="mt-4" />
+      </SkeletonSection>
+      <SkeletonSection
+        id="settings-skeleton-search"
+        title="Search"
+        hint="Text size, spacing, and row height apply to search results as you change them."
+      >
+        <SliderBone id="settings-skeleton-search-text-size" label="Text size" />
+        <SliderBone id="settings-skeleton-search-spacing" label="Spacing" className="mt-4" />
+        <SliderBone id="settings-skeleton-search-row-height" label="Row height" className="mt-4" />
       </SkeletonSection>
       <SkeletonSection
         id="settings-skeleton-chat"

@@ -70,6 +70,7 @@ const BY_EXTENSION: Record<string, IconSpec> = {
   ini: { icon: FileCog, color: "text-zinc-300" },
   xml: { icon: FileCode, color: "text-orange-300" },
   md: { icon: FileText, color: "text-sky-300" },
+  mdc: { icon: FileText, color: "text-sky-300" },
   mdx: { icon: FileText, color: "text-amber-300" },
   txt: { icon: FileText, color: "text-zinc-400" },
   sh: { icon: FileTerminal, color: "text-green-400" },

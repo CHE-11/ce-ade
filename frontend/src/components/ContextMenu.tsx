@@ -141,7 +141,7 @@ export function ContextMenuItem({
   trailing,
 }: {
   id: string;
-  icon: ReactNode;
+  icon?: ReactNode;
   label: string;
   title?: string;
   disabled?: boolean;
@@ -168,15 +168,17 @@ export function ContextMenuItem({
       onClick={onClick}
     >
       <span id={`${id}-content`} className="flex min-w-0 items-center gap-[0.4em]">
-        <span
-          id={`${id}-icon`}
-          className={cn(
-            "inline-flex size-[1.1em] shrink-0 items-center justify-center",
-            danger ? "text-current" : "text-zinc-400",
-          )}
-        >
-          {icon}
-        </span>
+        {icon != null ? (
+          <span
+            id={`${id}-icon`}
+            className={cn(
+              "inline-flex size-[1.1em] shrink-0 items-center justify-center",
+              danger ? "text-current" : "text-zinc-400",
+            )}
+          >
+            {icon}
+          </span>
+        ) : null}
         <span id={`${id}-label`} className={cn("truncate", labelClassName)}>
           {label}
         </span>

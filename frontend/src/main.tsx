@@ -8,9 +8,10 @@ import { installInputGate } from "./lib/input-gate";
 import { installDisableInputSuggestions } from "./lib/disable-input-suggestions";
 import { applyExplorerMetrics, readExplorerMetrics } from "./lib/explorer-metrics";
 import { applyProjectsMetrics, readProjectsMetrics } from "./lib/projects-metrics";
+import { applySearchMetrics, readSearchMetrics } from "./lib/search-metrics";
 import { applyStatusBarMetrics, readStatusBarMetrics } from "./lib/status-bar-metrics";
 import { applyTerminalMetrics, readTerminalMetrics } from "./lib/terminal-metrics";
-import { applyZoom, readZoom } from "./lib/zoom";
+import { applyZoom, readBaseFont, readZoom } from "./lib/zoom";
 import { WorkbenchPage } from "./pages/Workbench.page";
 import "./index.css";
 
@@ -34,9 +35,10 @@ if (import.meta.env.DEV) {
 
 const appearance = readAppearance();
 applyAppearance(appearance.theme, appearance.colorMode);
-applyZoom(readZoom());
+applyZoom(readZoom(), readBaseFont());
 applyProjectsMetrics(readProjectsMetrics());
 applyExplorerMetrics(readExplorerMetrics());
+applySearchMetrics(readSearchMetrics());
 applyTerminalMetrics(readTerminalMetrics());
 applyStatusBarMetrics(readStatusBarMetrics());
 

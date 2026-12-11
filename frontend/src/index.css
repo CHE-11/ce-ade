@@ -16,6 +16,7 @@
   --color-zinc-800: var(--app-zinc-800);
   --color-zinc-900: var(--app-zinc-900);
   --color-zinc-950: var(--app-zinc-950);
+  --color-chrome: var(--app-chrome);
   --color-sky-300: var(--app-sky-300);
   --color-sky-400: var(--app-sky-400);
   --color-sky-500: var(--app-sky-500);
@@ -61,6 +62,11 @@
   --explorer-padding: 8px;
   --explorer-text-size: 13px;
   --explorer-indent: 12px;
+  --search-row-height: 22px;
+  --search-spacing: 4px;
+  --search-text-size: 12px;
+  --search-icon-size: 14px;
+  --search-indent: 10px;
   --terminal-font-size: 13px;
   --terminal-line-height: 1;
   --status-bar-text-size: 11px;
@@ -101,6 +107,8 @@
   --app-zinc-800: oklch(27.4% 0.006 286.033);
   --app-zinc-900: oklch(21% 0.006 285.885);
   --app-zinc-950: oklch(14.1% 0.005 285.823);
+  /* Side panels, toolbar, and terminal. Themes can set a darker chrome than the page. */
+  --app-chrome: var(--app-zinc-950);
   --app-sky-300: oklch(82.8% 0.111 230.318);
   --app-sky-400: oklch(74.6% 0.16 232.661);
   --app-sky-500: oklch(68.5% 0.169 237.323);

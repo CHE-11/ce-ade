@@ -9,6 +9,9 @@ import {
   ExternalLink,
   FilePlus,
   FolderPlus,
+  List,
+  ListFilter,
+  ListTree,
   Loader2,
   Pencil,
   RefreshCw,
@@ -18,9 +21,20 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 import type { DirEntry } from "../../../../types/git";
-import type { FsChanged } from "../../../../types/workbench";
+import type { FsChanged, IndexStatus } from "../../../../types/workbench";
 import { attachToAgent } from "../../lib/agent-context";
 import { cn } from "../../lib/cn";
+import {
+  childEntries,
+  explorerRowHeight,
+  folderOpen,
+  flatChangedRows,
+  flatFileRows,
+  parentFolders,
+  setExplorerView,
+  treeRows,
+  useExplorerView,
+} from "../../lib/explorer-view";
 import { statusMark } from "../../lib/file-status";
 import { listDirectory } from "../../lib/git-client";
 import { NEW_FILE_EVENT } from "../../lib/editor-actions";
@@ -31,7 +45,7 @@ import { activeTabOf, useEditor } from "../../lib/stores/editor";
 import { domId, messageOf } from "../../lib/tree";
 import type { Workspace } from "../../lib/use-git-ui";
 import { dragHas, endPathDrag, isPathDrag, readPathDrag, writePathDrag } from "../../lib/workbench-drag";
-import { createFile, createFolder, deleteProjectPath, importPaths, renameProjectPath } from "../../lib/workbench-client";
+import { createFile, createFolder, deleteProjectPath, importPaths, indexedFiles, indexStatus, renameProjectPath } from "../../lib/workbench-client";
 import { readState, writeState } from "../../lib/workspace-state";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "../ContextMenu";
 import { ActionConfirmDialog } from "../Dialogs/ActionConfirmDialog";
@@ -51,10 +65,7 @@ type Props = {
   onOpenFile?: (path: string, options?: { preview?: boolean; group?: string }) => void;
 };
 
-function parentsOf(path: string) {
-  const parts = path.split("/").filter(Boolean);
-  return parts.slice(0, -1).map((_, index) => parts.slice(0, index + 1).join("/"));
-}
+const FLAT_VIRTUAL_THRESHOLD = 80;
 
 export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenTerminal, onOpenFile }: Props) {
   const stateKey = `explorer:${projectKey(project)}`;
@@ -68,11 +79,23 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
   const [pendingDelete, setPendingDelete] = useState<{ path: string; folder: boolean } | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [copying, setCopying] = useState(false);
+  const [flatFiles, setFlatFiles] = useState<string[] | null>(null);
+  const [flatReady, setFlatReady] = useState(false);
+  const [flatTruncated, setFlatTruncated] = useState(false);
+  const [flatError, setFlatError] = useState<string | null>(null);
+  const [windowRange, setWindowRange] = useState({ start: 0, end: 40 });
+  const { changedOnly, flat } = useExplorerView();
+  const changedOnlyRef = useRef(changedOnly);
+  changedOnlyRef.current = changedOnly;
   const treeRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const acceptedDrop = useRef(0);
   const expandedRef = useRef(expanded);
   expandedRef.current = expanded;
+  const collapsedWhileFiltered = useRef(new Set<string>());
+  const loadFailed = useRef(new Set<string>());
+  const changedFoldersRef = useRef(new Map<string, string>());
+  const scrolledReveal = useRef("");
   const activePath = useEditor((state) => {
     const tab = activeTabOf(state);
     return tab?.kind === "file" ? tab.path : null;
@@ -84,9 +107,11 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
       setLoading((current) => ({ ...current, [dir]: true }));
       try {
         const rows = await listDirectory(project, dir);
+        loadFailed.current.delete(dir);
         setEntries((current) => ({ ...current, [dir]: rows.filter((row) => !HIDDEN.has(row.name)) }));
         if (dir === "") setError(null);
       } catch (caught) {
+        if (dir !== "") loadFailed.current.add(dir);
         if (dir === "") setError(messageOf(caught));
         setEntries((current) => {
           const next = { ...current };
@@ -101,16 +126,29 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
   );
 
   const reloadOpen = useCallback(() => {
-    void load("");
+    loadFailed.current.clear();
+    const dirs = new Set<string>([""]);
     for (const [dir, open] of Object.entries(expandedRef.current)) {
-      if (open) void load(dir);
+      if (open) dirs.add(dir);
     }
+    if (changedOnlyRef.current) {
+      for (const folder of changedFoldersRef.current.keys()) {
+        if (!collapsedWhileFiltered.current.has(folder)) dirs.add(folder);
+      }
+    }
+    for (const dir of dirs) void load(dir);
   }, [load]);
 
   useEffect(() => {
+    collapsedWhileFiltered.current.clear();
+    loadFailed.current.clear();
     setEntries({});
     setSelected(null);
     setDraft(null);
+    setFlatFiles(null);
+    setFlatReady(false);
+    setFlatTruncated(false);
+    setFlatError(null);
     setExpanded(readState<Record<string, boolean>>(stateKey, {}));
     void load("");
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -141,6 +179,8 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
   }, [project, load, reloadOpen]);
 
   const setOpen = (dir: string, open: boolean) => {
+    if (open) collapsedWhileFiltered.current.delete(dir);
+    else if (changedOnly) collapsedWhileFiltered.current.add(dir);
     setExpanded((current) => {
       const next = { ...current };
       if (open) next[dir] = true;
@@ -149,22 +189,6 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
       return next;
     });
   };
-
-  useEffect(() => {
-    if (!reveal) return;
-    const parents = parentsOf(reveal.path);
-    setExpanded((current) => {
-      const next = { ...current };
-      for (const parent of parents) next[parent] = true;
-      writeState(stateKey, next);
-      return next;
-    });
-    setSelected(reveal.path || null);
-    window.setTimeout(() => {
-      treeRef.current?.querySelector<HTMLElement>(`#${domId("explorer-row", reveal.path)}`)?.scrollIntoView({ block: "nearest" });
-    }, 120);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [reveal?.nonce]);
 
   useEffect(() => {
     if (!activePath) return;
@@ -184,24 +208,145 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
       const relative = relativeTo(project, joinPath(repo, file.path));
       if (relative === null) continue;
       marks.set(relative, file.status);
-      for (const parent of parentsOf(relative)) {
+      for (const parent of parentFolders(relative)) {
         if (!folders.has(parent) || file.status === "unmerged") folders.set(parent, file.status);
       }
     }
     return { marks, folders };
   }, [workspace.activePath, project, diffStamp]);
+  changedFoldersRef.current = gitMarks.folders;
 
-  const visibleRows = useMemo(() => {
-    const rows: { entry: DirEntry; depth: number }[] = [];
-    const walk = (dir: string, depth: number) => {
-      for (const entry of entries[dir] ?? []) {
-        rows.push({ entry, depth });
-        if (entry.kind === "folder" && expanded[entry.relativePath]) walk(entry.relativePath, depth + 1);
-      }
+  const rows = useMemo(() => {
+    if (flat && changedOnly) return flatChangedRows(gitMarks.marks);
+    if (flat) return flatFileRows(flatFiles ?? []);
+    return treeRows(entries, expanded, changedOnly, gitMarks.marks, gitMarks.folders, collapsedWhileFiltered.current);
+  }, [flat, changedOnly, entries, expanded, flatFiles, gitMarks]);
+
+  useEffect(() => {
+    if (!changedOnly) {
+      collapsedWhileFiltered.current.clear();
+      return;
+    }
+    for (const folder of gitMarks.folders.keys()) {
+      if (collapsedWhileFiltered.current.has(folder) || entries[folder] || loading[folder] || loadFailed.current.has(folder)) continue;
+      void load(folder);
+    }
+  }, [changedOnly, diffStamp, entries, loading, gitMarks, load]);
+
+  useEffect(() => {
+    if (!flat || changedOnly) return;
+    let cancel = false;
+    let timer = 0;
+    const pull = () => {
+      void indexStatus(project)
+        .then(async (status) => {
+          if (cancel || !sameProject(status.project, project)) return;
+          if (!status.ready) {
+            setFlatReady(false);
+            setFlatTruncated(false);
+            return;
+          }
+          const files = await indexedFiles(project);
+          if (cancel) return;
+          setFlatFiles((current) => (current && current.length === files.length && current.every((file, index) => file === files[index]) ? current : files));
+          setFlatReady(true);
+          setFlatTruncated(status.truncated);
+          setFlatError(null);
+        })
+        .catch((caught) => {
+          if (!cancel) setFlatError(messageOf(caught));
+        });
     };
-    walk("", 0);
-    return rows;
-  }, [entries, expanded]);
+    pull();
+    const stops = [
+      listen<IndexStatus>("index-ready", (event) => {
+        if (sameProject(event.payload.project, project)) pull();
+      }),
+      listen<FsChanged>("fs-changed", (event) => {
+        if (!sameProject(event.payload.project, project)) return;
+        window.clearTimeout(timer);
+        timer = window.setTimeout(pull, 200);
+      }),
+    ];
+    return () => {
+      cancel = true;
+      window.clearTimeout(timer);
+      void Promise.all(stops).then((unlistens) => {
+        for (const unlisten of unlistens) unlisten();
+      });
+    };
+  }, [flat, changedOnly, project]);
+
+  useEffect(() => {
+    setWindowRange({ start: 0, end: 40 });
+    treeRef.current?.scrollTo({ top: 0 });
+  }, [flat, changedOnly, project]);
+
+  useEffect(() => {
+    if (!reveal) return;
+    const path = reveal.path;
+    if (path) {
+      let nextChanged = changedOnly;
+      let nextFlat = flat;
+      if (nextChanged && !gitMarks.marks.has(path) && !gitMarks.folders.has(path)) nextChanged = false;
+      if (nextFlat && !(nextChanged ? gitMarks.marks.has(path) : (flatFiles?.includes(path) ?? false))) nextFlat = false;
+      if (nextChanged !== changedOnly || nextFlat !== flat) setExplorerView({ changedOnly: nextChanged, flat: nextFlat });
+    }
+    const parents = parentFolders(path);
+    setExpanded((current) => {
+      const next = { ...current };
+      for (const parent of parents) {
+        next[parent] = true;
+        collapsedWhileFiltered.current.delete(parent);
+      }
+      writeState(stateKey, next);
+      return next;
+    });
+    setSelected(path || null);
+    scrolledReveal.current = "";
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reveal?.nonce]);
+
+  const virtual = flat && rows.length > FLAT_VIRTUAL_THRESHOLD;
+  useEffect(() => {
+    if (!virtual) return;
+    const node = treeRef.current;
+    if (!node) return;
+    const update = () => {
+      const height = explorerRowHeight();
+      const start = Math.max(0, Math.floor(node.scrollTop / height) - 8);
+      const end = Math.min(rows.length, Math.ceil((node.scrollTop + node.clientHeight) / height) + 8);
+      setWindowRange((current) => (current.start === start && current.end === end ? current : { start, end }));
+    };
+    update();
+    node.addEventListener("scroll", update, { passive: true });
+    const observer = new ResizeObserver(update);
+    observer.observe(node);
+    return () => {
+      node.removeEventListener("scroll", update);
+      observer.disconnect();
+    };
+  }, [virtual, rows.length]);
+
+  useEffect(() => {
+    if (!reveal?.path) return;
+    const path = reveal.path;
+    const token = `${reveal.nonce}:${path}`;
+    if (scrolledReveal.current === token) return;
+    const index = rows.findIndex((row) => row.entry.relativePath === path);
+    if (index < 0) return;
+    const node = treeRef.current;
+    if (!node) return;
+    const height = explorerRowHeight();
+    const top = index * height;
+    const bottom = top + height;
+    if (top < node.scrollTop || bottom > node.scrollTop + node.clientHeight) node.scrollTop = Math.max(0, top - height * 2);
+    const timer = window.setTimeout(() => {
+      node.querySelector<HTMLElement>(`#${domId("explorer-row", path)}`)?.scrollIntoView({ block: "nearest" });
+      scrolledReveal.current = token;
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [reveal?.nonce, reveal?.path, rows]);
 
   const startDraft = (mode: Draft["mode"], base: string | null, folder: boolean) => {
     setMenu(null);
@@ -360,16 +505,30 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
     else useEditor.getState().openFile(entry.relativePath, { preview });
   };
 
+  const scrollToRow = (path: string) => {
+    const index = rows.findIndex((row) => row.entry.relativePath === path);
+    const node = treeRef.current;
+    if (!node || index < 0) return;
+    const height = explorerRowHeight();
+    const top = index * height;
+    const bottom = top + height;
+    if (top < node.scrollTop) node.scrollTop = top;
+    else if (bottom > node.scrollTop + node.clientHeight) node.scrollTop = bottom - node.clientHeight;
+    window.requestAnimationFrame(() => {
+      node.querySelector<HTMLElement>(`#${domId("explorer-row", path)}`)?.scrollIntoView({ block: "nearest" });
+    });
+  };
+
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (draft) return;
-    const index = visibleRows.findIndex((row) => row.entry.relativePath === selected);
-    const row = index >= 0 ? visibleRows[index] : null;
+    const index = rows.findIndex((row) => row.entry.relativePath === selected);
+    const row = index >= 0 ? rows[index] : null;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
-      const next = visibleRows[Math.min(visibleRows.length - 1, Math.max(0, index + (event.key === "ArrowDown" ? 1 : -1)))];
+      const next = rows[Math.min(rows.length - 1, Math.max(0, index + (event.key === "ArrowDown" ? 1 : -1)))];
       if (next) {
         setSelected(next.entry.relativePath);
-        treeRef.current?.querySelector<HTMLElement>(`#${domId("explorer-row", next.entry.relativePath)}`)?.scrollIntoView({ block: "nearest" });
+        scrollToRow(next.entry.relativePath);
       }
     } else if (event.key === "ArrowRight" && row?.entry.kind === "folder") {
       event.preventDefault();
@@ -377,7 +536,7 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
     } else if (event.key === "ArrowLeft" && row) {
       event.preventDefault();
       if (row.entry.kind === "folder" && expanded[row.entry.relativePath]) setOpen(row.entry.relativePath, false);
-      else if (dirName(row.entry.relativePath)) setSelected(dirName(row.entry.relativePath));
+      else if (!flat && dirName(row.entry.relativePath)) setSelected(dirName(row.entry.relativePath));
     } else if (event.key === "Enter" && row) {
       event.preventDefault();
       open(row.entry, false);
@@ -391,107 +550,139 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
   };
 
   const draftRow = (parent: string, depth: number) =>
-    draft && draft.mode !== "rename" && draft.parent === parent ? (
+    draft && draft.mode !== "rename" && (flat ? parent === "" : draft.parent === parent) ? (
       <div id="explorer-draft-row" className="flex items-center gap-1" style={explorerRowStyle(depth)}>
-        <span id="explorer-draft-spacer" className="w-3.5 shrink-0" />
+        {flat ? null : <span id="explorer-draft-spacer" className="w-3.5 shrink-0" />}
         <FileIcon id="explorer-draft-icon" path={draft.value || "new"} folder={draft.mode === "folder"} />
         <DraftInput draft={draft} onChange={(value) => setDraft({ ...draft, value })} onCommit={() => void commitDraft()} onCancel={() => setDraft(null)} />
       </div>
     ) : null;
 
+  const renderNode = (entry: DirEntry, depth: number, showPath: boolean) => {
+    const path = entry.relativePath;
+    const folder = entry.kind === "folder";
+    const isOpen = folder && !showPath && folderOpen(path, expanded, changedOnly, gitMarks.folders, collapsedWhileFiltered.current);
+    const status = folder ? gitMarks.folders.get(path) : gitMarks.marks.get(path);
+    const mark = status ? statusMark(status) : null;
+    const agentTouched = !folder && agentChanged[path] !== undefined;
+    const renaming = draft?.mode === "rename" && draft.target === path;
+    const directory = dirName(path);
+    return (
+      <div id={domId("explorer-node", path)} key={path} role="none">
+        <div
+          id={domId("explorer-row", path)}
+          data-explorer-drop={path}
+          data-explorer-folder={folder ? "true" : "false"}
+          role="treeitem"
+          aria-expanded={folder ? isOpen : undefined}
+          aria-selected={selected === path}
+          draggable={!renaming}
+          onDragStart={(event: DragEvent) => {
+            writePathDrag(event.dataTransfer, onOpenFile ? joinPath(project, path) : path, folder);
+          }}
+          onDragEnd={() => {
+            endPathDrag();
+            setDropTarget(null);
+          }}
+          onClick={() => open(entry, true)}
+          onDoubleClick={() => {
+            if (!folder) {
+              if (onOpenFile) onOpenFile(path, { preview: false });
+              else useEditor.getState().openFile(path, { preview: false });
+            }
+          }}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            setSelected(path);
+            setMenu({ path, folder, x: event.clientX, y: event.clientY });
+          }}
+          className={cn(
+            "group flex cursor-pointer items-center gap-1 select-none",
+            selected === path ? "row-selected text-zinc-100" : "text-zinc-300 hover:bg-zinc-800/60",
+            dropTarget === path && "bg-sky-500/20",
+          )}
+          style={explorerRowStyle(depth)}
+          title={path}
+        >
+          {showPath ? null : (
+            <span id={domId("explorer-chevron", path)} className="flex w-3.5 shrink-0 items-center justify-center text-zinc-500">
+              {folder ? (
+                loading[path] ? (
+                  <Loader2 size={12} className="animate-spin" />
+                ) : isOpen ? (
+                  <ChevronDown size={13} />
+                ) : (
+                  <ChevronRight size={13} />
+                )
+              ) : null}
+            </span>
+          )}
+          <FileIcon id={domId("explorer-icon", path)} path={path} folder={folder} open={isOpen} />
+          {renaming && draft ? (
+            <DraftInput draft={draft} onChange={(value) => setDraft({ ...draft, value })} onCommit={() => void commitDraft()} onCancel={() => setDraft(null)} />
+          ) : showPath ? (
+            <>
+              <span id={domId("explorer-name", path)} className={cn("max-w-[55%] shrink-0 truncate", mark?.className)}>
+                {entry.name}
+              </span>
+              {directory ? (
+                <span id={domId("explorer-dir", path)} dir="rtl" className="min-w-0 flex-1 truncate text-left text-[0.9em] text-zinc-500" title={directory}>
+                  {`\u202D${directory}\u202C`}
+                </span>
+              ) : (
+                <span id={domId("explorer-dir", path)} className="min-w-0 flex-1" />
+              )}
+            </>
+          ) : (
+            <span id={domId("explorer-name", path)} className={cn("min-w-0 flex-1 truncate", mark?.className)}>
+              {entry.name}
+            </span>
+          )}
+          {agentTouched ? (
+            <Sparkles id={domId("explorer-agent", path)} size={11} className="shrink-0 text-violet-300" aria-label="Changed by the agent" />
+          ) : null}
+          {mark && !renaming ? (
+            folder ? (
+              <span id={domId("explorer-dot", path)} className={cn("size-1.5 shrink-0 rounded-full bg-current", mark.className)} />
+            ) : (
+              <span id={domId("explorer-mark", path)} className={cn("w-3 shrink-0 text-center text-[10px] font-semibold", mark.className)} title={mark.label}>
+                {mark.letter}
+              </span>
+            )
+          ) : null}
+        </div>
+        {isOpen ? (
+          <div id={domId("explorer-children", path)} role="group">
+            {renderDir(path, depth + 1)}
+          </div>
+        ) : null}
+      </div>
+    );
+  };
+
   const renderDir = (dir: string, depth: number): ReactNode => {
-    const rows = entries[dir];
+    const children = childEntries(dir, entries[dir], changedOnly, gitMarks.marks, gitMarks.folders);
     return (
       <>
         {draftRow(dir, depth)}
-        {(rows ?? []).map((entry) => {
-          const path = entry.relativePath;
-          const folder = entry.kind === "folder";
-          const isOpen = folder && Boolean(expanded[path]);
-          const status = folder ? gitMarks.folders.get(path) : gitMarks.marks.get(path);
-          const mark = status ? statusMark(status) : null;
-          const agentTouched = !folder && agentChanged[path] !== undefined;
-          const renaming = draft?.mode === "rename" && draft.target === path;
-          return (
-            <div id={domId("explorer-node", path)} key={path} role="none">
-              <div
-                id={domId("explorer-row", path)}
-                data-explorer-drop={path}
-                data-explorer-folder={folder ? "true" : "false"}
-                role="treeitem"
-                aria-expanded={folder ? isOpen : undefined}
-                aria-selected={selected === path}
-                draggable={!renaming}
-                onDragStart={(event: DragEvent) => {
-                  writePathDrag(event.dataTransfer, onOpenFile ? joinPath(project, path) : path, folder);
-                }}
-                onDragEnd={() => {
-                  endPathDrag();
-                  setDropTarget(null);
-                }}
-                onClick={() => open(entry, true)}
-                onDoubleClick={() => {
-                  if (!folder) {
-                    if (onOpenFile) onOpenFile(path, { preview: false });
-                    else useEditor.getState().openFile(path, { preview: false });
-                  }
-                }}
-                onContextMenu={(event) => {
-                  event.preventDefault();
-                  setSelected(path);
-                  setMenu({ path, folder, x: event.clientX, y: event.clientY });
-                }}
-                className={cn(
-                  "group flex cursor-pointer items-center gap-1 select-none",
-                  selected === path ? "row-selected text-zinc-100" : "text-zinc-300 hover:bg-zinc-800/60",
-                  dropTarget === path && "bg-sky-500/20",
-                )}
-                style={explorerRowStyle(depth)}
-                title={path}
-              >
-                <span id={domId("explorer-chevron", path)} className="flex w-3.5 shrink-0 items-center justify-center text-zinc-500">
-                  {folder ? (
-                    loading[path] ? (
-                      <Loader2 size={12} className="animate-spin" />
-                    ) : isOpen ? (
-                      <ChevronDown size={13} />
-                    ) : (
-                      <ChevronRight size={13} />
-                    )
-                  ) : null}
-                </span>
-                <FileIcon id={domId("explorer-icon", path)} path={path} folder={folder} open={isOpen} />
-                {renaming && draft ? (
-                  <DraftInput draft={draft} onChange={(value) => setDraft({ ...draft, value })} onCommit={() => void commitDraft()} onCancel={() => setDraft(null)} />
-                ) : (
-                  <span id={domId("explorer-name", path)} className={cn("min-w-0 flex-1 truncate", mark?.className)}>
-                    {entry.name}
-                  </span>
-                )}
-                {agentTouched ? (
-                  <Sparkles id={domId("explorer-agent", path)} size={11} className="shrink-0 text-violet-300" aria-label="Changed by the agent" />
-                ) : null}
-                {mark && !renaming ? (
-                  folder ? (
-                    <span id={domId("explorer-dot", path)} className={cn("size-1.5 shrink-0 rounded-full bg-current", mark.className)} />
-                  ) : (
-                    <span id={domId("explorer-mark", path)} className={cn("w-3 shrink-0 text-center text-[10px] font-semibold", mark.className)} title={mark.label}>
-                      {mark.letter}
-                    </span>
-                  )
-                ) : null}
-              </div>
-              {isOpen ? (
-                <div id={domId("explorer-children", path)} role="group">
-                  {renderDir(path, depth + 1)}
-                </div>
-              ) : null}
-            </div>
-          );
-        })}
+        {children.map((entry) => renderNode(entry, depth, false))}
       </>
     );
   };
+
+  const windowStart = virtual ? Math.min(windowRange.start, rows.length) : 0;
+  const windowEnd = virtual ? Math.min(Math.max(windowRange.end, windowStart), rows.length) : rows.length;
+  const shownRows = virtual ? rows.slice(windowStart, windowEnd) : rows;
+  const listNote =
+    changedOnly && workspace.diff?.truncated ? (
+      <p id="explorer-changed-note" className="px-3 py-2 text-xs text-zinc-500">
+        Showing the first changes only.
+      </p>
+    ) : !changedOnly && flat && flatTruncated ? (
+      <p id="explorer-flat-note" className="px-3 py-2 text-xs text-zinc-500">
+        Showing the first indexed files only.
+      </p>
+    ) : null;
 
   const run = (work: () => void) => () => {
     setMenu(null);
@@ -530,7 +721,7 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
         }
         void importExternal(folder, paths);
       }}
-      className="flex min-h-0 flex-1 flex-col bg-zinc-900/50"
+      className="flex min-h-0 flex-1 flex-col bg-chrome"
     >
       <div id="explorer-header" className={cn("flex h-8 shrink-0 items-center gap-1 px-3", dropTarget === "" && "bg-sky-500/15")}>
         <span id="explorer-title" className="min-w-0 flex-1 truncate text-[11px] font-semibold tracking-wide text-zinc-400 uppercase" title={project}>
@@ -549,11 +740,20 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
           id="explorer-collapse"
           label="Collapse all folders"
           onClick={() => {
+            if (changedOnly) {
+              for (const folder of gitMarks.folders.keys()) collapsedWhileFiltered.current.add(folder);
+            }
             setExpanded({});
             writeState(stateKey, {});
           }}
         >
           <ChevronsDownUp size={14} />
+        </HeaderButton>
+        <HeaderButton id="explorer-changed-only" label={changedOnly ? "Show all files" : "Show only changed files"} pressed={changedOnly} onClick={() => setExplorerView({ changedOnly: !changedOnly })}>
+          <ListFilter id="explorer-changed-only-icon" size={14} />
+        </HeaderButton>
+        <HeaderButton id="explorer-view-mode" label={flat ? "View as tree" : "View as list"} pressed={flat} onClick={() => setExplorerView({ flat: !flat })}>
+          {flat ? <ListTree id="explorer-view-mode-icon" size={14} /> : <List id="explorer-view-mode-icon" size={14} />}
         </HeaderButton>
       </div>
       {copying ? (
@@ -580,12 +780,39 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
           <p id="explorer-error" className="px-3 py-2 text-xs text-red-300">
             {error}
           </p>
-        ) : !entries[""] && loading[""] ? (
+        ) : flat && !changedOnly && flatError ? (
+          <p id="explorer-flat-error" className="px-3 py-2 text-xs text-red-300">
+            {flatError}
+          </p>
+        ) : flat && !changedOnly && !flatReady ? (
+          <p id="explorer-indexing" className="px-3 py-2 text-xs text-zinc-500">
+            Indexing…
+          </p>
+        ) : !flat && !entries[""] && loading[""] ? (
           <p id="explorer-loading" className="px-3 py-2 text-xs text-zinc-500">
             Loading…
           </p>
+        ) : changedOnly && rows.length === 0 && workspace.diffLoading ? (
+          <p id="explorer-loading" className="px-3 py-2 text-xs text-zinc-500">
+            Loading…
+          </p>
+        ) : rows.length === 0 && (changedOnly || flat) ? (
+          <p id="explorer-empty" className="px-3 py-2 text-xs text-zinc-500">
+            {changedOnly ? "No changed files" : "No files"}
+          </p>
+        ) : flat ? (
+          <>
+            {draftRow("", 0)}
+            {virtual && windowStart > 0 ? <div id="explorer-flat-pad-top" style={{ height: `calc(var(--explorer-row-height) * ${windowStart})` }} /> : null}
+            {shownRows.map((row) => renderNode(row.entry, 0, true))}
+            {virtual && windowEnd < rows.length ? <div id="explorer-flat-pad-bottom" style={{ height: `calc(var(--explorer-row-height) * ${rows.length - windowEnd})` }} /> : null}
+            {listNote}
+          </>
         ) : (
-          renderDir("", 0)
+          <>
+            {renderDir("", 0)}
+            {listNote}
+          </>
         )}
       </div>
       {menu ? (
@@ -663,9 +890,20 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
   );
 }
 
-function HeaderButton({ id, label, onClick, children }: { id: string; label: string; onClick: () => void; children: ReactNode }) {
+function HeaderButton({ id, label, pressed, onClick, children }: { id: string; label: string; pressed?: boolean; onClick: () => void; children: ReactNode }) {
   return (
-    <button id={id} type="button" title={label} aria-label={label} onClick={onClick} className="flex size-6 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200">
+    <button
+      id={id}
+      type="button"
+      title={label}
+      aria-label={label}
+      aria-pressed={pressed}
+      onClick={onClick}
+      className={cn(
+        "flex size-6 shrink-0 items-center justify-center rounded hover:bg-zinc-800",
+        pressed ? "bg-sky-500/20 text-sky-300 hover:text-sky-100" : "text-zinc-500 hover:text-zinc-200",
+      )}
+    >
       {children}
     </button>
   );

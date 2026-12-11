@@ -16,6 +16,8 @@ export type ProjectsTreeView = {
   pinnedFirst: boolean;
   recentFirst: boolean;
   runningFirst: boolean;
+  /** Show the All Projects folder when two or more projects are open. */
+  showAllProjects: boolean;
 };
 
 const DEFAULT_PROJECTS_TREE_VIEW: ProjectsTreeView = {
@@ -26,6 +28,7 @@ const DEFAULT_PROJECTS_TREE_VIEW: ProjectsTreeView = {
   pinnedFirst: false,
   recentFirst: false,
   runningFirst: false,
+  showAllProjects: true,
 };
 
 /** Older saves and unknown values fall back to the current tree. */
@@ -39,6 +42,7 @@ export function readProjectsTreeView(): ProjectsTreeView {
     pinnedFirst: saved.pinnedFirst === true,
     recentFirst: saved.recentFirst === true,
     runningFirst: saved.runningFirst === true,
+    showAllProjects: saved.showAllProjects !== false,
   };
 }
 

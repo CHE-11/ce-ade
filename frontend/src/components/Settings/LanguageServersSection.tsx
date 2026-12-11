@@ -7,6 +7,7 @@ import { useEditor } from "@/lib/stores/editor";
 import { lspKey, useLsp, type LspState } from "@/lib/stores/lsp";
 import { DEFAULT_LANGUAGE_SERVERS } from "@/lib/stores/settings";
 import { lspDetect } from "@/lib/workbench-client";
+import { ChangedMark, useChangedClass } from "./setting-changed";
 
 type Props = {
   busy: boolean;
@@ -148,17 +149,19 @@ export function LanguageServersSection({ busy, enabled, servers, onEnabledChange
   };
 
   return (
-    <section id="editor-settings-lsp" className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-3">
+    <section id="editor-settings-lsp" className={cn("rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-3", useChangedClass("editor-settings-lsp"))}>
       <div id="editor-settings-lsp-header" className="flex items-start justify-between gap-3">
         <div id="editor-settings-lsp-titles">
-          <h3 id="editor-settings-lsp-heading" className="text-[11px] font-semibold tracking-wide text-zinc-500 uppercase">
+          <h3 id="editor-settings-lsp-heading" className="flex items-center text-[11px] font-semibold tracking-wide text-zinc-500 uppercase">
+            <ChangedMark id="editor-settings-lsp" />
             Language servers
           </h3>
           <p id="editor-settings-lsp-hint" className="mt-1 text-xs leading-5 text-zinc-500">
             Completions, hovers, go to definition, rename and errors come from these programs. Each runs once per project, in the project folder, when a matching file opens.
           </p>
         </div>
-        <label id="editor-settings-lsp-enabled-label" htmlFor="editor-settings-lsp-enabled" className="flex shrink-0 cursor-pointer items-center gap-2 text-sm text-zinc-200">
+        <label id="editor-settings-lsp-enabled-label" htmlFor="editor-settings-lsp-enabled" className={cn("flex shrink-0 cursor-pointer items-center gap-2 text-sm text-zinc-200", useChangedClass("editor-settings-lsp-enabled-label"))}>
+          <ChangedMark id="editor-settings-lsp-enabled-label" />
           <input
             id="editor-settings-lsp-enabled"
             type="checkbox"

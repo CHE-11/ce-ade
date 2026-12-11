@@ -14,14 +14,14 @@ const OPTIONS: { id: LinkTarget; label: string; hint: string }[] = [
   },
 ];
 
-type BrowserSettingsTabProps = {
+type BrowserSettingsProps = {
   busy: boolean;
   value: LinkTarget;
   error: string | null;
   onChange: (value: LinkTarget) => void;
 };
 
-export function BrowserSettingsTab({ busy, value, error, onChange }: BrowserSettingsTabProps) {
+export function BrowserSettings({ busy, value, error, onChange }: BrowserSettingsProps) {
   return (
     <form
       id="settings-panel-browser"

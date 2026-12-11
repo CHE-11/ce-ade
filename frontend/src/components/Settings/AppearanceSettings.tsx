@@ -19,6 +19,15 @@ import {
   ProjectsMetrics,
 } from "@/lib/projects-metrics";
 import {
+  MAX_SEARCH_ROW_HEIGHT,
+  MAX_SEARCH_SPACING,
+  MAX_SEARCH_TEXT_SIZE,
+  MIN_SEARCH_ROW_HEIGHT,
+  MIN_SEARCH_SPACING,
+  MIN_SEARCH_TEXT_SIZE,
+  SearchMetrics,
+} from "@/lib/search-metrics";
+import {
   MAX_TERMINAL_FONT_SIZE,
   MAX_TERMINAL_LINE_HEIGHT,
   MIN_TERMINAL_FONT_SIZE,
@@ -46,29 +55,35 @@ import {
   MIN_CHAT_TEXT_SIZE,
   MIN_CHAT_WIDTH,
 } from "@/lib/chat-metrics";
-import { MIN_ZOOM, MAX_ZOOM, ZOOM_STEP } from "@/lib/zoom";
+import { MIN_ZOOM, MAX_ZOOM, ZOOM_STEP, MIN_BASE_FONT, MAX_BASE_FONT } from "@/lib/zoom";
+import { NumberInput } from "../NumberInput";
+import { ChangedMark, useChangedClass } from "./setting-changed";
 import type { ReactNode } from "react";
 
 
-type AppearanceSettingsTabProps = {
+type AppearanceSettingsProps = {
   busy: boolean;
   folder: string;
   /** `~/.ce-ade`, used when `folder` is blank. */
   defaultFolder: string;
   zoom: number;
+  baseFont: number;
   theme: ThemeId;
   colorMode: ColorMode;
   projects: ProjectsMetrics;
   explorer: ExplorerMetrics;
+  search: SearchMetrics;
   terminal: TerminalMetrics;
   statusBar: StatusBarMetrics;
   chat: ChatMetrics;
   error: string | null;
   onZoomChange: (zoom: number) => void;
+  onBaseFontChange: (baseFont: number) => void;
   onThemeChange: (theme: ThemeId) => void;
   onColorModeChange: (colorMode: ColorMode) => void;
   onProjectsChange: (patch: Partial<ProjectsMetrics>) => void;
   onExplorerChange: (patch: Partial<ExplorerMetrics>) => void;
+  onSearchChange: (patch: Partial<SearchMetrics>) => void;
   onTerminalChange: (patch: Partial<TerminalMetrics>) => void;
   onStatusBarChange: (patch: Partial<StatusBarMetrics>) => void;
   onChatChange: (patch: Partial<ChatMetrics>) => void;
@@ -76,30 +91,34 @@ type AppearanceSettingsTabProps = {
   onSubmit: () => void;
 };
 
-export function AppearanceSettingsTab({
+export function AppearanceSettings({
   busy,
   folder,
   defaultFolder,
   zoom,
+  baseFont,
   theme,
   colorMode,
   projects,
   explorer,
+  search,
   terminal,
   statusBar,
   chat,
   error,
   onZoomChange,
+  onBaseFontChange,
   onThemeChange,
   onColorModeChange,
   onProjectsChange,
   onExplorerChange,
+  onSearchChange,
   onTerminalChange,
   onStatusBarChange,
   onChatChange,
   onOpenEditorSettings,
   onSubmit,
-}: AppearanceSettingsTabProps) {
+}: AppearanceSettingsProps) {
   const activeFolder = folder.trim() || defaultFolder;
   const themeStylesheet = themeStylesheetPath(activeFolder);
 
@@ -116,7 +135,7 @@ export function AppearanceSettingsTab({
         }}
       >
         <p id="appearance-settings-intro" className="text-sm leading-5 text-zinc-400">
-          Text size, color mode, theme, the projects tree, the file explorer, agent chats, the terminal, and the status bar
+          Text size, color mode, theme, the projects tree, the file explorer, search results, agent chats, the terminal, and the status bar
           apply as you change them and are kept in ce-ade.json.
         </p>
 
@@ -125,8 +144,9 @@ export function AppearanceSettingsTab({
           title="Theme"
           hint="Color mode and theme apply as you change them and are kept in ce-ade.json."
         >
-          <div id="app-settings-mode-block">
-            <label id="app-settings-mode-label" className="mb-1 block text-xs font-medium text-zinc-400">
+          <div id="app-settings-mode-block" className={useChangedClass("app-settings-mode-block")}>
+            <label id="app-settings-mode-label" className="mb-1 flex items-center text-xs font-medium text-zinc-400">
+              <ChangedMark id="app-settings-mode-block" />
               Color mode
             </label>
             <div id="app-settings-modes" className="flex overflow-hidden rounded-md border border-zinc-700" role="group" aria-labelledby="app-settings-mode-label">
@@ -213,33 +233,59 @@ export function AppearanceSettingsTab({
         <SettingsSection
           id="appearance-settings"
           title="Appearance"
-          hint="Text size applies as you change it and is kept in ce-ade.json."
+          hint="The base size is what fonts start from. Text size scales the whole app from that size, including the editor, projects tree, file explorer, search, chat, terminal, and status bar."
         >
-          <label id="app-settings-zoom-label" htmlFor="app-settings-zoom" className="mb-1 block text-xs font-medium text-zinc-400">
-            Text size
-          </label>
-          <div id="app-settings-zoom-row" className="flex items-center gap-3">
-            <input
-              id="app-settings-zoom"
-              type="range"
-              min={MIN_ZOOM}
-              max={MAX_ZOOM}
-              step={ZOOM_STEP}
-              value={zoom}
-              disabled={busy}
-              aria-valuemin={MIN_ZOOM}
-              aria-valuemax={MAX_ZOOM}
-              aria-valuenow={zoom}
-              onChange={(event) => onZoomChange(Number(event.target.value))}
-              className="w-full accent-sky-500 disabled:opacity-50"
-            />
-            <span id="app-settings-zoom-value" className="w-12 shrink-0 text-right text-sm text-zinc-200 tabular-nums">
-              {zoom}%
-            </span>
+          <div id="app-settings-base-font-block" className={useChangedClass("app-settings-base-font-block")}>
+            <label id="app-settings-base-font-label" htmlFor="app-settings-base-font" className="mb-1 flex items-center text-xs font-medium text-zinc-400">
+              <ChangedMark id="app-settings-base-font-block" />
+              Base font size
+            </label>
+            <div id="app-settings-base-font-row" className="flex items-center gap-2">
+              <NumberInput
+                id="app-settings-base-font"
+                value={baseFont}
+                min={MIN_BASE_FONT}
+                max={MAX_BASE_FONT}
+                disabled={busy}
+                onChange={onBaseFontChange}
+                className="h-8 w-24 rounded-md border border-zinc-700 bg-zinc-950 px-2.5 text-sm text-zinc-100 outline-none focus:border-sky-500 disabled:opacity-50"
+              />
+              <span id="app-settings-base-font-unit" className="text-sm text-zinc-500">
+                px
+              </span>
+            </div>
+            <p id="app-settings-base-font-hint" className="mt-1 text-xs text-zinc-500">
+              12 is the default. At 100% text size, this is the window font.
+            </p>
           </div>
-          <p id="app-settings-zoom-hint" className="mt-1 text-xs text-zinc-500">
-            Ctrl plus and Ctrl minus change this while you work. It scales the editor font and line height, context menus, and the projects tree, file explorer, terminal, and status bar sizes, by the same amount. The status bar shows the current size.
-          </p>
+          <div id="app-settings-zoom-block" className={cn("mt-4", useChangedClass("app-settings-zoom-block"))}>
+            <label id="app-settings-zoom-label" htmlFor="app-settings-zoom" className="mb-1 flex items-center text-xs font-medium text-zinc-400">
+              <ChangedMark id="app-settings-zoom-block" />
+              Text size
+            </label>
+            <div id="app-settings-zoom-row" className="flex items-center gap-3">
+              <input
+                id="app-settings-zoom"
+                type="range"
+                min={MIN_ZOOM}
+                max={MAX_ZOOM}
+                step={ZOOM_STEP}
+                value={zoom}
+                disabled={busy}
+                aria-valuemin={MIN_ZOOM}
+                aria-valuemax={MAX_ZOOM}
+                aria-valuenow={zoom}
+                onChange={(event) => onZoomChange(Number(event.target.value))}
+                className="w-full accent-sky-500 disabled:opacity-50"
+              />
+              <span id="app-settings-zoom-value" className="w-12 shrink-0 text-right text-sm text-zinc-200 tabular-nums">
+                {zoom}%
+              </span>
+            </div>
+            <p id="app-settings-zoom-hint" className="mt-1 text-xs text-zinc-500">
+              100% keeps the base size. Ctrl plus and Ctrl minus change this while you work. The window font is {Math.round((baseFont * zoom) / 100)}px at the current size.
+            </p>
+          </div>
         </SettingsSection>
 
         <SettingsSection id="appearance-settings-editor" title="Editor">
@@ -333,6 +379,45 @@ export function AppearanceSettingsTab({
             disabled={busy}
             className="mt-4"
             onChange={(textSize) => onExplorerChange({ textSize })}
+          />
+        </SettingsSection>
+
+        <SettingsSection
+          id="appearance-settings-search"
+          title="Search"
+          hint="Text size, spacing, and row height apply to search results as you change them."
+        >
+          <MetricSlider
+            id="search-text-size"
+            label="Text size"
+            value={search.textSize}
+            min={MIN_SEARCH_TEXT_SIZE}
+            max={MAX_SEARCH_TEXT_SIZE}
+            unit="px"
+            disabled={busy}
+            onChange={(textSize) => onSearchChange({ textSize })}
+          />
+          <MetricSlider
+            id="search-spacing"
+            label="Spacing"
+            value={search.spacing}
+            min={MIN_SEARCH_SPACING}
+            max={MAX_SEARCH_SPACING}
+            unit="px"
+            disabled={busy}
+            className="mt-4"
+            onChange={(spacing) => onSearchChange({ spacing })}
+          />
+          <MetricSlider
+            id="search-row-height"
+            label="Row height"
+            value={search.rowHeight}
+            min={MIN_SEARCH_ROW_HEIGHT}
+            max={MAX_SEARCH_ROW_HEIGHT}
+            unit="px"
+            disabled={busy}
+            className="mt-4"
+            onChange={(rowHeight) => onSearchChange({ rowHeight })}
           />
         </SettingsSection>
 
@@ -477,9 +562,11 @@ function MetricSlider({
   className?: string;
   onChange: (value: number) => void;
 }) {
+  const changedClass = useChangedClass(`${id}-block`);
   return (
-    <div id={`${id}-block`} className={className}>
-      <label id={`${id}-label`} htmlFor={id} className="mb-1 block text-xs font-medium text-zinc-400">
+    <div id={`${id}-block`} className={cn(changedClass, className)}>
+      <label id={`${id}-label`} htmlFor={id} className="mb-1 flex items-center text-xs font-medium text-zinc-400">
+        <ChangedMark id={`${id}-block`} />
         {label}
       </label>
       <div id={`${id}-row`} className="flex items-center gap-3">
@@ -509,7 +596,8 @@ function MetricSlider({
 function SettingsSection({ id, title, hint, children }: { id: string; title: string; hint?: string; children: ReactNode }) {
   return (
     <section id={id} className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-3">
-      <h3 id={`${id}-heading`} className="text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">
+      <h3 id={`${id}-heading`} className="flex items-center text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">
+        <ChangedMark id={id} />
         {title}
       </h3>
       {hint ? (

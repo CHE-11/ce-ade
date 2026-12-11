@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import type { AgentAuthState, AgentCliAuth, AgentCliStatus, AgentModelQuote, AgentPermissionMode, AgentSettings, McpServer, SessionModelCatalog, ThinkingMode } from "../../../../types/git";
 import { AGENT_ALERT_EVENTS, AGENT_SOUNDS, allowNotifications, isAgentSound, normalizeAgentAlerts, notificationPermission, playAgentSound, sendAgentNotification, type NotificationPermission } from "../../lib/agent-alerts";
 import { advertisedModelsFor, BUILTIN_AGENTS, isThinkingLevel, orderAgents, quotesForAdvertised, selectableAgents, THINKING_LEVELS } from "../../lib/agent-models";
+import { SECURITY_RULES, isSecurityToken, normalizeAlwaysAsk } from "../../lib/agent-security";
 import { cn } from "../../lib/cn";
 import { agentAdvertisedModels, agentCliAuth, agentCliVersions, listAgentModels, probeAgentModels } from "../../lib/git-client";
 import { useAgents } from "../../lib/stores/agents";
@@ -60,9 +61,9 @@ const probedThisRun = new Set<string>();
 
 const PERMISSIONS: { mode: AgentPermissionMode; label: string; hint: string }[] = [
   { mode: "approve-reads", label: "Ask for edits", hint: "Reads and searches run. Edits and commands are denied, and the transcript offers Allow and retry." },
-  { mode: "approve-all", label: "Allow all", hint: "The agent edits files and runs commands without asking. Use with a clean git tree." },
+  { mode: "approve-all", label: "Allow all", hint: "The agent edits files and runs commands without asking. Always ask rules below still deny matching commands." },
   { mode: "deny-all", label: "Read only", hint: "Every tool request is denied." },
-  { mode: "policy", label: "Custom policy", hint: "The JSON policy below decides each request." },
+  { mode: "policy", label: "Custom policy", hint: "The JSON policy below decides each request. Always ask rules are still denied." },
 ];
 
 const POLICY_EXAMPLE = `{
@@ -109,6 +110,7 @@ export function agentDraftFrom(settings: AgentSettings): AgentSettingsDraft {
   return {
     ...settings,
     alerts: normalizeAgentAlerts(settings.alerts),
+    alwaysAsk: normalizeAlwaysAsk(settings.alwaysAsk),
     models: { ...settings.models },
     thinking: { ...(settings.thinking ?? {}) },
     hiddenModels: Object.fromEntries(Object.entries(settings.hiddenModels ?? {}).map(([agent, ids]) => [agent, [...ids]])),
@@ -175,10 +177,10 @@ export function agentSettingsFromDraft(draft: AgentSettingsDraft, builtins: read
   const agentOrder = normalizeAgentOrder(draft.agentOrder);
   const allowed = enabledAgents === null ? known : new Set(enabledAgents.filter((name) => known.has(name)));
   const defaultAgent = allowed.has(draft.defaultAgent) ? draft.defaultAgent : [...allowed][0] ?? (known.has(draft.defaultAgent) ? draft.defaultAgent : builtins[0] ?? "codex");
-  return { settings: { defaultAgent, permissionMode: draft.permissionMode, policyJson, timeoutSecs, models, thinking, hiddenModels, modelThinking, enabledAgents, agentOrder, customAgents, mcpServers, alerts: normalizeAgentAlerts(draft.alerts) } };
+  return { settings: { defaultAgent, permissionMode: draft.permissionMode, policyJson, alwaysAsk: normalizeAlwaysAsk(draft.alwaysAsk), timeoutSecs, models, thinking, hiddenModels, modelThinking, enabledAgents, agentOrder, customAgents, mcpServers, alerts: normalizeAgentAlerts(draft.alerts) } };
 }
 
-type AgentSettingsTabProps = {
+type AgentSettingsProps = {
   busy: boolean;
   value: AgentSettingsDraft;
   error: string | null;
@@ -282,7 +284,7 @@ function ThinkingSelect({ id, label, value, disabled, defaultLabel, onChange }: 
   );
 }
 
-export function AgentSettingsTab({ busy, value, error, onChange, onSubmit }: AgentSettingsTabProps) {
+export function AgentSettings({ busy, value, error, onChange, onSubmit }: AgentSettingsProps) {
   const runtime = useAgents((state) => state.runtime);
   const [catalog, setCatalog] = useState<Record<string, AgentModelQuote[]>>({});
   const [advertised, setAdvertised] = useState<SessionModelCatalog[] | null>(null);
@@ -300,6 +302,7 @@ export function AgentSettingsTab({ busy, value, error, onChange, onSubmit }: Age
   const [probeErrors, setProbeErrors] = useState<Record<string, string>>({});
   const [selectedProvider, setSelectedProvider] = useState(value.defaultAgent);
   const [customModel, setCustomModel] = useState("");
+  const [securityPattern, setSecurityPattern] = useState("");
   const modelsMounted = useRef(true);
   const alerts = normalizeAgentAlerts(value.alerts);
 
@@ -483,6 +486,28 @@ export function AgentSettingsTab({ busy, value, error, onChange, onSubmit }: Age
     const next: Partial<AgentSettingsDraft> = { customAgents, enabledAgents, agentOrder };
     if (previous && previous === value.defaultAgent && nextName) next.defaultAgent = nextName;
     onChange(next);
+  };
+
+  const alwaysAsk = normalizeAlwaysAsk(value.alwaysAsk);
+  const alwaysAskSet = new Set(alwaysAsk);
+  const builtinAsk = new Set(SECURITY_RULES.flatMap((rule) => rule.tokens));
+  const customAsk = alwaysAsk.filter((token) => !builtinAsk.has(token));
+  const securityToken = securityPattern.trim().toLowerCase();
+  const securityTokenOk = isSecurityToken(securityToken) && !alwaysAskSet.has(securityToken);
+
+  const setAlwaysAsk = (tokens: readonly string[], on: boolean) => {
+    const next = new Set(alwaysAsk);
+    for (const token of tokens) {
+      if (on) next.add(token);
+      else next.delete(token);
+    }
+    onChange({ alwaysAsk: [...next] });
+  };
+
+  const addSecurityPattern = () => {
+    if (!securityTokenOk) return;
+    onChange({ alwaysAsk: [...alwaysAsk, securityToken] });
+    setSecurityPattern("");
   };
 
   const moveAgent = (name: string, index: number) => {
@@ -1012,13 +1037,106 @@ export function AgentSettingsTab({ busy, value, error, onChange, onSubmit }: Age
             )}
           </div>
         </div>
+        <div id="agent-settings-custom" className="mt-4 border-t border-zinc-800 pt-3">
+          <div id="agent-settings-custom-header" className="flex items-center justify-between">
+            <h3 id="agent-settings-custom-heading" className={headingClass}>
+              Custom agents
+            </h3>
+            <Button
+              id="agent-settings-custom-add"
+              size="xs"
+              type="button"
+              disabled={busy || value.customAgents.length >= MAX_CUSTOM_AGENTS}
+              onClick={() => onChange({ customAgents: [...value.customAgents, { key: `custom-${crypto.randomUUID()}`, name: "", label: "", command: "" }] })}
+            >
+              <Plus id="agent-settings-custom-add-icon" size={12} />
+              Add agent
+            </Button>
+          </div>
+          <p id="agent-settings-custom-hint" className="mt-1 text-xs text-zinc-500">
+            Any program that speaks the Agent Client Protocol over stdio. Saving writes it to ~/.acpx/config.json as agents.&lt;name&gt;.argv, keeping your other acpx settings.
+          </p>
+          {value.customAgents.length === 0 ? (
+            <p id="agent-settings-custom-empty" className="mt-3 text-xs text-zinc-600">
+              No custom agents.
+            </p>
+          ) : (
+            <ul id="agent-settings-custom-list" className="mt-3 flex flex-col gap-2">
+              {value.customAgents.map((agent) => (
+                <li id={`agent-settings-custom-${agent.key}`} key={agent.key} className="grid grid-cols-[1fr_1fr_auto] gap-2 rounded-md border border-zinc-800 p-2">
+                  <input
+                    id={`agent-settings-custom-${agent.key}-name`}
+                    aria-label="Name"
+                    value={agent.name}
+                    disabled={busy}
+                    spellCheck={false}
+                    placeholder="name, e.g. my-agent"
+                    onChange={(event) => updateCustom(agent.key, { name: event.target.value })}
+                    className={inputClass}
+                  />
+                  <input
+                    id={`agent-settings-custom-${agent.key}-label`}
+                    aria-label="Label"
+                    value={agent.label}
+                    disabled={busy}
+                    placeholder="Label shown in the picker"
+                    onChange={(event) => updateCustom(agent.key, { label: event.target.value })}
+                    className={inputClass}
+                  />
+                  <button
+                    id={`agent-settings-custom-${agent.key}-remove`}
+                    type="button"
+                    aria-label={`Remove ${agent.name || "agent"}`}
+                    disabled={busy}
+                    onClick={() => {
+                      const name = agent.name.trim().toLowerCase();
+                      const customAgents = value.customAgents.filter((item) => item.key !== agent.key);
+                      const agentOrder = value.agentOrder.filter((item) => item !== name);
+                      if (value.enabledAgents === null) {
+                        onChange({ customAgents, agentOrder });
+                        return;
+                      }
+                      const enabledAgents = value.enabledAgents.filter((item) => item !== name);
+                      const patch: Partial<AgentSettingsDraft> = { customAgents, enabledAgents, agentOrder };
+                      if (name && value.defaultAgent === name) {
+                        const fallback = enabledAgents.find((item) => item !== name);
+                        if (fallback) patch.defaultAgent = fallback;
+                      }
+                      onChange(patch);
+                    }}
+                    className="flex size-8 items-center justify-center rounded-md text-zinc-500 hover:bg-zinc-800 hover:text-red-400"
+                  >
+                    <Trash2 id={`agent-settings-custom-${agent.key}-remove-icon`} size={14} />
+                  </button>
+                  <input
+                    id={`agent-settings-custom-${agent.key}-command`}
+                    aria-label="Command"
+                    value={agent.command}
+                    disabled={busy}
+                    spellCheck={false}
+                    placeholder="Command line, e.g. node C:\agents\my-agent.js --acp"
+                    onChange={(event) => updateCustom(agent.key, { command: event.target.value })}
+                    className={cn(inputClass, "col-span-3 font-mono text-xs")}
+                  />
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
       </section>
 
-      <section id="agent-settings-permissions" className={sectionClass}>
-        <h3 id="agent-settings-permissions-heading" className={headingClass}>
-          Permissions
+      <section id="agent-settings-security" className={sectionClass}>
+        <h3 id="agent-settings-security-heading" className={headingClass}>
+          Security
         </h3>
-        <div id="agent-settings-permission-list" role="radiogroup" aria-labelledby="agent-settings-permissions-heading" className="mt-3 flex flex-col gap-1.5">
+        <div id="agent-settings-permission-block">
+        <p id="agent-settings-security-hint" className="mt-1 text-xs text-zinc-500">
+          The default mode covers every tool an always-ask rule does not match.
+        </p>
+        <p id="agent-settings-permission-mode-label" className={cn(labelClass, "mt-3")}>
+          Default permission mode
+        </p>
+        <div id="agent-settings-permission-list" role="radiogroup" aria-labelledby="agent-settings-permission-mode-label" className="mt-1.5 flex flex-col gap-1.5">
           {PERMISSIONS.map((item) => (
             <label
               id={`agent-settings-permission-${item.mode}-label`}
@@ -1049,100 +1167,141 @@ export function AgentSettingsTab({ busy, value, error, onChange, onSubmit }: Age
             </label>
           ))}
         </div>
-        <label id="agent-settings-policy-label" htmlFor="agent-settings-policy" className={cn(labelClass, "mt-3")}>
-          Policy JSON
-        </label>
-        <JsonEditor id="agent-settings-policy" value={value.policyJson} disabled={busy} placeholder={POLICY_EXAMPLE} onChange={(policyJson) => onChange({ policyJson })} />
-        <p id="agent-settings-policy-hint" className="mt-1 text-[11px] text-zinc-500">
-          Used by Custom policy. autoApprove, autoDeny, and escalate list tool kinds or titles; autoDeny wins over autoApprove. defaultAction (approve, deny, or escalate) covers the rest. An escalation is denied, and the transcript offers Allow and retry.
-        </p>
-      </section>
-
-      <section id="agent-settings-custom" className={sectionClass}>
-        <div id="agent-settings-custom-header" className="flex items-center justify-between">
-          <h3 id="agent-settings-custom-heading" className={headingClass}>
-            Custom agents
-          </h3>
-          <Button
-            id="agent-settings-custom-add"
-            size="xs"
-            type="button"
-            disabled={busy || value.customAgents.length >= MAX_CUSTOM_AGENTS}
-            onClick={() => onChange({ customAgents: [...value.customAgents, { key: `custom-${crypto.randomUUID()}`, name: "", label: "", command: "" }] })}
-          >
-            <Plus id="agent-settings-custom-add-icon" size={12} />
-            Add agent
-          </Button>
         </div>
-        <p id="agent-settings-custom-hint" className="mt-1 text-xs text-zinc-500">
-          Any program that speaks the Agent Client Protocol over stdio. Saving writes it to ~/.acpx/config.json as agents.&lt;name&gt;.argv, keeping your other acpx settings.
-        </p>
-        {value.customAgents.length === 0 ? (
-          <p id="agent-settings-custom-empty" className="mt-3 text-xs text-zinc-600">
-            No custom agents.
+        <div id="agent-settings-security-ask" className="mt-4">
+          <h4 id="agent-settings-security-ask-heading" className={headingClass}>
+            Always ask
+          </h4>
+          <p id="agent-settings-security-ask-hint" className="mt-1 text-xs text-zinc-500">
+            A checked rule denies that tool for the turn, including in Allow all, and the transcript offers Allow and retry. Allow and retry approves that one turn. acpx matches the tool name or the first word of the title, so a command that starts with doppler is caught. A doppler call later in a bash title is not caught.
           </p>
-        ) : (
-          <ul id="agent-settings-custom-list" className="mt-3 flex flex-col gap-2">
-            {value.customAgents.map((agent) => (
-              <li id={`agent-settings-custom-${agent.key}`} key={agent.key} className="grid grid-cols-[1fr_1fr_auto] gap-2 rounded-md border border-zinc-800 p-2">
-                <input
-                  id={`agent-settings-custom-${agent.key}-name`}
-                  aria-label="Name"
-                  value={agent.name}
-                  disabled={busy}
-                  spellCheck={false}
-                  placeholder="name, e.g. my-agent"
-                  onChange={(event) => updateCustom(agent.key, { name: event.target.value })}
-                  className={inputClass}
-                />
-                <input
-                  id={`agent-settings-custom-${agent.key}-label`}
-                  aria-label="Label"
-                  value={agent.label}
-                  disabled={busy}
-                  placeholder="Label shown in the picker"
-                  onChange={(event) => updateCustom(agent.key, { label: event.target.value })}
-                  className={inputClass}
-                />
-                <button
-                  id={`agent-settings-custom-${agent.key}-remove`}
-                  type="button"
-                  aria-label={`Remove ${agent.name || "agent"}`}
-                  disabled={busy}
-                  onClick={() => {
-                    const name = agent.name.trim().toLowerCase();
-                    const customAgents = value.customAgents.filter((item) => item.key !== agent.key);
-                    const agentOrder = value.agentOrder.filter((item) => item !== name);
-                    if (value.enabledAgents === null) {
-                      onChange({ customAgents, agentOrder });
-                      return;
-                    }
-                    const enabledAgents = value.enabledAgents.filter((item) => item !== name);
-                    const patch: Partial<AgentSettingsDraft> = { customAgents, enabledAgents, agentOrder };
-                    if (name && value.defaultAgent === name) {
-                      const fallback = enabledAgents.find((item) => item !== name);
-                      if (fallback) patch.defaultAgent = fallback;
-                    }
-                    onChange(patch);
-                  }}
-                  className="flex size-8 items-center justify-center rounded-md text-zinc-500 hover:bg-zinc-800 hover:text-red-400"
-                >
-                  <Trash2 id={`agent-settings-custom-${agent.key}-remove-icon`} size={14} />
-                </button>
-                <input
-                  id={`agent-settings-custom-${agent.key}-command`}
-                  aria-label="Command"
-                  value={agent.command}
-                  disabled={busy}
-                  spellCheck={false}
-                  placeholder="Command line, e.g. node C:\agents\my-agent.js --acp"
-                  onChange={(event) => updateCustom(agent.key, { command: event.target.value })}
-                  className={cn(inputClass, "col-span-3 font-mono text-xs")}
-                />
-              </li>
+          <table id="agent-settings-security-ask-list" className="mt-3 w-full border-collapse overflow-visible text-left">
+            <caption id="agent-settings-security-ask-caption" className="sr-only">
+              Always ask rules
+            </caption>
+            <thead id="agent-settings-security-ask-head">
+              <tr id="agent-settings-security-ask-header-row">
+                <th id="agent-settings-security-ask-col-ask" scope="col" className="w-12 border-b border-zinc-800 px-2 py-1.5 text-left text-[11px] font-semibold tracking-wide text-zinc-500 uppercase">
+                  Ask
+                </th>
+                <th id="agent-settings-security-ask-col-rule" scope="col" className="border-b border-zinc-800 px-2 py-1.5 text-left text-[11px] font-semibold tracking-wide text-zinc-500 uppercase">
+                  Rule
+                </th>
+                <th id="agent-settings-security-ask-col-matches" scope="col" className="border-b border-zinc-800 px-2 py-1.5 text-left text-[11px] font-semibold tracking-wide text-zinc-500 uppercase">
+                  Matches
+                </th>
+              </tr>
+            </thead>
+            {(["secrets", "commands"] as const).map((group) => (
+              <tbody id={`agent-settings-security-${group}`} key={group}>
+                <tr id={`agent-settings-security-${group}-header`}>
+                  <th id={`agent-settings-security-${group}-heading`} colSpan={3} scope="colgroup" className="bg-zinc-900/50 px-2 py-1 text-left text-[11px] font-medium text-zinc-400">
+                    {group === "secrets" ? "Secrets" : "Commands"}
+                  </th>
+                </tr>
+                {SECURITY_RULES.filter((rule) => rule.group === group).map((rule) => {
+                  const checked = rule.tokens.some((token) => alwaysAskSet.has(token));
+                  return (
+                    <tr id={`agent-settings-security-rule-${rule.id}`} key={rule.id} className={cn("border-b border-zinc-800/80", checked && "bg-sky-500/10")}>
+                      <td id={`agent-settings-security-rule-${rule.id}-ask`} className="px-2 py-1.5 align-middle">
+                        <input
+                          id={`agent-settings-security-rule-${rule.id}-input`}
+                          type="checkbox"
+                          checked={checked}
+                          disabled={busy}
+                          aria-label={rule.label}
+                          onChange={(event) => setAlwaysAsk(rule.tokens, event.target.checked)}
+                          className="size-3.5 accent-sky-500"
+                        />
+                      </td>
+                      <td id={`agent-settings-security-rule-${rule.id}-rule`} className="px-2 py-1.5">
+                        <label id={`agent-settings-security-rule-${rule.id}-text`} htmlFor={`agent-settings-security-rule-${rule.id}-input`} className="cursor-pointer">
+                          <span id={`agent-settings-security-rule-${rule.id}-title`} className="text-sm text-zinc-100">
+                            {rule.label}
+                          </span>
+                        </label>
+                      </td>
+                      <td id={`agent-settings-security-rule-${rule.id}-matches`} className="px-2 py-1.5">
+                        <span id={`agent-settings-security-rule-${rule.id}-hint`} className="text-xs text-zinc-500">
+                          {rule.hint}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
             ))}
-          </ul>
-        )}
+            {customAsk.length > 0 ? (
+              <tbody id="agent-settings-security-other">
+                <tr id="agent-settings-security-other-header">
+                  <th id="agent-settings-security-other-heading" colSpan={3} scope="colgroup" className="bg-zinc-900/50 px-2 py-1 text-left text-[11px] font-medium text-zinc-400">
+                    Other
+                  </th>
+                </tr>
+                {customAsk.map((token) => (
+                  <tr id={`agent-settings-security-rule-${token}`} key={token} className="border-b border-zinc-800/80 bg-sky-500/10">
+                    <td id={`agent-settings-security-rule-${token}-ask`} className="px-2 py-1.5 align-middle">
+                      <input
+                        id={`agent-settings-security-rule-${token}-input`}
+                        type="checkbox"
+                        checked
+                        disabled={busy}
+                        aria-label={`Always ask when ${token} is involved`}
+                        onChange={() => onChange({ alwaysAsk: alwaysAsk.filter((item) => item !== token) })}
+                        className="size-3.5 accent-sky-500"
+                      />
+                    </td>
+                    <td id={`agent-settings-security-rule-${token}-rule`} className="px-2 py-1.5">
+                      <label id={`agent-settings-security-rule-${token}-text`} htmlFor={`agent-settings-security-rule-${token}-input`} className="cursor-pointer">
+                        <span id={`agent-settings-security-rule-${token}-title`} className="text-sm text-zinc-100">
+                          Always ask when {token} is involved
+                        </span>
+                      </label>
+                    </td>
+                    <td id={`agent-settings-security-rule-${token}-matches`} className="px-2 py-1.5">
+                      <span id={`agent-settings-security-rule-${token}-hint`} className="text-xs text-zinc-500">
+                        Custom rule. Uncheck to remove it.
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            ) : null}
+          </table>
+          <div id="agent-settings-security-custom" className="mt-3 flex items-center gap-2">
+            <label id="agent-settings-security-custom-label" htmlFor="agent-settings-security-custom-input" className="sr-only">
+              Other command or tool name
+            </label>
+            <input
+              id="agent-settings-security-custom-input"
+              value={securityPattern}
+              disabled={busy}
+              spellCheck={false}
+              placeholder="Other command or tool name, e.g. pulumi"
+              title="Letters, numbers, dots, dashes, underscores, or plus signs"
+              onChange={(event) => setSecurityPattern(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter") return;
+                event.preventDefault();
+                addSecurityPattern();
+              }}
+              className={cn(inputClass, "h-7 flex-1 font-mono text-xs")}
+            />
+            <Button id="agent-settings-security-custom-add" size="xs" type="button" disabled={busy || !securityTokenOk} title="Add an always-ask rule for this command or tool name" onClick={addSecurityPattern}>
+              <Plus id="agent-settings-security-custom-add-icon" size={12} />
+              Add
+            </Button>
+          </div>
+        </div>
+        <div id="agent-settings-policy-block">
+          <label id="agent-settings-policy-label" htmlFor="agent-settings-policy" className={cn(labelClass, "mt-3")}>
+            Policy JSON
+          </label>
+          <JsonEditor id="agent-settings-policy" value={value.policyJson} disabled={busy} placeholder={POLICY_EXAMPLE} onChange={(policyJson) => onChange({ policyJson })} />
+          <p id="agent-settings-policy-hint" className="mt-1 text-[11px] text-zinc-500">
+            Used by Custom policy. autoApprove, autoDeny, and escalate list tool kinds or titles; autoDeny wins over autoApprove. defaultAction (approve, deny, or escalate) covers the rest. An escalation is denied, and the transcript offers Allow and retry. Always ask rules are added to autoDeny on each prompt.
+          </p>
+        </div>
       </section>
 
       {error ? (

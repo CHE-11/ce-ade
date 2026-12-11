@@ -103,6 +103,11 @@ export function indexStatus(project: string) {
   return invoke<IndexStatus>("index_status", { project });
 }
 
+/** Relative paths from the project index. Empty until the index is ready. */
+export function indexedFiles(project: string) {
+  return invoke<string[]>("indexed_files", { project });
+}
+
 export function quickOpen(project: string, query: string, limit: number, recent: string[]) {
   return invoke<QuickOpenHit[]>("quick_open", { project, query, limit, recent });
 }
@@ -114,10 +119,6 @@ export function mentionSearch(project: string, query: string, kind: MentionKind,
 
 export function mentionSearchProjects(query: string, kind: MentionKind, limit: number) {
   return invoke<MentionHit[]>("mention_search_projects", { query, kind, limit });
-}
-
-export function indexedFiles(project: string) {
-  return invoke<string[]>("indexed_files", { project });
 }
 
 export function searchText(project: string, query: string, options: SearchOptions, token: number) {

@@ -33,6 +33,20 @@ export function agentSessionHistory(project: string, agent: string, name: string
   return invoke<unknown>("agent_session_history", { project, agent, name, limit });
 }
 
+/** Drops saved turns after one user message. `dropLastReply` also drops that message's answer. */
+export function truncateAgentSession(
+  project: string,
+  agent: string,
+  name: string,
+  recordId: string,
+  userIndex: number,
+  userCount: number,
+  text: string,
+  dropLastReply: boolean,
+) {
+  return invoke<void>("agent_session_truncate", { project, agent, name, recordId, userIndex, userCount, text, dropLastReply });
+}
+
 /** Why `path` cannot be attached or mentioned, or null when the agent may use it. */
 export function agentPathBlocked(project: string, path: string) {
   return invoke<string | null>("agent_path_blocked", { project, path });

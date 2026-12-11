@@ -1,0 +1,190 @@
+import { ChevronDown, SquareTerminal } from "lucide-react";
+import { useState, type MouseEvent, type ReactNode } from "react";
+import type { ShellOption } from "../../../../types/workbench";
+import { listTerminalShells } from "../../lib/workbench-client";
+import { domId, messageOf } from "../../lib/tree";
+import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "../ContextMenu";
+
+type Anchor = { x: number; y: number; right: number };
+
+const WINDOWS = typeof navigator !== "undefined" && /windows/i.test(navigator.userAgent);
+
+function fallbackShells(): ShellOption[] {
+  if (WINDOWS) {
+    return [
+      { id: "powershell.exe", label: "PowerShell", detail: "5.1", group: "Windows", program: "powershell.exe", defaultShell: true },
+      { id: "cmd.exe", label: "Command Prompt", detail: "cmd", group: "Windows", program: "cmd.exe", defaultShell: false },
+    ];
+  }
+  return [
+    { id: "zsh", label: "zsh", detail: "zsh", group: "Unix", program: "zsh", defaultShell: false },
+    { id: "bash", label: "Bash", detail: "bash", group: "Unix", program: "bash", defaultShell: true },
+    { id: "sh", label: "sh", detail: "sh", group: "Unix", program: "sh", defaultShell: false },
+  ];
+}
+
+function shellGroupLabel(name: string) {
+  if (name === "Unix") return WINDOWS ? "Linux and Bash" : "Unix";
+  return name;
+}
+
+function shellGroups(options: ShellOption[]) {
+  const order = ["Windows", "Unix", "Other"];
+  const groups: { name: string; options: ShellOption[] }[] = [];
+  for (const option of options) {
+    const name = option.group || "Other";
+    const existing = groups.find((group) => group.name === name);
+    if (existing) existing.options.push(option);
+    else groups.push({ name, options: [option] });
+  }
+  const rank = (name: string) => {
+    const index = order.indexOf(name);
+    return index < 0 ? order.length : index;
+  };
+  groups.sort((left, right) => rank(left.name) - rank(right.name));
+  return groups;
+}
+
+type Props = {
+  id: string;
+  disabled?: boolean;
+  /** Opens the default shell. */
+  label: string;
+  icon: ReactNode;
+  buttonClassName: string;
+  chevronClassName: string;
+  onOpen: () => void;
+  onChoose: (option: ShellOption) => void;
+};
+
+/** A shell button with a chevron. The button starts the default shell. The chevron opens the shell list. */
+export function TerminalShellControl({ id, disabled = false, label, icon, buttonClassName, chevronClassName, onOpen, onChoose }: Props) {
+  const [anchor, setAnchor] = useState<Anchor | null>(null);
+  const [options, setOptions] = useState<ShellOption[] | null>(null);
+  const [error, setError] = useState("");
+
+  const toggle = (event: MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    if (anchor) {
+      setAnchor(null);
+      return;
+    }
+    const rect = event.currentTarget.getBoundingClientRect();
+    setAnchor({ x: rect.right, y: rect.bottom + 4, right: rect.right });
+    void listTerminalShells()
+      .then((next) => {
+        setOptions(next);
+        setError("");
+      })
+      .catch((caught: unknown) => {
+        setError(messageOf(caught));
+        setOptions((current) => (current && current.length > 0 ? current : fallbackShells()));
+      });
+  };
+
+  return (
+    <div id={`${id}-split`} className="flex items-center">
+      <button id={id} type="button" title={label} aria-label={label} disabled={disabled} onClick={onOpen} className={buttonClassName}>
+        {icon}
+      </button>
+      <button
+        id={`${id}-chevron`}
+        type="button"
+        title="Choose a shell"
+        aria-label="Choose a shell"
+        aria-haspopup="menu"
+        aria-expanded={anchor !== null}
+        disabled={disabled}
+        onClick={toggle}
+        className={chevronClassName}
+      >
+        <ChevronDown id={`${id}-chevron-icon`} size={12} strokeWidth={2} />
+      </button>
+      {anchor ? (
+        <TerminalShellMenu
+          id={`${id}-menu`}
+          anchor={anchor}
+          options={options}
+          error={error}
+          onClose={() => setAnchor(null)}
+          onChoose={(option) => {
+            setAnchor(null);
+            onChoose(option);
+          }}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function TerminalShellMenu({
+  id,
+  anchor,
+  options,
+  error,
+  onClose,
+  onChoose,
+}: {
+  id: string;
+  anchor: Anchor;
+  options: ShellOption[] | null;
+  error: string;
+  onClose: () => void;
+  onChoose: (option: ShellOption) => void;
+}) {
+  const ready = options === null ? null : options.length > 0 ? options : fallbackShells();
+  const groups = ready ? shellGroups(ready) : [];
+  return (
+    <ContextMenu
+      key={ready === null ? "loading" : String(ready.length)}
+      id={id}
+      label="Open terminal"
+      x={anchor.x}
+      y={anchor.y}
+      anchorRight={anchor.right}
+      className="max-h-80 min-w-60 overflow-y-auto"
+      onClose={onClose}
+    >
+      <div id={`${id}-title`} className="px-2 pt-1 pb-0.5 text-[10px] font-semibold tracking-wide text-zinc-500 uppercase">
+        Open terminal
+      </div>
+      {error ? (
+        <p id={`${id}-error`} title={error} className="px-2 py-1 text-[10px] text-zinc-500">
+          Showing the shells that are always available.
+        </p>
+      ) : null}
+      {ready === null ? (
+        <p id={`${id}-loading`} className="px-2 py-1.5 text-xs text-zinc-500">
+          Looking for shells…
+        </p>
+      ) : (
+        groups.map((group, index) => (
+          <div id={domId(`${id}-group`, group.name)} key={group.name}>
+            {index > 0 ? <ContextMenuSeparator id={domId(`${id}-separator`, group.name)} /> : null}
+            <div id={domId(`${id}-group-label`, group.name)} className="px-2 pt-1.5 pb-0.5 text-[10px] font-semibold tracking-wide text-zinc-500 uppercase">
+              {shellGroupLabel(group.name)}
+            </div>
+            {group.options.map((option) => {
+              const itemId = domId(`${id}-shell`, option.id);
+              return (
+                <ContextMenuItem
+                  key={option.id}
+                  id={itemId}
+                  icon={<SquareTerminal />}
+                  label={option.label}
+                  title={option.program}
+                  trailing={
+                    <span id={`${itemId}-hint`} className="pl-3 text-[0.85em] text-zinc-500">
+                      {option.defaultShell ? "Default" : option.detail}
+                    </span>
+                  }
+                  onClick={() => onChoose(option)}
+                />
+              );
+            })}
+          </div>
+        ))
+      )}
+    </ContextMenu>
+  );
+}

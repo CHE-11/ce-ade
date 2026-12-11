@@ -1,19 +1,20 @@
 import { listen } from "@tauri-apps/api/event";
-import { CaseSensitive, ChevronDown, ChevronRight, Ellipsis, Loader2, Regex, Replace, ReplaceAll, TextSearch, WholeWord, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
+import { CaseSensitive, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Ellipsis, List, ListTree, Loader2, Regex, Replace, ReplaceAll, TextSearch, WholeWord, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from "react";
 import type { Project } from "../../../../types/git";
 import type { SearchBatch, SearchHit, SearchOptions, SearchSummary } from "../../../../types/workbench";
 import { cn } from "../../lib/cn";
 import { documentsChangedOnDisk } from "../../lib/monaco/documents";
 import { openSavedProjectFile } from "../../lib/open-project";
+import { FileIcon } from "../Editor/FileIcon";
 import { dirName, fileName, joinPath, sameProject } from "../../lib/paths";
+import { buildSearchTree, filesInNode, folderKeys, type SearchTreeNode } from "../../lib/search-tree";
 import { useEditor } from "../../lib/stores/editor";
 import { ALL_PROJECTS_ID, useProjects } from "../../lib/stores/projects";
 import { domId, messageOf } from "../../lib/tree";
 import { cancelSearch, replaceInFiles, searchProjects, searchText } from "../../lib/workbench-client";
 import { endPathDrag, writePathDrag } from "../../lib/workbench-drag";
 import { readState, writeState } from "../../lib/workspace-state";
-import { FileIcon } from "../Editor/FileIcon";
 
 type Props = {
   /** Open project. Null searches every saved project. */
@@ -31,16 +32,66 @@ function fieldId(instance: string | undefined, id: string) {
   return instance ? `${instance}-${id}` : id;
 }
 
-type FileHits = { key: string; project: string; path: string; hits: SearchHit[] };
+type FileHits = {
+  key: string;
+  project: string;
+  path: string;
+  hits: SearchHit[];
+};
 
 function fileKey(hit: SearchHit) {
   return hit.project ? `${hit.project}\0${hit.path}` : hit.path;
 }
 
-type Saved = { query: string; replace: string; options: SearchOptions; showReplace: boolean; showDetails: boolean; showContext: boolean };
+type Saved = {
+  query: string;
+  replace: string;
+  options: SearchOptions;
+  showReplace: boolean;
+  showDetails: boolean;
+  showContext: boolean;
+  asTree: boolean;
+};
 
 /** Characters of the match line kept before the hit in the compact row, so the match stays on screen. */
 const COMPACT_LEAD = 16;
+/** Horizontal inset. Matches the previous `pr-1.5` when spacing is 4px. */
+const SEARCH_PAD = "calc(var(--search-spacing) * 1.5)";
+/** File row under a project name. Matches the previous 16px indent when spacing is 4px. */
+const SEARCH_FILE_INDENT = "calc(var(--search-spacing) * 1.5 + var(--search-indent))";
+const searchIconStyle: CSSProperties = { width: "var(--search-icon-size)", height: "var(--search-icon-size)" };
+/** Inputs use the result text size and sit a little taller than a result row. */
+const searchFieldStyle: CSSProperties = {
+  fontSize: "var(--search-text-size)",
+  height: "calc(var(--search-text-size) + 12px)",
+};
+const searchLabelStyle: CSSProperties = { fontSize: "max(10px, calc(var(--search-text-size) - 1px))" };
+
+/** A hit lines up with the file name, after the chevron and the file icon. */
+function hitIndent(fileIndent: string) {
+  return `calc(${fileIndent} + (var(--search-icon-size) + var(--search-spacing)) * 2)`;
+}
+
+function levelIndent(base: string, depth: number) {
+  if (depth <= 0) return base;
+  return `calc(${base} + ${depth} * (var(--search-icon-size) + var(--search-spacing)))`;
+}
+
+function searchRowStyle(paddingLeft: string, kind: "row" | "hit" | "detail" = "row"): CSSProperties {
+  const detailed = kind === "detail";
+  const gap = kind === "detail" ? "calc(var(--search-spacing) * 2)" : kind === "hit" ? "calc(var(--search-spacing) * 1.5)" : "var(--search-spacing)";
+  return {
+    height: detailed ? undefined : "var(--search-row-height)",
+    minHeight: detailed ? "var(--search-row-height)" : undefined,
+    alignItems: detailed ? "flex-start" : "center",
+    gap,
+    paddingRight: SEARCH_PAD,
+    paddingLeft,
+    paddingTop: detailed ? "var(--search-spacing)" : undefined,
+    paddingBottom: detailed ? "var(--search-spacing)" : undefined,
+    fontSize: "var(--search-text-size)",
+  };
+}
 
 const DEFAULT_OPTIONS: SearchOptions = { regex: false, caseSensitive: false, wholeWord: false, include: "", exclude: "" };
 
@@ -53,7 +104,7 @@ function Highlighted({ id, hit, replacement }: { id: string; hit: SearchHit; rep
   hit.ranges.forEach(([start, end], index) => {
     if (start > cursor) parts.push(preview.slice(cursor, start));
     parts.push(
-      <span id={`${id}-match-${index}`} key={`m${index}`} className={cn("rounded-sm", replacement !== null ? "bg-red-500/25 text-red-200 line-through" : "bg-amber-400/25 text-amber-100")}>
+      <span id={`${id}-match-${index}`} key={`m${index}`} className={cn("rounded-sm px-px", replacement !== null ? "bg-red-500/30 text-red-100 line-through" : "bg-amber-400/35 text-amber-50")}>
         {preview.slice(start, end)}
       </span>,
     );
@@ -95,6 +146,7 @@ export function SearchPanel({ project, projects, seed, active, instance }: Props
   const [showReplace, setShowReplace] = useState(saved?.showReplace ?? false);
   const [showDetails, setShowDetails] = useState(saved?.showDetails ?? false);
   const [showContext, setShowContext] = useState(saved?.showContext ?? false);
+  const [asTree, setAsTree] = useState(saved?.asTree ?? true);
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [summary, setSummary] = useState<SearchSummary | null>(null);
   const [running, setRunning] = useState(false);
@@ -106,8 +158,8 @@ export function SearchPanel({ project, projects, seed, active, instance }: Props
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    writeState("search", { query, replace: replacement, options, showReplace, showDetails, showContext } satisfies Saved);
-  }, [query, replacement, options, showReplace, showDetails, showContext]);
+    writeState("search", { query, replace: replacement, options, showReplace, showDetails, showContext, asTree } satisfies Saved);
+  }, [query, replacement, options, showReplace, showDetails, showContext, asTree]);
 
   useEffect(() => {
     const stop = listen<SearchBatch>("search-hit", (event) => {
@@ -191,11 +243,12 @@ export function SearchPanel({ project, projects, seed, active, instance }: Props
   const files = useMemo(() => {
     const map = new Map<string, FileHits>();
     for (const hit of hits) {
+      const root = hit.project ?? project ?? "";
       const key = fileKey(hit);
       if (dismissed[key]) continue;
       const existing = map.get(key);
       if (existing) existing.hits.push(hit);
-      else map.set(key, { key, project: hit.project ?? project ?? "", path: hit.path, hits: [hit] });
+      else map.set(key, { key, project: root, path: hit.path, hits: [hit] });
     }
     return [...map.values()];
   }, [hits, dismissed, project]);
@@ -212,7 +265,25 @@ export function SearchPanel({ project, projects, seed, active, instance }: Props
     return [...map.values()];
   }, [files, project, projects]);
 
+  const sections = useMemo(() => {
+    const groups = projectGroups ?? [{ project: project ?? "", name: "", files }];
+    return groups.map((group) => ({
+      project: group.project,
+      name: group.name,
+      nodes: asTree
+        ? buildSearchTree(group.files, group.project)
+        : group.files.map((file): SearchTreeNode<FileHits> => ({ kind: "file", file, count: file.hits.length })),
+    }));
+  }, [asTree, files, project, projectGroups]);
+
   const matchCount = files.reduce((total, file) => total + file.hits.reduce((sum, hit) => sum + Math.max(1, hit.ranges.length), 0), 0);
+  const treeFolders = sections.flatMap((section) => folderKeys(section.nodes));
+  const allCollapsed = files.every((file) => collapsed[file.key]) && treeFolders.every((key) => collapsed[key]);
+  const summaryText = () => {
+    if (running && files.length === 0) return "Searching…";
+    if (files.length === 0) return project || projects.length > 0 ? "No results." : "Add a project to search.";
+    return `${matchCount.toLocaleString()} result${matchCount === 1 ? "" : "s"} in ${files.length.toLocaleString()} file${files.length === 1 ? "" : "s"}${summary?.truncated ? ". Showing the first results only." : ""}`;
+  };
 
   const replacePaths = async (targets: { project: string; path: string }[]) => {
     if (targets.length === 0 || !query) return;
@@ -276,7 +347,7 @@ export function SearchPanel({ project, projects, seed, active, instance }: Props
   return (
     <div id="search-panel" data-find-owner="" className="flex min-h-0 flex-1 flex-col">
       <div id="search-header" className="flex h-8 shrink-0 items-center gap-1 px-3">
-        <span id="search-title" className="flex-1 text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">
+        <span id="search-title" className="flex-1 text-[10px] font-semibold tracking-wide text-zinc-400 uppercase">
           {project ? "Search" : "All projects"}
         </span>
         <button
@@ -316,16 +387,17 @@ export function SearchPanel({ project, projects, seed, active, instance }: Props
               onKeyDown={(event) => {
                 if (event.key === "Enter") run();
               }}
-              className="h-6 min-w-0 flex-1 bg-transparent px-1.5 text-xs text-zinc-100 outline-none placeholder:text-zinc-600"
+              style={searchFieldStyle}
+              className="min-w-0 flex-1 bg-transparent px-1.5 text-zinc-100 outline-none placeholder:text-zinc-600"
             />
             <OptionButton id="search-case" label="Match case" active={options.caseSensitive} onClick={() => toggle("caseSensitive")}>
-              <CaseSensitive size={14} />
+              <CaseSensitive id="search-case-icon" size={12} />
             </OptionButton>
             <OptionButton id="search-word" label="Match whole word" active={options.wholeWord} onClick={() => toggle("wholeWord")}>
-              <WholeWord size={14} />
+              <WholeWord id="search-word-icon" size={12} />
             </OptionButton>
             <OptionButton id="search-regex" label="Use regular expression" active={options.regex} onClick={() => toggle("regex")}>
-              <Regex size={13} />
+              <Regex id="search-regex-icon" size={12} />
             </OptionButton>
           </div>
           {showReplace ? (
@@ -336,32 +408,35 @@ export function SearchPanel({ project, projects, seed, active, instance }: Props
                 spellCheck={false}
                 placeholder="Replace"
                 onChange={(event) => setReplacement(event.target.value)}
-                className="h-6 min-w-0 flex-1 bg-transparent px-1.5 text-xs text-zinc-100 outline-none placeholder:text-zinc-600"
+                style={searchFieldStyle}
+                className="min-w-0 flex-1 bg-transparent px-1.5 text-zinc-100 outline-none placeholder:text-zinc-600"
               />
               <OptionButton
                 id="search-replace-all"
                 label="Replace all"
                 active={false}
-                disabled={files.length === 0}
-                onClick={() => void replacePaths(files.map((file) => ({ project: file.project, path: file.path })))}
+                disabled={files.filter((file) => file.hits.length > 0).length === 0}
+                onClick={() => void replacePaths(files.filter((file) => file.hits.length > 0).map((file) => ({ project: file.project, path: file.path })))}
               >
-                <ReplaceAll size={14} />
+                <ReplaceAll id="search-replace-all-icon" size={12} />
               </OptionButton>
             </div>
           ) : null}
-          <button
-            id="search-toggle-details"
-            type="button"
-            aria-label="Toggle include and exclude"
-            aria-expanded={showDetails}
-            onClick={() => setShowDetails((current) => !current)}
-            className="self-end rounded px-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
-          >
-            <Ellipsis id="search-toggle-details-icon" size={14} />
-          </button>
+          <div id="search-scope" className="flex items-center gap-1">
+            <button
+              id="search-toggle-details"
+              type="button"
+              aria-label="Toggle include and exclude"
+              aria-expanded={showDetails}
+              onClick={() => setShowDetails((current) => !current)}
+              className="ml-auto rounded px-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
+            >
+              <Ellipsis id="search-toggle-details-icon" size={14} />
+            </button>
+          </div>
           {showDetails ? (
             <div id="search-details" className="flex flex-col gap-1">
-              <label id={fieldId(instance, "search-include-label")} className="text-[10px] text-zinc-500" htmlFor={fieldId(instance, "search-include")}>
+              <label id={fieldId(instance, "search-include-label")} style={searchLabelStyle} className="text-zinc-500" htmlFor={fieldId(instance, "search-include")}>
                 Files to include
               </label>
               <input
@@ -370,9 +445,10 @@ export function SearchPanel({ project, projects, seed, active, instance }: Props
                 spellCheck={false}
                 placeholder="e.g. src/**/*.ts, *.md"
                 onChange={(event) => setOptions((current) => ({ ...current, include: event.target.value }))}
-                className="h-6 rounded border border-zinc-700 bg-zinc-950 px-1.5 text-xs text-zinc-100 outline-none placeholder:text-zinc-600 focus:border-sky-500"
+                style={searchFieldStyle}
+                className="rounded border border-zinc-700 bg-zinc-950 px-1.5 text-zinc-100 outline-none placeholder:text-zinc-600 focus:border-sky-500"
               />
-              <label id={fieldId(instance, "search-exclude-label")} className="text-[10px] text-zinc-500" htmlFor={fieldId(instance, "search-exclude")}>
+              <label id={fieldId(instance, "search-exclude-label")} style={searchLabelStyle} className="text-zinc-500" htmlFor={fieldId(instance, "search-exclude")}>
                 Files to exclude
               </label>
               <input
@@ -381,19 +457,20 @@ export function SearchPanel({ project, projects, seed, active, instance }: Props
                 spellCheck={false}
                 placeholder="e.g. **/*.test.ts"
                 onChange={(event) => setOptions((current) => ({ ...current, exclude: event.target.value }))}
-                className="h-6 rounded border border-zinc-700 bg-zinc-950 px-1.5 text-xs text-zinc-100 outline-none placeholder:text-zinc-600 focus:border-sky-500"
+                style={searchFieldStyle}
+                className="rounded border border-zinc-700 bg-zinc-950 px-1.5 text-zinc-100 outline-none placeholder:text-zinc-600 focus:border-sky-500"
               />
             </div>
           ) : null}
         </div>
       </div>
       {error ? (
-        <p id="search-error" className="mx-3 mb-2 rounded border border-red-500/30 bg-red-500/10 px-2 py-1 text-xs text-red-300">
+        <p id="search-error" style={searchLabelStyle} className="mx-3 mb-2 rounded border border-red-500/30 bg-red-500/10 px-2 py-1 text-red-300">
           {error}
         </p>
       ) : null}
       {notice ? (
-        <div id="search-notice" className="mx-3 mb-2 flex items-start gap-2 rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs text-zinc-300">
+        <div id="search-notice" style={searchLabelStyle} className="mx-3 mb-2 flex items-start gap-2 rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-zinc-300">
           <span id="search-notice-text" className="flex-1">
             {notice}
           </span>
@@ -403,61 +480,262 @@ export function SearchPanel({ project, projects, seed, active, instance }: Props
         </div>
       ) : null}
       {query.trim() && !error ? (
-        <p id="search-summary" className="px-3 pb-1 text-[11px] text-zinc-500">
-          {running && files.length === 0
-            ? "Searching…"
-            : files.length === 0
-              ? project || projects.length > 0
-                ? "No results."
-                : "Add a project to search."
-              : `${matchCount.toLocaleString()} result${matchCount === 1 ? "" : "s"} in ${files.length.toLocaleString()} file${files.length === 1 ? "" : "s"}${summary?.truncated ? ". Showing the first results only." : ""}`}
-        </p>
+        <div id="search-summary-row" className="flex items-center gap-2 px-3 pb-1">
+          <p id="search-summary" style={{ fontSize: "var(--search-text-size)" }} className="min-w-0 flex-1 truncate text-zinc-500">
+            {summaryText()}
+          </p>
+          {files.length > 0 ? (
+            <button
+              id="search-view-mode"
+              type="button"
+              title={asTree ? "View as list" : "View as tree"}
+              aria-label={asTree ? "View as list" : "View as tree"}
+              aria-pressed={asTree}
+              onClick={() => setAsTree((current) => !current)}
+              className="flex size-4 shrink-0 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
+            >
+              {asTree ? <List id="search-view-mode-icon" size={12} /> : <ListTree id="search-view-mode-icon" size={12} />}
+            </button>
+          ) : null}
+          {files.some((file) => file.hits.length > 0) ? (
+            <button
+              id="search-collapse-all"
+              type="button"
+              title={allCollapsed ? "Expand all" : "Collapse all"}
+              aria-label={allCollapsed ? "Expand all" : "Collapse all"}
+              onClick={() => {
+                if (allCollapsed) {
+                  setCollapsed({});
+                  return;
+                }
+                const next: Record<string, boolean> = {};
+                for (const file of files) next[file.key] = true;
+                for (const key of treeFolders) next[key] = true;
+                setCollapsed(next);
+              }}
+              className="flex size-4 shrink-0 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
+            >
+              {allCollapsed ? <ChevronsUpDown id="search-collapse-all-icon" size={12} /> : <ChevronsDownUp id="search-collapse-all-icon" size={12} />}
+            </button>
+          ) : null}
+        </div>
       ) : null}
       <div id="search-results" role="tree" aria-label="Search results" className="min-h-0 flex-1 overflow-auto pb-4">
-        {projectGroups
-          ? projectGroups.map((group) => (
-              <div id={domId("search-project", group.project)} key={group.project} role="group">
-                <div id={domId("search-project-row", group.project)} className="flex h-[18px] items-center gap-1 pr-1.5 pl-1.5 text-[11px] text-zinc-300">
-                  <span id={domId("search-project-name", group.project)} className="min-w-0 flex-1 truncate font-medium">
-                    {group.name}
-                  </span>
-                  <span id={domId("search-project-count", group.project)} className="shrink-0 text-[10px] text-zinc-600 tabular-nums">
-                    {group.files.length}
-                  </span>
-                </div>
-                {group.files.map((file) => (
-                  <SearchFile
-                    key={file.key}
-                    file={file}
-                    collapsed={Boolean(collapsed[file.key])}
-                    showReplace={showReplace}
-                    replacement={replacement}
-                    detailed={showContext}
-                    indent={16}
-                    onToggle={() => setCollapsed((current) => ({ ...current, [file.key]: !current[file.key] }))}
-                    onDismiss={() => setDismissed((current) => ({ ...current, [file.key]: true }))}
-                    onReplace={() => void replacePaths([{ project: file.project, path: file.path }])}
-                    onOpen={openHit}
-                  />
-                ))}
+        {sections.map((section) => (
+          <div id={section.name ? domId("search-project", section.project) : "search-results-root"} key={section.project || "root"} role="group">
+            {section.name ? (
+              <div id={domId("search-project-row", section.project)} className="flex text-zinc-300" style={searchRowStyle(SEARCH_PAD)}>
+                <span id={domId("search-project-name", section.project)} className="min-w-0 flex-1 truncate font-medium">
+                  {section.name}
+                </span>
+                <CountBadge id={domId("search-project-count", section.project)} count={section.nodes.reduce((total, node) => total + node.count, 0)} />
               </div>
-            ))
-          : files.map((file) => (
-              <SearchFile
-                key={file.key}
-                file={file}
-                collapsed={Boolean(collapsed[file.key])}
-                showReplace={showReplace}
-                replacement={replacement}
-                detailed={showContext}
-                indent={6}
-                onToggle={() => setCollapsed((current) => ({ ...current, [file.key]: !current[file.key] }))}
-                onDismiss={() => setDismissed((current) => ({ ...current, [file.key]: true }))}
-                onReplace={() => void replacePaths([{ project: file.project, path: file.path }])}
-                onOpen={openHit}
-              />
-            ))}
+            ) : null}
+            <SearchBranch
+              nodes={section.nodes}
+              depth={0}
+              base={section.name ? SEARCH_FILE_INDENT : SEARCH_PAD}
+              showPath={!asTree}
+              collapsed={collapsed}
+              showReplace={showReplace}
+              replacement={replacement}
+              detailed={showContext}
+              onToggleFile={(key) => setCollapsed((current) => ({ ...current, [key]: !current[key] }))}
+              onToggleFolder={(key) => setCollapsed((current) => ({ ...current, [key]: !current[key] }))}
+              onDismissFile={(key) => setDismissed((current) => ({ ...current, [key]: true }))}
+              onDismissFiles={(keys) =>
+                setDismissed((current) => {
+                  const next = { ...current };
+                  for (const key of keys) next[key] = true;
+                  return next;
+                })
+              }
+              onReplaceFiles={(targets) => void replacePaths(targets)}
+              onOpen={openHit}
+            />
+          </div>
+        ))}
       </div>
+    </div>
+  );
+}
+
+function SearchBranch({
+  nodes,
+  depth,
+  base,
+  showPath,
+  collapsed,
+  showReplace,
+  replacement,
+  detailed,
+  onToggleFile,
+  onToggleFolder,
+  onDismissFile,
+  onDismissFiles,
+  onReplaceFiles,
+  onOpen,
+}: {
+  nodes: SearchTreeNode<FileHits>[];
+  depth: number;
+  base: string;
+  showPath: boolean;
+  collapsed: Record<string, boolean>;
+  showReplace: boolean;
+  replacement: string;
+  detailed: boolean;
+  onToggleFile: (key: string) => void;
+  onToggleFolder: (key: string) => void;
+  onDismissFile: (key: string) => void;
+  onDismissFiles: (keys: string[]) => void;
+  onReplaceFiles: (targets: { project: string; path: string }[]) => void;
+  onOpen: (file: FileHits, hit: SearchHit, preview: boolean) => void;
+}) {
+  const indent = levelIndent(base, depth);
+  return nodes.map((node) =>
+    node.kind === "file" ? (
+      <SearchFile
+        key={node.file.key}
+        file={node.file}
+        collapsed={Boolean(collapsed[node.file.key])}
+        showReplace={showReplace}
+        replacement={replacement}
+        detailed={detailed}
+        indent={indent}
+        showPath={showPath}
+        onToggle={() => onToggleFile(node.file.key)}
+        onDismiss={() => onDismissFile(node.file.key)}
+        onReplace={() => onReplaceFiles([{ project: node.file.project, path: node.file.path }])}
+        onOpen={onOpen}
+      />
+    ) : (
+      <SearchFolder
+        key={node.key}
+        node={node}
+        depth={depth}
+        base={base}
+        collapsed={collapsed}
+        showReplace={showReplace}
+        replacement={replacement}
+        detailed={detailed}
+        onToggleFile={onToggleFile}
+        onToggleFolder={onToggleFolder}
+        onDismissFile={onDismissFile}
+        onDismissFiles={onDismissFiles}
+        onReplaceFiles={onReplaceFiles}
+        onOpen={onOpen}
+      />
+    ),
+  );
+}
+
+function SearchFolder({
+  node,
+  depth,
+  base,
+  collapsed,
+  showReplace,
+  replacement,
+  detailed,
+  onToggleFile,
+  onToggleFolder,
+  onDismissFile,
+  onDismissFiles,
+  onReplaceFiles,
+  onOpen,
+}: {
+  node: Extract<SearchTreeNode<FileHits>, { kind: "folder" }>;
+  depth: number;
+  base: string;
+  collapsed: Record<string, boolean>;
+  showReplace: boolean;
+  replacement: string;
+  detailed: boolean;
+  onToggleFile: (key: string) => void;
+  onToggleFolder: (key: string) => void;
+  onDismissFile: (key: string) => void;
+  onDismissFiles: (keys: string[]) => void;
+  onReplaceFiles: (targets: { project: string; path: string }[]) => void;
+  onOpen: (file: FileHits, hit: SearchHit, preview: boolean) => void;
+}) {
+  const open = !collapsed[node.key];
+  const targets = () => filesInNode(node).map((file) => ({ project: file.project, path: file.path }));
+  const dragFolder = (event: DragEvent) => {
+    if ((event.target as HTMLElement).closest("button")) {
+      event.preventDefault();
+      return;
+    }
+    writePathDrag(event.dataTransfer, node.path, true);
+  };
+  return (
+    <div id={domId("search-folder", node.key)} role="treeitem" aria-expanded={open}>
+      <div
+        id={domId("search-folder-row", node.key)}
+        draggable
+        onDragStart={dragFolder}
+        onDragEnd={() => endPathDrag()}
+        onClick={() => onToggleFolder(node.key)}
+        className="group flex cursor-pointer select-none hover:bg-zinc-800/60"
+        style={searchRowStyle(levelIndent(base, depth))}
+        title={node.path}
+      >
+        {open ? (
+          <ChevronDown id={domId("search-folder-chevron", node.key)} size={12} className="shrink-0 text-zinc-500" style={searchIconStyle} />
+        ) : (
+          <ChevronRight id={domId("search-folder-chevron", node.key)} size={12} className="shrink-0 text-zinc-500" style={searchIconStyle} />
+        )}
+        <SearchGlyph id={domId("search-folder-icon", node.key)} path={node.path} folder open={open} />
+        <span id={domId("search-folder-name", node.key)} className="min-w-0 flex-1 truncate text-zinc-300">
+          {node.label}
+        </span>
+        {showReplace ? (
+          <button
+            id={domId("search-folder-replace", node.key)}
+            type="button"
+            title="Replace in this folder"
+            aria-label="Replace in this folder"
+            onClick={(event) => {
+              event.stopPropagation();
+              onReplaceFiles(targets());
+            }}
+            className="hidden rounded p-0.5 text-zinc-400 group-hover:block hover:bg-zinc-700 hover:text-zinc-100"
+          >
+            <Replace id={domId("search-folder-replace-icon", node.key)} size={12} className="shrink-0" style={searchIconStyle} />
+          </button>
+        ) : null}
+        <button
+          id={domId("search-folder-dismiss", node.key)}
+          type="button"
+          title="Dismiss"
+          aria-label="Dismiss"
+          onClick={(event) => {
+            event.stopPropagation();
+            onDismissFiles(filesInNode(node).map((file) => file.key));
+          }}
+          className="hidden rounded p-0.5 text-zinc-400 group-hover:block hover:bg-zinc-700 hover:text-zinc-100"
+        >
+          <X id={domId("search-folder-dismiss-icon", node.key)} size={12} className="shrink-0" style={searchIconStyle} />
+        </button>
+        <CountBadge id={domId("search-folder-count", node.key)} count={node.count} />
+      </div>
+      {open ? (
+        <SearchBranch
+          nodes={node.children}
+          depth={depth + 1}
+          base={base}
+          showPath={false}
+          collapsed={collapsed}
+          showReplace={showReplace}
+          replacement={replacement}
+          detailed={detailed}
+          onToggleFile={onToggleFile}
+          onToggleFolder={onToggleFolder}
+          onDismissFile={onDismissFile}
+          onDismissFiles={onDismissFiles}
+          onReplaceFiles={onReplaceFiles}
+          onOpen={onOpen}
+        />
+      ) : null}
     </div>
   );
 }
@@ -469,6 +747,7 @@ function SearchFile({
   replacement,
   detailed,
   indent,
+  showPath,
   onToggle,
   onDismiss,
   onReplace,
@@ -479,7 +758,8 @@ function SearchFile({
   showReplace: boolean;
   replacement: string;
   detailed: boolean;
-  indent: number;
+  indent: string;
+  showPath: boolean;
   onToggle: () => void;
   onDismiss: () => void;
   onReplace: () => void;
@@ -509,29 +789,34 @@ function SearchFile({
         onDragStart={dragFileRow}
         onDragEnd={() => endPathDrag()}
         onClick={onToggle}
-        className="group flex h-[18px] cursor-pointer items-center gap-1 pr-1.5 text-[11px] select-none hover:bg-zinc-800/60"
-        style={{ paddingLeft: indent }}
+        className="group flex cursor-pointer select-none hover:bg-zinc-800/60"
+        style={searchRowStyle(indent)}
         title={path}
       >
         {collapsed ? (
-          <ChevronRight id={domId("search-file-chevron", file.key)} size={12} className="shrink-0 text-zinc-500" />
+          <ChevronRight id={domId("search-file-chevron", file.key)} size={12} className="shrink-0 text-zinc-500" style={searchIconStyle} />
         ) : (
-          <ChevronDown id={domId("search-file-chevron", file.key)} size={12} className="shrink-0 text-zinc-500" />
+          <ChevronDown id={domId("search-file-chevron", file.key)} size={12} className="shrink-0 text-zinc-500" style={searchIconStyle} />
         )}
-        <FileIcon id={domId("search-file-icon", file.key)} path={path} size={12} />
-        <span id={domId("search-file-name", file.key)} className="shrink-0 text-zinc-200">
+        <SearchGlyph id={domId("search-file-icon", file.key)} path={path} />
+        <span id={domId("search-file-name", file.key)} className={cn("truncate text-zinc-300", showPath ? "max-w-[60%] shrink-0" : "min-w-0 flex-1")}>
           {fileName(path)}
         </span>
-        <span
-          id={domId("search-file-dir", file.key)}
-          draggable={Boolean(directory)}
-          onDragStart={directory ? dragFolder : undefined}
-          onDragEnd={directory ? () => endPathDrag() : undefined}
-          className="min-w-0 flex-1 truncate text-[10px] text-zinc-600"
-          title={directory ? directory : undefined}
-        >
-          {directory}
-        </span>
+        {showPath && directory ? (
+          <span
+            id={domId("search-file-dir", file.key)}
+            dir="rtl"
+            draggable
+            onDragStart={dragFolder}
+            onDragEnd={() => endPathDrag()}
+            className="min-w-0 flex-1 truncate text-left text-[0.9em] text-zinc-500"
+            title={directory}
+          >
+            {`\u202D${directory}\u202C`}
+          </span>
+        ) : showPath ? (
+          <span id={domId("search-file-dir", file.key)} className="min-w-0 flex-1" />
+        ) : null}
         {showReplace ? (
           <button
             id={domId("search-file-replace", file.key)}
@@ -544,7 +829,7 @@ function SearchFile({
             }}
             className="hidden rounded p-0.5 text-zinc-400 group-hover:block hover:bg-zinc-700 hover:text-zinc-100"
           >
-            <Replace id={domId("search-file-replace-icon", file.key)} size={12} />
+            <Replace id={domId("search-file-replace-icon", file.key)} size={12} className="shrink-0" style={searchIconStyle} />
           </button>
         ) : null}
         <button
@@ -558,11 +843,9 @@ function SearchFile({
           }}
           className="hidden rounded p-0.5 text-zinc-400 group-hover:block hover:bg-zinc-700 hover:text-zinc-100"
         >
-          <X id={domId("search-file-dismiss-icon", file.key)} size={12} />
+          <X id={domId("search-file-dismiss-icon", file.key)} size={12} className="shrink-0" style={searchIconStyle} />
         </button>
-        <span id={domId("search-file-count", file.key)} className="shrink-0 rounded-full bg-zinc-800 px-1 text-[10px] leading-4 text-zinc-400 tabular-nums">
-          {file.hits.length}
-        </span>
+        <CountBadge id={domId("search-file-count", file.key)} count={file.hits.length} />
       </div>
       {!collapsed
         ? file.hits.map((hit, index) => {
@@ -579,24 +862,45 @@ function SearchFile({
                 onDragEnd={() => endPathDrag()}
                 onClick={() => onOpen(file, hit, true)}
                 onDoubleClick={() => onOpen(file, hit, false)}
-                className={cn("flex w-full pr-1.5 text-left hover:bg-zinc-800/60", detailed ? "items-start gap-2 py-1" : "h-[18px] items-center gap-1.5")}
-                style={{ paddingLeft: indent + 22 }}
+                className="flex w-full text-left hover:bg-zinc-800/60"
+                style={searchRowStyle(hitIndent(indent), detailed ? "detail" : "hit")}
                 title={`${path}:${hit.line}:${hit.column}`}
               >
                 <span
                   id={`${id}-text`}
-                  className={cn("min-w-0 flex-1 font-mono text-zinc-400", detailed ? "text-xs whitespace-pre-wrap break-words" : "truncate text-[11px] whitespace-pre")}
+                  className={cn("min-w-0 flex-1 font-mono text-zinc-300", detailed ? "text-[1.1em] whitespace-pre-wrap break-words" : "truncate whitespace-pre")}
                 >
                   <Highlighted id={id} hit={shown} replacement={showReplace && replacement !== "" ? replacement : null} />
                 </span>
-                <span id={`${id}-line`} className={cn("shrink-0 text-[10px] text-zinc-600 tabular-nums", detailed && "pt-0.5")}>
-                  {detailed ? `${hit.line}:${hit.column}` : hit.line}
-                </span>
+                {detailed ? (
+                  <span id={`${id}-line`} className="shrink-0 pt-0.5 text-[0.9em] text-zinc-500 tabular-nums">
+                    {hit.line}:{hit.column}
+                  </span>
+                ) : null}
               </button>
             );
           })
         : null}
     </div>
+  );
+}
+
+function SearchGlyph({ id, path, folder, open }: { id: string; path: string; folder?: boolean; open?: boolean }) {
+  return (
+    <span id={`${id}-frame`} className="inline-flex shrink-0 items-center justify-center" style={searchIconStyle}>
+      <FileIcon id={id} path={path} folder={folder} open={open} size={12} className="size-full" />
+    </span>
+  );
+}
+
+function CountBadge({ id, count }: { id: string; count: number }) {
+  return (
+    <span
+      id={id}
+      className="flex h-[1.25em] min-w-[1.25em] shrink-0 items-center justify-center rounded-full bg-amber-400/15 px-[0.35em] text-[0.8em] leading-none font-medium text-amber-300 tabular-nums"
+    >
+      {count}
+    </span>
   );
 }
 
@@ -611,7 +915,7 @@ function OptionButton({ id, label, active, disabled, onClick, children }: { id: 
       disabled={disabled}
       onClick={onClick}
       className={cn(
-        "mr-0.5 flex size-5 shrink-0 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-40",
+        "mr-0.5 flex size-4 shrink-0 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-40",
         active && "bg-sky-500/20 text-sky-300 hover:bg-sky-500/30 hover:text-sky-200",
       )}
     >

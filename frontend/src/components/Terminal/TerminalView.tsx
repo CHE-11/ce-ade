@@ -26,10 +26,10 @@ function measuredGrid(size: { rows: number; cols: number } | undefined) {
 
 export function terminalTheme(): ITheme {
   return {
-    background: cssColor("--app-zinc-950", "#09090b"),
+    background: cssColor("--app-chrome", "#181818"),
     foreground: cssColor("--app-zinc-200", "#e4e4e7"),
     cursor: cssColor("--app-zinc-200", "#e4e4e7"),
-    cursorAccent: cssColor("--app-zinc-950", "#09090b"),
+    cursorAccent: cssColor("--app-chrome", "#181818"),
     selectionBackground: cssColor("--app-zinc-700", "#3f3f46"),
   };
 }
@@ -52,6 +52,14 @@ function terminalSearchOptions(caseSensitive: boolean): ISearchOptions {
   };
 }
 
+/** A one-shot task names the outcome. Other exits keep the generic line. */
+function terminalExitNote(finiteTask: boolean, code: number | null) {
+  if (finiteTask && (code === null || code === 0)) return "\r\n\x1b[32mTask complete.\x1b[0m\r\n";
+  if (finiteTask && code != null) return `\r\n\x1b[31mTask failed with code ${code}.\x1b[0m\r\n`;
+  if (code != null && code !== 0) return `\r\n\x1b[2m[The process exited with code ${code}.]\x1b[0m\r\n`;
+  return "\r\n\x1b[2m[The process exited.]\x1b[0m\r\n";
+}
+
 function readyMatcher(pattern: string | undefined) {
   if (!pattern) return null;
   try {
@@ -68,6 +76,8 @@ type Props = {
   shell?: string | null;
   /** Shell command to run instead of leaving an interactive prompt. */
   command?: string;
+  /** A background task. A finished one-shot task reports completion instead. */
+  longRunning?: boolean;
   env?: TaskEnvVar[];
   /** Calls `onReady` once the output matches this pattern. */
   readyPattern?: string;
@@ -80,6 +90,8 @@ type Props = {
   style?: CSSProperties;
   /** Outlines the pane that has focus in a split group. */
   highlighted?: boolean;
+  /** Outlines the pane that can accept a terminal dropped from the list. */
+  dropHighlight?: boolean;
   onActivate?: () => void;
   onOpened: (key: string, id: number, shell: string) => void;
   onExit: (key: string, code: number | null) => void;
@@ -93,6 +105,7 @@ export function TerminalView({
   cwd,
   shell,
   command,
+  longRunning = false,
   env,
   readyPattern,
   visible,
@@ -100,6 +113,7 @@ export function TerminalView({
   clearNonce,
   style,
   highlighted = false,
+  dropHighlight = false,
   onActivate,
   onOpened,
   onExit,
@@ -128,6 +142,8 @@ export function TerminalView({
   findOpenRef.current = findOpen;
   const callbacks = useRef({ onOpened, onExit, onReady, onError });
   callbacks.current = { onOpened, onExit, onReady, onError };
+  const finiteTask = useRef(false);
+  finiteTask.current = Boolean(command?.trim()) && !longRunning;
 
   useEffect(() => {
     const host = hostRef.current;
@@ -171,9 +187,21 @@ export function TerminalView({
     let resizeTimer = 0;
     let fitted = { rows: 0, cols: 0 };
     let releaseOutput: (() => void) | null = null;
+    let exitNote = "";
+    let exitTimer = 0;
+    /** Closing the process can clear the screen after the exit event, so the note follows the last bytes. */
+    const showExit = () => {
+      exitTimer = 0;
+      if (!disposed && exitNote) term.write(exitNote);
+    };
+    const queueExit = () => {
+      window.clearTimeout(exitTimer);
+      exitTimer = window.setTimeout(showExit, 80);
+    };
 
     const write = (bytes: Uint8Array) => {
       term.write(bytes);
+      if (exitNote) queueExit();
       if (!matcher || ready) return;
       recent = (recent + decoder.decode(bytes, { stream: true }).replace(ANSI_PATTERN, "")).slice(-READY_WINDOW);
       if (matcher.test(recent)) {
@@ -190,7 +218,8 @@ export function TerminalView({
     const unlistenExit = listen<TerminalExit>("terminal-exit", (event) => {
       if (event.payload.id !== idRef.current || disposed) return;
       const code = event.payload.code ?? null;
-      term.write(code != null && code !== 0 ? `\r\n\x1b[2m[The process exited with code ${code}.]\x1b[0m\r\n` : "\r\n\x1b[2m[The process exited.]\x1b[0m\r\n");
+      exitNote = terminalExitNote(finiteTask.current, code);
+      queueExit();
       callbacks.current.onExit(terminalKey, code);
     });
 
@@ -324,6 +353,7 @@ export function TerminalView({
     return () => {
       disposed = true;
       window.clearTimeout(resizeTimer);
+      window.clearTimeout(exitTimer);
       releaseOutput?.();
       if (idRef.current) holdTerminalOutput(idRef.current, false);
       observer.disconnect();
@@ -444,7 +474,7 @@ export function TerminalView({
         if (event.target === event.currentTarget) termRef.current?.focus();
       }}
       style={visible ? style : undefined}
-      className={visible ? cn("relative flex min-h-0 min-w-0 flex-1 overflow-hidden py-1 pl-2", highlighted && "terminal-pane-active") : "hidden"}
+      className={visible ? cn("relative flex min-h-0 min-w-0 flex-1 overflow-hidden py-1 pl-2", highlighted && "terminal-pane-active", dropHighlight && "ring-1 ring-sky-500 ring-inset") : "hidden"}
     >
       {visible && findOpen ? (
         <FindBar

@@ -22,8 +22,8 @@ export type DevDialogs = Record<string, string | boolean | null>;
 export type DevWorkbench = {
   project: { name: string; path: string } | null;
   layout: {
-    left: { open: boolean; active: string | null; tools: string[] };
-    right: { open: boolean; active: string | null; tools: string[] };
+    left: { open: boolean; active: string | null; tools: string[]; topCount: number };
+    right: { open: boolean; active: string | null; tools: string[]; topCount: number };
     bottomOpen: boolean;
     bottomTab: string;
     zen: boolean;
@@ -209,8 +209,8 @@ function readDevWorkbench(): DevWorkbench {
   return {
     project: active ? { name: active.name, path: active.path } : null,
     layout: {
-      left: { open: layout.left.open, active: layout.left.active, tools: layout.left.order },
-      right: { open: layout.right.open, active: layout.right.active, tools: layout.right.order },
+      left: { open: layout.left.open, active: layout.left.active, tools: layout.left.order, topCount: layout.left.topCount },
+      right: { open: layout.right.open, active: layout.right.active, tools: layout.right.order, topCount: layout.right.topCount },
       bottomOpen: layout.bottomOpen,
       bottomTab: layout.bottomTab,
       zen: layout.zen,

@@ -1,0 +1,355 @@
+import { AGENT_ALERT_EVENTS } from "../../lib/agent-alerts";
+import { SECURITY_RULES } from "../../lib/agent-security";
+import { COLOR_MODE_OPTIONS, THEMES } from "../../lib/appearance";
+
+export type SettingsTabId = "app" | "appearance" | "editor" | "runner" | "agents" | "mcp" | "git" | "browser";
+
+/** A row search can show or hide without hiding the whole section. */
+export type SettingsControl = {
+  id: string;
+  label: string;
+  keywords?: string;
+  /** Rows that share a group are filtered together. */
+  group?: string;
+  /** Stays visible when any control in this group matches. */
+  revealedBy?: string;
+  /** Shown as its own row in the outline. */
+  outline?: boolean;
+};
+
+export type SettingsSectionNode = {
+  id: string;
+  label: string;
+  keywords?: string;
+  controls?: SettingsControl[];
+};
+
+export type SettingsCategory = {
+  id: SettingsTabId;
+  label: string;
+  keywords?: string;
+  /** Hidden when the query does not match the category itself. */
+  preambleIds?: string[];
+  /** Hidden whenever a query is active, including when the category name matches. */
+  hideWhileSearchingIds?: string[];
+  sections: SettingsSectionNode[];
+};
+
+export type FilteredCategory = {
+  category: SettingsCategory;
+  /** The category name matched, so every section and control stays visible. */
+  broad: boolean;
+};
+
+export type SettingsFilterResult = {
+  filtering: boolean;
+  categories: FilteredCategory[];
+  hiddenIds: string[];
+};
+
+const metric = (id: string, label: string, keywords?: string): SettingsControl => ({ id: `${id}-block`, label, keywords });
+
+export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
+  {
+    id: "app",
+    label: "Application",
+    keywords: "app ce-ade",
+    preambleIds: ["app-settings-intro"],
+    sections: [
+      { id: "app-settings-application", label: "Application", keywords: "executable version updates check path install" },
+      { id: "app-settings-location", label: "Settings folder", keywords: "ce-ade.json directory path share home drive" },
+      { id: "app-settings-projects", label: "Projects", keywords: "single project open collapse tree" },
+    ],
+  },
+  {
+    id: "appearance",
+    label: "Appearance",
+    keywords: "theme look zoom",
+    preambleIds: ["appearance-settings-intro"],
+    sections: [
+      {
+        id: "appearance-settings-theme",
+        label: "Theme",
+        keywords: "color mode stylesheet",
+        controls: [
+          ...COLOR_MODE_OPTIONS.map((option) => ({ id: `app-settings-mode-${option.id}`, label: option.label, keywords: "color mode theme" })),
+          ...THEMES.map((theme) => ({ id: `app-settings-theme-${theme.id}`, label: theme.label, keywords: "theme color" })),
+        ],
+      },
+      { id: "appearance-settings", label: "Text size", keywords: "zoom font scale percent appearance base", controls: [
+        { id: "app-settings-base-font-block", label: "Base font size", keywords: "pixels root default" },
+        { id: "app-settings-zoom-block", label: "Text size", keywords: "zoom percent scale" },
+      ] },
+      { id: "appearance-settings-editor", label: "Editor", keywords: "font minimap word wrap" },
+      {
+        id: "appearance-settings-projects",
+        label: "Projects",
+        keywords: "tree list sidebar",
+        controls: [metric("projects-row-height", "Row height"), metric("projects-padding", "Padding"), metric("projects-text-size", "Text size", "font")],
+      },
+      {
+        id: "appearance-settings-explorer",
+        label: "File Explorer",
+        keywords: "sidebar files context menu",
+        controls: [metric("explorer-row-height", "Row height"), metric("explorer-padding", "Padding"), metric("explorer-text-size", "Text size", "font")],
+      },
+      {
+        id: "appearance-settings-search",
+        label: "Search",
+        keywords: "find results",
+        controls: [metric("search-text-size", "Text size", "font"), metric("search-spacing", "Spacing"), metric("search-row-height", "Row height")],
+      },
+      {
+        id: "appearance-settings-chat",
+        label: "Chat",
+        keywords: "agent messages",
+        controls: [
+          metric("chat-text-size", "Text size", "font"),
+          metric("chat-line-height", "Line spacing"),
+          metric("chat-message-gap", "Message spacing"),
+          metric("chat-width", "Column width"),
+        ],
+      },
+      {
+        id: "appearance-settings-terminal",
+        label: "Terminal",
+        keywords: "shell console",
+        controls: [metric("terminal-font-size", "Text size", "font"), metric("terminal-line-height", "Line spacing")],
+      },
+      {
+        id: "appearance-settings-status-bar",
+        label: "Status bar",
+        keywords: "bottom bar",
+        controls: [metric("status-bar-text-size", "Text size", "font"), metric("status-bar-group-gap", "Group gap")],
+      },
+    ],
+  },
+  {
+    id: "editor",
+    label: "Editor",
+    keywords: "monaco text",
+    preambleIds: ["editor-settings-intro"],
+    sections: [
+      {
+        id: "editor-settings-text",
+        label: "Text",
+        keywords: "font",
+        controls: [
+          { id: "editor-settings-font-field", label: "Font family", keywords: "css monospace" },
+          { id: "editor-settings-font-size-field", label: "Font size", keywords: "pixels zoom" },
+          { id: "editor-settings-line-height-field", label: "Line height", keywords: "pixels" },
+          { id: "editor-settings-ligatures-label", label: "Font ligatures" },
+          { id: "editor-settings-word-wrap-label", label: "Wrap long lines", keywords: "word wrap" },
+        ],
+      },
+      {
+        id: "editor-settings-indent",
+        label: "Indentation",
+        keywords: "tabs spaces",
+        controls: [
+          { id: "editor-settings-tab-size-field", label: "Tab size", keywords: "indent width" },
+          { id: "editor-settings-insert-spaces-field", label: "Indent with", keywords: "spaces tabs" },
+        ],
+      },
+      {
+        id: "editor-settings-view",
+        label: "View",
+        controls: [
+          { id: "editor-settings-line-numbers-field", label: "Line numbers", keywords: "relative" },
+          { id: "editor-settings-whitespace-field", label: "Show whitespace", keywords: "render whitespace" },
+          { id: "editor-settings-cursor-field", label: "Cursor", keywords: "line block underline caret" },
+          { id: "editor-settings-minimap-label", label: "Minimap" },
+          { id: "editor-settings-sticky-label", label: "Sticky scroll headers", keywords: "sticky scroll" },
+          { id: "editor-settings-brackets-label", label: "Color bracket pairs", keywords: "rainbow brackets" },
+          { id: "editor-settings-smooth-label", label: "Smooth scrolling" },
+        ],
+      },
+      {
+        id: "editor-settings-save",
+        label: "Saving",
+        keywords: "autosave format",
+        controls: [
+          { id: "editor-settings-autosave-field", label: "Auto save", keywords: "after delay focus" },
+          { id: "editor-settings-autosave-delay-field", label: "Delay", keywords: "milliseconds autosave" },
+          { id: "editor-settings-format-label", label: "Format on save", keywords: "formatter" },
+        ],
+      },
+      {
+        id: "editor-settings-lsp",
+        label: "Language servers",
+        keywords: "lsp typescript rust diagnostics",
+        controls: [{ id: "editor-settings-lsp-enabled-label", label: "Language servers", keywords: "lsp enable" }],
+      },
+    ],
+  },
+  {
+    id: "runner",
+    label: "Code Runner",
+    keywords: "run execute terminal command",
+    preambleIds: ["code-runner-intro"],
+    hideWhileSearchingIds: ["code-runner-filter-field"],
+    sections: [
+      { id: "code-runner-languages", label: "Languages", keywords: "executor language" },
+      { id: "code-runner-extensions", label: "File extensions", keywords: "executor extension dot" },
+    ],
+  },
+  {
+    id: "agents",
+    label: "Agents",
+    keywords: "acpx ai assistant",
+    preambleIds: ["agent-settings-intro"],
+    sections: [
+      { id: "agent-settings-runtime", label: "acpx", keywords: "node npx cli runtime version" },
+      {
+        id: "agent-settings-alerts",
+        label: "Alerts",
+        keywords: "sound notification windows",
+        controls: [
+          { id: "agent-settings-alerts-background-label", label: "Only in the background", keywords: "notification window chat" },
+          ...AGENT_ALERT_EVENTS.map((event) => ({ id: `agent-settings-alert-${event.id}`, label: event.label, keywords: `${event.hint} sound notify` })),
+        ],
+      },
+      {
+        id: "agent-settings-defaults",
+        label: "Defaults",
+        keywords: "agent timeout",
+        controls: [
+          { id: "agent-settings-default-field", label: "Default agent" },
+          { id: "agent-settings-timeout-field", label: "Turn timeout", keywords: "seconds" },
+        ],
+      },
+      {
+        id: "agent-settings-providers",
+        label: "Providers and models",
+        keywords: "model thinking price composer",
+        controls: [
+          { id: "agent-settings-providers-panes", label: "Models", keywords: "provider thinking price composer default codex claude gemini copilot cursor opencode", outline: true },
+          { id: "agent-settings-custom", label: "Custom agents", keywords: "acp stdio argv command", revealedBy: "custom", outline: true },
+        ],
+      },
+      {
+        id: "agent-settings-security",
+        label: "Security",
+        keywords: "permission policy",
+        controls: [
+          { id: "agent-settings-permission-block", label: "Default permission mode", keywords: "ask for edits allow all read only custom policy approve deny" },
+          { id: "agent-settings-security-ask", label: "Always ask", keywords: "deny tool command allow retry", revealedBy: "ask", outline: true },
+          ...SECURITY_RULES.map((rule) => ({
+            id: `agent-settings-security-rule-${rule.id}`,
+            label: rule.label,
+            keywords: `${rule.hint} ${rule.tokens.join(" ")} ${rule.group}`,
+            group: "ask",
+          })),
+          { id: "agent-settings-policy-block", label: "Policy JSON", keywords: "autoApprove autoDeny escalate defaultAction custom policy" },
+        ],
+      },
+    ],
+  },
+  {
+    id: "mcp",
+    label: "MCP",
+    keywords: "model context protocol tools",
+    preambleIds: ["mcp-settings-intro"],
+    sections: [
+      { id: "mcp-settings-servers", label: "Servers", keywords: "stdio http sse command url headers environment" },
+      { id: "mcp-settings-import", label: "Import", keywords: "json mcp.json paste" },
+    ],
+  },
+  {
+    id: "git",
+    label: "Git",
+    keywords: "github source control",
+    preambleIds: ["git-settings-intro"],
+    sections: [
+      { id: "git-account-section", label: "Account", keywords: "github sign in credential manager username oauth sign out" },
+      { id: "git-commits-section", label: "Commits", keywords: "name email identity user.name user.email author" },
+      { id: "git-defaults-section", label: "Defaults", keywords: "branch main autocrlf line endings crlf lf" },
+      { id: "git-ai-section", label: "AI commits", keywords: "prompt commit message agent pull request" },
+    ],
+  },
+  {
+    id: "browser",
+    label: "Browser",
+    keywords: "links url",
+    preambleIds: ["browser-settings-intro"],
+    sections: [
+      {
+        id: "browser-settings-links",
+        label: "Links",
+        keywords: "url browser",
+        controls: [
+          { id: "browser-settings-link-target-internal", label: "Open links in internal browser", keywords: "editor tab" },
+          { id: "browser-settings-link-target-default", label: "Open in default browser", keywords: "system external" },
+        ],
+      },
+    ],
+  },
+];
+
+export function filterSettings(input: {
+  query: string;
+  modifiedOnly: boolean;
+  dirty: ReadonlySet<SettingsTabId>;
+  dynamic: Readonly<Record<string, readonly SettingsControl[]>>;
+}): SettingsFilterResult {
+  const tokens = input.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const filtering = tokens.length > 0 || input.modifiedOnly;
+  if (!filtering) return { filtering: false, categories: SETTINGS_CATEGORIES.map((category) => ({ category, broad: true })), hiddenIds: [] };
+
+  const categories: FilteredCategory[] = [];
+  const hiddenIds: string[] = [];
+  for (const category of SETTINGS_CATEGORIES) {
+    if (input.modifiedOnly && !input.dirty.has(category.id)) continue;
+    const categoryHay = hay(category.label, category.keywords);
+    const broad = tokens.length === 0 || matches(categoryHay, tokens);
+    if (tokens.length > 0) for (const id of category.hideWhileSearchingIds ?? []) hiddenIds.push(id);
+    if (!broad) for (const id of category.preambleIds ?? []) hiddenIds.push(id);
+
+    let anySection = false;
+    for (const section of category.sections) {
+      const controls = [...(section.controls ?? []), ...(input.dynamic[section.id] ?? [])];
+      const sectionHay = `${categoryHay} ${hay(section.label, section.keywords)}`;
+      const sectionHit = broad || matches(sectionHay, tokens);
+      const selfMatched = new Set<string>();
+      const frameMatched = new Set<string>();
+      const rowMatched = new Set<string>();
+      for (const control of controls) {
+        if (!matches(`${sectionHay} ${hay(control.label, control.keywords)}`, tokens)) continue;
+        selfMatched.add(control.id);
+        if (control.revealedBy) frameMatched.add(control.revealedBy);
+        if (control.group) rowMatched.add(control.group);
+      }
+      const visibleControls = controls.filter(
+        (control) =>
+          sectionHit ||
+          selfMatched.has(control.id) ||
+          (control.group !== undefined && frameMatched.has(control.group)) ||
+          (control.revealedBy !== undefined && (frameMatched.has(control.revealedBy) || rowMatched.has(control.revealedBy))),
+      );
+      if (!sectionHit && visibleControls.length === 0 && tokens.length > 0) {
+        hiddenIds.push(section.id);
+        continue;
+      }
+      anySection = true;
+      if (!sectionHit) {
+        for (const control of controls) {
+          if (!visibleControls.includes(control)) hiddenIds.push(control.id);
+        }
+      }
+    }
+    if (anySection || broad) categories.push({ category, broad });
+  }
+  return { filtering: true, categories, hiddenIds };
+}
+
+export function categoryById(id: SettingsTabId) {
+  return SETTINGS_CATEGORIES.find((category) => category.id === id);
+}
+
+function hay(label: string, keywords?: string) {
+  return `${label} ${keywords ?? ""}`.toLowerCase();
+}
+
+function matches(haystack: string, tokens: readonly string[]) {
+  return tokens.every((token) => haystack.includes(token));
+}

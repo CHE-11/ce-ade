@@ -2,14 +2,17 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Command, Minus, PanelBottom, PanelLeft, PanelRight, Search, Square, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { Project } from "../../../../types/git";
+import type { Command as AppCommand } from "../../lib/commands";
 import { cn } from "../../lib/cn";
 import { shortcutLabel } from "../../lib/shortcuts";
 import { useSettings } from "../../lib/stores/settings";
 import { useLayout } from "../../lib/stores/layout";
 import { AppLogo } from "../AppLogo";
+import { AppMenuBar } from "./AppMenuBar";
 
 type Props = {
   active: Project | null;
+  commands: readonly AppCommand[];
   onQuickOpen: () => void;
   onCommands: () => void;
 };
@@ -17,7 +20,7 @@ type Props = {
 const toggleClass = "flex size-7 items-center justify-center rounded-md text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200";
 const captionClass = "flex h-10 w-11 items-center justify-center text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100";
 
-export function TopBar({ active, onQuickOpen, onCommands }: Props) {
+export function TopBar({ active, commands, onQuickOpen, onCommands }: Props) {
   const keybindings = useSettings((state) => state.keybindings);
   const quickOpenLabel = shortcutLabel("quick-open", keybindings);
   const commandsLabel = shortcutLabel("command-palette", keybindings);
@@ -27,15 +30,11 @@ export function TopBar({ active, onQuickOpen, onCommands }: Props) {
   const sideOpen = useLayout((state) => state.left.open && state.left.order.length > 0);
   const bottomOpen = useLayout((state) => state.bottomOpen);
   const rightOpen = useLayout((state) => state.right.open && state.right.order.length > 0);
-  const [windowTitle, setWindowTitle] = useState("ce-ade");
   const [maximized, setMaximized] = useState(false);
 
   useEffect(() => {
     const appWindow = getCurrentWindow();
     let alive = true;
-    void appWindow.title().then((title) => {
-      if (alive && title) setWindowTitle(title);
-    });
     void appWindow.isMaximized().then((value) => {
       if (alive) setMaximized(value);
     });
@@ -53,14 +52,12 @@ export function TopBar({ active, onQuickOpen, onCommands }: Props) {
   const appWindow = getCurrentWindow();
 
   return (
-    <header id="top-bar" className="relative flex h-10 shrink-0 items-center border-b border-zinc-800 bg-zinc-950 select-none">
-      <div id="top-bar-leading" data-tauri-drag-region className="flex h-full min-w-0 items-center gap-2 pl-2">
+    <header id="top-bar" className="relative flex h-10 shrink-0 items-center border-b border-zinc-800 bg-chrome select-none">
+      <div id="top-bar-leading" data-tauri-drag-region className="flex h-full min-w-0 items-center gap-1 pl-2">
         <AppLogo id="top-bar-logo" className="pointer-events-none size-5 shrink-0" />
-        <span id="top-bar-window-title" className="pointer-events-none truncate text-xs font-medium text-zinc-300">
-          {windowTitle}
-        </span>
+        <AppMenuBar commands={commands} />
         {import.meta.env.DEV ? (
-          <div id="tab-strip-dev-mode" className="flex shrink-0 items-center pr-2">
+          <div id="tab-strip-dev-mode" className="flex shrink-0 items-center px-1">
             <span
               id="tab-strip-dev-mode-chip"
               className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] font-semibold tracking-wide text-amber-300"
@@ -155,7 +152,7 @@ export function TopBar({ active, onQuickOpen, onCommands }: Props) {
           {maximized ? (
             <span id="top-bar-restore-icon" className="relative size-3">
               <Square id="top-bar-restore-back" className="absolute top-0 right-0 size-2.5" strokeWidth={1.75} />
-              <Square id="top-bar-restore-front" className="absolute bottom-0 left-0 size-2.5 bg-zinc-950" strokeWidth={1.75} />
+              <Square id="top-bar-restore-front" className="absolute bottom-0 left-0 size-2.5 bg-chrome" strokeWidth={1.75} />
             </span>
           ) : (
             <Square id="top-bar-maximize-icon" size={12} strokeWidth={1.75} />

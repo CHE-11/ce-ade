@@ -88,6 +88,7 @@ fn save_app_settings(
     app: tauri::AppHandle,
     settings_folder: String,
     font_zoom: u32,
+    base_font_size: u32,
     theme: String,
     color_mode: String,
     toolbar_labels: bool,
@@ -102,6 +103,9 @@ fn save_app_settings(
     explorer_row_height: u32,
     explorer_padding: u32,
     explorer_text_size: u32,
+    search_row_height: u32,
+    search_spacing: u32,
+    search_text_size: u32,
     terminal_font_size: u32,
     terminal_line_height: u32,
     status_bar_text_size: u32,
@@ -117,6 +121,7 @@ fn save_app_settings(
         &app,
         settings_folder,
         font_zoom,
+        base_font_size,
         theme,
         color_mode,
         toolbar_labels,
@@ -131,6 +136,9 @@ fn save_app_settings(
         explorer_row_height,
         explorer_padding,
         explorer_text_size,
+        search_row_height,
+        search_spacing,
+        search_text_size,
         terminal_font_size,
         terminal_line_height,
         status_bar_text_size,
@@ -1391,6 +1399,32 @@ async fn agent_session_history(
 }
 
 #[tauri::command]
+async fn agent_session_truncate(
+    project: String,
+    agent: String,
+    name: String,
+    record_id: String,
+    user_index: u32,
+    user_count: u32,
+    text: String,
+    drop_last_reply: bool,
+) -> Result<(), String> {
+    blocking(move || {
+        agents::truncate_session(
+            &project,
+            &agent,
+            &name,
+            &record_id,
+            user_index,
+            user_count,
+            &text,
+            drop_last_reply,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
 async fn agent_path_blocked(project: String, path: String) -> Result<Option<String>, String> {
     blocking(move || {
         if all_projects::is_root(&project) {
@@ -1928,6 +1962,7 @@ pub fn run() {
             agent_session_rename,
             agent_session_summary,
             agent_session_history,
+            agent_session_truncate,
             agent_path_blocked,
             all_projects_workspace,
             save_agent_media,

@@ -26,7 +26,7 @@ export const BottomPanel = memo(function BottomPanel({ project, visible, logs, o
   const failed = logs.filter((entry) => entry.status === "failed" || entry.status === "conflict").length;
 
   return (
-    <section id="bottom-panel" className={cn("min-h-0 flex-1 flex-col bg-zinc-950", visible ? "flex" : "hidden")}>
+    <section id="bottom-panel" className={cn("min-h-0 flex-1 flex-col bg-chrome", visible ? "flex" : "hidden")}>
       <div id="bottom-panel-header" className="flex h-8 shrink-0 items-center gap-1 border-b border-zinc-800/70 px-2">
         {TABS.map((item) => (
           <button

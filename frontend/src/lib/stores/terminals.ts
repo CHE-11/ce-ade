@@ -11,6 +11,8 @@ export type TerminalTab = {
   project: string;
   cwd: string;
   title: string;
+  /** Profile id or program to start. Empty uses the platform shell. */
+  program: string;
   shell: string;
   id: number;
   exited: boolean;
@@ -18,6 +20,8 @@ export type TerminalTab = {
   command: string;
   /** Task name when this terminal was opened for a task. */
   task: string;
+  /** A background task, such as a dev server, that is meant to keep running. */
+  longRunning: boolean;
   /** Split group. Tabs in the same group show side by side. A lone tab's group is its own key. */
   group: string;
   env: TaskEnvVar[];
@@ -31,8 +35,12 @@ export type TerminalTab = {
 
 type TerminalOptions = {
   title?: string;
+  /** Profile id or program name. Empty uses the platform shell. */
+  shell?: string;
   command?: string;
   task?: string;
+  /** Background task, such as a dev server, that is meant to keep running. */
+  longRunning?: boolean;
   /** Join this split group, by name. Tabs with the same name in one project share a group. */
   group?: string;
   env?: TaskEnvVar[];
@@ -57,6 +65,8 @@ type TerminalStore = {
   add: (project: string, cwd?: string, options?: TerminalOptions) => string;
   /** Opens a new shell beside `key`, in the same split group. */
   split: (key: string) => string | null;
+  /** Moves `key` into the split group that contains `targetKey`. */
+  join: (key: string, targetKey: string) => void;
   /** Moves `key` out of its split group into a group of its own. */
   unsplit: (key: string) => void;
   resizePanes: (group: string, sizes: number[]) => void;
@@ -98,6 +108,10 @@ export function paneFractions(saved: number[] | undefined, count: number) {
   return Array.from({ length: count }, () => 1 / count);
 }
 
+function terminalProgram(value: string | undefined) {
+  return (value ?? "").replace(/[\u0000-\u001f]/g, "").trim().slice(0, 260);
+}
+
 function lastIndexOfGroup(terminals: TerminalTab[], group: string) {
   for (let index = terminals.length - 1; index >= 0; index -= 1) {
     if (terminals[index]?.group === group) return index;
@@ -133,11 +147,13 @@ export const useTerminals = create<TerminalStore>((set, get) => ({
       project: owner,
       cwd: directory,
       title: options?.title || (count === 0 && !cwd ? "Terminal" : fileName(directory) || "Terminal"),
+      program: terminalProgram(options?.shell),
       shell: "",
       id: 0,
       exited: false,
       command: options?.command ?? "",
       task: options?.task ?? "",
+      longRunning: options?.longRunning ?? false,
       group,
       env: options?.env ?? [],
       readyPattern: options?.readyPattern ?? "",
@@ -167,11 +183,13 @@ export const useTerminals = create<TerminalStore>((set, get) => ({
       project: source.project,
       cwd: source.cwd,
       title: fileName(source.cwd) || "Terminal",
+      program: source.program,
       shell: "",
       id: 0,
       exited: false,
       command: "",
       task: "",
+      longRunning: false,
       group: source.group,
       env: [],
       readyPattern: "",
@@ -189,6 +207,16 @@ export const useTerminals = create<TerminalStore>((set, get) => ({
       paneSizes: withoutSizes(get().paneSizes, source.group),
     });
     return next;
+  },
+  join: (key, targetKey) => {
+    const source = get().terminals.find((item) => item.key === key);
+    const target = get().terminals.find((item) => item.key === targetKey);
+    if (!source || !target || source.key === target.key || source.project !== target.project || source.group === target.group) return;
+    if (groupSize(get().terminals, target.group) >= MAX_SPLIT_PANES) return;
+    const terminals = get().terminals.filter((item) => item.key !== key);
+    const index = terminals.findIndex((item) => item.key === targetKey);
+    terminals.splice(index + 1, 0, { ...source, group: target.group });
+    set({ terminals, paneSizes: withoutSizes(get().paneSizes, source.group, target.group) });
   },
   unsplit: (key) => {
     const source = get().terminals.find((item) => item.key === key);

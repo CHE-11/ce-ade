@@ -50,6 +50,8 @@ export interface PromptRequest {
   prompt: string;
   permissionMode: string;
   policyJson: string;
+  /** Tool names and command heads denied even when the mode would allow them. Ignored when `policyOverride` is set. */
+  alwaysAsk: string[];
   /** One-turn policy JSON for "Allow and retry". */
   policyOverride: string | null;
   model: string | null;

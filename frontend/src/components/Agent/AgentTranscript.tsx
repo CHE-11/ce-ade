@@ -1,11 +1,14 @@
-import { Brain, ChevronDown, ChevronRight, CircleCheck, CircleDashed, Clock, Film, Loader2, RotateCcw, ShieldAlert, ShieldCheck, TriangleAlert } from "lucide-react";
+import { Brain, ChevronDown, ChevronRight, CircleCheck, CircleDashed, Clock, Film, Loader2, Pencil, RotateCcw, ShieldAlert, ShieldCheck, TriangleAlert, Undo2 } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { AcpPlanEntry, AgentAttachment } from "../../../../types/agents";
+import { contextMentionToken, mentionSpans } from "../../lib/agent-mentions";
 import { cn } from "../../lib/cn";
-import { TURN_LABELS, type SessionState, type TranscriptItem } from "../../lib/stores/agents";
+import { fileName } from "../../lib/paths";
+import { TURN_LABELS, useAgents, type SessionState, type TranscriptItem } from "../../lib/stores/agents";
 import { useEditor } from "../../lib/stores/editor";
 import { Button } from "../Button";
 import { AgentMarkdown } from "./AgentMarkdown";
+import { MentionText } from "./MentionChip";
 import { ToolCallCard } from "./ToolCallCard";
 
 const ALLOW_ALL_POLICY = JSON.stringify({ defaultAction: "approve" });
@@ -116,9 +119,15 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
         {items.map((item, index) => {
           const id = `agent-item-${item.id.replace(/[^\w-]/g, "_")}`;
           switch (item.kind) {
-            case "user":
+            case "user": {
+              const mentioned = new Set(mentionSpans(item.text).map((span) => span.token));
+              const attached = item.context.filter((entry) => {
+                const token = contextMentionToken(entry);
+                return token == null || !mentioned.has(token);
+              });
+              const rewind = (mode: "edit" | "keep") => void useAgents.getState().rewindChat(item.id, mode, { agent: session.agent, session: session.name });
               return (
-                <div id={id} key={item.id} className="flex max-w-[92%] flex-col gap-1 self-end">
+                <div id={id} key={item.id} data-chat-user={item.id} className="group relative flex max-w-[92%] flex-col gap-1 self-end">
                   {item.media.length > 0 ? (
                     <div id={`${id}-media`} className="flex flex-wrap justify-end gap-1">
                       {item.media.map((file, index) => (
@@ -131,9 +140,9 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
                       ))}
                     </div>
                   ) : null}
-                  {item.context.length > 0 ? (
+                  {attached.length > 0 ? (
                     <div id={`${id}-context`} className="flex flex-wrap justify-end gap-1">
-                      {item.context.map((context) => {
+                      {attached.map((context) => {
                         if (context.page) {
                           return (
                             <span
@@ -147,9 +156,10 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
                           );
                         }
                         const range = context.startLine ? `:${context.startLine}${context.endLine && context.endLine !== context.startLine ? `-${context.endLine}` : ""}` : "";
-                        const label = `${context.folder ? `${context.path.replace(/\/+$/, "")}/` : context.path}${range}`;
+                        const path = context.folder ? `${context.path.replace(/\/+$/, "")}/` : context.path;
+                        const label = `${fileName(context.path)}${context.folder ? "/" : ""}${range}`;
                         return context.folder ? (
-                          <span id={`${id}-context-${context.id}`} key={context.id} className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10.5px] text-sky-300">
+                          <span id={`${id}-context-${context.id}`} key={context.id} title={path} className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10.5px] text-sky-300">
                             {label}
                           </span>
                         ) : (
@@ -157,6 +167,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
                             id={`${id}-context-${context.id}`}
                             key={context.id}
                             type="button"
+                            title={path}
                             onClick={() => useEditor.getState().openFile(context.path, { line: context.startLine ?? undefined, column: 1, preview: true })}
                             className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10.5px] text-sky-300 hover:bg-zinc-700"
                           >
@@ -172,11 +183,38 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
                       className="rounded-lg rounded-br-sm bg-sky-600/20 px-3 py-2 whitespace-pre-wrap text-zinc-100"
                       style={{ fontSize: "var(--chat-text-size)", lineHeight: "var(--chat-line-height)" }}
                     >
-                      {item.text}
+                      <MentionText id={`${id}-text`} text={item.text} />
                     </p>
                   ) : null}
+                  <div id={`${id}-actions`} className="pointer-events-none absolute top-full right-0 z-10 flex justify-end gap-1 pt-0.5 opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100">
+                    <button
+                      id={`${id}-edit`}
+                      type="button"
+                      title="Edit this message and continue from here"
+                      aria-label="Edit this message"
+                      disabled={Boolean(session.running)}
+                      onClick={() => rewind("edit")}
+                      className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-30"
+                    >
+                      <Pencil id={`${id}-edit-icon`} size={11} />
+                      <span id={`${id}-edit-label`}>Edit</span>
+                    </button>
+                    <button
+                      id={`${id}-revert`}
+                      type="button"
+                      title="Drop the reply and everything after this message"
+                      aria-label="Revert to this message"
+                      disabled={Boolean(session.running)}
+                      onClick={() => rewind("keep")}
+                      className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-30"
+                    >
+                      <Undo2 id={`${id}-revert-icon`} size={11} />
+                      <span id={`${id}-revert-label`}>Revert</span>
+                    </button>
+                  </div>
                 </div>
               );
+            }
             case "message":
               return <AgentMarkdown key={item.id} id={id} source={item.text} project={project} />;
             case "thought":

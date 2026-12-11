@@ -16,6 +16,7 @@ import {
   FolderOpen,
   FolderOpenDot,
   FolderPlus,
+  Folders,
   Ellipsis,
   Globe,
   Loader2,
@@ -41,7 +42,7 @@ import { chatLabel } from "../../lib/agent-summary";
 import { selectableAgents } from "../../lib/agent-models";
 import { agentSessions } from "../../lib/agent-client";
 import { cn } from "../../lib/cn";
-import { closeProjectTabs, confirmLeaveProject, diffDocumentPath, usePrompts } from "../../lib/editor-actions";
+import { closeProjectTabs, confirmLeaveProject, diffDocumentPath, registerProjectChatDismiss, usePrompts } from "../../lib/editor-actions";
 import { revealInExplorer } from "../../lib/git-client";
 import { openSavedProject, openSavedProjectChat, openSavedProjectTab } from "../../lib/open-project";
 import { fileName, filePath, joinPath, projectKey, sameProject } from "../../lib/paths";
@@ -123,6 +124,7 @@ function tabLocations(projectPath: string, tab: Tab) {
     }
     case "settings":
     case "docs":
+    case "shortcuts":
     case "agent":
     case "view":
     case "skill":
@@ -229,6 +231,8 @@ export function ProjectsTree({ onAddProject }: Props) {
   const [renaming, setRenaming] = useState<{ key: string; value: string } | null>(null);
   const [stopping, setStopping] = useState<Record<string, boolean>>({});
   const rootRef = useRef<HTMLDivElement>(null);
+  /** Path key the user just collapsed while selecting it, so selection does not open it again. */
+  const leaveClosed = useRef<string | null>(null);
   const renamingRef = useRef<{ key: string; value: string } | null>(null);
   const renameArmed = useRef(false);
   const editorProject = useEditor((state) => state.project);
@@ -261,9 +265,9 @@ export function ProjectsTree({ onAddProject }: Props) {
     [projects, view.pinnedFirst, view.recentFirst],
   );
   const projectRows = useMemo(() => {
-    if (ordered.length < 2 || !allProjectsPath) return ordered;
+    if (view.showAllProjects === false || ordered.length < 2 || !allProjectsPath) return ordered;
     return [{ id: ALL_PROJECTS_ID, name: "ALL PROJECTS", path: allProjectsPath, pinned: false, lastOpenedAt: 0 }, ...ordered];
-  }, [ordered, allProjectsPath]);
+  }, [ordered, allProjectsPath, view.showAllProjects]);
   const agentNames = useMemo(() => {
     const known: string[] = [];
     const seen = new Set<string>();
@@ -300,7 +304,17 @@ export function ProjectsTree({ onAddProject }: Props) {
     const selected = projectRows.find((project) => project.id === activeId);
     if (!selected) return;
     const key = projectKey(selected.path);
+    const collapsedOnSelect = leaveClosed.current === key;
+    leaveClosed.current = null;
     setExpanded((current) => {
+      if (collapsedOnSelect) {
+        const next: Record<string, boolean> = singleOpen ? {} : { ...current };
+        if (!singleOpen) delete next[key];
+        const unchanged = Object.keys(current).length === Object.keys(next).length && Object.keys(next).every((item) => current[item]);
+        if (unchanged) return current;
+        writeState(TREE_KEY, next);
+        return next;
+      }
       const onlyThis = Object.keys(current).every((item) => item === key);
       if (current[key] && (!singleOpen || onlyThis)) return current;
       const next = singleOpen ? { [key]: true } : { ...current, [key]: true };
@@ -315,6 +329,25 @@ export function ProjectsTree({ onAddProject }: Props) {
       writeProjectsTreeView(next);
       return next;
     });
+  };
+
+  const showAllProjects = view.showAllProjects !== false;
+
+  const toggleAllProjects = () => {
+    const next = !showAllProjects;
+    if (next || activeId !== ALL_PROJECTS_ID) {
+      patchView({ showAllProjects: next });
+      return;
+    }
+    const fallback = ordered[0];
+    if (!fallback) {
+      patchView({ showAllProjects: false });
+      return;
+    }
+    void (async () => {
+      if (!(await openSavedProject(fallback.id))) return;
+      patchView({ showAllProjects: false });
+    })();
   };
 
   const toggleSingleOpen = () => {
@@ -545,6 +578,24 @@ export function ProjectsTree({ onAddProject }: Props) {
       agent.name,
       agent.sessions.map((session) => session.name),
     );
+
+  const dropChatsRef = useRef(dropChats);
+  dropChatsRef.current = dropChats;
+  useEffect(() => {
+    return registerProjectChatDismiss((project, agent, names) => {
+      const state = useProjects.getState();
+      const match =
+        state.projects.find((item) => sameProject(item.path, project)) ??
+        (state.allProjectsPath && sameProject(state.allProjectsPath, project)
+          ? { id: ALL_PROJECTS_ID, name: "ALL PROJECTS", path: state.allProjectsPath, pinned: false, lastOpenedAt: 0 }
+          : null);
+      if (!match) {
+        void useAgents.getState().closeChats(project, agent, names);
+        return;
+      }
+      dropChatsRef.current(match, agent, names);
+    });
+  }, []);
 
   const removeChat = (project: Project, agent: string, session: AgentSession) => dropChats(project, agent, [session.name]);
 
@@ -1114,7 +1165,7 @@ export function ProjectsTree({ onAddProject }: Props) {
         event.preventDefault();
         setMenu({ kind: "panel", x: event.clientX, y: event.clientY });
       }}
-      className={cn("flex min-h-0 flex-1 flex-col select-none", dragOver && "bg-sky-500/10 ring-1 ring-sky-500 ring-inset")}
+      className={cn("flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden select-none", dragOver && "bg-sky-500/10 ring-1 ring-sky-500 ring-inset")}
     >
       <div id="projects-header" className="flex h-8 shrink-0 items-center gap-1 px-1">
         <div
@@ -1123,6 +1174,14 @@ export function ProjectsTree({ onAddProject }: Props) {
         >
           Projects
         </div>
+        <HeaderButton
+          id="projects-all-projects"
+          label={showAllProjects ? "Hide All Projects" : "Show All Projects"}
+          pressed={showAllProjects}
+          onClick={toggleAllProjects}
+        >
+          <Folders id="projects-all-projects-icon" size={14} />
+        </HeaderButton>
         {singleOpen ? null : (
           <HeaderButton id="projects-expand-all" label="Expand all" onClick={expandAll}>
             <ChevronsUpDown id="projects-expand-all-icon" size={14} />
@@ -1153,7 +1212,7 @@ export function ProjectsTree({ onAddProject }: Props) {
           <Ellipsis id="projects-tree-settings-icon" size={14} />
         </button>
       </div>
-      <div id="projects-list" role="tree" aria-label="Projects" className="min-h-0 flex-1 overflow-auto pb-4">
+      <div id="projects-list" role="tree" aria-label="Projects" className="min-h-0 min-w-0 flex-1 overflow-auto pb-4">
         {ordered.length === 0 ? (
           <p id="projects-empty" className="px-3 py-2 text-xs text-zinc-600">
             Add a folder, or drop one here. Each project keeps its own editor tabs, files, and chats.
@@ -1361,7 +1420,13 @@ export function ProjectsTree({ onAddProject }: Props) {
                     id={domId("project-name", project.id)}
                     onClick={(event) => {
                       event.stopPropagation();
-                      setOpen(key, !open);
+                      const nextOpen = !open;
+                      if (!nextOpen && !current) leaveClosed.current = key;
+                      setOpen(key, nextOpen);
+                      void (async () => {
+                        const opened = await openSavedProject(project.id);
+                        if (!opened && leaveClosed.current === key) leaveClosed.current = null;
+                      })();
                     }}
                     className="min-w-0 flex-1 truncate"
                   >

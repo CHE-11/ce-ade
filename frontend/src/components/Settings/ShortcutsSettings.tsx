@@ -1,6 +1,7 @@
+import { ArrowDown, ArrowUp, ArrowUpDown } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { cn } from "@/lib/cn";
-import { eventBinding, keybindingLabel, setShortcutCapture } from "@/lib/commands";
+import { COMMAND_GROUPS, eventBinding, keybindingLabel, setShortcutCapture } from "@/lib/commands";
 import {
   SHORTCUT_COMMANDS,
   keybindingProblem,
@@ -8,13 +9,18 @@ import {
   shortcutBinding,
   shortcutChanged,
   shortcutConflicts,
-  shortcutsByGroup,
   withShortcut,
   withoutShortcut,
   type ShortcutCommand,
 } from "@/lib/shortcuts";
 
-type ShortcutsSettingsTabProps = {
+type ShortcutSortColumn = "command" | "group" | "shortcut";
+type SortDirection = "asc" | "desc";
+type ShortcutSort = { column: ShortcutSortColumn; direction: SortDirection };
+
+const GROUP_ORDER = new Map(COMMAND_GROUPS.map((group, index) => [group, index]));
+
+type ShortcutsSettingsProps = {
   busy: boolean;
   /** False while the panel is covered. An in-progress recording is cancelled. */
   active: boolean;
@@ -25,10 +31,9 @@ type ShortcutsSettingsTabProps = {
   onSubmit: () => void;
 };
 
-const chordExample = keybindingLabel("Mod+K S");
-
-export function ShortcutsSettingsTab({ busy, active, value, error, onChange, onReset, onSubmit }: ShortcutsSettingsTabProps) {
+export function ShortcutsSettings({ busy, active, value, error, onChange, onReset, onSubmit }: ShortcutsSettingsProps) {
   const [query, setQuery] = useState("");
+  const [sort, setSort] = useState<ShortcutSort>({ column: "group", direction: "asc" });
   const [recording, setRecording] = useState<string | null>(null);
   const [pending, setPending] = useState<string | null>(null);
   const [recordError, setRecordError] = useState<string | null>(null);
@@ -126,7 +131,7 @@ export function ShortcutsSettingsTab({ busy, active, value, error, onChange, onR
       builtIn.includes(needle)
     );
   });
-  const sections = shortcutsByGroup(visible);
+  const rows = [...visible].sort((left, right) => compareShortcuts(left, right, sort, value));
   const recordingCommand = SHORTCUT_COMMANDS.find((command) => command.id === recording) ?? null;
   const customized = SHORTCUT_COMMANDS.some((command) => shortcutChanged(value, command.id));
 
@@ -143,20 +148,23 @@ export function ShortcutsSettingsTab({ busy, active, value, error, onChange, onR
     setRecording(id);
   };
 
+  const onSort = (column: ShortcutSortColumn) => {
+    setSort((current) =>
+      current.column === column ? { column, direction: current.direction === "asc" ? "desc" : "asc" } : { column, direction: "asc" },
+    );
+  };
+
   return (
     <form
       id="shortcuts-panel-form"
       aria-labelledby="shortcuts-panel-title"
-      className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto px-3 pb-3"
+      className="flex min-h-0 flex-1 flex-col gap-3 px-3 pb-3"
       onSubmit={(event) => {
         event.preventDefault();
         setRecording(null);
         onSubmit();
       }}
     >
-      <p id="shortcuts-intro" className="text-sm leading-5 text-zinc-300">
-        Click a shortcut and press the new keys. Wait to keep that shortcut, or press a second key for a chord such as {chordExample}. Backspace clears it. Escape cancels. Changes are kept in ce-ade.json.
-      </p>
       <div id="shortcuts-search-field">
         <label id="shortcuts-search-label" htmlFor="shortcuts-search" className="sr-only">
           Filter commands
@@ -181,18 +189,30 @@ export function ShortcutsSettingsTab({ busy, active, value, error, onChange, onR
           {recordError}
         </p>
       ) : null}
-      {sections.length === 0 ? (
+      {rows.length === 0 ? (
         <p id="shortcuts-empty" className="text-sm text-zinc-500">
           No commands match that filter.
         </p>
       ) : (
-        sections.map((section) => (
-          <section id={`shortcuts-group-${section.group.toLowerCase()}`} key={section.group} aria-labelledby={`shortcuts-group-${section.group.toLowerCase()}-heading`}>
-            <h3 id={`shortcuts-group-${section.group.toLowerCase()}-heading`} className="text-[11px] font-semibold tracking-wide text-zinc-500 uppercase">
-              {section.group}
-            </h3>
-            <div id={`shortcuts-group-${section.group.toLowerCase()}-rows`} className="mt-1">
-              {section.commands.map((command) => (
+        <div id="shortcuts-table-scroll" className="min-h-0 flex-1 overflow-auto">
+          <table id="shortcuts-table" className="w-full border-collapse text-left">
+            <caption id="shortcuts-table-caption" className="sr-only">
+              Keyboard shortcuts
+            </caption>
+            <thead id="shortcuts-table-head">
+              <tr id="shortcuts-table-header-row">
+                <SortHeader id="shortcuts-col-command" column="command" label="Command" sort={sort} onSort={onSort} />
+                <SortHeader id="shortcuts-col-group" column="group" label="Group" sort={sort} onSort={onSort} />
+                <SortHeader id="shortcuts-col-shortcut" column="shortcut" label="Shortcut" sort={sort} onSort={onSort} />
+                <th id="shortcuts-col-actions" scope="col" className="sticky top-0 z-10 border-b border-zinc-800 bg-zinc-950 px-2 py-1.5 text-left">
+                  <span id="shortcuts-col-actions-label" className="text-[11px] font-semibold tracking-wide text-zinc-500 uppercase">
+                    Actions
+                  </span>
+                </th>
+              </tr>
+            </thead>
+            <tbody id="shortcuts-table-body">
+              {rows.map((command) => (
                 <ShortcutRow
                   key={command.id}
                   command={command}
@@ -211,9 +231,9 @@ export function ShortcutsSettingsTab({ busy, active, value, error, onChange, onR
                   }}
                 />
               ))}
-            </div>
-          </section>
-        ))
+            </tbody>
+          </table>
+        </div>
       )}
       <div id="shortcuts-footer" className="flex items-center justify-between">
         <button
@@ -235,6 +255,79 @@ export function ShortcutsSettingsTab({ busy, active, value, error, onChange, onR
         </p>
       ) : null}
     </form>
+  );
+}
+
+function compareShortcuts(left: ShortcutCommand, right: ShortcutCommand, sort: ShortcutSort, value: Record<string, string>) {
+  const primary = compareColumn(left, right, sort, value);
+  if (primary !== 0) return primary;
+  const label = left.label.localeCompare(right.label, undefined, { sensitivity: "base" });
+  if (label !== 0) return label;
+  return left.id.localeCompare(right.id);
+}
+
+function compareColumn(left: ShortcutCommand, right: ShortcutCommand, sort: ShortcutSort, value: Record<string, string>) {
+  if (sort.column === "shortcut") {
+    const leftBinding = shortcutSortKey(left, value);
+    const rightBinding = shortcutSortKey(right, value);
+    if (!leftBinding || !rightBinding) {
+      if (leftBinding === rightBinding) return 0;
+      return leftBinding ? -1 : 1;
+    }
+    return directedCompare(leftBinding, rightBinding, sort.direction);
+  }
+  if (sort.column === "group") {
+    const delta = (GROUP_ORDER.get(left.group) ?? 0) - (GROUP_ORDER.get(right.group) ?? 0);
+    return sort.direction === "asc" ? delta : -delta;
+  }
+  return directedCompare(left.label, right.label, sort.direction);
+}
+
+function shortcutSortKey(command: ShortcutCommand, value: Record<string, string>) {
+  const binding = shortcutBinding(command.id, value);
+  return binding ? keybindingLabel(binding) : "";
+}
+
+function directedCompare(left: string, right: string, direction: SortDirection) {
+  const delta = left.localeCompare(right, undefined, { sensitivity: "base" });
+  return direction === "asc" ? delta : -delta;
+}
+
+function SortHeader({
+  id,
+  column,
+  label,
+  sort,
+  onSort,
+}: {
+  id: string;
+  column: ShortcutSortColumn;
+  label: string;
+  sort: ShortcutSort;
+  onSort: (column: ShortcutSortColumn) => void;
+}) {
+  const active = sort.column === column;
+  const Icon = !active ? ArrowUpDown : sort.direction === "asc" ? ArrowUp : ArrowDown;
+  return (
+    <th
+      id={id}
+      scope="col"
+      aria-sort={active ? (sort.direction === "asc" ? "ascending" : "descending") : "none"}
+      className="sticky top-0 z-10 border-b border-zinc-800 bg-zinc-950 px-2 py-1.5 text-left"
+    >
+      <button
+        id={`${id}-button`}
+        type="button"
+        onClick={() => onSort(column)}
+        className={cn(
+          "inline-flex items-center gap-1 text-[11px] font-semibold tracking-wide uppercase",
+          active ? "text-zinc-200" : "text-zinc-500 hover:text-zinc-300",
+        )}
+      >
+        <span id={`${id}-label`}>{label}</span>
+        <Icon id={`${id}-icon`} size={12} aria-hidden />
+      </button>
+    </th>
   );
 }
 
@@ -262,25 +355,30 @@ function ShortcutRow({
   const conflicts = shortcutConflicts(command.id, value);
   const shown = recording ? (pending ? `${keybindingLabel(pending)}…` : "Press keys") : binding ? keybindingLabel(binding) : "None";
   return (
-    <div id={`shortcuts-row-${command.id}`} className="flex flex-col gap-1 border-b border-zinc-800/80 py-2">
-      <div id={`shortcuts-copy-${command.id}`} className="min-w-0">
-        <div id={`shortcuts-label-row-${command.id}`} className="flex min-w-0 items-center gap-2">
-          <span id={`shortcuts-label-${command.id}`} className="truncate text-sm text-zinc-200">
-            {command.label}
-          </span>
-          {changed ? (
-            <span id={`shortcuts-changed-${command.id}`} className="shrink-0 text-[10px] tracking-wide text-sky-400 uppercase">
-              Custom
+    <tr id={`shortcuts-row-${command.id}`} className="border-b border-zinc-800/80 align-top">
+      <td id={`shortcuts-command-${command.id}`} className="px-2 py-2">
+        <div id={`shortcuts-copy-${command.id}`} className="min-w-0">
+          <div id={`shortcuts-label-row-${command.id}`} className="flex min-w-0 items-center gap-2">
+            <span id={`shortcuts-label-${command.id}`} title={command.label} className="truncate text-sm text-zinc-200">
+              {command.label}
             </span>
+            {changed ? (
+              <span id={`shortcuts-changed-${command.id}`} className="shrink-0 text-[10px] tracking-wide text-sky-400 uppercase">
+                Custom
+              </span>
+            ) : null}
+          </div>
+          {conflicts.length > 0 ? (
+            <p id={`shortcuts-conflict-${command.id}`} className="mt-0.5 text-xs text-amber-300">
+              Also used by {conflicts.join(", ")}.
+            </p>
           ) : null}
         </div>
-        {conflicts.length > 0 ? (
-          <p id={`shortcuts-conflict-${command.id}`} className="mt-0.5 text-xs text-amber-300">
-            Also used by {conflicts.join(", ")}.
-          </p>
-        ) : null}
-      </div>
-      <div id={`shortcuts-actions-${command.id}`} className="flex items-center gap-2">
+      </td>
+      <td id={`shortcuts-group-${command.id}`} className="px-2 py-2 text-xs whitespace-nowrap text-zinc-400">
+        {command.group}
+      </td>
+      <td id={`shortcuts-binding-cell-${command.id}`} className="px-2 py-1.5">
         <button
           id={`shortcuts-binding-${command.id}`}
           type="button"
@@ -289,7 +387,7 @@ function ShortcutRow({
           aria-keyshortcuts={binding ?? undefined}
           onClick={onRecord}
           className={cn(
-            "h-7 min-w-0 flex-1 rounded-md border px-2 text-center font-sans text-xs disabled:opacity-50",
+            "h-7 w-full min-w-24 rounded-md border px-2 text-center font-sans text-xs disabled:opacity-50",
             recording
               ? "border-sky-500 bg-sky-500/10 text-sky-200"
               : binding
@@ -299,25 +397,29 @@ function ShortcutRow({
         >
           <span id={`shortcuts-binding-${command.id}-label`}>{shown}</span>
         </button>
-        <button
-          id={`shortcuts-reset-${command.id}`}
-          type="button"
-          disabled={busy || !changed}
-          onClick={onReset}
-          className="w-12 shrink-0 text-left text-xs text-zinc-500 hover:text-zinc-200 disabled:opacity-40"
-        >
-          Reset
-        </button>
-        <button
-          id={`shortcuts-clear-${command.id}`}
-          type="button"
-          disabled={busy || !binding}
-          onClick={onClear}
-          className="w-12 shrink-0 text-left text-xs text-zinc-500 hover:text-zinc-200 disabled:opacity-40"
-        >
-          Clear
-        </button>
-      </div>
-    </div>
+      </td>
+      <td id={`shortcuts-actions-${command.id}`} className="px-2 py-2">
+        <div id={`shortcuts-action-buttons-${command.id}`} className="flex items-center gap-2">
+          <button
+            id={`shortcuts-reset-${command.id}`}
+            type="button"
+            disabled={busy || !changed}
+            onClick={onReset}
+            className="text-xs text-zinc-500 hover:text-zinc-200 disabled:opacity-40"
+          >
+            Reset
+          </button>
+          <button
+            id={`shortcuts-clear-${command.id}`}
+            type="button"
+            disabled={busy || !binding}
+            onClick={onClear}
+            className="text-xs text-zinc-500 hover:text-zinc-200 disabled:opacity-40"
+          >
+            Clear
+          </button>
+        </div>
+      </td>
+    </tr>
   );
 }

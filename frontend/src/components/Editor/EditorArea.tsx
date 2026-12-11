@@ -4,12 +4,13 @@ import { useShallow } from "zustand/react/shallow";
 import { AgentChat } from "../Agent/AgentChat";
 import { DocsPanel } from "../Docs/DocsPanel";
 import { SettingsPanel } from "../Settings/SettingsPanel";
+import { ShortcutsPanel } from "../Shortcuts/ShortcutsPanel";
 import { SkillFileEditor } from "./SkillFileEditor";
 import { TerminalView } from "../Terminal/TerminalView";
 import { cn } from "../../lib/cn";
 import { diffDocumentPath } from "../../lib/editor-actions";
 import { loadDocument } from "../../lib/monaco/documents";
-import { useEditor, type AgentEditorTab, type BrowserEditorTab, type DocsEditorTab, type FileTab, type Group, type SettingsEditorTab, type SplitNode, type TerminalEditorTab, type ViewEditorTab } from "../../lib/stores/editor";
+import { useEditor, type AgentEditorTab, type BrowserEditorTab, type DocsEditorTab, type FileTab, type Group, type SettingsEditorTab, type ShortcutsEditorTab, type SplitNode, type TerminalEditorTab, type ViewEditorTab } from "../../lib/stores/editor";
 import { useSettings } from "../../lib/stores/settings";
 import { domId } from "../../lib/tree";
 import type { GitUi, Workspace } from "../../lib/use-git-ui";
@@ -159,6 +160,7 @@ const EditorGroup = memo(function EditorGroup({
   }
   let settingsTab: SettingsEditorTab | null = null;
   let docsTab: DocsEditorTab | null = null;
+  let shortcutsTab: ShortcutsEditorTab | null = null;
   const browserTabs: BrowserEditorTab[] = [];
   const terminalTabs: TerminalEditorTab[] = [];
   const viewTabs: ViewEditorTab[] = [];
@@ -168,6 +170,7 @@ const EditorGroup = memo(function EditorGroup({
     const item = tabs[id];
     if (!settingsTab && item?.kind === "settings") settingsTab = item;
     if (!docsTab && item?.kind === "docs") docsTab = item;
+    if (!shortcutsTab && item?.kind === "shortcuts") shortcutsTab = item;
     if (item?.kind === "browser") browserTabs.push(item);
     if (item?.kind === "terminal") terminalTabs.push(item);
     if (item?.kind === "view") viewTabs.push(item);
@@ -258,13 +261,18 @@ const EditorGroup = memo(function EditorGroup({
             <DocsPanel initialTab={docsTab.section} />
           </div>
         ) : null}
+        {shortcutsTab ? (
+          <div id={`shortcuts-tab-host-${group.id}`} className={tab?.id === shortcutsTab.id ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
+            <ShortcutsPanel active={tab?.id === shortcutsTab.id} />
+          </div>
+        ) : null}
         {browserTabs.map((item) => (
           <div id={`browser-tab-host-${item.key}`} key={item.key} className={tab?.id === item.id ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
             <BrowserTab tab={item} active={tab?.id === item.id} />
           </div>
         ))}
         {terminalTabs.map((item) => (
-          <div id={`terminal-tab-host-${item.key}`} key={item.key} className={tab?.id === item.id ? "flex min-h-0 min-w-0 flex-1 flex-col bg-zinc-950" : "hidden"}>
+          <div id={`terminal-tab-host-${item.key}`} key={item.key} className={tab?.id === item.id ? "flex min-h-0 min-w-0 flex-1 flex-col bg-chrome" : "hidden"}>
             <TerminalView
               terminalKey={item.key}
               cwd={item.cwd}
@@ -328,7 +336,7 @@ const EditorGroup = memo(function EditorGroup({
             />
           </div>
         ))}
-        {tab?.kind === "settings" || tab?.kind === "docs" || tab?.kind === "browser" || tab?.kind === "terminal" || tab?.kind === "view" || tab?.kind === "file" || tab?.kind === "agent" ? null : body}
+        {tab?.kind === "settings" || tab?.kind === "docs" || tab?.kind === "shortcuts" || tab?.kind === "browser" || tab?.kind === "terminal" || tab?.kind === "view" || tab?.kind === "file" || tab?.kind === "agent" ? null : body}
         <EditorDropOverlay groupId={group.id} />
       </div>
     </section>

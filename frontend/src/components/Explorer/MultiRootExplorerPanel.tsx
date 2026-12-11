@@ -23,7 +23,7 @@ export function MultiRootExplorerPanel({ projects, workspace, reveal, onOpenTerm
   }, [reveal?.nonce]);
 
   return (
-    <div id="multi-root-explorer" data-text-find="" className="flex min-h-0 flex-1 flex-col bg-zinc-900/50">
+    <div id="multi-root-explorer" data-text-find="" className="flex min-h-0 flex-1 flex-col bg-chrome">
       <div className="shrink-0 border-b border-zinc-800 p-1">
         {projects.map((project) => (
           <button

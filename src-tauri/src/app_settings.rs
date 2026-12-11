@@ -29,6 +29,12 @@ const CURSOR_STYLES: &[&str] = &["line", "block", "underline"];
 const DEFAULT_VERBOSITY: &str = "quick";
 const DEFAULT_THINKING: &str = "low";
 const DEFAULT_ZOOM: u32 = 100;
+const MIN_ZOOM: u32 = 60;
+const MAX_ZOOM: u32 = 160;
+const ZOOM_STEP: u32 = 10;
+const DEFAULT_BASE_FONT: u32 = 12;
+const MIN_BASE_FONT: u32 = 8;
+const MAX_BASE_FONT: u32 = 32;
 const DEFAULT_PROJECTS_ROW_HEIGHT: u32 = 22;
 const MIN_PROJECTS_ROW_HEIGHT: u32 = 16;
 const MAX_PROJECTS_ROW_HEIGHT: u32 = 40;
@@ -45,6 +51,14 @@ const MAX_EXPLORER_PADDING: u32 = 24;
 const DEFAULT_EXPLORER_TEXT_SIZE: u32 = 13;
 const MIN_EXPLORER_TEXT_SIZE: u32 = 8;
 const MAX_EXPLORER_TEXT_SIZE: u32 = 18;
+const DEFAULT_SEARCH_ROW_HEIGHT: u32 = 22;
+const MIN_SEARCH_ROW_HEIGHT: u32 = 14;
+const MAX_SEARCH_ROW_HEIGHT: u32 = 40;
+const DEFAULT_SEARCH_SPACING: u32 = 4;
+const MAX_SEARCH_SPACING: u32 = 16;
+const DEFAULT_SEARCH_TEXT_SIZE: u32 = 12;
+const MIN_SEARCH_TEXT_SIZE: u32 = 8;
+const MAX_SEARCH_TEXT_SIZE: u32 = 18;
 const DEFAULT_TERMINAL_FONT_SIZE: u32 = 13;
 const MIN_TERMINAL_FONT_SIZE: u32 = 8;
 const MAX_TERMINAL_FONT_SIZE: u32 = 24;
@@ -69,9 +83,6 @@ const MAX_CHAT_MESSAGE_GAP: u32 = 32;
 const DEFAULT_CHAT_WIDTH: u32 = 768;
 const MIN_CHAT_WIDTH: u32 = 480;
 const MAX_CHAT_WIDTH: u32 = 1200;
-const MIN_ZOOM: u32 = 60;
-const MAX_ZOOM: u32 = 160;
-const ZOOM_STEP: u32 = 10;
 const DEFAULT_THEME: &str = "zinc";
 const DEFAULT_COLOR_MODE: &str = "dark";
 const THEMES: &[&str] = &[
@@ -85,6 +96,7 @@ const THEMES: &[&str] = &[
     "rosepine",
     "github",
     "onedark",
+    "moderndark",
 ];
 const THEME_CSS_FILE_NAME: &str = "ce-ade.css";
 const MAX_THEME_CSS_BYTES: u64 = 256 * 1024;
@@ -160,12 +172,15 @@ pub struct AppSettings {
     pub warning: Option<String>,
     pub projects: Vec<Project>,
     pub editor: EditorSettings,
+    pub code_runner: CodeRunnerSettings,
     pub agents: AgentSettings,
     pub removed_repos: Vec<String>,
     pub last_opened_repo: String,
     pub commit_verbosity: String,
     pub selected_prompt: Option<u8>,
     pub font_zoom: u32,
+    /// Root font size in pixels before the text-size slider scales it.
+    pub base_font_size: u32,
     pub theme: String,
     pub color_mode: String,
     pub toolbar_labels: bool,
@@ -190,6 +205,12 @@ pub struct AppSettings {
     pub explorer_padding: u32,
     /// Text size of a file row in the explorer sidebar, in pixels.
     pub explorer_text_size: u32,
+    /// Height of a search result row, in pixels.
+    pub search_row_height: u32,
+    /// Space between items in a search result row, in pixels.
+    pub search_spacing: u32,
+    /// Text size of a search result row, in pixels.
+    pub search_text_size: u32,
     /// Text size of the integrated terminal, in pixels.
     pub terminal_font_size: u32,
     /// Terminal line height as a percent of the font size. 100 is normal spacing.
@@ -457,6 +478,10 @@ pub struct AgentSettings {
     pub default_agent: String,
     pub permission_mode: String,
     pub policy_json: String,
+    /// Tool names and command heads denied even when the permission mode would allow them.
+    /// Missing from an older file, so those files get the defaults. An empty list means the user turned them off.
+    #[serde(default = "default_always_ask")]
+    pub always_ask: Vec<String>,
     /// Zero means no `--timeout`.
     pub timeout_secs: u32,
     /// Agent name to model id. Missing agents use the adapter default.
@@ -484,6 +509,7 @@ impl Default for AgentSettings {
             default_agent: DEFAULT_AGENT.to_string(),
             permission_mode: "approve-reads".to_string(),
             policy_json: String::new(),
+            always_ask: default_always_ask(),
             timeout_secs: 0,
             models: BTreeMap::new(),
             thinking: BTreeMap::new(),
@@ -496,6 +522,199 @@ impl Default for AgentSettings {
             alerts: AgentAlerts::default(),
         }
     }
+}
+
+/// Commands that run the file open in the editor.
+/// Keep the default maps in sync with `frontend/src/lib/code-runner.ts`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CodeRunnerSettings {
+    #[serde(default = "default_executor_map")]
+    pub executor_map: BTreeMap<String, String>,
+    #[serde(default = "default_executor_map_by_extension")]
+    pub executor_map_by_file_extension: BTreeMap<String, String>,
+}
+
+impl Default for CodeRunnerSettings {
+    fn default() -> Self {
+        Self {
+            executor_map: default_executor_map(),
+            executor_map_by_file_extension: default_executor_map_by_extension(),
+        }
+    }
+}
+
+fn command_pairs(items: &[(&str, &str)]) -> BTreeMap<String, String> {
+    items
+        .iter()
+        .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+        .collect()
+}
+
+fn default_executor_map() -> BTreeMap<String, String> {
+    command_pairs(&[
+        ("javascript", "node"),
+        ("java", "cd $dir && javac $fileName && java $fileNameWithoutExt"),
+        ("c", "cd $dir && gcc $fileName -o $fileNameWithoutExt && $dir$fileNameWithoutExt"),
+        ("zig", "zig run"),
+        ("cpp", "cd $dir && g++ $fileName -o $fileNameWithoutExt && $dir$fileNameWithoutExt"),
+        ("objective-c", "cd $dir && gcc -framework Cocoa $fileName -o $fileNameWithoutExt && $dir$fileNameWithoutExt"),
+        ("php", "php"),
+        ("python", "python -u"),
+        ("perl", "perl"),
+        ("perl6", "perl6"),
+        ("ruby", "ruby"),
+        ("go", "go run"),
+        ("lua", "lua"),
+        ("groovy", "groovy"),
+        ("powershell", "powershell -ExecutionPolicy ByPass -File"),
+        ("bat", "cmd /c"),
+        ("shellscript", "bash"),
+        ("fsharp", "fsi"),
+        ("csharp", "scriptcs"),
+        ("vbscript", "cscript //Nologo"),
+        ("typescript", "tsx"),
+        ("coffeescript", "coffee"),
+        ("scala", "scala"),
+        ("swift", "swift"),
+        ("julia", "julia"),
+        ("crystal", "crystal"),
+        ("ocaml", "ocaml"),
+        ("r", "Rscript"),
+        ("applescript", "osascript"),
+        ("clojure", "lein exec"),
+        ("haxe", "haxe --cwd $dirWithoutTrailingSlash --run $fileNameWithoutExt"),
+        ("rust", "cd $dir && rustc $fileName && $dir$fileNameWithoutExt"),
+        ("racket", "racket"),
+        ("scheme", "csi -script"),
+        ("ahk", "autohotkey"),
+        ("autoit", "autoit3"),
+        ("dart", "dart"),
+        ("pascal", "cd $dir && fpc $fileName && $dir$fileNameWithoutExt"),
+        ("d", "cd $dir && dmd $fileName && $dir$fileNameWithoutExt"),
+        ("haskell", "runghc"),
+        ("nim", "nim compile --verbosity:0 --hints:off --run"),
+        ("lisp", "sbcl --script"),
+        ("kit", "kitc --run"),
+        ("v", "v run"),
+        ("sass", "sass --style expanded"),
+        ("scss", "scss --style expanded"),
+        ("less", "cd $dir && lessc $fileName $fileNameWithoutExt.css"),
+        ("FortranFreeForm", "cd $dir && gfortran $fileName -o $fileNameWithoutExt && $dir$fileNameWithoutExt"),
+        ("fortran-modern", "cd $dir && gfortran $fileName -o $fileNameWithoutExt && $dir$fileNameWithoutExt"),
+        ("fortran_fixed-form", "cd $dir && gfortran $fileName -o $fileNameWithoutExt && $dir$fileNameWithoutExt"),
+        ("fortran", "cd $dir && gfortran $fileName -o $fileNameWithoutExt && $dir$fileNameWithoutExt"),
+        ("sml", "cd $dir && sml $fileName"),
+        ("mojo", "mojo run"),
+        ("erlang", "escript"),
+        ("spwn", "spwn build"),
+        ("pkl", "cd $dir && pkl eval -f yaml $fileName -o $fileNameWithoutExt.yaml"),
+        ("gleam", "gleam run -m $fileNameWithoutExt"),
+    ])
+}
+
+fn default_executor_map_by_extension() -> BTreeMap<String, String> {
+    command_pairs(&[
+        (".vb", "cd $dir && vbc /nologo $fileName && $dir$fileNameWithoutExt"),
+        (".vbs", "cscript //Nologo"),
+        (".scala", "scala"),
+        (".jl", "julia"),
+        (".cr", "crystal"),
+        (".ml", "ocaml"),
+        (".zig", "zig run"),
+        (".exs", "elixir"),
+        (".hx", "haxe --cwd $dirWithoutTrailingSlash --run $fileNameWithoutExt"),
+        (".rkt", "racket"),
+        (".scm", "csi -script"),
+        (".ahk", "autohotkey"),
+        (".au3", "autoit3"),
+        (".kt", "cd $dir && kotlinc $fileName -include-runtime -d $fileNameWithoutExt.jar && java -jar $fileNameWithoutExt.jar"),
+        (".kts", "kotlinc -script"),
+        (".dart", "dart"),
+        (".pas", "cd $dir && fpc $fileName && $dir$fileNameWithoutExt"),
+        (".pp", "cd $dir && fpc $fileName && $dir$fileNameWithoutExt"),
+        (".d", "cd $dir && dmd $fileName && $dir$fileNameWithoutExt"),
+        (".hs", "runhaskell"),
+        (".nim", "nim compile --verbosity:0 --hints:off --run"),
+        (".csproj", "dotnet run --project"),
+        (".fsproj", "dotnet run --project"),
+        (".lisp", "sbcl --script"),
+        (".kit", "kitc --run"),
+        (".v", "v run"),
+        (".vsh", "v run"),
+        (".sass", "sass --style expanded"),
+        (".cu", "cd $dir && nvcc $fileName -o $fileNameWithoutExt && $dir$fileNameWithoutExt"),
+        (".ring", "ring"),
+        (".sml", "cd $dir && sml $fileName"),
+        (".mojo", "mojo run"),
+        (".erl", "escript"),
+        (".spwn", "spwn build"),
+        (".pkl", "cd $dir && pkl eval -f yaml $fileName -o $fileNameWithoutExt.yaml"),
+        (".gleam", "gleam run -m $fileNameWithoutExt"),
+    ])
+}
+
+const MAX_CODE_RUNNER_COMMANDS: usize = 200;
+const MAX_CODE_RUNNER_COMMAND: usize = 4000;
+
+fn normalize_code_runner(runner: &mut CodeRunnerSettings) {
+    runner.executor_map = clean_command_map(std::mem::take(&mut runner.executor_map), false);
+    runner.executor_map_by_file_extension = clean_command_map(std::mem::take(&mut runner.executor_map_by_file_extension), true);
+}
+
+fn clean_command_map(map: BTreeMap<String, String>, extension: bool) -> BTreeMap<String, String> {
+    let mut next = BTreeMap::new();
+    for (key, value) in map {
+        if next.len() >= MAX_CODE_RUNNER_COMMANDS {
+            break;
+        }
+        let Some(name) = (if extension {
+            clean_extension_key(&key)
+        } else {
+            clean_language_key(&key)
+        }) else {
+            continue;
+        };
+        next.insert(name, clean_run_command(&value));
+    }
+    next
+}
+
+fn clean_language_key(value: &str) -> Option<String> {
+    let key = value.trim();
+    let mut chars = key.chars();
+    let first = chars.next()?;
+    if key.len() > 64 || !first.is_ascii_alphabetic() {
+        return None;
+    }
+    if chars.any(|ch| !(ch.is_ascii_alphanumeric() || matches!(ch, '_' | '+' | '.' | '-'))) {
+        return None;
+    }
+    Some(key.to_string())
+}
+
+fn clean_extension_key(value: &str) -> Option<String> {
+    let key = value.trim().to_ascii_lowercase();
+    let rest = key.strip_prefix('.')?;
+    if rest.is_empty() || rest.len() > 20 {
+        return None;
+    }
+    if rest.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '+' | '-')) {
+        Some(key)
+    } else {
+        None
+    }
+}
+
+fn clean_run_command(value: &str) -> String {
+    value
+        .chars()
+        .filter(|ch| *ch != '\0' && *ch != '\n' && *ch != '\r')
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(MAX_CODE_RUNNER_COMMAND)
+        .collect()
 }
 
 /// `None` means every agent. A saved list is the only set acpx should be asked about.
@@ -516,6 +735,7 @@ pub struct AppSettingsPatch {
     pub clear_selected_prompt: bool,
     pub projects: Option<Vec<Project>>,
     pub editor: Option<EditorSettings>,
+    pub code_runner: Option<CodeRunnerSettings>,
     pub agents: Option<AgentSettings>,
     pub removed_repos: Option<Vec<String>>,
     pub last_opened_repo: Option<String>,
@@ -533,6 +753,7 @@ impl Default for AppSettingsPatch {
             clear_selected_prompt: false,
             projects: None,
             editor: None,
+            code_runner: None,
             agents: None,
             removed_repos: None,
             last_opened_repo: None,
@@ -548,12 +769,14 @@ impl Default for AppSettingsPatch {
 struct PortableFile {
     projects: Vec<Project>,
     editor: EditorSettings,
+    code_runner: CodeRunnerSettings,
     agents: AgentSettings,
     removed_repos: Vec<String>,
     last_opened_repo: String,
     commit_verbosity: String,
     selected_prompt: Option<u8>,
     font_zoom: u32,
+    base_font_size: u32,
     theme: String,
     color_mode: String,
     toolbar_labels: bool,
@@ -571,6 +794,9 @@ struct PortableFile {
     explorer_row_height: u32,
     explorer_padding: u32,
     explorer_text_size: u32,
+    search_row_height: u32,
+    search_spacing: u32,
+    search_text_size: u32,
     terminal_font_size: u32,
     terminal_line_height: u32,
     status_bar_text_size: u32,
@@ -591,12 +817,14 @@ impl Default for PortableFile {
         Self {
             projects: Vec::new(),
             editor: EditorSettings::default(),
+            code_runner: CodeRunnerSettings::default(),
             agents: AgentSettings::default(),
             removed_repos: Vec::new(),
             last_opened_repo: String::new(),
             commit_verbosity: DEFAULT_VERBOSITY.to_string(),
             selected_prompt: None,
             font_zoom: DEFAULT_ZOOM,
+            base_font_size: DEFAULT_BASE_FONT,
             theme: DEFAULT_THEME.to_string(),
             color_mode: DEFAULT_COLOR_MODE.to_string(),
             toolbar_labels: false,
@@ -613,6 +841,9 @@ impl Default for PortableFile {
             explorer_row_height: DEFAULT_EXPLORER_ROW_HEIGHT,
             explorer_padding: DEFAULT_EXPLORER_PADDING,
             explorer_text_size: DEFAULT_EXPLORER_TEXT_SIZE,
+            search_row_height: DEFAULT_SEARCH_ROW_HEIGHT,
+            search_spacing: DEFAULT_SEARCH_SPACING,
+            search_text_size: DEFAULT_SEARCH_TEXT_SIZE,
             terminal_font_size: DEFAULT_TERMINAL_FONT_SIZE,
             terminal_line_height: DEFAULT_TERMINAL_LINE_HEIGHT,
             status_bar_text_size: DEFAULT_STATUS_BAR_TEXT_SIZE,
@@ -658,6 +889,7 @@ pub fn save_app_settings(
     app: &AppHandle,
     settings_folder: String,
     font_zoom: u32,
+    base_font_size: u32,
     theme: String,
     color_mode: String,
     toolbar_labels: bool,
@@ -672,6 +904,9 @@ pub fn save_app_settings(
     explorer_row_height: u32,
     explorer_padding: u32,
     explorer_text_size: u32,
+    search_row_height: u32,
+    search_spacing: u32,
+    search_text_size: u32,
     terminal_font_size: u32,
     terminal_line_height: u32,
     status_bar_text_size: u32,
@@ -703,6 +938,7 @@ pub fn save_app_settings(
         }
 
         let zoom = clamp_zoom(font_zoom);
+        let base_font = clamp_explorer(base_font_size, MIN_BASE_FONT, MAX_BASE_FONT, DEFAULT_BASE_FONT);
         let theme = normalize_theme(&theme);
         let color_mode = normalize_color_mode(&color_mode);
         let prompt = normalize_prompt(selected_prompt);
@@ -725,6 +961,7 @@ pub fn save_app_settings(
             FolderPlan::Write => {
                 let mut file = loaded.file;
                 file.font_zoom = zoom;
+                file.base_font_size = base_font;
                 file.theme = theme;
                 file.color_mode = color_mode;
                 file.toolbar_labels = toolbar_labels;
@@ -739,6 +976,9 @@ pub fn save_app_settings(
                 file.explorer_row_height = explorer_row_height;
                 file.explorer_padding = explorer_padding;
                 file.explorer_text_size = explorer_text_size;
+                file.search_row_height = search_row_height;
+                file.search_spacing = search_spacing;
+                file.search_text_size = search_text_size;
                 file.terminal_font_size = terminal_font_size;
                 file.terminal_line_height = terminal_line_height;
                 file.status_bar_text_size = status_bar_text_size;
@@ -772,6 +1012,9 @@ pub fn patch_app_settings(app: &AppHandle, patch: AppSettingsPatch) -> Result<()
         }
         if let Some(editor) = patch.editor {
             file.editor = editor;
+        }
+        if let Some(code_runner) = patch.code_runner {
+            file.code_runner = code_runner;
         }
         if let Some(agents) = patch.agents {
             file.agents = agents;
@@ -948,12 +1191,14 @@ fn view_of(loaded: &Loaded) -> AppSettings {
         warning: loaded.warning.clone(),
         projects: file.projects.clone(),
         editor: file.editor.clone(),
+        code_runner: file.code_runner.clone(),
         agents: file.agents.clone(),
         removed_repos: file.removed_repos.clone(),
         last_opened_repo: file.last_opened_repo.clone(),
         commit_verbosity: file.commit_verbosity.clone(),
         selected_prompt: file.selected_prompt,
         font_zoom: file.font_zoom,
+        base_font_size: file.base_font_size,
         theme: file.theme.clone(),
         color_mode: file.color_mode.clone(),
         toolbar_labels: file.toolbar_labels,
@@ -970,6 +1215,9 @@ fn view_of(loaded: &Loaded) -> AppSettings {
         explorer_row_height: file.explorer_row_height,
         explorer_padding: file.explorer_padding,
         explorer_text_size: file.explorer_text_size,
+        search_row_height: file.search_row_height,
+        search_spacing: file.search_spacing,
+        search_text_size: file.search_text_size,
         terminal_font_size: file.terminal_font_size,
         terminal_line_height: file.terminal_line_height,
         status_bar_text_size: file.status_bar_text_size,
@@ -1256,11 +1504,52 @@ fn prepare_workbench_json(value: &mut JsonValue) {
     {
         object.remove("editor");
     }
+    if let Some(agents) = object.get_mut("agents").and_then(JsonValue::as_object_mut) {
+        match agents.get("alwaysAsk").cloned() {
+            Some(JsonValue::Array(items)) => {
+                let kept = items
+                    .into_iter()
+                    .filter(|item| item.as_str().is_some())
+                    .collect();
+                agents.insert("alwaysAsk".to_string(), JsonValue::Array(kept));
+            }
+            Some(_) => {
+                agents.remove("alwaysAsk");
+            }
+            None => {}
+        }
+    }
     if object
         .get("agents")
         .is_some_and(|item| serde_json::from_value::<AgentSettings>(item.clone()).is_err())
     {
         object.remove("agents");
+    }
+    if let Some(runner) = object.get_mut("codeRunner").and_then(JsonValue::as_object_mut) {
+        for name in ["executorMap", "executorMapByFileExtension"] {
+            match runner.get(name).cloned() {
+                Some(value) => match value.as_object() {
+                    Some(map) => {
+                        let mut kept = serde_json::Map::new();
+                        for (key, item) in map {
+                            if let Some(text) = item.as_str() {
+                                kept.insert(key.clone(), JsonValue::String(text.to_string()));
+                            }
+                        }
+                        runner.insert(name.to_string(), JsonValue::Object(kept));
+                    }
+                    None => {
+                        runner.remove(name);
+                    }
+                },
+                None => {}
+            }
+        }
+    }
+    if object.get("codeRunner").is_some_and(|item| {
+        serde_json::from_value::<CodeRunnerSettings>(item.clone()).is_err()
+    }) {
+        object.remove("codeRunner");
     }
     if let Some(keys) = object.get("keybindings").cloned() {
         match keys.as_object() {
@@ -1327,12 +1616,14 @@ impl PortableFile {
     fn normalize_in_place(&mut self) {
         self.projects = normalize_projects(std::mem::take(&mut self.projects));
         normalize_editor_settings(&mut self.editor);
+        normalize_code_runner(&mut self.code_runner);
         normalize_agent_settings(&mut self.agents);
         self.removed_repos = clean_paths(std::mem::take(&mut self.removed_repos));
         self.last_opened_repo = self.last_opened_repo.trim().to_string();
         self.commit_verbosity = normalize_verbosity(&self.commit_verbosity);
         self.selected_prompt = normalize_prompt(self.selected_prompt);
         self.font_zoom = clamp_zoom(self.font_zoom);
+        self.base_font_size = clamp_explorer(self.base_font_size, MIN_BASE_FONT, MAX_BASE_FONT, DEFAULT_BASE_FONT);
         self.projects_row_height = clamp_explorer(
             self.projects_row_height,
             MIN_PROJECTS_ROW_HEIGHT,
@@ -1358,6 +1649,19 @@ impl PortableFile {
             MIN_EXPLORER_TEXT_SIZE,
             MAX_EXPLORER_TEXT_SIZE,
             DEFAULT_EXPLORER_TEXT_SIZE,
+        );
+        self.search_row_height = clamp_explorer(
+            self.search_row_height,
+            MIN_SEARCH_ROW_HEIGHT,
+            MAX_SEARCH_ROW_HEIGHT,
+            DEFAULT_SEARCH_ROW_HEIGHT,
+        );
+        self.search_spacing = self.search_spacing.min(MAX_SEARCH_SPACING);
+        self.search_text_size = clamp_explorer(
+            self.search_text_size,
+            MIN_SEARCH_TEXT_SIZE,
+            MAX_SEARCH_TEXT_SIZE,
+            DEFAULT_SEARCH_TEXT_SIZE,
         );
         self.terminal_font_size = clamp_explorer(
             self.terminal_font_size,
@@ -1704,6 +2008,45 @@ fn is_agent_name(name: &str) -> bool {
         })
 }
 
+/// Tool names denied unless the user clicks Allow and retry.
+/// An older settings file omits `alwaysAsk` and gets this list. An empty list stays empty.
+/// Keep in sync with `DEFAULT_ALWAYS_ASK` in `frontend/src/lib/agent-security.ts`.
+pub(crate) fn default_always_ask() -> Vec<String> {
+    ["doppler", "op", "vault", "sops", "sudo"]
+        .into_iter()
+        .map(str::to_string)
+        .collect()
+}
+
+const MAX_ALWAYS_ASK: usize = 40;
+
+pub(crate) fn normalize_always_ask(patterns: Vec<String>) -> Vec<String> {
+    let mut kept = Vec::new();
+    for pattern in patterns {
+        let pattern = pattern.trim().to_ascii_lowercase();
+        if !is_security_token(&pattern) || kept.iter().any(|item| item == &pattern) {
+            continue;
+        }
+        kept.push(pattern);
+        if kept.len() >= MAX_ALWAYS_ASK {
+            break;
+        }
+    }
+    kept
+}
+
+fn is_security_token(value: &str) -> bool {
+    let mut chars = value.chars();
+    match chars.next() {
+        Some(first) if first.is_ascii_alphanumeric() => {}
+        _ => return false,
+    }
+    value.len() <= 64
+        && value.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.' | '+')
+        })
+}
+
 fn normalize_agent_settings(agents: &mut AgentSettings) {
     let default_agent = agents.default_agent.trim();
     agents.default_agent = if is_agent_name(default_agent) {
@@ -1716,6 +2059,7 @@ fn normalize_agent_settings(agents: &mut AgentSettings) {
     if agents.policy_json.len() > 64 * 1024 {
         agents.policy_json.clear();
     }
+    agents.always_ask = normalize_always_ask(std::mem::take(&mut agents.always_ask));
     agents.timeout_secs = agents.timeout_secs.min(24 * 60 * 60);
     agents.models = std::mem::take(&mut agents.models)
         .into_iter()
@@ -2206,6 +2550,43 @@ mod tests {
     }
 
     #[test]
+    fn code_runner_defaults_fill_an_old_file_and_custom_commands_stay() {
+        let loaded = serde_json::from_str::<PortableFile>(r#"{"fontZoom":100}"#)
+            .unwrap()
+            .normalize();
+        assert_eq!(loaded.code_runner.executor_map["javascript"], "node");
+        assert_eq!(loaded.code_runner.executor_map["typescript"], "tsx");
+        assert_eq!(
+            loaded.code_runner.executor_map_by_file_extension[".gleam"],
+            "gleam run -m $fileNameWithoutExt"
+        );
+
+        let mut custom = loaded;
+        custom
+            .code_runner
+            .executor_map
+            .insert("javascript".into(), "deno".into());
+        custom.code_runner.executor_map.remove("typescript");
+        custom
+            .code_runner
+            .executor_map
+            .insert("Bad Key".into(), "nope".into());
+        custom
+            .code_runner
+            .executor_map
+            .insert("zig".into(), "   ".into());
+        let normalized = custom.normalize();
+        assert_eq!(normalized.code_runner.executor_map["javascript"], "deno");
+        assert!(!normalized.code_runner.executor_map.contains_key("typescript"));
+        assert!(!normalized.code_runner.executor_map.keys().any(|key| key == "Bad Key"));
+        assert_eq!(normalized.code_runner.executor_map.get("zig").map(String::as_str), Some(""));
+        assert_eq!(
+            normalized.code_runner.executor_map_by_file_extension[".kt"],
+            "cd $dir && kotlinc $fileName -include-runtime -d $fileNameWithoutExt.jar && java -jar $fileNameWithoutExt.jar"
+        );
+    }
+
+    #[test]
     fn partial_settings_round_trip_through_the_file() {
         let directory = std::env::temp_dir().join(format!(
             "ce-ade-settings-{}",
@@ -2225,6 +2606,7 @@ mod tests {
         let loaded: PortableFile = super::read_portable_file(&path).unwrap().normalize();
         assert_eq!(loaded.projects[0].path, r"\\server\share\repos");
         assert_eq!(loaded.font_zoom, 130);
+        assert_eq!(loaded.base_font_size, 12);
         assert_eq!(loaded.commit_verbosity, "quick");
         assert_eq!(loaded.prompts.len(), 3);
         assert_eq!(loaded.theme, "zinc");
@@ -2241,6 +2623,9 @@ mod tests {
         assert_eq!(loaded.explorer_row_height, 22);
         assert_eq!(loaded.explorer_padding, 8);
         assert_eq!(loaded.explorer_text_size, 13);
+        assert_eq!(loaded.search_row_height, 22);
+        assert_eq!(loaded.search_spacing, 4);
+        assert_eq!(loaded.search_text_size, 12);
         assert_eq!(loaded.terminal_font_size, 13);
         assert_eq!(loaded.terminal_line_height, 100);
         assert_eq!(loaded.status_bar_text_size, 11);
@@ -2269,6 +2654,10 @@ mod tests {
         next.explorer_row_height = 99;
         next.explorer_padding = 4;
         next.explorer_text_size = 0;
+        next.search_row_height = 99;
+        next.search_spacing = 99;
+        next.search_text_size = 0;
+        next.base_font_size = 99;
         next.terminal_font_size = 99;
         next.terminal_line_height = 0;
         next.status_bar_text_size = 99;
@@ -2296,6 +2685,10 @@ mod tests {
         assert_eq!(saved.explorer_row_height, 40);
         assert_eq!(saved.explorer_padding, 4);
         assert_eq!(saved.explorer_text_size, 13);
+        assert_eq!(saved.search_row_height, 40);
+        assert_eq!(saved.search_spacing, 16);
+        assert_eq!(saved.search_text_size, 12);
+        assert_eq!(saved.base_font_size, 32);
         assert_eq!(saved.terminal_font_size, 24);
         assert_eq!(saved.terminal_line_height, 100);
         assert_eq!(saved.status_bar_text_size, 18);
@@ -2455,6 +2848,7 @@ mod tests {
         assert_eq!(loaded.editor, super::EditorSettings::default());
         assert_eq!(loaded.agents.default_agent, "codex");
         assert_eq!(loaded.agents.permission_mode, "approve-reads");
+        assert_eq!(loaded.agents.always_ask, super::default_always_ask());
         assert_eq!(loaded.agents.timeout_secs, 24 * 60 * 60);
         assert_eq!(loaded.agents.custom_agents.len(), 1);
         assert_eq!(loaded.agents.custom_agents[0].label, "mine");
@@ -2594,6 +2988,49 @@ mod tests {
         assert_eq!(loaded.agents.alerts.failure.sound, "pop");
         assert!(loaded.agents.alerts.failure.notify);
         assert_eq!(loaded.agents.alerts.cancelled.sound, "none");
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn missing_always_ask_uses_the_defaults_and_an_empty_list_stays_empty() {
+        let directory = temp_folder("always-ask");
+        let path = directory.join("ce-ade.json");
+        std::fs::write(&path, br#"{"agents":{"permissionMode":"approve-all"}}"#).unwrap();
+        let loaded = super::read_portable_file(&path).unwrap().normalize();
+        assert_eq!(loaded.agents.permission_mode, "approve-all");
+        assert_eq!(loaded.agents.always_ask, super::default_always_ask());
+
+        std::fs::write(
+            &path,
+            br#"{"agents":{"permissionMode":"deny-all","alwaysAsk":"doppler"}}"#,
+        )
+        .unwrap();
+        let loaded = super::read_portable_file(&path).unwrap().normalize();
+        assert_eq!(loaded.agents.permission_mode, "deny-all");
+        assert_eq!(loaded.agents.always_ask, super::default_always_ask());
+
+        std::fs::write(&path, br#"{"agents":{"alwaysAsk":[]}}"#).unwrap();
+        let cleared = super::read_portable_file(&path).unwrap().normalize();
+        assert!(cleared.agents.always_ask.is_empty());
+
+        std::fs::write(
+            &path,
+            br#"{"agents":{"alwaysAsk":[" Doppler ","op","op","../x","sudo","not a token","",1,"aws"]}}"#,
+        )
+        .unwrap();
+        let cleaned = super::read_portable_file(&path).unwrap().normalize();
+        assert_eq!(
+            cleaned.agents.always_ask,
+            vec![
+                "doppler".to_string(),
+                "op".to_string(),
+                "sudo".to_string(),
+                "aws".to_string()
+            ]
+        );
+        super::write_portable_file(&path, &cleaned).unwrap();
+        let again = super::read_portable_file(&path).unwrap().normalize();
+        assert_eq!(again.agents.always_ask, cleaned.agents.always_ask);
         let _ = std::fs::remove_dir_all(&directory);
     }
 
@@ -2796,6 +3233,7 @@ mod tests {
             "rosepine",
             "github",
             "onedark",
+            "moderndark",
         ] {
             let mut file = PortableFile::default();
             file.theme = theme.into();

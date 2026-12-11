@@ -1,4 +1,4 @@
-import { COMMAND_GROUPS, type CommandGroup, keybindingLabel, normalizeKeybinding } from "./commands";
+import { type CommandGroup, keybindingLabel, normalizeKeybinding } from "./commands";
 
 export type ShortcutCommand = {
   id: string;
@@ -118,12 +118,14 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
   { id: "agent-check", label: "Check acpx installation", group: "Agent", binding: "" },
 
   { id: "new-terminal", label: "New terminal", group: "Terminal", binding: "Mod+Shift+Backquote" },
+  { id: "run-file", label: "Run file", group: "Terminal", binding: "Mod+Alt+N" },
   { id: "toggle-terminal", label: "Toggle terminal", group: "Terminal", binding: `${CTRL}+Backquote` },
   { id: "clear-terminal", label: "Clear terminal", group: "Terminal", binding: "" },
 
   { id: "settings", label: "Open settings", group: "Settings", binding: "Mod+Comma" },
   { id: "settings-appearance", label: "Appearance settings", group: "Settings", binding: "" },
   { id: "settings-editor", label: "Editor settings", group: "Settings", binding: "" },
+  { id: "settings-runner", label: "Code Runner settings", group: "Settings", binding: "" },
   { id: "settings-agents", label: "Agent settings", group: "Settings", binding: "" },
   { id: "settings-mcp", label: "MCP settings", group: "Settings", binding: "" },
   { id: "settings-git", label: "Git settings", group: "Settings", binding: "" },
@@ -276,11 +278,4 @@ export function sameShortcuts(left: Record<string, string>, right: Record<string
     if ((left[key] ?? "") !== (right[key] ?? "")) return false;
   }
   return true;
-}
-
-export function shortcutsByGroup(commands: readonly ShortcutCommand[]) {
-  return COMMAND_GROUPS.map((group) => ({
-    group,
-    commands: commands.filter((command) => command.group === group),
-  })).filter((section) => section.commands.length > 0);
 }

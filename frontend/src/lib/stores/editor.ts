@@ -21,10 +21,11 @@ export type DiffTab = TabBase & {
 export type GraphTab = TabBase & { kind: "graph"; repo: string };
 export type PrsTab = TabBase & { kind: "prs"; repo: string; focus: number | null; nonce: number };
 export type StashTab = TabBase & { kind: "stash"; repo: string; stashId: string; label: string; path: string | null };
-export type SettingsSection = "app" | "appearance" | "editor" | "agents" | "mcp" | "git" | "browser";
+export type SettingsSection = "app" | "appearance" | "editor" | "agents" | "mcp" | "git" | "browser" | "runner";
 export type SettingsEditorTab = TabBase & { kind: "settings"; section: SettingsSection };
 export type DocsSection = "home";
 export type DocsEditorTab = TabBase & { kind: "docs"; section: DocsSection };
+export type ShortcutsEditorTab = TabBase & { kind: "shortcuts" };
 export type AgentEditorTab = TabBase & { kind: "agent"; agent: string; session: string };
 export type BrowserEditorTab = TabBase & { kind: "browser"; key: string; url: string; title: string };
 /** An interactive shell. `program` is the menu id or executable to start. `shell` is empty until the process starts. */
@@ -41,6 +42,7 @@ export type Tab =
   | StashTab
   | SettingsEditorTab
   | DocsEditorTab
+  | ShortcutsEditorTab
   | AgentEditorTab
   | BrowserEditorTab
   | TerminalEditorTab
@@ -101,6 +103,10 @@ type EditorStore = {
   openStash: (repo: string, stashId: string, label: string, path: string | null) => string;
   openSettings: (section: SettingsSection) => string;
   openDocs: (section: DocsSection) => string;
+  /** Focuses the keyboard shortcuts tab, or opens one. */
+  openShortcuts: () => string;
+  /** Closes the keyboard shortcuts tab when it is already active. Otherwise opens it. */
+  toggleShortcuts: () => void;
   /** Focuses the tab for a file under the settings skills folder, or opens one. */
   openSkillFile: (root: string, path: string) => string;
   /** Points skill file tabs at `to` after `from` (a file or folder) was renamed or moved. */
@@ -167,6 +173,8 @@ export function tabIdentity(tab: TabDraft | Tab) {
       return "settings";
     case "docs":
       return "docs";
+    case "shortcuts":
+      return "shortcuts";
     case "agent":
       return `agent:${tab.agent}:${tab.session}`;
     case "browser":
@@ -200,6 +208,8 @@ export function tabTitle(tab: Tab) {
       return "Settings";
     case "docs":
       return "Documentation";
+    case "shortcuts":
+      return "Keyboard Shortcuts";
     case "agent":
       return `${tab.agent} · ${tab.session}`;
     case "view":
@@ -228,7 +238,7 @@ export function tabTitle(tab: Tab) {
   }
 }
 
-/** Tabs saved for a project, in sidebar order. Agent chats, settings, documentation, side views, and skills are left out. */
+/** Tabs saved for a project, in sidebar order. Agent chats, settings, documentation, keyboard shortcuts, side views, and skills are left out. */
 export function listedTabs(projectPath: string) {
   const state = useEditor.getState();
   const live = state.project !== null && sameProject(state.project, projectPath);
@@ -237,7 +247,7 @@ export function listedTabs(projectPath: string) {
   for (const group of source.groups) {
     for (const id of group.tabs) {
       const tab = source.tabs[id];
-      if (!tab || tab.kind === "agent" || tab.kind === "settings" || tab.kind === "docs" || tab.kind === "view" || tab.kind === "skill") continue;
+      if (!tab || tab.kind === "agent" || tab.kind === "settings" || tab.kind === "docs" || tab.kind === "shortcuts" || tab.kind === "view" || tab.kind === "skill") continue;
       tabs.push(tab);
     }
   }
@@ -442,8 +452,9 @@ function isSavedTab(value: unknown): value is TabDraft {
     case "stash":
       return typeof tab.repo === "string" && typeof tab.stashId === "string";
     case "settings":
-      return tab.section === "app" || tab.section === "appearance" || tab.section === "editor" || tab.section === "agents" || tab.section === "mcp" || tab.section === "git" || tab.section === "browser";
+      return tab.section === "app" || tab.section === "appearance" || tab.section === "editor" || tab.section === "agents" || tab.section === "mcp" || tab.section === "git" || tab.section === "browser" || tab.section === "runner";
     case "docs":
+    case "shortcuts":
       return true;
     case "agent":
       return typeof tab.agent === "string" && typeof tab.session === "string";
@@ -510,7 +521,7 @@ function restore(project: string) {
           pinned: draft.pinned,
         };
       }
-      if (draft.kind === "agent" || draft.kind === "settings" || draft.kind === "docs" || draft.kind === "skill") {
+      if (draft.kind === "agent" || draft.kind === "settings" || draft.kind === "docs" || draft.kind === "shortcuts" || draft.kind === "skill") {
         const unique = tabIdentity(draft);
         if (seenUnique.has(unique)) continue;
         seenUnique.add(unique);
@@ -644,6 +655,21 @@ export const useEditor = create<EditorStore>((set, get) => {
     return null;
   };
 
+  /** One keyboard shortcuts tab in this project. Opening it again focuses that tab. */
+  const focusShortcuts = () => {
+    const state = get();
+    for (const group of state.groups) {
+      const id = group.tabs.find((tabId) => state.tabs[tabId]?.kind === "shortcuts");
+      if (!id) continue;
+      commit({
+        groups: state.groups.map((item) => (item.id === group.id ? { ...item, active: id } : item)),
+        activeGroup: group.id,
+      });
+      return id;
+    }
+    return null;
+  };
+
   /** One settings tab in this project. Opening it again focuses that tab and switches section. */
   const focusSettings = (section: SettingsSection) => {
     const state = get();
@@ -670,6 +696,10 @@ export const useEditor = create<EditorStore>((set, get) => {
     }
     if (draft.kind === "docs") {
       const focused = focusDocs(draft.section);
+      if (focused) return focused;
+    }
+    if (draft.kind === "shortcuts") {
+      const focused = focusShortcuts();
       if (focused) return focused;
     }
     if (draft.kind === "agent") {
@@ -783,7 +813,7 @@ export const useEditor = create<EditorStore>((set, get) => {
       const current = get();
       if (project === current.project) return;
       if (current.project) persist(current);
-      // Files, agents, browser, settings, documentation, and editor panes are saved with the project that had them open.
+      // Files, agents, browser, settings, documentation, keyboard shortcuts, and editor panes are saved with the project that had them open.
       const carried: Tab[] = current.project ? [] : unboundAgents(current.tabs);
       const activeKey = (() => {
         const active = activeTabOf(current);
@@ -849,6 +879,17 @@ export const useEditor = create<EditorStore>((set, get) => {
     openStash: (repo, stashId, label, path) => open({ kind: "stash", repo, stashId, label, path }),
     openSettings: (section) => open({ kind: "settings", section }),
     openDocs: (section) => open({ kind: "docs", section }),
+    openShortcuts: () => open({ kind: "shortcuts" }),
+    toggleShortcuts: () => {
+      const state = get();
+      const group = state.groups.find((item) => item.id === state.activeGroup) ?? state.groups[0];
+      const active = group?.active ? state.tabs[group.active] : undefined;
+      if (active?.kind === "shortcuts") {
+        get().closeTabs([active.id]);
+        return;
+      }
+      open({ kind: "shortcuts" });
+    },
     openSkillFile: (root, path) => open({ kind: "skill", root, path }),
     renameSkillFiles: (root, from, to, toRoot = root) => {
       const tabs = { ...get().tabs };
@@ -1018,7 +1059,13 @@ export const useEditor = create<EditorStore>((set, get) => {
       const activeTab = current.active ? state.tabs[current.active] : null;
       if (
         activeTab &&
-        (activeTab.kind === "agent" || activeTab.kind === "settings" || activeTab.kind === "docs" || activeTab.kind === "browser" || activeTab.kind === "terminal" || activeTab.kind === "skill")
+        (activeTab.kind === "agent" ||
+          activeTab.kind === "settings" ||
+          activeTab.kind === "docs" ||
+          activeTab.kind === "shortcuts" ||
+          activeTab.kind === "browser" ||
+          activeTab.kind === "terminal" ||
+          activeTab.kind === "skill")
       ) {
         const alone = current.tabs.filter((id) => id !== activeTab.id).length === 0;
         if (alone || state.groups.length >= MAX_GROUPS) {

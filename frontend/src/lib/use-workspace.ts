@@ -65,10 +65,11 @@ import { publishToolbarLabels, readToolbarLabels } from "../components/Toolbar/t
 import { publishTreeStyle, readTreeStyle, type TreeStyle } from "./tree-style";
 import { publishExplorerMetrics, explorerMetricsFromSettings } from "./explorer-metrics";
 import { publishProjectsMetrics, projectsMetricsFromSettings } from "./projects-metrics";
+import { publishSearchMetrics, searchMetricsFromSettings } from "./search-metrics";
 import { publishChatMetrics, chatMetricsFromSettings } from "./chat-metrics";
 import { publishStatusBarMetrics, statusBarMetricsFromSettings } from "./status-bar-metrics";
 import { publishTerminalMetrics, terminalMetricsFromSettings } from "./terminal-metrics";
-import { clampZoom, publishZoom, readZoom, ZOOM_EVENT } from "./zoom";
+import { clampZoom, publishBaseFont, publishZoom, readZoom, ZOOM_EVENT } from "./zoom";
 
 type SelectMode = "replace" | "toggle" | "range";
 
@@ -525,12 +526,14 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
         const prompts = withDefaultPrompts(settings.prompts);
         const prompt = promptSlot(settings.selectedPrompt);
         zoomRef.current = clampZoom(settings.fontZoom);
+        publishBaseFont(settings.baseFontSize);
         publishZoom(settings.fontZoom);
         publishAppearance(settings.theme, settings.colorMode);
         setToolbarLabels(publishToolbarLabels(settings.toolbarLabels));
         setTreeStyle(publishTreeStyle(settings));
         publishProjectsMetrics(projectsMetricsFromSettings(settings));
         publishExplorerMetrics(explorerMetricsFromSettings(settings));
+        publishSearchMetrics(searchMetricsFromSettings(settings));
         publishTerminalMetrics(terminalMetricsFromSettings(settings));
         publishStatusBarMetrics(statusBarMetricsFromSettings(settings));
         publishChatMetrics(chatMetricsFromSettings(settings));

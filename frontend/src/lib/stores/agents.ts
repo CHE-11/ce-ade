@@ -26,6 +26,7 @@ import {
   ensureAgentSession,
   newAgentSession,
   renameAgentSession,
+  truncateAgentSession,
   sendAgentPrompt,
   setAgentSessionSummary,
   setAgentMode,
@@ -130,6 +131,13 @@ type AgentStore = {
   closeChats: (project: string, agent: string, names: string[]) => Promise<{ closed: string[]; error: string | null }>;
   /** Sets the chat title shown in the projects tree. An empty title clears it. */
   renameChat: (project: string, agent: string, name: string, recordId: string, title: string) => Promise<void>;
+  /**
+   * Returns the chat to a user message.
+   * `edit` drops that message and puts its text in the composer. `keep` leaves the message and drops the reply after it.
+   */
+  rewindChat: (itemId: string, mode: "edit" | "keep", target?: { agent: string; session: string }) => Promise<void>;
+  /** A message moved into the composer by `rewindChat`. */
+  composerDraft: { key: string; text: string; nonce: number } | null;
   send: (text: string, options?: { policyOverride?: string | null; context?: AgentContext[]; media?: AgentAttachment[]; agent?: string; session?: string; workMode?: WorkModeId }) => void;
   setWorkMode: (mode: WorkModeId, target?: { agent: string; session: string }) => void;
   cancel: (target?: { agent: string; session: string }) => Promise<void>;
@@ -140,7 +148,7 @@ type AgentStore = {
   reorderQueued: (turnId: string, index: number, target?: { agent: string; session: string }) => void;
   /** Stops the turn in progress and runs this queued one as soon as that turn ends. */
   sendQueuedNow: (turnId: string, target?: { agent: string; session: string }) => void;
-  addContext: (context: Omit<AgentContext, "id">) => void;
+  addContext: (context: Omit<AgentContext, "id">, stillWanted?: () => boolean) => void;
   addPageContext: (page: { url: string; title: string; selector: string; name: string; role: string; text: string; html: string }) => void;
   addMedia: (media: Omit<AgentMedia, "id">) => void;
   removeMedia: (id: string) => void;
@@ -395,6 +403,7 @@ export const useAgents = create<AgentStore>((set, get) => {
 
   /** In-flight acpx creates, so the first prompt can wait for a record id without holding the tab closed. */
   const pendingSession = new Map<string, Promise<void>>();
+  let draftNonce = 0;
   /** Latest request summary already written, keyed by project, agent, and chat. */
   const pendingSummaries = new Map<string, string>();
   /** Record ids learned from a finished turn, used when the chat file did not exist at send time. */
@@ -545,6 +554,7 @@ export const useAgents = create<AgentStore>((set, get) => {
           prompt,
           permissionMode: next.policyOverride ? settings.permissionMode : (modeForTurn.permission ?? settings.permissionMode),
           policyJson: settings.policyJson,
+          alwaysAsk: settings.alwaysAsk,
           policyOverride: next.policyOverride,
           model: turnModel,
           thinking: turnThinking,
@@ -643,6 +653,7 @@ export const useAgents = create<AgentStore>((set, get) => {
     context: [],
     media: [],
     notice: null,
+    composerDraft: null,
     changed: {},
     logs: {},
     activity: {},
@@ -652,13 +663,13 @@ export const useAgents = create<AgentStore>((set, get) => {
       useChatStats.getState().hydrate(project);
       if (!project) {
         for (const item of get().media) releasePreview(item.previewUrl);
-        set({ project: null, sessions: [], states: {}, context: [], media: [], notice: null, changed: {}, logs: {} });
+        set({ project: null, sessions: [], states: {}, context: [], media: [], notice: null, changed: {}, logs: {}, composerDraft: null });
         return;
       }
       const active = savedActive(project);
       migrateProjectWorkMode(project, active.agent, active.name);
       for (const item of get().media) releasePreview(item.previewUrl);
-      set({ project, active, sessions: [], states: {}, context: [], media: [], notice: null, changed: {}, logs: {} });
+      set({ project, active, sessions: [], states: {}, context: [], media: [], notice: null, changed: {}, logs: {}, composerDraft: null });
       ensureState(active.agent, active.name);
       void get().refreshSessions();
       void loadHistory(active.agent, active.name);
@@ -752,6 +763,45 @@ export const useAgents = create<AgentStore>((set, get) => {
       const current = get().project;
       if (current && sameProject(current, project) && get().active.agent === agent) {
         set({ sessions: get().sessions.map((item) => (item.name === name ? { ...item, title: next || null } : item)) });
+      }
+    },
+    rewindChat: async (itemId, mode, target) => {
+      const project = get().project;
+      const agent = target?.agent ?? get().active.agent;
+      const name = target?.session ?? get().active.name;
+      const key = sessionKey(agent, name);
+      const state = get().states[key];
+      if (!state) return;
+      if (state.running) {
+        get().showNotice("Wait until this chat finishes, then try again.");
+        return;
+      }
+      const index = state.items.findIndex((item) => item.kind === "user" && item.id === itemId);
+      const message = state.items[index];
+      if (!message || message.kind !== "user") return;
+      const users = state.items.filter((item) => item.kind === "user");
+      const userIndex = users.findIndex((item) => item.id === itemId);
+      if (userIndex < 0) return;
+      const kept = mode === "edit" ? state.items.slice(0, index) : state.items.slice(0, index + 1);
+      patchSession(key, () => ({ items: kept, queue: [], error: null }));
+      const last = [...kept].reverse().find((item) => item.kind === "user");
+      if (project && last?.kind === "user") noteRequestSummary(project, agent, name, requestSummary(last.text, last.media));
+      if (mode === "edit") {
+        for (const item of get().media) releasePreview(item.previewUrl);
+        draftNonce += 1;
+        set({
+          notice: null,
+          context: message.context,
+          media: message.media.map((file) => ({ ...file, id: newId("media"), previewUrl: null })),
+          composerDraft: { key, text: message.text, nonce: draftNonce },
+        });
+      }
+      const recordId = state.recordId ?? (get().active.agent === agent ? get().sessions.find((item) => item.name === name)?.recordId : null) ?? null;
+      if (!project || !recordId) return;
+      try {
+        await truncateAgentSession(project, agent, name, recordId, userIndex, users.length, message.text, mode === "keep");
+      } catch (caught) {
+        get().showNotice(messageOf(caught));
       }
     },
     send: (text, options = {}) => {
@@ -848,9 +898,11 @@ export const useAgents = create<AgentStore>((set, get) => {
       }
       runNext(key);
     },
-    addContext: (context) => {
+    addContext: (context, stillWanted) => {
       const project = get().project;
       const apply = () => {
+        if (stillWanted && !stillWanted()) return;
+        if (project && get().project !== project) return;
         const duplicate = get().context.some(
           (item) =>
             item.path === context.path &&
@@ -868,6 +920,7 @@ export const useAgents = create<AgentStore>((set, get) => {
       void agentPathBlocked(project, context.path)
         .then((reason) => {
           if (get().project !== project) return;
+          if (stillWanted && !stillWanted()) return;
           if (reason) set({ notice: reason });
           else apply();
         })

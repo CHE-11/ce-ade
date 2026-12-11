@@ -1,9 +1,9 @@
 import { useSyncExternalStore } from "react";
 import { MAX_GROUPS, useEditor } from "./stores/editor";
-import type { SideId, ToolId } from "./stores/layout";
+import type { RailBand, SideId, ToolId } from "./stores/layout";
 import type { TabDropZone } from "./tab-drag";
 
-export type RailHover = { side: SideId; index: number };
+export type RailHover = { side: SideId; band: RailBand; index: number };
 
 /** Where a sidebar icon will land if dropped on the editor. */
 export type RailEditorDrop = {
@@ -37,7 +37,7 @@ function sameEditor(left: RailEditorDrop | null, right: RailEditorDrop | null) {
 function same(left: RailDrag | null, right: RailDrag | null) {
   if (left === right) return true;
   if (!left || !right) return false;
-  return left.tool === right.tool && left.x === right.x && left.y === right.y && left.hover?.side === right.hover?.side && left.hover?.index === right.hover?.index && sameEditor(left.editor, right.editor);
+  return left.tool === right.tool && left.x === right.x && left.y === right.y && left.hover?.side === right.hover?.side && left.hover?.band === right.hover?.band && left.hover?.index === right.hover?.index && sameEditor(left.editor, right.editor);
 }
 
 export function getRailDrag() {

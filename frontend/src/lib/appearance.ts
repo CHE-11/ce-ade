@@ -12,6 +12,7 @@ export const THEME_IDS = [
   "rosepine",
   "github",
   "onedark",
+  "moderndark",
 ] as const;
 export const THEME_STYLESHEET_NAME = "ce-ade.css";
 export const COLOR_MODES = ["dark", "light", "system"] as const;
@@ -109,6 +110,14 @@ export const THEMES: { id: ThemeId; label: string; swatch: Record<ResolvedMode, 
     swatch: {
       dark: { background: "#282c34", surface: "#3e4451", accent: "#61afef", text: "#abb2bf" },
       light: { background: "#fafafa", surface: "#f0f0f0", accent: "#4078f2", text: "#383a42" },
+    },
+  },
+  {
+    id: "moderndark",
+    label: "Modern Dark",
+    swatch: {
+      dark: { background: "#181818", surface: "#1f1f1f", accent: "#026ec1", text: "#ffffff" },
+      light: { background: "#ffffff", surface: "#f8f8f8", accent: "#0078d4", text: "#1f1f1f" },
     },
   },
 ];

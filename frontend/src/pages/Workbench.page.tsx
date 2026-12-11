@@ -23,6 +23,7 @@ import { useKeybindings, type Command } from "../lib/commands";
 import { applyShortcut } from "../lib/shortcuts";
 import { useDevFeedback } from "../lib/dev-feedback";
 import { runWhenIdle } from "../lib/input-gate";
+import { runEditorFile } from "../lib/run-file";
 import {
   closeActiveTab,
   closeAllTabs,
@@ -108,7 +109,7 @@ export function WorkbenchPage() {
   const allProjectsPath = useProjects((state) => state.allProjectsPath);
   const projectPath = active?.path ?? (allProjects ? allProjectsPath : null);
   const zen = useLayout((state) => state.zen);
-  const leftPane = useLayout(useShallow((state) => ({ open: state.left.open, active: state.left.active, width: state.left.width, count: state.left.order.length, shortcuts: state.shortcutsOpen })));
+  const leftPane = useLayout(useShallow((state) => ({ open: state.left.open, active: state.left.active, width: state.left.width, count: state.left.order.length })));
   const rightPane = useLayout(useShallow((state) => ({ open: state.right.open, active: state.right.active, width: state.right.width, count: state.right.order.length })));
   const bottomOpen = useLayout((state) => state.bottomOpen);
   const bottomHeightStored = useLayout((state) => state.bottomHeight);
@@ -116,7 +117,7 @@ export function WorkbenchPage() {
   const editorProject = useEditor((state) => state.project);
   const idleGroup = useEditor((state) => (projectPath ? "" : state.activeGroup));
   const agentProject = useAgents((state) => state.project);
-  const utilityOpen = useEditor((state) => Object.values(state.tabs).some((tab) => tab.kind === "settings" || tab.kind === "docs" || tab.kind === "view"));
+  const utilityOpen = useEditor((state) => Object.values(state.tabs).some((tab) => tab.kind === "settings" || tab.kind === "docs" || tab.kind === "shortcuts" || tab.kind === "view"));
   const agentCommand = useAgents(
     useShallow((state) => {
       const session = state.states[sessionKey(state.active.agent, state.active.name)];
@@ -224,7 +225,6 @@ export function WorkbenchPage() {
 
   useEffect(() => {
     if (!boot.ready) return;
-    useLayout.getState().hydrate(projectPath ? projectKey(projectPath) : null);
     useSkills.getState().setProject(allProjects ? null : projectPath);
   }, [boot.ready, projectPath, allProjects]);
 
@@ -380,6 +380,7 @@ export function WorkbenchPage() {
   const hasActive = !allProjects && workspace.activePath !== null;
   const hasRepos = !allProjects && workspace.repos.length > 0;
   const hasTabs = useEditor((state) => Object.keys(state.tabs).length > 0);
+  const canRunFile = useEditor((state) => activeTabOf(state)?.kind === "file");
   const keybindings = useSettings((state) => state.keybindings);
 
   const commands: Command[] = ([
@@ -423,7 +424,7 @@ export function WorkbenchPage() {
     { id: "show-history", label: "Show Agent History", group: "View", keywords: "chats sessions conversations", run: () => useLayout.getState().toggleTool("history") },
     { id: "show-chat-stats", label: "Show Chat Stats", group: "View", keywords: "tokens usage cost context sources agent chat statistics", run: () => useLayout.getState().toggleTool("chatstats") },
     { id: "show-acpx-test", label: "Show ACPX Test", group: "View", keywords: "acpx terminal command error debug agent cli", run: () => useLayout.getState().toggleTool("acpx") },
-    { id: "settings-shortcuts", label: "Keyboard shortcuts", group: "View", keywords: "keybindings hotkeys settings shortcuts", run: () => useLayout.getState().showShortcuts() },
+    { id: "settings-shortcuts", label: "Keyboard shortcuts", group: "View", keywords: "keybindings hotkeys settings shortcuts", run: () => useEditor.getState().openShortcuts() },
     { id: "show-activity", label: "Show activity log", group: "View", run: () => useLayout.getState().toggleBottom("activity") },
     { id: "reveal-active", label: "Reveal active file in Explorer", group: "View", disabled: !hasTabs, run: () => {
       const tab = activeTabOf(useEditor.getState());
@@ -500,6 +501,7 @@ export function WorkbenchPage() {
     { id: "agent-check", label: "Check acpx installation", group: "Agent", run: () => void useAgents.getState().refreshRuntime() },
 
     { id: "new-terminal", label: "New terminal", group: "Terminal", keybinding: "Mod+Shift+Backquote", global: true, disabled: !hasProject, run: () => openTerminal() },
+    { id: "run-file", label: "Run file", group: "Terminal", keybinding: "Mod+Alt+N", keywords: "code runner execute script", global: true, disabled: !hasProject || !canRunFile, run: () => { if (projectPath) void runEditorFile(projectPath); } },
     { id: "toggle-terminal", label: "Toggle terminal", group: "Terminal", keybinding: `${CTRL}+Backquote`, global: true, run: () => useLayout.getState().toggleBottom("terminal") },
     { id: "clear-terminal", label: "Clear terminal", group: "Terminal", disabled: terminalCount === 0 || !projectPath, run: () => {
       const key = projectPath ? useTerminals.getState().active[projectKey(projectPath)] : undefined;
@@ -509,7 +511,8 @@ export function WorkbenchPage() {
     { id: "settings", label: "Open settings", group: "Settings", keybinding: "Mod+Comma", global: true, disabled: busy, run: () => ui.openSettings("app") },
     { id: "settings-appearance", label: "Appearance settings", group: "Settings", keywords: "theme zoom color mode text size", disabled: busy, run: () => ui.openSettings("appearance") },
     { id: "settings-editor", label: "Editor settings", group: "Settings", keywords: "font tab size minimap word wrap autosave", disabled: busy, run: () => ui.openSettings("editor") },
-    { id: "settings-agents", label: "Agent settings", group: "Settings", keywords: "acpx codex claude permissions", disabled: busy, run: () => ui.openSettings("agents") },
+    { id: "settings-runner", label: "Code Runner settings", group: "Settings", keywords: "run execute code runner command language extension", disabled: busy, run: () => ui.openSettings("runner") },
+    { id: "settings-agents", label: "Agent settings", group: "Settings", keywords: "acpx codex claude permissions security doppler", disabled: busy, run: () => ui.openSettings("agents") },
     { id: "settings-mcp", label: "MCP settings", group: "Settings", keywords: "mcp server tools stdio", disabled: busy, run: () => ui.openSettings("mcp") },
     { id: "settings-git", label: "Git settings", group: "Settings", keywords: "name email sign in agent prompt commit", disabled: busy, run: () => ui.openSettings("git") },
     { id: "settings-browser", label: "Browser settings", group: "Settings", keywords: "links internal default browser url", disabled: busy, run: () => ui.openSettings("browser") },
@@ -560,7 +563,7 @@ export function WorkbenchPage() {
   });
 
   const showsWithoutProject = (tool: typeof leftPane.active) => tool === "projects" || tool === "search" || tool === "skills" || tool === "history" || tool === "chatstats" || tool === "acpx";
-  const showLeft = leftPane.open && !zen && (leftPane.shortcuts || (leftPane.count > 0 && (hasProject || showsWithoutProject(leftPane.active))));
+  const showLeft = leftPane.open && !zen && leftPane.count > 0 && (hasProject || showsWithoutProject(leftPane.active));
   const showRight = rightPane.open && rightPane.count > 0 && !zen && (hasProject || showsWithoutProject(rightPane.active));
   const showBottom = bottomOpen && !zen;
   const editorBound = projectPath !== null && editorProject === projectPath;
@@ -590,7 +593,12 @@ export function WorkbenchPage() {
   return (
     <div id="app-shell" className="flex h-full flex-col bg-zinc-950 text-zinc-100">
       <TextFind />
-      <TopBar active={active ?? (allProjects && projectPath ? { id: "all-projects", name: "ALL PROJECTS", path: projectPath, pinned: false, lastOpenedAt: 0 } : null)} onQuickOpen={() => openQuick("")} onCommands={() => openQuick(">")} />
+      <TopBar
+        active={active ?? (allProjects && projectPath ? { id: "all-projects", name: "ALL PROJECTS", path: projectPath, pinned: false, lastOpenedAt: 0 } : null)}
+        commands={commands}
+        onQuickOpen={() => openQuick("")}
+        onCommands={() => openQuick(">")}
+      />
       {boot.error ? (
         <p id="app-boot-error" className="border-b border-red-900 bg-red-950/60 px-3 py-1.5 text-xs text-red-300">
           Settings could not be read: {boot.error}
@@ -620,7 +628,7 @@ export function WorkbenchPage() {
 
         {showLeft ? (
           <>
-            <div id="side-panel-container" className="flex min-h-0 shrink-0 flex-col border-r border-zinc-800" style={{ width: leftWidth }}>
+            <div id="side-panel-container" className="flex min-h-0 min-w-0 shrink-0 flex-col overflow-hidden border-r border-zinc-800" style={{ width: leftWidth }}>
               <SidePanel
                 side="left"
                 project={projectPath}
@@ -748,7 +756,7 @@ export function WorkbenchPage() {
               onReset={() => useLayout.getState().setSideWidth("right", LAYOUT_LIMITS.right.initial)}
               label="Resize secondary side bar"
             />
-            <div id="side-panel-container-right" className="flex min-h-0 shrink-0 flex-col border-l border-zinc-800" style={{ width: rightWidth }}>
+            <div id="side-panel-container-right" className="flex min-h-0 min-w-0 shrink-0 flex-col overflow-hidden border-l border-zinc-800" style={{ width: rightWidth }}>
               <SidePanel
                 side="right"
                 project={projectPath}

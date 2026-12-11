@@ -4,7 +4,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import type { AgentModelQuote, AgentPermissionMode, SessionModelCatalog, ThinkingMode } from "../../../../types/git";
 import type { MentionHit, MentionKind } from "../../../../types/workbench";
 import { clipboardMediaFiles, mediaFromFile, mediaFromPath, mediaInfo, pickMediaPaths } from "../../lib/agent-media";
-import { localScore, mediaHits, mentionFilter, parseMention, rankPaths, suggestFilters, type MentionFilter, type ParsedMention } from "../../lib/agent-mentions";
+import { contextMentionToken, displayMentions, localScore, mediaHits, mentionFilter, mentionSpans, parseMention, rankPaths, suggestFilters, type MentionFilter, type ParsedMention } from "../../lib/agent-mentions";
 import { advertisedModelsFor, defaultThinking, quotesForAdvertised, THINKING_LEVELS } from "../../lib/agent-models";
 import { filterSlashCommands, slashCommands, type SlashCommand } from "../../lib/agent-slash";
 import { nextWorkMode, WORK_MODES, type WorkModeId } from "../../lib/agent-work-modes";
@@ -24,14 +24,15 @@ import { mentionSearch, mentionSearchProjects } from "../../lib/workbench-client
 import { readState, writeState } from "../../lib/workspace-state";
 import { dragHas, isPathDrag, readPathDrag } from "../../lib/workbench-drag";
 import { ContextMenu, ContextMenuItem } from "../ContextMenu";
+import { ComposerInput, type ComposerInputHandle } from "./ComposerInput";
 import { FileIcon } from "../Editor/FileIcon";
 import { ModelCombobox } from "../Settings/ModelCombobox";
 
 const PERMISSIONS: { mode: AgentPermissionMode; label: string; hint: string; color: string }[] = [
   { mode: "deny-all", label: "Read only", hint: "Every tool request is denied.", color: "text-green-400" },
   { mode: "approve-reads", label: "Ask for edits", hint: "Reads and searches run. Edits and commands are denied.", color: "text-orange-400" },
-  { mode: "approve-all", label: "Allow all", hint: "The agent can edit files and run commands.", color: "text-red-400" },
-  { mode: "policy", label: "Custom policy", hint: "Uses the JSON policy from Agent settings.", color: "text-violet-300" },
+  { mode: "approve-all", label: "Allow all", hint: "The agent can edit files and run commands. Always ask rules in Agent settings still apply.", color: "text-red-400" },
+  { mode: "policy", label: "Custom policy", hint: "Uses the JSON policy from Agent settings. Always ask rules still apply.", color: "text-violet-300" },
 ];
 
 const WORK_MODE_COLORS: Record<WorkModeId, string> = {
@@ -82,6 +83,29 @@ function readDraft(key: string) {
   return typeof value === "string" ? value : "";
 }
 
+function dropRemovedMentionContext(previous: string, next: string) {
+  const leftover = mentionSpans(next).map((span) => span.token);
+  const removed: string[] = [];
+  for (const span of mentionSpans(previous)) {
+    const index = leftover.indexOf(span.token);
+    if (index >= 0) {
+      leftover.splice(index, 1);
+      continue;
+    }
+    removed.push(span.token);
+  }
+  if (removed.length === 0) return;
+  let context = useAgents.getState().context;
+  let changed = false;
+  for (const token of removed) {
+    const index = context.findIndex((item) => contextMentionToken(item) === token);
+    if (index < 0) continue;
+    context = context.filter((_, itemIndex) => itemIndex !== index);
+    changed = true;
+  }
+  if (changed) useAgents.setState({ context });
+}
+
 export const AgentComposer = memo(function AgentComposer({ project, session, disabled, focusNonce, scope = "" }: Props) {
   const sid = (id: string) => (scope ? `${scope}-${id}` : id);
   const draftId = project && session ? composerDraftKey(project, session.agent, session.name) : null;
@@ -113,12 +137,21 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
   const [advertised, setAdvertised] = useState<SessionModelCatalog[] | null>(null);
   const [modelsLoading, setModelsLoading] = useState(true);
   const [modelsError, setModelsError] = useState<string | null>(null);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const inputRef = useRef<ComposerInputHandle>(null);
+  const mentionRef = useRef<ParsedMention | null>(null);
   const osDropAt = useRef(0);
   const projectRef = useRef(project);
   const rememberPathsRef = useRef<(paths: string[], loose: boolean) => void | Promise<void>>(() => undefined);
   projectRef.current = project;
   const context = useAgents((state) => state.context);
+  const mentionedTokens = useMemo(() => new Set(mentionSpans(text).map((span) => span.token)), [text]);
+  const visibleContext = useMemo(
+    () => context.filter((item) => {
+      const token = contextMentionToken(item);
+      return token == null || !mentionedTokens.has(token);
+    }),
+    [context, mentionedTokens],
+  );
   const media = useAgents((state) => state.media);
   const notice = useAgents((state) => state.notice);
   const activeAgent = useAgents((state) => state.active.agent);
@@ -198,6 +231,7 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
       draftIdRef.current = draftId;
       textRef.current = next;
       setTextState(next);
+      mentionRef.current = null;
       setMention(null);
       setSlash(null);
     }
@@ -250,8 +284,17 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
   }, [running, agent, session?.name]);
 
   useEffect(() => {
-    if (focusNonce > 0) textareaRef.current?.focus();
+    if (focusNonce > 0) inputRef.current?.focus();
   }, [focusNonce]);
+
+  const composerDraft = useAgents((state) => state.composerDraft);
+  const appliedDraft = useRef(0);
+  useEffect(() => {
+    if (!composerDraft || !session || composerDraft.key !== session.key || composerDraft.nonce === appliedDraft.current) return;
+    appliedDraft.current = composerDraft.nonce;
+    setDraftText(composerDraft.text);
+    inputRef.current?.focus();
+  }, [composerDraft, session]);
 
   useEffect(() => {
     const rootId = sid("agent-composer");
@@ -295,18 +338,6 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
   }, [scope]);
 
   useEffect(() => {
-    const frame = window.requestAnimationFrame(() => {
-      const area = textareaRef.current;
-      if (!area) return;
-      const scrollTop = area.scrollTop;
-      area.style.height = "auto";
-      area.style.height = `${Math.min(240, area.scrollHeight)}px`;
-      area.scrollTop = scrollTop;
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [text]);
-
-  useEffect(() => {
     const kind = mention ? mentionSearchKind(mention) : null;
     if (!mention || !kind || !project || !indexReady) {
       setHits([]);
@@ -333,9 +364,13 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
   }, [mention, project, recent, indexReady, allProjects]);
 
   const updateMention = (value: string, caret: number) => {
-    const next = parseMention(value.slice(0, caret));
-    setMention(next);
+    let next = parseMention(value.slice(0, caret));
+    if (next && inputRef.current?.ownsMention(next.start, next.start + next.query.length + 1)) next = null;
+    const current = mentionRef.current;
+    if (current?.start === next?.start && current?.query === next?.query && current?.filter === next?.filter) return;
     if (next) setSelected(0);
+    mentionRef.current = next;
+    setMention(next);
   };
 
   const updateSlash = (value: string, caret: number) => {
@@ -351,57 +386,59 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
 
   const pickSlash = (command: SlashCommand) => {
     if (!slash) return;
-    const area = textareaRef.current;
-    const caret = area?.selectionStart ?? text.length;
-    const next = `${text.slice(0, slash.start)}/${command.id} ${text.slice(caret)}`;
+    const value = textRef.current;
+    const caret = inputRef.current?.caret() ?? value.length;
+    const next = `${value.slice(0, slash.start)}/${command.id} ${value.slice(caret)}`;
+    inputRef.current?.placeCaret(slash.start + command.id.length + 2);
     setDraftText(next);
     setSlash(null);
-    window.setTimeout(() => {
-      const position = slash.start + command.id.length + 2;
-      area?.focus();
-      area?.setSelectionRange(position, position);
-    }, 0);
   };
 
-  const pickMention = (item: MentionItem) => {
+  /** Tab or click on a folder keeps `@path/` open so the next keys search inside it. Enter selects the folder. */
+  const pickMention = (item: MentionItem, descendFolder = false) => {
     if (!mention) return;
-    const area = textareaRef.current;
-    const caret = area?.selectionStart ?? text.length;
+    const value = textRef.current;
+    const caret = inputRef.current?.caret() ?? value.length;
     if (item.kind === "filter") {
       const token = `@${item.filter.aliases[0]}:`;
-      setDraftText(`${text.slice(0, mention.start)}${token}${text.slice(caret)}`);
-      setMention({ start: mention.start, query: "", filter: item.filter.id });
+      inputRef.current?.placeCaret(mention.start + token.length);
+      setDraftText(`${value.slice(0, mention.start)}${token}${value.slice(caret)}`);
+      const nextMention = { start: mention.start, query: "", filter: item.filter.id };
+      mentionRef.current = nextMention;
+      setMention(nextMention);
       setSelected(0);
-      window.setTimeout(() => {
-        const position = mention.start + token.length;
-        area?.focus();
-        area?.setSelectionRange(position, position);
-      }, 0);
       return;
     }
     if (item.kind === "skill") {
       const token = `@skill:${item.command.id}`;
-      setDraftText(`${text.slice(0, mention.start)}${token} ${text.slice(caret)}`);
+      inputRef.current?.placeCaret(mention.start + token.length + 1);
+      setDraftText(`${value.slice(0, mention.start)}${token} ${value.slice(caret)}`);
+      mentionRef.current = null;
       setMention(null);
-      window.setTimeout(() => {
-        const position = mention.start + token.length + 1;
-        area?.focus();
-        area?.setSelectionRange(position, position);
-      }, 0);
       return;
     }
     const hit = item.hit;
+    if (hit.folder && descendFolder) {
+      const token = `@${hit.path}/`;
+      inputRef.current?.placeCaret(mention.start + token.length);
+      setDraftText(`${value.slice(0, mention.start)}${token}${value.slice(caret)}`);
+      // Drop filters like `@dir:` so files inside the folder are listed too.
+      const nextMention = { start: mention.start, query: `${hit.path}/`, filter: null };
+      mentionRef.current = nextMention;
+      setMention(nextMention);
+      setSelected(0);
+      return;
+    }
     const label = hit.folder ? `${hit.path}/` : hit.path;
-    const next = `${text.slice(0, mention.start)}@${label} ${text.slice(caret)}`;
+    const next = `${value.slice(0, mention.start)}@${label} ${value.slice(caret)}`;
+    inputRef.current?.placeCaret(mention.start + label.length + 2);
     setDraftText(next);
+    mentionRef.current = null;
     setMention(null);
-    useAgents.getState().addContext({ path: hit.path, startLine: null, endLine: null, text: null, language: "", folder: hit.folder });
+    useAgents.getState().addContext({ path: hit.path, startLine: null, endLine: null, text: null, language: "", folder: hit.folder }, () =>
+      mentionSpans(textRef.current).some((span) => span.token === label),
+    );
     if (!hit.folder && mediaInfo(hit.path)) void rememberPaths([hit.path], false);
-    window.setTimeout(() => {
-      const position = mention.start + label.length + 2;
-      area?.focus();
-      area?.setSelectionRange(position, position);
-    }, 0);
   };
 
   const send = () => {
@@ -409,6 +446,7 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
     useAgents.getState().send(text, target);
     setDraftText("");
     flushDraft();
+    mentionRef.current = null;
     setMention(null);
     setSlash(null);
   };
@@ -498,9 +536,9 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
             {notice}
           </p>
         ) : null}
-        {context.length > 0 || media.length > 0 ? (
+        {visibleContext.length > 0 || media.length > 0 ? (
           <div id={sid("agent-context")} className="flex flex-wrap gap-1 px-2 pt-2">
-            {context.map((item) => (
+            {visibleContext.map((item) => (
               <span id={domId("agent-context-chip", item.id)} key={item.id} className="flex max-w-full items-center gap-1 rounded bg-zinc-800 py-0.5 pr-0.5 pl-1.5 text-[11px] text-zinc-300">
                 {item.page ? (
                   <MousePointerClick id={domId("agent-context-icon", item.id)} size={11} className="shrink-0 text-sky-300" />
@@ -552,20 +590,21 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
             ))}
           </div>
         ) : null}
-        <textarea
+        <ComposerInput
           id={sid("agent-input")}
-          ref={textareaRef}
+          ref={inputRef}
           value={text}
-          rows={2}
           disabled={disabled}
-          spellCheck
-          placeholder={disabled ? "Set up acpx to talk to an agent" : running ? "Queue a follow-up…" : `Ask ${agent}… (@ file, @dir:, @skill:, paste an image, /plan)`}
-          onChange={(event) => {
-            const value = event.target.value;
-            const caret = event.target.selectionStart;
+          placeholder={disabled ? "Set up acpx to talk to an agent" : running ? "Queue a follow-up…" : `Ask ${agent}… (@ file, @Folder/name, @skill:, paste an image, /plan)`}
+          onValue={(value, caret) => {
+            dropRemovedMentionContext(textRef.current, value);
             setDraftText(value);
             updateMention(value, caret);
             updateSlash(value, caret);
+          }}
+          onCaret={(caret) => {
+            updateMention(textRef.current, caret);
+            updateSlash(textRef.current, caret);
           }}
           onBlur={flushDraft}
           onKeyDown={(event) => {
@@ -581,19 +620,24 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
               }
               if (event.key === "Enter" || (event.key === "Tab" && !event.shiftKey)) {
                 event.preventDefault();
-                if (mentionOpen) pickMention(mentionItems[selected % count] ?? mentionItems[0]);
-                else pickSlash(slashHits[selected] ?? slashHits[0]);
+                if (mentionOpen) {
+                  const item = mentionItems[selected % count] ?? mentionItems[0];
+                  pickMention(item, event.key === "Tab");
+                } else pickSlash(slashHits[selected] ?? slashHits[0]);
                 return;
               }
               if (event.key === "Escape") {
                 event.preventDefault();
-                if (mentionOpen) setMention(null);
-                else setSlash(null);
+                if (mentionOpen) {
+                  mentionRef.current = null;
+                  setMention(null);
+                } else setSlash(null);
                 return;
               }
             }
             if (mention && indexingMention && event.key === "Escape") {
               event.preventDefault();
+              mentionRef.current = null;
               setMention(null);
               return;
             }
@@ -609,12 +653,11 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
           }}
           onPaste={(event) => {
             const files = clipboardMediaFiles(event.clipboardData).filter((file) => mediaInfo(file.name) || file.type.startsWith("image/") || file.type.startsWith("video/"));
-            if (files.length === 0) return;
+            if (files.length === 0) return false;
             event.preventDefault();
             void attachFiles(files);
+            return true;
           }}
-          className="block max-h-60 min-h-[44px] w-full resize-none bg-transparent px-2.5 py-2 text-zinc-100 outline-none placeholder:text-zinc-600 disabled:opacity-50"
-          style={{ fontSize: "var(--chat-text-size)", lineHeight: "var(--chat-line-height)" }}
         />
         {mention && (mentionItems.length > 0 || mentionIndexing || mentionLocal) ? (
           <MentionPopover
@@ -863,7 +906,7 @@ function MentionPopover({
   filter: MentionFilter | null;
   items: MentionItem[];
   selected: number;
-  onPick: (item: MentionItem) => void;
+  onPick: (item: MentionItem, descendFolder?: boolean) => void;
   onHover: (index: number) => void;
 }) {
   const empty = filter ? EMPTY_FILTER_LABEL[filter.id] : undefined;
@@ -887,7 +930,8 @@ function MentionPopover({
               aria-selected={index === selected}
               onMouseDown={(event) => {
                 event.preventDefault();
-                onPick(item);
+                // Click a folder to search inside it; Enter still selects the folder itself.
+                onPick(item, item.kind === "path" && item.hit.folder);
               }}
               onMouseEnter={() => onHover(index)}
               className={cn("flex cursor-pointer items-center gap-2 px-2 py-1 text-xs", index === selected ? "bg-sky-500/20 text-zinc-100" : "text-zinc-300")}
@@ -952,9 +996,14 @@ function MentionRow({ item, active }: { item: MentionItem; active: boolean }) {
         {fileName(hit.path)}
         {hit.folder ? "/" : ""}
       </span>
-      <span id={domId("agent-mention-path", item.key)} className="truncate text-zinc-500">
+      <span id={domId("agent-mention-path", item.key)} className="min-w-0 flex-1 truncate text-zinc-500">
         {hit.folder ? `${hit.path}/` : hit.path}
       </span>
+      {hit.folder && active ? (
+        <kbd id={domId("agent-mention-tab", item.key)} className="shrink-0 rounded border border-zinc-700 px-1 font-sans text-[10px] text-zinc-500">
+          Tab
+        </kbd>
+      ) : null}
     </>
   );
 }
@@ -1243,7 +1292,7 @@ const AgentQueue = memo(function AgentQueue({ id, queue, target }: { id: string;
                   Queued:
                 </span>
                 <span id={domId("agent-queue-message", item.turnId)} className="truncate">
-                  {item.text || item.media.map((file) => file.name).join(", ")}
+                  {(item.text ? displayMentions(item.text) : "") || item.media.map((file) => file.name).join(", ")}
                 </span>
               </button>
             )}

@@ -17,7 +17,7 @@ const LINE_ENDINGS: { id: string; label: string }[] = [
 const fieldClass =
   "w-full rounded-md border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 outline-none focus:border-sky-500 disabled:opacity-50";
 
-type GitSettingsTabProps = {
+type GitSettingsProps = {
   gitAvailable: boolean;
   busy: boolean;
   credentialManager: boolean;
@@ -51,7 +51,7 @@ type GitSettingsTabProps = {
   onSubmit: () => void;
 };
 
-export function GitSettingsTab({
+export function GitSettings({
   gitAvailable,
   busy,
   credentialManager,
@@ -83,7 +83,7 @@ export function GitSettingsTab({
   onCancelSignIn,
   onSignOut,
   onSubmit,
-}: GitSettingsTabProps) {
+}: GitSettingsProps) {
   const runtime = useAgents((state) => state.runtime);
   const agentSettings = useSettings((state) => state.agents);
   const agents = useMemo(() => {

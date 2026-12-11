@@ -7,7 +7,11 @@ export const MIN_ZOOM = 60;
 export const MAX_ZOOM = 160;
 export const ZOOM_STEP = 10;
 
-const BASE_FONT_PX = 16;
+export const BASE_FONT_KEY = "ce-ade.base-font";
+/** Root font at 100% text size. The text-size slider scales every font from this. */
+export const DEFAULT_BASE_FONT = 12;
+export const MIN_BASE_FONT = 8;
+export const MAX_BASE_FONT = 32;
 
 type ZoomChange = number | "reset";
 
@@ -32,13 +36,28 @@ export function readZoom() {
   }
 }
 
-export function applyZoom(percent: number) {
-  document.documentElement.style.fontSize = `${(BASE_FONT_PX * percent) / 100}px`;
+export function clampBaseFont(value: number) {
+  if (!Number.isFinite(value) || value <= 0) return DEFAULT_BASE_FONT;
+  return Math.min(MAX_BASE_FONT, Math.max(MIN_BASE_FONT, Math.round(value)));
 }
 
-/** Multiplies a pixel setting by the status-bar zoom. 100 leaves the value unchanged. */
-export function scaleByZoom(value: number, zoom = readZoom()) {
-  return Math.round(value * zoom) / 100;
+export function readBaseFont() {
+  try {
+    const raw = localStorage.getItem(BASE_FONT_KEY);
+    if (raw === null) return DEFAULT_BASE_FONT;
+    return clampBaseFont(Number(raw));
+  } catch {
+    return DEFAULT_BASE_FONT;
+  }
+}
+
+export function applyZoom(percent: number, base = readBaseFont()) {
+  document.documentElement.style.fontSize = `${(clampBaseFont(base) * percent) / 100}px`;
+}
+
+/** Multiplies a pixel setting by the base font and the text-size slider. The default base at 100% leaves the value unchanged. */
+export function scaleByZoom(value: number, zoom = readZoom(), base = readBaseFont()) {
+  return Math.round((value * clampBaseFont(base) * zoom) / DEFAULT_BASE_FONT) / 100;
 }
 
 export function scaledPx(value: number, zoom = readZoom()) {
@@ -63,10 +82,29 @@ export function subscribeZoom(listener: (zoom: number) => void) {
 /** The current status-bar zoom. Updates when the status bar or a saved text size changes it. */
 export function useZoomLevel() {
   const [zoom, setZoom] = useState(readZoom);
-
-  useEffect(() => subscribeZoom(setZoom), []);
-
+  const [, setBase] = useState(readBaseFont);
+  useEffect(
+    () =>
+      subscribeZoom((next) => {
+        setZoom(next);
+        setBase(readBaseFont());
+      }),
+    [],
+  );
   return zoom;
+}
+
+/** Stores the base size and repaints fonts. The text-size percent stays where it is. */
+export function publishBaseFont(size: number) {
+  const next = clampBaseFont(size);
+  try {
+    localStorage.setItem(BASE_FONT_KEY, String(next));
+  } catch {
+    // Ignore quota and private-mode failures; the size still applies for this session.
+  }
+  applyZoom(readZoom(), next);
+  window.dispatchEvent(new CustomEvent(ZOOM_EVENT, { detail: readZoom() }));
+  return next;
 }
 
 function rememberZoom(percent: number) {

@@ -632,6 +632,11 @@ export interface AgentSettings {
   permissionMode: AgentPermissionMode;
   /** JSON policy passed to acpx when `permissionMode` is `policy`. */
   policyJson: string;
+  /**
+   * Tool names and command heads that are denied even when the permission mode would allow them.
+   * Missing from an older settings file, which then uses the defaults. An empty list means they are all off.
+   */
+  alwaysAsk: string[];
   /** Zero means no turn timeout. */
   timeoutSecs: number;
   /** Agent name to model id. A missing agent uses the adapter default. */
@@ -660,6 +665,14 @@ export interface AgentSettings {
 /** Where http(s) links from the terminal, markdown, docs, and settings open. */
 export type LinkTarget = "internal" | "default";
 
+/** Commands that run the file open in the editor. */
+export interface CodeRunnerSettings {
+  /** Language id to the command that runs a file of that language. */
+  executorMap: Record<string, string>;
+  /** Extension, including the dot, used when the language has no command. */
+  executorMapByFileExtension: Record<string, string>;
+}
+
 export interface AppSettings {
   settingsFolder: string;
   settingsFile: string;
@@ -669,6 +682,7 @@ export interface AppSettings {
   warning: string | null;
   projects: Project[];
   editor: EditorSettings;
+  codeRunner: CodeRunnerSettings;
   agents: AgentSettings;
   removedRepos: string[];
   /** Repository opened most recently. Empty when none has been opened. */
@@ -676,6 +690,8 @@ export interface AppSettings {
   commitVerbosity: CommitVerbosity;
   selectedPrompt: number | null;
   fontZoom: number;
+  /** Root font size, in pixels, before the text-size slider scales it. */
+  baseFontSize: number;
   theme: string;
   colorMode: "dark" | "light" | "system";
   toolbarLabels: boolean;
@@ -705,6 +721,12 @@ export interface AppSettings {
   explorerPadding: number;
   /** Text size of a file row in the explorer sidebar, in pixels. */
   explorerTextSize: number;
+  /** Height of a search result row, in pixels. */
+  searchRowHeight: number;
+  /** Space between items in a search result row, in pixels. */
+  searchSpacing: number;
+  /** Text size of a search result row, in pixels. */
+  searchTextSize: number;
   /** Text size of the integrated terminal, in pixels. */
   terminalFontSize: number;
   /** Terminal line height as a percent of the font size. 100 is normal spacing. */
