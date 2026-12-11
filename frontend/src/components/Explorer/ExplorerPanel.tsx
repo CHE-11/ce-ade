@@ -167,9 +167,14 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
   }, [reveal?.nonce]);
 
   useEffect(() => {
-    if (activePath) setSelected(activePath);
+    if (!activePath) return;
+    const frame = requestAnimationFrame(() => {
+      setSelected((current) => (current === activePath ? current : activePath));
+    });
+    return () => cancelAnimationFrame(frame);
   }, [activePath]);
 
+  const diffStamp = workspace.diff ? workspace.diff.files.map((file) => `${file.path}\0${file.status}`).join("\n") + (workspace.diff.truncated ? "\n*" : "") : "";
   const gitMarks = useMemo(() => {
     const marks = new Map<string, string>();
     const folders = new Map<string, string>();
@@ -184,7 +189,7 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
       }
     }
     return { marks, folders };
-  }, [workspace.activePath, workspace.diff, project]);
+  }, [workspace.activePath, project, diffStamp]);
 
   const visibleRows = useMemo(() => {
     const rows: { entry: DirEntry; depth: number }[] = [];
@@ -625,7 +630,7 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
               <ContextMenuItem id="explorer-menu-copy-path" icon={<Copy />} label="Copy path" onClick={run(() => void navigator.clipboard.writeText(joinPath(project, menu.path)))} />
               <ContextMenuItem id="explorer-menu-copy-relative" icon={<Copy />} label="Copy relative path" onClick={run(() => void navigator.clipboard.writeText(menu.path))} />
               <ContextMenuSeparator id="explorer-menu-separator-3" />
-              <ContextMenuItem id="explorer-menu-rename" icon={<Pencil />} label="Rename…" trailing={<span id="explorer-menu-rename-key" className="text-[10px] text-zinc-500">F2</span>} onClick={() => startDraft("rename", menu.path, menu.folder)} />
+              <ContextMenuItem id="explorer-menu-rename" icon={<Pencil />} label="Rename…" trailing={<span id="explorer-menu-rename-key" className="text-[0.85em] text-zinc-500">F2</span>} onClick={() => startDraft("rename", menu.path, menu.folder)} />
               <ContextMenuItem
                 id="explorer-menu-delete"
                 icon={<Trash2 />}
@@ -692,7 +697,7 @@ function DraftInput({ draft, onChange, onCommit, onCancel }: { draft: Draft; onC
       }}
       onBlur={onCommit}
       className="min-w-0 flex-1 rounded-sm border border-sky-500 bg-zinc-950 px-1 text-zinc-100 outline-none"
-      style={{ height: "calc(var(--explorer-row-height) - 4px)", fontSize: "var(--explorer-text-size)" }}
+      style={{ height: "calc(var(--explorer-row-height) - 0.25rem)", fontSize: "var(--explorer-text-size)" }}
     />
   );
 }

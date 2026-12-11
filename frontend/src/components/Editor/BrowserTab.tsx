@@ -23,7 +23,13 @@ function useBrowserCovered(dragging: boolean) {
       setCovered((current) => (current === next ? current : next));
     };
     update();
-    const observer = new MutationObserver(update);
+    const observer = new MutationObserver((records) => {
+      const relevant = records.some((record) => {
+        const node = record.target instanceof Element ? record.target : record.target.parentElement;
+        return !node?.closest(".monaco-editor, .monaco-hover, .xterm");
+      });
+      if (relevant) update();
+    });
     observer.observe(document.body, { childList: true, subtree: true });
     document.addEventListener("visibilitychange", update);
     return () => {

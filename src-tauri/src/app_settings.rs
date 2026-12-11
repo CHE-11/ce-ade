@@ -46,6 +46,19 @@ const DEFAULT_STATUS_BAR_TEXT_SIZE: u32 = 11;
 const MIN_STATUS_BAR_TEXT_SIZE: u32 = 8;
 const MAX_STATUS_BAR_TEXT_SIZE: u32 = 18;
 const MAX_STATUS_BAR_GROUP_GAP: u32 = 24;
+const DEFAULT_CHAT_TEXT_SIZE: u32 = 13;
+const MIN_CHAT_TEXT_SIZE: u32 = 11;
+const MAX_CHAT_TEXT_SIZE: u32 = 20;
+const DEFAULT_CHAT_LINE_HEIGHT: u32 = 160;
+const MIN_CHAT_LINE_HEIGHT: u32 = 120;
+const MAX_CHAT_LINE_HEIGHT: u32 = 200;
+const CHAT_LINE_HEIGHT_STEP: u32 = 10;
+const DEFAULT_CHAT_MESSAGE_GAP: u32 = 12;
+const MIN_CHAT_MESSAGE_GAP: u32 = 4;
+const MAX_CHAT_MESSAGE_GAP: u32 = 32;
+const DEFAULT_CHAT_WIDTH: u32 = 768;
+const MIN_CHAT_WIDTH: u32 = 480;
+const MAX_CHAT_WIDTH: u32 = 1200;
 const MIN_ZOOM: u32 = 60;
 const MAX_ZOOM: u32 = 160;
 const ZOOM_STEP: u32 = 10;
@@ -166,6 +179,14 @@ pub struct AppSettings {
     pub status_bar_text_size: u32,
     /// Space between groups of items on the status bar, in pixels.
     pub status_bar_group_gap: u32,
+    /// Text size of agent chat messages, in pixels.
+    pub chat_text_size: u32,
+    /// Agent chat line height as a percent of the font size. 160 is the relaxed spacing.
+    pub chat_line_height: u32,
+    /// Space between agent chat messages, in pixels.
+    pub chat_message_gap: u32,
+    /// Width of the agent chat column, in pixels.
+    pub chat_width: u32,
     pub model: String,
     pub thinking: String,
     /// Agent that writes commit messages and pull request text. Empty uses the default agent.
@@ -528,6 +549,10 @@ struct PortableFile {
     terminal_line_height: u32,
     status_bar_text_size: u32,
     status_bar_group_gap: u32,
+    chat_text_size: u32,
+    chat_line_height: u32,
+    chat_message_gap: u32,
+    chat_width: u32,
     model: String,
     thinking: String,
     commit_agent: String,
@@ -562,6 +587,10 @@ impl Default for PortableFile {
             terminal_line_height: DEFAULT_TERMINAL_LINE_HEIGHT,
             status_bar_text_size: DEFAULT_STATUS_BAR_TEXT_SIZE,
             status_bar_group_gap: 0,
+            chat_text_size: DEFAULT_CHAT_TEXT_SIZE,
+            chat_line_height: DEFAULT_CHAT_LINE_HEIGHT,
+            chat_message_gap: DEFAULT_CHAT_MESSAGE_GAP,
+            chat_width: DEFAULT_CHAT_WIDTH,
             model: String::new(),
             thinking: DEFAULT_THINKING.to_string(),
             commit_agent: String::new(),
@@ -614,6 +643,10 @@ pub fn save_app_settings(
     terminal_line_height: u32,
     status_bar_text_size: u32,
     status_bar_group_gap: u32,
+    chat_text_size: u32,
+    chat_line_height: u32,
+    chat_message_gap: u32,
+    chat_width: u32,
     selected_prompt: Option<u8>,
     prompts: Vec<String>,
 ) -> Result<AppSettings, String> {
@@ -674,6 +707,10 @@ pub fn save_app_settings(
                 file.terminal_line_height = terminal_line_height;
                 file.status_bar_text_size = status_bar_text_size;
                 file.status_bar_group_gap = status_bar_group_gap;
+                file.chat_text_size = chat_text_size;
+                file.chat_line_height = chat_line_height;
+                file.chat_message_gap = chat_message_gap;
+                file.chat_width = chat_width;
                 file.selected_prompt = prompt;
                 file.prompts = prompts;
                 file.normalize_in_place();
@@ -894,6 +931,10 @@ fn view_of(loaded: &Loaded) -> AppSettings {
         terminal_line_height: file.terminal_line_height,
         status_bar_text_size: file.status_bar_text_size,
         status_bar_group_gap: file.status_bar_group_gap,
+        chat_text_size: file.chat_text_size,
+        chat_line_height: file.chat_line_height,
+        chat_message_gap: file.chat_message_gap,
+        chat_width: file.chat_width,
         model: file.model.clone(),
         thinking: file.thinking.clone(),
         commit_agent: file.commit_agent.clone(),
@@ -1227,6 +1268,31 @@ impl PortableFile {
             DEFAULT_STATUS_BAR_TEXT_SIZE,
         );
         self.status_bar_group_gap = self.status_bar_group_gap.min(MAX_STATUS_BAR_GROUP_GAP);
+        self.chat_text_size = clamp_explorer(
+            self.chat_text_size,
+            MIN_CHAT_TEXT_SIZE,
+            MAX_CHAT_TEXT_SIZE,
+            DEFAULT_CHAT_TEXT_SIZE,
+        );
+        self.chat_line_height = clamp_step(
+            self.chat_line_height,
+            MIN_CHAT_LINE_HEIGHT,
+            MAX_CHAT_LINE_HEIGHT,
+            DEFAULT_CHAT_LINE_HEIGHT,
+            CHAT_LINE_HEIGHT_STEP,
+        );
+        self.chat_message_gap = clamp_explorer(
+            self.chat_message_gap,
+            MIN_CHAT_MESSAGE_GAP,
+            MAX_CHAT_MESSAGE_GAP,
+            DEFAULT_CHAT_MESSAGE_GAP,
+        );
+        self.chat_width = clamp_explorer(
+            self.chat_width,
+            MIN_CHAT_WIDTH,
+            MAX_CHAT_WIDTH,
+            DEFAULT_CHAT_WIDTH,
+        );
         self.theme = normalize_theme(&self.theme);
         self.color_mode = normalize_color_mode(&self.color_mode);
         if self.folder_color_background && self.folder_font_color {
@@ -2050,6 +2116,10 @@ mod tests {
         assert_eq!(loaded.terminal_line_height, 100);
         assert_eq!(loaded.status_bar_text_size, 11);
         assert_eq!(loaded.status_bar_group_gap, 0);
+        assert_eq!(loaded.chat_text_size, 13);
+        assert_eq!(loaded.chat_line_height, 160);
+        assert_eq!(loaded.chat_message_gap, 12);
+        assert_eq!(loaded.chat_width, 768);
         assert_eq!(loaded.last_opened_repo, "");
         assert_eq!(loaded.editor, super::EditorSettings::default());
         assert_eq!(loaded.agents, super::AgentSettings::default());
@@ -2071,6 +2141,10 @@ mod tests {
         next.terminal_line_height = 0;
         next.status_bar_text_size = 99;
         next.status_bar_group_gap = 99;
+        next.chat_text_size = 99;
+        next.chat_line_height = 50;
+        next.chat_message_gap = 99;
+        next.chat_width = 2000;
         next.last_opened_repo = r"\\server\share\repos\app".into();
         write_portable_file(&path, &next).unwrap();
         let saved: PortableFile = super::read_portable_file(&path).unwrap().normalize();
@@ -2091,6 +2165,10 @@ mod tests {
         assert_eq!(saved.terminal_line_height, 100);
         assert_eq!(saved.status_bar_text_size, 18);
         assert_eq!(saved.status_bar_group_gap, 24);
+        assert_eq!(saved.chat_text_size, 20);
+        assert_eq!(saved.chat_line_height, 120);
+        assert_eq!(saved.chat_message_gap, 32);
+        assert_eq!(saved.chat_width, 1200);
         assert_eq!(saved.last_opened_repo, r"\\server\share\repos\app");
         let written = std::fs::read_to_string(&path).unwrap();
         assert!(!written.contains("folderIgnore"));

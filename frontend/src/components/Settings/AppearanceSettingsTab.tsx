@@ -24,6 +24,19 @@ import {
   MIN_STATUS_BAR_TEXT_SIZE,
   StatusBarMetrics,
 } from "@/lib/status-bar-metrics";
+import {
+  CHAT_LINE_HEIGHT_STEP,
+  CHAT_WIDTH_STEP,
+  ChatMetrics,
+  MAX_CHAT_LINE_HEIGHT,
+  MAX_CHAT_MESSAGE_GAP,
+  MAX_CHAT_TEXT_SIZE,
+  MAX_CHAT_WIDTH,
+  MIN_CHAT_LINE_HEIGHT,
+  MIN_CHAT_MESSAGE_GAP,
+  MIN_CHAT_TEXT_SIZE,
+  MIN_CHAT_WIDTH,
+} from "@/lib/chat-metrics";
 import { MIN_ZOOM, MAX_ZOOM, ZOOM_STEP } from "@/lib/zoom";
 import type { ReactNode } from "react";
 
@@ -39,6 +52,7 @@ type AppearanceSettingsTabProps = {
   explorer: ExplorerMetrics;
   terminal: TerminalMetrics;
   statusBar: StatusBarMetrics;
+  chat: ChatMetrics;
   error: string | null;
   onZoomChange: (zoom: number) => void;
   onThemeChange: (theme: ThemeId) => void;
@@ -46,6 +60,7 @@ type AppearanceSettingsTabProps = {
   onExplorerChange: (patch: Partial<ExplorerMetrics>) => void;
   onTerminalChange: (patch: Partial<TerminalMetrics>) => void;
   onStatusBarChange: (patch: Partial<StatusBarMetrics>) => void;
+  onChatChange: (patch: Partial<ChatMetrics>) => void;
   onOpenEditorSettings: () => void;
   onSubmit: () => void;
 };
@@ -60,6 +75,7 @@ export function AppearanceSettingsTab({
   explorer,
   terminal,
   statusBar,
+  chat,
   error,
   onZoomChange,
   onThemeChange,
@@ -67,6 +83,7 @@ export function AppearanceSettingsTab({
   onExplorerChange,
   onTerminalChange,
   onStatusBarChange,
+  onChatChange,
   onOpenEditorSettings,
   onSubmit,
 }: AppearanceSettingsTabProps) {
@@ -86,8 +103,8 @@ export function AppearanceSettingsTab({
         }}
       >
         <p id="appearance-settings-intro" className="text-sm leading-5 text-zinc-400">
-          Text size, color mode, theme, the file explorer, the terminal, and the status bar apply as you change them and are
-          kept in ce-ade.json.
+          Text size, color mode, theme, the file explorer, the terminal, the status bar, and agent chats apply as you change
+          them and are kept in ce-ade.json.
         </p>
 
         <SettingsSection
@@ -208,7 +225,7 @@ export function AppearanceSettingsTab({
             </span>
           </div>
           <p id="app-settings-zoom-hint" className="mt-1 text-xs text-zinc-500">
-            Ctrl plus and Ctrl minus change this while you work. The status bar shows the current size.
+            Ctrl plus and Ctrl minus change this while you work. It scales the editor font and line height, context menus, and the file explorer, terminal, and status bar sizes, by the same amount. The status bar shows the current size.
           </p>
         </SettingsSection>
 
@@ -231,7 +248,7 @@ export function AppearanceSettingsTab({
         <SettingsSection
           id="appearance-settings-explorer"
           title="File Explorer"
-          hint="Row height, padding, and text size apply to the sidebar file list as you change them."
+          hint="Row height, padding, and text size apply to the sidebar file list and to context menus as you change them."
         >
           <MetricSlider
             id="explorer-row-height"
@@ -323,6 +340,58 @@ export function AppearanceSettingsTab({
             onChange={(groupGap) => onStatusBarChange({ groupGap })}
           />
         </SettingsSection>
+
+        <SettingsSection
+          id="appearance-settings-chat"
+          title="Chat"
+          hint="Text size, line spacing, the space between messages, and the column width apply to agent chats as you change them."
+        >
+          <MetricSlider
+            id="chat-text-size"
+            label="Text size"
+            value={chat.textSize}
+            min={MIN_CHAT_TEXT_SIZE}
+            max={MAX_CHAT_TEXT_SIZE}
+            unit="px"
+            disabled={busy}
+            onChange={(textSize) => onChatChange({ textSize })}
+          />
+          <MetricSlider
+            id="chat-line-height"
+            label="Line spacing"
+            value={chat.lineHeight}
+            min={MIN_CHAT_LINE_HEIGHT}
+            max={MAX_CHAT_LINE_HEIGHT}
+            step={CHAT_LINE_HEIGHT_STEP}
+            unit="%"
+            disabled={busy}
+            className="mt-4"
+            onChange={(lineHeight) => onChatChange({ lineHeight })}
+          />
+          <MetricSlider
+            id="chat-message-gap"
+            label="Message spacing"
+            value={chat.messageGap}
+            min={MIN_CHAT_MESSAGE_GAP}
+            max={MAX_CHAT_MESSAGE_GAP}
+            unit="px"
+            disabled={busy}
+            className="mt-4"
+            onChange={(messageGap) => onChatChange({ messageGap })}
+          />
+          <MetricSlider
+            id="chat-width"
+            label="Column width"
+            value={chat.width}
+            min={MIN_CHAT_WIDTH}
+            max={MAX_CHAT_WIDTH}
+            step={CHAT_WIDTH_STEP}
+            unit="px"
+            disabled={busy}
+            className="mt-4"
+            onChange={(width) => onChatChange({ width })}
+          />
+        </SettingsSection>
       </form>
       {error ? (
         <p id="appearance-settings-error" className="mt-3 text-sm text-red-400" role="alert">
@@ -376,7 +445,7 @@ function MetricSlider({
           onChange={(event) => onChange(Number(event.target.value))}
           className="w-full accent-sky-500 disabled:opacity-50"
         />
-        <span id={`${id}-value`} className="w-12 shrink-0 text-right text-sm text-zinc-200 tabular-nums">
+        <span id={`${id}-value`} className="w-16 shrink-0 text-right text-sm text-zinc-200 tabular-nums">
           {value}
           {unit}
         </span>

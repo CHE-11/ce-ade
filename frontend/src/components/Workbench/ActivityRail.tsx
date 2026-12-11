@@ -1,4 +1,4 @@
-import { AppWindow, ArrowLeftRight, CircleHelp, Settings } from "lucide-react";
+import { AppWindow, ArrowLeftRight, CircleHelp, Keyboard, Settings } from "lucide-react";
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { cn } from "../../lib/cn";
 import { keybindingLabel } from "../../lib/commands";
@@ -44,7 +44,9 @@ function hoverAt(x: number, y: number): RailHover | null {
     if (!rail) continue;
     const rect = rail.getBoundingClientRect();
     if (x < rect.left - 12 || x > rect.right + 12 || y < rect.top || y > rect.bottom) continue;
-    const buttons = [...rail.querySelectorAll<HTMLButtonElement>("button[id^='rail-']")].filter((button) => button.id !== "rail-settings" && button.id !== "rail-help");
+    const buttons = [...rail.querySelectorAll<HTMLButtonElement>("button[id^='rail-']")].filter(
+      (button) => button.id !== "rail-settings" && button.id !== "rail-help" && button.id !== "rail-shortcuts",
+    );
     for (let index = 0; index < buttons.length; index += 1) {
       const button = buttons[index].getBoundingClientRect();
       if (y < button.top + button.height / 2) return { side, index };
@@ -70,6 +72,7 @@ export function ActivityRail({ side, changedFiles, onOpenSettings, onOpenDocs }:
   const order = useLayout((state) => state[side].order);
   const active = useLayout((state) => state[side].active);
   const open = useLayout((state) => state[side].open);
+  const shortcutsOpen = useLayout((state) => state.shortcutsOpen);
   const drag = useRailDrag();
   const [menu, setMenu] = useState<{ tool: ToolId; x: number; y: number } | null>(null);
   const stopDrag = useRef<(() => void) | null>(null);
@@ -127,6 +130,8 @@ export function ActivityRail({ side, changedFiles, onOpenSettings, onOpenDocs }:
   };
 
   const settingsBinding = shortcutBinding("settings", keybindings);
+  const shortcutsBinding = shortcutBinding("settings-shortcuts", keybindings);
+  const shortcutsShowing = side === "left" && shortcutsOpen && open;
   const hover = drag?.hover?.side === side ? drag.hover : null;
   const emptyTarget = drag !== null && order.length === 0 && hover !== null;
 
@@ -142,7 +147,7 @@ export function ActivityRail({ side, changedFiles, onOpenSettings, onOpenDocs }:
     >
       {order.map((tool, index) => {
         const Icon = TOOL_ICONS[tool];
-        const showing = toolIsShowing({ open, active }, tool);
+        const showing = toolIsShowing({ open, active }, tool) && !shortcutsShowing;
         const keybindingId = BINDING_IDS[tool];
         const keybinding = keybindingId ? shortcutBinding(keybindingId, keybindings) : undefined;
         const label = TOOL_LABELS[tool];
@@ -216,6 +221,19 @@ export function ActivityRail({ side, changedFiles, onOpenSettings, onOpenDocs }:
       <div id={side === "left" ? "activity-rail-spacer" : "activity-rail-right-spacer"} className="relative w-full flex-1">
         {hover?.index === order.length ? <span id={`rail-drop-${side}-end`} className="pointer-events-none absolute inset-x-1.5 top-0 z-10 h-0.5 rounded bg-sky-400" /> : null}
       </div>
+      {side === "left" ? (
+        <button
+          id="rail-shortcuts"
+          type="button"
+          aria-label="Keyboard shortcuts"
+          aria-pressed={shortcutsShowing}
+          title={shortcutsBinding ? `Keyboard shortcuts (${keybindingLabel(shortcutsBinding)})` : "Keyboard shortcuts"}
+          onClick={() => useLayout.getState().toggleShortcuts()}
+          className={cn(railButton, "cursor-pointer", shortcutsShowing && "rail-button-active")}
+        >
+          <Keyboard id="rail-shortcuts-icon" size={20} strokeWidth={1.5} />
+        </button>
+      ) : null}
       {side === "left" && onOpenDocs ? (
         <button id="rail-help" type="button" aria-label="Documentation" title="Documentation" onClick={onOpenDocs} className={cn(railButton, "cursor-pointer")}>
           <CircleHelp id="rail-help-icon" size={20} strokeWidth={1.5} />

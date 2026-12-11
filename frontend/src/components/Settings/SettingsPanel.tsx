@@ -9,7 +9,6 @@ import { AppearanceSettingsTab } from "./AppearanceSettingsTab";
 import { AppSettingsTab } from "./AppSettingsTab";
 import { EditorSettingsTab } from "./EditorSettingsTab";
 import { GitSettingsTab } from "./GitSettingsTab";
-import { ShortcutsSettingsTab } from "./ShortcutsSettingsTab";
 import { SettingsTabSkeleton } from "./SettingsTabSkeleton";
 import { ThemeId, ColorMode, readAppearance, applyAppearance, normalizeTheme, normalizeColorMode } from "@/lib/appearance";
 import { cn } from "@/lib/cn";
@@ -17,9 +16,16 @@ import { withDefaultPrompts } from "@/lib/commit-prompts";
 import { appExecutable, appVersion, gitCancelSignIn, appSettings, gitSettings, aiSettings, previewAppSettings, saveAppSettings, gitSignIn, gitSignOut, saveGitSettings, saveAiSettings, revealInExplorer } from "@/lib/git-client";
 import { useAgents } from "@/lib/stores/agents";
 import { useEditor } from "@/lib/stores/editor";
-import { resetShortcuts, sameShortcuts } from "@/lib/shortcuts";
 import { useSettings, DEFAULT_EDITOR_SETTINGS } from "@/lib/stores/settings";
 import { messageOf, pickedFolderPath } from "@/lib/tree";
+import {
+  ChatMetrics,
+  applyChatMetrics,
+  chatMetricsFrom,
+  chatMetricsFromSettings,
+  readChatMetrics,
+  sameChatMetrics,
+} from "@/lib/chat-metrics";
 import {
   ExplorerMetrics,
   applyExplorerMetrics,
@@ -57,7 +63,6 @@ const SETTINGS_TABS = [
   { id: "app", label: "App" },
   { id: "appearance", label: "Appearance" },
   { id: "editor", label: "Editor" },
-  { id: "shortcuts", label: "Shortcuts" },
   { id: "agents", label: "Agents" },
   { id: "mcp", label: "MCP" },
   { id: "git", label: "Git" },
@@ -74,6 +79,7 @@ type SettingsSnapshot = {
   explorer: ExplorerMetrics;
   terminal: TerminalMetrics;
   statusBar: StatusBarMetrics;
+  chat: ChatMetrics;
   treeStyle: TreeStyle;
   name: string;
   email: string;
@@ -103,6 +109,7 @@ type LiveSettings = {
   explorer: ExplorerMetrics;
   terminal: TerminalMetrics;
   statusBar: StatusBarMetrics;
+  chat: ChatMetrics;
   treeStyle: TreeStyle;
   name: string;
   email: string;
@@ -138,6 +145,8 @@ export function SettingsPanel({
   const [terminal, setTerminal] = useState<TerminalMetrics>(openedTerminal.current);
   const openedStatusBar = useRef(readStatusBarMetrics());
   const [statusBar, setStatusBar] = useState<StatusBarMetrics>(openedStatusBar.current);
+  const openedChat = useRef(readChatMetrics());
+  const [chat, setChat] = useState<ChatMetrics>(openedChat.current);
   const [treeStyle, setTreeStyle] = useState<TreeStyle>(readTreeStyle);
   const [exePath, setExePath] = useState("");
   const [version, setVersion] = useState("");
@@ -180,12 +189,7 @@ export function SettingsPanel({
   const [mcpBaseline, setMcpBaseline] = useState(() => JSON.stringify(mcpDraftFrom(useSettings.getState().agents.mcpServers)));
   const [mcpDraft, setMcpDraft] = useState<McpServerDraft[]>(() => mcpDraftFrom(useSettings.getState().agents.mcpServers));
   const [mcpError, setMcpError] = useState<string | null>(null);
-  const storedKeybindings = useSettings((state) => state.keybindings);
   const singleProjectOpen = useSettings((state) => state.singleProjectOpen);
-  const [shortcutBaseline, setShortcutBaseline] = useState<Record<string, string>>(() => ({ ...useSettings.getState().keybindings }));
-  const [shortcutDraft, setShortcutDraft] = useState<Record<string, string>>(() => ({ ...useSettings.getState().keybindings }));
-  const [shortcutError, setShortcutError] = useState<string | null>(null);
-  const storedKeybindingsRef = useRef(storedKeybindings);
   const baselineRef = useRef<SettingsSnapshot | null>(null);
   const editorBaselineRef = useRef(editorBaseline);
   const editorDraftRef = useRef(editorDraft);
@@ -195,9 +199,6 @@ export function SettingsPanel({
   const mcpBaselineRef = useRef(mcpBaseline);
   const mcpDraftRef = useRef(mcpDraft);
   const mcpErrorRef = useRef(mcpError);
-  const shortcutBaselineRef = useRef(shortcutBaseline);
-  const shortcutDraftRef = useRef(shortcutDraft);
-  const shortcutErrorRef = useRef(shortcutError);
   const appErrorRef = useRef(appError);
   const appearanceErrorRef = useRef(appearanceError);
   const editorErrorRef = useRef(editorError);
@@ -207,6 +208,7 @@ export function SettingsPanel({
   const tailRef = useRef(Promise.resolve());
   const persistRef = useRef<() => Promise<void>>(async () => {});
   const enqueueRef = useRef<() => void>(() => {});
+  const bodyRef = useRef<HTMLDivElement>(null);
   const statusGenRef = useRef(0);
   const spinStartedRef = useRef<number | null>(null);
   const saveStatusRef = useRef<SaveStatus>("idle");
@@ -219,6 +221,7 @@ export function SettingsPanel({
     explorer,
     terminal,
     statusBar,
+    chat,
     treeStyle,
     name,
     email,
@@ -233,8 +236,6 @@ export function SettingsPanel({
   agentErrorRef.current = agentError;
   mcpDraftRef.current = mcpDraft;
   mcpErrorRef.current = mcpError;
-  shortcutDraftRef.current = shortcutDraft;
-  shortcutErrorRef.current = shortcutError;
   appErrorRef.current = appError;
   appearanceErrorRef.current = appearanceError;
   editorErrorRef.current = editorError;
@@ -250,6 +251,7 @@ export function SettingsPanel({
     explorer,
     terminal,
     statusBar,
+    chat,
     treeStyle,
     name,
     email,
@@ -259,23 +261,6 @@ export function SettingsPanel({
     prompts,
     selectedPrompt,
   };
-  useEffect(() => {
-    if (storedKeybindingsRef.current === storedKeybindings) return;
-    const previous = storedKeybindingsRef.current;
-    storedKeybindingsRef.current = storedKeybindings;
-    setShortcutDraft((draft) => {
-      if (!sameShortcuts(draft, previous)) return draft;
-      const next = { ...storedKeybindings };
-      shortcutDraftRef.current = next;
-      return next;
-    });
-    setShortcutBaseline((current) => {
-      if (!sameShortcuts(current, previous)) return current;
-      const next = { ...storedKeybindings };
-      shortcutBaselineRef.current = next;
-      return next;
-    });
-  }, [storedKeybindings]);
 
   useEffect(() => {
     let cancelled = false;
@@ -324,6 +309,22 @@ export function SettingsPanel({
   useEffect(() => {
     setTab(initialTab);
   }, [initialTab]);
+
+  useEffect(() => {
+    const body = bodyRef.current;
+    if (!body) return;
+    const onWheel = (event: WheelEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element) || !target.closest("input[type='range']")) return;
+      if (!event.cancelable) return;
+      event.preventDefault();
+      const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? body.clientHeight : 1;
+      body.scrollTop += event.deltaY * unit;
+      body.scrollLeft += event.deltaX * unit;
+    };
+    body.addEventListener("wheel", onWheel, { passive: false });
+    return () => body.removeEventListener("wheel", onWheel);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -380,10 +381,15 @@ export function SettingsPanel({
           snapshot.statusBar = nextStatusBar;
           setStatusBar(nextStatusBar);
           openedStatusBar.current = nextStatusBar;
+          const nextChat = chatMetricsFromSettings(settings);
+          snapshot.chat = nextChat;
+          setChat(nextChat);
+          openedChat.current = nextChat;
           applyAppearance(appearance.theme, appearance.colorMode);
           applyExplorerMetrics(nextExplorer);
           applyTerminalMetrics(nextTerminal);
           applyStatusBarMetrics(nextStatusBar);
+          applyChatMetrics(nextChat);
         }
       } else {
         setAppError(messageOf(appResult.reason));
@@ -516,6 +522,12 @@ export function SettingsPanel({
     applyStatusBarMetrics(next);
   };
 
+  const chooseChat = (patch: Partial<ChatMetrics>) => {
+    const next = chatMetricsFrom({ ...chat, ...patch });
+    setChat(next);
+    applyChatMetrics(next);
+  };
+
   const applyFolderPreview = async (path: string) => {
     const token = (folderPreviewRef.current += 1);
     const preview = await previewAppSettings(path);
@@ -547,6 +559,9 @@ export function SettingsPanel({
     const nextStatusBar = statusBarMetricsFromSettings(preview);
     setStatusBar(nextStatusBar);
     applyStatusBarMetrics(nextStatusBar);
+    const nextChat = chatMetricsFromSettings(preview);
+    setChat(nextChat);
+    applyChatMetrics(nextChat);
     setPrompts(withDefaultPrompts(preview.prompts));
     setCommitAgent(preview.commitAgent || preview.agents.defaultAgent);
     applyAppearance(appearance.theme, appearance.colorMode);
@@ -631,12 +646,17 @@ export function SettingsPanel({
         terminalLineHeight: live.terminal.lineHeight,
         statusBarTextSize: live.statusBar.textSize,
         statusBarGroupGap: live.statusBar.groupGap,
+        chatTextSize: live.chat.textSize,
+        chatLineHeight: live.chat.lineHeight,
+        chatMessageGap: live.chat.messageGap,
+        chatWidth: live.chat.width,
         selectedPrompt: live.selectedPrompt,
         prompts: live.prompts,
       });
       const nextExplorer = explorerMetricsFromSettings(saved);
       const nextTerminal = terminalMetricsFromSettings(saved);
       const nextStatusBar = statusBarMetricsFromSettings(saved);
+      const nextChat = chatMetricsFromSettings(saved);
       if (sameExplorerMetrics(liveRef.current.explorer, live.explorer)) {
         liveRef.current = { ...liveRef.current, explorer: nextExplorer };
         ifMounted(() => setExplorer(nextExplorer));
@@ -649,9 +669,14 @@ export function SettingsPanel({
         liveRef.current = { ...liveRef.current, statusBar: nextStatusBar };
         ifMounted(() => setStatusBar(nextStatusBar));
       }
+      if (sameChatMetrics(liveRef.current.chat, live.chat)) {
+        liveRef.current = { ...liveRef.current, chat: nextChat };
+        ifMounted(() => setChat(nextChat));
+      }
       openedExplorer.current = nextExplorer;
       openedTerminal.current = nextTerminal;
       openedStatusBar.current = nextStatusBar;
+      openedChat.current = nextChat;
       openedAppearance.current = { theme: live.theme, colorMode: live.colorMode };
       remember({
         folder: live.settledFolder,
@@ -662,6 +687,7 @@ export function SettingsPanel({
         explorer: sameExplorerMetrics(liveRef.current.explorer, nextExplorer) ? nextExplorer : live.explorer,
         terminal: sameTerminalMetrics(liveRef.current.terminal, nextTerminal) ? nextTerminal : live.terminal,
         statusBar: sameStatusBarMetrics(liveRef.current.statusBar, nextStatusBar) ? nextStatusBar : live.statusBar,
+        chat: sameChatMetrics(liveRef.current.chat, nextChat) ? nextChat : live.chat,
         treeStyle: live.treeStyle,
         prompts: [live.prompts[0], live.prompts[1], live.prompts[2]],
       });
@@ -746,31 +772,6 @@ export function SettingsPanel({
       return { ok: true, saved: true, settings: useSettings.getState().settings ?? undefined };
     } catch (caught) {
       mcpErrorRef.current = assignError(mcpErrorRef.current, messageOf(caught), setMcpError);
-      return { ok: false };
-    }
-  };
-
-  const saveShortcuts = async (): Promise<{ ok: boolean; saved?: boolean; settings?: AppSettings }> => {
-    const source = shortcutDraftRef.current;
-    if (sameShortcuts(source, shortcutBaselineRef.current)) return { ok: true };
-    try {
-      await useSettings.getState().saveKeybindings(source);
-      const saved = { ...useSettings.getState().keybindings };
-      if (shortcutDraftRef.current === source) {
-        shortcutDraftRef.current = saved;
-        shortcutBaselineRef.current = saved;
-        ifMounted(() => {
-          setShortcutDraft(saved);
-          setShortcutBaseline(saved);
-        });
-      } else {
-        shortcutBaselineRef.current = source;
-        ifMounted(() => setShortcutBaseline(source));
-      }
-      shortcutErrorRef.current = assignError(shortcutErrorRef.current, null, setShortcutError);
-      return { ok: true, saved: true, settings: useSettings.getState().settings ?? undefined };
-    } catch (caught) {
-      shortcutErrorRef.current = assignError(shortcutErrorRef.current, messageOf(caught), setShortcutError);
       return { ok: false };
     }
   };
@@ -923,7 +924,6 @@ export function SettingsPanel({
       editor: JSON.stringify(editorDraftRef.current) !== editorBaselineRef.current,
       agents: JSON.stringify(agentDraftRef.current) !== agentBaselineRef.current,
       mcp: JSON.stringify(mcpDraftRef.current) !== mcpBaselineRef.current,
-      shortcuts: !sameShortcuts(shortcutDraftRef.current, shortcutBaselineRef.current),
       git: savedBaseline !== null && gitAvailableRef.current && tabHasChanges("git", savedBaseline, draft),
     };
   };
@@ -932,12 +932,11 @@ export function SettingsPanel({
     const initial = sectionDirty();
     if (!initial.appearance && appearanceErrorRef.current) appearanceErrorRef.current = assignError(appearanceErrorRef.current, null, setAppearanceError);
     if (!initial.editor && editorErrorRef.current) editorErrorRef.current = assignError(editorErrorRef.current, null, setEditorError);
-    if (!initial.shortcuts && shortcutErrorRef.current) shortcutErrorRef.current = assignError(shortcutErrorRef.current, null, setShortcutError);
     if (!initial.agents && agentErrorRef.current) agentErrorRef.current = assignError(agentErrorRef.current, null, setAgentError);
     if (!initial.mcp && mcpErrorRef.current) mcpErrorRef.current = assignError(mcpErrorRef.current, null, setMcpError);
     if (!initial.git && gitErrorRef.current === GIT_IDENTITY_ERROR) gitErrorRef.current = assignError(gitErrorRef.current, null, setGitError);
-    if (!initial.app && !initial.appearance && !initial.editor && !initial.agents && !initial.mcp && !initial.shortcuts && !initial.git) {
-      const blocked = Boolean(appearanceErrorRef.current || editorErrorRef.current || shortcutErrorRef.current || agentErrorRef.current || mcpErrorRef.current || gitErrorRef.current === GIT_IDENTITY_ERROR);
+    if (!initial.app && !initial.appearance && !initial.editor && !initial.agents && !initial.mcp && !initial.git) {
+      const blocked = Boolean(appearanceErrorRef.current || editorErrorRef.current || agentErrorRef.current || mcpErrorRef.current || gitErrorRef.current === GIT_IDENTITY_ERROR);
       if (!blocked && saveStatusRef.current === "error") setStatus("idle");
       return;
     }
@@ -949,7 +948,7 @@ export function SettingsPanel({
     let appearanceFailed = false;
     for (let pass = 0; pass < 5; pass += 1) {
       const dirty = sectionDirty();
-      if (!dirty.app && !dirty.appearance && !dirty.editor && !dirty.agents && !dirty.mcp && !dirty.shortcuts && !dirty.git) break;
+      if (!dirty.app && !dirty.appearance && !dirty.editor && !dirty.agents && !dirty.mcp && !dirty.git) break;
       let wrote = false;
       if (dirty.app || dirty.appearance) {
         const result = await saveApp();
@@ -962,12 +961,6 @@ export function SettingsPanel({
       }
       if (dirty.editor) {
         const result = await saveEditor();
-        if (result.settings) latest = result.settings;
-        if (result.saved) wrote = true;
-        if (!result.ok) problem = true;
-      }
-      if (dirty.shortcuts) {
-        const result = await saveShortcuts();
         if (result.settings) latest = result.settings;
         if (result.saved) wrote = true;
         if (!result.ok) problem = true;
@@ -1003,6 +996,7 @@ export function SettingsPanel({
       applyExplorerMetrics(openedExplorer.current);
       applyTerminalMetrics(openedTerminal.current);
       applyStatusBarMetrics(openedStatusBar.current);
+      applyChatMetrics(openedChat.current);
     }
     if (latest) onSaved(latest);
     if (aiSaved) onAiSaved();
@@ -1039,11 +1033,11 @@ export function SettingsPanel({
     explorer,
     terminal,
     statusBar,
+    chat,
     treeStyle,
     editorDraft,
     agentDraft,
     mcpDraft,
-    shortcutDraft,
     name,
     email,
     defaultBranch,
@@ -1128,11 +1122,11 @@ export function SettingsPanel({
           </div>
         </div>
       </div>
-      <div id="settings-editor-body" className="min-h-0 flex-1 overflow-auto">
+      <div id="settings-editor-body" ref={bodyRef} className="settings-editor-body min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain">
         {/* The tabs hard-code text-sm, which Tailwind 4 resolves through --text-sm. */}
         <div id="settings-editor-content" className="mx-auto flex w-full max-w-6xl flex-col px-4 py-3 text-sm [--text-sm:0.8125rem]">
 
-          {loading && tab !== "editor" && tab !== "agents" && tab !== "mcp" && tab !== "shortcuts" ? <SettingsTabSkeleton tab={tab} /> : null}
+          {loading && tab !== "editor" && tab !== "agents" && tab !== "mcp" ? <SettingsTabSkeleton tab={tab} /> : null}
 
           {tab === "editor" ? (
             <EditorSettingsTab
@@ -1156,23 +1150,6 @@ export function SettingsPanel({
               onChange={(patch) => {
                 setAgentDraft((current) => ({ ...current, ...patch }));
                 setAgentError(null);
-              }}
-              onSubmit={flushSave}
-            />
-          ) : null}
-
-          {tab === "shortcuts" ? (
-            <ShortcutsSettingsTab
-              busy={busy}
-              value={shortcutDraft}
-              error={shortcutError}
-              onChange={(next) => {
-                setShortcutDraft(next);
-                setShortcutError(null);
-              }}
-              onReset={() => {
-                setShortcutDraft(resetShortcuts(shortcutDraft));
-                setShortcutError(null);
               }}
               onSubmit={flushSave}
             />
@@ -1247,6 +1224,7 @@ export function SettingsPanel({
               explorer={explorer}
               terminal={terminal}
               statusBar={statusBar}
+              chat={chat}
               error={appearanceError}
               onZoomChange={(value) => setZoom(clampDialogZoom(value))}
               onThemeChange={chooseTheme}
@@ -1254,6 +1232,7 @@ export function SettingsPanel({
               onExplorerChange={chooseExplorer}
               onTerminalChange={chooseTerminal}
               onStatusBarChange={chooseStatusBar}
+              onChatChange={chooseChat}
               onOpenEditorSettings={() => showSection("editor")}
               onSubmit={flushSave}
             />
@@ -1317,6 +1296,7 @@ function openedSnapshot(theme: ThemeId, colorMode: ColorMode): SettingsSnapshot 
     explorer: readExplorerMetrics(),
     terminal: readTerminalMetrics(),
     statusBar: readStatusBarMetrics(),
+    chat: readChatMetrics(),
     treeStyle: readTreeStyle(),
     name: "",
     email: "",
@@ -1337,6 +1317,7 @@ function snapshotFrom(live: LiveSettings): SettingsSnapshot {
     explorer: live.explorer,
     terminal: live.terminal,
     statusBar: live.statusBar,
+    chat: live.chat,
     treeStyle: live.treeStyle,
     name: live.name.trim(),
     email: live.email.trim(),
@@ -1379,7 +1360,8 @@ function tabHasChanges(tab: SettingsTab, saved: SettingsSnapshot, draft: Setting
       !sameTreeStyle(draft.treeStyle, saved.treeStyle) ||
       !sameExplorerMetrics(draft.explorer, saved.explorer) ||
       !sameTerminalMetrics(draft.terminal, saved.terminal) ||
-      !sameStatusBarMetrics(draft.statusBar, saved.statusBar)
+      !sameStatusBarMetrics(draft.statusBar, saved.statusBar) ||
+      !sameChatMetrics(draft.chat, saved.chat)
     );
   }
   if (tab === "git") {

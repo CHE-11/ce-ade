@@ -1,5 +1,6 @@
 import type { editor } from "monaco-editor";
 import type { EditorSettings } from "../../../../types/git";
+import { readZoom, scaleByZoom } from "../zoom";
 
 /** The bundled variable font comes first, so the editor looks the same on every computer. */
 export const BUNDLED_EDITOR_FONT = "JetBrains Mono Variable";
@@ -7,15 +8,28 @@ export const DEFAULT_EDITOR_FONT = `'${BUNDLED_EDITOR_FONT}', 'Cascadia Code', '
 /** Monaco reads a line height under 8 as a multiple of the font size. */
 const DEFAULT_LINE_HEIGHT = 1.6;
 
-export function editorOptions(settings: EditorSettings): editor.IEditorOptions & editor.IGlobalEditorOptions {
+export function editorOptions(settings: EditorSettings, zoom = readZoom()): editor.IEditorOptions & editor.IGlobalEditorOptions {
   const custom = settings.fontFamily.trim();
+  const fontSize = scaleByZoom(settings.fontSize, zoom);
+  // Values under 8 are multiples of the font size, so they already follow the scaled font.
+  const lineHeight = settings.lineHeight >= 8 ? scaleByZoom(settings.lineHeight, zoom) : settings.lineHeight > 0 ? settings.lineHeight : DEFAULT_LINE_HEIGHT;
   return {
     fontFamily: custom || DEFAULT_EDITOR_FONT,
     // The variable font reads thin on dark backgrounds at 400.
     fontWeight: custom ? "normal" : "450",
-    fontSize: settings.fontSize,
-    lineHeight: settings.lineHeight > 0 ? settings.lineHeight : DEFAULT_LINE_HEIGHT,
-    letterSpacing: custom ? 0 : 0.2,
+    fontSize,
+    lineHeight,
+    letterSpacing: custom ? 0 : scaleByZoom(0.2, zoom),
+    padding: { top: scaleByZoom(14, zoom), bottom: scaleByZoom(14, zoom) },
+    cursorWidth: scaleByZoom(2, zoom),
+    lineDecorationsWidth: scaleByZoom(14, zoom),
+    scrollbar: {
+      verticalScrollbarSize: scaleByZoom(8, zoom),
+      horizontalScrollbarSize: scaleByZoom(8, zoom),
+      verticalSliderSize: scaleByZoom(6, zoom),
+      horizontalSliderSize: scaleByZoom(6, zoom),
+      useShadows: false,
+    },
     fontLigatures: settings.ligatures,
     fontVariations: !custom,
     tabSize: settings.tabSize,
@@ -27,22 +41,28 @@ export function editorOptions(settings: EditorSettings): editor.IEditorOptions &
     renderWhitespace: settings.renderWhitespace,
     stickyScroll: { enabled: settings.stickyScroll, maxLineCount: 4 },
     bracketPairColorization: { enabled: settings.bracketPairs, independentColorPoolPerBracketType: false },
-    guides: { bracketPairs: settings.bracketPairs ? "active" : false, indentation: true, highlightActiveIndentation: true },
+    guides: { bracketPairs: settings.bracketPairs ? "active" : false, indentation: true, highlightActiveIndentation: false },
     cursorStyle: settings.cursorStyle,
-    cursorBlinking: "smooth",
+    cursorBlinking: "solid",
     smoothScrolling: settings.smoothScrolling,
-    cursorSmoothCaretAnimation: settings.smoothScrolling ? "on" : "off",
+    cursorSmoothCaretAnimation: "off",
+    matchBrackets: "never",
+    occurrencesHighlight: "off",
+    selectionHighlight: false,
+    renderLineHighlight: "line",
+    dragAndDrop: false,
+    codeLens: false,
   };
 }
 
 /** Options that never change with settings. */
 export const BASE_EDITOR_OPTIONS: editor.IStandaloneEditorConstructionOptions = {
-  automaticLayout: true,
+  automaticLayout: false,
   scrollBeyondLastLine: false,
   padding: { top: 14, bottom: 14 },
-  renderLineHighlight: "all",
+  renderLineHighlight: "line",
   renderLineHighlightOnlyWhenFocus: true,
-  roundedSelection: true,
+  roundedSelection: false,
   fixedOverflowWidgets: true,
   contextmenu: true,
   mouseWheelZoom: false,
@@ -64,7 +84,11 @@ export const BASE_EDITOR_OPTIONS: editor.IStandaloneEditorConstructionOptions = 
   lineDecorationsWidth: 14,
   links: true,
   colorDecorators: true,
-  occurrencesHighlight: "singleFile",
+  occurrencesHighlight: "off",
+  selectionHighlight: false,
+  matchBrackets: "never",
+  dragAndDrop: false,
+  codeLens: false,
   "semanticHighlighting.enabled": true,
   suggest: { preview: true, showStatusBar: true, insertMode: "replace" },
   hover: { delay: 350, sticky: true },

@@ -1,5 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
+import { sessionKey, useAgents } from "./stores/agents";
+import { tabTitle, useEditor } from "./stores/editor";
+import { useLayout } from "./stores/layout";
+import { useProjectIndex } from "./stores/project-index";
+import { useProjects } from "./stores/projects";
+import { useTerminals } from "./stores/terminals";
 import type { BatchProgress, FileChange, RepoStatus } from "../../../types/git";
 
 const PUSH_DELAY_MS = 300;
@@ -121,9 +127,6 @@ export function installDevConsole() {
   window.addEventListener("unhandledrejection", (event) => {
     devBridge().remember("error", [event.reason]);
   });
-  window.addEventListener("click", () => devBridge().schedule(), true);
-  window.addEventListener("keyup", () => devBridge().schedule(), true);
-  window.addEventListener("input", () => devBridge().schedule(), true);
   if (bridge.probed) {
     return;
   }
@@ -171,16 +174,86 @@ function formatArgs(args: unknown[]) {
 }
 
 export function useDevFeedback(input: DevWorkspaceInput) {
-  const signature = import.meta.env.DEV ? signatureOf(input) : "";
-  if (import.meta.env.DEV) {
-    devBridge().latest = input;
-  }
+  const latest = useRef(input);
+  latest.current = input;
   useEffect(() => {
-    if (!import.meta.env.DEV) {
-      return;
-    }
+    if (!import.meta.env.DEV) return;
+    devBridge().latest = latest.current;
     devBridge().schedule();
-  }, [signature]);
+  });
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    return useEditor.subscribe((state, previous) => {
+      if (
+        state.groups === previous.groups &&
+        state.tabs === previous.tabs &&
+        state.docs === previous.docs &&
+        state.project === previous.project &&
+        state.activeGroup === previous.activeGroup
+      ) {
+        return;
+      }
+      devBridge().schedule();
+    });
+  }, []);
+}
+
+function readDevWorkbench(): DevWorkbench {
+  const projects = useProjects.getState();
+  const active = projects.projects.find((project) => project.id === projects.activeId) ?? null;
+  const editor = useEditor.getState();
+  const layout = useLayout.getState();
+  const agents = useAgents.getState();
+  const session = agents.states[sessionKey(agents.active.agent, agents.active.name)];
+  const index = useProjectIndex.getState().status;
+  return {
+    project: active ? { name: active.name, path: active.path } : null,
+    layout: {
+      left: { open: layout.left.open, active: layout.left.active, tools: layout.left.order },
+      right: { open: layout.right.open, active: layout.right.active, tools: layout.right.order },
+      bottomOpen: layout.bottomOpen,
+      bottomTab: layout.bottomTab,
+      zen: layout.zen,
+    },
+    tabs: editor.groups.flatMap((group) =>
+      group.tabs.flatMap((tabId) => {
+        const tab = editor.tabs[tabId];
+        if (!tab) return [];
+        return [
+          {
+            id: tab.id,
+            kind: tab.kind,
+            title: tabTitle(tab),
+            dirty: tab.kind === "file" ? Boolean(editor.docs[tab.path]?.dirty) : false,
+            active: group.active === tab.id,
+            group: group.id,
+          },
+        ];
+      }),
+    ),
+    activeGroup: editor.activeGroup,
+    index: index ? { ready: index.ready, count: index.count, truncated: index.truncated } : null,
+    agent: {
+      ready: agents.runtime?.ready ?? false,
+      agent: agents.active.agent,
+      session: agents.active.name,
+      running: Boolean(session?.running),
+      queued: session?.queue.length ?? 0,
+      items: session?.items.length ?? 0,
+      error: session?.error ?? null,
+    },
+    terminals: useTerminals.getState().terminals.length,
+  };
+}
+
+function editorDialogs() {
+  let settings: string | null = null;
+  let docs: string | null = null;
+  for (const tab of Object.values(useEditor.getState().tabs)) {
+    if (!settings && tab.kind === "settings") settings = tab.section;
+    if (!docs && tab.kind === "docs") docs = tab.section;
+  }
+  return { settings, docs };
 }
 
 function schedulePush() {
@@ -208,11 +281,18 @@ async function flush() {
   }
   bridge.pushing = true;
   try {
+    const latest = bridge.latest;
     const snapshot = {
       ready: true,
       title: document.title,
       updatedAt: new Date().toISOString(),
-      workspace: bridge.latest ? workspaceSection(bridge.latest) : null,
+      workspace: latest
+        ? workspaceSection({
+            ...latest,
+            dialogs: { ...latest.dialogs, ...editorDialogs() },
+            workbench: readDevWorkbench(),
+          })
+        : null,
       ui: collectUi(),
       console: bridge.lines.map((line) => ({ ...line })),
     };
@@ -227,10 +307,6 @@ async function flush() {
       current.schedule();
     }
   }
-}
-
-function signatureOf(input: DevWorkspaceInput) {
-  return JSON.stringify(workspaceSection(input));
 }
 
 function workspaceSection(input: DevWorkspaceInput) {

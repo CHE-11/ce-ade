@@ -1,5 +1,6 @@
 import { CircleHelp, Columns2, Copy, FolderSearch, GitCompare, GitGraph, GitPullRequest, Globe, Layers, MessageSquarePlus, Pin, PinOff, Settings, Sparkles, SquareTerminal, X, XCircle } from "lucide-react";
-import { useState, type MouseEvent } from "react";
+import { memo, useState, type MouseEvent } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { TOOL_ICONS } from "../Workbench/tool-icons";
 import { closeTabsGuarded, diffDocumentPath, requestNewFile } from "../../lib/editor-actions";
 import { cn } from "../../lib/cn";
@@ -92,9 +93,22 @@ function addChat(group: Group) {
   requestAnimationFrame(() => show(0));
 }
 
-export function EditorTabs({ group, focused, project, onReveal }: Props) {
+export const EditorTabs = memo(function EditorTabs({ group, focused, project, onReveal }: Props) {
   const tabs = useEditor((state) => state.tabs);
-  const docs = useEditor((state) => state.docs);
+  const docMarks = useEditor(
+    useShallow((state) => {
+      const marks: Record<string, "dirty" | "deleted"> = {};
+      for (const id of group.tabs) {
+        const item = state.tabs[id];
+        const path = item ? tabPath(item, project) : null;
+        if (!path) continue;
+        const doc = state.docs[path];
+        if (doc?.deleted) marks[path] = "deleted";
+        else if (doc?.dirty) marks[path] = "dirty";
+      }
+      return marks;
+    }),
+  );
   const groupCount = useEditor((state) => state.groups.length);
   const agentChanged = useAgents((state) => state.changed);
   const unpinned = (ids: string[]) => ids.filter((id) => !tabs[id]?.pinned);
@@ -125,8 +139,8 @@ export function EditorTabs({ group, focused, project, onReveal }: Props) {
           if (!tab) return null;
           const active = group.active === tabId;
           const path = tabPath(tab, project);
-          const doc = path ? docs[path] : undefined;
-          const dirty = Boolean(doc?.dirty);
+          const mark = path ? docMarks[path] : undefined;
+          const dirty = mark === "dirty";
           const preview = (tab.kind === "file" || tab.kind === "diff") && tab.preview;
           const pinned = Boolean(tab.pinned);
           const byAgent = tab.kind === "file" && Boolean(agentChanged[tab.path]);
@@ -138,7 +152,11 @@ export function EditorTabs({ group, focused, project, onReveal }: Props) {
               aria-selected={active}
               data-tab-id={tabId}
               title={tab.kind === "terminal" ? tab.cwd : (path ?? tabTitle(tab))}
-              onPointerDown={(event) => startTabGesture(event, tabId, tabTitle(tab))}
+              onPointerDown={(event) => {
+                const onButton = event.target instanceof Element && event.target.closest("button");
+                if (event.button === 0 && !onButton) useEditor.getState().activate(tabId, group.id);
+                startTabGesture(event, tabId, tabTitle(tab));
+              }}
               onDragStart={(event) => event.preventDefault()}
               onMouseDown={(event: MouseEvent) => {
                 if (event.button === 1) {
@@ -146,7 +164,6 @@ export function EditorTabs({ group, focused, project, onReveal }: Props) {
                   if (!pinned) void closeTabsGuarded([tabId]);
                 }
               }}
-              onClick={() => useEditor.getState().activate(tabId, group.id)}
               onDoubleClick={() => useEditor.getState().keepOpen(tabId)}
               onContextMenu={(event) => {
                 event.preventDefault();
@@ -166,8 +183,8 @@ export function EditorTabs({ group, focused, project, onReveal }: Props) {
                 className={cn(
                   "truncate",
                   preview && "italic",
-                  (doc?.deleted || tab.kind === "diff") && "text-amber-200/90",
-                  (doc?.deleted || (tab.kind === "terminal" && tab.exited)) && "line-through",
+                  (mark === "deleted" || tab.kind === "diff") && "text-amber-200/90",
+                  (mark === "deleted" || (tab.kind === "terminal" && tab.exited)) && "line-through",
                   tab.kind === "terminal" && tab.exited && "text-zinc-500",
                 )}
               >
@@ -341,11 +358,11 @@ export function EditorTabs({ group, focused, project, onReveal }: Props) {
       ) : null}
     </div>
   );
-}
+});
 
 function Kbd({ text }: { text: string }) {
   return (
-    <span id={`kbd-${text.replace(/\W+/g, "-").toLowerCase()}`} className="text-[10px] text-zinc-500">
+    <span id={`kbd-${text.replace(/\W+/g, "-").toLowerCase()}`} className="text-[0.85em] text-zinc-500">
       {text}
     </span>
   );

@@ -120,6 +120,10 @@ export function saveAppSettings(settings: {
   terminalLineHeight: number;
   statusBarTextSize: number;
   statusBarGroupGap: number;
+  chatTextSize: number;
+  chatLineHeight: number;
+  chatMessageGap: number;
+  chatWidth: number;
   selectedPrompt: number | null;
   prompts: AiPrompts;
 }) {

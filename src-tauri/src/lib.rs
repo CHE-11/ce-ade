@@ -102,6 +102,10 @@ fn save_app_settings(
     terminal_line_height: u32,
     status_bar_text_size: u32,
     status_bar_group_gap: u32,
+    chat_text_size: u32,
+    chat_line_height: u32,
+    chat_message_gap: u32,
+    chat_width: u32,
     selected_prompt: Option<u8>,
     prompts: Vec<String>,
 ) -> Result<app_settings::AppSettings, String> {
@@ -124,6 +128,10 @@ fn save_app_settings(
         terminal_line_height,
         status_bar_text_size,
         status_bar_group_gap,
+        chat_text_size,
+        chat_line_height,
+        chat_message_gap,
+        chat_width,
         selected_prompt,
         prompts,
     )
@@ -1029,7 +1037,6 @@ async fn watch_project(app: tauri::AppHandle, project: String) -> Result<(), Str
 async fn unwatch_project(project: String) -> Result<(), String> {
     blocking(move || {
         watcher::unwatch_project(&project);
-        index::forget_project(Path::new(&project));
         Ok(())
     })
     .await

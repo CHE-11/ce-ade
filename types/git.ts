@@ -702,6 +702,14 @@ export interface AppSettings {
   statusBarTextSize: number;
   /** Space between groups of items on the status bar, in pixels. */
   statusBarGroupGap: number;
+  /** Text size of agent chat messages, in pixels. */
+  chatTextSize: number;
+  /** Agent chat line height as a percent of the font size. 160 is the relaxed spacing. */
+  chatLineHeight: number;
+  /** Space between agent chat messages, in pixels. */
+  chatMessageGap: number;
+  /** Width of the agent chat column, in pixels. */
+  chatWidth: number;
   model: string;
   thinking: ThinkingMode;
   /** Agent that writes commit messages. Empty until one is saved, then the default agent is used. */

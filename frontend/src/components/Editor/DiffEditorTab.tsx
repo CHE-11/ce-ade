@@ -2,12 +2,14 @@ import { useEffect, useRef, useState } from "react";
 import type { editor } from "monaco-editor";
 import { diffDocumentPath } from "../../lib/editor-actions";
 import { loadDocument } from "../../lib/monaco/documents";
+import { watchEditorSize } from "../../lib/monaco/layout";
 import { BASE_EDITOR_OPTIONS, editorOptions } from "../../lib/monaco/options";
 import { monaco, setupMonaco } from "../../lib/monaco/setup";
 import { MONACO_THEME } from "../../lib/monaco/theme";
 import { joinPath } from "../../lib/paths";
 import { useEditor, type DiffTab } from "../../lib/stores/editor";
 import { useSettings } from "../../lib/stores/settings";
+import { useZoomLevel } from "../../lib/zoom";
 import { messageOf } from "../../lib/tree";
 import { headFile, readTextFile } from "../../lib/workbench-client";
 
@@ -34,6 +36,7 @@ export function DiffEditorTab({ project, tab, sideBySide, gitToken }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const settings = useSettings((state) => state.editor);
+  const zoom = useZoomLevel();
   const reveal = useEditor((state) => state.reveal);
 
   useEffect(() => {
@@ -52,7 +55,9 @@ export function DiffEditorTab({ project, tab, sideBySide, gitToken }: Props) {
       hideUnchangedRegions: { enabled: true, contextLineCount: 4, minimumLineCount: 6, revealLineCount: 20 },
     });
     diffRef.current = instance;
+    const stopLayout = watchEditorSize(instance, host);
     return () => {
+      stopLayout();
       const model = instance.getModel();
       instance.setModel(null);
       model?.original.dispose();
@@ -64,8 +69,8 @@ export function DiffEditorTab({ project, tab, sideBySide, gitToken }: Props) {
   }, []);
 
   useEffect(() => {
-    diffRef.current?.updateOptions({ ...editorOptions(settings), renderSideBySide: sideBySide });
-  }, [settings, sideBySide]);
+    diffRef.current?.updateOptions({ ...editorOptions(settings, zoom), renderSideBySide: sideBySide });
+  }, [settings, sideBySide, zoom]);
 
   useEffect(() => {
     const instance = diffRef.current;

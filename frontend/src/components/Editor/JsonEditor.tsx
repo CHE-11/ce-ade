@@ -1,7 +1,9 @@
 import type { editor } from "monaco-editor";
 import { useEffect, useRef } from "react";
 import { cn } from "../../lib/cn";
+import { watchEditorSize } from "../../lib/monaco/layout";
 import { DEFAULT_EDITOR_FONT } from "../../lib/monaco/options";
+import { scaleByZoom, useZoomLevel } from "../../lib/zoom";
 import { monaco, setupMonaco } from "../../lib/monaco/setup";
 import { MONACO_THEME } from "../../lib/monaco/theme";
 
@@ -19,6 +21,7 @@ export function JsonEditor({ id, value, placeholder, disabled = false, height = 
   const hostRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null);
   const onChangeRef = useRef(onChange);
+  const zoom = useZoomLevel();
   onChangeRef.current = onChange;
 
   useEffect(() => {
@@ -29,25 +32,27 @@ export function JsonEditor({ id, value, placeholder, disabled = false, height = 
     const instance = monaco.editor.create(host, {
       model,
       theme: MONACO_THEME,
-      automaticLayout: true,
+      automaticLayout: false,
       minimap: { enabled: false },
       lineNumbers: "off",
       folding: false,
       glyphMargin: false,
-      lineDecorationsWidth: 6,
+      lineDecorationsWidth: scaleByZoom(6),
       scrollBeyondLastLine: false,
       renderLineHighlight: "none",
       overviewRulerLanes: 0,
       fontFamily: DEFAULT_EDITOR_FONT,
-      fontSize: 12,
+      fontSize: scaleByZoom(12),
       tabSize: 2,
-      padding: { top: 6, bottom: 6 },
+      padding: { top: scaleByZoom(6), bottom: scaleByZoom(6) },
       readOnly: disabled,
       placeholder,
     });
     editorRef.current = instance;
+    const stopLayout = watchEditorSize(instance, host);
     const listener = model.onDidChangeContent(() => onChangeRef.current(model.getValue()));
     return () => {
+      stopLayout();
       listener.dispose();
       instance.dispose();
       model.dispose();
@@ -64,6 +69,14 @@ export function JsonEditor({ id, value, placeholder, disabled = false, height = 
   useEffect(() => {
     editorRef.current?.updateOptions({ readOnly: disabled });
   }, [disabled]);
+
+  useEffect(() => {
+    editorRef.current?.updateOptions({
+      fontSize: scaleByZoom(12, zoom),
+      lineDecorationsWidth: scaleByZoom(6, zoom),
+      padding: { top: scaleByZoom(6, zoom), bottom: scaleByZoom(6, zoom) },
+    });
+  }, [zoom]);
 
   return <div id={id} ref={hostRef} style={{ height }} className={cn("overflow-hidden rounded-md border border-zinc-700 bg-zinc-950 focus-within:border-sky-500", disabled && "opacity-50")} />;
 }

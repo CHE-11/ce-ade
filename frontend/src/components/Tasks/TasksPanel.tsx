@@ -126,11 +126,6 @@ function TaskRow({ project, task, slug, runs, activeTerminal, byName, slugByName
               </span>
             ) : null}
           </span>
-          {task.detail || summary ? (
-            <span id={`task-detail-${slug}`} className="truncate text-[10px] text-zinc-500">
-              {task.detail || summary}
-            </span>
-          ) : null}
         </span>
         {failure ? (
           <span id={`task-exit-${slug}`} className="shrink-0 text-[10px] text-red-400 tabular-nums">
@@ -158,14 +153,19 @@ function TaskRow({ project, task, slug, runs, activeTerminal, byName, slugByName
             const depSlug = `${slug}-${slugByName.get(name) ?? "task"}`;
             const depRun = runs[taskRunKey(project, name)];
             const depRunning = Boolean(depRun?.running);
+            const depActive = Boolean(depRun?.terminalKey) && depRun?.terminalKey === activeTerminal;
             const depFailure = runFailure(depRun);
+            const depCompound = (dependency?.dependsOn.length ?? 0) > 0;
             return (
               <li
                 id={`task-dep-${depSlug}`}
                 key={name}
                 title={dependency?.command || name}
                 onClick={() => useTasks.getState().show(project, name)}
-                className="flex cursor-pointer items-center gap-1.5 py-0.5 pr-3 pl-2 text-[11px] text-zinc-400 hover:bg-zinc-900/70 hover:text-zinc-200"
+                className={cn(
+                  "flex cursor-pointer items-center gap-1.5 py-0.5 pr-3 pl-2 text-[0.6875rem]",
+                  depActive ? "bg-zinc-900 text-zinc-100" : "text-zinc-400 hover:bg-zinc-900/70 hover:text-zinc-200",
+                )}
               >
                 {task.dependsOrder === "sequence" ? (
                   <span id={`task-dep-step-${depSlug}`} className="w-3 shrink-0 text-right text-[10px] text-zinc-600 tabular-nums">
@@ -185,6 +185,19 @@ function TaskRow({ project, task, slug, runs, activeTerminal, byName, slugByName
                     {depFailure}
                   </span>
                 ) : null}
+                <button
+                  id={`task-dep-run-${depSlug}`}
+                  type="button"
+                  title={depRunning ? "Stop" : depCompound ? "Run with its dependencies" : "Run in terminal"}
+                  aria-label={depRunning ? `Stop ${name}` : `Run ${name}`}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onRunOrStop(name, depRun);
+                  }}
+                  className="flex size-5 shrink-0 items-center justify-center rounded text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                >
+                  {depRunning ? <Square id={`task-dep-stop-icon-${depSlug}`} size={11} /> : <Play id={`task-dep-play-icon-${depSlug}`} size={11} />}
+                </button>
               </li>
             );
           })}

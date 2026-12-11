@@ -1,11 +1,10 @@
 import { ArrowDown, ArrowUp, Braces, Database, GitBranch, Loader2, Minus, Plus, Sparkles, TriangleAlert } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
-import type { IndexStatus } from "../../../../types/workbench";
 import { cn } from "../../lib/cn";
 import { appVersion } from "../../lib/git-client";
-import { indexingLabel } from "../../lib/stores/project-index";
+import { indexingLabel, useProjectIndex } from "../../lib/stores/project-index";
 import { activeTabOf, useEditor } from "../../lib/stores/editor";
-import { useActiveSession, useAgents } from "../../lib/stores/agents";
+import { sessionKey, useAgents } from "../../lib/stores/agents";
 import { lspKey, useLsp } from "../../lib/stores/lsp";
 import { useSettings } from "../../lib/stores/settings";
 import { useFontZoom } from "../../lib/zoom";
@@ -17,7 +16,6 @@ type Props = {
   workspace: Workspace;
   ui: GitUi;
   updates: AppUpdates;
-  index: IndexStatus | null;
   hasProject: boolean;
   allProjects: boolean;
   onFocusAgent: () => void;
@@ -55,7 +53,19 @@ function Item({ id, title, onClick, children, className }: { id: string; title?:
   );
 }
 
-export function WorkbenchStatusBar({ workspace, ui, updates, index, hasProject, allProjects, onFocusAgent }: Props) {
+function CursorPosition() {
+  const cursor = useEditor((state) => state.cursor);
+  if (!cursor) return null;
+  return (
+    <Item id="status-cursor" title="Go to line (Ctrl+G)">
+      Ln {cursor.line}, Col {cursor.column}
+      {cursor.selected > 0 ? ` (${cursor.selected} selected)` : ""}
+    </Item>
+  );
+}
+
+export function WorkbenchStatusBar({ workspace, ui, updates, hasProject, allProjects, onFocusAgent }: Props) {
+  const index = useProjectIndex((state) => state.status);
   const zoom = useFontZoom();
   const [version, setVersion] = useState<string | null>(null);
   const tab = useEditor((state) => activeTabOf(state));
@@ -63,12 +73,11 @@ export function WorkbenchStatusBar({ workspace, ui, updates, index, hasProject, 
     const active = activeTabOf(state);
     return active?.kind === "file" ? state.docs[active.path] : undefined;
   });
-  const cursor = useEditor((state) => state.cursor);
   const project = useEditor((state) => state.project);
   const editorSettings = useSettings((state) => state.editor);
   const runtime = useAgents((state) => state.runtime);
   const activeAgent = useAgents((state) => state.active);
-  const session = useActiveSession();
+  const agentRunning = useAgents((state) => Boolean(state.states[sessionKey(state.active.agent, state.active.name)]?.running));
   const status = workspace.activeStatus;
 
   useEffect(() => {
@@ -153,11 +162,11 @@ export function WorkbenchStatusBar({ workspace, ui, updates, index, hasProject, 
               id="status-agent"
               title={runtime?.ready ? `acpx ${runtime.acpxVersion ?? ""}${runtime.viaNpx ? " (through npx)" : ""}` : (runtime?.message ?? "Checking acpx…")}
               onClick={onFocusAgent}
-              className={runtime && !runtime.ready ? "text-amber-300" : session?.running ? "text-violet-300" : undefined}
+              className={runtime && !runtime.ready ? "text-amber-300" : agentRunning ? "text-violet-300" : undefined}
             >
-              <Sparkles id="status-agent-icon" className={session?.running ? "size-[1em] agent-pulse" : "size-[1em]"} />
+              <Sparkles id="status-agent-icon" className={agentRunning ? "size-[1em] agent-pulse" : "size-[1em]"} />
               <span id="status-agent-label">
-                {runtime && !runtime.ready ? "acpx not found" : `${activeAgent.agent} · ${activeAgent.name}${session?.running ? " · working" : ""}`}
+                {runtime && !runtime.ready ? "acpx not found" : `${activeAgent.agent} · ${activeAgent.name}${agentRunning ? " · working" : ""}`}
               </span>
             </Item>
           </Group>
@@ -167,12 +176,7 @@ export function WorkbenchStatusBar({ workspace, ui, updates, index, hasProject, 
       <div id="status-right" className="flex shrink-0 items-stretch gap-[var(--status-bar-group-gap)]">
         {showDoc ? (
           <Group id="status-group-editor">
-            {cursor ? (
-              <Item id="status-cursor" title="Go to line (Ctrl+G)">
-                Ln {cursor.line}, Col {cursor.column}
-                {cursor.selected > 0 ? ` (${cursor.selected} selected)` : ""}
-              </Item>
-            ) : null}
+            <CursorPosition />
             <Item id="status-indent">{editorSettings.insertSpaces ? `Spaces: ${editorSettings.tabSize}` : `Tab size: ${editorSettings.tabSize}`}</Item>
             <Item id="status-encoding">{ENCODING_LABELS[doc.encoding] ?? doc.encoding}</Item>
             <Item id="status-eol">{doc.eol === "crlf" ? "CRLF" : "LF"}</Item>

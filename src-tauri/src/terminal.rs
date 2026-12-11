@@ -17,10 +17,14 @@ const MAX_SESSIONS: usize = 32;
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 struct Session {
-    writer: Box<dyn Write + Send>,
-    master: Box<dyn MasterPty + Send>,
-    child: Box<dyn Child + Send + Sync>,
+    writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
+    child: Arc<Mutex<Box<dyn Child + Send + Sync>>>,
     alive: Arc<AtomicBool>,
+}
+
+fn session_lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 #[derive(Clone, Serialize)]
@@ -181,12 +185,14 @@ fn shell_command(cwd: &Path, shell: &str, run: Option<&str>) -> Result<CommandBu
     Ok(command)
 }
 
-fn shutdown(mut session: Session) {
+fn shutdown(session: Session) {
     session.alive.store(false, Ordering::SeqCst);
-    if let Some(pid) = session.child.process_id() {
+    let mut child = session_lock(&session.child);
+    if let Some(pid) = child.process_id() {
         kill_tree(pid);
     }
-    let _ = session.child.kill();
+    let _ = child.kill();
+    drop(child);
     drop(session.writer);
     drop(session.master);
 }
@@ -246,15 +252,15 @@ fn spawn_reader(app: AppHandle, id: u64, alive: Arc<AtomicBool>, mut reader: Box
 
 /// The output can end a moment before the process does, so this polls briefly without holding the lock.
 fn exit_code(id: u64) -> Option<i32> {
+    let child = {
+        let sessions = lock();
+        Arc::clone(&sessions.get(&id)?.child)
+    };
     for _ in 0..40 {
-        {
-            let mut sessions = lock();
-            let session = sessions.get_mut(&id)?;
-            match session.child.try_wait() {
-                Ok(Some(status)) => return Some(status.exit_code() as i32),
-                Ok(None) => {}
-                Err(_) => return None,
-            }
+        match session_lock(&child).try_wait() {
+            Ok(Some(status)) => return Some(status.exit_code() as i32),
+            Ok(None) => {}
+            Err(_) => return None,
         }
         thread::sleep(std::time::Duration::from_millis(50));
     }
@@ -322,9 +328,9 @@ pub fn open_session(
     lock().insert(
         id,
         Session {
-            writer,
-            master: pair.master,
-            child,
+            writer: Arc::new(Mutex::new(writer)),
+            master: Arc::new(Mutex::new(pair.master)),
+            child: Arc::new(Mutex::new(child)),
             alive,
         },
     );
@@ -332,21 +338,26 @@ pub fn open_session(
 }
 
 pub fn write_session(id: u64, data: &str) -> Result<(), String> {
-    let mut sessions = lock();
-    let session = sessions.get_mut(&id).ok_or("That terminal is closed.")?;
-    session
-        .writer
+    let writer = {
+        let sessions = lock();
+        let session = sessions.get(&id).ok_or("That terminal is closed.")?;
+        Arc::clone(&session.writer)
+    };
+    let mut sink = session_lock(&writer);
+    sink
         .write_all(data.as_bytes())
-        .and_then(|()| session.writer.flush())
+        .and_then(|()| sink.flush())
         .map_err(|error| format!("Could not write to the terminal: {error}"))
 }
 
 pub fn resize_session(id: u64, rows: u16, cols: u16) -> Result<(), String> {
-    let sessions = lock();
-    let session = sessions.get(&id).ok_or("That terminal is closed.")?;
-    session
-        .master
-        .resize(pty_size(rows, cols))
+    let master = {
+        let sessions = lock();
+        let session = sessions.get(&id).ok_or("That terminal is closed.")?;
+        Arc::clone(&session.master)
+    };
+    let pty = session_lock(&master);
+    pty.resize(pty_size(rows, cols))
         .map_err(|error| format!("Could not resize the terminal: {error}"))
 }
 

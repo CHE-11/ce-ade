@@ -1,3 +1,5 @@
+import { scaledPx, subscribeZoom } from "./zoom";
+
 export const STATUS_BAR_METRICS_KEY = "ce-ade.status-bar-metrics";
 
 export const DEFAULT_STATUS_BAR_TEXT_SIZE = 11;
@@ -17,6 +19,14 @@ export const DEFAULT_STATUS_BAR_METRICS: StatusBarMetrics = {
   textSize: DEFAULT_STATUS_BAR_TEXT_SIZE,
   groupGap: DEFAULT_STATUS_BAR_GROUP_GAP,
 };
+
+let applied: StatusBarMetrics = { ...DEFAULT_STATUS_BAR_METRICS };
+
+function paintStatusBarMetrics(metrics: StatusBarMetrics, zoom?: number) {
+  const root = document.documentElement;
+  root.style.setProperty("--status-bar-text-size", scaledPx(metrics.textSize, zoom));
+  root.style.setProperty("--status-bar-group-gap", scaledPx(metrics.groupGap, zoom));
+}
 
 function clampMetric(value: unknown, min: number, max: number, fallback: number) {
   const number = typeof value === "number" ? value : Number(value);
@@ -47,11 +57,14 @@ export function readStatusBarMetrics(): StatusBarMetrics {
 
 export function applyStatusBarMetrics(metrics: Partial<StatusBarMetrics> | null | undefined) {
   const next = statusBarMetricsFrom(metrics);
-  const root = document.documentElement;
-  root.style.setProperty("--status-bar-text-size", `${next.textSize}px`);
-  root.style.setProperty("--status-bar-group-gap", `${next.groupGap}px`);
+  applied = next;
+  paintStatusBarMetrics(next);
   return next;
 }
+
+applied = readStatusBarMetrics();
+paintStatusBarMetrics(applied);
+subscribeZoom((zoom) => paintStatusBarMetrics(applied, zoom));
 
 export function publishStatusBarMetrics(metrics: Partial<StatusBarMetrics> | null | undefined) {
   const next = applyStatusBarMetrics(metrics);

@@ -64,7 +64,7 @@ type Props = { id: string; source: string; project: string | null };
 
 export const AgentMarkdown = memo(function AgentMarkdown({ id, source, project }: Props) {
   return (
-    <div id={id} className="agent-markdown text-[13px] leading-relaxed wrap-break-word text-zinc-200">
+    <div id={id} className="agent-markdown wrap-break-word text-zinc-200" style={{ fontSize: "var(--chat-text-size)", lineHeight: "var(--chat-line-height)" }}>
       <Markdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeSanitize]} components={buildComponents(id, project)}>
         {source}
       </Markdown>

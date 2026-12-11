@@ -3,7 +3,8 @@ import type { LineEnding, TextEncoding } from "../../../../types/workbench";
 import { BROWSER_TAB_LIMIT, browserAddress, newBrowserKey } from "../browser-address";
 import { fileName, projectKey, sameProject } from "../paths";
 import { isToolId, TOOL_LABELS, type ToolId } from "./layout";
-import { readState, writeState } from "../workspace-state";
+import { dropViewState, moveViewState } from "../monaco/view-state";
+import { beforeWorkspaceFlush, readState, writeState } from "../workspace-state";
 
 /** Pinned tabs sit first in their group and survive Close Others, Close All, and Ctrl+W. */
 type TabBase = { id: string; pinned?: boolean };
@@ -20,7 +21,7 @@ export type DiffTab = TabBase & {
 export type GraphTab = TabBase & { kind: "graph"; repo: string };
 export type PrsTab = TabBase & { kind: "prs"; repo: string; focus: number | null; nonce: number };
 export type StashTab = TabBase & { kind: "stash"; repo: string; stashId: string; label: string; path: string | null };
-export type SettingsSection = "app" | "appearance" | "editor" | "shortcuts" | "agents" | "mcp" | "git";
+export type SettingsSection = "app" | "appearance" | "editor" | "agents" | "mcp" | "git";
 export type SettingsEditorTab = TabBase & { kind: "settings"; section: SettingsSection };
 export type DocsSection = "home";
 export type DocsEditorTab = TabBase & { kind: "docs"; section: DocsSection };
@@ -440,7 +441,7 @@ function isSavedTab(value: unknown): value is TabDraft {
     case "stash":
       return typeof tab.repo === "string" && typeof tab.stashId === "string";
     case "settings":
-      return tab.section === "app" || tab.section === "appearance" || tab.section === "editor" || tab.section === "shortcuts" || tab.section === "agents" || tab.section === "mcp" || tab.section === "git";
+      return tab.section === "app" || tab.section === "appearance" || tab.section === "editor" || tab.section === "agents" || tab.section === "mcp" || tab.section === "git";
     case "docs":
       return true;
     case "agent":
@@ -481,6 +482,7 @@ function restore(project: string) {
     for (const rawItem of Array.isArray(raw.tabs) ? raw.tabs : []) {
       const kind = rawItem && typeof rawItem === "object" ? (rawItem as { kind?: string }).kind : undefined;
       const section = kind === "settings" ? (rawItem as { section?: string }).section : undefined;
+      if (section === "shortcuts") continue;
       const item =
         section === "ai" ? { ...(rawItem as object), section: "git" } : section === "ignore" ? { ...(rawItem as object), section: "app" } : rawItem;
       if (!isSavedTab(item)) continue;
@@ -524,6 +526,8 @@ function restore(project: string) {
   return { tabs, groups: collapsed.groups, tree: collapsed.tree, activeGroup: collapsed.activeGroup, recent };
 }
 
+let persistTimer = 0;
+
 function persist(state: Pick<EditorStore, "project" | "tabs" | "groups" | "tree" | "activeGroup" | "recent">) {
   if (!state.project) return;
   const saved: Saved = {
@@ -541,6 +545,23 @@ function persist(state: Pick<EditorStore, "project" | "tabs" | "groups" | "tree"
   };
   writeState(stateKey(state.project), saved);
 }
+
+function schedulePersist() {
+  if (persistTimer) window.clearTimeout(persistTimer);
+  persistTimer = window.setTimeout(() => {
+    persistTimer = 0;
+    persist(useEditor.getState());
+  }, 400);
+}
+
+function flushEditorState() {
+  if (!persistTimer) return;
+  window.clearTimeout(persistTimer);
+  persistTimer = 0;
+  persist(useEditor.getState());
+}
+
+beforeWorkspaceFlush(flushEditorState);
 
 function newViewKey() {
   const bytes = new Uint8Array(8);
@@ -578,7 +599,7 @@ function unboundAgents(tabs: Record<string, Tab>) {
 export const useEditor = create<EditorStore>((set, get) => {
   const commit = (patch: Partial<EditorStore>) => {
     set(patch);
-    persist(get());
+    schedulePersist();
   };
 
   const groupOf = (tabId: string) => get().groups.find((group) => group.tabs.includes(tabId)) ?? null;
@@ -711,6 +732,7 @@ export const useEditor = create<EditorStore>((set, get) => {
       return true;
     }
     const movedId = `${tabIdentity(tab)}@${target.id}`;
+    moveViewState(tabId, movedId);
     const tabs = { ...state.tabs };
     delete tabs[tabId];
     tabs[movedId] = { ...tab, id: movedId };
@@ -902,6 +924,7 @@ export const useEditor = create<EditorStore>((set, get) => {
       const tabs = { ...state.tabs };
       delete tabs[tabId];
       tabs[newId] = { ...tab, id: newId, agent, session };
+      moveViewState(tabId, newId);
       commit({
         tabs,
         groups: state.groups.map((item) =>
@@ -913,10 +936,12 @@ export const useEditor = create<EditorStore>((set, get) => {
       });
     },
     activate: (tabId, groupId) => {
-      const group = groupId ? get().groups.find((item) => item.id === groupId) : groupOf(tabId);
+      const state = get();
+      const group = groupId ? state.groups.find((item) => item.id === groupId) : groupOf(tabId);
       if (!group || !group.tabs.includes(tabId)) return;
-      const tab = get().tabs[tabId];
-      let recent = get().recent;
+      if (group.active === tabId && state.activeGroup === group.id) return;
+      const tab = state.tabs[tabId];
+      let recent = state.recent;
       if (tab?.kind === "file") {
         recent = [tab.path, ...recent.filter((path) => path !== tab.path)].slice(0, RECENT_LIMIT);
       }
@@ -948,6 +973,7 @@ export const useEditor = create<EditorStore>((set, get) => {
       commit({ tabs, groups: state.groups.map((item) => (item.id === group.id ? { ...item, tabs: others } : item)) });
     },
     closeTabs: (tabIds) => {
+      for (const id of tabIds) dropViewState(id);
       const state = get();
       commit(withoutTabs(state.tabs, state.groups, state.tree, state.activeGroup, new Set(tabIds)));
     },
@@ -1066,6 +1092,7 @@ export const useEditor = create<EditorStore>((set, get) => {
           const newId = `${tabIdentity({ ...tab, path: next })}@${group}`;
           tabs[newId] = { ...tab, id: newId, path: next };
           rename.set(id, newId);
+          moveViewState(id, newId);
         } else {
           tabs[id] = tab;
         }
@@ -1083,7 +1110,16 @@ export const useEditor = create<EditorStore>((set, get) => {
       const recent = state.recent.map((path) => moved(path) ?? path);
       commit({ tabs, groups, docs, recent });
     },
-    setCursor: (cursor) => set({ cursor }),
+    setCursor: (cursor) => {
+      const current = get().cursor;
+      if (!cursor || !current) {
+        if (current === cursor) return;
+        set({ cursor });
+        return;
+      }
+      if (current.line === cursor.line && current.column === cursor.column && current.selected === cursor.selected) return;
+      set({ cursor });
+    },
     consumeReveal: (nonce) => {
       if (get().reveal?.nonce === nonce) set({ reveal: null });
     },

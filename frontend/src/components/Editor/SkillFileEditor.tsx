@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import type { editor } from "monaco-editor";
 import { cn } from "../../lib/cn";
+import { watchEditorSize } from "../../lib/monaco/layout";
 import { BASE_EDITOR_OPTIONS, editorOptions } from "../../lib/monaco/options";
 import { monaco, setupMonaco } from "../../lib/monaco/setup";
 import { MONACO_THEME } from "../../lib/monaco/theme";
 import { joinPath } from "../../lib/paths";
 import type { SkillEditorTab } from "../../lib/stores/editor";
 import { useSettings } from "../../lib/stores/settings";
+import { useZoomLevel } from "../../lib/zoom";
 import { useSkills } from "../../lib/stores/skills";
 import { domId, messageOf } from "../../lib/tree";
 import { readTextFile, writeTextFile } from "../../lib/workbench-client";
@@ -36,6 +38,7 @@ export function SkillFileEditor({ tab, focused }: { tab: SkillEditorTab; focused
   const timer = useRef<number | null>(null);
   const [file, setFileState] = useState<FileState>(START);
   const settings = useSettings((state) => state.editor);
+  const zoom = useZoomLevel();
 
   const setFile = (patch: Partial<FileState>) => {
     fileRef.current = { ...fileRef.current, ...patch };
@@ -106,6 +109,7 @@ export function SkillFileEditor({ tab, focused }: { tab: SkillEditorTab; focused
       theme: MONACO_THEME,
     });
     editorRef.current = instance;
+    const stopLayout = watchEditorSize(instance, host);
     instance.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => void saveRef.current());
     const blur = instance.onDidBlurEditorText(() => {
       if (useSettings.getState().editor.autoSave === "onFocusChange") void saveRef.current();
@@ -127,6 +131,7 @@ export function SkillFileEditor({ tab, focused }: { tab: SkillEditorTab; focused
       });
     });
     return () => {
+      stopLayout();
       if (timer.current !== null) window.clearTimeout(timer.current);
       timer.current = null;
       if (fileRef.current.dirty) void saveRef.current();
@@ -142,8 +147,8 @@ export function SkillFileEditor({ tab, focused }: { tab: SkillEditorTab; focused
   }, [tab.root, tab.path]);
 
   useEffect(() => {
-    editorRef.current?.updateOptions(editorOptions(settings));
-  }, [settings]);
+    editorRef.current?.updateOptions(editorOptions(settings, zoom));
+  }, [settings, zoom]);
 
   useEffect(() => {
     if (focused && file.status === "ready") editorRef.current?.focus();

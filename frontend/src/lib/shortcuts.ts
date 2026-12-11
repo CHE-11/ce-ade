@@ -37,7 +37,7 @@ const SPECIAL_KEYS = new Set([
 
 const MODIFIERS = new Set(["Mod", "Ctrl", "Alt", "Shift"]);
 
-/** Commands the Shortcuts settings tab can show and change. */
+/** Commands the Keyboard Shortcuts panel can show and change. */
 export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
   { id: "new-file", label: "New file", group: "File", binding: "Mod+Shift+N" },
   { id: "new-folder", label: "New folder", group: "File", binding: "" },
@@ -70,6 +70,7 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
   { id: "show-skills", label: "Show Skills", group: "View", binding: "" },
   { id: "show-history", label: "Show Agent History", group: "View", binding: "" },
   { id: "show-acpx-test", label: "Show ACPX Test", group: "View", binding: "" },
+  { id: "settings-shortcuts", label: "Keyboard shortcuts", group: "View", binding: "" },
   { id: "show-activity", label: "Show activity log", group: "View", binding: "" },
   { id: "reveal-active", label: "Reveal active file in Explorer", group: "View", binding: "" },
 
@@ -123,7 +124,6 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
   { id: "settings", label: "Open settings", group: "Settings", binding: "Mod+Comma" },
   { id: "settings-appearance", label: "Appearance settings", group: "Settings", binding: "" },
   { id: "settings-editor", label: "Editor settings", group: "Settings", binding: "" },
-  { id: "settings-shortcuts", label: "Keyboard shortcuts", group: "Settings", binding: "" },
   { id: "settings-agents", label: "Agent settings", group: "Settings", binding: "" },
   { id: "settings-mcp", label: "MCP settings", group: "Settings", binding: "" },
   { id: "settings-git", label: "Git settings", group: "Settings", binding: "" },

@@ -8,6 +8,12 @@ let state: State = {};
 let loading: Promise<State> | null = null;
 let timer: number | null = null;
 let saving: Promise<void> = Promise.resolve();
+let beforeFlush: (() => void) | null = null;
+
+/** Runs once, immediately before a pending workspace save is written. */
+export function beforeWorkspaceFlush(fn: () => void) {
+  beforeFlush = fn;
+}
 
 /** Loads `~/.ce-ade/state/workspace-state.json` once. Later calls share the same result. */
 export function loadWorkspaceState() {
@@ -44,6 +50,7 @@ export function writeState(key: string, value: unknown) {
 }
 
 export function flushWorkspaceState() {
+  beforeFlush?.();
   if (timer !== null) {
     window.clearTimeout(timer);
     flush();

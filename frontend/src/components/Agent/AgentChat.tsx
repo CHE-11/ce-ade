@@ -204,7 +204,7 @@ export function AgentChat({ project, agent, sessionName, focusNonce, scope = "",
         </HeaderButton>
       </header>
 
-      <div id={sid("agent-body")} className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col">
+      <div id={sid("agent-body")} className="mx-auto flex min-h-0 w-full max-w-full flex-1 flex-col" style={{ maxWidth: "min(100%, var(--chat-width))" }}>
         {!project ? (
           <p id={sid("agent-no-project")} className="m-auto px-6 text-center text-xs text-zinc-500">
             Open a project to talk to an agent. Sessions are kept per project folder.

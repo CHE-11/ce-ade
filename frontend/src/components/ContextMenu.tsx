@@ -11,8 +11,17 @@ import { cn } from "../lib/cn";
 
 export const contextMenuPanelClass = "min-w-48 rounded-md border border-zinc-700 bg-zinc-900 py-0.5 shadow-2xl";
 
+/** Row height, padding, and text size follow the file explorer settings, which the app text size already scales. */
+const itemStyle = {
+  minHeight: "var(--explorer-row-height)",
+  paddingInline: "var(--explorer-padding)",
+  fontSize: "var(--explorer-text-size)",
+  lineHeight: 1.25,
+  gap: "0.75em",
+} as const;
+
 const itemClass =
-  "flex h-6 w-full items-center justify-between gap-2 whitespace-nowrap px-2 text-left text-xs leading-4 text-zinc-100 hover:bg-zinc-800 focus-visible:bg-zinc-800 focus-visible:outline-none disabled:opacity-40 disabled:hover:bg-transparent";
+  "flex w-full items-center justify-between whitespace-nowrap text-left text-zinc-100 hover:bg-zinc-800 focus-visible:bg-zinc-800 focus-visible:outline-none disabled:opacity-40 disabled:hover:bg-transparent [&_svg]:size-[1.1em]";
 
 type ContextMenuProps = {
   id: string;
@@ -154,14 +163,15 @@ export function ContextMenuItem({
       aria-haspopup={hasPopup ? "menu" : undefined}
       aria-expanded={hasPopup ? Boolean(expanded) : undefined}
       className={cn(itemClass, danger && "text-red-300 hover:bg-red-950/70 focus-visible:bg-red-950/70")}
+      style={itemStyle}
       disabled={disabled}
       onClick={onClick}
     >
-      <span id={`${id}-content`} className="flex min-w-0 items-center gap-1.5">
+      <span id={`${id}-content`} className="flex min-w-0 items-center gap-[0.4em]">
         <span
           id={`${id}-icon`}
           className={cn(
-            "inline-flex size-3.5 shrink-0 items-center justify-center [&_svg]:size-3.5",
+            "inline-flex size-[1.1em] shrink-0 items-center justify-center",
             danger ? "text-current" : "text-zinc-400",
           )}
         >

@@ -127,6 +127,24 @@ function tabLocations(projectPath: string, tab: Tab) {
   }
 }
 
+/** Saved work. A live terminal is still running, and a pinned tab stays put. */
+function tabIsFinished(projectPath: string, tab: Tab, dirty: ReadonlySet<string>, live: boolean) {
+  if (tab.pinned) return false;
+  if (tab.kind === "terminal") return tab.exited;
+  if (!live) return true;
+  if (tab.kind === "file") return !dirty.has(tab.path);
+  if (tab.kind === "diff") {
+    const path = diffDocumentPath(tab, projectPath);
+    return !path || !dirty.has(path);
+  }
+  return true;
+}
+
+/** A chat is finished when it is not running and does not need attention. */
+function chatIsFinished(status: AgentActivity | null) {
+  return !status || status.kind === "done" || status.kind === "cancelled" || status.kind === "idle";
+}
+
 function tabOpenIcon(tab: Tab) {
   const id = domId("project-tab-menu-open-glyph", tab.id);
   switch (tab.kind) {
@@ -210,6 +228,12 @@ export function ProjectsTree({ onAddProject }: Props) {
   const renamingRef = useRef<{ key: string; value: string } | null>(null);
   const renameArmed = useRef(false);
   const editorProject = useEditor((state) => state.project);
+  const dirtyPaths = useEditor((state) =>
+    Object.values(state.docs)
+      .filter((doc) => doc.dirty)
+      .map((doc) => doc.path)
+      .join("\0"),
+  );
   const tabStamp = useEditor((state) => state.groups.map((group) => group.tabs.join("\0")).join("|"));
   const savedRevision = useEditor((state) => state.savedRevision);
   const focusedKey = useEditor((state) => {
@@ -729,9 +753,19 @@ export function ProjectsTree({ onAddProject }: Props) {
         const tab = menu.tab;
         const tabKey = `${project.id}:${tab.id}`;
         const places = tabLocations(project.path, tab);
-        const others = (tabsByProject.get(project.id) ?? []).filter((item) => item.id !== tab.id && !item.pinned);
-        const canPin = Boolean(editorProject && sameProject(editorProject, project.path) && useEditor.getState().tabs[tab.id]);
+        const tabs = tabsByProject.get(project.id) ?? [];
+        const index = tabs.findIndex((item) => item.id === tab.id);
+        const above = tabs.slice(0, Math.max(0, index)).filter((item) => !item.pinned);
+        const below = (index < 0 ? [] : tabs.slice(index + 1)).filter((item) => !item.pinned);
+        const live = Boolean(editorProject && sameProject(editorProject, project.path));
+        const dirty = new Set(dirtyPaths ? dirtyPaths.split("\0") : []);
+        const finished = tabs.filter((item) => tabIsFinished(project.path, item, dirty, live));
+        const canPin = Boolean(live && useEditor.getState().tabs[tab.id]);
         const hasPath = Boolean(places.copy || places.relative || places.reveal);
+        const closeListed = (targets: Tab[]) => {
+          close();
+          void closeProjectTabs(project.path, targets);
+        };
         return (
           <ContextMenu id={domId("project-tab-menu", tabKey)} label={tabTitle(tab)} x={menu.x} y={menu.y} scrollParentId="projects-list" onClose={close}>
             <ContextMenuItem
@@ -747,21 +781,48 @@ export function ProjectsTree({ onAddProject }: Props) {
               id={domId("project-tab-menu-close", tabKey)}
               icon={<X />}
               label="Close"
+              onClick={() => closeListed([tab])}
+            />
+            <ContextMenuItem
+              id={domId("project-tab-menu-close-above", tabKey)}
+              icon={<XCircle />}
+              label="Close above"
+              disabled={above.length === 0}
               onClick={() => {
-                close();
-                void closeProjectTabs(project.path, [tab]);
+                const current = listedTabs(project.path);
+                const at = current.findIndex((item) => item.id === tab.id);
+                closeListed(current.slice(0, Math.max(0, at)).filter((item) => !item.pinned));
+              }}
+            />
+            <ContextMenuItem
+              id={domId("project-tab-menu-close-below", tabKey)}
+              icon={<XCircle />}
+              label="Close below"
+              disabled={below.length === 0}
+              onClick={() => {
+                const current = listedTabs(project.path);
+                const at = current.findIndex((item) => item.id === tab.id);
+                closeListed((at < 0 ? [] : current.slice(at + 1)).filter((item) => !item.pinned));
+              }}
+            />
+            <ContextMenuItem
+              id={domId("project-tab-menu-close-finished", tabKey)}
+              icon={<XCircle />}
+              label="Close finished"
+              disabled={finished.length === 0}
+              onClick={() => {
+                const state = useEditor.getState();
+                const liveNow = Boolean(state.project && sameProject(state.project, project.path));
+                const dirtyNow = new Set(Object.values(state.docs).filter((doc) => doc.dirty).map((doc) => doc.path));
+                closeListed(listedTabs(project.path).filter((item) => tabIsFinished(project.path, item, dirtyNow, liveNow)));
               }}
             />
             <ContextMenuItem
               id={domId("project-tab-menu-close-others", tabKey)}
               icon={<XCircle />}
               label="Close other tabs"
-              disabled={others.length === 0}
-              onClick={() => {
-                close();
-                const rest = listedTabs(project.path).filter((item) => item.id !== tab.id && !item.pinned);
-                void closeProjectTabs(project.path, rest);
-              }}
+              disabled={above.length + below.length === 0}
+              onClick={() => closeListed(listedTabs(project.path).filter((item) => item.id !== tab.id && !item.pinned))}
             />
             {canPin ? (
               <>
@@ -867,6 +928,15 @@ export function ProjectsTree({ onAddProject }: Props) {
         const chatKey = `${project.id}:${agentName}:${session.name}`;
         const status = statusFor(project.path, agentName, session.name);
         const busy = Boolean(stopping[activityKey(project.path, agentName, session.name)]);
+        const sessions = chats[projectKey(project.path)]?.agents.find((item) => item.name === agentName)?.sessions ?? [];
+        const index = sessions.findIndex((item) => item.name === session.name);
+        const above = index < 0 ? [] : sessions.slice(0, index);
+        const below = index < 0 ? [] : sessions.slice(index + 1);
+        const finished = sessions.filter((item) => chatIsFinished(statusFor(project.path, agentName, item.name)));
+        const closeListed = (targets: AgentSession[]) => {
+          close();
+          dropChats(project, agentName, targets.map((item) => item.name));
+        };
         return (
           <ContextMenu id={domId("project-chat-menu", chatKey)} label={chatLabel(session)} x={menu.x} y={menu.y} scrollParentId="projects-list" onClose={close}>
             <ContextMenuItem
@@ -901,14 +971,31 @@ export function ProjectsTree({ onAddProject }: Props) {
               />
             ) : null}
             <ContextMenuItem
-              id={domId("project-chat-menu-delete", chatKey)}
-              icon={<Trash2 />}
-              label="Delete"
-              danger
-              onClick={() => {
-                close();
-                removeChat(project, agentName, session);
-              }}
+              id={domId("project-chat-menu-close", chatKey)}
+              icon={<X />}
+              label="Close"
+              onClick={() => closeListed([session])}
+            />
+            <ContextMenuItem
+              id={domId("project-chat-menu-close-above", chatKey)}
+              icon={<XCircle />}
+              label="Close above"
+              disabled={above.length === 0}
+              onClick={() => closeListed(above)}
+            />
+            <ContextMenuItem
+              id={domId("project-chat-menu-close-below", chatKey)}
+              icon={<XCircle />}
+              label="Close below"
+              disabled={below.length === 0}
+              onClick={() => closeListed(below)}
+            />
+            <ContextMenuItem
+              id={domId("project-chat-menu-close-finished", chatKey)}
+              icon={<XCircle />}
+              label="Close finished"
+              disabled={finished.length === 0}
+              onClick={() => closeListed(finished)}
             />
           </ContextMenu>
         );
@@ -1312,8 +1399,8 @@ export function ProjectsTree({ onAddProject }: Props) {
                                           <RowAction id={domId("project-chat-rename", chatKey)} label="Rename chat" onClick={() => startRename(chatKey, session)}>
                                             <Pencil id={domId("project-chat-rename-icon", chatKey)} size={12} />
                                           </RowAction>
-                                          <RowAction id={domId("project-chat-delete", chatKey)} label="Delete chat" danger onClick={() => removeChat(project, agent.name, session)}>
-                                            <Trash2 id={domId("project-chat-delete-icon", chatKey)} size={12} />
+                                          <RowAction id={domId("project-chat-close", chatKey)} label="Close chat" onClick={() => removeChat(project, agent.name, session)}>
+                                            <X id={domId("project-chat-close-icon", chatKey)} size={12} />
                                           </RowAction>
                                         </>
                                       )}

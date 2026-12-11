@@ -11,16 +11,14 @@
 "Run Dev":
   command: "pnpm tauri dev"
   color: "#cef413"
-  group: build
   isBackground: true
   readyPattern: "Finished .*dev.* profile"
 "Typescript Check":
   command: "pnpm ts:check"
   color: "#16c498"
-  group: test
 "Dev + Check":
   dependsOn: ["Run Dev", "Typescript Check"]
-  detail: "Dev app and type check, side by side"
+  detail: ""
   color: "#cef413"
   showInStatusBar: false
 "Bump":
@@ -29,7 +27,6 @@
 "Build":
   command: "pnpm build:exe"
   color: "#35f835"
-  group: { kind: build, isDefault: true }
 "Publish":
   command: "pnpm publish:exe"
   color: "#c084fc"
@@ -38,7 +35,6 @@
     cd src-tauri
     cargo audit --file "Cargo.lock"
   color: "#ffb22d"
-  group: test
 "Cargo Clean":
   command: |
     cd src-tauri
@@ -47,4 +43,40 @@
 "Check":
   command: "pnpm ts:check"
   color: "#16c498"
-  group: test
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  

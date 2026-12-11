@@ -1,4 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
+import { inputBusy } from "./input-gate";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AiCommitDraft, AiPrompts, AiSettings, AppSettings, BatchProgress, BatchStatus, BranchDeletion, BulkStashResult, CreatedPullRequest, CreatePullRequestRequest, DirtyChoice, FileChange, GistPublishOptions, LastCommit, PublishRequest, PullRequestCounts, RepoDiff, RepoStatus, StashEntry, StashKeepSource, TreeNode, UndoSummary } from "../../../types/git";
@@ -63,6 +64,7 @@ import {
 import { publishToolbarLabels, readToolbarLabels } from "../components/Toolbar/toolbar-labels";
 import { publishTreeStyle, readTreeStyle, type TreeStyle } from "./tree-style";
 import { publishExplorerMetrics, explorerMetricsFromSettings } from "./explorer-metrics";
+import { publishChatMetrics, chatMetricsFromSettings } from "./chat-metrics";
 import { publishStatusBarMetrics, statusBarMetricsFromSettings } from "./status-bar-metrics";
 import { publishTerminalMetrics, terminalMetricsFromSettings } from "./terminal-metrics";
 import { clampZoom, publishZoom, readZoom, ZOOM_EVENT } from "./zoom";
@@ -490,10 +492,15 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
   };
 
   const themeCssError = useRef<string | null>(null);
+  const themeCssText = useRef<string | null>(null);
 
   const refreshThemeCss = useCallback(async () => {
     try {
-      applyUserThemeCss(await themeCss());
+      const css = await themeCss();
+      if (css !== themeCssText.current) {
+        themeCssText.current = css;
+        applyUserThemeCss(css);
+      }
       if (themeCssError.current) {
         const previous = themeCssError.current;
         themeCssError.current = null;
@@ -502,6 +509,7 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
     } catch (caught) {
       const message = messageOf(caught);
       themeCssError.current = message;
+      themeCssText.current = null;
       applyUserThemeCss("");
       setError(message);
     }
@@ -523,6 +531,7 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
         publishExplorerMetrics(explorerMetricsFromSettings(settings));
         publishTerminalMetrics(terminalMetricsFromSettings(settings));
         publishStatusBarMetrics(statusBarMetricsFromSettings(settings));
+        publishChatMetrics(chatMetricsFromSettings(settings));
         setSelectedPrompt(prompt);
         rememberPrompt(prompt);
         setCommitPrompts(prompts);
@@ -1010,7 +1019,7 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
       pointerDownRef.current = Math.max(0, pointerDownRef.current - 1);
     };
     const tick = () => {
-      if (!document.hidden && pointerDownRef.current === 0) {
+      if (!document.hidden && pointerDownRef.current === 0 && !inputBusy()) {
         void checkRef.current();
       }
     };

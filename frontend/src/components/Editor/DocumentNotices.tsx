@@ -34,9 +34,9 @@ export function BinaryNotice({ path, doc, onOpenExternal }: BinaryProps) {
   );
 }
 
-export function DocumentLoading() {
+export function DocumentLoading({ id = "document-loading" }: { id?: string }) {
   return (
-    <div id="document-loading" className="flex min-h-0 flex-1 items-center justify-center text-xs text-zinc-500">
+    <div id={id} className="flex min-h-0 flex-1 items-center justify-center text-xs text-zinc-500">
       Opening…
     </div>
   );

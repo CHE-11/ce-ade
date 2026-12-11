@@ -14,7 +14,10 @@ function lines(text: string) {
 
 /** Line marks for `current` against `base`, cheap enough to run while typing. */
 export function gutterMarks(base: string, current: string): Mark[] {
-  const a = lines(base);
+  return gutterMarksFrom(lines(base), current);
+}
+
+function gutterMarksFrom(a: string[], current: string): Mark[] {
   const b = lines(current);
   let start = 0;
   while (start < a.length && start < b.length && a[start] === b[start]) start += 1;
@@ -62,7 +65,8 @@ const OPTIONS: Record<Mark["kind"], monaco.editor.IModelDecorationOptions> = {
 
 /** Shows added, changed and deleted lines against the committed version of the file. */
 export class GitGutter {
-  private base: string | null = null;
+  private base: string[] | null = null;
+  private version = -1;
   private collection: monaco.editor.IEditorDecorationsCollection;
   private timer: number | undefined;
   private listener: monaco.IDisposable;
@@ -73,7 +77,8 @@ export class GitGutter {
   }
 
   setBase(base: string | null) {
-    this.base = base;
+    this.base = base === null ? null : lines(base);
+    this.version = -1;
     this.render();
   }
 
@@ -86,9 +91,13 @@ export class GitGutter {
     const model = this.editor.getModel();
     if (!model || this.base === null) {
       this.collection.clear();
+      this.version = -1;
       return;
     }
-    const marks = gutterMarks(this.base, model.getValue());
+    const version = model.getVersionId();
+    if (version === this.version) return;
+    this.version = version;
+    const marks = gutterMarksFrom(this.base, model.getValue());
     this.collection.set(
       marks.map((mark) => ({
         range: new monaco.Range(mark.line, 1, mark.line, 1),

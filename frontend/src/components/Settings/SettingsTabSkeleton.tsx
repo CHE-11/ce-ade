@@ -142,7 +142,7 @@ function AppearanceSkeleton() {
       <SkeletonSection
         id="settings-skeleton-explorer"
         title="File Explorer"
-        hint="Row height, padding, and text size apply to the sidebar file list as you change them."
+        hint="Row height, padding, and text size apply to the sidebar file list and to context menus as you change them."
       >
         <SliderBone id="settings-skeleton-explorer-row-height" label="Row height" />
         <SliderBone id="settings-skeleton-explorer-padding" label="Padding" className="mt-4" />
@@ -155,6 +155,24 @@ function AppearanceSkeleton() {
       >
         <SliderBone id="settings-skeleton-terminal-font-size" label="Text size" />
         <SliderBone id="settings-skeleton-terminal-line-height" label="Line spacing" className="mt-4" />
+      </SkeletonSection>
+      <SkeletonSection
+        id="settings-skeleton-status-bar"
+        title="Status bar"
+        hint="Text size and the space between groups apply to the bar along the bottom of the window as you change them."
+      >
+        <SliderBone id="settings-skeleton-status-bar-text-size" label="Text size" />
+        <SliderBone id="settings-skeleton-status-bar-group-gap" label="Group gap" className="mt-4" />
+      </SkeletonSection>
+      <SkeletonSection
+        id="settings-skeleton-chat"
+        title="Chat"
+        hint="Text size, line spacing, the space between messages, and the column width apply to agent chats as you change them."
+      >
+        <SliderBone id="settings-skeleton-chat-text-size" label="Text size" />
+        <SliderBone id="settings-skeleton-chat-line-height" label="Line spacing" className="mt-4" />
+        <SliderBone id="settings-skeleton-chat-message-gap" label="Message spacing" className="mt-4" />
+        <SliderBone id="settings-skeleton-chat-width" label="Column width" className="mt-4" />
       </SkeletonSection>
     </SkeletonPanel>
   );

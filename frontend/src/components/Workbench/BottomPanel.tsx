@@ -1,4 +1,5 @@
 import { X } from "lucide-react";
+import { memo } from "react";
 import type { BatchProgress } from "../../../../types/git";
 import { cn } from "../../lib/cn";
 import { useLayout, type BottomTab } from "../../lib/stores/layout";
@@ -20,7 +21,7 @@ const TABS: { tab: BottomTab; label: string }[] = [
   { tab: "activity", label: "Activity" },
 ];
 
-export function BottomPanel({ project, visible, logs, onClearLogs, onError }: Props) {
+export const BottomPanel = memo(function BottomPanel({ project, visible, logs, onClearLogs, onError }: Props) {
   const tab = useLayout((state) => state.bottomTab);
   const failed = logs.filter((entry) => entry.status === "failed" || entry.status === "conflict").length;
 
@@ -64,9 +65,13 @@ export function BottomPanel({ project, visible, logs, onClearLogs, onError }: Pr
         <div id="bottom-panel-terminal" className={cn("min-h-0 flex-1", tab === "terminal" ? "flex" : "hidden")}>
           <TerminalPanel project={project} visible={visible && tab === "terminal"} onError={onError} />
         </div>
-        {tab === "agent" ? <AgentLogView /> : null}
-        {tab === "activity" ? <ActivityLog logs={logs} onClear={onClearLogs} embedded /> : null}
+        <div id="bottom-panel-agent" className={tab === "agent" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
+          <AgentLogView />
+        </div>
+        <div id="bottom-panel-activity" className={tab === "activity" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
+          <ActivityLog logs={logs} onClear={onClearLogs} embedded />
+        </div>
       </div>
     </section>
   );
-}
+});

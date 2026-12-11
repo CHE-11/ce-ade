@@ -3,12 +3,14 @@ import { Terminal, type ITheme } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { listen } from "@tauri-apps/api/event";
 import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { holdTerminalOutput, startTerminalOutput, subscribeTerminalOutput } from "../../lib/terminal-output";
 import { useEffect, useRef, type CSSProperties } from "react";
-import type { TaskEnvVar, TerminalChunk, TerminalExit } from "../../../../types/workbench";
+import type { TaskEnvVar, TerminalExit } from "../../../../types/workbench";
 import { cn } from "../../lib/cn";
 import { cssColor } from "../../lib/monaco/theme";
 import { terminalKeyAction } from "../../lib/terminal-keys";
 import { TERMINAL_METRICS_EVENT, currentTerminalMetrics, type TerminalMetrics } from "../../lib/terminal-metrics";
+import { scaleByZoom } from "../../lib/zoom";
 import { messageOf } from "../../lib/tree";
 import { closeTerminal, openTerminal, resizeTerminal, writeTerminal } from "../../lib/workbench-client";
 
@@ -16,13 +18,6 @@ import { closeTerminal, openTerminal, resizeTerminal, writeTerminal } from "../.
 function measuredGrid(size: { rows: number; cols: number } | undefined) {
   if (!size || !Number.isFinite(size.rows) || !Number.isFinite(size.cols) || size.rows < 1 || size.cols < 1) return null;
   return { rows: Math.floor(size.rows), cols: Math.floor(size.cols) };
-}
-
-function decodeChunk(data: string) {
-  const binary = atob(data);
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
-  return bytes;
 }
 
 export function terminalTheme(): ITheme {
@@ -104,7 +99,7 @@ export function TerminalView({
     const term = new Terminal({
       cursorBlink: true,
       fontFamily: "'Cascadia Mono', 'Cascadia Code', Consolas, 'SF Mono', Menlo, monospace",
-      fontSize: metrics.fontSize,
+      fontSize: scaleByZoom(metrics.fontSize),
       lineHeight: metrics.lineHeight / 100,
       scrollback: 10000,
       allowProposedApi: true,
@@ -117,15 +112,17 @@ export function TerminalView({
     fitRef.current = fit;
     let opened = false;
     let disposed = false;
-    const pendingOutput: TerminalChunk[] = [];
     const pendingInput: string[] = [];
     const matcher = readyMatcher(readyPattern);
     const decoder = new TextDecoder();
     let recent = "";
     let ready = false;
+    let selecting = false;
+    let resizeTimer = 0;
+    let fitted = { rows: 0, cols: 0 };
+    let releaseOutput: (() => void) | null = null;
 
-    const write = (data: string) => {
-      const bytes = decodeChunk(data);
+    const write = (bytes: Uint8Array) => {
       term.write(bytes);
       if (!matcher || ready) return;
       recent = (recent + decoder.decode(bytes, { stream: true }).replace(ANSI_PATTERN, "")).slice(-READY_WINDOW);
@@ -136,13 +133,10 @@ export function TerminalView({
       }
     };
 
-    const unlistenData = listen<TerminalChunk>("terminal-data", (event) => {
-      if (!opened) {
-        pendingOutput.push(event.payload);
-        return;
-      }
-      if (event.payload.id === idRef.current) write(event.payload.data);
-    });
+    const attachOutput = (id: number) => {
+      releaseOutput?.();
+      releaseOutput = subscribeTerminalOutput(id, (bytes) => write(bytes));
+    };
     const unlistenExit = listen<TerminalExit>("terminal-exit", (event) => {
       if (event.payload.id !== idRef.current || disposed) return;
       const code = event.payload.code ?? null;
@@ -185,10 +179,8 @@ export function TerminalView({
     });
     const onContextMenu = (event: MouseEvent) => {
       event.preventDefault();
-      if (term.hasSelection()) {
-        copySelection(term.getSelection());
-        term.clearSelection();
-      } else {
+      if (term.hasSelection()) copySelection(term.getSelection());
+      else {
         paste();
       }
     };
@@ -201,21 +193,41 @@ export function TerminalView({
       void writeTerminal(idRef.current, data).catch(() => undefined);
     });
     const resize = () => {
-      if (!host.offsetParent) return;
+      if (selecting || !host.offsetParent) return;
+      const proposed = measuredGrid(fit.proposeDimensions());
+      if (!proposed || (proposed.rows === term.rows && proposed.cols === term.cols)) return;
       fit.fit();
       const size = measuredGrid(fit.proposeDimensions());
-      if (opened && size) void resizeTerminal(idRef.current, size.rows, size.cols).catch(() => undefined);
+      if (!size || (size.rows === fitted.rows && size.cols === fitted.cols)) return;
+      fitted = size;
+      window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(() => {
+        if (opened && idRef.current) void resizeTerminal(idRef.current, size.rows, size.cols).catch(() => undefined);
+      }, 60);
     };
     const observer = new ResizeObserver(resize);
-    observer.observe(host);
+    observer.observe(host.parentElement ?? host);
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.button !== 0 || !idRef.current) return;
+      selecting = true;
+      holdTerminalOutput(idRef.current, true);
+    };
+    const onPointerUp = () => {
+      if (!selecting) return;
+      selecting = false;
+      holdTerminalOutput(idRef.current, false);
+      resize();
+    };
+    host.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerUp);
     const themeObserver = new MutationObserver(() => {
       term.options.theme = terminalTheme();
     });
-    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-theme", "style"] });
+    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-theme", "data-mode"] });
 
-    if (host.offsetParent) fit.fit();
-    // The shell starts writing as soon as it opens. Events that arrive before the listeners are registered are dropped.
-    void Promise.all([unlistenData, unlistenExit])
+    if (host.offsetParent) resize();
+    void Promise.all([startTerminalOutput(), unlistenExit])
       .then(() => {
         if (disposed) return null;
         const size = measuredGrid(fit.proposeDimensions());
@@ -230,10 +242,7 @@ export function TerminalView({
         if (info.windowsBuild != null) term.options.windowsPty = { backend: "conpty", buildNumber: info.windowsBuild };
         idRef.current = info.id;
         opened = true;
-        for (const chunk of pendingOutput) {
-          if (chunk.id === info.id) write(chunk.data);
-        }
-        pendingOutput.length = 0;
+        attachOutput(info.id);
         const queued = pendingInput.join("");
         pendingInput.length = 0;
         if (queued) void writeTerminal(info.id, queued);
@@ -250,11 +259,16 @@ export function TerminalView({
 
     return () => {
       disposed = true;
+      window.clearTimeout(resizeTimer);
+      releaseOutput?.();
+      if (idRef.current) holdTerminalOutput(idRef.current, false);
       observer.disconnect();
       themeObserver.disconnect();
       host.removeEventListener("contextmenu", onContextMenu);
+      host.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerUp);
       input.dispose();
-      void unlistenData.then((stop) => stop());
       void unlistenExit.then((stop) => stop());
       if (idRef.current > 0) void closeTerminal(idRef.current);
       term.dispose();
@@ -269,9 +283,11 @@ export function TerminalView({
       const fit = fitRef.current;
       const host = hostRef.current;
       if (!term || !fit) return;
-      term.options.fontSize = metrics.fontSize;
+      term.options.fontSize = scaleByZoom(metrics.fontSize);
       term.options.lineHeight = metrics.lineHeight / 100;
       if (!host?.offsetParent) return;
+      const proposed = measuredGrid(fit.proposeDimensions());
+      if (!proposed || (proposed.rows === term.rows && proposed.cols === term.cols)) return;
       fit.fit();
       const size = measuredGrid(fit.proposeDimensions());
       if (idRef.current && size) {
@@ -282,6 +298,7 @@ export function TerminalView({
       const detail = (event as CustomEvent<TerminalMetrics>).detail;
       apply(detail ?? currentTerminalMetrics());
     };
+    apply(currentTerminalMetrics());
     window.addEventListener(TERMINAL_METRICS_EVENT, onChange);
     return () => window.removeEventListener(TERMINAL_METRICS_EVENT, onChange);
   }, []);
@@ -289,8 +306,14 @@ export function TerminalView({
   useEffect(() => {
     if (!visible) return;
     const frame = window.requestAnimationFrame(() => {
-      fitRef.current?.fit();
-      const size = measuredGrid(fitRef.current?.proposeDimensions());
+      const term = termRef.current;
+      const fit = fitRef.current;
+      const host = hostRef.current;
+      if (!term || !fit || !host?.offsetParent) return;
+      const proposed = measuredGrid(fit.proposeDimensions());
+      if (!proposed || (proposed.rows === term.rows && proposed.cols === term.cols)) return;
+      fit.fit();
+      const size = measuredGrid(fit.proposeDimensions());
       if (idRef.current && size) void resizeTerminal(idRef.current, size.rows, size.cols).catch(() => undefined);
     });
     return () => window.cancelAnimationFrame(frame);
@@ -307,10 +330,14 @@ export function TerminalView({
   return (
     <div
       id={`terminal-host-${terminalKey}`}
-      ref={hostRef}
-      onPointerDown={onActivate}
+      onPointerDown={(event) => {
+        onActivate?.();
+        if (event.target === event.currentTarget) termRef.current?.focus();
+      }}
       style={visible ? style : undefined}
-      className={visible ? cn("min-h-0 min-w-0 flex-1 overflow-hidden py-1 pl-2", highlighted && "terminal-pane-active") : "hidden"}
-    />
+      className={visible ? cn("flex min-h-0 min-w-0 flex-1 overflow-hidden py-1 pl-2", highlighted && "terminal-pane-active") : "hidden"}
+    >
+      <div id={`terminal-grid-${terminalKey}`} ref={hostRef} className="h-full min-h-0 min-w-0 flex-1" />
+    </div>
   );
 }

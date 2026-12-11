@@ -1,3 +1,5 @@
+import { scaledPx, subscribeZoom } from "./zoom";
+
 export const TERMINAL_METRICS_KEY = "ce-ade.terminal-metrics";
 export const TERMINAL_METRICS_EVENT = "ce-ade-terminal-metrics";
 
@@ -61,15 +63,29 @@ export function readTerminalMetrics(): TerminalMetrics {
   }
 }
 
+function paintTerminalMetrics(metrics: TerminalMetrics, zoom?: number) {
+  const root = document.documentElement;
+  root.style.setProperty("--terminal-font-size", scaledPx(metrics.fontSize, zoom));
+  // Line height is a ratio of the font size, so zooming the font scales the gap with it.
+  root.style.setProperty("--terminal-line-height", String(metrics.lineHeight / 100));
+}
+
 export function applyTerminalMetrics(metrics: Partial<TerminalMetrics> | null | undefined) {
   const next = terminalMetricsFrom(metrics);
   applied = next;
-  const root = document.documentElement;
-  root.style.setProperty("--terminal-font-size", `${next.fontSize}px`);
-  root.style.setProperty("--terminal-line-height", String(next.lineHeight / 100));
+  paintTerminalMetrics(next);
   window.dispatchEvent(new CustomEvent<TerminalMetrics>(TERMINAL_METRICS_EVENT, { detail: next }));
   return next;
 }
+
+function publishAppliedTerminalMetrics(zoom?: number) {
+  paintTerminalMetrics(applied, zoom);
+  window.dispatchEvent(new CustomEvent<TerminalMetrics>(TERMINAL_METRICS_EVENT, { detail: applied }));
+}
+
+applied = readTerminalMetrics();
+publishAppliedTerminalMetrics();
+subscribeZoom((zoom) => publishAppliedTerminalMetrics(zoom));
 
 export function publishTerminalMetrics(metrics: Partial<TerminalMetrics> | null | undefined) {
   const next = applyTerminalMetrics(metrics);

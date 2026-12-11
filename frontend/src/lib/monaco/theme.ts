@@ -346,7 +346,7 @@ export function watchMonacoTheme() {
     frame = requestAnimationFrame(() => applyMonacoTheme());
   };
   const observer = new MutationObserver(schedule);
-  observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-mode", "style"] });
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-mode"] });
   // The settings folder's ce-ade.css is injected as a <style> element and can override the palette.
   observer.observe(document.head, { childList: true, subtree: true, characterData: true });
   return () => {

@@ -135,11 +135,14 @@ pub fn dev_feedback_probe() -> bool {
 }
 
 #[tauri::command]
-pub fn dev_feedback_push(
+pub async fn dev_feedback_push(
     feedback: tauri::State<'_, Arc<DevFeedback>>,
     snapshot: Value,
 ) -> Result<(), String> {
-    feedback.store(snapshot)
+    let feedback = Arc::clone(&feedback);
+    tauri::async_runtime::spawn_blocking(move || feedback.store(snapshot))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[cfg(debug_assertions)]

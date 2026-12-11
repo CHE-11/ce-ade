@@ -317,10 +317,10 @@ pub fn index_project(app: &AppHandle, project: &Path) -> Result<IndexStatus, Str
     };
     {
         let mut map = lock();
-        let Some(entry) = map.get_mut(&key) else {
-            return Ok(status);
-        };
-        if entry.generation != generation {
+        let entry = map.entry(key.clone()).or_default();
+        // A newer walk owns the slot. A missing slot (generation 0) still accepts this result,
+        // so a watcher restart cannot drop a walk that already finished.
+        if entry.generation > generation {
             return Ok(IndexStatus {
                 project: key,
                 ready: entry.ready,
@@ -328,6 +328,7 @@ pub fn index_project(app: &AppHandle, project: &Path) -> Result<IndexStatus, Str
                 truncated: entry.truncated,
             });
         }
+        entry.generation = generation;
         entry.files = files;
         invalidate_folders(entry);
         entry.ready = true;
@@ -354,10 +355,6 @@ pub fn index_status(project: &Path) -> IndexStatus {
             truncated: false,
         },
     }
-}
-
-pub fn forget_project(project: &Path) {
-    lock().remove(&project_key(project));
 }
 
 /// Applies watcher changes. A path that exists as a file is added; anything else is removed.

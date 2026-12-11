@@ -16,6 +16,8 @@ import {
 
 type ShortcutsSettingsTabProps = {
   busy: boolean;
+  /** False while the panel is covered. An in-progress recording is cancelled. */
+  active: boolean;
   value: Record<string, string>;
   error: string | null;
   onChange: (next: Record<string, string>) => void;
@@ -25,7 +27,7 @@ type ShortcutsSettingsTabProps = {
 
 const chordExample = keybindingLabel("Mod+K S");
 
-export function ShortcutsSettingsTab({ busy, value, error, onChange, onReset, onSubmit }: ShortcutsSettingsTabProps) {
+export function ShortcutsSettingsTab({ busy, active, value, error, onChange, onReset, onSubmit }: ShortcutsSettingsTabProps) {
   const [query, setQuery] = useState("");
   const [recording, setRecording] = useState<string | null>(null);
   const [pending, setPending] = useState<string | null>(null);
@@ -35,6 +37,13 @@ export function ShortcutsSettingsTab({ busy, value, error, onChange, onReset, on
   const pendingRef = useRef<string | null>(null);
   valueRef.current = value;
   onChangeRef.current = onChange;
+
+  useEffect(() => {
+    if (active) return;
+    setRecording(null);
+    setPending(null);
+    setRecordError(null);
+  }, [active]);
 
   useEffect(() => {
     if (!recording) return;
@@ -136,10 +145,9 @@ export function ShortcutsSettingsTab({ busy, value, error, onChange, onReset, on
 
   return (
     <form
-      id="settings-panel-shortcuts"
-      role="tabpanel"
-      aria-labelledby="settings-tab-shortcuts"
-      className="mt-4 flex flex-col gap-3"
+      id="shortcuts-panel-form"
+      aria-labelledby="shortcuts-panel-title"
+      className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto px-3 pb-3"
       onSubmit={(event) => {
         event.preventDefault();
         setRecording(null);
@@ -254,8 +262,8 @@ function ShortcutRow({
   const conflicts = shortcutConflicts(command.id, value);
   const shown = recording ? (pending ? `${keybindingLabel(pending)}…` : "Press keys") : binding ? keybindingLabel(binding) : "None";
   return (
-    <div id={`shortcuts-row-${command.id}`} className="flex items-center gap-2 border-b border-zinc-800/80 py-2">
-      <div id={`shortcuts-copy-${command.id}`} className="min-w-0 flex-1">
+    <div id={`shortcuts-row-${command.id}`} className="flex flex-col gap-1 border-b border-zinc-800/80 py-2">
+      <div id={`shortcuts-copy-${command.id}`} className="min-w-0">
         <div id={`shortcuts-label-row-${command.id}`} className="flex min-w-0 items-center gap-2">
           <span id={`shortcuts-label-${command.id}`} className="truncate text-sm text-zinc-200">
             {command.label}
@@ -272,42 +280,44 @@ function ShortcutRow({
           </p>
         ) : null}
       </div>
-      <button
-        id={`shortcuts-binding-${command.id}`}
-        type="button"
-        disabled={busy}
-        aria-pressed={recording}
-        aria-keyshortcuts={binding ?? undefined}
-        onClick={onRecord}
-        className={cn(
-          "h-7 w-40 shrink-0 rounded-md border px-2 text-center font-sans text-xs disabled:opacity-50",
-          recording
-            ? "border-sky-500 bg-sky-500/10 text-sky-200"
-            : binding
-              ? "border-zinc-700 bg-zinc-950 text-zinc-200 hover:border-zinc-500"
-              : "border-dashed border-zinc-700 bg-zinc-950 text-zinc-500 hover:border-zinc-500",
-        )}
-      >
-        <span id={`shortcuts-binding-${command.id}-label`}>{shown}</span>
-      </button>
-      <button
-        id={`shortcuts-reset-${command.id}`}
-        type="button"
-        disabled={busy || !changed}
-        onClick={onReset}
-        className="w-12 shrink-0 text-left text-xs text-zinc-500 hover:text-zinc-200 disabled:opacity-40"
-      >
-        Reset
-      </button>
-      <button
-        id={`shortcuts-clear-${command.id}`}
-        type="button"
-        disabled={busy || !binding}
-        onClick={onClear}
-        className="w-12 shrink-0 text-left text-xs text-zinc-500 hover:text-zinc-200 disabled:opacity-40"
-      >
-        Clear
-      </button>
+      <div id={`shortcuts-actions-${command.id}`} className="flex items-center gap-2">
+        <button
+          id={`shortcuts-binding-${command.id}`}
+          type="button"
+          disabled={busy}
+          aria-pressed={recording}
+          aria-keyshortcuts={binding ?? undefined}
+          onClick={onRecord}
+          className={cn(
+            "h-7 min-w-0 flex-1 rounded-md border px-2 text-center font-sans text-xs disabled:opacity-50",
+            recording
+              ? "border-sky-500 bg-sky-500/10 text-sky-200"
+              : binding
+                ? "border-zinc-700 bg-zinc-950 text-zinc-200 hover:border-zinc-500"
+                : "border-dashed border-zinc-700 bg-zinc-950 text-zinc-500 hover:border-zinc-500",
+          )}
+        >
+          <span id={`shortcuts-binding-${command.id}-label`}>{shown}</span>
+        </button>
+        <button
+          id={`shortcuts-reset-${command.id}`}
+          type="button"
+          disabled={busy || !changed}
+          onClick={onReset}
+          className="w-12 shrink-0 text-left text-xs text-zinc-500 hover:text-zinc-200 disabled:opacity-40"
+        >
+          Reset
+        </button>
+        <button
+          id={`shortcuts-clear-${command.id}`}
+          type="button"
+          disabled={busy || !binding}
+          onClick={onClear}
+          className="w-12 shrink-0 text-left text-xs text-zinc-500 hover:text-zinc-200 disabled:opacity-40"
+        >
+          Clear
+        </button>
+      </div>
     </div>
   );
 }

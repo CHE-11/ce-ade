@@ -613,7 +613,8 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
             event.preventDefault();
             void attachFiles(files);
           }}
-          className="block max-h-60 min-h-[44px] w-full resize-none bg-transparent px-2.5 py-2 text-[13px] text-zinc-100 outline-none placeholder:text-zinc-600 disabled:opacity-50"
+          className="block max-h-60 min-h-[44px] w-full resize-none bg-transparent px-2.5 py-2 text-zinc-100 outline-none placeholder:text-zinc-600 disabled:opacity-50"
+          style={{ fontSize: "var(--chat-text-size)", lineHeight: "var(--chat-line-height)" }}
         />
         {mention && (mentionItems.length > 0 || mentionIndexing || mentionLocal) ? (
           <MentionPopover

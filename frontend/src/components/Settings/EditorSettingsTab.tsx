@@ -146,7 +146,16 @@ export function EditorSettingsTab({ busy, value, error, onChange, onReset, onSub
             A CSS font list. Leave blank for the default monospace fonts.
           </p>
         </div>
-        <NumberField id="editor-settings-font-size" label="Font size" value={value.fontSize} min={8} max={40} disabled={busy} onChange={(fontSize) => onChange({ fontSize })} />
+        <NumberField
+          id="editor-settings-font-size"
+          label="Font size"
+          value={value.fontSize}
+          min={8}
+          max={40}
+          disabled={busy}
+          hint="Pixels. The status bar zoom scales this."
+          onChange={(fontSize) => onChange({ fontSize })}
+        />
         <NumberField
           id="editor-settings-line-height"
           label="Line height"
@@ -154,7 +163,7 @@ export function EditorSettingsTab({ busy, value, error, onChange, onReset, onSub
           min={0}
           max={80}
           disabled={busy}
-          hint="Pixels. Zero uses 1.6 times the font size."
+          hint="Pixels. Zero uses 1.6 times the font size. The status bar zoom scales this with the font."
           onChange={(lineHeight) => onChange({ lineHeight })}
         />
         <Toggle id="editor-settings-ligatures" label="Font ligatures" checked={value.ligatures} disabled={busy} onChange={(ligatures) => onChange({ ligatures })} />

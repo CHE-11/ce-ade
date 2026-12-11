@@ -112,7 +112,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
           </p>
         </div>
       ) : null}
-      <div id={sid("agent-transcript-items")} className="flex flex-col gap-3">
+      <div id={sid("agent-transcript-items")} className="flex flex-col" style={{ gap: "var(--chat-message-gap)" }}>
         {items.map((item, index) => {
           const id = `agent-item-${item.id.replace(/[^\w-]/g, "_")}`;
           switch (item.kind) {
@@ -167,7 +167,11 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
                     </div>
                   ) : null}
                   {item.text ? (
-                    <p id={`${id}-text`} className="rounded-lg rounded-br-sm bg-sky-600/20 px-3 py-2 text-[13px] whitespace-pre-wrap text-zinc-100">
+                    <p
+                      id={`${id}-text`}
+                      className="rounded-lg rounded-br-sm bg-sky-600/20 px-3 py-2 whitespace-pre-wrap text-zinc-100"
+                      style={{ fontSize: "var(--chat-text-size)", lineHeight: "var(--chat-line-height)" }}
+                    >
                       {item.text}
                     </p>
                   ) : null}

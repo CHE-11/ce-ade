@@ -1,3 +1,5 @@
+import { scaledPx, subscribeZoom } from "./zoom";
+
 export const EXPLORER_METRICS_KEY = "ce-ade.explorer-metrics";
 
 export const DEFAULT_EXPLORER_ROW_HEIGHT = 22;
@@ -23,6 +25,19 @@ export const DEFAULT_EXPLORER_METRICS: ExplorerMetrics = {
   padding: DEFAULT_EXPLORER_PADDING,
   textSize: DEFAULT_EXPLORER_TEXT_SIZE,
 };
+
+/** Nested rows step in by this many pixels before zoom. */
+const EXPLORER_INDENT = 12;
+
+let applied: ExplorerMetrics = { ...DEFAULT_EXPLORER_METRICS };
+
+function paintExplorerMetrics(metrics: ExplorerMetrics, zoom?: number) {
+  const root = document.documentElement;
+  root.style.setProperty("--explorer-row-height", scaledPx(metrics.rowHeight, zoom));
+  root.style.setProperty("--explorer-padding", scaledPx(metrics.padding, zoom));
+  root.style.setProperty("--explorer-text-size", scaledPx(metrics.textSize, zoom));
+  root.style.setProperty("--explorer-indent", scaledPx(EXPLORER_INDENT, zoom));
+}
 
 function clampMetric(value: unknown, min: number, max: number, fallback: number) {
   const number = typeof value === "number" ? value : Number(value);
@@ -54,12 +69,14 @@ export function readExplorerMetrics(): ExplorerMetrics {
 
 export function applyExplorerMetrics(metrics: Partial<ExplorerMetrics> | null | undefined) {
   const next = explorerMetricsFrom(metrics);
-  const root = document.documentElement;
-  root.style.setProperty("--explorer-row-height", `${next.rowHeight}px`);
-  root.style.setProperty("--explorer-padding", `${next.padding}px`);
-  root.style.setProperty("--explorer-text-size", `${next.textSize}px`);
+  applied = next;
+  paintExplorerMetrics(next);
   return next;
 }
+
+applied = readExplorerMetrics();
+paintExplorerMetrics(applied);
+subscribeZoom((zoom) => paintExplorerMetrics(applied, zoom));
 
 export function publishExplorerMetrics(metrics: Partial<ExplorerMetrics> | null | undefined) {
   const next = applyExplorerMetrics(metrics);

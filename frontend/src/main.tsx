@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { installAgentAlertAudio } from "./lib/agent-alerts";
 import { applyAppearance, readAppearance } from "./lib/appearance";
 import { installDevConsole } from "./lib/dev-feedback";
+import { installInputGate } from "./lib/input-gate";
 import { installDisableInputSuggestions } from "./lib/disable-input-suggestions";
 import { applyExplorerMetrics, readExplorerMetrics } from "./lib/explorer-metrics";
 import { applyStatusBarMetrics, readStatusBarMetrics } from "./lib/status-bar-metrics";
@@ -12,6 +13,7 @@ import { WorkbenchPage } from "./pages/Workbench.page";
 import "./index.css";
 
 installDisableInputSuggestions();
+installInputGate();
 installAgentAlertAudio();
 
 if (import.meta.env.DEV) {

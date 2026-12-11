@@ -36,6 +36,39 @@ export function applyZoom(percent: number) {
   document.documentElement.style.fontSize = `${(BASE_FONT_PX * percent) / 100}px`;
 }
 
+/** Multiplies a pixel setting by the status-bar zoom. 100 leaves the value unchanged. */
+export function scaleByZoom(value: number, zoom = readZoom()) {
+  return Math.round(value * zoom) / 100;
+}
+
+export function scaledPx(value: number, zoom = readZoom()) {
+  return `${scaleByZoom(value, zoom)}px`;
+}
+
+export function subscribeZoom(listener: (zoom: number) => void) {
+  if (typeof window === "undefined") {
+    return () => undefined;
+  }
+  const onZoom = (event: Event) => {
+    const detail = (event as CustomEvent<number>).detail;
+    if (typeof detail !== "number" || !Number.isFinite(detail)) {
+      return;
+    }
+    listener(clampZoom(detail));
+  };
+  window.addEventListener(ZOOM_EVENT, onZoom);
+  return () => window.removeEventListener(ZOOM_EVENT, onZoom);
+}
+
+/** The current status-bar zoom. Updates when the status bar or a saved text size changes it. */
+export function useZoomLevel() {
+  const [zoom, setZoom] = useState(readZoom);
+
+  useEffect(() => subscribeZoom(setZoom), []);
+
+  return zoom;
+}
+
 function rememberZoom(percent: number) {
   try {
     localStorage.setItem(ZOOM_KEY, String(percent));

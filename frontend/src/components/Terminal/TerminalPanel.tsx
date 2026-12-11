@@ -32,13 +32,20 @@ export function TerminalPanel({ project, visible, onError }: Props) {
   const groups = terminalGroups(mine);
 
   const viewsRef = useRef<HTMLDivElement>(null);
+  const publishedWidth = useRef(0);
   const [viewsWidth, setViewsWidth] = useState(0);
   useEffect(() => {
     const element = viewsRef.current;
     if (!element) return;
-    const observer = new ResizeObserver(() => setViewsWidth(element.clientWidth));
+    const publish = () => {
+      const width = element.clientWidth;
+      if (publishedWidth.current !== 0 && Math.abs(width - publishedWidth.current) < 32) return;
+      publishedWidth.current = width;
+      setViewsWidth(width);
+    };
+    const observer = new ResizeObserver(publish);
     observer.observe(element);
-    setViewsWidth(element.clientWidth);
+    publish();
     return () => observer.disconnect();
   }, []);
   const paneWidth = Math.max(0, viewsWidth - (panes.length - 1));
@@ -48,14 +55,18 @@ export function TerminalPanel({ project, visible, onError }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, project, mine.length]);
 
-  const resizeAt = (index: number, leftPx: number) => {
+  const resizeAt = (index: number, leftPx: number, commit: boolean) => {
     if (!activeTab || paneWidth <= 0) return;
     const next = [...fractions];
     const pair = (next[index] ?? 0) + (next[index + 1] ?? 0);
     const left = Math.min(pair, Math.max(0, leftPx / paneWidth));
     next[index] = left;
     next[index + 1] = pair - left;
-    useTerminals.getState().resizePanes(activeTab.group, next);
+    const leftPane = document.getElementById(`terminal-host-${panes[index]?.key ?? ""}`);
+    const rightPane = document.getElementById(`terminal-host-${panes[index + 1]?.key ?? ""}`);
+    if (leftPane) leftPane.style.flexGrow = String(left);
+    if (rightPane) rightPane.style.flexGrow = String(pair - left);
+    if (commit) useTerminals.getState().resizePanes(activeTab.group, next);
   };
 
   return (
@@ -101,7 +112,8 @@ export function TerminalPanel({ project, visible, onError }: Props) {
                     size={Math.round((fractions[index] ?? 0) * paneWidth)}
                     min={MIN_PANE}
                     max={Math.max(MIN_PANE, Math.round(pair - MIN_PANE))}
-                    onResize={(size) => resizeAt(index, size)}
+                    onResize={(size) => resizeAt(index, size, false)}
+                    onCommit={(size) => resizeAt(index, size, true)}
                     onReset={() => activeTab && useTerminals.getState().resizePanes(activeTab.group, [])}
                     label="Resize terminal panes"
                   />

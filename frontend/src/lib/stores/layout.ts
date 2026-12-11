@@ -18,6 +18,8 @@ export type LayoutState = {
   bottomOpen: boolean;
   bottomHeight: number;
   bottomTab: BottomTab;
+  /** Keyboard shortcuts covers the primary side bar. It is not a reorderable tool. */
+  shortcutsOpen: boolean;
   zen: boolean;
 };
 
@@ -51,6 +53,7 @@ const DEFAULTS: LayoutState = {
   bottomOpen: false,
   bottomHeight: LAYOUT_LIMITS.bottom.initial,
   bottomTab: "terminal",
+  shortcutsOpen: false,
   zen: false,
 };
 
@@ -137,6 +140,7 @@ type RawLayout = {
   bottomOpen?: unknown;
   bottomHeight?: unknown;
   bottomTab?: unknown;
+  shortcutsOpen?: unknown;
 };
 
 /** Reads the saved layout for a project, then the last layout used anywhere. Older files that stored one side and a separate agent panel are mapped onto the two sides. */
@@ -167,6 +171,7 @@ export function savedLayout(project: string | null = null): LayoutState {
     bottomOpen: typeof raw.bottomOpen === "boolean" ? raw.bottomOpen : DEFAULTS.bottomOpen,
     bottomHeight: clamp(raw.bottomHeight, LAYOUT_LIMITS.bottom),
     bottomTab: BOTTOM_TABS.includes(raw.bottomTab as BottomTab) ? (raw.bottomTab as BottomTab) : DEFAULTS.bottomTab,
+    shortcutsOpen: raw.shortcutsOpen === true,
     zen: false,
   };
 }
@@ -189,6 +194,10 @@ type LayoutStore = LayoutState & {
   /** Opens a tool, or closes it when it is already showing. A side shows one tool at a time. */
   toggleTool: (tool: ToolId) => void;
   showTool: (tool: ToolId) => void;
+  /** Opens the keyboard shortcuts panel on the primary side, or closes that side when it is already showing. */
+  toggleShortcuts: () => void;
+  /** Opens the keyboard shortcuts panel on the primary side. */
+  showShortcuts: () => void;
   toggleSide: (side: SideId) => void;
   /** Moves a tool to `side`, inserting it at `index` in that side's order. Moving onto a side opens it. */
   moveTool: (tool: ToolId, side: SideId, index?: number) => void;
@@ -203,6 +212,7 @@ function save(state: LayoutState) {
     bottomOpen: state.bottomOpen,
     bottomHeight: state.bottomHeight,
     bottomTab: state.bottomTab,
+    shortcutsOpen: state.shortcutsOpen,
   };
   writeState(KEY, rest);
   if (scope) writeState(scopedKey(scope), rest);
@@ -240,6 +250,10 @@ export const useLayout = create<LayoutStore>((set, get) => {
       const side = sideOf(state, tool);
       if (!side) return;
       const slot = state[side];
+      if (state.shortcutsOpen && side === "left") {
+        update({ zen: false, shortcutsOpen: false, [side]: { ...slot, open: true, active: tool } });
+        return;
+      }
       if (state.zen) {
         update({ zen: false, [side]: { ...slot, open: true, active: tool } });
         return;
@@ -255,7 +269,20 @@ export const useLayout = create<LayoutStore>((set, get) => {
       const side = sideOf(state, tool);
       if (!side) return;
       const slot = state[side];
-      update({ zen: false, [side]: { ...slot, open: true, active: tool } });
+      update({ zen: false, ...(side === "left" ? { shortcutsOpen: false } : {}), [side]: { ...slot, open: true, active: tool } });
+    },
+    toggleShortcuts: () => {
+      const state = get();
+      const showing = state.shortcutsOpen && state.left.open && !state.zen;
+      if (showing) {
+        update({ shortcutsOpen: false, left: { ...state.left, open: false } });
+        return;
+      }
+      update({ zen: false, shortcutsOpen: true, left: { ...state.left, open: true } });
+    },
+    showShortcuts: () => {
+      const left = get().left;
+      update({ zen: false, shortcutsOpen: true, left: { ...left, open: true } });
     },
     toggleSide: (side) => {
       const slot = get()[side];
@@ -282,6 +309,7 @@ export const useLayout = create<LayoutStore>((set, get) => {
       const limits = side === "left" ? LAYOUT_LIMITS.side : LAYOUT_LIMITS.right;
       update({
         zen: false,
+        ...(side === "left" ? { shortcutsOpen: false } : {}),
         [from]: {
           ...state[from],
           order: sourceOrder,

@@ -1,5 +1,6 @@
 import { Columns2, FileText, Rows2 } from "lucide-react";
-import { useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { AgentChat } from "../Agent/AgentChat";
 import { DocsPanel } from "../Docs/DocsPanel";
 import { SettingsPanel } from "../Settings/SettingsPanel";
@@ -7,7 +8,8 @@ import { SkillFileEditor } from "./SkillFileEditor";
 import { TerminalView } from "../Terminal/TerminalView";
 import { cn } from "../../lib/cn";
 import { diffDocumentPath } from "../../lib/editor-actions";
-import { useEditor, type BrowserEditorTab, type DocsEditorTab, type Group, type SettingsEditorTab, type SplitNode, type TerminalEditorTab, type ViewEditorTab } from "../../lib/stores/editor";
+import { loadDocument } from "../../lib/monaco/documents";
+import { useEditor, type AgentEditorTab, type BrowserEditorTab, type DocsEditorTab, type FileTab, type Group, type SettingsEditorTab, type SplitNode, type TerminalEditorTab, type ViewEditorTab } from "../../lib/stores/editor";
 import { useSettings } from "../../lib/stores/settings";
 import { domId } from "../../lib/tree";
 import type { GitUi, Workspace } from "../../lib/use-git-ui";
@@ -19,7 +21,7 @@ import { Breadcrumbs } from "./Breadcrumbs";
 import { BrowserTab } from "./BrowserTab";
 import { CodeEditor } from "./CodeEditor";
 import { DiffEditorTab } from "./DiffEditorTab";
-import { BinaryNotice, DiskChangedBar } from "./DocumentNotices";
+import { BinaryNotice, DiskChangedBar, DocumentLoading } from "./DocumentNotices";
 import { EditorTabs } from "./EditorTabs";
 import { GraphTabView, PullRequestsTabView, StashTabView } from "./GitTabs";
 import { ImagePreview } from "./ImagePreview";
@@ -104,7 +106,9 @@ function TabDragGhost() {
   );
 }
 
-function EditorGroup({
+const KEPT_AGENTS = 3;
+
+const EditorGroup = memo(function EditorGroup({
   group,
   focused,
   project,
@@ -129,11 +133,37 @@ function EditorGroup({
   const tab = useEditor((state) => (group.active ? state.tabs[group.active] : undefined));
   const doc = useEditor((state) => (tab?.kind === "file" ? state.docs[tab.path] : undefined));
   const tabs = useEditor((state) => state.tabs);
+  const fileStatus = useEditor(
+    useShallow((state) => {
+      const next: Record<string, string> = {};
+      for (const id of group.tabs) {
+        const item = state.tabs[id];
+        if (item?.kind === "file") next[item.path] = state.docs[item.path]?.status ?? "";
+      }
+      return next;
+    }),
+  );
+  const unloadedFiles = group.tabs
+    .flatMap((id) => {
+      const item = tabs[id];
+      return item?.kind === "file" && !fileStatus[item.path] ? [item.path] : [];
+    })
+    .join("\n");
+  useEffect(() => {
+    if (!project || !unloadedFiles) return;
+    for (const path of unloadedFiles.split("\n")) void loadDocument(project, path);
+  }, [project, unloadedFiles]);
+  const keptAgents = useRef<string[]>([]);
+  if (tab?.kind === "agent") {
+    keptAgents.current = [tab.id, ...keptAgents.current.filter((id) => id !== tab.id)].slice(0, KEPT_AGENTS);
+  }
   let settingsTab: SettingsEditorTab | null = null;
   let docsTab: DocsEditorTab | null = null;
   const browserTabs: BrowserEditorTab[] = [];
   const terminalTabs: TerminalEditorTab[] = [];
   const viewTabs: ViewEditorTab[] = [];
+  const fileTabs: FileTab[] = [];
+  const agentTabs: AgentEditorTab[] = [];
   for (const id of group.tabs) {
     const item = tabs[id];
     if (!settingsTab && item?.kind === "settings") settingsTab = item;
@@ -141,7 +171,10 @@ function EditorGroup({
     if (item?.kind === "browser") browserTabs.push(item);
     if (item?.kind === "terminal") terminalTabs.push(item);
     if (item?.kind === "view") viewTabs.push(item);
+    if (item?.kind === "file") fileTabs.push(item);
+    if (item?.kind === "agent") agentTabs.push(item);
   }
+  const mountedAgents = agentTabs.filter((item) => item.id === tab?.id || keptAgents.current.includes(item.id));
 
   let body: ReactNode = null;
   if (!tab) {
@@ -149,21 +182,6 @@ function EditorGroup({
       <div id={`editor-group-empty-${group.id}`} className="flex flex-1 items-center justify-center text-xs text-zinc-600">
         Open a file from the explorer or press Ctrl+P.
       </div>
-    );
-  } else if (tab.kind === "file") {
-    const status = doc?.status;
-    body = (
-      <>
-        <Breadcrumbs groupId={group.id} projectName={projectName} path={tab.path} onReveal={onReveal} />
-        {doc ? <DiskChangedBar project={project} path={tab.path} doc={doc} /> : null}
-        {status === "image" ? (
-          <ImagePreview project={project} path={tab.path} mtimeMs={doc?.mtimeMs ?? 0} />
-        ) : status === "binary" || status === "tooLarge" || status === "error" ? (
-          <BinaryNotice path={tab.path} doc={doc!} onOpenExternal={() => void workspace.openChange(project, tab.path, "default")} />
-        ) : (
-          <CodeEditor project={project} groupId={group.id} tab={tab} focused={focused} repos={repos} gitToken={gitToken} />
-        )}
-      </>
     );
   } else if (tab.kind === "diff") {
     const documentPath = diffDocumentPath(tab, project);
@@ -204,20 +222,6 @@ function EditorGroup({
     body = <PullRequestsTabView tab={tab} workspace={workspace} ui={ui} />;
   } else if (tab.kind === "stash") {
     body = <StashTabView tab={tab} workspace={workspace} />;
-  } else if (tab.kind === "agent") {
-    body = (
-      <AgentChat
-        scope={domId("editor-agent", tab.id)}
-        project={project || null}
-        agent={tab.agent}
-        sessionName={tab.session}
-        focusNonce={focused ? agentFocus : 0}
-        groupId={group.id}
-        tabId={tab.id}
-        onOpenDiff={onOpenDiff}
-        onOpenSettings={onOpenAgentSettings}
-      />
-    );
   } else if (tab.kind === "skill") {
     body = <SkillFileEditor key={tab.id} tab={tab} focused={focused} />;
   }
@@ -290,20 +294,62 @@ function EditorGroup({
             />
           </div>
         ))}
-        {tab?.kind === "settings" || tab?.kind === "docs" || tab?.kind === "browser" || tab?.kind === "terminal" || tab?.kind === "view" ? null : body}
+        {fileTabs.map((item) => {
+          const active = tab?.id === item.id;
+          const status = fileStatus[item.path] ?? "";
+          return (
+            <div id={domId("editor-file-host", item.id)} key={item.id} className={active ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
+              {active ? <Breadcrumbs groupId={group.id} projectName={projectName} path={item.path} onReveal={onReveal} /> : null}
+              {active && doc ? <DiskChangedBar project={project} path={item.path} doc={doc} /> : null}
+              {active && status === "image" ? <ImagePreview project={project} path={item.path} mtimeMs={doc?.mtimeMs ?? 0} /> : null}
+              {active && (status === "binary" || status === "tooLarge" || status === "error") && doc ? (
+                <BinaryNotice path={item.path} doc={doc} onOpenExternal={() => void workspace.openChange(project, item.path, "default")} />
+              ) : null}
+              {active && (status === "loading" || status === "") ? <DocumentLoading id={domId("document-loading", item.id)} /> : null}
+              {status === "ready" ? (
+                <CodeEditor project={project} groupId={group.id} tab={item} focused={focused && active} visible={active} repos={repos} gitToken={gitToken} />
+              ) : null}
+            </div>
+          );
+        })}
+        {mountedAgents.map((item) => (
+          <div id={domId("editor-agent-host", item.id)} key={item.id} className={tab?.id === item.id ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
+            <AgentChat
+              scope={domId("editor-agent", item.id)}
+              project={project || null}
+              agent={item.agent}
+              sessionName={item.session}
+              focusNonce={focused && tab?.id === item.id ? agentFocus : 0}
+              groupId={group.id}
+              tabId={item.id}
+              onOpenDiff={onOpenDiff}
+              onOpenSettings={onOpenAgentSettings}
+            />
+          </div>
+        ))}
+        {tab?.kind === "settings" || tab?.kind === "docs" || tab?.kind === "browser" || tab?.kind === "terminal" || tab?.kind === "view" || tab?.kind === "file" || tab?.kind === "agent" ? null : body}
         <EditorDropOverlay groupId={group.id} />
       </div>
     </section>
   );
-}
+});
 
 function startRatio(event: ReactPointerEvent, splitId: string, row: boolean) {
   const parent = event.currentTarget.parentElement;
   if (!parent || event.button !== 0) return;
   event.preventDefault();
   const rect = parent.getBoundingClientRect();
-  const ratioOf = (pointer: PointerEvent) => (row ? (pointer.clientX - rect.left) / rect.width : (pointer.clientY - rect.top) / rect.height);
-  const move = (moveEvent: PointerEvent) => useEditor.getState().setSplitRatio(splitId, ratioOf(moveEvent), false);
+  const ratioOf = (pointer: PointerEvent) => {
+    const raw = row ? (pointer.clientX - rect.left) / rect.width : (pointer.clientY - rect.top) / rect.height;
+    return Math.min(0.85, Math.max(0.15, raw));
+  };
+  const paint = (ratio: number) => {
+    const first = document.getElementById(`editor-split-first-${splitId}`);
+    const second = document.getElementById(`editor-split-second-${splitId}`);
+    if (first) first.style.flexBasis = `${ratio * 100}%`;
+    if (second) second.style.flexBasis = `${(1 - ratio) * 100}%`;
+  };
+  const move = (moveEvent: PointerEvent) => paint(ratioOf(moveEvent));
   const up = (upEvent: PointerEvent) => {
     window.removeEventListener("pointermove", move);
     window.removeEventListener("pointerup", up);
@@ -363,12 +409,12 @@ export function EditorArea({ welcome, ...props }: AreaProps) {
   const [sideBySide, setSideBySide] = useState(() => readState("diffSideBySide", true));
   const empty = groups.every((group) => group.tabs.length === 0);
 
-  const toggleSideBySide = () => {
+  const toggleSideBySide = useCallback(() => {
     setSideBySide((current) => {
       writeState("diffSideBySide", !current);
       return !current;
     });
-  };
+  }, []);
 
   const branchProps = {
     ...props,
