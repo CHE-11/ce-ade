@@ -531,7 +531,7 @@ export function AgentSettingsTab({ busy, value, error, onChange, onSubmit }: Age
             </p>
           ) : (
             <p id="agent-settings-runtime-missing" className="mt-1 whitespace-pre-wrap text-amber-200">
-              {runtime?.message ?? "Checking…"} Install Node.js 20 or later, then run npm install -g acpx.
+              {runtime?.message ?? "Checking…"} Install Node.js 22.13 or later, then run npm install -g acpx.
             </p>
           )}
         </div>

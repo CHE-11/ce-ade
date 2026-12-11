@@ -1,0 +1,103 @@
+---
+title: Prerequisites
+order: 1
+---
+
+# Prerequisites
+
+Editing files needs nothing beyond the app. Agents and Source Control shell out to programs on your PATH. This page lists those programs, and the Node.js version [acpx](https://acpx.sh) accepts.
+
+Install notes for the CLI itself are on [acpx.sh/install](https://acpx.sh/install.html). The source and changelog are in the [acpx repository](https://github.com/openclaw/acpx).
+
+## What has to be on PATH
+
+| Command | Required | What it is for |
+| --- | --- | --- |
+| `node`, `npm`, `npx` | Yes, for agents | Node.js 22.13 or newer. npm and npx ship with it. |
+| `acpx` | Recommended | The agent client. If it is missing, ce-ade falls back to `npx -y acpx@latest`. |
+| The agent CLI | For that agent | `codex`, `claude`, `gemini`, `copilot`, `cursor-agent`, `opencode`, `openclaw`, `agy`, or a custom command. |
+| `git` | For Source Control | Status, diff, commit, pull, push, and clone. |
+| `gh` | Optional | Publishing and pull requests on GitHub. |
+
+ce-ade reads PATH when the window starts. After you install a program or change PATH, restart ce-ade, then press **Check again** in **Settings → Agents**.
+
+## Node.js
+
+The published `acpx` package requires **Node.js 22.13 or newer** (`engines.node` in its `package.json`). An older Node can leave `acpx` installed and still fail when a turn starts.
+
+Install it from [nodejs.org](https://nodejs.org/). The Windows installer adds `node`, `npm`, and `npx` to PATH when that option is selected.
+
+```powershell
+node --version
+npm --version
+npx --version
+```
+
+`node --version` should print `v22.13.0` or higher.
+
+Building acpx from the [GitHub repo](https://github.com/openclaw/acpx) uses a stricter range: Node.js 22.x from 22.22.1, 24.x from 24.11, or 26 or newer. The build tool does not support Node 25. Running the published CLI only needs 22.13 or newer, so a normal install can skip the clone. The [install page](https://acpx.sh/install.html) has the source-build steps, including pnpm.
+
+## acpx
+
+Install it globally so the `acpx` command is on PATH:
+
+```powershell
+npm install -g acpx@latest
+acpx --version
+acpx --help
+```
+
+ce-ade looks up `acpx` first. When that lookup fails and `npx` is on PATH, it runs `npx -y acpx@latest` instead. That works, and the first launch downloads the package. Later launches still check npm, so the global install starts faster. The same command updates an install you already have.
+
+The **acpx** box at the top of **Settings → Agents** shows what ce-ade found: the version, the Node.js version, and the path it will run. **Running through npx** means the global command was not found.
+
+If `npm install -g` succeeds and `acpx --version` still fails, npm's global folder is not on PATH. See which folder that is:
+
+```powershell
+npm config get prefix
+where.exe acpx
+```
+
+On Windows the prefix is usually `%AppData%\npm`, and `acpx.cmd` sits in that folder. Add the folder to your user PATH, open a new terminal, confirm `where.exe acpx` prints a path, then restart ce-ade.
+
+Session files land in `~/.acpx/` the first time an agent runs. You do not create that folder yourself. Details of what each file holds are on the [install page](https://acpx.sh/install.html).
+
+## Agent CLIs
+
+acpx only routes the conversation. The agent is a separate program, installed and signed in on its own. [Agent setup](agent-setup.mdx) has the install and sign-in command for each one. The upstream list of names and adapter commands is [acpx.sh/agents](https://acpx.sh/agents.html).
+
+These are the commands ce-ade looks up for the built-in agents:
+
+| Agent | Command on PATH |
+| --- | --- |
+| Codex | `codex` |
+| Claude Code | `claude` |
+| Gemini CLI | `gemini` |
+| GitHub Copilot | `copilot` |
+| Cursor | `cursor-agent`, or `agent` |
+| OpenCode | `opencode` |
+| Pi | `pi` |
+| OpenClaw | `openclaw` |
+| Antigravity | `agy` |
+
+Codex, Claude, and Pi also use an adapter package. acpx downloads that with `npx` on first use, so the first turn with a new agent can take longer. The agent's own CLI still has to be installed. A custom agent is any program that speaks ACP over stdio. Its command is saved in `~/.acpx/config.json`. See [Agent setup](agent-setup.mdx).
+
+After the CLI is installed, restart ce-ade and press **Check** under **Settings → Agents → Defaults**. **CLI not found** means that program is not on PATH yet. On Windows, Antigravity is the exception: when `agy` is missing from PATH, ce-ade still looks in `%LOCALAPPDATA%\agy\bin`.
+
+## Git
+
+Source Control runs the `git` binary on your PATH. Install [Git for Windows](https://git-scm.com/downloads) when `where.exe git` prints nothing. Pushes and pulls use your SSH keys and Git Credential Manager. Those stay outside the app.
+
+To publish to GitHub, install the [GitHub CLI](https://github.com/cli/cli#installation) and run `gh auth login`.
+
+## Check the setup
+
+```powershell
+node --version
+acpx --version
+where.exe acpx
+where.exe node
+where.exe git
+```
+
+Then open **Settings → Agents** and press **Check again**. A ready install shows an acpx version and a Node version. **CLI not found** on an agent means that agent's program is still missing. The **ACPX Test** panel can run `acpx --version` in the project folder when you want to see the same lookup from a terminal inside the app.

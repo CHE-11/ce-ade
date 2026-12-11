@@ -533,14 +533,57 @@ textarea {
   background-color: var(--app-zinc-400);
 }
 
-/* FitAddon reserves 14px for the viewport scrollbar. The global 8px rule would clip the last columns. */
+/* FitAddon reserves 14px for xterm's own slider. scrollbar-color on * turns the
+   viewport into the Windows bar, which repaints on every tick and covers that slider. */
 .xterm .xterm-viewport {
-  scrollbar-width: auto;
-  scrollbar-color: var(--app-zinc-500) transparent;
+  background-color: transparent;
+  scrollbar-width: none;
+  scrollbar-color: auto;
 }
 
 .xterm .xterm-viewport::-webkit-scrollbar {
-  width: 14px;
+  width: 0;
+  height: 0;
+  display: none;
+}
+
+/* The faded slider still needs to catch a hover so the thumb can appear. */
+.xterm .xterm-scrollable-element > .scrollbar.vertical.invisible {
+  pointer-events: auto;
+}
+
+.xterm .xterm-scrollable-element > .scrollbar > .slider {
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background-color: color-mix(in oklch, var(--app-zinc-500) 80%, transparent);
+  background-clip: padding-box;
+}
+
+.xterm .xterm-scrollable-element > .scrollbar > .slider:hover,
+.xterm .xterm-scrollable-element > .scrollbar > .slider.active {
+  background-color: var(--app-zinc-400);
+}
+
+/* Same Windows bar on the tab list. Reset it so the webkit thumb is the one that paints. */
+.terminal-tab-list {
+  scrollbar-width: auto;
+  scrollbar-color: auto;
+}
+
+.terminal-tab-list::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+.terminal-tab-list::-webkit-scrollbar-thumb {
+  background-color: var(--app-zinc-600);
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background-clip: padding-box;
+}
+
+.terminal-tab-list::-webkit-scrollbar-thumb:hover {
+  background-color: var(--app-zinc-400);
 }
 
 *::-webkit-scrollbar-button {

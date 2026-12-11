@@ -1,6 +1,6 @@
 ---
 title: Contents
-order: 1
+order: 2
 ---
 
 # ce-ade
@@ -41,7 +41,7 @@ Type `@` in the composer to attach a file, or press `Ctrl+L` to add the current 
 - **Deny all** blocks tool calls.
 - **Policy** uses a JSON permission policy from **Settings → Agents**.
 
-ce-ade needs `acpx` on your PATH, or Node.js so it can run `npx acpx@latest`. Install it with `npm i -g acpx@latest`. Each agent still signs in through its own CLI. [Agent setup](agent-setup.mdx) covers installing and signing in to each one.
+ce-ade needs `acpx` on your PATH, or Node.js 22.13 or later so it can run `npx acpx@latest`. [Prerequisites](prerequisites.mdx) lists the programs that must be on PATH. Install acpx with `npm i -g acpx@latest`. Each agent still signs in through its own CLI. [Agent setup](agent-setup.mdx) covers installing and signing in to each one.
 
 The Skills panel holds extra instructions that can be sent with agent messages. A skill can belong to the open project or to every project. Rules in `.ce-ade/rules.md` are sent with every message. See [Skills and rules](skills-and-rules.mdx).
 

@@ -1,0 +1,33 @@
+---
+title: Overview
+order: 0
+---
+
+# Overview
+
+ce-ade is a desktop editor for the folders you work in. Open a project and you get an editor, a file index, terminals, Source Control, and an agent panel in the same window.
+
+ce-ade does not talk to model providers itself. Every agent turn goes through [acpx](https://acpx.sh), the headless command-line client for the Agent Client Protocol (ACP). acpx starts the agent's own CLI in the project folder, keeps the conversation, and streams the reply back. Codex, Claude, Gemini, Copilot, Cursor, and any other ACP agent go through that same path. Each agent signs in through its own CLI and keeps its own keys. ce-ade never stores them.
+
+acpx is published by OpenClaw. The docs site is [acpx.sh](https://acpx.sh/). The source, issue tracker, and changelog are in the [acpx repository](https://github.com/openclaw/acpx).
+
+## What a turn does
+
+1. You send a prompt from the agent panel.
+2. ce-ade runs `acpx` in the project folder. It uses `acpx` on your PATH, or `npx -y acpx@latest` when that command is missing.
+3. acpx starts the agent, or the adapter that agent uses, and speaks ACP over stdio.
+4. The reply, thinking, plans, and tool calls stream into the transcript. Files the agent changes are marked in the explorer.
+
+Sessions persist. A later prompt in the same project and agent resumes the same conversation. acpx stores those records under `~/.acpx/`. ce-ade's own settings live in `~/.ce-ade/`.
+
+The chips under the composer match acpx's permission flags: approve reads, approve all, deny all, or a JSON policy. [Agent setup](agent-setup.mdx) covers models, permissions, and custom agents.
+
+## Where to read
+
+| Guide | Start here |
+| --- | --- |
+| This app | [Prerequisites](prerequisites.mdx) for what must be on PATH, then [Agent setup](agent-setup.mdx) for each agent's install and sign-in. The rest of this guide covers the editor, tasks, MCP, and skills. |
+| acpx docs | [Install](https://acpx.sh/install.html) for Node.js and the CLI. [Quickstart](https://acpx.sh/quickstart.html) for a first session from the terminal. [Agents](https://acpx.sh/agents.html) for every built-in name and the command it runs. [CLI reference](https://acpx.sh/CLI.html) for flags and exit codes. |
+| Source | [github.com/openclaw/acpx](https://github.com/openclaw/acpx). The [changelog](https://github.com/openclaw/acpx/blob/main/CHANGELOG.md) tracks each release. |
+
+acpx is still pre-1.0, so a new release can change flags between minor versions. `npm install -g acpx@latest` is how ce-ade picks up that CLI. Press **Check again** in **Settings → Agents** after you update it.

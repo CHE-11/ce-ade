@@ -44,7 +44,7 @@ function RuntimeNotice({ scope, onOpenSettings }: { scope: string; onOpenSetting
             {runtime.message ?? "ce-ade runs agents through the acpx CLI."}
           </p>
           <p id={sid("agent-runtime-install")} className="text-zinc-400">
-            Install Node.js 20 or later, then run{" "}
+            Install Node.js 22.13 or later, then run{" "}
             <code id={sid("agent-runtime-command")} className="rounded bg-zinc-800 px-1 font-mono text-zinc-200">
               npm install -g acpx
             </code>

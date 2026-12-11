@@ -147,7 +147,7 @@ export function TerminalPanel({ project, visible, onError }: Props) {
               </>
             ) : null}
           </div>
-          <ul id="terminal-tab-list" className="min-h-0 flex-1 overflow-auto">
+          <ul id="terminal-tab-list" className="terminal-tab-list min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain">
             {groups.map((group) =>
               group.tabs.length === 1 && group.tabs[0] ? (
                 <TerminalTabRow key={group.tabs[0].key} project={project} terminal={group.tabs[0]} active={group.tabs[0].key === activeKey} grouped={false} />

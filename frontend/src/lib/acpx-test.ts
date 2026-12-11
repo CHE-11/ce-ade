@@ -87,7 +87,7 @@ const OUTPUT_RULES: { test: RegExp; title: string; hint: string }[] = [
   {
     test: /npm ERR!|npx: not found|npx is not recognized/i,
     title: "npx could not run acpx",
-    hint: "Install Node.js 20 or later and confirm Node version works in this terminal.",
+    hint: "Install Node.js 22.13 or later and confirm node --version works in this terminal.",
   },
   {
     test: /ECONNREFUSED|ENOTFOUND|getaddrinfo|ETIMEDOUT|fetch failed|network error/i,
