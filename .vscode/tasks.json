@@ -124,28 +124,6 @@
     //   }
     // },
     {
-      "label": "Install/Run App",
-      "type": "shell",
-      "command": "pnpm install:exe",
-      "group": {
-        "kind": "build",
-        "isDefault": true
-      },
-      "options": {
-        "cwd": "${workspaceFolder}",
-        "statusbar": {
-          "hide": false,
-          "color": "#1afbff"
-        }
-      },
-      "problemMatcher": [],
-      "presentation": {
-        "panel": "dedicated",
-        "reveal": "always",
-        "close": true
-      }
-    },
-    {
       "label": "Cargo Audit",
       "type": "shell",
       "command": "cargo audit --file \"${workspaceFolder}/src-tauri/Cargo.lock\"",
