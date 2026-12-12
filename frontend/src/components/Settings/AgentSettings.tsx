@@ -1,9 +1,9 @@
 import { CircleAlert, CircleCheck, CircleX, GripVertical, Loader2, Plus, RefreshCw, Trash2, Volume2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type { AgentAuthState, AgentCliAuth, AgentCliStatus, AgentModelQuote, AgentPermissionMode, AgentSettings, McpServer, SessionModelCatalog, ThinkingMode } from "../../../../types/git";
+import type { AgentAuthState, AgentCliAuth, AgentCliStatus, AgentModelQuote, AgentSettings, McpServer, SessionModelCatalog, ThinkingMode } from "../../../../types/git";
 import { AGENT_ALERT_EVENTS, AGENT_SOUNDS, allowNotifications, isAgentSound, normalizeAgentAlerts, notificationPermission, playAgentSound, sendAgentNotification, type NotificationPermission } from "../../lib/agent-alerts";
 import { advertisedModelsFor, BUILTIN_AGENTS, isThinkingLevel, orderAgents, quotesForAdvertised, selectableAgents, THINKING_LEVELS } from "../../lib/agent-models";
-import { SECURITY_RULES, isSecurityToken, normalizeAlwaysAsk } from "../../lib/agent-security";
+import { AGENT_PERMISSIONS, SECURITY_RULES, isSecurityToken, normalizeAlwaysAsk, normalizePermissionMode } from "../../lib/agent-security";
 import { cn } from "../../lib/cn";
 import { agentAdvertisedModels, agentCliAuth, agentCliVersions, listAgentModels, probeAgentModels } from "../../lib/git-client";
 import { useAgents } from "../../lib/stores/agents";
@@ -59,13 +59,6 @@ const MAX_CUSTOM_AGENTS = 20;
 /** Agents already asked for their models since the app started. Opening Settings again does not start them twice. */
 const probedThisRun = new Set<string>();
 
-const PERMISSIONS: { mode: AgentPermissionMode; label: string; hint: string }[] = [
-  { mode: "approve-reads", label: "Ask for edits", hint: "Reads and searches run. Edits and commands are denied, and the transcript offers Allow and retry." },
-  { mode: "approve-all", label: "Allow all", hint: "The agent edits files and runs commands without asking. Always ask rules below still deny matching commands." },
-  { mode: "deny-all", label: "Read only", hint: "Every tool request is denied." },
-  { mode: "policy", label: "Custom policy", hint: "The JSON policy below decides each request. Always ask rules are still denied." },
-];
-
 const POLICY_EXAMPLE = `{
   "defaultAction": "escalate",
   "autoApprove": ["read", "search"],
@@ -109,6 +102,8 @@ export function joinCommand(argv: string[]) {
 export function agentDraftFrom(settings: AgentSettings): AgentSettingsDraft {
   return {
     ...settings,
+    permissionMode: normalizePermissionMode(settings.permissionMode),
+    computerUse: settings.computerUse !== false,
     alerts: normalizeAgentAlerts(settings.alerts),
     alwaysAsk: normalizeAlwaysAsk(settings.alwaysAsk),
     models: { ...settings.models },
@@ -177,7 +172,7 @@ export function agentSettingsFromDraft(draft: AgentSettingsDraft, builtins: read
   const agentOrder = normalizeAgentOrder(draft.agentOrder);
   const allowed = enabledAgents === null ? known : new Set(enabledAgents.filter((name) => known.has(name)));
   const defaultAgent = allowed.has(draft.defaultAgent) ? draft.defaultAgent : [...allowed][0] ?? (known.has(draft.defaultAgent) ? draft.defaultAgent : builtins[0] ?? "codex");
-  return { settings: { defaultAgent, permissionMode: draft.permissionMode, policyJson, alwaysAsk: normalizeAlwaysAsk(draft.alwaysAsk), timeoutSecs, models, thinking, hiddenModels, modelThinking, enabledAgents, agentOrder, customAgents, mcpServers, alerts: normalizeAgentAlerts(draft.alerts) } };
+  return { settings: { defaultAgent, permissionMode: normalizePermissionMode(draft.permissionMode), policyJson, alwaysAsk: normalizeAlwaysAsk(draft.alwaysAsk), timeoutSecs, models, thinking, hiddenModels, modelThinking, enabledAgents, agentOrder, customAgents, mcpServers, alerts: normalizeAgentAlerts(draft.alerts), computerUse: draft.computerUse !== false } };
 }
 
 type AgentSettingsProps = {
@@ -1137,7 +1132,7 @@ export function AgentSettings({ busy, value, error, onChange, onSubmit }: AgentS
           Default permission mode
         </p>
         <div id="agent-settings-permission-list" role="radiogroup" aria-labelledby="agent-settings-permission-mode-label" className="mt-1.5 flex flex-col gap-1.5">
-          {PERMISSIONS.map((item) => (
+          {AGENT_PERMISSIONS.map((item) => (
             <label
               id={`agent-settings-permission-${item.mode}-label`}
               key={item.mode}
@@ -1167,6 +1162,24 @@ export function AgentSettings({ busy, value, error, onChange, onSubmit }: AgentS
             </label>
           ))}
         </div>
+        <label id="agent-settings-computer-use-label" htmlFor="agent-settings-computer-use" className="mt-3 flex cursor-pointer items-start gap-2 rounded-md border border-zinc-800 px-2.5 py-2 hover:border-zinc-700">
+          <input
+            id="agent-settings-computer-use"
+            type="checkbox"
+            checked={value.computerUse !== false}
+            disabled={busy}
+            onChange={(event) => onChange({ computerUse: event.target.checked })}
+            className="mt-0.5 size-3.5 shrink-0 accent-sky-500"
+          />
+          <span id="agent-settings-computer-use-text" className="flex flex-col">
+            <span id="agent-settings-computer-use-title" className="text-sm text-zinc-100">
+              Allow agent computer use
+            </span>
+            <span id="agent-settings-computer-use-hint" className="text-xs text-zinc-500">
+              Expose screen capture, window management, program launching, mouse, and keyboard MCP tools (`ce-ade-computer`) to agents.
+            </span>
+          </span>
+        </label>
         </div>
         <div id="agent-settings-security-ask" className="mt-4">
           <h4 id="agent-settings-security-ask-heading" className={headingClass}>

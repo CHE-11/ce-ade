@@ -1,3 +1,66 @@
+import type { AgentPermissionMode } from "../../../types/git";
+
+export type AgentPermissionOption = {
+  mode: AgentPermissionMode;
+  label: string;
+  hint: string;
+  color: string;
+};
+
+export const AGENT_PERMISSIONS: readonly AgentPermissionOption[] = [
+  {
+    mode: "read-project-strict",
+    label: "Read this Project, Don't Ask for Other",
+    hint: "Reads and searches inside this project run automatically. Everything else is denied without asking.",
+    color: "text-emerald-400",
+  },
+  {
+    mode: "read-project-ask",
+    label: "Read this Project, Allow Asking for Others",
+    hint: "Reads and searches inside this project run automatically. Edits, commands, or access outside this project ask first.",
+    color: "text-sky-400",
+  },
+  {
+    mode: "edit-project-ask",
+    label: "Read and Edit this Project, Allow Asking for Others",
+    hint: "Reads, searches, and edits inside this project run automatically. Commands or access outside this project ask first.",
+    color: "text-amber-400",
+  },
+  {
+    mode: "read-anywhere-edit-project",
+    label: "Allow Reading Anywhere, Only Edit This Project",
+    hint: "Can read files anywhere on this computer, but may only edit files inside this project.",
+    color: "text-orange-400",
+  },
+  {
+    mode: "full-access",
+    label: "Full Access to Read and Write on This Computer",
+    hint: "Full read, write, command, and computer access across this computer. Always ask rules in Agent settings still apply.",
+    color: "text-red-400",
+  },
+  {
+    mode: "policy",
+    label: "Custom policy",
+    hint: "Uses the JSON policy from Agent settings. Always ask rules still apply.",
+    color: "text-violet-300",
+  },
+];
+
+const PERMISSION_MODE_SET = new Set<string>(AGENT_PERMISSIONS.map((item) => item.mode));
+
+export function normalizePermissionMode(mode: string | null | undefined): AgentPermissionMode {
+  switch (mode) {
+    case "deny-all":
+      return "read-project-strict";
+    case "approve-reads":
+      return "read-project-ask";
+    case "approve-all":
+      return "full-access";
+    default:
+      return mode && PERMISSION_MODE_SET.has(mode) ? (mode as AgentPermissionMode) : "read-project-ask";
+  }
+}
+
 /** A command or tool name that can be denied even when the permission mode would allow it. */
 export type SecurityRule = {
   id: string;
@@ -32,6 +95,14 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
     tokens: ["execute", "bash", "shell"],
     label: "Always ask before a shell command",
     hint: "Tools whose kind is execute, or a title that starts with bash or shell.",
+    group: "commands",
+    defaultOn: false,
+  },
+  {
+    id: "computer",
+    tokens: ["ce-ade-computer", "launch_program", "mouse_click", "mouse_drag", "keyboard_type", "keyboard_press"],
+    label: "Always ask when computer use is involved",
+    hint: "Desktop control tools (launch apps, click, drag, type).",
     group: "commands",
     defaultOn: false,
   },

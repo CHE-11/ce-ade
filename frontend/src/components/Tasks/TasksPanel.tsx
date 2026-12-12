@@ -1,17 +1,17 @@
 import { ChevronDown, ChevronRight, FilePen, Play, RefreshCw, Square } from "lucide-react";
-import { useMemo, useState, type ReactNode } from "react";
-import type { ProjectMcp, ProjectTask } from "../../../../types/workbench";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import type { FileStat, ProjectMcp, ProjectTask } from "../../../../types/workbench";
 import { cn } from "../../lib/cn";
 import { useEditor } from "../../lib/stores/editor";
 import { taskRunKey, useTasks, type TaskRunState } from "../../lib/stores/tasks";
 import { useTerminals } from "../../lib/stores/terminals";
 import { messageOf } from "../../lib/tree";
 import { projectKey } from "../../lib/paths";
-import { writeTextFile } from "../../lib/workbench-client";
+import { statPath, writeTextFile } from "../../lib/workbench-client";
 
 const TASKS_TEMPLATE = `# Each task is a name, a shell command, and a color.
 # Keys follow VS Code tasks.json: dependsOn, dependsOrder, group, detail, hide,
-# isBackground, readyPattern, options (cwd, env), and presentation (group, reveal, close).
+# isBackground, readyPattern, mcpServer, options (cwd, env), and presentation (group, reveal, close).
 # Tasks with the same presentation.group open side by side in one split terminal.
 # Set showInStatusBar: false to keep a task off the status bar.
 # These tasks are exposed to the agent as the tasks MCP.
@@ -23,6 +23,18 @@ const TASKS_TEMPLATE = `# Each task is a name, a shell command, and a color.
 `;
 
 const NO_TASKS: ProjectTask[] = [];
+const TASKS_REFRESH_MS = 1500;
+const TASKS_WATCH_PATHS = [".ce-ade", ".ce-ade/tasks.yml", ".ce-ade/tasks.yaml", ".ce-ade/mcp.json"] as const;
+const MISSING_STAT: FileStat = { exists: false, folder: false, mtimeMs: 0, size: 0 };
+
+function stampOf(stat: FileStat) {
+  return `${stat.exists ? 1 : 0}:${stat.folder ? 1 : 0}:${stat.mtimeMs}:${stat.size}`;
+}
+
+async function tasksStamp(project: string) {
+  const stats = await Promise.all(TASKS_WATCH_PATHS.map((path) => statPath(project, path).catch(() => MISSING_STAT)));
+  return stats.map(stampOf).join("|");
+}
 
 type Props = {
   project: string;
@@ -321,6 +333,47 @@ export function TasksPanel({ project }: Props) {
     setError(null);
     void useTasks.getState().load(project).catch((caught) => setError(messageOf(caught)));
   };
+
+  useEffect(() => {
+    let cancelled = false;
+    let stamp: string | null = null;
+    let busy = false;
+
+    const check = async () => {
+      if (cancelled || busy || document.hidden) return;
+      busy = true;
+      try {
+        const next = await tasksStamp(project);
+        if (cancelled) return;
+        if (stamp === null) {
+          stamp = next;
+          return;
+        }
+        if (next === stamp) return;
+        setError(null);
+        await useTasks.getState().load(project);
+        if (!cancelled) stamp = next;
+      } catch (caught) {
+        if (!cancelled) setError(messageOf(caught));
+      } finally {
+        busy = false;
+      }
+    };
+
+    void check();
+    const timer = window.setInterval(() => void check(), TASKS_REFRESH_MS);
+    const onVisible = () => {
+      if (!document.hidden) void check();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onVisible);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onVisible);
+    };
+  }, [project]);
 
   const openAdeFile = async (path: string, text: string, exists: boolean) => {
     setError(null);

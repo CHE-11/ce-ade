@@ -40,6 +40,7 @@ import { watchMonacoTheme } from "../lib/monaco/theme";
 import { joinPath, projectKey, repoForPath, sameProject } from "../lib/paths";
 import { useRailDragActive } from "../lib/rail-drag";
 import { sessionKey, startAgentEventPump, useAgents } from "../lib/stores/agents";
+import { startAiChatPump } from "../lib/stores/ai-chat";
 import { useProjectIndex } from "../lib/stores/project-index";
 import { startTaskPump, useTasks } from "../lib/stores/tasks";
 import { activeTabOf, dirtyPaths, useEditor } from "../lib/stores/editor";
@@ -85,12 +86,14 @@ function useBootstrap() {
       await useAgents.getState().refreshRuntime();
     })();
     const stopPump = startAgentEventPump();
+    const stopChat = startAiChatPump();
     const stopTasks = startTaskPump();
     const stopBrowsers = startBrowserAgent();
     const stopTheme = watchMonacoTheme();
     return () => {
       cancelled = true;
       stopPump();
+      stopChat();
       stopTasks();
       stopBrowsers();
       stopTheme();
@@ -112,6 +115,7 @@ export function WorkbenchPage() {
   const leftPane = useLayout(useShallow((state) => ({ open: state.left.open, active: state.left.active, width: state.left.width, count: state.left.order.length })));
   const rightPane = useLayout(useShallow((state) => ({ open: state.right.open, active: state.right.active, width: state.right.width, count: state.right.order.length })));
   const bottomOpen = useLayout((state) => state.bottomOpen);
+  const bottomCollapsed = useLayout((state) => state.bottomCollapsed);
   const bottomHeightStored = useLayout((state) => state.bottomHeight);
   const railDrag = useRailDragActive();
   const editorProject = useEditor((state) => state.project);
@@ -365,7 +369,9 @@ export function WorkbenchPage() {
     if (!projectPath) return;
     useTerminals.getState().add(projectPath, cwd);
     const state = useLayout.getState();
-    if (!state.bottomOpen || state.bottomTab !== "terminal") state.update({ bottomOpen: true, bottomTab: "terminal", zen: false });
+    if (!state.bottomOpen || state.bottomTab !== "terminal" || state.bottomCollapsed) {
+      state.update({ bottomOpen: true, bottomTab: "terminal", bottomCollapsed: false, zen: false });
+    }
   };
   const openDiffForAgent = (path: string) => {
     if (!projectPath) return;
@@ -434,6 +440,7 @@ export function WorkbenchPage() {
     { id: "show-scm", label: "Show Source Control", group: "View", keybinding: "Mod+Shift+G", global: true, run: () => useLayout.getState().toggleTool("scm") },
     { id: "show-tasks", label: "Show Tasks", group: "View", disabled: !hasProject, run: () => useLayout.getState().toggleTool("tasks") },
     { id: "show-skills", label: "Show Skills", group: "View", keywords: "agent instructions knowledge context", run: () => useLayout.getState().toggleTool("skills") },
+    { id: "show-ai-chat", label: "Show AI Chat", group: "View", keywords: "chat gateway read only conversation", run: () => useLayout.getState().toggleTool("aichat") },
     { id: "show-history", label: "Show Agent History", group: "View", keywords: "chats sessions conversations", run: () => useLayout.getState().toggleTool("history") },
     { id: "show-chat-stats", label: "Show Chat Stats", group: "View", keywords: "tokens usage cost context sources agent chat statistics", run: () => useLayout.getState().toggleTool("chatstats") },
     { id: "show-acpx-test", label: "Show ACPX Test", group: "View", keywords: "acpx terminal command error debug agent cli", run: () => useLayout.getState().toggleTool("acpx") },
@@ -525,6 +532,8 @@ export function WorkbenchPage() {
     { id: "settings-appearance", label: "Appearance settings", group: "Settings", keywords: "theme zoom color mode text size", disabled: busy, run: () => ui.openSettings("appearance") },
     { id: "settings-editor", label: "Editor settings", group: "Settings", keywords: "font tab size minimap word wrap autosave", disabled: busy, run: () => ui.openSettings("editor") },
     { id: "settings-runner", label: "Code Runner settings", group: "Settings", keywords: "run execute code runner command language extension", disabled: busy, run: () => ui.openSettings("runner") },
+    { id: "settings-chat", label: "Chat settings", group: "Settings", keywords: "chat enter ctrl submit composer list bullet numbered", disabled: busy, run: () => ui.openSettings("chat") },
+    { id: "settings-ai-chat", label: "AI Chat settings", group: "Settings", keywords: "gateway vercel openrouter cloudflare requesty litellm key", disabled: busy, run: () => ui.openSettings("aichat") },
     { id: "settings-agents", label: "Agent settings", group: "Settings", keywords: "acpx codex claude permissions security doppler", disabled: busy, run: () => ui.openSettings("agents") },
     { id: "settings-mcp", label: "MCP settings", group: "Settings", keywords: "mcp server tools stdio", disabled: busy, run: () => ui.openSettings("mcp") },
     { id: "settings-git", label: "Git settings", group: "Settings", keywords: "name email sign in agent prompt commit", disabled: busy, run: () => ui.openSettings("git") },
@@ -575,10 +584,11 @@ export function WorkbenchPage() {
     },
   });
 
-  const showsWithoutProject = (tool: typeof leftPane.active) => tool === "projects" || tool === "search" || tool === "skills" || tool === "history" || tool === "chatstats" || tool === "acpx";
+  const showsWithoutProject = (tool: typeof leftPane.active) => tool === "projects" || tool === "search" || tool === "skills" || tool === "aichat" || tool === "history" || tool === "chatstats" || tool === "acpx";
   const showLeft = leftPane.open && !zen && leftPane.count > 0 && (hasProject || showsWithoutProject(leftPane.active));
   const showRight = rightPane.open && rightPane.count > 0 && !zen && (hasProject || showsWithoutProject(rightPane.active));
   const showBottom = bottomOpen && !zen;
+  const bottomExpanded = showBottom && !bottomCollapsed;
   const editorBound = projectPath !== null && editorProject === projectPath;
   const showEditor = editorBound || (editorProject === null && hasTabs);
 
@@ -724,7 +734,7 @@ export function WorkbenchPage() {
               <EditorDropOverlay groupId={idleGroup} />
             </div>
           )}
-          {showBottom ? (
+          {bottomExpanded ? (
             <Splitter
               id="bottom-splitter"
               orientation="horizontal"
@@ -744,7 +754,11 @@ export function WorkbenchPage() {
               label="Resize bottom panel"
             />
           ) : null}
-          <div id="bottom-panel-container" className={showBottom ? "flex min-h-0 shrink-0 flex-col border-t border-zinc-800" : "hidden"} style={{ height: bottomHeight }}>
+          <div
+            id="bottom-panel-container"
+            className={showBottom ? "flex min-h-0 shrink-0 flex-col border-t border-zinc-800" : "hidden"}
+            style={{ height: bottomCollapsed ? undefined : bottomHeight }}
+          >
             <BottomPanel project={projectPath} visible={showBottom} logs={workspace.logs} onClearLogs={workspace.clearLogs} onError={workspace.reportError} />
           </div>
         </main>

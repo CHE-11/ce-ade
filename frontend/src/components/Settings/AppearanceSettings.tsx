@@ -1,7 +1,6 @@
 import { ThemeId, ColorMode, COLOR_MODE_OPTIONS, THEMES, resolveMode, THEME_STYLESHEET_NAME } from "@/lib/appearance";
 import { cn } from "@/lib/cn";
 import {
-  ExplorerMetrics,
   MAX_EXPLORER_PADDING,
   MAX_EXPLORER_ROW_HEIGHT,
   MAX_EXPLORER_TEXT_SIZE,
@@ -9,15 +8,7 @@ import {
   MIN_EXPLORER_ROW_HEIGHT,
   MIN_EXPLORER_TEXT_SIZE,
 } from "@/lib/explorer-metrics";
-import {
-  MAX_PROJECTS_PADDING,
-  MAX_PROJECTS_ROW_HEIGHT,
-  MAX_PROJECTS_TEXT_SIZE,
-  MIN_PROJECTS_PADDING,
-  MIN_PROJECTS_ROW_HEIGHT,
-  MIN_PROJECTS_TEXT_SIZE,
-  ProjectsMetrics,
-} from "@/lib/projects-metrics";
+import type { TreeMetrics } from "@/lib/tree-metrics";
 import {
   MAX_SEARCH_ROW_HEIGHT,
   MAX_SEARCH_SPACING,
@@ -70,8 +61,7 @@ type AppearanceSettingsProps = {
   baseFont: number;
   theme: ThemeId;
   colorMode: ColorMode;
-  projects: ProjectsMetrics;
-  explorer: ExplorerMetrics;
+  tree: TreeMetrics;
   search: SearchMetrics;
   terminal: TerminalMetrics;
   statusBar: StatusBarMetrics;
@@ -81,8 +71,7 @@ type AppearanceSettingsProps = {
   onBaseFontChange: (baseFont: number) => void;
   onThemeChange: (theme: ThemeId) => void;
   onColorModeChange: (colorMode: ColorMode) => void;
-  onProjectsChange: (patch: Partial<ProjectsMetrics>) => void;
-  onExplorerChange: (patch: Partial<ExplorerMetrics>) => void;
+  onTreeChange: (patch: Partial<TreeMetrics>) => void;
   onSearchChange: (patch: Partial<SearchMetrics>) => void;
   onTerminalChange: (patch: Partial<TerminalMetrics>) => void;
   onStatusBarChange: (patch: Partial<StatusBarMetrics>) => void;
@@ -99,8 +88,7 @@ export function AppearanceSettings({
   baseFont,
   theme,
   colorMode,
-  projects,
-  explorer,
+  tree,
   search,
   terminal,
   statusBar,
@@ -110,8 +98,7 @@ export function AppearanceSettings({
   onBaseFontChange,
   onThemeChange,
   onColorModeChange,
-  onProjectsChange,
-  onExplorerChange,
+  onTreeChange,
   onSearchChange,
   onTerminalChange,
   onStatusBarChange,
@@ -305,80 +292,41 @@ export function AppearanceSettings({
         </SettingsSection>
 
         <SettingsSection
-          id="appearance-settings-projects"
-          title="Projects"
-          hint="Row height, padding, and text size apply to the projects list as you change them."
+          id="appearance-settings-projects-explorer"
+          title="Projects and File Explorer"
+          hint="Row height, padding, and text size apply to the projects list, the sidebar file list, and context menus as you change them."
         >
           <MetricSlider
-            id="projects-row-height"
+            id="tree-row-height"
             label="Row height"
-            value={projects.rowHeight}
-            min={MIN_PROJECTS_ROW_HEIGHT}
-            max={MAX_PROJECTS_ROW_HEIGHT}
-            unit="px"
-            disabled={busy}
-            onChange={(rowHeight) => onProjectsChange({ rowHeight })}
-          />
-          <MetricSlider
-            id="projects-padding"
-            label="Padding"
-            value={projects.padding}
-            min={MIN_PROJECTS_PADDING}
-            max={MAX_PROJECTS_PADDING}
-            unit="px"
-            disabled={busy}
-            className="mt-4"
-            onChange={(padding) => onProjectsChange({ padding })}
-          />
-          <MetricSlider
-            id="projects-text-size"
-            label="Text size"
-            value={projects.textSize}
-            min={MIN_PROJECTS_TEXT_SIZE}
-            max={MAX_PROJECTS_TEXT_SIZE}
-            unit="px"
-            disabled={busy}
-            className="mt-4"
-            onChange={(textSize) => onProjectsChange({ textSize })}
-          />
-        </SettingsSection>
-
-        <SettingsSection
-          id="appearance-settings-explorer"
-          title="File Explorer"
-          hint="Row height, padding, and text size apply to the sidebar file list and to context menus as you change them."
-        >
-          <MetricSlider
-            id="explorer-row-height"
-            label="Row height"
-            value={explorer.rowHeight}
+            value={tree.rowHeight}
             min={MIN_EXPLORER_ROW_HEIGHT}
             max={MAX_EXPLORER_ROW_HEIGHT}
             unit="px"
             disabled={busy}
-            onChange={(rowHeight) => onExplorerChange({ rowHeight })}
+            onChange={(rowHeight) => onTreeChange({ rowHeight })}
           />
           <MetricSlider
-            id="explorer-padding"
+            id="tree-padding"
             label="Padding"
-            value={explorer.padding}
+            value={tree.padding}
             min={MIN_EXPLORER_PADDING}
             max={MAX_EXPLORER_PADDING}
             unit="px"
             disabled={busy}
             className="mt-4"
-            onChange={(padding) => onExplorerChange({ padding })}
+            onChange={(padding) => onTreeChange({ padding })}
           />
           <MetricSlider
-            id="explorer-text-size"
+            id="tree-text-size"
             label="Text size"
-            value={explorer.textSize}
+            value={tree.textSize}
             min={MIN_EXPLORER_TEXT_SIZE}
             max={MAX_EXPLORER_TEXT_SIZE}
             unit="px"
             disabled={busy}
             className="mt-4"
-            onChange={(textSize) => onExplorerChange({ textSize })}
+            onChange={(textSize) => onTreeChange({ textSize })}
           />
         </SettingsSection>
 

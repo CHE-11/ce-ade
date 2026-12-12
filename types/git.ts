@@ -583,7 +583,13 @@ export interface LspExitEvent {
   code: number | null;
 }
 
-export type AgentPermissionMode = "approve-reads" | "approve-all" | "deny-all" | "policy";
+export type AgentPermissionMode =
+  | "read-project-strict"
+  | "read-project-ask"
+  | "edit-project-ask"
+  | "read-anywhere-edit-project"
+  | "full-access"
+  | "policy";
 
 /** An ACP agent started with a custom command line through `acpx --agent`. */
 export interface CustomAgent {
@@ -613,6 +619,32 @@ export interface McpServer {
   /** Endpoint for an http or sse server. */
   url: string;
   headers: McpPair[];
+}
+
+/** Whether a discovered server's command or local endpoint could be found. */
+export type McpAvailability = "found" | "missing" | "remote" | "offline";
+
+/** An MCP server found in another app's config or in a saved project. */
+export interface DiscoveredMcpServer {
+  name: string;
+  source: string;
+  sourcePath: string;
+  transport: McpTransport;
+  command: string;
+  args: string[];
+  env: McpPair[];
+  url: string;
+  headers: McpPair[];
+  enabled: boolean;
+  availability: McpAvailability;
+  detail: string;
+}
+
+/** Result of scanning this machine and saved projects for MCP servers. */
+export interface McpDiscovery {
+  servers: DiscoveredMcpServer[];
+  scanned: string[];
+  notes: string[];
 }
 
 /** A short sound the app can play. `none` stays quiet. */
@@ -671,10 +703,120 @@ export interface AgentSettings {
   customAgents: CustomAgent[];
   /** MCP servers sent to the agent. An empty list leaves acpx's own MCP config alone. */
   mcpServers: McpServer[];
+  /** Expose the built-in computer use MCP server (`ce-ade-computer`) to agents. */
+  computerUse: boolean;
 }
 
 /** Where http(s) links from the terminal, markdown, docs, and settings open. */
 export type LinkTarget = "internal" | "default";
+
+/** Which keyboard shortcut submits a message in the agent chat composer. */
+export type ChatSendKey = "enter" | "ctrl-enter";
+
+export interface ChatSettings {
+  sendKey: ChatSendKey;
+  autoLists: boolean;
+  spellCheck: boolean;
+}
+
+export type AiChatProvider = "vercel" | "openrouter" | "cloudflare" | "requesty" | "litellm";
+
+export type AiChatRegion = "global" | "eu";
+
+export interface AiChatAlertRule {
+  sound: AgentSoundId;
+  notify: boolean;
+}
+
+export interface AiChatAlerts {
+  whenBackground: boolean;
+  done: AiChatAlertRule;
+  failure: AiChatAlertRule;
+  cancelled: AiChatAlertRule;
+}
+
+/** Read-only AI Chat. Provider keys stay in the credential manager. */
+export interface AiChatSettings {
+  provider: AiChatProvider;
+  models: Record<string, string>;
+  cloudflareAccountId: string;
+  requestyRegion: AiChatRegion;
+  litellmBaseUrl: string;
+  alerts: AiChatAlerts;
+}
+
+export interface AiChatKeyState {
+  provider: AiChatProvider;
+  configured: boolean;
+}
+
+export interface AiChatStatus {
+  provider: AiChatProvider;
+  configured: boolean;
+  keys: AiChatKeyState[];
+}
+
+export interface AiChatModel {
+  id: string;
+  name: string;
+}
+
+export interface AiChatAttachment {
+  path: string;
+  folder: boolean;
+  selection: string | null;
+}
+
+export interface AiChatMessage {
+  id: string;
+  role: "user" | "assistant" | "error";
+  text: string;
+  createdAt: number;
+  attachments: AiChatAttachment[];
+}
+
+export interface AiChatSummary {
+  id: string;
+  title: string;
+  project: string;
+  provider: AiChatProvider;
+  model: string;
+  updatedAt: number;
+  unread: boolean;
+}
+
+export interface AiChatConversation {
+  id: string;
+  title: string;
+  project: string;
+  provider: AiChatProvider;
+  model: string;
+  createdAt: number;
+  updatedAt: number;
+  unread: boolean;
+  messages: AiChatMessage[];
+}
+
+export interface AiChatSend {
+  conversationId: string;
+  project: string;
+  text: string;
+  model: string;
+  attachments: AiChatAttachment[];
+}
+
+export interface AiChatTurn {
+  turnId: string;
+  conversation: AiChatConversation;
+}
+
+export interface AiChatEvent {
+  turnId: string;
+  conversationId: string;
+  kind: "delta" | "done" | "error" | "cancelled";
+  text: string;
+  message: string | null;
+}
 
 /** Commands that run the file open in the editor. */
 export interface CodeRunnerSettings {
@@ -710,6 +852,8 @@ export interface AppSettings {
   toolbarLabels: boolean;
   /** `internal` opens links in an editor tab. `default` opens them in the system browser. */
   linkTarget: LinkTarget;
+  chat: ChatSettings;
+  aiChat: AiChatSettings;
   /** Tint each top-level folder and the rows inside it. */
   folderColorBackground: boolean;
   /** Give each top-level folder a different background color. */
@@ -722,17 +866,17 @@ export interface AppSettings {
   folderIndicator: boolean;
   /** Expanding a project in the Projects tree collapses every other project. */
   singleProjectOpen: boolean;
-  /** Height of a row in the projects tree, in pixels. */
+  /** Height of a row in the projects tree and the file explorer, in pixels. */
   projectsRowHeight: number;
-  /** Horizontal inset of a row in the projects tree, in pixels. */
+  /** Horizontal inset of a row in the projects tree and the file explorer, in pixels. */
   projectsPadding: number;
-  /** Text size of a row in the projects tree, in pixels. */
+  /** Text size of a row in the projects tree and the file explorer, in pixels. */
   projectsTextSize: number;
-  /** Height of a file row in the explorer sidebar, in pixels. */
+  /** Height of a file row in the explorer sidebar, in pixels. Kept equal to `projectsRowHeight`. */
   explorerRowHeight: number;
-  /** Horizontal inset of a file row in the explorer sidebar, in pixels. */
+  /** Horizontal inset of a file row in the explorer sidebar, in pixels. Kept equal to `projectsPadding`. */
   explorerPadding: number;
-  /** Text size of a file row in the explorer sidebar, in pixels. */
+  /** Text size of a file row in the explorer sidebar, in pixels. Kept equal to `projectsTextSize`. */
   explorerTextSize: number;
   /** Height of a search result row, in pixels. */
   searchRowHeight: number;

@@ -19,7 +19,7 @@ export const WORK_MODES: readonly WorkMode[] = [
     hint: "Research the codebase and reply with a plan. Reads only.",
     directive:
       "Do not edit files or run commands that change anything. Research the codebase, ask any questions you need, then reply with a concrete implementation plan: the files to change, the steps, and the risks. Stop after the plan.",
-    permission: "approve-reads",
+    permission: "read-project-ask",
   },
   {
     id: "agent",
@@ -33,7 +33,7 @@ export const WORK_MODES: readonly WorkMode[] = [
     label: "Ask",
     hint: "Explain the code. Reads only.",
     directive: "Answer from the codebase. Read and search only. Do not edit files, do not run commands that change anything, and do not write a patch unless asked.",
-    permission: "approve-reads",
+    permission: "read-project-ask",
   },
   {
     id: "debug",

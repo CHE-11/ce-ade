@@ -11,7 +11,7 @@ import { cn } from "../lib/cn";
 
 export const contextMenuPanelClass = "min-w-48 rounded-md border border-zinc-700 bg-zinc-900 py-0.5 shadow-2xl";
 
-/** Row height, padding, and text size follow the file explorer settings, which the app text size already scales. */
+/** Row height, padding, and text size follow the projects and file explorer settings, which the app text size already scales. */
 const itemStyle = {
   minHeight: "var(--explorer-row-height)",
   paddingInline: "var(--explorer-padding)",

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -1091,6 +1091,56 @@ fn loopback_endpoints(raw: &str) -> Option<Vec<SocketAddr>> {
     None
 }
 
+const DEV_SERVER_WAIT: Duration = Duration::from_secs(300);
+const DEV_SERVER_POLL: Duration = Duration::from_millis(250);
+
+fn loopback_mcp(server: &McpServer) -> bool {
+    (server.transport == "http" || server.transport == "sse")
+        && loopback_endpoints(&server.url).is_some()
+}
+
+/// Starts the task that brings up a project's local MCP, then waits until that server accepts connections.
+fn prepare_dev_servers(app: &AppHandle, project: &str) {
+    let Ok(servers) = crate::project_ade::mcp_servers(project) else {
+        return;
+    };
+    let Ok(tasks) = crate::project_ade::all_tasks(project) else {
+        return;
+    };
+    if tasks.is_empty() {
+        return;
+    }
+    for server in servers.into_iter().filter(|server| server.enabled && loopback_mcp(server)) {
+        if mcp_endpoint_open(&server) {
+            continue;
+        }
+        let Some(task) = crate::project_ade::task_for_dev_server(&tasks, &server.name) else {
+            continue;
+        };
+        if !crate::tasks::is_active(project, &task)
+            && crate::tasks::run(app.clone(), project, &task).is_err()
+            && !mcp_endpoint_open(&server)
+        {
+            continue;
+        }
+        let started = Instant::now();
+        loop {
+            if mcp_endpoint_open(&server) {
+                break;
+            }
+            if let Some((running, _, error)) = crate::tasks::run_state(project, &task) {
+                if !running && error.is_some() && !crate::tasks::is_active(project, &task) {
+                    break;
+                }
+            }
+            if started.elapsed() >= DEV_SERVER_WAIT {
+                break;
+            }
+            std::thread::sleep(DEV_SERVER_POLL);
+        }
+    }
+}
+
 /// Writes enabled MCP servers to the state folder's `mcp/<project>.json` and returns `--mcp-config` args.
 /// Servers in the project's `.ce-ade/mcp.json` replace global servers with the same name.
 /// A project with tasks also gets the generated `tasks` server, and the browser server is always added
@@ -1113,6 +1163,16 @@ fn mcp_args(app: &AppHandle, project: &str) -> Result<Vec<String>, String> {
                 .eq_ignore_ascii_case(crate::browser::SERVER_NAME)
         });
         servers.push(browser);
+    }
+    if settings.agents.computer_use {
+        if let Ok(computer) = crate::computer::agent_server() {
+            servers.retain(|server| {
+                !server
+                    .name
+                    .eq_ignore_ascii_case(crate::computer::SERVER_NAME)
+            });
+            servers.push(computer);
+        }
     }
     servers.retain(mcp_endpoint_open);
     let path = crate::project_ade::mcp_state_path(project);
@@ -1867,12 +1927,49 @@ fn part_text(value: &Value) -> String {
     }
 }
 
+const SECURITY_LEAD: &str = "<!-- ce-ade-security -->\n";
+const SECURITY_END: &str = "\n<!-- end of ce-ade-security -->\n\n";
+
+fn unwrap_security_scope(text: &str) -> &str {
+    let Some(rest) = text.strip_prefix(SECURITY_LEAD) else {
+        return text;
+    };
+    match rest.find(SECURITY_END) {
+        Some(index) => &rest[index + SECURITY_END.len()..],
+        None => text,
+    }
+}
+
+fn wrap_security_scope(mode: &str, project: &str, prompt: &str) -> String {
+    let instruction = match mode {
+        "read-project-strict" | "deny-all" => Some(format!(
+            "Security mode: Read this project only (strict). Project root: {project}. You may only read and search files inside {project}. Do NOT read, list, or access files outside {project}. Do NOT edit files, run mutating commands, or ask the user for permission to perform actions outside reading {project}."
+        )),
+        "read-project-ask" | "approve-reads" => Some(format!(
+            "Security mode: Read this project, allow asking for others. Project root: {project}. You may freely read and search inside {project}. Ask permission before editing files, running commands, or accessing paths outside {project}."
+        )),
+        "edit-project-ask" => Some(format!(
+            "Security mode: Read and edit this project, allow asking for others. Project root: {project}. You may freely read, search, and edit files inside {project}. Do NOT read or edit files outside {project}, or run commands that touch outside {project}, without asking first."
+        )),
+        "read-anywhere-edit-project" => Some(format!(
+            "Security mode: Allow reading anywhere, only edit this project. Project root: {project}. You may read files anywhere on this computer, but you must ONLY create, edit, or delete files inside {project}. Never modify files outside {project}."
+        )),
+        _ => None,
+    };
+    let Some(instruction) = instruction else {
+        return prompt.to_string();
+    };
+    format!("{SECURITY_LEAD}{instruction}{SECURITY_END}{prompt}")
+}
+
 /// The words the user typed. Rules, ignore lines, skills, and mode instructions stay off the bubble.
 fn display_user_text(project: &str, text: &str) -> String {
+    let text = unwrap_security_scope(text);
     let text = crate::agent_ignore::unwrap_prompt(text);
     let rules = crate::agent_rules::read_rules(Path::new(project));
     let text = crate::agent_rules::unwrap_prompt(text, &rules);
-    strip_standing(&text).trim().to_string()
+    let text = crate::project_ade::unwrap_task_guidance(&text);
+    strip_standing(text).trim().to_string()
 }
 
 /// Leads from `skillsPrompt` and the work-mode directives in `agent-work-modes.ts`.
@@ -2226,6 +2323,18 @@ fn merge_always_ask(base: Option<&str>, patterns: &[String]) -> Result<String, S
         .map_err(|error| format!("Could not write the permission policy: {error}"))
 }
 
+fn mode_base_policy(mode: &str) -> Option<&'static str> {
+    match mode {
+        "read-project-strict" | "deny-all" => Some(
+            r#"{"autoApprove":["read","search"],"autoDeny":["ce-ade-computer","launch_program","mouse_click","mouse_drag","mouse_move","mouse_scroll","keyboard_type","keyboard_press","focus_window"],"defaultAction":"deny"}"#,
+        ),
+        "edit-project-ask" | "read-anywhere-edit-project" => {
+            Some(r#"{"autoApprove":["read","search","edit","write"],"defaultAction":"escalate"}"#)
+        }
+        _ => None,
+    }
+}
+
 fn permission_args(request: &PromptRequest) -> Result<(Vec<String>, Option<PathBuf>), String> {
     let overridden = request
         .policy_override
@@ -2239,7 +2348,7 @@ fn permission_args(request: &PromptRequest) -> Result<(Vec<String>, Option<PathB
         let trimmed = request.policy_json.trim();
         (!trimmed.is_empty()).then(|| trimmed.to_string())
     } else {
-        None
+        mode_base_policy(&request.permission_mode).map(str::to_string)
     };
     let patterns = if overridden.is_some() {
         Vec::new()
@@ -2266,7 +2375,11 @@ fn permission_args(request: &PromptRequest) -> Result<(Vec<String>, Option<PathB
             "--permission-policy".to_string(),
             path.display().to_string(),
         ];
-        if request.permission_mode != "policy" && (overridden.is_some() || !patterns.is_empty()) {
+        let needs_flag = !matches!(
+            request.permission_mode.as_str(),
+            "policy" | "edit-project-ask" | "read-anywhere-edit-project"
+        );
+        if needs_flag && (overridden.is_some() || !patterns.is_empty() || mode_base_policy(&request.permission_mode).is_some()) {
             args.push(mode_flag(&request.permission_mode).to_string());
         }
         return Ok((args, Some(path)));
@@ -2276,7 +2389,7 @@ fn permission_args(request: &PromptRequest) -> Result<(Vec<String>, Option<PathB
 
 fn mode_flag(mode: &str) -> &'static str {
     match mode {
-        "approve-all" => "--approve-all",
+        "full-access" | "approve-all" => "--approve-all",
         "deny-all" => "--deny-all",
         _ => "--approve-reads",
     }
@@ -2955,6 +3068,9 @@ fn run_turn(
     apply_thinking(app, request)?;
     let runner = acpx()?;
     let (permission, policy_file) = permission_args(request)?;
+    if !quiet {
+        prepare_dev_servers(app, &request.project);
+    }
     let mcp = mcp_args(app, &request.project)?;
     let args = prompt_args(request, record_id, &permission, &mcp);
     let mut argv = vec![runner.program.display().to_string()];
@@ -3448,8 +3564,12 @@ pub fn prompt(app: &AppHandle, mut request: PromptRequest) -> Result<TurnResult,
         crate::all_projects::refresh_rules()?;
     }
     let root = Path::new(&request.project);
-    let text =
-        crate::agent_ignore::wrap_prompt(root, &crate::agent_rules::prepend(root, &request.prompt));
+    let guided = crate::project_ade::wrap_task_guidance(&request.project, &request.prompt);
+    let text = wrap_security_scope(
+        &request.permission_mode,
+        &request.project,
+        &crate::agent_ignore::wrap_prompt(root, &crate::agent_rules::prepend(root, &guided)),
+    );
     request.prompt = prompt_payload(&text, &request.attachments)?;
     let mut record_id = request.record_id.clone();
     let (mut attempt, _) = run_turn(app, &request, record_id.as_deref(), false)?;
@@ -3518,7 +3638,7 @@ pub fn ask(
         session: "ce-ade-git".into(),
         record_id: None,
         prompt: prompt.to_string(),
-        permission_mode: "approve-reads".into(),
+        permission_mode: "read-project-ask".into(),
         policy_json: String::new(),
         always_ask: Vec::new(),
         policy_override: None,
@@ -3833,7 +3953,7 @@ mod tests {
             session: "main".into(),
             record_id: Some("rec-1".into()),
             prompt: "hi".into(),
-            permission_mode: "approve-reads".into(),
+            permission_mode: "read-project-ask".into(),
             policy_json: String::new(),
             always_ask: Vec::new(),
             policy_override: None,
@@ -4176,6 +4296,43 @@ mod tests {
             r#"{"defaultAction":"approve"}"#
         );
         let _ = std::fs::remove_file(file);
+    }
+
+    #[test]
+    fn security_modes_build_expected_policies_and_strip_prompt_scope() {
+        let mut req = request();
+        req.permission_mode = "read-project-strict".into();
+        let (perm, file) = permission_args(&req).unwrap();
+        let file = file.unwrap();
+        let policy: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(policy["defaultAction"], "deny");
+        assert!(perm.iter().any(|arg| arg == "--approve-reads"));
+        let _ = std::fs::remove_file(file);
+
+        req.permission_mode = "edit-project-ask".into();
+        let (perm, file) = permission_args(&req).unwrap();
+        let file = file.unwrap();
+        let policy: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(policy["defaultAction"], "escalate");
+        assert_eq!(policy["autoApprove"], json!(["read", "search", "edit", "write"]));
+        assert!(!perm.iter().any(|arg| arg == "--approve-all" || arg == "--approve-reads"));
+        let _ = std::fs::remove_file(file);
+
+        req.permission_mode = "read-anywhere-edit-project".into();
+        let (_perm, file) = permission_args(&req).unwrap();
+        let file = file.unwrap();
+        let policy: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(policy["defaultAction"], "escalate");
+        let _ = std::fs::remove_file(file);
+
+        req.permission_mode = "full-access".into();
+        let (perm, file) = permission_args(&req).unwrap();
+        assert!(file.is_none());
+        assert_eq!(perm, vec!["--approve-all"]);
+
+        let wrapped = super::wrap_security_scope("edit-project-ask", "C:/repo", "Fix the bug");
+        assert!(wrapped.contains("Security mode:"));
+        assert_eq!(super::display_user_text("C:/missing-project", &wrapped), "Fix the bug");
     }
 
     #[test]

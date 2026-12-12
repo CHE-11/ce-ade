@@ -1,7 +1,7 @@
 import { create } from "zustand";
-import type { AgentSettings, AppSettings, CodeRunnerSettings, EditorSettings, LanguageServerConfig, LinkTarget } from "../../../../types/git";
+import type { AgentSettings, AiChatSettings, AppSettings, ChatSettings, CodeRunnerSettings, EditorSettings, LanguageServerConfig, LinkTarget } from "../../../../types/git";
 import { DEFAULT_AGENT_ALERTS, normalizeAgentAlerts } from "../agent-alerts";
-import { DEFAULT_ALWAYS_ASK, normalizeAlwaysAsk } from "../agent-security";
+import { DEFAULT_ALWAYS_ASK, normalizeAlwaysAsk, normalizePermissionMode } from "../agent-security";
 import { defaultCodeRunner, normalizeCodeRunner } from "../code-runner";
 import { appSettings, patchAppSettings } from "../git-client";
 import { normalizeLinkTarget } from "../link-target";
@@ -38,9 +38,53 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   languageServers: DEFAULT_LANGUAGE_SERVERS,
 };
 
+export const DEFAULT_CHAT_SETTINGS: ChatSettings = {
+  sendKey: "enter",
+  autoLists: true,
+  spellCheck: false,
+};
+
+export const DEFAULT_AI_CHAT_SETTINGS: AiChatSettings = {
+  provider: "vercel",
+  models: {},
+  cloudflareAccountId: "",
+  requestyRegion: "global",
+  litellmBaseUrl: "http://127.0.0.1:4000/v1",
+  alerts: {
+    whenBackground: true,
+    done: { sound: "chime", notify: true },
+    failure: { sound: "alert", notify: true },
+    cancelled: { sound: "none", notify: false },
+  },
+};
+
+const AI_CHAT_PROVIDERS = new Set(["vercel", "openrouter", "cloudflare", "requesty", "litellm"]);
+const AI_CHAT_SOUNDS = new Set(["none", "chime", "bell", "pop", "ding", "soft", "knock", "alert"]);
+
+export function normalizeAiChatSettings(value: Partial<AiChatSettings> | null | undefined): AiChatSettings {
+  const provider = value?.provider && AI_CHAT_PROVIDERS.has(value.provider) ? value.provider : "vercel";
+  const sound = (rule: { sound?: string; notify?: boolean } | undefined, fallback: AiChatSettings["alerts"]["done"]) => ({
+    sound: rule?.sound && AI_CHAT_SOUNDS.has(rule.sound) ? (rule.sound as AiChatSettings["alerts"]["done"]["sound"]) : fallback.sound,
+    notify: typeof rule?.notify === "boolean" ? rule.notify : fallback.notify,
+  });
+  return {
+    provider,
+    models: value?.models && typeof value.models === "object" ? { ...value.models } : {},
+    cloudflareAccountId: value?.cloudflareAccountId?.trim() ?? "",
+    requestyRegion: value?.requestyRegion === "eu" ? "eu" : "global",
+    litellmBaseUrl: value?.litellmBaseUrl?.trim() || DEFAULT_AI_CHAT_SETTINGS.litellmBaseUrl,
+    alerts: {
+      whenBackground: value?.alerts?.whenBackground !== false,
+      done: sound(value?.alerts?.done, DEFAULT_AI_CHAT_SETTINGS.alerts.done),
+      failure: sound(value?.alerts?.failure, DEFAULT_AI_CHAT_SETTINGS.alerts.failure),
+      cancelled: sound(value?.alerts?.cancelled, DEFAULT_AI_CHAT_SETTINGS.alerts.cancelled),
+    },
+  };
+}
+
 export const DEFAULT_AGENT_SETTINGS: AgentSettings = {
   defaultAgent: "codex",
-  permissionMode: "approve-reads",
+  permissionMode: "read-project-ask",
   policyJson: "",
   alwaysAsk: [...DEFAULT_ALWAYS_ASK],
   timeoutSecs: 0,
@@ -53,6 +97,7 @@ export const DEFAULT_AGENT_SETTINGS: AgentSettings = {
   customAgents: [],
   mcpServers: [],
   alerts: DEFAULT_AGENT_ALERTS,
+  computerUse: true,
 };
 
 type SettingsStore = {
@@ -63,6 +108,8 @@ type SettingsStore = {
   keybindings: Record<string, string>;
   singleProjectOpen: boolean;
   linkTarget: LinkTarget;
+  chat: ChatSettings;
+  aiChat: AiChatSettings;
   load: () => Promise<AppSettings>;
   apply: (settings: AppSettings) => void;
   saveEditor: (editor: EditorSettings) => Promise<void>;
@@ -71,6 +118,8 @@ type SettingsStore = {
   saveKeybindings: (keybindings: Record<string, string>) => Promise<void>;
   saveSingleProjectOpen: (singleProjectOpen: boolean) => Promise<void>;
   saveLinkTarget: (linkTarget: LinkTarget) => Promise<void>;
+  saveChat: (chat: ChatSettings) => Promise<void>;
+  saveAiChat: (aiChat: AiChatSettings) => Promise<void>;
 };
 
 export const useSettings = create<SettingsStore>((set, get) => ({
@@ -81,6 +130,8 @@ export const useSettings = create<SettingsStore>((set, get) => ({
   keybindings: {},
   singleProjectOpen: false,
   linkTarget: "internal",
+  chat: DEFAULT_CHAT_SETTINGS,
+  aiChat: DEFAULT_AI_CHAT_SETTINGS,
   load: async () => {
     const settings = await appSettings();
     get().apply(settings);
@@ -94,6 +145,8 @@ export const useSettings = create<SettingsStore>((set, get) => ({
       agents: {
         ...DEFAULT_AGENT_SETTINGS,
         ...settings.agents,
+        permissionMode: normalizePermissionMode(settings.agents.permissionMode),
+        computerUse: settings.agents.computerUse !== false,
         models: settings.agents.models ?? {},
         thinking: settings.agents.thinking ?? {},
         hiddenModels: settings.agents.hiddenModels ?? {},
@@ -108,6 +161,14 @@ export const useSettings = create<SettingsStore>((set, get) => ({
       keybindings: cleanKeybindings(settings.keybindings),
       singleProjectOpen: settings.singleProjectOpen === true,
       linkTarget: normalizeLinkTarget(settings.linkTarget),
+      chat: {
+        ...DEFAULT_CHAT_SETTINGS,
+        ...settings.chat,
+        sendKey: settings.chat?.sendKey === "ctrl-enter" ? "ctrl-enter" : "enter",
+        autoLists: settings.chat?.autoLists !== false,
+        spellCheck: settings.chat?.spellCheck === true,
+      },
+      aiChat: normalizeAiChatSettings(settings.aiChat),
     });
   },
   saveEditor: async (editor) => {
@@ -151,6 +212,34 @@ export const useSettings = create<SettingsStore>((set, get) => ({
       await patchAppSettings({ linkTarget: next });
     } catch (caught) {
       set({ linkTarget: previous });
+      throw caught;
+    }
+    await get().load();
+  },
+  saveChat: async (chat) => {
+    const previous = get().chat;
+    const next: ChatSettings = {
+      sendKey: chat.sendKey === "ctrl-enter" ? "ctrl-enter" : "enter",
+      autoLists: chat.autoLists !== false,
+      spellCheck: chat.spellCheck === true,
+    };
+    set({ chat: next });
+    try {
+      await patchAppSettings({ chat: next });
+    } catch (caught) {
+      set({ chat: previous });
+      throw caught;
+    }
+    await get().load();
+  },
+  saveAiChat: async (aiChat) => {
+    const previous = get().aiChat;
+    const next = normalizeAiChatSettings(aiChat);
+    set({ aiChat: next });
+    try {
+      await patchAppSettings({ aiChat: next });
+    } catch (caught) {
+      set({ aiChat: previous });
       throw caught;
     }
     await get().load();

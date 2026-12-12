@@ -1,7 +1,9 @@
-import { Plus, Trash2 } from "lucide-react";
-import { useState } from "react";
-import type { McpPair, McpServer, McpTransport } from "../../../../types/git";
+import { Plus, RefreshCw, Search, Trash2 } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import type { DiscoveredMcpServer, McpAvailability, McpPair, McpServer, McpTransport } from "../../../../types/git";
 import { cn } from "../../lib/cn";
+import { discoverMcpServers } from "../../lib/git-client";
+import { lspDetect } from "../../lib/workbench-client";
 import { Button } from "../Button";
 import { joinCommand, splitCommand } from "./AgentSettings";
 
@@ -149,6 +151,7 @@ type McpSettingsProps = {
 };
 
 export function McpSettings({ busy, value, error, onChange, onSubmit }: McpSettingsProps) {
+  const [listedStatus, setListedStatus] = useState<Record<string, { availability: McpAvailability; detail: string }>>({});
   const update = (key: string, patch: Partial<McpServerDraft>) => {
     onChange(value.map((server) => (server.key === key ? { ...server, ...patch } : server)));
   };
@@ -157,6 +160,13 @@ export function McpSettings({ busy, value, error, onChange, onSubmit }: McpSetti
     const imported = serversFromImport(text);
     if ("error" in imported) return imported.error;
     const merged = mergeServers(value, imported.servers);
+    if (merged.length > MAX_MCP_SERVERS) return `MCP settings hold at most ${MAX_MCP_SERVERS} servers.`;
+    onChange(merged);
+    return null;
+  };
+
+  const addDiscovered = (servers: readonly DiscoveredMcpServer[]) => {
+    const merged = mergeServers(value, servers.map(draftFromDiscovered));
     if (merged.length > MAX_MCP_SERVERS) return `MCP settings hold at most ${MAX_MCP_SERVERS} servers.`;
     onChange(merged);
     return null;
@@ -234,6 +244,15 @@ export function McpSettings({ busy, value, error, onChange, onSubmit }: McpSetti
                       </option>
                     ))}
                   </select>
+                  {listedStatus[server.key] ? (
+                    <span
+                      id={`mcp-settings-server-${server.key}-found`}
+                      title={listedStatus[server.key].detail}
+                      className={cn("shrink-0 text-[11px]", availabilityClass(listedStatus[server.key].availability))}
+                    >
+                      {availabilityLabel(listedStatus[server.key].availability)}
+                    </span>
+                  ) : null}
                   <button
                     id={`mcp-settings-server-${server.key}-remove`}
                     type="button"
@@ -316,6 +335,8 @@ export function McpSettings({ busy, value, error, onChange, onSubmit }: McpSetti
         )}
       </section>
 
+      <McpDiscover busy={busy} current={value} onAdd={addDiscovered} onListedStatus={setListedStatus} />
+
       <McpImport busy={busy} onImport={importJson} />
 
       {error ? (
@@ -325,6 +346,224 @@ export function McpSettings({ busy, value, error, onChange, onSubmit }: McpSetti
       ) : null}
     </form>
   );
+}
+
+function McpDiscover({
+  busy,
+  current,
+  onAdd,
+  onListedStatus,
+}: {
+  busy: boolean;
+  current: McpServerDraft[];
+  onAdd: (servers: readonly DiscoveredMcpServer[]) => string | null;
+  onListedStatus: (status: Record<string, { availability: McpAvailability; detail: string }>) => void;
+}) {
+  const [scanning, setScanning] = useState(false);
+  const [scanned, setScanned] = useState(false);
+  const [found, setFound] = useState<DiscoveredMcpServer[]>([]);
+  const [notes, setNotes] = useState<string[]>([]);
+  const [scannedCount, setScannedCount] = useState(0);
+  const [query, setQuery] = useState("");
+  const [selected, setSelected] = useState<Record<string, boolean>>({});
+  const [error, setError] = useState<string | null>(null);
+  const currentNames = useMemo(() => new Set(current.map((server) => server.name.trim().toLowerCase()).filter(Boolean)), [current]);
+
+  const scan = async () => {
+    setScanning(true);
+    setError(null);
+    try {
+      const result = await discoverMcpServers();
+      setFound(result.servers);
+      setNotes(result.notes);
+      setScannedCount(result.scanned.length);
+      setScanned(true);
+      const nextSelected: Record<string, boolean> = {};
+      for (const server of result.servers) {
+        nextSelected[discoveredKey(server)] = !currentNames.has(server.name.trim().toLowerCase());
+      }
+      setSelected(nextSelected);
+      onListedStatus(await detectListed(current));
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  useEffect(() => {
+    void scan();
+    // Scan once when the MCP settings panel opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const visible = found.filter((server) => {
+    const needle = query.trim().toLowerCase();
+    if (!needle) return true;
+    return `${server.name} ${server.source} ${server.command} ${server.url} ${server.sourcePath}`.toLowerCase().includes(needle);
+  });
+  const chosen = found.filter((server) => selected[discoveredKey(server)]);
+
+  const addChosen = (servers: readonly DiscoveredMcpServer[]) => {
+    const message = onAdd(servers);
+    if (message) setError(message);
+    else setError(null);
+  };
+
+  return (
+    <section id="mcp-settings-discover" className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-3">
+      <div id="mcp-settings-discover-header" className="flex items-center justify-between gap-2">
+        <h3 id="mcp-settings-discover-heading" className="text-[11px] font-semibold tracking-wide text-zinc-500 uppercase">
+          Find servers
+        </h3>
+        <Button id="mcp-settings-discover-scan" size="xs" type="button" disabled={busy || scanning} onClick={() => void scan()}>
+          <RefreshCw id="mcp-settings-discover-scan-icon" size={12} className={scanning ? "animate-spin" : undefined} />
+          {scanning ? "Scanning" : "Scan"}
+        </Button>
+      </div>
+      <p id="mcp-settings-discover-hint" className="mt-1 text-xs text-zinc-500">
+        Looks through Cursor, Claude, VS Code, Codex, Gemini, Windsurf, Zed, Continue, Cline, Copilot, acpx, and saved projects. Adding a server copies it into the list above.
+      </p>
+      <div id="mcp-settings-discover-filter" className="relative mt-2">
+        <Search id="mcp-settings-discover-filter-icon" size={12} className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-zinc-500" />
+        <input
+          id="mcp-settings-discover-query"
+          value={query}
+          disabled={busy || scanning}
+          spellCheck={false}
+          placeholder="Filter found servers"
+          onChange={(event) => setQuery(event.target.value)}
+          className={cn(inputClass, "pl-7")}
+        />
+      </div>
+      {scanned && found.length === 0 ? (
+        <p id="mcp-settings-discover-empty" className="mt-3 text-xs text-zinc-600">
+          No MCP servers found{scannedCount ? ` in ${scannedCount} config file${scannedCount === 1 ? "" : "s"}` : ""}.
+        </p>
+      ) : null}
+      {visible.length > 0 ? (
+        <ul id="mcp-settings-discover-list" className="mt-3 flex max-h-72 flex-col gap-1.5 overflow-y-auto">
+          {visible.map((server) => {
+            const key = discoveredKey(server);
+            const already = currentNames.has(server.name.trim().toLowerCase());
+            const rowId = `mcp-settings-discover-${domSafe(key)}`;
+            return (
+              <li id={rowId} key={key} className="flex items-start gap-2 rounded-md border border-zinc-800 px-2 py-1.5">
+                <input
+                  id={`${rowId}-pick`}
+                  type="checkbox"
+                  checked={Boolean(selected[key])}
+                  disabled={busy || scanning}
+                  onChange={(event) => setSelected((currentSelected) => ({ ...currentSelected, [key]: event.target.checked }))}
+                  className="mt-1 accent-sky-500"
+                  aria-label={`Select ${server.name}`}
+                />
+                <div id={`${rowId}-body`} className="min-w-0 flex-1">
+                  <div id={`${rowId}-title`} className="flex items-center gap-2">
+                    <span id={`${rowId}-name`} className="truncate text-sm text-zinc-100">
+                      {server.name}
+                    </span>
+                    <span id={`${rowId}-source`} className="truncate text-[11px] text-zinc-500">
+                      {server.source}
+                    </span>
+                    {already ? (
+                      <span id={`${rowId}-added`} className="text-[11px] text-zinc-500">
+                        In list
+                      </span>
+                    ) : null}
+                    <span id={`${rowId}-status`} title={server.detail} className={cn("ml-auto shrink-0 text-[11px]", availabilityClass(server.availability))}>
+                      {availabilityLabel(server.availability)}
+                    </span>
+                  </div>
+                  <p id={`${rowId}-detail`} className="truncate font-mono text-[11px] text-zinc-500" title={server.sourcePath}>
+                    {server.transport === "stdio" ? joinCommand([server.command, ...server.args]) : server.url}
+                  </p>
+                </div>
+                <Button id={`${rowId}-add`} size="xs" type="button" disabled={busy || scanning} onClick={() => addChosen([server])}>
+                  {already ? "Replace" : "Add"}
+                </Button>
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+      {found.length > 0 ? (
+        <div id="mcp-settings-discover-actions" className="mt-2 flex items-center gap-2">
+          <Button id="mcp-settings-discover-add" size="xs" type="button" disabled={busy || scanning || chosen.length === 0} onClick={() => addChosen(chosen)}>
+            Add selected
+          </Button>
+          <span id="mcp-settings-discover-count" className="text-[11px] text-zinc-500">
+            {found.length} found
+          </span>
+        </div>
+      ) : null}
+      {notes.length > 0 ? (
+        <ul id="mcp-settings-discover-notes" className="mt-2 flex flex-col gap-1">
+          {notes.map((note, index) => (
+            <li id={`mcp-settings-discover-note-${index}`} key={`${index}-${note}`} className="text-[11px] text-amber-300">
+              {note}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {error ? (
+        <p id="mcp-settings-discover-error" className="mt-2 text-xs text-red-400" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+function discoveredKey(server: DiscoveredMcpServer) {
+  return `${server.sourcePath}\u0000${server.name}\u0000${server.command}\u0000${server.url}`;
+}
+
+function draftFromDiscovered(server: DiscoveredMcpServer): McpServerDraft {
+  return {
+    key: crypto.randomUUID(),
+    name: server.name,
+    enabled: server.enabled,
+    transport: server.transport,
+    command: server.command ? joinCommand([server.command, ...server.args]) : "",
+    envText: server.env.map((pair) => `${pair.name}=${pair.value}`).join("\n"),
+    url: server.url,
+    headersText: server.headers.map((pair) => `${pair.name}: ${pair.value}`).join("\n"),
+  };
+}
+
+async function detectListed(servers: readonly McpServerDraft[]) {
+  const status: Record<string, { availability: McpAvailability; detail: string }> = {};
+  const programs = servers.filter((server) => server.transport === "stdio").map((server) => splitCommand(server.command)[0] ?? "").filter(Boolean);
+  const detected = programs.length > 0 ? await lspDetect(programs) : [];
+  const byProgram = Object.fromEntries(detected.map((item) => [item.program, item]));
+  for (const server of servers) {
+    if (server.transport !== "stdio") continue;
+    const program = splitCommand(server.command)[0] ?? "";
+    const hit = program ? byProgram[program] : undefined;
+    if (!program) continue;
+    status[server.key] = hit?.found
+      ? { availability: "found", detail: hit.path ?? program }
+      : { availability: "missing", detail: "Command not found" };
+  }
+  return status;
+}
+
+function availabilityLabel(availability: McpAvailability) {
+  if (availability === "found") return "Found";
+  if (availability === "missing") return "Missing";
+  if (availability === "offline") return "Offline";
+  return "Remote";
+}
+
+function availabilityClass(availability: McpAvailability) {
+  if (availability === "found") return "text-emerald-400";
+  if (availability === "missing" || availability === "offline") return "text-amber-300";
+  return "text-zinc-500";
+}
+
+function domSafe(value: string) {
+  return value.replace(/[^A-Za-z0-9_-]+/g, "-").slice(0, 80);
 }
 
 function McpImport({ busy, onImport }: { busy: boolean; onImport: (text: string) => string | null }) {

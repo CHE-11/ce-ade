@@ -29,6 +29,7 @@ import {
   Pencil,
   Pin,
   PinOff,
+  Search,
   Sparkles,
   Square,
   SquareTerminal,
@@ -59,6 +60,7 @@ import { foldersPresent, statPath } from "../../lib/workbench-client";
 import { readState, writeState } from "../../lib/workspace-state";
 import { AgentBrandIcon, hasAgentBrand } from "../Agent/AgentBrandIcon";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator, contextMenuPanelClass } from "../ContextMenu";
+import { ActionConfirmDialog } from "../Dialogs/ActionConfirmDialog";
 import { FileIcon } from "../Editor/FileIcon";
 import { ProjectsTreeSettings } from "./ProjectsTreeSettings";
 import { readProjectsTreeView, writeProjectsTreeView, type ProjectsTreeView } from "./projects-tree-view";
@@ -100,6 +102,12 @@ type TreeMenu =
 function filled(value: string | null | undefined) {
   if (!value || !value.trim()) return null;
   return value;
+}
+
+function projectMatchesQuery(project: Project, needle: string) {
+  if (!needle) return true;
+  const name = (project.name || fileName(project.path)).toLowerCase();
+  return name.includes(needle) || project.path.toLowerCase().includes(needle);
 }
 
 /** Copy text for a tab, plus a filesystem path the file manager can show. */
@@ -171,7 +179,23 @@ function tabOpenIcon(tab: Tab) {
   }
 }
 
-function HeaderButton({ id, label, pressed, onClick, children }: { id: string; label: string; pressed?: boolean; onClick: () => void; children: ReactNode }) {
+function HeaderButton({
+  id,
+  label,
+  pressed,
+  expanded,
+  controls,
+  onClick,
+  children,
+}: {
+  id: string;
+  label: string;
+  pressed?: boolean;
+  expanded?: boolean;
+  controls?: string;
+  onClick: () => void;
+  children: ReactNode;
+}) {
   return (
     <button
       id={id}
@@ -179,6 +203,8 @@ function HeaderButton({ id, label, pressed, onClick, children }: { id: string; l
       title={label}
       aria-label={label}
       aria-pressed={pressed}
+      aria-expanded={expanded}
+      aria-controls={controls}
       onClick={onClick}
       className={cn("flex size-6 items-center justify-center rounded", pressed ? "bg-sky-500/20 text-sky-300" : "text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200")}
     >
@@ -245,6 +271,9 @@ export function ProjectsTree({ onAddProject }: Props) {
   const [collapsedAgents, setCollapsedAgents] = useState<Record<string, boolean>>({});
   const [view, setView] = useState<ProjectsTreeView>(readProjectsTreeView);
   const [settingsMenu, setSettingsMenu] = useState<{ x: number; y: number; right: number } | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [projectQuery, setProjectQuery] = useState("");
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const [chats, setChats] = useState<Record<string, ChatCache>>({});
   const [menu, setMenu] = useState<TreeMenu | null>(null);
   const [dragOver, setDragOver] = useState(false);
@@ -255,6 +284,7 @@ export function ProjectsTree({ onAddProject }: Props) {
   const [stopping, setStopping] = useState<Record<string, boolean>>({});
   /** projectKey -> the folder exists on this computer. Unchecked keys stay out of the map. */
   const [onDisk, setOnDisk] = useState<Record<string, boolean>>({});
+  const [missingPrompt, setMissingPrompt] = useState<Project | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const dragItem = useRef<{ kind: "project" | "group"; id: string } | null>(null);
   const renamingGroupRef = useRef<{ id: string; value: string } | null>(null);
@@ -394,6 +424,21 @@ export function ProjectsTree({ onAddProject }: Props) {
   };
 
   const showAllProjects = view.showAllProjects !== false;
+  const projectNeedle = searchOpen ? projectQuery.trim().toLowerCase() : "";
+
+  useEffect(() => {
+    if (!searchOpen) return;
+    searchInputRef.current?.focus();
+  }, [searchOpen]);
+
+  const toggleProjectSearch = () => {
+    if (searchOpen) {
+      setSearchOpen(false);
+      setProjectQuery("");
+      return;
+    }
+    setSearchOpen(true);
+  };
 
   const toggleAllProjects = () => {
     const next = !showAllProjects;
@@ -617,6 +662,16 @@ export function ProjectsTree({ onAddProject }: Props) {
       if (project.id === useProjects.getState().activeId && !(await confirmLeaveProject("remove this project"))) return;
       await useProjects.getState().remove(project.id);
     })();
+  };
+
+  const folderAbsent = (project: Project) => project.id !== ALL_PROJECTS_ID && onDisk[projectKey(project.path)] === false;
+
+  /** Missing folders cannot be opened. Ask whether to drop them from the list. */
+  const offerRemoveMissing = (project: Project) => {
+    if (!folderAbsent(project)) return false;
+    setMenu(null);
+    setMissingPrompt(project);
+    return true;
   };
 
   const expandAll = () => {
@@ -891,6 +946,7 @@ export function ProjectsTree({ onAddProject }: Props) {
     if (target instanceof Element && target.closest("input, textarea")) return;
     event.preventDefault();
     event.stopPropagation();
+    if ((next.kind === "project" || next.kind === "files") && offerRemoveMissing(next.project)) return;
     setMenu(next);
   };
 
@@ -1481,6 +1537,16 @@ export function ProjectsTree({ onAddProject }: Props) {
           Projects
         </div>
         <HeaderButton
+          id="projects-search-toggle"
+          label={searchOpen ? "Hide project search" : "Search projects"}
+          pressed={searchOpen}
+          expanded={searchOpen}
+          controls={searchOpen ? "projects-search" : undefined}
+          onClick={toggleProjectSearch}
+        >
+          <Search id="projects-search-toggle-icon" size={14} />
+        </HeaderButton>
+        <HeaderButton
           id="projects-all-projects"
           label={showAllProjects ? "Hide All Projects" : "Show All Projects"}
           pressed={showAllProjects}
@@ -1521,6 +1587,50 @@ export function ProjectsTree({ onAddProject }: Props) {
           <Ellipsis id="projects-tree-settings-icon" size={14} />
         </button>
       </div>
+      {searchOpen ? (
+        <div id="projects-search" className="shrink-0 border-b border-zinc-800 px-1.5 py-1">
+          <label id="projects-search-field" className="flex h-6 items-center gap-1 rounded border border-zinc-800 bg-zinc-950 px-1.5 focus-within:border-sky-500">
+            <Search id="projects-search-icon" size={12} className="shrink-0 text-zinc-500" />
+            <input
+              id="projects-search-input"
+              ref={searchInputRef}
+              type="text"
+              value={projectQuery}
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="Filter projects"
+              aria-label="Filter projects"
+              onChange={(event) => setProjectQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key !== "Escape") return;
+                event.preventDefault();
+                event.stopPropagation();
+                if (projectQuery) {
+                  setProjectQuery("");
+                  return;
+                }
+                setSearchOpen(false);
+              }}
+              className="h-6 min-w-0 flex-1 bg-transparent text-[11px] text-zinc-200 outline-none select-text placeholder:text-zinc-600"
+            />
+            {projectQuery ? (
+              <button
+                id="projects-search-clear"
+                type="button"
+                title="Clear search"
+                aria-label="Clear search"
+                onClick={() => {
+                  setProjectQuery("");
+                  searchInputRef.current?.focus();
+                }}
+                className="flex size-5 shrink-0 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
+              >
+                <X id="projects-search-clear-icon" size={12} />
+              </button>
+            ) : null}
+          </label>
+        </div>
+      ) : null}
       <div id="projects-list" role="tree" aria-label="Projects" className="min-h-0 min-w-0 flex-1 overflow-auto pb-4">
         {ordered.length === 0 && groups.length === 0 ? (
           <p id="projects-empty" className="px-3 py-2 text-xs text-zinc-600">
@@ -1703,7 +1813,8 @@ export function ProjectsTree({ onAddProject }: Props) {
                   onClick={(event) => {
                     const target = event.target;
                     const button = target instanceof Element ? target.closest("button") : null;
-                    if (button?.id.startsWith("project-files") || button?.id.startsWith("project-chevron")) return;
+                    if (button?.id.startsWith("project-files") || button?.id.startsWith("project-add-agent") || button?.id.startsWith("project-chevron")) return;
+                    if (offerRemoveMissing(project)) return;
                     if (!open) setOpen(key, true);
                     void openSavedProject(project.id);
                   }}
@@ -1735,6 +1846,7 @@ export function ProjectsTree({ onAddProject }: Props) {
                     open={open}
                     onClick={(event) => {
                       event.stopPropagation();
+                      if (offerRemoveMissing(project)) return;
                       setOpen(key, !open);
                     }}
                   />
@@ -1747,6 +1859,7 @@ export function ProjectsTree({ onAddProject }: Props) {
                     id={domId("project-name", project.id)}
                     onClick={(event) => {
                       event.stopPropagation();
+                      if (offerRemoveMissing(project)) return;
                       const nextOpen = !open;
                       if (!nextOpen && !current) leaveClosed.current = key;
                       setOpen(key, nextOpen);
@@ -1788,6 +1901,7 @@ export function ProjectsTree({ onAddProject }: Props) {
                     title={filesProjectId === project.id ? "Hide files" : "Show files"}
                     onClick={(event) => {
                       event.stopPropagation();
+                      if (offerRemoveMissing(project)) return;
                       toggleFiles(project);
                     }}
                     onContextMenu={(event) => showMenu(event, { kind: "files", project, x: event.clientX, y: event.clientY })}
@@ -1797,6 +1911,28 @@ export function ProjectsTree({ onAddProject }: Props) {
                     )}
                   >
                     <Files id={domId("project-files-icon", project.id)} size={13} />
+                  </button>
+                  <button
+                    id={domId("project-add-agent", project.id)}
+                    type="button"
+                    aria-label="Add agent"
+                    title={!runtime?.ready ? "The agent runtime is not ready" : agentNames.length === 0 ? "No agents are available" : absent ? "This folder is not on this computer" : "Start a new agent chat"}
+                    disabled={!absent && (!runtime?.ready || agentNames.length === 0)}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      if (offerRemoveMissing(project)) return;
+                      startAgent(project);
+                    }}
+                    className={cn(
+                      "relative z-10 flex size-4 shrink-0 items-center justify-center rounded",
+                      absent
+                        ? "text-zinc-700 hover:bg-zinc-800 hover:text-zinc-400"
+                        : !runtime?.ready || agentNames.length === 0
+                          ? "cursor-default text-zinc-700"
+                          : "text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200",
+                    )}
+                  >
+                    <Sparkles id={domId("project-add-agent-icon", project.id)} size={13} />
                   </button>
                 </div>
                 {open ? (
@@ -1929,17 +2065,32 @@ export function ProjectsTree({ onAddProject }: Props) {
             };
             const taken = new Set(groups.flatMap((group) => group.projectIds));
             const all = projectRows.find((project) => project.id === ALL_PROJECTS_ID) ?? null;
-            const ungrouped = ordered.filter((project) => !taken.has(project.id));
+            const showAll = Boolean(all && projectMatchesQuery(all, projectNeedle));
+            const ungrouped = ordered.filter((project) => !taken.has(project.id) && projectMatchesQuery(project, projectNeedle));
+            const visibleGroups = groups.flatMap((group) => {
+              const members = group.projectIds
+                .map((id) => ordered.find((project) => project.id === id))
+                .filter((project): project is Project => Boolean(project))
+                .sort(compareProjects);
+              if (!projectNeedle) return [{ group, members }];
+              const groupHit = group.name.toLowerCase().includes(projectNeedle);
+              const shownMembers = groupHit ? members : members.filter((project) => projectMatchesQuery(project, projectNeedle));
+              if (!groupHit && shownMembers.length === 0) return [];
+              return [{ group, members: shownMembers }];
+            });
+            if (projectNeedle && !showAll && ungrouped.length === 0 && visibleGroups.length === 0) {
+              return (
+                <p id="projects-search-empty" className="px-3 py-2 text-xs text-zinc-600">
+                  No matching projects.
+                </p>
+              );
+            }
             return (
               <>
-                {all ? renderProject(all, 0) : null}
-                {groups.map((group) => {
+                {showAll && all ? renderProject(all, 0) : null}
+                {visibleGroups.map(({ group, members }) => {
                   const groupKey = `group:${group.id}`;
-                  const open = expanded[groupKey] !== false;
-                  const members = group.projectIds
-                    .map((id) => ordered.find((project) => project.id === id))
-                    .filter((project): project is Project => Boolean(project))
-                    .sort(compareProjects);
+                  const open = projectNeedle ? true : expanded[groupKey] !== false;
                   const editing = renamingGroup?.id === group.id;
                   return (
                     <div id={domId("project-group", group.id)} key={group.id} data-group-id={group.id} role="none">
@@ -2078,6 +2229,24 @@ export function ProjectsTree({ onAddProject }: Props) {
         />
       ) : null}
       {openedMenu()}
+      <ActionConfirmDialog
+        id="project-missing-dialog"
+        title="Directory doesn't exist"
+        copy={
+          missingPrompt
+            ? `This directory doesn't exist: ${missingPrompt.path}. Want to remove it?`
+            : "This directory doesn't exist. Want to remove it?"
+        }
+        confirmLabel="Remove"
+        confirmTone="destructive"
+        open={missingPrompt !== null}
+        onClose={() => setMissingPrompt(null)}
+        onConfirm={() => {
+          const project = missingPrompt;
+          setMissingPrompt(null);
+          if (project) removeProject(project);
+        }}
+      />
     </div>
   );
 }

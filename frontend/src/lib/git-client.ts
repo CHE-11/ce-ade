@@ -12,6 +12,7 @@ import type {
   Project,
   AppRelease,
   AppSettings,
+  ChatSettings,
   ProjectGroup,
   CodeRunnerSettings,
   LinkTarget,
@@ -37,6 +38,7 @@ import type {
   CreatedPullRequest,
   CreatePullRequestRequest,
   MergePullRequestRequest,
+  McpDiscovery,
   PublishOptions,
   PullRequestCounts,
   PullRequestDetail,
@@ -167,6 +169,8 @@ export function patchAppSettings(patch: {
   keybindings?: Record<string, string>;
   singleProjectOpen?: boolean;
   linkTarget?: LinkTarget;
+  chat?: ChatSettings;
+  aiChat?: import("../../../types/git").AiChatSettings;
 }) {
   return invoke<void>("patch_app_settings", { patch });
 }
@@ -211,6 +215,10 @@ export function agentCliAuth(agent: string) {
 
 export function discoverRepos(root: string) {
   return invoke<TreeNode>("discover_repos", { root });
+}
+
+export function discoverMcpServers() {
+  return invoke<McpDiscovery>("discover_mcp_servers");
 }
 
 export function repoStatuses(paths: string[], fetchRemote = false) {

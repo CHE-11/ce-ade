@@ -17,7 +17,7 @@ export type MentionFilter = {
 export const MENTION_FILTERS: MentionFilter[] = [
   { id: "file", aliases: ["file", "files"], label: "Files", hint: "Files only", kind: "files" },
   { id: "dir", aliases: ["dir", "dirs", "folder", "folders"], label: "Folders", hint: "Folders only", kind: "folders" },
-  { id: "open", aliases: ["open", "tab", "tabs"], label: "Open files", hint: "Files open in the editor" },
+  { id: "open", aliases: ["open", "tab", "tabs"], label: "Open chats and files", hint: "Chats and files open in the editor" },
   { id: "recent", aliases: ["recent"], label: "Recent files", hint: "Files you opened lately" },
   { id: "image", aliases: ["image", "images", "media"], label: "Images and videos", hint: "Attach an image or video" },
   { id: "skill", aliases: ["skill", "skills"], label: "Skills", hint: "Use a skill for this message" },
@@ -58,24 +58,184 @@ export function suggestFilters(query: string): MentionFilter[] {
   return MENTION_FILTERS.filter((filter) => filter.aliases.some((alias) => alias.startsWith(needle)));
 }
 
-/** Higher is better. Null when `text` does not contain the letters of `query` in order. */
+function compactText(value: string) {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, "");
+}
+
+function splitTokens(value: string) {
+  const tokens: string[] = [];
+  let current = "";
+  const chars = [...value];
+  for (let index = 0; index < chars.length; index += 1) {
+    const char = chars[index];
+    if (!/[a-z0-9]/i.test(char)) {
+      if (current) tokens.push(current.toLowerCase());
+      current = "";
+      continue;
+    }
+    const prev = chars[index - 1] ?? "";
+    const next = chars[index + 1] ?? "";
+    const camel = /[a-z]/.test(prev) && /[A-Z]/.test(char);
+    const acronymEnd = /[A-Z]/.test(prev) && /[A-Z]/.test(char) && /[a-z]/.test(next);
+    const digitEdge = Boolean(prev) && /\d/.test(prev) !== /\d/.test(char) && /[a-z0-9]/i.test(prev);
+    if (current && (camel || acronymEnd || digitEdge)) {
+      tokens.push(current.toLowerCase());
+      current = "";
+    }
+    current += char;
+  }
+  if (current) tokens.push(current.toLowerCase());
+  return tokens;
+}
+
+function isSubsequence(haystack: string, needle: string) {
+  let index = 0;
+  for (const char of haystack) {
+    if (char === needle[index]) index += 1;
+    if (index === needle.length) return true;
+  }
+  return needle.length === 0;
+}
+
+function tokensAlign(query: string[], candidate: string[]) {
+  if (query.length === 0 || candidate.length === 0) return false;
+  let cursor = 0;
+  for (const token of query) {
+    let found = -1;
+    for (let index = cursor; index < candidate.length; index += 1) {
+      const item = candidate[index];
+      if (item === token || item.startsWith(token) || (token.length >= 3 && item.includes(token))) {
+        found = index;
+        break;
+      }
+    }
+    if (found < 0) return false;
+    cursor = found + 1;
+  }
+  return true;
+}
+
+function editDistanceAtMost(left: string, right: string, max: number) {
+  if (!left || !right || Math.abs(left.length - right.length) > max) return false;
+  const rows = left.length;
+  const cols = right.length;
+  let prev = Array.from({ length: cols + 1 }, (_, index) => index);
+  for (let i = 1; i <= rows; i += 1) {
+    const current = [i];
+    let rowMin = i;
+    for (let j = 1; j <= cols; j += 1) {
+      const cost = left[i - 1] === right[j - 1] ? 0 : 1;
+      const value = Math.min(prev[j] + 1, current[j - 1] + 1, prev[j - 1] + cost);
+      current[j] = value;
+      rowMin = Math.min(rowMin, value);
+    }
+    if (rowMin > max) return false;
+    prev = current;
+  }
+  const distance = prev[cols];
+  return distance > 0 && distance <= max;
+}
+
+/** Higher is better. Null when `text` does not match `query`. */
 export function localScore(text: string, query: string): number | null {
   const needle = query.trim().toLowerCase();
   if (!needle) return 0;
   const haystack = text.toLowerCase();
-  const name = fileName(text).toLowerCase();
-  if (name.startsWith(needle)) return 3000 - name.length;
-  const inName = name.indexOf(needle);
-  if (inName >= 0) return 2000 - inName;
-  const inPath = haystack.indexOf(needle);
-  if (inPath >= 0) return 1000 - inPath;
-  let from = 0;
-  for (const char of needle) {
-    const at = haystack.indexOf(char, from);
-    if (at < 0) return null;
-    from = at + 1;
+  const name = fileName(text);
+  const nameLower = name.toLowerCase();
+  const stem = nameLower.replace(/\.[^.]+$/, "") || nameLower;
+  const compactQuery = compactText(needle);
+  const compactName = compactText(name);
+  const compactStem = compactText(stem);
+  const compactPath = compactText(text);
+  const nameTokens = splitTokens(name);
+  const queryTokens = splitTokens(query.trim());
+
+  if (needle.startsWith(".") && compactQuery) {
+    const ext = nameLower.includes(".") ? nameLower.slice(nameLower.lastIndexOf(".") + 1) : "";
+    if (ext === compactQuery) return 8600 - name.length;
+    if (ext.startsWith(compactQuery)) return 8200 - name.length;
   }
-  return 100;
+
+  if (!compactQuery) {
+    if (nameLower.includes(needle) || haystack.includes(needle)) return 1000;
+    return null;
+  }
+
+  if (nameLower === needle) return 10000 - name.length;
+  if (stem === needle) return 9600 - name.length;
+  if (compactName === compactQuery || compactStem === compactQuery) return 9200 - name.length;
+  if (nameLower.startsWith(needle)) return 8800 - name.length;
+  if (stem.startsWith(needle)) return 8500 - name.length;
+  if (compactStem.startsWith(compactQuery)) return 8200 - name.length;
+  if (compactName.startsWith(compactQuery)) return 8000 - name.length;
+  if (tokensAlign(queryTokens, nameTokens)) return 7600 - name.length;
+  const inName = nameLower.indexOf(needle);
+  if (inName >= 0) return 7200 - inName;
+  if (compactStem.includes(compactQuery)) return 7000 - name.length;
+  if (compactName.includes(compactQuery)) return 6800 - name.length;
+  if (tokensAlign(queryTokens, splitTokens(text))) return 6400 - name.length;
+  const inPath = haystack.indexOf(needle);
+  if (inPath >= 0) return 6000 - inPath;
+  if (compactPath.includes(compactQuery)) return 5600 - name.length;
+
+  const acronym = nameTokens.map((token) => token[0] ?? "").join("");
+  if (compactQuery.length >= 2 && (acronym.startsWith(compactQuery) || acronym.includes(compactQuery))) {
+    return 5200 - name.length;
+  }
+
+  if (isSubsequence(compactName, compactQuery)) return 3600 - name.length;
+  if (isSubsequence(compactPath, compactQuery) || isSubsequence(haystack, needle)) return 3000 - name.length;
+
+  if (compactQuery.length >= 4) {
+    const max = compactQuery.length >= 8 ? 2 : 1;
+    if (editDistanceAtMost(compactQuery, compactStem, max) || nameTokens.some((token) => editDistanceAtMost(compactQuery, token, max))) {
+      return 1800 - name.length;
+    }
+  }
+  return null;
+}
+
+/** Token inserted for an open chat. Agent and session names are encoded so the token stays one word. */
+export function chatMentionToken(agent: string, session: string) {
+  return `chat:${encodeURIComponent(agent)}:${encodeURIComponent(session)}`;
+}
+
+export function parseChatMention(token: string): { agent: string; session: string } | null {
+  if (!/^chat:/i.test(token)) return null;
+  const rest = token.slice(token.indexOf(":") + 1);
+  const split = rest.indexOf(":");
+  if (split <= 0 || split === rest.length - 1) return null;
+  try {
+    return { agent: decodeURIComponent(rest.slice(0, split)), session: decodeURIComponent(rest.slice(split + 1)) };
+  } catch {
+    return null;
+  }
+}
+
+/** User and assistant text from a chat, clipped to the latest part when it is long. */
+export function formatChatTranscript(items: readonly { kind: string; text?: string }[]) {
+  const lines: string[] = [];
+  for (const item of items) {
+    const text = item.text?.trim() ?? "";
+    if (!text) continue;
+    if (item.kind === "user") lines.push(`User:\n${text}`);
+    else if (item.kind === "message") lines.push(`Assistant:\n${text}`);
+  }
+  const joined = lines.join("\n\n");
+  const limit = 16000;
+  return joined.length <= limit ? joined : joined.slice(joined.length - limit);
+}
+
+/** Best local score across the labels of one open chat or file. Null when none match. */
+export function openMentionScore(labels: string[], query: string): number | null {
+  if (!query.trim()) return 0;
+  let best: number | null = null;
+  for (const label of labels) {
+    const score = localScore(label, query);
+    if (score != null && (best == null || score > best)) best = score;
+  }
+  return best;
 }
 
 /** Ranks `paths` against `query`, keeping their order for ties. */
@@ -154,15 +314,28 @@ export function tidyMentionDeletion(previous: string, next: string): { text: str
 }
 
 export function mentionTokenLabel(token: string) {
+  const chat = parseChatMention(token);
+  if (chat) {
+    return {
+      label: chat.session || "Chat",
+      title: `${chat.agent} · ${chat.session}`,
+      path: token,
+      folder: false,
+      skill: false,
+      chat: true,
+      agent: chat.agent,
+      session: chat.session,
+    };
+  }
   const skill = /^skill:/i.test(token);
   if (skill) {
     const name = token.slice(token.indexOf(":") + 1);
-    return { label: name || "skill", title: `@${token}`, path: token, folder: false, skill: true };
+    return { label: name || "skill", title: `@${token}`, path: token, folder: false, skill: true, chat: false, agent: "", session: "" };
   }
   const folder = token.endsWith("/");
   const path = folder ? token.slice(0, -1) : token;
   const name = fileName(path) || path;
-  return { label: folder ? `${name}/` : name, title: folder ? `${path}/` : path, path, folder, skill: false };
+  return { label: folder ? `${name}/` : name, title: folder ? `${path}/` : path, path, folder, skill: false, chat: false, agent: "", session: "" };
 }
 
 /** Composer text with mention tokens shown as file names, for a one-line preview. */
@@ -171,7 +344,16 @@ export function displayMentions(text: string) {
 }
 
 /** Whole-file context that a composer `@token` stands for, or null for selections and browser elements. */
-export function contextMentionToken(item: { page?: unknown; text: string | null; startLine: number | null; endLine: number | null; path: string; folder?: boolean }) {
+export function contextMentionToken(item: {
+  page?: unknown;
+  chat?: { agent: string; session: string };
+  text: string | null;
+  startLine: number | null;
+  endLine: number | null;
+  path: string;
+  folder?: boolean;
+}) {
+  if (item.chat) return chatMentionToken(item.chat.agent, item.chat.session);
   if (item.page || item.text != null || item.startLine != null || item.endLine != null) return null;
   const path = item.path.replace(/[\\/]+$/, "");
   return item.folder ? `${path}/` : path;

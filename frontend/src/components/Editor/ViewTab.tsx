@@ -1,6 +1,7 @@
 import { TOOL_LABELS, type ToolId } from "../../lib/stores/layout";
 import { useAllProjectsActive, useProjects } from "../../lib/stores/projects";
 import type { GitUi, Workspace } from "../../lib/use-git-ui";
+import { AiChatPanel } from "../AiChat/AiChatPanel";
 import { ACPXTestPanel } from "../Agent/ACPXTestPanel";
 import { AgentHistoryPanel } from "../Agent/AgentHistoryPanel";
 import { ChatStatsPanel } from "../Agent/ChatStatsPanel";
@@ -67,6 +68,9 @@ export function ViewTab({ id, tool, project, projectName, workspace, ui, explore
       break;
     case "skills":
       body = <SkillsPanel project={allProjects ? null : root} instance={id} />;
+      break;
+    case "aichat":
+      body = <AiChatPanel project={allProjects ? null : root} visible={active} instance={id} onOpenSettings={() => ui.openSettings("aichat")} />;
       break;
     case "history":
       body = <AgentHistoryPanel project={root} active={active} />;

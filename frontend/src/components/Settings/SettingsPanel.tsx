@@ -1,10 +1,12 @@
 import { open as openFolder } from "@tauri-apps/plugin-dialog";
-import { AlertCircle, Check, Filter, Loader2, Search, X } from "lucide-react";
+import { AlertCircle, Check, Filter, Loader2, PanelLeft, Search, X } from "lucide-react";
 import { useEffect, useRef, useState, type MouseEvent } from "react";
 
 
 import { AgentSettings, agentDraftFrom, agentSettingsFromDraft, type AgentSettingsDraft } from "./AgentSettings";
 import { BrowserSettings } from "./BrowserSettings";
+import { AiChatSettings } from "./AiChatSettings";
+import { ChatSettings } from "./ChatSettings";
 import { McpSettings, mcpDraftFrom, mcpSettingsFromDraft, type McpServerDraft } from "./McpSettings";
 import { AppearanceSettings } from "./AppearanceSettings";
 import { AppSettings } from "./AppSettings";
@@ -23,7 +25,7 @@ import { withDefaultPrompts } from "@/lib/commit-prompts";
 import { appExecutable, appVersion, gitCancelSignIn, appSettings, gitSettings, aiSettings, previewAppSettings, saveAppSettings, gitSignIn, gitSignOut, saveGitSettings, saveAiSettings, revealInExplorer } from "@/lib/git-client";
 import { useAgents } from "@/lib/stores/agents";
 import { useEditor } from "@/lib/stores/editor";
-import { useSettings, DEFAULT_EDITOR_SETTINGS } from "@/lib/stores/settings";
+import { useSettings, DEFAULT_CHAT_SETTINGS, DEFAULT_EDITOR_SETTINGS } from "@/lib/stores/settings";
 import { messageOf, pickedFolderPath } from "@/lib/tree";
 import {
   ChatMetrics,
@@ -36,19 +38,23 @@ import {
 import {
   ExplorerMetrics,
   applyExplorerMetrics,
-  explorerMetricsFrom,
-  explorerMetricsFromSettings,
   readExplorerMetrics,
   sameExplorerMetrics,
 } from "@/lib/explorer-metrics";
 import {
   ProjectsMetrics,
   applyProjectsMetrics,
-  projectsMetricsFrom,
-  projectsMetricsFromSettings,
   readProjectsMetrics,
   sameProjectsMetrics,
 } from "@/lib/projects-metrics";
+import {
+  asExplorerMetrics,
+  asProjectsMetrics,
+  sharedTreeMetrics,
+  sharedTreeMetricsFromSettings,
+  unifyTreeMetrics,
+  type TreeMetrics,
+} from "@/lib/tree-metrics";
 import {
   SearchMetrics,
   applySearchMetrics,
@@ -80,6 +86,8 @@ import { openAppLink } from "@/lib/open-link";
 import {
   type AiPrompts,
   type AppSettings as AppSettingsData,
+  type AiChatSettings as AiChatSettingsData,
+  type ChatSettings as ChatSettingsData,
   type CodeRunnerSettings as CodeRunnerData,
   type EditorSettings as EditorData,
   type GitSettings as GitData,
@@ -87,6 +95,7 @@ import {
 } from "../../../../types/git";
 import { readToolbarLabels } from "../Toolbar/toolbar-labels";
 
+const OUTLINE_OPEN_KEY = "ce-ade.settings-outline-open";
 const AUTOSAVE_DELAY_MS = 400;
 const MIN_SAVE_SPIN_MS = 750;
 /** Share of a wheel notch applied while the pointer is over a range slider. */
@@ -100,6 +109,8 @@ const SETTINGS_TABS = [
   { id: "appearance", label: "Appearance" },
   { id: "editor", label: "Editor" },
   { id: "runner", label: "Code Runner" },
+  { id: "chat", label: "Chat" },
+  { id: "aichat", label: "AI Chat" },
   { id: "agents", label: "Agents" },
   { id: "mcp", label: "MCP" },
   { id: "git", label: "Git" },
@@ -177,6 +188,7 @@ export function SettingsPanel({
   const [modifiedOnly, setModifiedOnly] = useState(false);
   const [outlineId, setOutlineId] = useState<string>(initialTab);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
+  const [outlineOpen, setOutlineOpen] = useState(readOutlineOpen);
   const ownNavigation = useRef(false);
   const scrollTarget = useRef<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -190,9 +202,9 @@ export function SettingsPanel({
   const [theme, setTheme] = useState<ThemeId>(openedAppearance.current.theme);
   const [colorMode, setColorMode] = useState<ColorMode>(openedAppearance.current.colorMode);
   const [toolbarLabels, setToolbarLabels] = useState(readToolbarLabels);
-  const openedProjects = useRef(readProjectsMetrics());
+  const openedProjects = useRef(asProjectsMetrics(unifyTreeMetrics(readProjectsMetrics(), readExplorerMetrics())));
   const [projects, setProjects] = useState<ProjectsMetrics>(openedProjects.current);
-  const openedExplorer = useRef(readExplorerMetrics());
+  const openedExplorer = useRef(asExplorerMetrics(openedProjects.current));
   const [explorer, setExplorer] = useState<ExplorerMetrics>(openedExplorer.current);
   const openedSearch = useRef(readSearchMetrics());
   const [search, setSearch] = useState<SearchMetrics>(openedSearch.current);
@@ -246,6 +258,10 @@ export function SettingsPanel({
   const [agentError, setAgentError] = useState<string | null>(null);
   const linkTarget = useSettings((state) => state.linkTarget);
   const [browserError, setBrowserError] = useState<string | null>(null);
+  const chatSettings = useSettings((state) => state.chat);
+  const [chatError, setChatError] = useState<string | null>(null);
+  const aiChatSettings = useSettings((state) => state.aiChat);
+  const [aiChatError, setAiChatError] = useState<string | null>(null);
   const [mcpBaseline, setMcpBaseline] = useState(() => JSON.stringify(mcpDraftFrom(useSettings.getState().agents.mcpServers)));
   const [mcpDraft, setMcpDraft] = useState<McpServerDraft[]>(() => mcpDraftFrom(useSettings.getState().agents.mcpServers));
   const [mcpError, setMcpError] = useState<string | null>(null);
@@ -466,7 +482,16 @@ export function SettingsPanel({
 
       if (appResult.status === "fulfilled") {
         const settings = appResult.value;
-        useSettings.setState({ linkTarget: normalizeLinkTarget(settings.linkTarget) });
+        useSettings.setState({
+          linkTarget: normalizeLinkTarget(settings.linkTarget),
+          chat: {
+            ...DEFAULT_CHAT_SETTINGS,
+            ...settings.chat,
+            sendKey: settings.chat?.sendKey === "ctrl-enter" ? "ctrl-enter" : "enter",
+            autoLists: settings.chat?.autoLists !== false,
+            spellCheck: settings.chat?.spellCheck === true,
+          },
+        });
         const shownFolder = folderOrBlank(settings.settingsFolder, settings.defaultSettingsFolder);
         setDefaultFolder(settings.defaultSettingsFolder);
         setFolder(shownFolder);
@@ -495,8 +520,9 @@ export function SettingsPanel({
           publishBaseFont(nextBase);
           setToolbarLabels(settings.toolbarLabels);
           setTreeStyle(nextTree);
-          const nextProjects = projectsMetricsFromSettings(settings);
-          const nextExplorer = explorerMetricsFromSettings(settings);
+          const nextSharedTree = sharedTreeMetricsFromSettings(settings);
+          const nextProjects = asProjectsMetrics(nextSharedTree);
+          const nextExplorer = asExplorerMetrics(nextSharedTree);
           const nextSearch = searchMetricsFromSettings(settings);
           snapshot.zoom = nextZoom;
           snapshot.baseFont = nextBase;
@@ -627,6 +653,14 @@ export function SettingsPanel({
     }, remaining);
   };
 
+  const toggleOutlineOpen = () => {
+    setOutlineOpen((current) => {
+      const next = !current;
+      storeOutlineOpen(next);
+      return next;
+    });
+  };
+
   const showSection = (section: SettingsTab) => {
     ownNavigation.current = true;
     setTab(section);
@@ -656,16 +690,14 @@ export function SettingsPanel({
     applyAppearance(theme, next);
   };
 
-  const chooseProjects = (patch: Partial<ProjectsMetrics>) => {
-    const next = projectsMetricsFrom({ ...projects, ...patch });
-    setProjects(next);
-    applyProjectsMetrics(next);
-  };
-
-  const chooseExplorer = (patch: Partial<ExplorerMetrics>) => {
-    const next = explorerMetricsFrom({ ...explorer, ...patch });
-    setExplorer(next);
-    applyExplorerMetrics(next);
+  const chooseTree = (patch: Partial<TreeMetrics>) => {
+    const next = sharedTreeMetrics({ ...projects, ...patch });
+    const nextProjects = asProjectsMetrics(next);
+    const nextExplorer = asExplorerMetrics(next);
+    setProjects(nextProjects);
+    setExplorer(nextExplorer);
+    applyProjectsMetrics(nextProjects);
+    applyExplorerMetrics(nextExplorer);
   };
 
   const chooseSearch = (patch: Partial<SearchMetrics>) => {
@@ -706,6 +738,32 @@ export function SettingsPanel({
       });
   };
 
+  const updateAiChatSettings = (next: AiChatSettingsData) => {
+    setAiChatError(null);
+    setStatus("saving");
+    void useSettings
+      .getState()
+      .saveAiChat(next)
+      .then(() => setStatus("saved"))
+      .catch((caught) => {
+        ifMounted(() => setAiChatError(messageOf(caught)));
+        setStatus("error");
+      });
+  };
+
+  const updateChatSettings = (patch: Partial<ChatSettingsData>) => {
+    setChatError(null);
+    setStatus("saving");
+    void useSettings
+      .getState()
+      .saveChat({ ...useSettings.getState().chat, ...patch })
+      .then(() => setStatus("saved"))
+      .catch((caught) => {
+        ifMounted(() => setChatError(messageOf(caught)));
+        setStatus("error");
+      });
+  };
+
   const applyFolderPreview = async (path: string) => {
     const token = (folderPreviewRef.current += 1);
     const preview = await previewAppSettings(path);
@@ -731,10 +789,11 @@ export function SettingsPanel({
     publishBaseFont(nextBase);
     setToolbarLabels(preview.toolbarLabels);
     setTreeStyle(treeStyleFrom(preview));
-    const nextProjects = projectsMetricsFromSettings(preview);
+    const nextSharedTree = sharedTreeMetricsFromSettings(preview);
+    const nextProjects = asProjectsMetrics(nextSharedTree);
     setProjects(nextProjects);
     applyProjectsMetrics(nextProjects);
-    const nextExplorer = explorerMetricsFromSettings(preview);
+    const nextExplorer = asExplorerMetrics(nextSharedTree);
     setExplorer(nextExplorer);
     applyExplorerMetrics(nextExplorer);
     const nextSearch = searchMetricsFromSettings(preview);
@@ -830,9 +889,9 @@ export function SettingsPanel({
         projectsRowHeight: live.projects.rowHeight,
         projectsPadding: live.projects.padding,
         projectsTextSize: live.projects.textSize,
-        explorerRowHeight: live.explorer.rowHeight,
-        explorerPadding: live.explorer.padding,
-        explorerTextSize: live.explorer.textSize,
+        explorerRowHeight: live.projects.rowHeight,
+        explorerPadding: live.projects.padding,
+        explorerTextSize: live.projects.textSize,
         searchRowHeight: live.search.rowHeight,
         searchSpacing: live.search.spacing,
         searchTextSize: live.search.textSize,
@@ -847,8 +906,9 @@ export function SettingsPanel({
         selectedPrompt: live.selectedPrompt,
         prompts: live.prompts,
       });
-      const nextProjects = projectsMetricsFromSettings(saved);
-      const nextExplorer = explorerMetricsFromSettings(saved);
+      const nextSharedTree = sharedTreeMetricsFromSettings(saved);
+      const nextProjects = asProjectsMetrics(nextSharedTree);
+      const nextExplorer = asExplorerMetrics(nextSharedTree);
       const nextSearch = searchMetricsFromSettings(saved);
       const nextTerminal = terminalMetricsFromSettings(saved);
       const nextStatusBar = statusBarMetricsFromSettings(saved);
@@ -1350,12 +1410,12 @@ export function SettingsPanel({
     zoom,
     theme,
     colorMode,
-    projects,
-    explorer,
+    tree: projects,
     search,
     terminal,
     statusBar,
     chat,
+    chatSettings,
     editor: editorDraft,
   });
   const hiddenIds = new Set(match.hiddenIds);
@@ -1398,7 +1458,7 @@ export function SettingsPanel({
     const bottom = top + node.offsetHeight;
     if (top < outline.scrollTop) outline.scrollTop = top;
     else if (bottom > outline.scrollTop + outline.clientHeight) outline.scrollTop = bottom - outline.clientHeight;
-  }, [outlineId]);
+  }, [outlineId, outlineOpen]);
 
   return (
     <div
@@ -1409,6 +1469,19 @@ export function SettingsPanel({
     >
       <div id="settings-editor-toolbar" className="shrink-0 border-b border-zinc-800 px-3 py-2">
         <div id="settings-editor-toolbar-inner" className="flex items-center gap-2">
+          <button
+            id="settings-outline-toggle"
+            type="button"
+            title={outlineOpen ? "Hide outline" : "Show outline"}
+            aria-label={outlineOpen ? "Hide outline" : "Show outline"}
+            aria-pressed={outlineOpen}
+            aria-expanded={outlineOpen}
+            aria-controls="settings-outline"
+            onClick={() => toggleOutlineOpen()}
+            className={cn("flex size-7 shrink-0 items-center justify-center rounded-md", outlineOpen ? "text-zinc-200 hover:bg-zinc-800" : "text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200")}
+          >
+            <PanelLeft id="settings-outline-toggle-icon" size={15} strokeWidth={1.75} />
+          </button>
           <div id="settings-search-field" className="relative min-w-0 flex-1">
             <Search id="settings-search-icon" size={14} className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-zinc-500" />
             <input
@@ -1468,6 +1541,8 @@ export function SettingsPanel({
           collapsed={collapsed}
           dirty={dirty}
           changed={changedIds}
+          open={outlineOpen}
+          onToggleOpen={toggleOutlineOpen}
           onToggle={(id) =>
             setCollapsed((current) => {
               const next = new Set(current);
@@ -1531,6 +1606,20 @@ export function SettingsPanel({
               onReset={() => setCodeRunnerDraft(defaultCodeRunner())}
               onSubmit={flushSave}
             />
+          ) : null}
+
+          {section === "chat" ? (
+            <ChatSettings
+              busy={busy}
+              value={chatSettings}
+              error={chatError}
+              onChange={updateChatSettings}
+              onOpenAppearanceChat={() => openTarget("appearance", "appearance-settings-chat")}
+            />
+          ) : null}
+
+          {section === "aichat" ? (
+            <AiChatSettings busy={busy} value={aiChatSettings} error={aiChatError} onChange={updateAiChatSettings} />
           ) : null}
 
           {section === "agents" ? (
@@ -1613,8 +1702,7 @@ export function SettingsPanel({
               baseFont={baseFont}
               theme={theme}
               colorMode={colorMode}
-              projects={projects}
-              explorer={explorer}
+              tree={projects}
               search={search}
               terminal={terminal}
               statusBar={statusBar}
@@ -1628,8 +1716,7 @@ export function SettingsPanel({
               }}
               onThemeChange={chooseTheme}
               onColorModeChange={chooseColorMode}
-              onProjectsChange={chooseProjects}
-              onExplorerChange={chooseExplorer}
+              onTreeChange={chooseTree}
               onSearchChange={chooseSearch}
               onTerminalChange={chooseTerminal}
               onStatusBarChange={chooseStatusBar}
@@ -1702,6 +1789,22 @@ export function SettingsPanel({
   );
 }
 
+function readOutlineOpen() {
+  try {
+    return localStorage.getItem(OUTLINE_OPEN_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+
+function storeOutlineOpen(open: boolean) {
+  try {
+    localStorage.setItem(OUTLINE_OPEN_KEY, open ? "1" : "0");
+  } catch {
+    // Ignore quota and private-mode failures; the outline still toggles for this session.
+  }
+}
+
 function openedSnapshot(theme: ThemeId, colorMode: ColorMode): SettingsSnapshot {
   return {
     folder: "",
@@ -1710,8 +1813,8 @@ function openedSnapshot(theme: ThemeId, colorMode: ColorMode): SettingsSnapshot 
     theme,
     colorMode,
     toolbarLabels: readToolbarLabels(),
-    projects: readProjectsMetrics(),
-    explorer: readExplorerMetrics(),
+    projects: asProjectsMetrics(unifyTreeMetrics(readProjectsMetrics(), readExplorerMetrics())),
+    explorer: asExplorerMetrics(unifyTreeMetrics(readProjectsMetrics(), readExplorerMetrics())),
     search: readSearchMetrics(),
     terminal: readTerminalMetrics(),
     statusBar: readStatusBarMetrics(),

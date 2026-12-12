@@ -2,7 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import type { ProjectAde, ProjectTask, TaskOutputEvent, TaskStatusEvent } from "../../../../types/workbench";
 import { projectKey } from "../paths";
-import { closeTerminal, projectAde, stopTask, taskLog } from "../workbench-client";
+import { closeTerminal, noteTask, projectAde, stopTask, taskLog } from "../workbench-client";
 import { useLayout } from "./layout";
 import { useTerminals } from "./terminals";
 
@@ -197,6 +197,7 @@ function launchTerminal(project: string, task: ProjectTask, group: string | unde
   });
   if (reveal) revealTerminal(project, terminalKey);
   patchRun(key, { terminalKey, ready: task.isBackground && !task.readyPattern });
+  void noteTask(project, task.name, true).catch(() => undefined);
 }
 
 /** Starts a task and its dependencies. Returns whether this call started it. */
@@ -322,6 +323,7 @@ export const useTasks = create<TasksStore>((set, get) => ({
       return;
     }
     if (run.running) patchRun(key, { running: false, stopped: true });
+    void noteTask(project, name, false).catch(() => undefined);
     for (const child of run.children) await get().stop(project, child);
     if (!run.terminalKey) return;
     const terminal = useTerminals.getState().terminals.find((item) => item.key === run.terminalKey);
@@ -343,6 +345,8 @@ export const useTasks = create<TasksStore>((set, get) => ({
         if (run.terminalKey !== terminalKey || !run.running) continue;
         const failed = !removed && code != null && code !== 0;
         runs[key] = { ...run, running: false, exitCode: code, error: failed ? `Exited with code ${code}` : null, stopped: run.stopped || removed };
+        const name = key.split("\n")[1];
+        if (name && owner?.project) void noteTask(owner.project, name, false).catch(() => undefined);
         changed = true;
       }
       return changed ? { runs } : state;
@@ -420,8 +424,8 @@ function returnToWorkingTerminal(project: string, finishedKey: string) {
 
 function revealTerminal(project: string, terminalKey: string) {
   const layout = useLayout.getState();
-  if (!layout.bottomOpen || layout.bottomTab !== "terminal" || layout.zen) {
-    layout.update({ bottomOpen: true, bottomTab: "terminal", zen: false });
+  if (!layout.bottomOpen || layout.bottomTab !== "terminal" || layout.bottomCollapsed || layout.zen) {
+    layout.update({ bottomOpen: true, bottomTab: "terminal", bottomCollapsed: false, zen: false });
   }
   useTerminals.getState().activate(project, terminalKey);
 }

@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { flushWorkspaceState, readState, writeState } from "../workspace-state";
 
-export type ToolId = "projects" | "explorer" | "search" | "scm" | "tasks" | "skills" | "history" | "chatstats" | "acpx";
+export type ToolId = "projects" | "explorer" | "search" | "scm" | "tasks" | "skills" | "history" | "chatstats" | "acpx" | "aichat";
 export type SideId = "left" | "right";
 /** Where an activity-rail icon sits on its side. */
 export type RailBand = "top" | "bottom";
@@ -21,6 +21,8 @@ export type LayoutState = {
   left: SideState;
   right: SideState;
   bottomOpen: boolean;
+  /** Header stays visible; the body is hidden and the panel shrinks to the tab bar. */
+  bottomCollapsed: boolean;
   bottomHeight: number;
   bottomTab: BottomTab;
   /** Width of the terminal list beside the shell. */
@@ -31,9 +33,9 @@ export type LayoutState = {
 const KEY = "layout";
 /** Activity-rail captions. Stored beside the shared layout. */
 const RAIL_LABELS_KEY = "railLabels";
-const TOOLS: ToolId[] = ["projects", "explorer", "search", "scm", "tasks", "skills", "history", "chatstats", "acpx"];
+const TOOLS: ToolId[] = ["projects", "explorer", "search", "scm", "tasks", "skills", "aichat", "history", "chatstats", "acpx"];
 const LEFT_DEFAULT: ToolId[] = ["projects", "explorer", "search", "scm", "tasks"];
-const RIGHT_DEFAULT: ToolId[] = ["skills", "history", "chatstats", "acpx"];
+const RIGHT_DEFAULT: ToolId[] = ["aichat", "skills", "history", "chatstats", "acpx"];
 const BOTTOM_TABS: BottomTab[] = ["terminal", "agent", "activity"];
 
 export const TOOL_LABELS: Record<ToolId, string> = {
@@ -43,6 +45,7 @@ export const TOOL_LABELS: Record<ToolId, string> = {
   scm: "Source Control",
   tasks: "Tasks",
   skills: "Skills",
+  aichat: "AI Chat",
   history: "Agent History",
   chatstats: "Chat Stats",
   acpx: "ACPX Test",
@@ -59,6 +62,7 @@ const DEFAULTS: LayoutState = {
   left: { open: true, width: LAYOUT_LIMITS.side.initial, active: "explorer", order: [...LEFT_DEFAULT], topCount: LEFT_DEFAULT.length },
   right: { open: false, width: LAYOUT_LIMITS.right.initial, active: "skills", order: [...RIGHT_DEFAULT], topCount: RIGHT_DEFAULT.length },
   bottomOpen: false,
+  bottomCollapsed: false,
   bottomHeight: LAYOUT_LIMITS.bottom.initial,
   bottomTab: "terminal",
   terminalTabsWidth: LAYOUT_LIMITS.terminalTabs.initial,
@@ -167,6 +171,7 @@ type RawLayout = {
   agentOpen?: unknown;
   agentWidth?: unknown;
   bottomOpen?: unknown;
+  bottomCollapsed?: unknown;
   bottomHeight?: unknown;
   bottomTab?: unknown;
   terminalTabsWidth?: unknown;
@@ -201,6 +206,7 @@ export function savedLayout(): LayoutState {
       orders.rightTop,
     ),
     bottomOpen: typeof raw.bottomOpen === "boolean" ? raw.bottomOpen : DEFAULTS.bottomOpen,
+    bottomCollapsed: typeof raw.bottomCollapsed === "boolean" ? raw.bottomCollapsed : DEFAULTS.bottomCollapsed,
     bottomHeight: clamp(raw.bottomHeight, LAYOUT_LIMITS.bottom),
     bottomTab: BOTTOM_TABS.includes(raw.bottomTab as BottomTab) ? (raw.bottomTab as BottomTab) : DEFAULTS.bottomTab,
     terminalTabsWidth: clamp(raw.terminalTabsWidth, LAYOUT_LIMITS.terminalTabs),
@@ -232,6 +238,7 @@ type LayoutStore = LayoutState & {
   /** Moves a tool to `side`, inserting it at `index` in that side's top or bottom band. Moving onto a side opens it. */
   moveTool: (tool: ToolId, side: SideId, index?: number, band?: RailBand) => void;
   toggleBottom: (tab?: BottomTab) => void;
+  toggleBottomCollapsed: () => void;
   toggleZen: () => void;
   toggleRailLabels: () => void;
 };
@@ -241,6 +248,7 @@ function save(state: LayoutState) {
     left: state.left,
     right: state.right,
     bottomOpen: state.bottomOpen,
+    bottomCollapsed: state.bottomCollapsed,
     bottomHeight: state.bottomHeight,
     bottomTab: state.bottomTab,
     terminalTabsWidth: state.terminalTabsWidth,
@@ -355,12 +363,19 @@ export const useLayout = create<LayoutStore>((set, get) => {
       void flushWorkspaceState();
     },
     toggleBottom: (tab) => {
-      const { bottomOpen, bottomTab } = get();
-      if (tab && bottomOpen && bottomTab !== tab) {
-        update({ bottomTab: tab, zen: false });
+      const { bottomOpen, bottomTab, bottomCollapsed } = get();
+      if (tab && bottomOpen && (bottomTab !== tab || bottomCollapsed)) {
+        update({ bottomTab: tab, bottomCollapsed: false, zen: false });
         return;
       }
-      update({ bottomOpen: !bottomOpen, bottomTab: tab ?? bottomTab, zen: false });
+      if (!bottomOpen) {
+        update({ bottomOpen: true, bottomCollapsed: false, bottomTab: tab ?? bottomTab, zen: false });
+        return;
+      }
+      update({ bottomOpen: false, bottomTab: tab ?? bottomTab, zen: false });
+    },
+    toggleBottomCollapsed: () => {
+      update({ bottomCollapsed: !get().bottomCollapsed, zen: false });
     },
     toggleZen: () => set({ zen: !get().zen }),
     toggleRailLabels: () => {

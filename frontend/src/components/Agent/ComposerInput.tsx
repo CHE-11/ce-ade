@@ -8,6 +8,7 @@ export type ComposerInputHandle = {
   focus: () => void;
   caret: () => number;
   placeCaret: (offset: number) => void;
+  insertText: (text: string) => void;
   /** True when a chip already owns this `@token` range, so the mention menu should stay closed. */
   ownsMention: (start: number, end: number) => boolean;
 };
@@ -17,6 +18,7 @@ type Props = {
   value: string;
   disabled: boolean;
   placeholder: string;
+  spellCheck?: boolean;
   onValue: (value: string, caret: number) => void;
   onCaret: (caret: number) => void;
   onKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
@@ -72,6 +74,7 @@ function scan(root: HTMLElement, target: Node | null, targetOffset: number) {
       return;
     }
     if (node instanceof HTMLBRElement) {
+      if (node.dataset.trailingBreak === "true") return;
       if (node === target) caret = text.length;
       text += "\n";
       return;
@@ -123,6 +126,7 @@ function flatten(root: HTMLElement): Flat[] {
       return;
     }
     if (node instanceof HTMLBRElement) {
+      if (node.dataset.trailingBreak === "true") return;
       out.push({ kind: "break", node });
       return;
     }
@@ -153,6 +157,7 @@ function isClean(root: HTMLElement) {
   if (isEmptyEditor(root)) return true;
   for (const node of root.childNodes) {
     if (node.nodeType === Node.TEXT_NODE) continue;
+    if (node instanceof HTMLBRElement && node.dataset.trailingBreak === "true") continue;
     if (node instanceof HTMLElement && node.dataset.mentionToken != null) continue;
     return false;
   }
@@ -354,6 +359,11 @@ function paintEditor(root: HTMLElement, id: string, value: string, caret: number
     mentionIndex += 1;
   }
   if (fragment.lastChild instanceof HTMLElement) fragment.append(document.createTextNode(""));
+  if (value.endsWith("\n")) {
+    const br = document.createElement("br");
+    br.dataset.trailingBreak = "true";
+    fragment.append(br);
+  }
   root.replaceChildren(fragment);
   const roots: Root[] = [];
   for (const chip of root.querySelectorAll<HTMLElement>("[data-mention-token]")) {
@@ -380,7 +390,7 @@ function writeClipboard(event: ReactClipboardEvent<HTMLDivElement>, cut: boolean
 }
 
 export const ComposerInput = forwardRef<ComposerInputHandle, Props>(function ComposerInput(
-  { id, value, disabled, placeholder, onValue, onCaret, onKeyDown, onPaste, onBlur },
+  { id, value, disabled, placeholder, spellCheck = false, onValue, onCaret, onKeyDown, onPaste, onBlur },
   ref,
 ) {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -456,6 +466,10 @@ export const ComposerInput = forwardRef<ComposerInputHandle, Props>(function Com
         queuedCaret.current = null;
         placeCaretNow(root, offset);
       });
+    },
+    insertText(text: string) {
+      const root = rootRef.current;
+      if (root) insertText(root, text);
     },
     ownsMention(start: number, end: number) {
       const root = rootRef.current;
@@ -534,7 +548,7 @@ export const ComposerInput = forwardRef<ComposerInputHandle, Props>(function Com
         aria-disabled={disabled}
         contentEditable={disabled ? false : true}
         suppressContentEditableWarning
-        spellCheck={false}
+        spellCheck={spellCheck}
         autoCapitalize="none"
         autoCorrect="off"
         data-1p-ignore="true"
@@ -599,11 +613,6 @@ export const ComposerInput = forwardRef<ComposerInputHandle, Props>(function Com
               removeRef.current(chip);
               return;
             }
-          }
-          if (event.key === "Enter" && event.shiftKey) {
-            event.preventDefault();
-            insertText(root, "\n");
-            return;
           }
           onKeyDownRef.current(event);
         }}

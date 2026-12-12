@@ -1,0 +1,76 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type {
+  AiChatConversation,
+  AiChatEvent,
+  AiChatModel,
+  AiChatProvider,
+  AiChatSend,
+  AiChatStatus,
+  AiChatSummary,
+  AiChatTurn,
+} from "../../../types/git";
+
+export function aiChatStatus() {
+  return invoke<AiChatStatus>("ai_chat_status");
+}
+
+export function saveAiChatKey(provider: AiChatProvider, key: string) {
+  return invoke<void>("save_ai_chat_key", { provider, key });
+}
+
+export function clearAiChatKey(provider: AiChatProvider) {
+  return invoke<void>("clear_ai_chat_key", { provider });
+}
+
+export function aiChatModels() {
+  return invoke<AiChatModel[]>("ai_chat_models");
+}
+
+export function aiChatSend(request: AiChatSend) {
+  return invoke<AiChatTurn>("ai_chat_send", { request });
+}
+
+export function aiChatCancel(turnId: string) {
+  return invoke<void>("ai_chat_cancel", { turnId });
+}
+
+export function aiChatList(project: string) {
+  return invoke<AiChatSummary[]>("ai_chat_list", { project });
+}
+
+export function aiChatLoad(id: string) {
+  return invoke<AiChatConversation>("ai_chat_load", { id });
+}
+
+export function aiChatSave(conversation: AiChatConversation) {
+  return invoke<AiChatConversation>("ai_chat_save", { conversation });
+}
+
+export function aiChatDelete(id: string) {
+  return invoke<void>("ai_chat_delete", { id });
+}
+
+export function aiChatRename(id: string, title: string) {
+  return invoke<AiChatConversation>("ai_chat_rename", { id, title });
+}
+
+export function aiChatMarkRead(id: string) {
+  return invoke<void>("ai_chat_mark_read", { id });
+}
+
+export function aiChatWatch() {
+  return invoke<void>("ai_chat_watch");
+}
+
+export function aiChatUnwatch() {
+  return invoke<void>("ai_chat_unwatch");
+}
+
+export function listenAiChatEvents(handler: (event: AiChatEvent) => void): Promise<UnlistenFn> {
+  return listen<AiChatEvent>("ai-chat-event", (event) => handler(event.payload));
+}
+
+export function listenAiChatChanged(handler: () => void): Promise<UnlistenFn> {
+  return listen("ai-chat-changed", () => handler());
+}

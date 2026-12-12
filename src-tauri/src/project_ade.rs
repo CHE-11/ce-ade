@@ -69,6 +69,8 @@ pub struct ProjectTask {
     pub is_background: bool,
     /// A background task counts as ready once a line matches this pattern.
     pub ready_pattern: String,
+    /// MCP server this task starts, from `mcpServer`, `mcp`, or `startsMcp`.
+    pub mcp_server: String,
     pub presentation: TaskPresentation,
 }
 
@@ -503,8 +505,175 @@ fn parse_task(
         depends_order,
         is_background: value_flag(lookup("isBackground")).unwrap_or(false),
         ready_pattern,
+        mcp_server: mcp_server_of(lookup("mcpServer").or_else(|| lookup("mcp")).or_else(|| lookup("startsMcp"))),
         presentation,
     })
+}
+
+fn mcp_server_of(value: Option<&serde_yaml::Value>) -> String {
+    match value {
+        Some(serde_yaml::Value::Bool(true)) => "*".into(),
+        Some(serde_yaml::Value::Bool(false)) | None => String::new(),
+        Some(other) => value_text(other)
+            .map(|text| text.trim().chars().take(80).collect())
+            .unwrap_or_default(),
+    }
+}
+
+/// Task that should start a project's local MCP or Tauri dev server.
+pub fn task_for_dev_server(tasks: &[ProjectTask], server_name: &str) -> Option<String> {
+    let mut best: Option<(i32, &str)> = None;
+    for task in tasks {
+        let score = dev_task_score(task, server_name);
+        if score < 40 {
+            continue;
+        }
+        if best.is_none_or(|(current, _)| score > current) {
+            best = Some((score, task.name.as_str()));
+        }
+    }
+    best.map(|(_, name)| name.to_string())
+}
+
+fn dev_task_score(task: &ProjectTask, server_name: &str) -> i32 {
+    if !task.mcp_server.is_empty() {
+        if task.mcp_server == "*" || task.mcp_server.eq_ignore_ascii_case(server_name) {
+            return 1000;
+        }
+        return 0;
+    }
+    let name = task.name.to_ascii_lowercase();
+    let command = task.command.to_ascii_lowercase();
+    let mut score = 0;
+    if command.contains("tauri dev") || (command.contains("tauri") && command.contains("dev")) {
+        score += 80;
+    }
+    if name.contains("tauri") {
+        score += 40;
+    }
+    if name.contains("run dev")
+        || name == "dev"
+        || name == "run tauri"
+        || (name.starts_with("run ") && name.contains("dev"))
+    {
+        score += 30;
+    }
+    if task.is_background {
+        score += 15;
+    }
+    if command.contains("pnpm dev") || command.contains("npm run dev") || command.contains("vite") {
+        score += 10;
+    }
+    if name.contains("build")
+        || name.contains("publish")
+        || name.contains("install")
+        || name.contains("clean")
+        || name.contains("audit")
+        || name.contains("check")
+        || name.contains("bump")
+    {
+        score -= 50;
+    }
+    if command.contains("build:") || command.contains("cargo build") || command.contains("build:exe")
+    {
+        score -= 40;
+    }
+    score
+}
+
+const TASKS_LEAD: &str = "<!-- ce-ade-tasks -->\n";
+const TASKS_END: &str = "\n<!-- end of ce-ade-tasks -->\n\n";
+
+/// Instructions that tell the agent how to run this project's tasks and reach its dev MCP.
+pub fn wrap_task_guidance(project: &str, prompt: &str) -> String {
+    let guidance = agent_task_guidance(project);
+    if guidance.is_empty() {
+        return prompt.to_string();
+    }
+    format!("{TASKS_LEAD}{guidance}{TASKS_END}{prompt}")
+}
+
+pub fn unwrap_task_guidance(text: &str) -> &str {
+    let Some(rest) = text.strip_prefix(TASKS_LEAD) else {
+        return text;
+    };
+    match rest.find(TASKS_END) {
+        Some(index) => &rest[index + TASKS_END.len()..],
+        None => text,
+    }
+}
+
+fn agent_task_guidance(project: &str) -> String {
+    let Ok(files) = load(project) else {
+        return String::new();
+    };
+    if files.tasks.is_empty() {
+        return String::new();
+    }
+    let mut text = String::from(
+        "This project keeps named tasks in .ce-ade/tasks.yml. Use the tasks MCP tools to run them: list_tasks, run_task, stop_task, task_status, and task_log. Do not start the same command in a shell.\n",
+    );
+    text.push_str("Tasks:\n");
+    for task in &files.tasks {
+        text.push_str("- ");
+        text.push_str(&task.name);
+        if !task.command.is_empty() {
+            text.push_str(": ");
+            text.push_str(task.command.lines().next().unwrap_or(&task.command));
+        }
+        if task.is_background {
+            text.push_str(" (background)");
+        }
+        if !task.mcp_server.is_empty() {
+            text.push_str(" starts MCP ");
+            text.push_str(&task.mcp_server);
+        }
+        if !task.detail.is_empty() {
+            text.push_str(" — ");
+            text.push_str(&task.detail);
+        }
+        text.push('\n');
+    }
+    let servers = mcp_servers(project).unwrap_or_default();
+    let local: Vec<_> = servers
+        .iter()
+        .filter(|server| server.enabled && looks_like_dev_mcp(server))
+        .collect();
+    if !local.is_empty() {
+        text.push_str("Project MCP servers that need the running app:\n");
+        for server in local {
+            text.push_str("- ");
+            text.push_str(&server.name);
+            if !server.url.is_empty() {
+                text.push_str(" at ");
+                text.push_str(&server.url);
+            }
+            if let Some(task) = task_for_dev_server(&files.tasks, &server.name) {
+                text.push_str(". Start it with run_task \"");
+                text.push_str(&task);
+                text.push_str("\" when those tools are missing, then wait until the server answers.");
+            }
+            text.push('\n');
+        }
+        text.push_str("ce-ade starts the matching task and waits for a loopback MCP before the turn when it can. If the tools are still missing, run that task, wait with task_log or task_status, and use the MCP tools on the next message.\n");
+    } else if let Some(task) = task_for_dev_server(&files.tasks, "") {
+        text.push_str("To open the app under development, run_task \"");
+        text.push_str(&task);
+        text.push_str("\" and leave it running. A Tauri dev task starts the native window. Do not open the Vite URL in a browser.\n");
+    }
+    text
+}
+
+fn looks_like_dev_mcp(server: &McpServer) -> bool {
+    if server.transport == "http" || server.transport == "sse" {
+        let url = server.url.to_ascii_lowercase();
+        return url.contains("127.0.0.1") || url.contains("localhost") || url.contains("[::1]");
+    }
+    let blob = format!("{} {}", server.command, server.args.join(" ")).to_ascii_lowercase();
+    blob.contains("dev-server")
+        || blob.contains("passage")
+        || blob.contains("mcp/")
+        || blob.contains("mcp\\")
 }
 
 fn parse_presentation(
@@ -939,6 +1108,82 @@ mod tests {
         assert_eq!(task.cwd, root().display().to_string());
         assert!(!task.hide);
         assert!(!task.is_background);
+        assert!(task.mcp_server.is_empty());
+    }
+
+    #[test]
+    fn mcp_server_keys_are_read() {
+        let parsed = parse(
+            r#"
+"Run Tauri":
+  command: pnpm tauri dev
+  mcpServer: ce-browser
+"Run Dev":
+  command: pnpm tauri dev
+  startsMcp: true
+"#,
+        );
+        assert_eq!(parsed.tasks[0].mcp_server, "ce-browser");
+        assert_eq!(parsed.tasks[1].mcp_server, "*");
+    }
+
+    #[test]
+    fn a_tauri_dev_task_is_chosen_for_a_project_mcp() {
+        let tasks = parse(
+            r#"
+"Install Deps":
+  command: pnpm install
+"Run Dev":
+  command: pnpm tauri dev
+"Build":
+  command: pnpm build:exe
+"Check":
+  command: pnpm ts:check
+"#,
+        )
+        .tasks;
+        assert_eq!(
+            super::task_for_dev_server(&tasks, "ce-browser").as_deref(),
+            Some("Run Dev")
+        );
+        let named = parse(
+            r#"
+"Run Tauri":
+  command: pnpm tauri dev
+"Build":
+  command: pnpm build:exe
+"#,
+        )
+        .tasks;
+        assert_eq!(
+            super::task_for_dev_server(&named, "ce-browser").as_deref(),
+            Some("Run Tauri")
+        );
+        let explicit = parse(
+            r#"
+"Run Dev":
+  command: pnpm tauri dev
+"Launch App":
+  command: pnpm start
+  mcpServer: ce-browser
+"#,
+        )
+        .tasks;
+        assert_eq!(
+            super::task_for_dev_server(&explicit, "ce-browser").as_deref(),
+            Some("Launch App")
+        );
+    }
+
+    #[test]
+    fn task_guidance_wraps_and_unwraps() {
+        let wrapped = format!(
+            "{}Use the tasks MCP.\n{}hello",
+            super::TASKS_LEAD,
+            super::TASKS_END
+        );
+        assert_eq!(super::unwrap_task_guidance(&wrapped), "hello");
+        assert_eq!(super::unwrap_task_guidance("hello"), "hello");
     }
 
     #[test]

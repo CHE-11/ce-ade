@@ -25,6 +25,7 @@ export type DevWorkbench = {
     left: { open: boolean; active: string | null; tools: string[]; topCount: number };
     right: { open: boolean; active: string | null; tools: string[]; topCount: number };
     bottomOpen: boolean;
+    bottomCollapsed: boolean;
     bottomTab: string;
     zen: boolean;
   };
@@ -212,6 +213,7 @@ function readDevWorkbench(): DevWorkbench {
       left: { open: layout.left.open, active: layout.left.active, tools: layout.left.order, topCount: layout.left.topCount },
       right: { open: layout.right.open, active: layout.right.active, tools: layout.right.order, topCount: layout.right.topCount },
       bottomOpen: layout.bottomOpen,
+      bottomCollapsed: layout.bottomCollapsed,
       bottomTab: layout.bottomTab,
       zen: layout.zen,
     },

@@ -12,6 +12,8 @@ export type AgentContext = {
   folder?: boolean;
   /** Set when this chip is an element from the editor browser. */
   page?: { url: string; title: string; selector: string; name: string };
+  /** Set when this chip is an open agent chat. `text` holds the transcript sent with the prompt. */
+  chat?: { agent: string; session: string; title: string };
 };
 
 export const AGENT_CONTEXT_EVENT = "ce-ade:agent-context";

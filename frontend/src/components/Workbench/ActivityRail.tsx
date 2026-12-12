@@ -5,6 +5,7 @@ import { keybindingLabel } from "../../lib/commands";
 import { dropRailTool, editorDropAt, getRailDrag, setRailDrag, useRailDrag, type RailHover } from "../../lib/rail-drag";
 import { shortcutBinding } from "../../lib/shortcuts";
 import { useAgents } from "../../lib/stores/agents";
+import { useAiChat } from "../../lib/stores/ai-chat";
 import { useEditor } from "../../lib/stores/editor";
 import { otherSide, TOOL_LABELS, toolIsShowing, useLayout, type RailBand, type SideId, type ToolId } from "../../lib/stores/layout";
 import { useActiveProject } from "../../lib/stores/projects";
@@ -25,6 +26,7 @@ const BINDING_IDS: Partial<Record<ToolId, string>> = {
   explorer: "show-explorer",
   search: "search-files",
   scm: "show-scm",
+  aichat: "show-ai-chat",
   history: "show-history",
   chatstats: "show-chat-stats",
   acpx: "show-acpx-test",
@@ -111,6 +113,8 @@ export function ActivityRail({ side, changedFiles, onOpenSettings, onOpenDocs }:
   const runningTasks = useRunningTaskCount(projectPath);
   const taskCount = useTaskCount(projectPath);
   const sentSkills = useSentSkillCount();
+  const aiChatRunning = useAiChat((state) => (state.turnId ? 1 : 0));
+  const aiChatUnread = useAiChat((state) => state.history.filter((item) => item.unread).length);
   const runningChats = useAgents((state) => {
     let count = 0;
     for (const item of Object.values(state.states)) {
@@ -233,6 +237,8 @@ export function ActivityRail({ side, changedFiles, onOpenSettings, onOpenDocs }:
           <Icon id={`rail-${tool}-icon`} size={20} strokeWidth={1.5} />
           {tool === "scm" && changedFiles > 0 ? <RailCount id="rail-scm-badge" count={changedFiles} tone="bg-sky-600" labeled={labels} /> : null}
           {tool === "skills" && sentSkills > 0 ? <RailCount id="rail-skills-badge" count={sentSkills} tone="bg-violet-600" labeled={labels} /> : null}
+          {tool === "aichat" && aiChatRunning > 0 ? <RailCount id="rail-aichat-badge" count={aiChatRunning} tone="bg-sky-600" labeled={labels} /> : null}
+          {tool === "aichat" && aiChatRunning === 0 && aiChatUnread > 0 ? <RailCount id="rail-aichat-unread" count={aiChatUnread} tone="bg-amber-600" labeled={labels} /> : null}
           {tool === "history" && runningChats > 0 ? <RailCount id="rail-history-badge" count={runningChats} tone="bg-violet-600" labeled={labels} /> : null}
           {tasksBadge > 0 ? <RailCount id="rail-tasks-badge" count={tasksBadge} tone={runningTasks > 0 ? "bg-lime-600" : "bg-sky-600"} labeled={labels} /> : null}
         </span>

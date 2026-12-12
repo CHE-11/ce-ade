@@ -231,7 +231,7 @@ export function CommitBox({
 
             <Button id="generate-commit" onClick={onGenerate} disabled={!dirty || busy || generating}>
               <Sparkles id="generate-commit-icon" className="size-4" />
-              <span id="generate-commit-label">{generating ? "Generating…" : "Generate with AI"}</span>
+              <span id="generate-commit-label">{generating ? "Generating…" : "Generate"}</span>
             </Button>
             <Button id="commit-button" variant="primary" type="submit" disabled={locked || message.trim().length === 0} className="bg-emerald-600 hover:bg-emerald-500">
               <span id="commit-button-label">{amending ? "Update last commit" : "Commit"}</span>

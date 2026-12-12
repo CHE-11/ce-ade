@@ -1,20 +1,23 @@
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { ArrowUp, AtSign, Bot, Brain, Bug, Check, Film, GripVertical, Library, ListPlus, ListTree, Loader2, MessageCircle, MousePointerClick, Paperclip, Pencil, Shield, Square, Users, X } from "lucide-react";
+import { ArrowUp, AtSign, Bot, Brain, Bug, Check, CheckSquare, Film, GripVertical, Library, List, ListOrdered, ListPlus, ListTree, Loader2, MessageCircle, MousePointerClick, Paperclip, Pencil, Shield, Square, Users, X } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import type { AgentModelQuote, AgentPermissionMode, SessionModelCatalog, ThinkingMode } from "../../../../types/git";
 import type { MentionHit, MentionKind } from "../../../../types/workbench";
 import { clipboardMediaFiles, mediaFromFile, mediaFromPath, mediaInfo, pickMediaPaths } from "../../lib/agent-media";
-import { contextMentionToken, displayMentions, localScore, mediaHits, mentionFilter, mentionSpans, parseMention, rankPaths, suggestFilters, type MentionFilter, type ParsedMention } from "../../lib/agent-mentions";
+import { chatMentionToken, contextMentionToken, displayMentions, formatChatTranscript, localScore, mediaHits, mentionFilter, mentionSpans, openMentionScore, parseMention, rankPaths, suggestFilters, type MentionFilter, type ParsedMention } from "../../lib/agent-mentions";
+import { chatLabel } from "../../lib/agent-summary";
 import { advertisedModelsFor, defaultThinking, quotesForAdvertised, THINKING_LEVELS } from "../../lib/agent-models";
+import { AGENT_PERMISSIONS } from "../../lib/agent-security";
 import { filterSlashCommands, slashCommands, type SlashCommand } from "../../lib/agent-slash";
 import { nextWorkMode, WORK_MODES, type WorkModeId } from "../../lib/agent-work-modes";
+import { backspaceEmptyListMarker, continueListOnEnter, indentListOnTab, toggleListOnLine } from "../../lib/composer-lists";
 import { cn } from "../../lib/cn";
 import { agentAdvertisedModels, listAgentModels } from "../../lib/git-client";
 import { fileName, joinPath, projectKey } from "../../lib/paths";
-import { useAgents, type SessionState } from "../../lib/stores/agents";
+import { sessionKey, useAgents, type SessionState } from "../../lib/stores/agents";
 import { useLayout } from "../../lib/stores/layout";
 import { useSentSkillCount, useSkills } from "../../lib/stores/skills";
-import { useEditor } from "../../lib/stores/editor";
+import { activeTabOf, useEditor, type Tab } from "../../lib/stores/editor";
 import { useAllProjectsActive } from "../../lib/stores/projects";
 import { indexingLabel, useProjectIndex } from "../../lib/stores/project-index";
 import { usePathDragComposer } from "../../lib/path-drag";
@@ -28,13 +31,6 @@ import { ContextMenu, ContextMenuItem } from "../ContextMenu";
 import { ComposerInput, type ComposerInputHandle } from "./ComposerInput";
 import { FileIcon } from "../Editor/FileIcon";
 import { ModelCombobox } from "../Settings/ModelCombobox";
-
-const PERMISSIONS: { mode: AgentPermissionMode; label: string; hint: string; color: string }[] = [
-  { mode: "deny-all", label: "Read only", hint: "Every tool request is denied.", color: "text-green-400" },
-  { mode: "approve-reads", label: "Ask for edits", hint: "Reads and searches run. Edits and commands are denied.", color: "text-orange-400" },
-  { mode: "approve-all", label: "Allow all", hint: "The agent can edit files and run commands. Always ask rules in Agent settings still apply.", color: "text-red-400" },
-  { mode: "policy", label: "Custom policy", hint: "Uses the JSON policy from Agent settings. Always ask rules still apply.", color: "text-violet-300" },
-];
 
 const WORK_MODE_COLORS: Record<WorkModeId, string> = {
   plan: "text-yellow-400",
@@ -60,7 +56,70 @@ type Slash = { start: number; query: string };
 type MentionItem =
   | { kind: "filter"; key: string; filter: MentionFilter }
   | { kind: "path"; key: string; hit: MentionHit }
-  | { kind: "skill"; key: string; command: SlashCommand };
+  | { kind: "skill"; key: string; command: SlashCommand }
+  | { kind: "chat"; key: string; agent: string; session: string; title: string; detail: string };
+
+type OpenMention =
+  | { kind: "file"; key: string; path: string; focused: boolean }
+  | { kind: "chat"; key: string; agent: string; session: string; title: string; detail: string; focused: boolean };
+
+function openTabKey(tab: Tab) {
+  if (tab.kind === "file" || tab.kind === "diff") return `file:${tab.path}`;
+  if (tab.kind === "skill") return `skill:${tab.root}\0${tab.path}`;
+  if (tab.kind === "agent") return `chat:${tab.agent}\0${tab.session}`;
+  return null;
+}
+
+function collectOpenMentions(
+  tabs: Record<string, Tab>,
+  groups: { tabs: string[]; active: string | null }[],
+  focused: Tab | null,
+  titleOf: (agent: string, session: string) => string,
+): OpenMention[] {
+  const focusedKey = focused ? openTabKey(focused) : null;
+  const seen = new Set<string>();
+  const items: OpenMention[] = [];
+  for (const group of groups) {
+    for (const id of group.tabs) {
+      const tab = tabs[id];
+      if (!tab) continue;
+      const key = openTabKey(tab);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      const isFocused = key === focusedKey;
+      if (tab.kind === "file" || tab.kind === "diff") {
+        items.push({ kind: "file", key, path: tab.path, focused: isFocused });
+      } else if (tab.kind === "skill") {
+        items.push({ kind: "file", key, path: tab.path, focused: isFocused });
+      } else if (tab.kind === "agent") {
+        const title = titleOf(tab.agent, tab.session);
+        items.push({ kind: "chat", key, agent: tab.agent, session: tab.session, title, detail: tab.agent, focused: isFocused });
+      }
+    }
+  }
+  return items;
+}
+
+function rankOpenMentions(items: OpenMention[], query: string) {
+  const ranked: { item: OpenMention; score: number; order: number }[] = [];
+  items.forEach((item, order) => {
+    const labels = item.kind === "file" ? [item.path, fileName(item.path)] : [item.title, item.session, item.agent];
+    const score = openMentionScore(labels, query);
+    if (score == null) return;
+    ranked.push({ item, score, order });
+  });
+  if (!query.trim()) {
+    ranked.sort((left, right) => Number(right.item.focused) - Number(left.item.focused) || left.order - right.order);
+  } else {
+    ranked.sort((left, right) => right.score - left.score || Number(right.item.focused) - Number(left.item.focused) || left.order - right.order);
+  }
+  return ranked.map(({ item }) => item);
+}
+
+function openMentionItem(item: OpenMention): MentionItem {
+  if (item.kind === "chat") return { kind: "chat", key: item.key, agent: item.agent, session: item.session, title: item.title, detail: item.detail };
+  return pathItem({ path: item.path, score: 0, indices: [], folder: false });
+}
 
 const MENTION_LIMIT = 12;
 
@@ -133,7 +192,7 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
   const [pathOver, setPathOver] = useState(false);
   const [hits, setHits] = useState<MentionHit[]>([]);
   const [selected, setSelected] = useState(0);
-  const [menu, setMenu] = useState<{ kind: "permission" | "work" | "thinking"; x: number; y: number; right: number } | null>(null);
+  const [menu, setMenu] = useState<{ kind: "permission" | "work" | "thinking" | "list"; x: number; y: number; right: number } | null>(null);
   const [quotes, setQuotes] = useState<AgentModelQuote[]>([]);
   const [advertised, setAdvertised] = useState<SessionModelCatalog[] | null>(null);
   const [modelsLoading, setModelsLoading] = useState(true);
@@ -162,14 +221,20 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
     void useAgents.getState().setModel(next, target);
   }, [target]);
   const agentSettings = useSettings((state) => state.agents);
+  const chatSettings = useSettings((state) => state.chat);
+  const submitHint = chatSettings.sendKey === "ctrl-enter" ? "Ctrl+Enter" : "Enter";
   const recent = useEditor((state) => state.recent);
   const editorTabs = useEditor((state) => state.tabs);
+  const editorGroups = useEditor((state) => state.groups);
+  const editorActiveGroup = useEditor((state) => state.activeGroup);
+  const agentSessions = useAgents((state) => state.sessions);
+  const agentActiveName = useAgents((state) => state.active.agent);
   const indexStatus = useProjectIndex((state) => state.status);
   const allProjects = useAllProjectsActive();
   const indexForProject = project && indexStatus?.project === projectKey(project) ? indexStatus : null;
   const indexReady = Boolean(indexForProject?.ready);
   const running = Boolean(session?.running);
-  const permission = PERMISSIONS.find((item) => item.mode === agentSettings.permissionMode) ?? PERMISSIONS[0];
+  const permission = AGENT_PERMISSIONS.find((item) => item.mode === agentSettings.permissionMode) ?? AGENT_PERMISSIONS[1];
   const model = session?.model ?? agentSettings.models[agent] ?? "";
   const accessible = useMemo(
     () => (advertised == null ? null : advertisedModelsFor(advertised, agent, session ? { name: session.name, cwd: project } : undefined)),
@@ -195,19 +260,21 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
   const allSlashCommands = useMemo(() => slashCommands(skills), [skills]);
   const slashQuery = slash?.query ?? null;
   const slashHits = useMemo(() => (slashQuery == null ? [] : filterSlashCommands(allSlashCommands, slashQuery)), [allSlashCommands, slashQuery]);
-  const openPaths = useMemo(() => {
-    const paths = Object.values(editorTabs).flatMap((tab) => (tab.kind === "file" ? [tab.path] : []));
-    const rank = (path: string) => {
-      const index = recent.indexOf(path);
-      return index < 0 ? Number.MAX_SAFE_INTEGER : index;
-    };
-    return paths.sort((left, right) => rank(left) - rank(right));
-  }, [editorTabs, recent]);
+  const openMentions = useMemo(() => {
+    const focused = activeTabOf({ groups: editorGroups, activeGroup: editorActiveGroup, tabs: editorTabs });
+    return collectOpenMentions(editorTabs, editorGroups, focused, (agentName, sessionName) => {
+      if (agentName === agentActiveName) {
+        const listed = agentSessions.find((item) => item.name === sessionName);
+        if (listed) return chatLabel(listed);
+      }
+      return sessionName || "Chat";
+    });
+  }, [editorTabs, editorGroups, editorActiveGroup, agentSessions, agentActiveName]);
   const searchKind = mention ? mentionSearchKind(mention) : null;
   const mentionItems = useMemo<MentionItem[]>(() => {
     if (!mention) return [];
     const filters: MentionItem[] = mention.filter ? [] : suggestFilters(mention.query).map((filter) => ({ kind: "filter", key: `filter:${filter.id}`, filter }));
-    if (mention.filter === "open") return rankPaths(openPaths, mention.query, MENTION_LIMIT).map(pathItem);
+    if (mention.filter === "open") return rankOpenMentions(openMentions, mention.query).map(openMentionItem);
     if (mention.filter === "recent") return rankPaths(recent, mention.query, MENTION_LIMIT).map(pathItem);
     if (mention.filter === "skill") {
       const ranked: { command: SlashCommand; score: number }[] = [];
@@ -219,8 +286,12 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
       ranked.sort((left, right) => right.score - left.score);
       return ranked.slice(0, MENTION_LIMIT).map(({ command }) => ({ kind: "skill", key: `skill:${command.skillId ?? command.id}`, command }));
     }
-    return [...filters, ...hits.map(pathItem)];
-  }, [mention, hits, openPaths, recent, allSlashCommands]);
+    if (mention.filter) return [...filters, ...hits.map(pathItem)];
+    const openItems = rankOpenMentions(openMentions, mention.query).map(openMentionItem);
+    const openFiles = new Set(openMentions.flatMap((item) => (item.kind === "file" ? [item.path] : [])));
+    const rest = hits.filter((hit) => hit.folder || !openFiles.has(hit.path)).map(pathItem);
+    return [...openItems, ...filters, ...rest];
+  }, [mention, hits, openMentions, recent, allSlashCommands]);
   const mentionIndexing = Boolean(mention && searchKind && !indexReady);
   const mentionLocal = Boolean(mention && !searchKind);
   const work = WORK_MODES.find((item) => item.id === workMode) ?? WORK_MODES[1];
@@ -340,6 +411,13 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
   }, [scope]);
 
   useEffect(() => {
+    if (!mention) return;
+    for (const tab of Object.values(editorTabs)) {
+      if (tab.kind === "agent") useAgents.getState().prepareSession(tab.agent, tab.session);
+    }
+  }, [mention, editorTabs]);
+
+  useEffect(() => {
     const kind = mention ? mentionSearchKind(mention) : null;
     if (!mention || !kind || !project || !indexReady) {
       setHits([]);
@@ -419,6 +497,28 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
       setMention(null);
       return;
     }
+    if (item.kind === "chat") {
+      const token = chatMentionToken(item.agent, item.session);
+      const next = `${value.slice(0, mention.start)}@${token} ${value.slice(caret)}`;
+      inputRef.current?.placeCaret(mention.start + token.length + 2);
+      setDraftText(next);
+      mentionRef.current = null;
+      setMention(null);
+      const items = useAgents.getState().states[sessionKey(item.agent, item.session)]?.items ?? [];
+      const transcript = formatChatTranscript(items) || item.title;
+      useAgents.getState().addContext(
+        {
+          path: token,
+          startLine: null,
+          endLine: null,
+          text: transcript,
+          language: "",
+          chat: { agent: item.agent, session: item.session, title: item.title },
+        },
+        () => mentionSpans(textRef.current).some((span) => span.token === token),
+      );
+      return;
+    }
     const hit = item.hit;
     if (hit.folder && descendFolder) {
       const token = `@${hit.path}/`;
@@ -451,6 +551,21 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
     mentionRef.current = null;
     setMention(null);
     setSlash(null);
+  };
+
+  const applyComposerEdit = (edit: { text: string; caret: number }) => {
+    inputRef.current?.placeCaret(edit.caret);
+    setDraftText(edit.text);
+    updateMention(edit.text, edit.caret);
+    updateSlash(edit.text, edit.caret);
+  };
+
+  const toggleList = (kind: "bullet" | "number" | "checklist") => {
+    const caret = inputRef.current?.caret() ?? textRef.current.length;
+    const edit = toggleListOnLine(textRef.current, caret, kind);
+    applyComposerEdit(edit);
+    setMenu(null);
+    inputRef.current?.focus();
   };
 
   const rememberPaths = async (paths: string[], loose: boolean) => {
@@ -542,7 +657,9 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
           <div id={sid("agent-context")} className="flex flex-wrap gap-1 px-2 pt-2">
             {visibleContext.map((item) => (
               <span id={domId("agent-context-chip", item.id)} key={item.id} className="flex max-w-full items-center gap-1 rounded bg-zinc-800 py-0.5 pr-0.5 pl-1.5 text-[11px] text-zinc-300">
-                {item.page ? (
+                {item.chat ? (
+                  <MessageCircle id={domId("agent-context-icon", item.id)} size={11} className="shrink-0 text-sky-300" />
+                ) : item.page ? (
                   <MousePointerClick id={domId("agent-context-icon", item.id)} size={11} className="shrink-0 text-sky-300" />
                 ) : (
                   <FileIcon id={domId("agent-context-icon", item.id)} path={item.path} folder={item.folder} size={11} />
@@ -550,16 +667,16 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
                 <span
                   id={domId("agent-context-label", item.id)}
                   className="truncate font-mono"
-                  title={item.page ? `${item.page.name}\n${item.page.selector}\n${item.page.url}` : item.folder ? `${item.path}/` : item.path}
+                  title={item.chat ? `${item.chat.agent} · ${item.chat.session}` : item.page ? `${item.page.name}\n${item.page.selector}\n${item.page.url}` : item.folder ? `${item.path}/` : item.path}
                 >
-                  {item.page ? item.page.name : fileName(item.path)}
+                  {item.chat ? item.chat.title.trim() || item.chat.session : item.page ? item.page.name : fileName(item.path)}
                   {item.folder ? "/" : ""}
                   {item.startLine ? `:${item.startLine}${item.endLine && item.endLine !== item.startLine ? `-${item.endLine}` : ""}` : ""}
                 </span>
                 <button
                   id={domId("agent-context-remove", item.id)}
                   type="button"
-                  aria-label={`Remove ${item.page ? item.page.name : item.path}`}
+                  aria-label={`Remove ${item.chat ? item.chat.title.trim() || item.chat.session : item.page ? item.page.name : item.path}`}
                   onClick={() => useAgents.getState().removeContext(item.id)}
                   className="rounded p-0.5 text-zinc-500 hover:bg-zinc-700 hover:text-zinc-100"
                 >
@@ -597,6 +714,7 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
           ref={inputRef}
           value={text}
           disabled={disabled}
+          spellCheck={chatSettings.spellCheck}
           placeholder={disabled ? "Set up acpx to talk to an agent" : running ? "Queue a follow-up…" : `Ask ${agent}… (@ file, @Folder/name, @skill:, paste an image, /plan)`}
           onValue={(value, caret) => {
             dropRemovedMentionContext(textRef.current, value);
@@ -643,14 +761,65 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
               setMention(null);
               return;
             }
-            if (event.key === "Tab" && event.shiftKey && !mentionOpen && !slashOpen) {
+            if (event.nativeEvent.isComposing) return;
+            const caret = inputRef.current?.caret() ?? textRef.current.length;
+            if (event.key === "Tab" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+              if (chatSettings.autoLists) {
+                const edit = indentListOnTab(textRef.current, caret, false);
+                if (edit) {
+                  event.preventDefault();
+                  applyComposerEdit(edit);
+                  return;
+                }
+              }
+            }
+            if (event.key === "Tab" && event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+              if (chatSettings.autoLists) {
+                const edit = indentListOnTab(textRef.current, caret, true);
+                if (edit) {
+                  event.preventDefault();
+                  applyComposerEdit(edit);
+                  return;
+                }
+              }
               event.preventDefault();
               useAgents.getState().setWorkMode(nextWorkMode(workMode).id, target);
               return;
             }
-            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+            if (event.key === "Backspace" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+              if (chatSettings.autoLists) {
+                const selection = window.getSelection();
+                if (selection?.isCollapsed) {
+                  const edit = backspaceEmptyListMarker(textRef.current, caret);
+                  if (edit) {
+                    event.preventDefault();
+                    applyComposerEdit(edit);
+                    return;
+                  }
+                }
+              }
+            }
+            if (event.key === "Enter") {
+              const isSubmit =
+                chatSettings.sendKey === "ctrl-enter"
+                  ? (event.ctrlKey || event.metaKey) && !event.altKey
+                  : !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey;
+              if (isSubmit) {
+                event.preventDefault();
+                send();
+                return;
+              }
               event.preventDefault();
-              send();
+              const shouldContinueList =
+                chatSettings.autoLists && !(chatSettings.sendKey === "ctrl-enter" && event.shiftKey);
+              if (shouldContinueList) {
+                const edit = continueListOnEnter(textRef.current, caret);
+                if (edit) {
+                  applyComposerEdit(edit);
+                  return;
+                }
+              }
+              inputRef.current?.insertText("\n");
             }
           }}
           onPaste={(event) => {
@@ -794,13 +963,26 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
               <Square id={sid("agent-stop-icon")} size={11} fill="currentColor" />
             </button>
           ) : null}
+          <button
+            id={sid("agent-list-menu-btn")}
+            type="button"
+            title="Insert or toggle a list"
+            aria-label="Lists"
+            onClick={(event) => {
+              const rect = event.currentTarget.getBoundingClientRect();
+              setMenu({ kind: "list", x: rect.left, y: rect.top, right: rect.right });
+            }}
+            className="flex size-6 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
+          >
+            <List id={sid("agent-list-menu-icon")} size={13} />
+          </button>
           <ToolbarButton id={sid("agent-attach-media")} label="Upload a file, image, or video" onClick={pickMedia}>
             <Paperclip size={13} />
           </ToolbarButton>
           <button
             id={sid("agent-send")}
             type="button"
-            title={running ? "Queue (Enter)" : "Send (Enter)"}
+            title={running ? `Queue (${submitHint})` : `Send (${submitHint})`}
             aria-label="Send"
             disabled={disabled || (!text.trim() && media.length === 0)}
             onClick={send}
@@ -811,8 +993,8 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
         </div>
       </div>
       {menu?.kind === "permission" ? (
-        <ContextMenu id={sid("agent-permission-menu")} label="Permission mode" x={menu.x} y={menu.y} anchorRight={menu.right} above onClose={() => setMenu(null)}>
-          {PERMISSIONS.map((item) => {
+        <ContextMenu id={sid("agent-permission-menu")} label="Permission mode" x={menu.x} y={menu.y} anchorRight={menu.right} above className="max-w-md" onClose={() => setMenu(null)}>
+          {AGENT_PERMISSIONS.map((item) => {
             const selected = item.mode === permission.mode;
             const locked = item.mode === "policy" && !agentSettings.policyJson.trim();
             return (
@@ -849,6 +1031,13 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
               onClick={() => setThinking(level.id)}
             />
           ))}
+        </ContextMenu>
+      ) : null}
+      {menu?.kind === "list" ? (
+        <ContextMenu id={sid("agent-list-menu")} label="Lists" x={menu.x} y={menu.y} anchorRight={menu.right} above onClose={() => setMenu(null)}>
+          <ContextMenuItem id={sid("agent-list-bullet")} icon={<List size={14} />} label="Bullet list" title="Start or toggle a bullet list (- )" onClick={() => toggleList("bullet")} />
+          <ContextMenuItem id={sid("agent-list-number")} icon={<ListOrdered size={14} />} label="Numbered list" title="Start or toggle a numbered list (1. )" onClick={() => toggleList("number")} />
+          <ContextMenuItem id={sid("agent-list-checklist")} icon={<CheckSquare size={14} />} label="Checklist" title="Start or toggle a checklist (- [ ] )" onClick={() => toggleList("checklist")} />
         </ContextMenu>
       ) : null}
       {menu?.kind === "work" ? (
@@ -888,7 +1077,7 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
 );
 
 const EMPTY_FILTER_LABEL: Partial<Record<MentionFilter["id"], string>> = {
-  open: "No open files match",
+  open: "No open chats or files match",
   recent: "No recent files match",
   skill: "No skills match. Add one in the Skills panel.",
 };
@@ -936,7 +1125,11 @@ function MentionPopover({
                 onPick(item, item.kind === "path" && item.hit.folder);
               }}
               onMouseEnter={() => onHover(index)}
-              className={cn("flex cursor-pointer items-center gap-2 px-2 py-1 text-xs", index === selected ? "bg-sky-500/20 text-zinc-100" : "text-zinc-300")}
+              className={cn(
+                "flex cursor-pointer items-center gap-2 px-2 py-1 text-xs",
+                item.kind === "filter" && index > 0 && items[index - 1]?.kind !== "filter" && "mt-1 border-t border-zinc-800 pt-1.5",
+                index === selected ? "bg-sky-500/20 text-zinc-100" : "text-zinc-300",
+              )}
             >
               <MentionRow item={item} active={index === selected} />
             </li>
@@ -990,16 +1183,31 @@ function MentionRow({ item, active }: { item: MentionItem; active: boolean }) {
       </>
     );
   }
+  if (item.kind === "chat") {
+    return (
+      <>
+        <MessageCircle id={domId("agent-mention-icon", item.key)} size={12} className="shrink-0 text-sky-300" />
+        <span id={domId("agent-mention-name", item.key)} className="min-w-0 truncate">
+          {item.title}
+        </span>
+        <span id={domId("agent-mention-path", item.key)} className="min-w-0 flex-1 truncate text-zinc-500">
+          {item.detail}
+        </span>
+      </>
+    );
+  }
   const hit = item.hit;
+  const name = fileName(hit.path);
+  const nameOffset = Math.max(0, [...hit.path].length - [...name].length);
   return (
     <>
       <FileIcon id={domId("agent-mention-icon", item.key)} path={hit.path} folder={hit.folder} size={12} />
       <span id={domId("agent-mention-name", item.key)} className="shrink-0">
-        {fileName(hit.path)}
+        <MarkedText id={domId("agent-mention-name-text", item.key)} text={name} indices={hit.indices} offset={nameOffset} />
         {hit.folder ? "/" : ""}
       </span>
       <span id={domId("agent-mention-path", item.key)} className="min-w-0 flex-1 truncate text-zinc-500">
-        {hit.folder ? `${hit.path}/` : hit.path}
+        <MarkedText id={domId("agent-mention-path-text", item.key)} text={hit.folder ? `${hit.path}/` : hit.path} indices={hit.indices} offset={0} />
       </span>
       {hit.folder && active ? (
         <kbd id={domId("agent-mention-tab", item.key)} className="shrink-0 rounded border border-zinc-700 px-1 font-sans text-[10px] text-zinc-500">
@@ -1007,6 +1215,36 @@ function MentionRow({ item, active }: { item: MentionItem; active: boolean }) {
         </kbd>
       ) : null}
     </>
+  );
+}
+
+function MarkedText({ id, text, indices, offset }: { id: string; text: string; indices: number[]; offset: number }) {
+  if (indices.length === 0) {
+    return <span id={id}>{text}</span>;
+  }
+  const matched = new Set(indices);
+  const chars = [...text];
+  const parts: { text: string; hit: boolean }[] = [];
+  chars.forEach((char, index) => {
+    const hit = matched.has(offset + index);
+    const last = parts[parts.length - 1];
+    if (last && last.hit === hit) last.text += char;
+    else parts.push({ text: char, hit });
+  });
+  return (
+    <span id={id}>
+      {parts.map((part, index) =>
+        part.hit ? (
+          <mark id={`${id}-hit-${index}`} key={`${id}-hit-${index}`} className="bg-transparent font-semibold text-sky-300">
+            {part.text}
+          </mark>
+        ) : (
+          <span id={`${id}-text-${index}`} key={`${id}-text-${index}`}>
+            {part.text}
+          </span>
+        ),
+      )}
+    </span>
   );
 }
 
@@ -1036,6 +1274,7 @@ type QueueGesture = {
 };
 
 const AgentQueue = memo(function AgentQueue({ id, queue, target }: { id: string; queue: SessionState["queue"]; target: QueueTarget }) {
+  const sendKey = useSettings((state) => state.chat.sendKey);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [dragId, setDragId] = useState<string | null>(null);
@@ -1274,9 +1513,15 @@ const AgentQueue = memo(function AgentQueue({ id, queue, target }: { id: string;
                     closeEdit();
                     return;
                   }
-                  if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-                    event.preventDefault();
-                    commitEdit(item.turnId);
+                  if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                    const shouldSave =
+                      sendKey === "ctrl-enter"
+                        ? (event.ctrlKey || event.metaKey) && !event.altKey
+                        : !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey;
+                    if (shouldSave) {
+                      event.preventDefault();
+                      commitEdit(item.turnId);
+                    }
                   }
                 }}
                 onBlur={() => commitEdit(item.turnId)}

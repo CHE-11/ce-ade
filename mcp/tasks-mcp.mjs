@@ -10,6 +10,7 @@ const INSTRUCTIONS = `This project keeps ce-ade settings in a .ce-ade folder at 
 - .ce-ade/tasks.yml: named shell tasks. These tools run, stop, and read them.
 - .ce-ade/mcp.json: MCP servers for this project, as { "mcpServers": { "<name>": { "command", "args", "env" } or { "url", "headers" } } }.
 - .ce-ade/rules.md and .ce-ade/rules/*.md: rules sent ahead of every prompt.
+Use list_tasks, then run_task, instead of starting the same command in a shell. A task such as "Run Dev" or "Run Tauri" starts the project's Tauri dev server. Leave that task running. When .ce-ade/mcp.json points at a local dev MCP, that server is available after the matching task is up. run_task waits for a background or Tauri dev task to become ready.
 To add or change a task, edit .ce-ade/tasks.yml yourself. Its keys follow VS Code tasks.json; call tasks_schema for the full reference before writing one. ce-ade reloads the file when it is saved. After editing, call list_tasks: its "warnings" list names keys or dependencies that were ignored, so fix those. The task tool list reaches a new agent session only, so added or renamed tasks can be run from the next session.`;
 
 const SCHEMA = `.ce-ade/tasks.yml is a YAML map. Each key is a task name (up to 40 tasks, names compared without case).
@@ -26,6 +27,7 @@ dependsOn: task name or list of names that run first.
 dependsOrder: parallel (default, start all at once) or sequence (one after another; a failure stops the chain).
 isBackground: true for long-running tasks such as dev servers. Dependents wait until it is ready, not until it exits.
 readyPattern: regex. A task is ready once a line of its output matches. Also read from problemMatcher.background.endsPattern.
+mcpServer: MCP server name this task starts. startsMcp: true marks the task as the one that starts the project's local MCP. mcp is an alias.
 options.cwd: working directory. Relative paths start at the project folder.
 options.env: map of environment variables.
 presentation.group: tasks with the same group open side by side in one split terminal. Parallel dependencies share a group automatically.
@@ -68,7 +70,7 @@ const tools = [
   {
     name: "run_task",
     description:
-      "Start a task from .ce-ade/tasks.yml in ce-ade. Its dependsOn tasks start first, in parallel or in sequence. A task that is already running is left running.",
+      "Start a task from .ce-ade/tasks.yml in ce-ade. Its dependsOn tasks start first, in parallel or in sequence. A task that is already running is left running. A background or Tauri dev task waits until it is ready, so a local MCP server can come up.",
     inputSchema: {
       type: "object",
       properties: { name: { type: "string", description: "Task name from tasks.yml." } },

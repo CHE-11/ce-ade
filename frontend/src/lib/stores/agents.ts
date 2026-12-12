@@ -306,6 +306,10 @@ export function composePrompt(text: string, context: AgentContext[], directive =
               const label = item.page.name || item.page.selector;
               return `Browser element on ${item.page.url}\n${item.page.selector}\n\`\`\`${item.language || "html"}\n${item.text ?? label}\n\`\`\``;
             }
+            if (item.chat) {
+              const title = item.chat.title.trim() || item.chat.session;
+              return `Chat ${title} (${item.chat.agent})\n\`\`\`\n${item.text ?? title}\n\`\`\``;
+            }
             const range = item.startLine ? `:${item.startLine}${item.endLine && item.endLine !== item.startLine ? `-${item.endLine}` : ""}` : "";
             const path = item.folder ? `${item.path.replace(/\/+$/, "")}/` : item.path;
             if (item.text === null) return `@${path}${range}`;
@@ -508,7 +512,7 @@ export const useAgents = create<AgentStore>((set, get) => {
       const kept: AgentContext[] = [];
       let dropped: string | null = null;
       for (const item of next.context) {
-        if (item.page) {
+        if (item.page || item.chat) {
           kept.push(item);
           continue;
         }
@@ -913,7 +917,7 @@ export const useAgents = create<AgentStore>((set, get) => {
         );
         if (!duplicate) set({ notice: null, context: [...get().context, { ...context, id: newId("ctx") }] });
       };
-      if (!project) {
+      if (!project || context.chat) {
         apply();
         return;
       }

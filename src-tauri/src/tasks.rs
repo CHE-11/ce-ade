@@ -7,10 +7,11 @@
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use regex::Regex;
 use serde::Serialize;
@@ -76,6 +77,118 @@ fn logs() -> &'static Mutex<std::collections::HashMap<String, Log>> {
     LOGS.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
 }
 
+fn external() -> &'static Mutex<HashSet<String>> {
+    static EXTERNAL: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    EXTERNAL.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn external_lock() -> std::sync::MutexGuard<'static, HashSet<String>> {
+    external()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn external_key(project: &str, name: &str) -> String {
+    format!("{}\n{}", project_key(project), name.to_ascii_lowercase())
+}
+
+/// Records a task the Tasks panel started in a terminal, so another start does not launch a second copy.
+pub fn note_external(project: &str, name: &str, running: bool) {
+    let key = external_key(project, name);
+    let mut set = external_lock();
+    if running {
+        set.insert(key);
+    } else {
+        set.remove(&key);
+    }
+}
+
+fn externally_running(project: &str, name: &str) -> bool {
+    external_lock().contains(&external_key(project, name))
+}
+
+fn find_log<'a>(
+    logs: &'a std::collections::HashMap<String, Log>,
+    project: &str,
+    name: &str,
+) -> Option<&'a Log> {
+    if let Some(log) = logs.get(&run_key(project, name)) {
+        return Some(log);
+    }
+    let prefix = format!("{}\n", project_key(project));
+    logs.iter().find_map(|(key, log)| {
+        (key.starts_with(&prefix) && log.name.eq_ignore_ascii_case(name)).then_some(log)
+    })
+}
+
+/// Running, ready, and the last error for a task, if this session has a record of it.
+pub fn run_state(project: &str, name: &str) -> Option<(bool, bool, Option<String>)> {
+    let logs = lock();
+    find_log(&logs, project, name).map(|log| (log.running, log.ready, log.error.clone()))
+}
+
+pub fn is_active(project: &str, name: &str) -> bool {
+    externally_running(project, name)
+        || run_state(project, name).is_some_and(|(running, _, _)| running)
+}
+
+pub fn is_ready(project: &str, name: &str) -> bool {
+    run_state(project, name).is_some_and(|(_, ready, _)| ready)
+}
+
+/// Waits until a background or Tauri dev task is ready, stops, or the timeout ends.
+pub fn wait_for_agent(project: &str, name: &str, timeout: Duration) {
+    let Ok(tasks) = project_ade::all_tasks(project) else {
+        return;
+    };
+    let Some(task) = tasks
+        .iter()
+        .find(|task| task.name.eq_ignore_ascii_case(name))
+    else {
+        return;
+    };
+    let command = task.command.to_ascii_lowercase();
+    let tauri = command.contains("tauri dev") || task.name.to_ascii_lowercase().contains("tauri");
+    let watch = task.is_background || tauri;
+    if !watch {
+        return;
+    }
+    let started = Instant::now();
+    loop {
+        if let Some((running, ready, _)) = run_state(project, &task.name) {
+            if !running {
+                return;
+            }
+            if tauri {
+                if dev_output_ready(project, &task.name)
+                    || (ready && !task.ready_pattern.is_empty())
+                {
+                    return;
+                }
+            } else if ready {
+                return;
+            }
+        } else if externally_running(project, &task.name) {
+            return;
+        } else {
+            return;
+        }
+        if started.elapsed() >= timeout {
+            return;
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+}
+
+fn dev_output_ready(project: &str, name: &str) -> bool {
+    log_lines(project, name).iter().any(|line| {
+        let text = strip_ansi(line).to_ascii_lowercase();
+        text.contains("listening")
+            || text.contains("finished") && text.contains("dev")
+            || text.contains("passage:")
+    })
+}
+
 fn lock() -> std::sync::MutexGuard<'static, std::collections::HashMap<String, Log>> {
     logs()
         .lock()
@@ -134,7 +247,8 @@ fn start(
     let compound = !task.depends_on.is_empty();
     {
         let mut logs = lock();
-        if logs.get(&key).is_some_and(|log| log.running) {
+        if logs.get(&key).is_some_and(|log| log.running) || externally_running(project, &task.name)
+        {
             return Ok(false);
         }
         if !compound {

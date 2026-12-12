@@ -1,6 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
-import { browserAddress, BROWSER_TAB_LIMIT, markBrowserLocation } from "./browser-address";
-import { browserReply } from "./browser-client";
+import { browserAddress, browserLabel, BROWSER_TAB_LIMIT, markBrowserLocation } from "./browser-address";
+import { browserReload, browserReply } from "./browser-client";
 import { activeTabOf, tabTitle, useEditor, type BrowserEditorTab } from "./stores/editor";
 
 type BrowserRequest = {
@@ -31,7 +31,7 @@ function describe(tab: BrowserEditorTab, activeId: string | null) {
   return { key: tab.key, url: tab.url, title: tabTitle(tab), active: tab.id === activeId };
 }
 
-function runRequest(request: BrowserRequest) {
+async function runRequest(request: BrowserRequest) {
   const editor = useEditor.getState();
   const url = request.url?.trim() ?? "";
   const key = request.key?.trim() ?? "";
@@ -59,9 +59,21 @@ function runRequest(request: BrowserRequest) {
       if (!id || tab?.kind !== "browser") throw new Error("That address cannot be opened.");
       return describe(tab, tab.id);
     }
-    if (!editor.setBrowser(current.id, { url })) throw new Error("That address cannot be opened.");
+    const sameUrl = current.url === url;
+    if (!sameUrl && !editor.setBrowser(current.id, { url })) throw new Error("That address cannot be opened.");
     const group = useEditor.getState().groups.find((item) => item.tabs.includes(current.id));
     useEditor.getState().activate(current.id, group?.id);
+    if (sameUrl) await browserReload(browserLabel(current.key));
+    const next = useEditor.getState().tabs[current.id];
+    if (next?.kind !== "browser") throw new Error("That browser tab is not open.");
+    return describe(next, next.id);
+  }
+  if (request.action === "reload") {
+    const current = key ? tabByKey(key) : focusedBrowser();
+    if (!current) throw new Error("That browser tab is not open.");
+    const group = useEditor.getState().groups.find((item) => item.tabs.includes(current.id));
+    useEditor.getState().activate(current.id, group?.id);
+    await browserReload(browserLabel(current.key));
     const next = useEditor.getState().tabs[current.id];
     if (next?.kind !== "browser") throw new Error("That browser tab is not open.");
     return describe(next, next.id);
@@ -70,7 +82,11 @@ function runRequest(request: BrowserRequest) {
     const current = key ? tabByKey(key) : focusedBrowser();
     if (!current) throw new Error("That browser tab is not open.");
     const group = useEditor.getState().groups.find((item) => item.tabs.includes(current.id));
-    useEditor.getState().activate(current.id, group?.id);
+    if (group && group.active !== current.id) {
+      useEditor.getState().activate(current.id, group.id);
+    } else if (!group) {
+      useEditor.getState().activate(current.id, undefined);
+    }
     const next = useEditor.getState().tabs[current.id];
     if (next?.kind !== "browser") throw new Error("That browser tab is not open.");
     return describe(next, next.id);
@@ -88,13 +104,12 @@ function runRequest(request: BrowserRequest) {
 export function startBrowserAgent() {
   const requests = listen<BrowserRequest>("browser-request", (event) => {
     const request = event.payload;
-    try {
-      const result = runRequest(request);
-      void browserReply(request.id, result, null);
-    } catch (caught) {
-      const message = caught instanceof Error ? caught.message : "The browser request failed.";
-      void browserReply(request.id, null, message);
-    }
+    void runRequest(request)
+      .then((result) => browserReply(request.id, result, null))
+      .catch((caught) => {
+        const message = caught instanceof Error ? caught.message : "The browser request failed.";
+        return browserReply(request.id, null, message);
+      });
   });
   const popups = listen<{ url: string }>("browser-popup", (event) => {
     const url = event.payload.url;

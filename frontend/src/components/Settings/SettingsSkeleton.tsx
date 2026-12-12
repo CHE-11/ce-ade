@@ -145,22 +145,13 @@ function AppearanceSkeleton() {
         />
       </SkeletonSection>
       <SkeletonSection
-        id="settings-skeleton-projects"
-        title="Projects"
-        hint="Row height, padding, and text size apply to the projects list as you change them."
+        id="settings-skeleton-projects-explorer"
+        title="Projects and File Explorer"
+        hint="Row height, padding, and text size apply to the projects list, the sidebar file list, and context menus as you change them."
       >
-        <SliderBone id="settings-skeleton-projects-row-height" label="Row height" />
-        <SliderBone id="settings-skeleton-projects-padding" label="Padding" className="mt-4" />
-        <SliderBone id="settings-skeleton-projects-text-size" label="Text size" className="mt-4" />
-      </SkeletonSection>
-      <SkeletonSection
-        id="settings-skeleton-explorer"
-        title="File Explorer"
-        hint="Row height, padding, and text size apply to the sidebar file list and to context menus as you change them."
-      >
-        <SliderBone id="settings-skeleton-explorer-row-height" label="Row height" />
-        <SliderBone id="settings-skeleton-explorer-padding" label="Padding" className="mt-4" />
-        <SliderBone id="settings-skeleton-explorer-text-size" label="Text size" className="mt-4" />
+        <SliderBone id="settings-skeleton-tree-row-height" label="Row height" />
+        <SliderBone id="settings-skeleton-tree-padding" label="Padding" className="mt-4" />
+        <SliderBone id="settings-skeleton-tree-text-size" label="Text size" className="mt-4" />
       </SkeletonSection>
       <SkeletonSection
         id="settings-skeleton-search"

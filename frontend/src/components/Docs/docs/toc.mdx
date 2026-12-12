@@ -30,6 +30,12 @@ The bottom panel holds terminals. A task from the Tasks panel opens its own term
 
 `Ctrl+Shift+F` opens Search. Results stream in as they are found, and replace can change matches across files.
 
+## AI Chat
+
+AI Chat is a side panel for questions. It can also open as an editor tab from the activity rail. It sends the conversation to a gateway over HTTP and streams the reply. Attach a file with `@`, or press `Ctrl+L` to add the current selection. The chat can read what you attach. It does not change files, run commands, or use acpx.
+
+The default gateway is Vercel AI Gateway. OpenRouter, Cloudflare AI Gateway, Requesty, and LiteLLM can be chosen in **Settings → AI Chat**. Keys stay in the operating system's credential manager. Saved chats live in the settings folder, so they follow that folder when it is shared.
+
 ## Agents
 
 The agent panel sends prompts to an ACP agent through the `acpx` CLI. Each project keeps its own named session per agent, so a conversation picks up where you left it. Replies, thinking, plans, and tool calls stream into the transcript. Files an agent changes are marked in the explorer and open as a diff.
@@ -53,7 +59,7 @@ Source Control lists every git repository under the open project, including nest
 
 - **Pull all** fast-forwards each repository's default branch and skips dirty working trees.
 - **Push all** pushes every repository that is ahead.
-- Commit from the box under the changes, or let **Generate with AI** draft the message.
+- Commit from the box under the changes, or let **Generate** draft the message.
 - Changed files open as side-by-side diffs.
 - The commit graph and pull requests open as editor tabs.
 
@@ -61,4 +67,4 @@ ce-ade runs the `git` binary on your PATH, so pushes and pulls use your SSH keys
 
 ## Settings
 
-Settings live in `~/.ce-ade/ce-ade.json`. The theme stylesheet `ce-ade.css` sits beside it. Per-machine state, such as open tabs and layout, goes in `~/.ce-ade/state/`. Choose another folder in **Settings → App** when you want to share the settings file, for example from a network drive. The OpenAI key stays in the operating system's credential manager.
+Settings live in `~/.ce-ade/ce-ade.json`. The theme stylesheet `ce-ade.css` sits beside it. Per-machine state, such as open tabs and layout, goes in `~/.ce-ade/state/`. Choose another folder in **Settings → App** when you want to share the settings file, for example from a network drive. AI Chat keys stay in the operating system's credential manager. AI Chat conversations are saved in the settings folder.

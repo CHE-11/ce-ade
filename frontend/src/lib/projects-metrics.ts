@@ -10,8 +10,8 @@ export const DEFAULT_PROJECTS_PADDING = 8;
 export const MIN_PROJECTS_PADDING = 0;
 export const MAX_PROJECTS_PADDING = 24;
 
-/** `text-xs` at the default root size. */
-export const DEFAULT_PROJECTS_TEXT_SIZE = 12;
+/** Matches the file explorer so both trees share one default. */
+export const DEFAULT_PROJECTS_TEXT_SIZE = 13;
 export const MIN_PROJECTS_TEXT_SIZE = 8;
 export const MAX_PROJECTS_TEXT_SIZE = 18;
 

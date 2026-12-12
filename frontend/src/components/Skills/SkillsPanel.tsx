@@ -732,7 +732,6 @@ export function SkillsPanel({ project, instance }: { project: string | null; ins
     );
   };
 
-  const sent = skills.filter(skillIsSent).length;
   const pendingSkill = pending && isTopLevel(pending.path);
 
   return (

@@ -23,7 +23,19 @@ const MAX_PROJECTS: usize = 200;
 const MAX_PROJECT_GROUPS: usize = 100;
 const MAX_GROUP_NAME: usize = 120;
 const DEFAULT_AGENT: &str = "codex";
-const PERMISSION_MODES: &[&str] = &["approve-reads", "approve-all", "deny-all", "policy"];
+const PERMISSION_MODES: &[&str] = &[
+    "read-project-strict",
+    "read-project-ask",
+    "edit-project-ask",
+    "read-anywhere-edit-project",
+    "full-access",
+    "policy",
+];
+const CHAT_SEND_KEYS: &[&str] = &["enter", "ctrl-enter"];
+const AI_CHAT_PROVIDERS: &[&str] = &["vercel", "openrouter", "cloudflare", "requesty", "litellm"];
+const AI_CHAT_REGIONS: &[&str] = &["global", "eu"];
+const AI_CHAT_SOUNDS: &[&str] = &["none", "chime", "bell", "pop", "ding", "soft", "knock", "alert"];
+pub const DEFAULT_LITELLM_BASE: &str = "http://127.0.0.1:4000/v1";
 const AUTO_SAVE_MODES: &[&str] = &["off", "afterDelay", "onFocusChange"];
 const LINE_NUMBER_MODES: &[&str] = &["on", "relative", "off"];
 const WHITESPACE_MODES: &[&str] = &["none", "boundary", "selection", "trailing", "all"];
@@ -42,7 +54,8 @@ const MIN_PROJECTS_ROW_HEIGHT: u32 = 16;
 const MAX_PROJECTS_ROW_HEIGHT: u32 = 40;
 const DEFAULT_PROJECTS_PADDING: u32 = 8;
 const MAX_PROJECTS_PADDING: u32 = 24;
-const DEFAULT_PROJECTS_TEXT_SIZE: u32 = 12;
+const DEFAULT_PROJECTS_TEXT_SIZE: u32 = 13;
+const LEGACY_PROJECTS_TEXT_SIZE: u32 = 12;
 const MIN_PROJECTS_TEXT_SIZE: u32 = 8;
 const MAX_PROJECTS_TEXT_SIZE: u32 = 18;
 const DEFAULT_EXPLORER_ROW_HEIGHT: u32 = 22;
@@ -190,6 +203,8 @@ pub struct AppSettings {
     pub toolbar_labels: bool,
     /// `internal` opens links in an editor tab. `default` opens them in the system browser.
     pub link_target: String,
+    pub chat: ChatSettings,
+    pub ai_chat: AiChatSettings,
     pub folder_color_background: bool,
     pub folder_color_background_unique: bool,
     pub folder_font_color: bool,
@@ -197,17 +212,17 @@ pub struct AppSettings {
     pub folder_indicator: bool,
     /// Expanding a project in the Projects tree collapses every other project.
     pub single_project_open: bool,
-    /// Height of a row in the projects tree, in pixels.
+    /// Height of a row in the projects tree and the file explorer, in pixels.
     pub projects_row_height: u32,
-    /// Horizontal inset of a row in the projects tree, in pixels.
+    /// Horizontal inset of a row in the projects tree and the file explorer, in pixels.
     pub projects_padding: u32,
-    /// Text size of a row in the projects tree, in pixels.
+    /// Text size of a row in the projects tree and the file explorer, in pixels.
     pub projects_text_size: u32,
-    /// Height of a file row in the explorer sidebar, in pixels.
+    /// Height of a file row in the explorer sidebar, in pixels. Kept equal to `projects_row_height`.
     pub explorer_row_height: u32,
-    /// Horizontal inset of a file row in the explorer sidebar, in pixels.
+    /// Horizontal inset of a file row in the explorer sidebar, in pixels. Kept equal to `projects_padding`.
     pub explorer_padding: u32,
-    /// Text size of a file row in the explorer sidebar, in pixels.
+    /// Text size of a file row in the explorer sidebar, in pixels. Kept equal to `projects_text_size`.
     pub explorer_text_size: u32,
     /// Height of a search result row, in pixels.
     pub search_row_height: u32,
@@ -487,6 +502,97 @@ impl Default for AgentAlerts {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+pub struct ChatSettings {
+    pub send_key: String,
+    #[serde(default = "default_true")]
+    pub auto_lists: bool,
+    pub spell_check: bool,
+}
+
+impl Default for ChatSettings {
+    fn default() -> Self {
+        Self {
+            send_key: "enter".to_string(),
+            auto_lists: true,
+            spell_check: false,
+        }
+    }
+}
+
+/// One finished-turn alert. `sound` is a built-in sound id, or `none`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AiChatAlertRule {
+    pub sound: String,
+    pub notify: bool,
+}
+
+impl AiChatAlertRule {
+    fn new(sound: &str, notify: bool) -> Self {
+        Self {
+            sound: sound.to_string(),
+            notify,
+        }
+    }
+}
+
+impl Default for AiChatAlertRule {
+    fn default() -> Self {
+        Self::new("none", false)
+    }
+}
+
+/// When a read-only AI Chat reply finishes, fails, or is cancelled.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AiChatAlerts {
+    pub when_background: bool,
+    pub done: AiChatAlertRule,
+    pub failure: AiChatAlertRule,
+    pub cancelled: AiChatAlertRule,
+}
+
+impl Default for AiChatAlerts {
+    fn default() -> Self {
+        Self {
+            when_background: true,
+            done: AiChatAlertRule::new("chime", true),
+            failure: AiChatAlertRule::new("alert", true),
+            cancelled: AiChatAlertRule::new("none", false),
+        }
+    }
+}
+
+/// Read-only AI Chat. Keys stay in the credential manager, not in this file.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AiChatSettings {
+    /// `vercel`, `openrouter`, `cloudflare`, `requesty`, or `litellm`.
+    pub provider: String,
+    /// Provider id to model id. A missing provider uses the first listed model.
+    pub models: BTreeMap<String, String>,
+    pub cloudflare_account_id: String,
+    /// `global` or `eu`.
+    pub requesty_region: String,
+    pub litellm_base_url: String,
+    pub alerts: AiChatAlerts,
+}
+
+impl Default for AiChatSettings {
+    fn default() -> Self {
+        Self {
+            provider: "vercel".to_string(),
+            models: BTreeMap::new(),
+            cloudflare_account_id: String::new(),
+            requesty_region: "global".to_string(),
+            litellm_base_url: DEFAULT_LITELLM_BASE.to_string(),
+            alerts: AiChatAlerts::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct AgentSettings {
     pub default_agent: String,
     pub permission_mode: String,
@@ -514,13 +620,16 @@ pub struct AgentSettings {
     pub mcp_servers: Vec<McpServer>,
     /// Sounds and Windows notifications for finished, waiting, failed, and cancelled turns.
     pub alerts: AgentAlerts,
+    /// Expose the built-in computer use MCP server (`ce-ade-computer`) to agents.
+    #[serde(default = "default_true")]
+    pub computer_use: bool,
 }
 
 impl Default for AgentSettings {
     fn default() -> Self {
         Self {
             default_agent: DEFAULT_AGENT.to_string(),
-            permission_mode: "approve-reads".to_string(),
+            permission_mode: "read-project-ask".to_string(),
             policy_json: String::new(),
             always_ask: default_always_ask(),
             timeout_secs: 0,
@@ -533,6 +642,7 @@ impl Default for AgentSettings {
             custom_agents: Vec::new(),
             mcp_servers: Vec::new(),
             alerts: AgentAlerts::default(),
+            computer_use: true,
         }
     }
 }
@@ -816,6 +926,8 @@ pub struct AppSettingsPatch {
     pub keybindings: Option<BTreeMap<String, String>>,
     pub single_project_open: Option<bool>,
     pub link_target: Option<String>,
+    pub chat: Option<ChatSettings>,
+    pub ai_chat: Option<AiChatSettings>,
 }
 
 impl Default for AppSettingsPatch {
@@ -835,6 +947,8 @@ impl Default for AppSettingsPatch {
             keybindings: None,
             single_project_open: None,
             link_target: None,
+            chat: None,
+            ai_chat: None,
         }
     }
 }
@@ -858,6 +972,8 @@ struct PortableFile {
     toolbar_labels: bool,
     #[serde(default = "default_link_target")]
     link_target: String,
+    chat: ChatSettings,
+    ai_chat: AiChatSettings,
     folder_color_background: bool,
     folder_color_background_unique: bool,
     folder_font_color: bool,
@@ -906,6 +1022,8 @@ impl Default for PortableFile {
             color_mode: DEFAULT_COLOR_MODE.to_string(),
             toolbar_labels: false,
             link_target: default_link_target(),
+            chat: ChatSettings::default(),
+            ai_chat: AiChatSettings::default(),
             folder_color_background: false,
             folder_color_background_unique: false,
             folder_font_color: false,
@@ -1130,6 +1248,12 @@ pub fn patch_app_settings(app: &AppHandle, patch: AppSettingsPatch) -> Result<()
         if let Some(target) = patch.link_target {
             file.link_target = target;
         }
+        if let Some(chat) = patch.chat {
+            file.chat = chat;
+        }
+        if let Some(ai_chat) = patch.ai_chat {
+            file.ai_chat = ai_chat;
+        }
         file.normalize_in_place();
         write_portable_file(&path, &file)
     })
@@ -1289,6 +1413,8 @@ fn view_of(loaded: &Loaded) -> AppSettings {
         color_mode: file.color_mode.clone(),
         toolbar_labels: file.toolbar_labels,
         link_target: file.link_target.clone(),
+        chat: file.chat.clone(),
+        ai_chat: file.ai_chat.clone(),
         folder_color_background: file.folder_color_background,
         folder_color_background_unique: file.folder_color_background_unique,
         folder_font_color: file.folder_font_color,
@@ -1762,6 +1888,7 @@ impl PortableFile {
             MAX_EXPLORER_TEXT_SIZE,
             DEFAULT_EXPLORER_TEXT_SIZE,
         );
+        self.share_tree_metrics();
         self.search_row_height = clamp_explorer(
             self.search_row_height,
             MIN_SEARCH_ROW_HEIGHT,
@@ -1823,6 +1950,8 @@ impl PortableFile {
         self.theme = normalize_theme(&self.theme);
         self.color_mode = normalize_color_mode(&self.color_mode);
         self.link_target = normalize_link_target(&self.link_target);
+        self.chat.send_key = pick(&self.chat.send_key, CHAT_SEND_KEYS, "enter");
+        normalize_ai_chat(&mut self.ai_chat);
         if self.folder_color_background && self.folder_font_color {
             self.folder_font_color = false;
         }
@@ -1831,6 +1960,60 @@ impl PortableFile {
         self.commit_agent = normalize_commit_agent(&self.commit_agent);
         self.prompts = normalize_prompts(std::mem::take(&mut self.prompts));
         self.keybindings = normalize_keybindings(std::mem::take(&mut self.keybindings));
+    }
+
+    /// Projects and the file explorer share one style. Older files that stored them apart are joined here.
+    fn share_tree_metrics(&mut self) {
+        let row_height = share_tree_metric(
+            self.projects_row_height,
+            self.explorer_row_height,
+            DEFAULT_PROJECTS_ROW_HEIGHT,
+            DEFAULT_EXPLORER_ROW_HEIGHT,
+            DEFAULT_EXPLORER_ROW_HEIGHT,
+        );
+        let padding = share_tree_metric(
+            self.projects_padding,
+            self.explorer_padding,
+            DEFAULT_PROJECTS_PADDING,
+            DEFAULT_EXPLORER_PADDING,
+            DEFAULT_EXPLORER_PADDING,
+        );
+        let text_size = share_tree_metric(
+            self.projects_text_size,
+            self.explorer_text_size,
+            LEGACY_PROJECTS_TEXT_SIZE,
+            DEFAULT_EXPLORER_TEXT_SIZE,
+            DEFAULT_EXPLORER_TEXT_SIZE,
+        );
+        self.projects_row_height = row_height;
+        self.explorer_row_height = row_height;
+        self.projects_padding = padding;
+        self.explorer_padding = padding;
+        self.projects_text_size = text_size;
+        self.explorer_text_size = text_size;
+    }
+}
+
+fn share_tree_metric(
+    projects: u32,
+    explorer: u32,
+    projects_default: u32,
+    explorer_default: u32,
+    shared_default: u32,
+) -> u32 {
+    if projects == explorer {
+        return projects;
+    }
+    let projects_custom = projects != projects_default;
+    let explorer_custom = explorer != explorer_default;
+    if projects_custom && !explorer_custom {
+        projects
+    } else if explorer_custom && !projects_custom {
+        explorer
+    } else if projects_custom && explorer_custom {
+        explorer
+    } else {
+        shared_default
     }
 }
 
@@ -2198,6 +2381,17 @@ fn is_security_token(value: &str) -> bool {
         })
 }
 
+fn normalize_permission_mode(value: &str) -> String {
+    let trimmed = value.trim();
+    match trimmed {
+        "deny-all" => "read-project-strict".to_string(),
+        "approve-reads" => "read-project-ask".to_string(),
+        "approve-all" => "full-access".to_string(),
+        _ if PERMISSION_MODES.contains(&trimmed) => trimmed.to_string(),
+        _ => "read-project-ask".to_string(),
+    }
+}
+
 fn normalize_agent_settings(agents: &mut AgentSettings) {
     let default_agent = agents.default_agent.trim();
     agents.default_agent = if is_agent_name(default_agent) {
@@ -2205,7 +2399,7 @@ fn normalize_agent_settings(agents: &mut AgentSettings) {
     } else {
         DEFAULT_AGENT.to_string()
     };
-    agents.permission_mode = pick(&agents.permission_mode, PERMISSION_MODES, "approve-reads");
+    agents.permission_mode = normalize_permission_mode(&agents.permission_mode);
     agents.policy_json = agents.policy_json.trim().to_string();
     if agents.policy_json.len() > 64 * 1024 {
         agents.policy_json.clear();
@@ -2528,6 +2722,33 @@ fn default_link_target() -> String {
 }
 
 /// Unknown or retired values open links in the editor. A missing key uses the same default.
+fn normalize_ai_chat(settings: &mut AiChatSettings) {
+    settings.provider = pick(&settings.provider, AI_CHAT_PROVIDERS, "vercel");
+    settings.requesty_region = pick(&settings.requesty_region, AI_CHAT_REGIONS, "global");
+    settings.cloudflare_account_id = settings.cloudflare_account_id.trim().to_string();
+    let base = settings.litellm_base_url.trim().trim_end_matches('/').to_string();
+    settings.litellm_base_url = if base.is_empty() {
+        DEFAULT_LITELLM_BASE.to_string()
+    } else {
+        base
+    };
+    settings.models.retain(|provider, model| {
+        AI_CHAT_PROVIDERS.contains(&provider.as_str()) && {
+            *model = model.trim().to_string();
+            !model.is_empty()
+        }
+    });
+    normalize_ai_chat_alert(&mut settings.alerts.done, "chime", true);
+    normalize_ai_chat_alert(&mut settings.alerts.failure, "alert", true);
+    normalize_ai_chat_alert(&mut settings.alerts.cancelled, "none", false);
+}
+
+fn normalize_ai_chat_alert(rule: &mut AiChatAlertRule, sound: &str, _notify: bool) {
+    if !AI_CHAT_SOUNDS.contains(&rule.sound.as_str()) {
+        rule.sound = sound.to_string();
+    }
+}
+
 fn normalize_link_target(value: &str) -> String {
     let value = value.trim().to_ascii_lowercase();
     if LINK_TARGETS.contains(&value.as_str()) {
@@ -2857,7 +3078,7 @@ mod tests {
         assert_eq!(loaded.folder_indicator, false);
         assert_eq!(loaded.projects_row_height, 22);
         assert_eq!(loaded.projects_padding, 8);
-        assert_eq!(loaded.projects_text_size, 12);
+        assert_eq!(loaded.projects_text_size, 13);
         assert_eq!(loaded.explorer_row_height, 22);
         assert_eq!(loaded.explorer_padding, 8);
         assert_eq!(loaded.explorer_text_size, 13);
@@ -2919,7 +3140,7 @@ mod tests {
         assert_eq!(saved.folder_indicator, true);
         assert_eq!(saved.projects_row_height, 40);
         assert_eq!(saved.projects_padding, 4);
-        assert_eq!(saved.projects_text_size, 12);
+        assert_eq!(saved.projects_text_size, 13);
         assert_eq!(saved.explorer_row_height, 40);
         assert_eq!(saved.explorer_padding, 4);
         assert_eq!(saved.explorer_text_size, 13);
@@ -3011,6 +3232,47 @@ mod tests {
     }
 
     #[test]
+    fn separate_projects_and_explorer_styles_share_one_look() {
+        let directory = temp_folder("shared-tree");
+        let path = directory.join("ce-ade.json");
+        std::fs::write(
+            &path,
+            br#"{"projectsRowHeight":22,"projectsPadding":8,"projectsTextSize":12,"explorerRowHeight":28,"explorerPadding":4,"explorerTextSize":13}"#,
+        )
+        .unwrap();
+        let loaded = super::read_portable_file(&path).unwrap().normalize();
+        assert_eq!(loaded.projects_row_height, 28);
+        assert_eq!(loaded.explorer_row_height, 28);
+        assert_eq!(loaded.projects_padding, 4);
+        assert_eq!(loaded.explorer_padding, 4);
+        assert_eq!(loaded.projects_text_size, 13);
+        assert_eq!(loaded.explorer_text_size, 13);
+
+        std::fs::write(
+            &path,
+            br#"{"projectsRowHeight":30,"projectsPadding":10,"projectsTextSize":15,"explorerRowHeight":22,"explorerPadding":8,"explorerTextSize":13}"#,
+        )
+        .unwrap();
+        let customized = super::read_portable_file(&path).unwrap().normalize();
+        assert_eq!(customized.projects_row_height, 30);
+        assert_eq!(customized.explorer_row_height, 30);
+        assert_eq!(customized.projects_padding, 10);
+        assert_eq!(customized.explorer_padding, 10);
+        assert_eq!(customized.projects_text_size, 15);
+        assert_eq!(customized.explorer_text_size, 15);
+
+        write_portable_file(&path, &customized).unwrap();
+        let again = super::read_portable_file(&path).unwrap().normalize();
+        assert_eq!(again.projects_row_height, customized.projects_row_height);
+        assert_eq!(again.explorer_row_height, customized.explorer_row_height);
+        assert_eq!(again.projects_padding, customized.projects_padding);
+        assert_eq!(again.explorer_padding, customized.explorer_padding);
+        assert_eq!(again.projects_text_size, customized.projects_text_size);
+        assert_eq!(again.explorer_text_size, customized.explorer_text_size);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
     fn an_empty_file_loads_every_default_and_unknown_keys_are_ignored() {
         let directory = temp_folder("empty");
         let path = directory.join("ce-ade.json");
@@ -3085,7 +3347,7 @@ mod tests {
         assert_eq!(loaded.theme, "nord");
         assert_eq!(loaded.editor, super::EditorSettings::default());
         assert_eq!(loaded.agents.default_agent, "codex");
-        assert_eq!(loaded.agents.permission_mode, "approve-reads");
+        assert_eq!(loaded.agents.permission_mode, "read-project-ask");
         assert_eq!(loaded.agents.always_ask, super::default_always_ask());
         assert_eq!(loaded.agents.timeout_secs, 24 * 60 * 60);
         assert_eq!(loaded.agents.custom_agents.len(), 1);
@@ -3235,7 +3497,8 @@ mod tests {
         let path = directory.join("ce-ade.json");
         std::fs::write(&path, br#"{"agents":{"permissionMode":"approve-all"}}"#).unwrap();
         let loaded = super::read_portable_file(&path).unwrap().normalize();
-        assert_eq!(loaded.agents.permission_mode, "approve-all");
+        assert_eq!(loaded.agents.permission_mode, "full-access");
+        assert!(loaded.agents.computer_use);
         assert_eq!(loaded.agents.always_ask, super::default_always_ask());
 
         std::fs::write(
@@ -3244,7 +3507,7 @@ mod tests {
         )
         .unwrap();
         let loaded = super::read_portable_file(&path).unwrap().normalize();
-        assert_eq!(loaded.agents.permission_mode, "deny-all");
+        assert_eq!(loaded.agents.permission_mode, "read-project-strict");
         assert_eq!(loaded.agents.always_ask, super::default_always_ask());
 
         std::fs::write(&path, br#"{"agents":{"alwaysAsk":[]}}"#).unwrap();
@@ -3412,6 +3675,72 @@ mod tests {
         std::fs::write(&path, br#"{"linkTarget":"external"}"#).unwrap();
         let fallback = super::read_portable_file(&path).unwrap().normalize();
         assert_eq!(fallback.link_target, "internal");
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn permission_modes_and_chat_settings_round_trip_and_migrate() {
+        let directory = temp_folder("chat-and-perms");
+        let path = directory.join("ce-ade.json");
+        std::fs::write(
+            &path,
+            br#"{"agents":{"permissionMode":"edit-project-ask","computerUse":false},"chat":{"sendKey":"ctrl-enter","autoLists":false,"spellCheck":true}}"#,
+        )
+        .unwrap();
+        let loaded = super::read_portable_file(&path).unwrap().normalize();
+        assert_eq!(loaded.agents.permission_mode, "edit-project-ask");
+        assert!(!loaded.agents.computer_use);
+        assert_eq!(loaded.chat.send_key, "ctrl-enter");
+        assert!(!loaded.chat.auto_lists);
+        assert!(loaded.chat.spell_check);
+
+        write_portable_file(&path, &loaded).unwrap();
+        let again = super::read_portable_file(&path).unwrap().normalize();
+        assert_eq!(again.agents.permission_mode, "edit-project-ask");
+        assert!(!again.agents.computer_use);
+        assert_eq!(again.chat, loaded.chat);
+
+        std::fs::write(
+            &path,
+            br#"{"agents":{"permissionMode":"approve-reads"},"chat":{"sendKey":"meta"}}"#,
+        )
+        .unwrap();
+        let migrated = super::read_portable_file(&path).unwrap().normalize();
+        assert_eq!(migrated.agents.permission_mode, "read-project-ask");
+        assert!(migrated.agents.computer_use);
+        assert_eq!(migrated.chat.send_key, "enter");
+        assert!(migrated.chat.auto_lists);
+        assert!(!migrated.chat.spell_check);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn ai_chat_settings_default_when_an_older_file_omits_them() {
+        let directory = temp_folder("ai-chat-settings");
+        let path = directory.join("ce-ade.json");
+        std::fs::write(&path, br#"{"fontZoom":110}"#).unwrap();
+        let loaded = super::read_portable_file(&path).unwrap().normalize();
+        assert_eq!(loaded.ai_chat.provider, "vercel");
+        assert_eq!(loaded.ai_chat.requesty_region, "global");
+        assert_eq!(loaded.ai_chat.litellm_base_url, super::DEFAULT_LITELLM_BASE);
+        assert!(loaded.ai_chat.alerts.when_background);
+        assert_eq!(loaded.ai_chat.alerts.done.sound, "chime");
+        assert!(loaded.ai_chat.alerts.done.notify);
+
+        let mut next = loaded;
+        next.ai_chat.provider = "requesty".to_string();
+        next.ai_chat.requesty_region = "eu".to_string();
+        next.ai_chat.models.insert("requesty".to_string(), "openai/gpt-4o-mini".to_string());
+        write_portable_file(&path, &next).unwrap();
+        let again = super::read_portable_file(&path).unwrap().normalize();
+        assert_eq!(again.ai_chat.provider, "requesty");
+        assert_eq!(again.ai_chat.models.get("requesty").map(String::as_str), Some("openai/gpt-4o-mini"));
+
+        std::fs::write(&path, br#"{"aiChat":{"provider":"openai","requestyRegion":"mars","alerts":{"done":{"sound":"horn","notify":true}}}}"#).unwrap();
+        let fallback = super::read_portable_file(&path).unwrap().normalize();
+        assert_eq!(fallback.ai_chat.provider, "vercel");
+        assert_eq!(fallback.ai_chat.requesty_region, "global");
+        assert_eq!(fallback.ai_chat.alerts.done.sound, "chime");
         let _ = std::fs::remove_dir_all(&directory);
     }
 

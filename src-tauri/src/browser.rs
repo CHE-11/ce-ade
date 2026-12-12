@@ -22,16 +22,22 @@ use crate::app_settings::{McpServer, state_folder};
 
 pub const MCP_FLAG: &str = "--ce-ade-browser-mcp";
 pub const SERVER_NAME: &str = "ce-ade-browser";
-const ASK_TIMEOUT: Duration = Duration::from_secs(5);
+const ASK_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_CONNECTIONS: usize = 16;
-const MAX_BODY: usize = 8 * 1024;
+const MAX_BODY: usize = 256 * 1024;
 const APP_PORTS: [u16; 2] = [1420, 1421];
+
+#[derive(Clone, Debug, Default)]
+struct PageLoadState {
+    loading: bool,
+}
 
 struct Browser {
     app: AppHandle,
     token: String,
     directory: PathBuf,
     waiters: Mutex<HashMap<String, Sender<Result<Value, String>>>>,
+    pages: Mutex<HashMap<String, PageLoadState>>,
 }
 
 fn host() -> &'static Mutex<Option<Arc<Browser>>> {
@@ -53,6 +59,7 @@ pub fn install(app: &AppHandle) {
         token: random_token(),
         directory: state_folder().join("browsers"),
         waiters: Mutex::new(HashMap::new()),
+        pages: Mutex::new(HashMap::new()),
     });
     *host()
         .lock()
@@ -230,6 +237,83 @@ fn open_webview(
         .get_window("main")
         .ok_or_else(|| "The window is not open.".to_string())?;
     let parsed = Url::parse(&page).map_err(|_| "That address cannot be opened.".to_string())?;
+const INIT_SCRIPT: &str = r#"
+(() => {
+  if (window.__ceAdeHooked) return;
+  window.__ceAdeHooked = true;
+  const logs = (window.__ceAdeLogs = window.__ceAdeLogs || []);
+  const net = (window.__ceAdeNetwork = window.__ceAdeNetwork || []);
+  const pushLog = (level, args) => {
+    try {
+      const text = [...args].map((item) => {
+        if (typeof item === "string") return item;
+        if (item instanceof Error) return item.stack || item.message || String(item);
+        try { return JSON.stringify(item); } catch { return String(item); }
+      }).join(" ").slice(0, 1500);
+      logs.push({ level, text, time: Date.now() });
+      if (logs.length > 200) logs.splice(0, logs.length - 200);
+    } catch {}
+  };
+  for (const level of ["log", "info", "warn", "error", "debug"]) {
+    const orig = console[level];
+    if (typeof orig === "function") {
+      console[level] = function (...args) {
+        pushLog(level, args);
+        return orig.apply(this, args);
+      };
+    }
+  }
+  window.addEventListener("error", (event) => {
+    pushLog("error", [event && (event.message || event.error) || "Uncaught error"]);
+  });
+  window.addEventListener("unhandledrejection", (event) => {
+    pushLog("error", ["Unhandled promise rejection:", event ? event.reason : ""]);
+  });
+  const pushNet = (entry) => {
+    try {
+      net.push(entry);
+      if (net.length > 100) net.splice(0, net.length - 100);
+    } catch {}
+  };
+  if (typeof window.fetch === "function") {
+    const origFetch = window.fetch;
+    window.fetch = function (input, init) {
+      const started = Date.now();
+      const method = (init && init.method) || (input && typeof input === "object" && input.method) || "GET";
+      const url = typeof input === "string" ? input : (input && input.url) || "";
+      return origFetch.apply(this, arguments).then(
+        (resp) => {
+          pushNet({ method: String(method).toUpperCase(), url: String(url).slice(0, 500), status: resp.status, ok: resp.ok, durationMs: Date.now() - started, time: started });
+          return resp;
+        },
+        (err) => {
+          pushNet({ method: String(method).toUpperCase(), url: String(url).slice(0, 500), status: 0, ok: false, durationMs: Date.now() - started, error: err && err.message ? String(err.message) : String(err), time: started });
+          throw err;
+        }
+      );
+    };
+  }
+  if (typeof XMLHttpRequest === "function") {
+    const origOpen = XMLHttpRequest.prototype.open;
+    const origSend = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.open = function (method, url) {
+      this.__ceAdeReq = { method: String(method || "GET").toUpperCase(), url: String(url || "").slice(0, 500) };
+      return origOpen.apply(this, arguments);
+    };
+    XMLHttpRequest.prototype.send = function () {
+      const meta = this.__ceAdeReq;
+      const started = Date.now();
+      if (meta) {
+        this.addEventListener("loadend", () => {
+          pushNet({ method: meta.method, url: meta.url, status: this.status, ok: this.status >= 200 && this.status < 400, durationMs: Date.now() - started, time: started });
+        }, { once: true });
+      }
+      return origSend.apply(this, arguments);
+    };
+  }
+})();
+"#;
+
     let app_for_page = app.clone();
     let label_for_page = label.clone();
     let app_for_title = app.clone();
@@ -238,6 +322,7 @@ fn open_webview(
     let builder = WebviewBuilder::new(&label, WebviewUrl::External(parsed))
         .focused(false)
         .background_color(Color(24, 24, 27, 255))
+        .initialization_script(INIT_SCRIPT)
         .on_navigation(|target| public_page_url(target.as_str()).is_ok())
         .on_new_window(move |target, _features| {
             if let Ok(page) = public_page_url(target.as_str()) {
@@ -246,7 +331,15 @@ fn open_webview(
             NewWindowResponse::Deny
         })
         .on_page_load(move |_webview, payload| {
-            if payload.event() != PageLoadEvent::Finished {
+            let loading = payload.event() != PageLoadEvent::Finished;
+            if let Ok(browser) = current() {
+                browser
+                    .pages
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .insert(label_for_page.clone(), PageLoadState { loading });
+            }
+            if loading {
                 return;
             }
             if let Ok(page) = public_page_url(payload.url().as_str()) {
@@ -437,6 +530,8 @@ pub fn public_page_url(raw: &str) -> Result<String, String> {
     }
     let with_scheme = if has_scheme(trimmed) {
         trimmed.to_string()
+    } else if looks_like_loopback(trimmed) {
+        format!("http://{trimmed}")
     } else {
         format!("https://{trimmed}")
     };
@@ -462,6 +557,17 @@ pub fn public_page_url(raw: &str) -> Result<String, String> {
         return Err("That address is the ce-ade window.".into());
     }
     Ok(url.to_string())
+}
+
+fn looks_like_loopback(raw: &str) -> bool {
+    let host_port = raw.split('/').next().unwrap_or("");
+    let host = if let Some(rest) = host_port.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1" | "0.0.0.0")
 }
 
 fn has_scheme(value: &str) -> bool {
@@ -559,8 +665,8 @@ fn accept_loop(listener: TcpListener, browser: Arc<Browser>) {
 }
 
 fn serve_client(mut stream: TcpStream, browser: &Browser) -> std::io::Result<()> {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(8)));
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(20)));
     let loopback = stream
         .peer_addr()
         .map(|addr| addr.ip().is_loopback())
@@ -570,7 +676,7 @@ fn serve_client(mut stream: TcpStream, browser: &Browser) -> std::io::Result<()>
     }
     let request = read_http(&mut stream)?;
     let (status, body) = route(&request, browser);
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
     write_json(&mut stream, status, &body)
 }
 
@@ -672,12 +778,20 @@ fn route(request: &HttpRequest, browser: &Browser) -> (u16, String) {
         ("GET", "/browser/tabs") => browser.ask("list", None, None),
         ("POST", "/browser/open") => post_open(browser, &request.body),
         ("POST", "/browser/navigate") => post_navigate(browser, &request.body),
+        ("POST", "/browser/reload") => post_reload(browser, &request.body),
         ("POST", "/browser/close") => post_close(browser, &request.body),
         ("POST", "/browser/read") => drive_page(browser, &request.body, "read"),
         ("POST", "/browser/click") => drive_page(browser, &request.body, "click"),
+        ("POST", "/browser/hover") => drive_page(browser, &request.body, "hover"),
+        ("POST", "/browser/select") => drive_page(browser, &request.body, "select"),
         ("POST", "/browser/type") => drive_page(browser, &request.body, "type"),
         ("POST", "/browser/press") => drive_page(browser, &request.body, "press"),
         ("POST", "/browser/scroll") => drive_page(browser, &request.body, "scroll"),
+        ("POST", "/browser/back") => drive_page(browser, &request.body, "back"),
+        ("POST", "/browser/forward") => drive_page(browser, &request.body, "forward"),
+        ("POST", "/browser/console") => drive_page(browser, &request.body, "console"),
+        ("POST", "/browser/eval") => post_eval(browser, &request.body),
+        ("POST", "/browser/wait") => post_wait(browser, &request.body),
         ("POST", "/browser/screenshot") => post_screenshot(browser, &request.body),
         _ => return (404, r#"{"error":"not found"}"#.into()),
     };
@@ -699,7 +813,13 @@ fn post_open(browser: &Browser, body: &str) -> Result<Value, String> {
         return Err("Pass a url.".into());
     }
     let page = public_page_url(url)?;
-    browser.ask("open", Some(&page), None)
+    let result = browser.ask("open", Some(&page), None)?;
+    if let Some(key) = result.get("key").and_then(Value::as_str) {
+        let label = format!("browser-{key}");
+        wait_for_webview(&browser.app, &label, Duration::from_secs(4));
+        settle_page(browser, &label);
+    }
+    Ok(result)
 }
 
 fn post_navigate(browser: &Browser, body: &str) -> Result<Value, String> {
@@ -719,7 +839,24 @@ fn post_navigate(browser: &Browser, body: &str) -> Result<Value, String> {
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|key| !key.is_empty());
-    browser.ask("navigate", Some(&page), key)
+    let result = browser.ask("navigate", Some(&page), key)?;
+    if let Some(key) = result.get("key").and_then(Value::as_str) {
+        let label = format!("browser-{key}");
+        wait_for_webview(&browser.app, &label, Duration::from_secs(4));
+        settle_page(browser, &label);
+    }
+    Ok(result)
+}
+
+fn post_reload(browser: &Browser, body: &str) -> Result<Value, String> {
+    let payload = json_body(body)?;
+    let key = active_key(browser, optional_key(&payload)?)?;
+    let shown = browser.ask("reload", None, Some(&key))?;
+    let label = format!("browser-{key}");
+    wait_for_webview(&browser.app, &label, Duration::from_secs(4));
+    std::thread::sleep(Duration::from_millis(120));
+    settle_page(browser, &label);
+    Ok(shown)
 }
 
 const PAGE_SCRIPT: &str = include_str!("browser_page.js");
@@ -731,12 +868,13 @@ fn drive_page(browser: &Browser, body: &str, action: &str) -> Result<Value, Stri
     let key = active_key(browser, requested)?;
     browser.ask("show", None, Some(&key))?;
     let label = format!("browser-{key}");
-    settle_page(&browser.app, &label);
+    wait_for_webview(&browser.app, &label, Duration::from_secs(4));
+    settle_page(browser, &label);
     let mut result = eval_page(
         &browser.app,
         &label,
         &page_script(&page_action(&payload, action)),
-        Duration::from_secs(8),
+        Duration::from_secs(10),
     )?;
     if let Some(error) = result
         .get("error")
@@ -752,17 +890,123 @@ fn drive_page(browser: &Browser, body: &str, action: &str) -> Result<Value, Stri
     Ok(result)
 }
 
+fn post_eval(browser: &Browser, body: &str) -> Result<Value, String> {
+    let payload = json_body(body)?;
+    let expression = payload
+        .get("expression")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .ok_or_else(|| "Pass a JavaScript expression to evaluate.".to_string())?;
+    let key = active_key(browser, optional_key(&payload)?)?;
+    browser.ask("show", None, Some(&key))?;
+    let label = format!("browser-{key}");
+    wait_for_webview(&browser.app, &label, Duration::from_secs(4));
+    settle_page(browser, &label);
+    let eval_id = random_id();
+    let timeout_ms = payload
+        .get("timeoutMs")
+        .and_then(Value::as_u64)
+        .unwrap_or(8000)
+        .clamp(200, 15_000);
+    let expr_json = serde_json::to_string(expression).map_err(|e| e.to_string())?;
+    let id_json = serde_json::to_string(&eval_id).map_err(|e| e.to_string())?;
+    let start_script = format!("{PAGE_SCRIPT}\nceAdeEval({id_json}, {expr_json});\n");
+    let first = eval_page(&browser.app, &label, &start_script, Duration::from_secs(10))?;
+    let deadline = std::time::Instant::now() + Duration::from_millis(timeout_ms);
+    let mut state = first;
+    while state.get("status").and_then(Value::as_str) == Some("pending") {
+        if std::time::Instant::now() >= deadline {
+            return Err("JavaScript evaluation timed out.".into());
+        }
+        std::thread::sleep(Duration::from_millis(60));
+        let poll_script = format!("{PAGE_SCRIPT}\nceAdeEvalState({id_json});\n");
+        state = eval_page(&browser.app, &label, &poll_script, Duration::from_secs(4))?;
+    }
+    if state.get("status").and_then(Value::as_str) == Some("error") {
+        let msg = state
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("Evaluation failed.");
+        return Err(msg.to_string());
+    }
+    Ok(json!({
+        "key": key,
+        "value": state.get("value").cloned().unwrap_or(Value::Null)
+    }))
+}
+
+fn post_wait(browser: &Browser, body: &str) -> Result<Value, String> {
+    let payload = json_body(body)?;
+    let key = active_key(browser, optional_key(&payload)?)?;
+    browser.ask("show", None, Some(&key))?;
+    let label = format!("browser-{key}");
+    wait_for_webview(&browser.app, &label, Duration::from_secs(4));
+    let has_condition = payload.get("selector").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty())
+        || payload.get("text").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty())
+        || payload.get("urlContains").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty())
+        || payload.get("readyState").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty());
+    if !has_condition {
+        let ms = payload
+            .get("ms")
+            .and_then(Value::as_u64)
+            .unwrap_or(1000)
+            .clamp(50, 10_000);
+        std::thread::sleep(Duration::from_millis(ms));
+        return Ok(json!({ "key": key, "waitedMs": ms }));
+    }
+    let timeout_ms = payload
+        .get("timeoutMs")
+        .and_then(Value::as_u64)
+        .unwrap_or(8000)
+        .clamp(200, 15_000);
+    let check_script = page_script(&page_action(&payload, "wait_check"));
+    let deadline = std::time::Instant::now() + Duration::from_millis(timeout_ms);
+    loop {
+        if let Ok(mut result) = eval_page(&browser.app, &label, &check_script, Duration::from_secs(4)) {
+            if result.get("ready") == Some(&Value::Bool(true)) {
+                if let Some(obj) = result.as_object_mut() {
+                    obj.insert("key".to_string(), json!(key));
+                }
+                return Ok(result);
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err("Timed out waiting for the browser condition.".into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 fn post_screenshot(browser: &Browser, body: &str) -> Result<Value, String> {
     let payload = json_body(body)?;
     let key = active_key(browser, optional_key(&payload)?)?;
     let shown = browser.ask("show", None, Some(&key))?;
     let label = format!("browser-{key}");
-    settle_page(&browser.app, &label);
+    wait_for_webview(&browser.app, &label, Duration::from_secs(4));
+    settle_page(browser, &label);
     let webview = browser
         .app
         .get_webview(&label)
         .ok_or_else(|| "That browser tab is not open.".to_string())?;
-    let image = capture_image(&webview)?;
+    let format = match payload
+        .get("format")
+        .and_then(Value::as_str)
+        .unwrap_or("jpeg")
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "png" => "png",
+        _ => "jpeg",
+    };
+    let full_page = payload.get("fullPage") == Some(&Value::Bool(true));
+    let quality = payload
+        .get("quality")
+        .and_then(Value::as_u64)
+        .unwrap_or(75)
+        .clamp(1, 100);
+    let image = capture_image(&webview, format, quality, full_page)?;
     let title = shown.get("title").and_then(Value::as_str).unwrap_or("");
     let url = shown.get("url").and_then(Value::as_str).unwrap_or("");
     let text = if title.is_empty() {
@@ -774,7 +1018,7 @@ fn post_screenshot(browser: &Browser, body: &str) -> Result<Value, String> {
         "key": key,
         "text": text,
         "image": image,
-        "mimeType": "image/jpeg"
+        "mimeType": if format == "png" { "image/png" } else { "image/jpeg" }
     }))
 }
 
@@ -828,11 +1072,15 @@ fn active_key(browser: &Browser, requested: Option<String>) -> Result<String, St
 
 fn validate_page(payload: &Value, action: &str) -> Result<(), String> {
     match action {
-        "click" => {
+        "click" | "hover" => {
             let named = payload
                 .get("ref")
                 .and_then(Value::as_str)
                 .is_some_and(|text| !text.trim().is_empty())
+                || payload
+                    .get("selector")
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| !text.trim().is_empty())
                 || payload
                     .get("text")
                     .and_then(Value::as_str)
@@ -848,7 +1096,7 @@ fn validate_page(payload: &Value, action: &str) -> Result<(), String> {
             if named || (x.is_some() && y.is_some()) {
                 Ok(())
             } else {
-                Err("Pass ref from read_browser, the control's text, or x and y.".into())
+                Err("Pass ref from read_browser, selector, the control's text, or x and y.".into())
             }
         }
         "type" => {
@@ -860,13 +1108,27 @@ fn validate_page(payload: &Value, action: &str) -> Result<(), String> {
                 .and_then(Value::as_str)
                 .is_some_and(|text| !text.trim().is_empty())
                 || payload
+                    .get("selector")
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| !text.trim().is_empty())
+                || payload
                     .get("field")
                     .and_then(Value::as_str)
                     .is_some_and(|text| !text.trim().is_empty());
             if target {
                 Ok(())
             } else {
-                Err("Pass ref or field, the label of the text box.".into())
+                Err("Pass ref, selector, or field, the label of the text box.".into())
+            }
+        }
+        "select" => {
+            let has_option = payload.get("value").and_then(Value::as_str).is_some()
+                || payload.get("label").and_then(Value::as_str).is_some()
+                || payload.get("text").and_then(Value::as_str).is_some();
+            if has_option {
+                Ok(())
+            } else {
+                Err("Pass value or label of the option to select.".into())
             }
         }
         "press" => {
@@ -877,22 +1139,34 @@ fn validate_page(payload: &Value, action: &str) -> Result<(), String> {
             {
                 Ok(())
             } else {
-                Err("Pass a key such as Enter, Escape, Tab, or ArrowDown.".into())
+                Err("Pass a key such as Enter, Escape, Tab, Ctrl+A, or ArrowDown.".into())
             }
         }
-        "read" | "scroll" => Ok(()),
+        "read" | "scroll" | "console" | "back" | "forward" => Ok(()),
         _ => Err("Unknown page action.".into()),
     }
 }
 
 fn page_action(payload: &Value, action: &str) -> Value {
     let mut out = json!({ "action": action });
-    for name in ["ref", "text", "field", "press", "direction"] {
+    for name in [
+        "ref",
+        "selector",
+        "text",
+        "field",
+        "press",
+        "direction",
+        "value",
+        "label",
+        "level",
+        "urlContains",
+        "readyState",
+    ] {
         if let Some(value) = payload.get(name).and_then(Value::as_str) {
             out[name] = json!(value);
         }
     }
-    for name in ["x", "y", "amount"] {
+    for name in ["x", "y", "amount", "maxText", "maxElements"] {
         if let Some(value) = payload
             .get(name)
             .and_then(Value::as_f64)
@@ -901,8 +1175,20 @@ fn page_action(payload: &Value, action: &str) -> Value {
             out[name] = json!(value);
         }
     }
-    if payload.get("submit") == Some(&Value::Bool(true)) {
-        out["submit"] = json!(true);
+    for name in [
+        "submit",
+        "clear",
+        "doubleClick",
+        "rightClick",
+        "includeHidden",
+        "includeNetwork",
+    ] {
+        if let Some(flag) = payload.get(name).and_then(Value::as_bool) {
+            out[name] = json!(flag);
+        }
+    }
+    if let Some(modifiers) = payload.get("modifiers").and_then(Value::as_array) {
+        out["modifiers"] = Value::Array(modifiers.clone());
     }
     out
 }
@@ -911,32 +1197,57 @@ fn page_script(action: &Value) -> String {
     format!("{PAGE_SCRIPT}\nceAdeAct({action});\n")
 }
 
-fn settle_page(app: &AppHandle, label: &str) {
-    if require_label(label).is_err() || app.get_webview(label).is_none() {
+fn wait_for_webview(app: &AppHandle, label: &str, timeout: Duration) {
+    if require_label(label).is_err() {
         return;
     }
-    for _ in 0..6 {
-        if page_width(app, label) >= 20.0 {
+    let deadline = std::time::Instant::now() + timeout;
+    while app.get_webview(label).is_none() {
+        if std::time::Instant::now() >= deadline {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(60));
+    }
+}
+
+fn settle_page(browser: &Browser, label: &str) {
+    if require_label(label).is_err() || browser.app.get_webview(label).is_none() {
+        return;
+    }
+    let deadline = std::time::Instant::now() + Duration::from_millis(2500);
+    while std::time::Instant::now() < deadline {
+        let loading = browser
+            .pages
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(label)
+            .is_some_and(|state| state.loading);
+        if !loading && page_ready(&browser.app, label) {
             return;
         }
         std::thread::sleep(Duration::from_millis(80));
     }
 }
 
-fn page_width(app: &AppHandle, label: &str) -> f64 {
+fn page_ready(app: &AppHandle, label: &str) -> bool {
     let Ok(value) = eval_page(
         app,
         label,
-        "({ width: document.documentElement ? document.documentElement.clientWidth : 0 })",
+        "({ width: document.documentElement ? document.documentElement.clientWidth : 0, readyState: document.readyState || '' })",
         Duration::from_millis(400),
     ) else {
-        return 0.0;
+        return false;
     };
-    value
+    let width = value
         .get("width")
         .and_then(Value::as_f64)
         .filter(|width| width.is_finite())
-        .unwrap_or(0.0)
+        .unwrap_or(0.0);
+    let ready = value
+        .get("readyState")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    width >= 20.0 && ready != "loading"
 }
 
 fn pick_element(app: &AppHandle, label: &str) -> Result<Option<Value>, String> {
@@ -1029,21 +1340,36 @@ fn parse_page_result(raw: &str) -> Result<Value, String> {
     }
 }
 
-fn capture_image(webview: &tauri::Webview<tauri::Wry>) -> Result<String, String> {
+fn capture_image(
+    webview: &tauri::Webview<tauri::Wry>,
+    format: &str,
+    quality: u64,
+    full_page: bool,
+) -> Result<String, String> {
     #[cfg(windows)]
     {
-        capture_image_windows(webview)
+        capture_image_windows(webview, format, quality, full_page)
     }
     #[cfg(not(windows))]
     {
-        let _ = webview;
+        let _ = (webview, format, quality, full_page);
         Err("Screenshots of the editor browser are available on Windows.".into())
     }
 }
 
 #[cfg(windows)]
-fn capture_image_windows(webview: &tauri::Webview<tauri::Wry>) -> Result<String, String> {
+fn capture_image_windows(
+    webview: &tauri::Webview<tauri::Wry>,
+    format: &str,
+    quality: u64,
+    full_page: bool,
+) -> Result<String, String> {
     use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
+    let params_json = if format == "png" {
+        json!({ "format": "png", "captureBeyondViewport": full_page }).to_string()
+    } else {
+        json!({ "format": "jpeg", "quality": quality, "captureBeyondViewport": full_page }).to_string()
+    };
     let (tx, rx) = mpsc::channel();
     webview
         .with_webview(move |platform| {
@@ -1062,12 +1388,11 @@ fn capture_image_windows(webview: &tauri::Webview<tauri::Wry>) -> Result<String,
                         Ok(())
                     },
                 ));
+                let params_w = windows_core::HSTRING::from(params_json);
                 unsafe {
                     core.CallDevToolsProtocolMethod(
                         windows_core::w!("Page.captureScreenshot"),
-                        windows_core::w!(
-                            r#"{"format":"jpeg","quality":60,"captureBeyondViewport":false}"#
-                        ),
+                        &params_w,
                         &handler,
                     )
                 }
@@ -1078,7 +1403,7 @@ fn capture_image_windows(webview: &tauri::Webview<tauri::Wry>) -> Result<String,
             }
         })
         .map_err(|error| error.to_string())?;
-    rx.recv_timeout(Duration::from_secs(8))
+    rx.recv_timeout(Duration::from_secs(12))
         .map_err(|_| "The page did not answer.".to_string())?
 }
 
@@ -1266,7 +1591,7 @@ mod tests {
         );
         assert_eq!(
             public_page_url("localhost:3000").unwrap(),
-            "https://localhost:3000/"
+            "http://localhost:3000/"
         );
         assert!(
             public_page_url("http://127.0.0.1:3000")
@@ -1357,6 +1682,49 @@ mod tests {
         assert_eq!(page.get("clicked"), None);
     }
 
+    #[test]
+    fn improved_browser_actions_work_in_page_harness() {
+        let read = run_page(
+            r#"
+            mount([
+              el("button", "Submit", { attrs: { id: "submit-btn" } }),
+              el("input", "", { attrs: { placeholder: "Search", type: "text" }, value: "abc" }),
+            ]);
+            "#,
+            json!({ "action": "read" }),
+        );
+        assert_eq!(read["readyState"], "complete", "{read}");
+        assert_eq!(read["elements"].as_array().unwrap().len(), 2);
+        assert_eq!(read["elements"][0]["selector"], "#submit-btn");
+        assert_eq!(read["elements"][1]["value"], "abc");
+
+        let hovered = run_page(
+            r#"mount([el("button", "Menu", { attrs: { id: "menu" } })]);"#,
+            json!({ "action": "hover", "selector": "#menu" }),
+        );
+        assert_eq!(hovered["hovered"], true, "{hovered}");
+
+        let eval_res = run_script("", r#"ceAdeEval("id1", "1 + 2")"#);
+        assert_eq!(eval_res["status"], "done", "{eval_res}");
+        assert_eq!(eval_res["value"], 3);
+
+        let waited = run_page(
+            r#"mount([el("div", "Loaded successfully")]);"#,
+            json!({ "action": "wait_check", "text": "loaded" }),
+        );
+        assert_eq!(waited["ready"], true, "{waited}");
+
+        let console_res = run_page(
+            r#"
+            window.__ceAdeLogs = [{ level: "error", text: "boom", time: 1 }, { level: "log", text: "ok", time: 2 }];
+            window.__ceAdeNetwork = [{ method: "GET", url: "/api", status: 500, ok: false }];
+            "#,
+            json!({ "action": "console", "level": "error" }),
+        );
+        assert_eq!(console_res["logs"].as_array().unwrap().len(), 1);
+        assert_eq!(console_res["network"].as_array().unwrap().len(), 1);
+    }
+
     fn run_page(body: &str, action: Value) -> Value {
         run_script(body, &format!("ceAdeAct({action})"))
     }
@@ -1390,7 +1758,7 @@ mod tests {
             .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&output.stdout)))
     }
 
-    const PAGE_HARNESS: &str = r#"
+    const PAGE_HARNESS: &str = r##"
 class PointerEvent { constructor(type) { this.type = type; } }
 class MouseEvent { constructor(type) { this.type = type; } }
 class KeyboardEvent { constructor(type) { this.type = type; } }
@@ -1443,10 +1811,18 @@ function mount(children) {
   const body = el("body", "", { children });
   const document = {
     title: "Watch",
+    readyState: "complete",
     body,
     children: [body],
     activeElement: null,
     defaultView: window,
+    querySelector(sel) {
+      if (String(sel).startsWith("#")) {
+        const want = String(sel).slice(1);
+        return queryAll(this).find((n) => n.id === want) || null;
+      }
+      return null;
+    },
     querySelectorAll() { return queryAll(this); },
     elementFromPoint() { return null; },
   };
@@ -1459,5 +1835,5 @@ function mount(children) {
   link(body, null);
   globalThis.document = document;
 }
-"#;
+"##;
 }

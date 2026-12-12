@@ -1,4 +1,4 @@
-import { X } from "lucide-react";
+import { ChevronDown, ChevronUp, X } from "lucide-react";
 import { memo } from "react";
 import type { BatchProgress } from "../../../../types/git";
 import { cn } from "../../lib/cn";
@@ -23,7 +23,9 @@ const TABS: { tab: BottomTab; label: string }[] = [
 
 export const BottomPanel = memo(function BottomPanel({ project, visible, logs, onClearLogs, onError }: Props) {
   const tab = useLayout((state) => state.bottomTab);
+  const collapsed = useLayout((state) => state.bottomCollapsed);
   const failed = logs.filter((entry) => entry.status === "failed" || entry.status === "conflict").length;
+  const bodyVisible = visible && !collapsed;
 
   return (
     <section id="bottom-panel" className={cn("min-h-0 flex-1 flex-col bg-chrome", visible ? "flex" : "hidden")}>
@@ -35,7 +37,7 @@ export const BottomPanel = memo(function BottomPanel({ project, visible, logs, o
             type="button"
             role="tab"
             aria-selected={tab === item.tab}
-            onClick={() => useLayout.getState().update({ bottomTab: item.tab })}
+            onClick={() => useLayout.getState().update({ bottomTab: item.tab, bottomCollapsed: false })}
             className={cn(
               "flex h-full items-center gap-1.5 border-b-2 px-2 text-[11px] font-medium tracking-wide uppercase",
               tab === item.tab ? "border-sky-400 text-zinc-100" : "border-transparent text-zinc-500 hover:text-zinc-300",
@@ -51,6 +53,18 @@ export const BottomPanel = memo(function BottomPanel({ project, visible, logs, o
         ))}
         <div id="bottom-panel-spacer" className="flex-1" />
         <button
+          id="bottom-panel-collapse"
+          type="button"
+          title={collapsed ? "Expand panel" : "Collapse panel"}
+          aria-label={collapsed ? "Expand panel" : "Collapse panel"}
+          aria-expanded={!collapsed}
+          aria-controls="bottom-panel-body"
+          onClick={() => useLayout.getState().toggleBottomCollapsed()}
+          className="flex size-6 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
+        >
+          {collapsed ? <ChevronUp id="bottom-panel-collapse-icon" size={14} /> : <ChevronDown id="bottom-panel-collapse-icon" size={14} />}
+        </button>
+        <button
           id="bottom-panel-close"
           type="button"
           title="Hide panel (Ctrl+J)"
@@ -61,9 +75,9 @@ export const BottomPanel = memo(function BottomPanel({ project, visible, logs, o
           <X id="bottom-panel-close-icon" size={14} />
         </button>
       </div>
-      <div id="bottom-panel-body" className="flex min-h-0 flex-1 flex-col">
+      <div id="bottom-panel-body" className={cn("min-h-0 flex-1 flex-col", collapsed ? "hidden" : "flex")}>
         <div id="bottom-panel-terminal" className={cn("min-h-0 flex-1", tab === "terminal" ? "flex" : "hidden")}>
-          <TerminalPanel project={project} visible={visible && tab === "terminal"} onError={onError} />
+          <TerminalPanel project={project} visible={bodyVisible && tab === "terminal"} onError={onError} />
         </div>
         <div id="bottom-panel-agent" className={tab === "agent" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
           <AgentLogView />

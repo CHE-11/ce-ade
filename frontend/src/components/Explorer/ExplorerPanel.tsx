@@ -15,9 +15,11 @@ import {
   Loader2,
   Pencil,
   RefreshCw,
+  Search,
   Sparkles,
   SquareTerminal,
   Trash2,
+  X,
 } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import type { DirEntry } from "../../../../types/git";
@@ -27,6 +29,7 @@ import { cn } from "../../lib/cn";
 import {
   childEntries,
   explorerRowHeight,
+  explorerSearchRows,
   folderOpen,
   flatChangedRows,
   flatFileRows,
@@ -34,6 +37,7 @@ import {
   setExplorerView,
   treeRows,
   useExplorerView,
+  type ExplorerSearchItem,
 } from "../../lib/explorer-view";
 import { statusMark } from "../../lib/file-status";
 import { listDirectory } from "../../lib/git-client";
@@ -85,6 +89,9 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
   const [flatTruncated, setFlatTruncated] = useState(false);
   const [flatError, setFlatError] = useState<string | null>(null);
   const [windowRange, setWindowRange] = useState({ start: 0, end: 40 });
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const { changedOnly, flat } = useExplorerView();
   const changedOnlyRef = useRef(changedOnly);
   changedOnlyRef.current = changedOnly;
@@ -157,6 +164,8 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
     setFlatReady(false);
     setFlatTruncated(false);
     setFlatError(null);
+    setSearchOpen(false);
+    setSearchQuery("");
     setExpanded(readState<Record<string, boolean>>(stateKey, {}));
     void load("");
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -224,11 +233,38 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
   }, [workspace.activePath, project, diffStamp]);
   changedFoldersRef.current = gitMarks.folders;
 
+  const searchNeedle = searchOpen ? searchQuery.trim() : "";
+  const searching = searchNeedle.length > 0;
+  const searchItems = useMemo(() => {
+    if (!searchOpen) return [] as ExplorerSearchItem[];
+    const items = new Map<string, ExplorerSearchItem>();
+    const add = (path: string, kind: ExplorerSearchItem["kind"]) => {
+      if (!path || HIDDEN.has(fileName(path))) return;
+      items.set(path, { path, name: fileName(path), kind });
+    };
+    if (changedOnly) {
+      for (const path of gitMarks.marks.keys()) add(path, "file");
+      for (const path of gitMarks.folders.keys()) add(path, "folder");
+      for (const path of gitMarks.marks.keys()) {
+        for (const parent of parentFolders(path)) add(parent, "folder");
+      }
+    } else {
+      for (const path of flatFiles ?? []) {
+        add(path, "file");
+        for (const parent of parentFolders(path)) add(parent, "folder");
+      }
+      for (const list of Object.values(entries)) {
+        for (const entry of list) add(entry.relativePath, entry.kind === "folder" ? "folder" : "file");
+      }
+    }
+    return [...items.values()];
+  }, [searchOpen, changedOnly, gitMarks, flatFiles, entries]);
   const rows = useMemo(() => {
+    if (searching) return explorerSearchRows(searchItems, searchNeedle, flat);
     if (flat && changedOnly) return flatChangedRows(gitMarks.marks);
     if (flat) return flatFileRows(flatFiles ?? []);
     return treeRows(entries, expanded, changedOnly, gitMarks.marks, gitMarks.folders, collapsedWhileFiltered.current);
-  }, [flat, changedOnly, entries, expanded, flatFiles, gitMarks]);
+  }, [searching, searchItems, searchNeedle, flat, changedOnly, entries, expanded, flatFiles, gitMarks]);
 
   useEffect(() => {
     if (!changedOnly) {
@@ -242,7 +278,7 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
   }, [changedOnly, diffStamp, entries, loading, gitMarks, load]);
 
   useEffect(() => {
-    if (!flat || changedOnly) return;
+    if (changedOnly || (!flat && !searchOpen)) return;
     let cancel = false;
     let timer = 0;
     const pull = () => {
@@ -284,12 +320,17 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
         for (const unlisten of unlistens) unlisten();
       });
     };
-  }, [flat, changedOnly, project]);
+  }, [flat, changedOnly, project, searchOpen]);
+
+  useEffect(() => {
+    if (!searchOpen) return;
+    searchInputRef.current?.focus();
+  }, [searchOpen]);
 
   useEffect(() => {
     setWindowRange({ start: 0, end: 40 });
     treeRef.current?.scrollTo({ top: 0 });
-  }, [flat, changedOnly, project]);
+  }, [flat, changedOnly, project, searchNeedle]);
 
   useEffect(() => {
     if (!reveal) return;
@@ -316,7 +357,7 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reveal?.nonce]);
 
-  const virtual = flat && rows.length > FLAT_VIRTUAL_THRESHOLD;
+  const virtual = (flat || searching) && rows.length > FLAT_VIRTUAL_THRESHOLD;
   useEffect(() => {
     if (!virtual) return;
     const node = treeRef.current;
@@ -571,10 +612,10 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
       </div>
     ) : null;
 
-  const renderNode = (entry: DirEntry, depth: number, showPath: boolean) => {
+  const renderNode = (entry: DirEntry, depth: number, showPath: boolean, nested = true) => {
     const path = entry.relativePath;
     const folder = entry.kind === "folder";
-    const isOpen = folder && !showPath && folderOpen(path, expanded, changedOnly, gitMarks.folders, collapsedWhileFiltered.current);
+    const isOpen = folder && !showPath && (nested ? folderOpen(path, expanded, changedOnly, gitMarks.folders, collapsedWhileFiltered.current) : true);
     const status = folder ? gitMarks.folders.get(path) : gitMarks.marks.get(path);
     const mark = status ? statusMark(status) : null;
     const agentTouched = !folder && agentChanged[path] !== undefined;
@@ -671,7 +712,7 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
             )
           ) : null}
         </div>
-        {isOpen ? (
+        {nested && isOpen ? (
           <div id={domId("explorer-children", path)} role="group">
             {renderDir(path, depth + 1)}
           </div>
@@ -749,6 +790,19 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
         <span id="explorer-title" className="min-w-0 flex-1 truncate text-[11px] font-semibold tracking-wide text-zinc-400 uppercase" title={project}>
           {projectName}
         </span>
+        <HeaderButton
+          id="explorer-search-toggle"
+          label={searchOpen ? "Hide file search" : "Search files"}
+          pressed={searchOpen}
+          onClick={() => {
+            setSearchOpen((open) => {
+              if (open) setSearchQuery("");
+              return !open;
+            });
+          }}
+        >
+          <Search id="explorer-search-toggle-icon" size={14} />
+        </HeaderButton>
         <HeaderButton id="explorer-new-file" label="New file" onClick={() => startDraft("file", selected, Boolean(selected && entries[selected]))}>
           <FilePlus size={14} />
         </HeaderButton>
@@ -778,6 +832,48 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
           {flat ? <ListTree id="explorer-view-mode-icon" size={14} /> : <List id="explorer-view-mode-icon" size={14} />}
         </HeaderButton>
       </div>
+      {searchOpen ? (
+        <div id="explorer-search" className="flex shrink-0 items-center gap-1 border-b border-zinc-800 px-2 py-1">
+          <Search id="explorer-search-icon" size={12} className="shrink-0 text-zinc-500" />
+          <input
+            id="explorer-search-input"
+            ref={searchInputRef}
+            type="text"
+            value={searchQuery}
+            autoComplete="off"
+            spellCheck={false}
+            placeholder="Filter files"
+            aria-label="Filter files"
+            onChange={(event) => setSearchQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key !== "Escape") return;
+              event.preventDefault();
+              event.stopPropagation();
+              if (searchQuery) {
+                setSearchQuery("");
+                return;
+              }
+              setSearchOpen(false);
+            }}
+            className="h-6 min-w-0 flex-1 bg-transparent text-[11px] text-zinc-200 outline-none select-text placeholder:text-zinc-600"
+          />
+          {searchQuery ? (
+            <button
+              id="explorer-search-clear"
+              type="button"
+              title="Clear search"
+              aria-label="Clear search"
+              onClick={() => {
+                setSearchQuery("");
+                searchInputRef.current?.focus();
+              }}
+              className="flex size-5 shrink-0 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
+            >
+              <X id="explorer-search-clear-icon" size={12} />
+            </button>
+          ) : null}
+        </div>
+      ) : null}
       {copying ? (
         <p id="explorer-copying" className="px-3 py-1 text-xs text-zinc-500">
           Copying…
@@ -818,15 +914,19 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
           <p id="explorer-loading" className="px-3 py-2 text-xs text-zinc-500">
             Loading…
           </p>
+        ) : searching && rows.length === 0 ? (
+          <p id="explorer-search-empty" className="px-3 py-2 text-xs text-zinc-500">
+            {!changedOnly && !flatReady && flatFiles === null ? "Indexing…" : `No files match “${searchNeedle}”.`}
+          </p>
         ) : rows.length === 0 && (changedOnly || flat) ? (
           <p id="explorer-empty" className="px-3 py-2 text-xs text-zinc-500">
             {changedOnly ? "No changed files" : "No files"}
           </p>
-        ) : flat ? (
+        ) : searching || flat ? (
           <>
             {draftRow("", 0)}
             {virtual && windowStart > 0 ? <div id="explorer-flat-pad-top" style={{ height: `calc(var(--explorer-row-height) * ${windowStart})` }} /> : null}
-            {shownRows.map((row) => renderNode(row.entry, 0, true))}
+            {shownRows.map((row) => renderNode(row.entry, flat ? 0 : row.depth, flat, false))}
             {virtual && windowEnd < rows.length ? <div id="explorer-flat-pad-bottom" style={{ height: `calc(var(--explorer-row-height) * ${rows.length - windowEnd})` }} /> : null}
             {listNote}
           </>

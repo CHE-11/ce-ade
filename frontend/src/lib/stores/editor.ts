@@ -21,7 +21,7 @@ export type DiffTab = TabBase & {
 export type GraphTab = TabBase & { kind: "graph"; repo: string };
 export type PrsTab = TabBase & { kind: "prs"; repo: string; focus: number | null; nonce: number };
 export type StashTab = TabBase & { kind: "stash"; repo: string; stashId: string; label: string; path: string | null };
-export type SettingsSection = "app" | "appearance" | "editor" | "agents" | "mcp" | "git" | "browser" | "runner";
+export type SettingsSection = "app" | "appearance" | "editor" | "chat" | "aichat" | "agents" | "mcp" | "git" | "browser" | "runner";
 export type SettingsEditorTab = TabBase & { kind: "settings"; section: SettingsSection };
 export type DocsSection = "home";
 export type DocsEditorTab = TabBase & { kind: "docs"; section: DocsSection };
@@ -452,7 +452,7 @@ function isSavedTab(value: unknown): value is TabDraft {
     case "stash":
       return typeof tab.repo === "string" && typeof tab.stashId === "string";
     case "settings":
-      return tab.section === "app" || tab.section === "appearance" || tab.section === "editor" || tab.section === "agents" || tab.section === "mcp" || tab.section === "git" || tab.section === "browser" || tab.section === "runner";
+      return tab.section === "app" || tab.section === "appearance" || tab.section === "editor" || tab.section === "chat" || tab.section === "aichat" || tab.section === "agents" || tab.section === "mcp" || tab.section === "git" || tab.section === "browser" || tab.section === "runner";
     case "docs":
     case "shortcuts":
       return true;

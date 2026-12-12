@@ -276,6 +276,8 @@ fn route(raw: &str, app: &AppHandle, token: &str) -> (u16, String) {
                             "dependsOrder": task.depends_order,
                             "isBackground": task.is_background,
                             "readyPattern": task.ready_pattern,
+                            "mcpServer": task.mcp_server,
+                            "ready": crate::tasks::is_ready(&project, &task.name),
                             "running": run.is_some_and(|run| run.running),
                             "exitCode": run.and_then(|run| run.exit_code),
                             "error": run.and_then(|run| run.error.clone()),
@@ -311,7 +313,9 @@ fn action(app: &AppHandle, project: &str, posted: &Option<Value>, run: bool) -> 
         return (400, r#"{"error":"name is required"}"#.into());
     };
     let result = if run {
-        crate::tasks::run(app.clone(), project, name)
+        crate::tasks::run(app.clone(), project, name).map(|()| {
+            crate::tasks::wait_for_agent(project, name, std::time::Duration::from_secs(180));
+        })
     } else {
         crate::tasks::stop(project, name)
     };
@@ -319,14 +323,16 @@ fn action(app: &AppHandle, project: &str, posted: &Option<Value>, run: bool) -> 
         Ok(()) => {
             let snapshot = crate::tasks::snapshots(project)
                 .into_iter()
-                .find(|run| run.name == name);
+                .find(|run| run.name.eq_ignore_ascii_case(name));
             (
                 200,
                 json!({
                     "name": name,
                     "running": snapshot.as_ref().is_some_and(|run| run.running),
+                    "ready": crate::tasks::is_ready(project, name),
                     "exitCode": snapshot.as_ref().and_then(|run| run.exit_code),
                     "error": snapshot.as_ref().and_then(|run| run.error.clone()),
+                    "log": crate::tasks::log_lines(project, name).into_iter().rev().take(20).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>(),
                 })
                 .to_string(),
             )

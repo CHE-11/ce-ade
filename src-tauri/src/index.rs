@@ -437,8 +437,36 @@ fn score_paths(paths: &[String], pattern: &Pattern, recent: &[String]) -> Vec<(u
     score_path_strs(paths.iter().map(|path| path.as_str()), pattern, recent)
 }
 
-fn score_path_refs(paths: &[&String], pattern: &Pattern, recent: &[String]) -> Vec<(u32, usize)> {
-    score_path_strs(paths.iter().map(|path| path.as_str()), pattern, recent)
+fn score_mention_paths(paths: &[String], query: &str, recent: &[String]) -> Vec<(u32, usize)> {
+    score_mention_strs(paths.iter().map(|path| path.as_str()), query, recent)
+}
+
+fn score_mention_refs(paths: &[&String], query: &str, recent: &[String]) -> Vec<(u32, usize)> {
+    score_mention_strs(paths.iter().map(|path| path.as_str()), query, recent)
+}
+
+fn score_mention_strs<'a>(
+    paths: impl Iterator<Item = &'a str>,
+    query: &str,
+    recent: &[String],
+) -> Vec<(u32, usize)> {
+    let prepared = crate::mention_match::PreparedQuery::new(query);
+    let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
+    let mut buffer = Vec::new();
+    let mut scored = Vec::new();
+    for (index, path) in paths.enumerate() {
+        let Some(score) = prepared.score(path, &mut matcher, &mut buffer) else {
+            continue;
+        };
+        let recent_bonus = recent
+            .iter()
+            .position(|item| item.eq_ignore_ascii_case(path))
+            .map(|rank| 180u32.saturating_sub(rank as u32 * 6))
+            .unwrap_or(0);
+        let depth_penalty = path.bytes().filter(|byte| *byte == b'/').count() as u32 * 16;
+        scored.push((score.saturating_add(recent_bonus).saturating_sub(depth_penalty), index));
+    }
+    scored
 }
 
 fn score_path_strs<'a>(
@@ -613,7 +641,14 @@ fn mention_hits(
     recent: &[String],
 ) -> Vec<MentionHit> {
     let limit = limit.clamp(1, 500);
+    let replaced;
     let query = query.trim();
+    let query = if query.contains('\\') {
+        replaced = query.replace('\\', "/");
+        replaced.as_str()
+    } else {
+        query
+    };
     // `@Explorer/con` scopes to folders named Explorer, then matches `con` inside them.
     if let Some((folder_query, name_query)) = path_mention_parts(query) {
         return path_mention_hits(
@@ -635,10 +670,9 @@ fn mention_hits(
         };
     }
 
-    let pattern = Pattern::parse(query, CaseMatching::Smart, Normalization::Smart);
     let mut ranked = Vec::new();
     if kind != MentionKind::Folders {
-        for (score, index) in score_paths(files, &pattern, recent) {
+        for (score, index) in score_mention_paths(files, query, recent) {
             ranked.push(Ranked {
                 score,
                 path: &files[index],
@@ -647,7 +681,7 @@ fn mention_hits(
         }
     }
     if kind != MentionKind::Files {
-        for (score, index) in score_paths(folders, &pattern, recent) {
+        for (score, index) in score_mention_paths(folders, query, recent) {
             ranked.push(Ranked {
                 score: score.saturating_add(folder_recent_bonus(&folders[index], recent)),
                 path: &folders[index],
@@ -655,7 +689,7 @@ fn mention_hits(
             });
         }
     }
-    finish_mention_hits(ranked, limit, &pattern)
+    finish_mention_hits(ranked, limit, query)
 }
 
 /// `@Folder/name` when the query has a `/` and a non-empty folder side.
@@ -682,14 +716,11 @@ fn path_mention_hits<'a>(
     let roots = resolve_mention_folders(folders, folder_query);
     if roots.is_empty() {
         // Fall back to a normal fuzzy search on the whole query so a mistyped folder still lists something.
-        let pattern = Pattern::parse(
-            &format!("{folder_query}/{name_query}").trim_end_matches('/'),
-            CaseMatching::Smart,
-            Normalization::Smart,
-        );
+        let combined = format!("{folder_query}/{name_query}");
+        let combined = combined.trim_end_matches('/');
         let mut ranked = Vec::new();
         if kind != MentionKind::Folders {
-            for (score, index) in score_paths(files, &pattern, recent) {
+            for (score, index) in score_mention_paths(files, combined, recent) {
                 ranked.push(Ranked {
                     score,
                     path: &files[index],
@@ -698,7 +729,7 @@ fn path_mention_hits<'a>(
             }
         }
         if kind != MentionKind::Files {
-            for (score, index) in score_paths(folders, &pattern, recent) {
+            for (score, index) in score_mention_paths(folders, combined, recent) {
                 ranked.push(Ranked {
                     score: score.saturating_add(folder_recent_bonus(&folders[index], recent)),
                     path: &folders[index],
@@ -706,7 +737,7 @@ fn path_mention_hits<'a>(
                 });
             }
         }
-        return finish_mention_hits(ranked, limit, &pattern);
+        return finish_mention_hits(ranked, limit, combined);
     }
 
     let scoped_files: Vec<&String> = if kind == MentionKind::Folders {
@@ -743,10 +774,9 @@ fn path_mention_hits<'a>(
         return empty_path_mentions(&scoped_files, &scoped_folders, &roots, recent, limit);
     }
 
-    let pattern = Pattern::parse(name_query, CaseMatching::Smart, Normalization::Smart);
     let mut ranked = Vec::new();
     if kind != MentionKind::Folders {
-        for (score, index) in score_path_refs(&scoped_files, &pattern, recent) {
+        for (score, index) in score_mention_refs(&scoped_files, name_query, recent) {
             ranked.push(Ranked {
                 score,
                 path: scoped_files[index],
@@ -755,7 +785,7 @@ fn path_mention_hits<'a>(
         }
     }
     if kind != MentionKind::Files {
-        for (score, index) in score_path_refs(&scoped_folders, &pattern, recent) {
+        for (score, index) in score_mention_refs(&scoped_folders, name_query, recent) {
             ranked.push(Ranked {
                 score: score.saturating_add(folder_recent_bonus(scoped_folders[index], recent)),
                 path: scoped_folders[index],
@@ -763,7 +793,7 @@ fn path_mention_hits<'a>(
             });
         }
     }
-    finish_mention_hits(ranked, limit, &pattern)
+    finish_mention_hits(ranked, limit, name_query)
 }
 
 /// Folders that match `@Folder/` — exact path, path ending in that suffix, or a fuzzy hit.
@@ -793,8 +823,7 @@ fn resolve_mention_folders<'a>(folders: &'a [String], folder_query: &str) -> Vec
         return suffixed;
     }
 
-    let pattern = Pattern::parse(needle, CaseMatching::Smart, Normalization::Smart);
-    let mut scored = score_paths(folders, &pattern, &[]);
+    let mut scored = score_mention_paths(folders, needle, &[]);
     scored.sort_unstable_by(|left, right| {
         right
             .0
@@ -803,7 +832,7 @@ fn resolve_mention_folders<'a>(folders: &'a [String], folder_query: &str) -> Vec
     });
     scored
         .into_iter()
-        .take(3)
+        .take(5)
         .map(|(_, index)| folders[index].as_str())
         .collect()
 }
@@ -882,11 +911,7 @@ fn immediate_child(path: &str, folder: &str) -> bool {
     path_inside(path, folder) && !path[folder.len() + 1..].contains('/')
 }
 
-fn finish_mention_hits(
-    mut ranked: Vec<Ranked<'_>>,
-    limit: usize,
-    pattern: &Pattern,
-) -> Vec<MentionHit> {
+fn finish_mention_hits(mut ranked: Vec<Ranked<'_>>, limit: usize, query: &str) -> Vec<MentionHit> {
     ranked.sort_unstable_by(|left, right| {
         right
             .score
@@ -895,12 +920,10 @@ fn finish_mention_hits(
             .then_with(|| right.folder.cmp(&left.folder))
     });
     ranked.truncate(limit);
-    let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
-    let mut buffer = Vec::new();
     ranked
         .into_iter()
         .map(|hit| MentionHit {
-            indices: match_indices(pattern, &mut matcher, &mut buffer, hit.path),
+            indices: crate::mention_match::match_indices(hit.path, query),
             path: hit.path.to_string(),
             score: hit.score,
             folder: hit.folder,
@@ -1685,6 +1708,76 @@ mod tests {
                 .all(|hit| hit.path == "src/components"
                     || path_inside(&hit.path, "src/components")),
             "{listing:?}"
+        );
+    }
+
+    #[test]
+    fn mentions_match_camel_case_against_dotted_names() {
+        let files = vec![
+            "src/pages/Bookmarks.page.tsx".to_string(),
+            "src/pages/History.page.tsx".to_string(),
+            "src/pages/Bookmarks.tsx".to_string(),
+            "src/components/AgentComposer.tsx".to_string(),
+            "src/bookmark-page-list.ts".to_string(),
+            "docs/guide.md".to_string(),
+        ];
+        let folders = folders_of(&files);
+
+        let camel = mention_hits(&files, &folders, "bookmarksPage", MentionKind::All, 12, &[]);
+        assert_eq!(
+            camel.first().map(|hit| hit.path.as_str()),
+            Some("src/pages/Bookmarks.page.tsx"),
+            "{camel:?}"
+        );
+        assert!(
+            camel
+                .iter()
+                .any(|hit| hit.path == "src/pages/Bookmarks.page.tsx"),
+            "{camel:?}"
+        );
+
+        let compact = mention_hits(&files, &folders, "bookmarkspage", MentionKind::All, 12, &[]);
+        assert!(
+            compact
+                .iter()
+                .any(|hit| hit.path == "src/pages/Bookmarks.page.tsx"),
+            "{compact:?}"
+        );
+
+        let dotted = mention_hits(&files, &folders, "bookmarks.page", MentionKind::All, 12, &[]);
+        assert_eq!(
+            dotted.first().map(|hit| hit.path.as_str()),
+            Some("src/pages/Bookmarks.page.tsx"),
+            "{dotted:?}"
+        );
+
+        let kebab = mention_hits(&files, &folders, "bookmarkPage", MentionKind::All, 12, &[]);
+        assert!(
+            kebab
+                .iter()
+                .any(|hit| hit.path == "src/bookmark-page-list.ts"),
+            "{kebab:?}"
+        );
+
+        let nested = mention_hits(
+            &files,
+            &folders,
+            "pages/bookmarksPage",
+            MentionKind::All,
+            8,
+            &[],
+        );
+        assert_eq!(
+            nested.first().map(|hit| hit.path.as_str()),
+            Some("src/pages/Bookmarks.page.tsx"),
+            "{nested:?}"
+        );
+
+        let composer = mention_hits(&files, &folders, "agentComp", MentionKind::All, 8, &[]);
+        assert_eq!(
+            composer.first().map(|hit| hit.path.as_str()),
+            Some("src/components/AgentComposer.tsx"),
+            "{composer:?}"
         );
     }
 

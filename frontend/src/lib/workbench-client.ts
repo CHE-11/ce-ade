@@ -237,6 +237,10 @@ export function runTask(project: string, name: string) {
   return invoke<void>("task_run", { project, name });
 }
 
+export function noteTask(project: string, name: string, running: boolean) {
+  return invoke<void>("task_note", { project, name, running });
+}
+
 export function stopTask(project: string, name: string) {
   return invoke<void>("task_stop", { project, name });
 }

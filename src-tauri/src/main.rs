@@ -6,5 +6,9 @@ fn main() {
         ce_ade_lib::serve_browser_mcp();
         return;
     }
+    if std::env::args().any(|arg| arg == ce_ade_lib::COMPUTER_MCP_FLAG) {
+        ce_ade_lib::serve_computer_mcp();
+        return;
+    }
     ce_ade_lib::run()
 }

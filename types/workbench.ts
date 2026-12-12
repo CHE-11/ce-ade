@@ -192,6 +192,8 @@ export interface ProjectTask {
   isBackground: boolean;
   /** A background task counts as ready once its output matches this pattern. */
   readyPattern: string;
+  /** MCP server this task starts. Empty when the task does not name one. */
+  mcpServer: string;
   presentation: TaskPresentation;
 }
 

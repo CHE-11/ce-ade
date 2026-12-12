@@ -137,6 +137,182 @@ export function flatFileRows(files: readonly string[]): ExplorerRow[] {
   }));
 }
 
+export type ExplorerSearchItem = {
+  path: string;
+  name: string;
+  kind: "file" | "folder";
+};
+
+function compactText(value: string) {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, "");
+}
+
+function subsequenceScore(haystack: string, needle: string) {
+  if (!needle) return 1;
+  let index = 0;
+  let score = 0;
+  let streak = 0;
+  for (const char of needle) {
+    const found = haystack.indexOf(char, index);
+    if (found < 0) return 0;
+    streak = found === index ? streak + 1 : 0;
+    score += 1 + streak;
+    index = found + 1;
+  }
+  return score;
+}
+
+function withinOneEdit(left: string, right: string) {
+  if (left === right) return true;
+  if (Math.abs(left.length - right.length) > 1) return false;
+  let i = 0;
+  let j = 0;
+  let edits = 0;
+  while (i < left.length && j < right.length) {
+    if (left[i] === right[j]) {
+      i += 1;
+      j += 1;
+      continue;
+    }
+    edits += 1;
+    if (edits > 1) return false;
+    if (left.length > right.length) i += 1;
+    else if (right.length > left.length) j += 1;
+    else {
+      i += 1;
+      j += 1;
+    }
+  }
+  if (i < left.length || j < right.length) edits += 1;
+  return edits <= 1;
+}
+
+function typoHit(haystack: string, token: string) {
+  if (token.length < 3) return false;
+  const parts = haystack.split(/[^a-z0-9]+/).filter(Boolean);
+  if (parts.some((part) => withinOneEdit(part, token))) return true;
+  return withinOneEdit(haystack, token);
+}
+
+function tokenScore(path: string, name: string, token: string) {
+  const pathLower = path.toLowerCase();
+  const nameLower = name.toLowerCase();
+  const tokenLower = token.toLowerCase();
+  if (!tokenLower) return 1;
+  if (nameLower === tokenLower) return 120;
+  if (nameLower.startsWith(tokenLower)) return 100;
+  if (nameLower.includes(tokenLower)) return 88;
+  if (pathLower.includes(tokenLower)) return 76;
+  const compactName = compactText(nameLower);
+  const compactPath = compactText(pathLower);
+  const compactToken = compactText(tokenLower);
+  if (compactToken) {
+    if (compactName.includes(compactToken)) return 70;
+    if (compactPath.includes(compactToken)) return 62;
+  }
+  if (tokenLower.length < 2) return 0;
+  const nameSub = subsequenceScore(nameLower, tokenLower);
+  if (nameSub > 0) return 36 + Math.min(24, nameSub);
+  const compactSub = compactToken ? subsequenceScore(compactName, compactToken) : 0;
+  if (compactSub > 0) return 32 + Math.min(20, compactSub);
+  const pathSub = subsequenceScore(pathLower, tokenLower);
+  if (pathSub > 0) return 20 + Math.min(16, pathSub);
+  if (typoHit(nameLower, tokenLower) || typoHit(pathLower, tokenLower)) return 16;
+  return 0;
+}
+
+/** Loose file match: substrings, compact names, subsequences, and one-character typos. Higher is better. */
+export function explorerSearchScore(path: string, name: string, query: string) {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return 1;
+  const whole = tokenScore(path, name, needle);
+  const tokens = needle.split(/[\s/\\]+/).filter(Boolean);
+  if (tokens.length <= 1) return whole;
+  let total = 0;
+  for (const token of tokens) {
+    const score = tokenScore(path, name, token);
+    if (score <= 0) return whole;
+    total += score;
+  }
+  return Math.max(whole, total);
+}
+
+function insideMatchedFolder(path: string, matchedFolders: ReadonlySet<string>) {
+  for (const parent of parentFolders(path)) {
+    if (matchedFolders.has(parent)) return true;
+  }
+  return false;
+}
+
+/** Filter explorer items with a wide match, keeping parent folders in tree view. */
+export function explorerSearchRows(items: readonly ExplorerSearchItem[], query: string, flat: boolean): ExplorerRow[] {
+  const needle = query.trim();
+  if (!needle) return [];
+  const scores = new Map<string, number>();
+  const matchedFolders = new Set<string>();
+  const byPath = new Map(items.map((item) => [item.path, item]));
+  for (const item of items) {
+    const score = explorerSearchScore(item.path, item.name, needle);
+    if (score <= 0) continue;
+    scores.set(item.path, score);
+    if (item.kind === "folder") matchedFolders.add(item.path);
+  }
+  const keep = new Set<string>();
+  const include = (path: string) => {
+    keep.add(path);
+    for (const parent of parentFolders(path)) keep.add(parent);
+  };
+  for (const item of items) {
+    if (scores.has(item.path) || insideMatchedFolder(item.path, matchedFolders)) include(item.path);
+  }
+  if (flat) {
+    return items
+      .filter((item) => item.kind === "file" && keep.has(item.path))
+      .sort((left, right) => (scores.get(right.path) ?? 0) - (scores.get(left.path) ?? 0) || comparePath(left.path, right.path))
+      .map((item) => ({
+        entry: { name: item.name, relativePath: item.path, kind: "file" as const },
+        depth: 0,
+      }));
+  }
+  for (const path of [...keep]) {
+    for (const parent of parentFolders(path)) {
+      if (!byPath.has(parent)) byPath.set(parent, { path: parent, name: fileName(parent), kind: "folder" });
+      keep.add(parent);
+    }
+    if (!byPath.has(path)) {
+      const kind = matchedFolders.has(path) || [...keep].some((other) => other.startsWith(`${path}/`)) ? "folder" : "file";
+      byPath.set(path, { path, name: fileName(path), kind });
+    }
+  }
+  const children = new Map<string, ExplorerSearchItem[]>();
+  for (const path of keep) {
+    const item = byPath.get(path);
+    if (!item) continue;
+    const parent = dirName(path);
+    const list = children.get(parent) ?? [];
+    list.push(item);
+    children.set(parent, list);
+  }
+  for (const list of children.values()) {
+    list.sort((left, right) => {
+      if (left.kind !== right.kind) return left.kind === "folder" ? -1 : 1;
+      return comparePath(left.name, right.name);
+    });
+  }
+  const rows: ExplorerRow[] = [];
+  const walk = (dir: string, depth: number) => {
+    for (const item of children.get(dir) ?? []) {
+      rows.push({
+        entry: { name: item.name, relativePath: item.path, kind: item.kind },
+        depth,
+      });
+      if (item.kind === "folder") walk(item.path, depth + 1);
+    }
+  };
+  walk("", 0);
+  return rows;
+}
+
 export function explorerRowHeight() {
   if (typeof document === "undefined") return 22;
   const raw = getComputedStyle(document.documentElement).getPropertyValue("--explorer-row-height");

@@ -3,6 +3,7 @@ import { cn } from "../../lib/cn";
 import { useLayout, type SideId } from "../../lib/stores/layout";
 import { useProjects } from "../../lib/stores/projects";
 import type { GitUi, Workspace } from "../../lib/use-git-ui";
+import { AiChatPanel } from "../AiChat/AiChatPanel";
 import { ACPXTestPanel } from "../Agent/ACPXTestPanel";
 import { AgentHistoryPanel } from "../Agent/AgentHistoryPanel";
 import { ChatStatsPanel } from "../Agent/ChatStatsPanel";
@@ -69,6 +70,11 @@ export const SidePanel = memo(function SidePanel({ side, project, projectName, a
       {order.includes("skills") ? (
         <div id={side === "left" ? "side-view-skills" : "side-view-skills-right"} className={cn("min-h-0 flex-1 flex-col", view === "skills" ? "flex" : "hidden")}>
           <SkillsPanel project={allProjects ? null : project} />
+        </div>
+      ) : null}
+      {order.includes("aichat") ? (
+        <div id={side === "left" ? "side-view-aichat" : "side-view-aichat-right"} className={cn("min-h-0 flex-1 flex-col", view === "aichat" ? "flex" : "hidden")}>
+          <AiChatPanel project={allProjects ? null : project} visible={view === "aichat"} instance={side} onOpenSettings={() => ui.openSettings("aichat")} />
         </div>
       ) : null}
       {order.includes("history") ? (

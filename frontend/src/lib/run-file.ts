@@ -21,8 +21,8 @@ function notice(text: string) {
 
 function revealTerminal(project: string, key: string) {
   const layout = useLayout.getState();
-  if (!layout.bottomOpen || layout.bottomTab !== "terminal" || layout.zen) {
-    layout.update({ bottomOpen: true, bottomTab: "terminal", zen: false });
+  if (!layout.bottomOpen || layout.bottomTab !== "terminal" || layout.bottomCollapsed || layout.zen) {
+    layout.update({ bottomOpen: true, bottomTab: "terminal", bottomCollapsed: false, zen: false });
   }
   useTerminals.getState().activate(project, key);
 }

@@ -2,7 +2,7 @@ import { AGENT_ALERT_EVENTS } from "../../lib/agent-alerts";
 import { SECURITY_RULES } from "../../lib/agent-security";
 import { COLOR_MODE_OPTIONS, THEMES } from "../../lib/appearance";
 
-export type SettingsTabId = "app" | "appearance" | "editor" | "runner" | "agents" | "mcp" | "git" | "browser";
+export type SettingsTabId = "app" | "appearance" | "editor" | "runner" | "chat" | "aichat" | "agents" | "mcp" | "git" | "browser";
 
 /** A row search can show or hide without hiding the whole section. */
 export type SettingsControl = {
@@ -82,16 +82,10 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
       ] },
       { id: "appearance-settings-editor", label: "Editor", keywords: "font minimap word wrap" },
       {
-        id: "appearance-settings-projects",
-        label: "Projects",
-        keywords: "tree list sidebar",
-        controls: [metric("projects-row-height", "Row height"), metric("projects-padding", "Padding"), metric("projects-text-size", "Text size", "font")],
-      },
-      {
-        id: "appearance-settings-explorer",
-        label: "File Explorer",
-        keywords: "sidebar files context menu",
-        controls: [metric("explorer-row-height", "Row height"), metric("explorer-padding", "Padding"), metric("explorer-text-size", "Text size", "font")],
+        id: "appearance-settings-projects-explorer",
+        label: "Projects and File Explorer",
+        keywords: "projects tree list sidebar files explorer context menu",
+        controls: [metric("tree-row-height", "Row height"), metric("tree-padding", "Padding"), metric("tree-text-size", "Text size", "font")],
       },
       {
         id: "appearance-settings-search",
@@ -194,6 +188,65 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
     ],
   },
   {
+    id: "chat",
+    label: "Chat",
+    keywords: "composer send enter ctrl submit list bullet numbered spell",
+    preambleIds: ["chat-settings-intro"],
+    sections: [
+      {
+        id: "chat-settings-sending",
+        label: "Sending",
+        keywords: "enter ctrl submit shortcut newline",
+        controls: [
+          { id: "chat-settings-send-key-enter", label: "Enter to submit", keywords: "enter shift" },
+          { id: "chat-settings-send-key-ctrl-enter", label: "Ctrl + Enter to submit", keywords: "ctrl cmd control enter" },
+        ],
+      },
+      {
+        id: "chat-settings-composer",
+        label: "Composer",
+        keywords: "list bullet numbered checklist spell check",
+        controls: [
+          { id: "chat-settings-auto-lists-label", label: "Automatically create and continue lists", keywords: "bullet numbered checklist indent" },
+          { id: "chat-settings-spell-check-label", label: "Check spelling in the chat input", keywords: "spellcheck spelling" },
+        ],
+      },
+      { id: "chat-settings-appearance-link", label: "Appearance", keywords: "text size line spacing column width" },
+    ],
+  },
+  {
+    id: "aichat",
+    label: "AI Chat",
+    keywords: "gateway vercel openrouter cloudflare requesty litellm key read only",
+    preambleIds: ["ai-chat-settings-intro"],
+    sections: [
+      {
+        id: "ai-chat-settings-provider",
+        label: "Provider",
+        keywords: "vercel openrouter cloudflare requesty litellm",
+        controls: [
+          { id: "ai-chat-settings-provider-vercel", label: "Vercel AI Gateway", keywords: "vercel gateway" },
+          { id: "ai-chat-settings-provider-openrouter", label: "OpenRouter", keywords: "openrouter" },
+          { id: "ai-chat-settings-provider-cloudflare", label: "Cloudflare AI Gateway", keywords: "cloudflare account" },
+          { id: "ai-chat-settings-provider-requesty", label: "Requesty", keywords: "requesty eu" },
+          { id: "ai-chat-settings-provider-litellm", label: "LiteLLM", keywords: "litellm proxy url" },
+        ],
+      },
+      { id: "ai-chat-settings-key-vercel", label: "API keys", keywords: "credential manager token key" },
+      {
+        id: "ai-chat-settings-alerts",
+        label: "Alerts",
+        keywords: "sound notification background",
+        controls: [
+          { id: "ai-chat-settings-alerts-background-label", label: "Only alert in the background", keywords: "notification window" },
+          { id: "ai-chat-settings-alert-done", label: "Done", keywords: "sound notify" },
+          { id: "ai-chat-settings-alert-failure", label: "Failed", keywords: "sound notify" },
+          { id: "ai-chat-settings-alert-cancelled", label: "Cancelled", keywords: "sound notify" },
+        ],
+      },
+    ],
+  },
+  {
     id: "agents",
     label: "Agents",
     keywords: "acpx ai assistant",
@@ -232,7 +285,8 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
         label: "Security",
         keywords: "permission policy",
         controls: [
-          { id: "agent-settings-permission-block", label: "Default permission mode", keywords: "ask for edits allow all read only custom policy approve deny" },
+          { id: "agent-settings-permission-block", label: "Default permission mode", keywords: "read project ask edit anywhere full access custom policy approve deny" },
+          { id: "agent-settings-computer-use-label", label: "Allow agent computer use", keywords: "desktop screenshot click drag mouse keyboard launch program" },
           { id: "agent-settings-security-ask", label: "Always ask", keywords: "deny tool command allow retry", revealedBy: "ask", outline: true },
           ...SECURITY_RULES.map((rule) => ({
             id: `agent-settings-security-rule-${rule.id}`,
@@ -252,6 +306,7 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
     preambleIds: ["mcp-settings-intro"],
     sections: [
       { id: "mcp-settings-servers", label: "Servers", keywords: "stdio http sse command url headers environment" },
+      { id: "mcp-settings-discover", label: "Find servers", keywords: "detect scan discover cursor claude vscode codex gemini" },
       { id: "mcp-settings-import", label: "Import", keywords: "json mcp.json paste" },
     ],
   },

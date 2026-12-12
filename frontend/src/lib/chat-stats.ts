@@ -214,6 +214,10 @@ export function sourcesFromTurn(context: AgentContext[], media: AgentAttachment[
       sources.push({ kind: "context", label: item.page.name || item.page.title || item.page.url, url: item.page.url, count: 1 });
       continue;
     }
+    if (item.chat) {
+      sources.push({ kind: "context", label: item.chat.title.trim() || item.chat.session, count: 1 });
+      continue;
+    }
     const path = item.folder ? `${item.path.replace(/\/+$/, "")}/` : item.path;
     const range = item.startLine ? `:${item.startLine}${item.endLine && item.endLine !== item.startLine ? `-${item.endLine}` : ""}` : "";
     sources.push({ kind: "context", label: `${path}${range}`, path: item.folder ? undefined : item.path, line: item.startLine ?? undefined, count: 1 });

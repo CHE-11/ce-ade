@@ -63,8 +63,9 @@ import {
 } from "./editors";
 import { publishToolbarLabels, readToolbarLabels } from "../components/Toolbar/toolbar-labels";
 import { publishTreeStyle, readTreeStyle, type TreeStyle } from "./tree-style";
-import { publishExplorerMetrics, explorerMetricsFromSettings } from "./explorer-metrics";
-import { publishProjectsMetrics, projectsMetricsFromSettings } from "./projects-metrics";
+import { publishExplorerMetrics } from "./explorer-metrics";
+import { publishProjectsMetrics } from "./projects-metrics";
+import { asExplorerMetrics, asProjectsMetrics, sharedTreeMetricsFromSettings } from "./tree-metrics";
 import { publishSearchMetrics, searchMetricsFromSettings } from "./search-metrics";
 import { publishChatMetrics, chatMetricsFromSettings } from "./chat-metrics";
 import { publishStatusBarMetrics, statusBarMetricsFromSettings } from "./status-bar-metrics";
@@ -532,8 +533,9 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
         publishAppearance(settings.theme, settings.colorMode);
         setToolbarLabels(publishToolbarLabels(settings.toolbarLabels));
         setTreeStyle(publishTreeStyle(settings));
-        publishProjectsMetrics(projectsMetricsFromSettings(settings));
-        publishExplorerMetrics(explorerMetricsFromSettings(settings));
+        const sharedTree = sharedTreeMetricsFromSettings(settings);
+        publishProjectsMetrics(asProjectsMetrics(sharedTree));
+        publishExplorerMetrics(asExplorerMetrics(sharedTree));
         publishSearchMetrics(searchMetricsFromSettings(settings));
         publishTerminalMetrics(terminalMetricsFromSettings(settings));
         publishStatusBarMetrics(statusBarMetricsFromSettings(settings));

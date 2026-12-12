@@ -1,4 +1,4 @@
-import { Brain, ChevronDown, ChevronRight, CircleCheck, CircleDashed, Clock, Film, Loader2, Pencil, RotateCcw, ShieldAlert, ShieldCheck, TriangleAlert, Undo2 } from "lucide-react";
+import { Brain, ChevronDown, ChevronRight, CircleCheck, CircleDashed, Clock, Film, Loader2, MessageCircle, Pencil, RotateCcw, ShieldAlert, ShieldCheck, TriangleAlert, Undo2 } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { AcpPlanEntry, AgentAttachment } from "../../../../types/agents";
 import { contextMentionToken, mentionSpans } from "../../lib/agent-mentions";
@@ -6,6 +6,7 @@ import { cn } from "../../lib/cn";
 import { fileName } from "../../lib/paths";
 import { TURN_LABELS, useAgents, type SessionState, type TranscriptItem } from "../../lib/stores/agents";
 import { useEditor } from "../../lib/stores/editor";
+import { useSettings } from "../../lib/stores/settings";
 import { Button } from "../Button";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { MentionText } from "./MentionChip";
@@ -78,6 +79,7 @@ function Plan({ id, entries }: { id: string; entries: AcpPlanEntry[] }) {
 /** The conversation for one session. Follows new output while the user is scrolled to the bottom. */
 export const AgentTranscript = memo(function AgentTranscript({ session, project, logs, onRetry, onOpenDiff, scope = "" }: Props) {
   const sid = (id: string) => (scope ? `${scope}-${id}` : id);
+  const permissionMode = useSettings((state) => state.agents.permissionMode);
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
   const [expandedLogs, setExpandedLogs] = useState<Record<string, boolean>>({});
@@ -152,6 +154,19 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
                               title={`${context.page.selector}\n${context.page.url}`}
                             >
                               {context.page.name}
+                            </span>
+                          );
+                        }
+                        if (context.chat) {
+                          return (
+                            <span
+                              id={`${id}-context-${context.id}`}
+                              key={context.id}
+                              className="inline-flex items-center gap-1 rounded bg-zinc-800 px-1.5 py-0.5 text-[10.5px] text-sky-300"
+                              title={`${context.chat.agent} · ${context.chat.session}`}
+                            >
+                              <MessageCircle id={`${id}-context-icon-${context.id}`} size={11} className="shrink-0" />
+                              {context.chat.title.trim() || context.chat.session}
                             </span>
                           );
                         }
@@ -258,7 +273,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
                         {result.message ?? "The agent stopped with an error."}
                       </p>
                       <div id={`${id}-actions`} className="mt-2 flex flex-wrap gap-1.5">
-                        {result.status === "permissionDenied" ? (
+                        {result.status === "permissionDenied" && permissionMode !== "read-project-strict" ? (
                           <Button id={`${id}-allow`} size="xs" variant="primary" onClick={() => onRetry(item.prompt, ALLOW_ALL_POLICY, item.context, item.media)}>
                             <ShieldCheck id={`${id}-allow-icon`} size={12} />
                             Allow and retry

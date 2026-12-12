@@ -4,19 +4,25 @@ mod agent_models;
 mod agent_rules;
 mod agents;
 mod ai;
+mod ai_chat;
 mod all_projects;
 mod app_settings;
 mod batch;
 mod browser;
 mod browser_mcp;
 mod cli;
+mod computer;
+mod computer_mcp;
 mod dev_feedback;
 mod editor;
 mod files;
 mod fs_edit;
 mod git;
 mod index;
+mod mention_match;
 mod lsp;
+mod mcp_discover;
+mod mcp_stdio;
 mod project_ade;
 mod skill_market;
 mod skills;
@@ -35,6 +41,8 @@ use dev_feedback::{dev_feedback_probe, dev_feedback_push};
 
 pub use browser::MCP_FLAG as BROWSER_MCP_FLAG;
 pub use browser_mcp::serve as serve_browser_mcp;
+pub use computer::MCP_FLAG as COMPUTER_MCP_FLAG;
+pub use computer_mcp::serve as serve_computer_mcp;
 
 use batch::CommitRequest;
 use git::{RepoDiff, RepoStatus, TreeNode, refresh_status, repo_diff as read_repo_diff, status_of};
@@ -285,6 +293,98 @@ async fn list_openai_models(
     include: String,
 ) -> Result<Vec<ai::OpenAiModel>, String> {
     ai::list_openai_models(app, key, include).await
+}
+
+#[tauri::command]
+fn ai_chat_status(app: tauri::AppHandle) -> Result<ai_chat::AiChatStatus, String> {
+    ai_chat::status(&app)
+}
+
+#[tauri::command]
+fn save_ai_chat_key(provider: String, key: String) -> Result<(), String> {
+    ai_chat::save_key(&provider, &key)
+}
+
+#[tauri::command]
+fn clear_ai_chat_key(provider: String) -> Result<(), String> {
+    ai_chat::clear_key(&provider)
+}
+
+#[tauri::command]
+async fn ai_chat_models(app: tauri::AppHandle) -> Result<Vec<ai_chat::AiChatModel>, String> {
+    ai_chat::list_models(app).await
+}
+
+#[tauri::command]
+async fn ai_chat_send(
+    app: tauri::AppHandle,
+    request: ai_chat::AiChatSend,
+) -> Result<ai_chat::AiChatTurn, String> {
+    ai_chat::send(app, request).await
+}
+
+#[tauri::command]
+fn ai_chat_cancel(turn_id: String) -> Result<(), String> {
+    ai_chat::cancel(&turn_id)
+}
+
+#[tauri::command]
+async fn ai_chat_list(app: tauri::AppHandle, project: String) -> Result<Vec<ai_chat::AiChatSummary>, String> {
+    tauri::async_runtime::spawn_blocking(move || ai_chat::list(&app, &project))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn ai_chat_load(app: tauri::AppHandle, id: String) -> Result<ai_chat::AiChatConversation, String> {
+    tauri::async_runtime::spawn_blocking(move || ai_chat::load(&app, &id))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn ai_chat_save(
+    app: tauri::AppHandle,
+    conversation: ai_chat::AiChatConversation,
+) -> Result<ai_chat::AiChatConversation, String> {
+    tauri::async_runtime::spawn_blocking(move || ai_chat::save(&app, conversation))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn ai_chat_delete(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || ai_chat::delete(&app, &id))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn ai_chat_rename(
+    app: tauri::AppHandle,
+    id: String,
+    title: String,
+) -> Result<ai_chat::AiChatConversation, String> {
+    tauri::async_runtime::spawn_blocking(move || ai_chat::rename(&app, &id, &title))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn ai_chat_mark_read(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || ai_chat::mark_read(&app, &id))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+fn ai_chat_watch(app: tauri::AppHandle) -> Result<(), String> {
+    ai_chat::watch(app)
+}
+
+#[tauri::command]
+fn ai_chat_unwatch() {
+    ai_chat::unwatch();
 }
 
 #[tauri::command]
@@ -1161,6 +1261,13 @@ async fn lsp_detect(programs: Vec<String>) -> Result<Vec<lsp::LspDetection>, Str
     blocking(move || Ok(lsp::detect(&programs))).await
 }
 
+#[tauri::command]
+async fn discover_mcp_servers(
+    app: tauri::AppHandle,
+) -> Result<mcp_discover::McpDiscovery, String> {
+    blocking(move || mcp_discover::discover(&app)).await
+}
+
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ProjectAdeResponse {
@@ -1310,6 +1417,15 @@ async fn skill_market_install_local(
 #[tauri::command]
 async fn task_run(app: tauri::AppHandle, project: String, name: String) -> Result<(), String> {
     blocking(move || tasks::run(app, &project, &name)).await
+}
+
+#[tauri::command]
+async fn task_note(project: String, name: String, running: bool) -> Result<(), String> {
+    blocking(move || {
+        tasks::note_external(&project, &name, running);
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1842,6 +1958,20 @@ pub fn run() {
             ai_settings,
             save_ai_settings,
             list_openai_models,
+            ai_chat_status,
+            save_ai_chat_key,
+            clear_ai_chat_key,
+            ai_chat_models,
+            ai_chat_send,
+            ai_chat_cancel,
+            ai_chat_list,
+            ai_chat_load,
+            ai_chat_save,
+            ai_chat_delete,
+            ai_chat_rename,
+            ai_chat_mark_read,
+            ai_chat_watch,
+            ai_chat_unwatch,
             list_agent_models,
             agent_advertised_models,
             probe_agent_models,
@@ -1948,6 +2078,7 @@ pub fn run() {
             lsp_stop,
             lsp_stop_project,
             lsp_detect,
+            discover_mcp_servers,
             project_ade,
             skills_list,
             skill_body,
@@ -1958,6 +2089,7 @@ pub fn run() {
             skill_market_install,
             skill_market_install_local,
             task_run,
+            task_note,
             task_stop,
             task_log,
             agent_runtime_status,

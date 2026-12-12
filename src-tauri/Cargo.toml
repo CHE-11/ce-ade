@@ -1,6 +1,6 @@
 [package]
 name = "ce-ade"
-version = "1.0.10"
+version = "1.0.11"
 description = "Agentic development environment"
 authors = ["you"]
 edition = "2024"
@@ -13,6 +13,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+base64 = "0.22"
 drag = "2.1.1"
 encoding_rs = "0.8.44"
 futures = "0.3"
@@ -24,9 +25,10 @@ keyring = { version = "3.6.3", features = ["windows-native"] }
 notify = "9.0.0"
 notify-debouncer-full = "0.8.0"
 nucleo-matcher = "0.3.1"
+png = "0.18"
 portable-pty = "0.9.0"
 regex = "1.13.2"
-reqwest = { version = "0.12", features = ["json"] }
+reqwest = { version = "0.12", features = ["json", "stream"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
