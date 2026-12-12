@@ -179,10 +179,15 @@ function waitForChildren(project: string, names: string[], parentKey: string, pa
 }
 
 /** Opens the terminal for a task's own command. */
-function launchTerminal(project: string, task: ProjectTask, group: string | undefined, key: string) {
+async function launchTerminal(project: string, task: ProjectTask, group: string | undefined, key: string) {
   const owner = projectKey(project);
   const stale = useTerminals.getState().terminals.filter((item) => item.project === owner && item.task === task.name);
   for (const tab of stale) useTerminals.getState().remove(tab.key);
+  await noteTask(project, task.name, true);
+  if (!useTasks.getState().runs[key]?.running) {
+    await noteTask(project, task.name, false);
+    return;
+  }
   const reveal = task.presentation.reveal === "always" || task.presentation.focus;
   const terminalKey = useTerminals.getState().add(project, task.cwd || project, {
     title: task.name,
@@ -197,7 +202,6 @@ function launchTerminal(project: string, task: ProjectTask, group: string | unde
   });
   if (reveal) revealTerminal(project, terminalKey);
   patchRun(key, { terminalKey, ready: task.isBackground && !task.readyPattern });
-  void noteTask(project, task.name, true).catch(() => undefined);
 }
 
 /** Starts a task and its dependencies. Returns whether this call started it. */
@@ -212,7 +216,12 @@ async function startTask(project: string, name: string, group: string | undefine
     runs: { ...state.runs, [key]: runState({ running: true, local: true, generation }) },
   }));
   if (task.dependsOn.length === 0) {
-    launchTerminal(project, task, group, key);
+    try {
+      await launchTerminal(project, task, group, key);
+    } catch (error) {
+      patchRun(key, { running: false, error: String(error) });
+      throw error;
+    }
     return true;
   }
   void runDependencies(project, task, key, generation, group);
@@ -248,7 +257,11 @@ async function runDependencies(project: string, task: ProjectTask, key: string, 
   }
   if (!isCurrent(key, generation)) return;
   if (task.command) {
-    launchTerminal(project, task, childGroup, key);
+    try {
+      await launchTerminal(project, task, childGroup, key);
+    } catch (error) {
+      if (isCurrent(key, generation)) patchRun(key, { running: false, error: String(error) });
+    }
     return;
   }
   patchRun(key, { ready: true });

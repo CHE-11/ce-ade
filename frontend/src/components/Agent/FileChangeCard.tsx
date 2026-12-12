@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Undo2 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { cn } from "../../lib/cn";
 import { diffLines } from "../../lib/line-diff";
@@ -23,6 +23,8 @@ type Props = {
   newText?: string | null;
   /** The transcript no longer has the edit text for this path. */
   missing?: boolean;
+  onKeep: () => void;
+  onCancel: () => void;
 };
 
 function fileChangeView(oldText: string, newText: string) {
@@ -100,7 +102,7 @@ function fileChangeView(oldText: string, newText: string) {
   return { added, removed, lines, hidden };
 }
 
-export function FileChangeCard({ id, path, oldText, newText, missing = false }: Props) {
+export function FileChangeCard({ id, path, oldText, newText, missing = false, onKeep, onCancel }: Props) {
   const [open, setOpen] = useState(false);
   const name = fileName(path);
   const view = useMemo(
@@ -109,15 +111,15 @@ export function FileChangeCard({ id, path, oldText, newText, missing = false }: 
   );
 
   return (
-    <div id={id} className="overflow-hidden rounded-md border border-zinc-800 bg-zinc-950/80">
-      <div id={`${id}-header`} className="flex min-w-0 items-center gap-1 px-1 py-1">
+    <div id={id} className="shrink-0 overflow-hidden rounded-md border border-zinc-800 bg-zinc-950/80">
+      <div id={`${id}-header`} className="flex min-w-0 items-center gap-1 px-1 py-0.5">
         <button
           id={`${id}-toggle`}
           type="button"
           aria-expanded={open}
           aria-label={open ? `Hide diff for ${name}` : `Show diff for ${name}`}
           onClick={() => setOpen((current) => !current)}
-          className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
+          className="flex h-4 w-4 shrink-0 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
         >
           {open ? (
             <ChevronDown id={`${id}-chevron`} size={12} />
@@ -130,15 +132,15 @@ export function FileChangeCard({ id, path, oldText, newText, missing = false }: 
           type="button"
           title={path}
           onClick={() => useEditor.getState().openFile(path)}
-          className="flex min-w-0 flex-1 items-center gap-1.5 rounded px-1 py-0.5 text-left hover:bg-zinc-800/80"
+          className="flex min-w-0 flex-1 items-center gap-1 rounded px-1 py-0.5 text-left hover:bg-zinc-800/80"
         >
-          <FileIcon id={`${id}-icon`} path={path} size={13} />
-          <span id={`${id}-name`} className="min-w-0 truncate font-mono text-[11px] text-zinc-200">
+          <FileIcon id={`${id}-icon`} path={path} size={12} />
+          <span id={`${id}-name`} className="min-w-0 truncate font-mono text-[10px] leading-4 text-zinc-200">
             {name}
           </span>
         </button>
         {view && (view.added > 0 || view.removed > 0) ? (
-          <span id={`${id}-counts`} className="flex shrink-0 items-center gap-1.5 pr-1 font-mono text-[11px] tabular-nums">
+          <span id={`${id}-counts`} className="flex shrink-0 items-center gap-1 pr-1 font-mono text-[10px] leading-4 tabular-nums">
             {view.added > 0 ? (
               <span id={`${id}-added`} className="text-emerald-400">
                 +{view.added}
@@ -151,6 +153,12 @@ export function FileChangeCard({ id, path, oldText, newText, missing = false }: 
             ) : null}
           </span>
         ) : null}
+        <button id={`${id}-keep`} type="button" title="Keep changes" aria-label={`Keep changes to ${name}`} onClick={onKeep} className="flex h-5 shrink-0 items-center gap-1 rounded px-1 text-[10px] text-emerald-300 hover:bg-zinc-800">
+          <Check id={`${id}-keep-icon`} size={11} /> Keep
+        </button>
+        <button id={`${id}-cancel`} type="button" title="Cancel changes" aria-label={`Cancel changes to ${name}`} disabled={missing} onClick={onCancel} className="flex h-5 shrink-0 items-center gap-1 rounded px-1 text-[10px] text-red-300 hover:bg-zinc-800 disabled:opacity-40">
+          <Undo2 id={`${id}-cancel-icon`} size={11} /> Cancel
+        </button>
       </div>
       {open ? (
         <div id={`${id}-body`} className="border-t border-zinc-800">

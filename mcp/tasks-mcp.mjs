@@ -10,7 +10,7 @@ const INSTRUCTIONS = `This project keeps ce-ade settings in a .ce-ade folder at 
 - .ce-ade/tasks.yml: named shell tasks. These tools run, stop, and read them.
 - .ce-ade/mcp.json: MCP servers for this project, as { "mcpServers": { "<name>": { "command", "args", "env" } or { "url", "headers" } } }.
 - .ce-ade/rules.md and .ce-ade/rules/*.md: rules sent ahead of every prompt.
-Use list_tasks, then run_task, instead of starting the same command in a shell. A task such as "Run Dev" or "Run Tauri" starts the project's Tauri dev server. Leave that task running. When .ce-ade/mcp.json points at a local dev MCP, that server is available after the matching task is up. run_task waits for a background or Tauri dev task to become ready.
+Use list_tasks, then run_task, instead of starting the same command in a shell. run_task waits up to 20 seconds for completion or background readiness. A running or starting result is not completion: call task_status with name, runId, and waitSeconds: 20 until it completes, fails, is cancelled, or a concrete blocker prevents further waiting. Read task_log after completion before reporting the outcome. An empty log or null exitCode is not success. If runId changes, report that the original run was replaced. Keep the user informed during long waits. A task such as "Run Dev" starts the development server; leave it running after readiness.
 To add or change a task, edit .ce-ade/tasks.yml yourself. Its keys follow VS Code tasks.json; call tasks_schema for the full reference before writing one. ce-ade reloads the file when it is saved. After editing, call list_tasks: its "warnings" list names keys or dependencies that were ignored, so fix those. The task tool list reaches a new agent session only, so added or renamed tasks can be run from the next session.`;
 
 const SCHEMA = `.ce-ade/tasks.yml is a YAML map. Each key is a task name (up to 40 tasks, names compared without case).
@@ -70,7 +70,7 @@ const tools = [
   {
     name: "run_task",
     description:
-      "Start a task from .ce-ade/tasks.yml in ce-ade. Its dependsOn tasks start first, in parallel or in sequence. A task that is already running is left running. A background or Tauri dev task waits until it is ready, so a local MCP server can come up.",
+      "Start or attach to a named task. Waits up to 20 seconds for exit or background readiness. If still running, keep waiting with task_status using its runId; read task_log for the final output.",
     inputSchema: {
       type: "object",
       properties: { name: { type: "string", description: "Task name from tasks.yml." } },
@@ -88,10 +88,14 @@ const tools = [
   },
   {
     name: "task_status",
-    description: "Running state, exit code, and error for one task, or for every task when name is omitted.",
+    description: "Task state, runId, exit code, and error. With name and waitSeconds, wait for completion or background readiness. Pass runId to detect replacement; a different returned runId belongs to another run. Continue waiting while running or starting, then read task_log.",
     inputSchema: {
       type: "object",
-      properties: { name: { type: "string", description: "Task name. Omit to return every task." } },
+      properties: {
+        name: { type: "string", description: "Task name. Omit to return every task." },
+        runId: { type: "integer", description: "Run identifier returned by run_task." },
+        waitSeconds: { type: "integer", minimum: 0, maximum: 30, description: "Bounded wait, up to 30 seconds." },
+      },
     },
   },
   {
@@ -140,7 +144,13 @@ async function runTool(name, args) {
     return SCHEMA;
   }
   if (name === "list_tasks" || name === "task_status") {
-    const listed = await call(`/tasks?project=${encodeURIComponent(project)}`);
+    const query = new URLSearchParams({ project });
+    if (name === "task_status" && task) {
+      query.set("name", task);
+      query.set("waitSeconds", String(Math.max(0, Math.min(30, Number(args?.waitSeconds) || 0))));
+      if (Number.isSafeInteger(args?.runId)) query.set("runId", String(args.runId));
+    }
+    const listed = await call(`/tasks?${query}`);
     if (name === "task_status" && task) {
       const match = (listed.tasks ?? []).find((item) => item.name === task);
       if (!match) {

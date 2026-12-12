@@ -12,6 +12,7 @@ import { SearchPanel } from "../Search/SearchPanel";
 import { SkillsPanel } from "../Skills/SkillsPanel";
 import { SourceControlPanel } from "../SourceControl/SourceControlPanel";
 import { TasksPanel } from "../Tasks/TasksPanel";
+import { UsagePanel } from "../Workbench/UsagePanel";
 
 type Props = {
   id: string;
@@ -45,6 +46,9 @@ export function ViewTab({ id, tool, project, projectName, workspace, ui, explore
 
   let body = null;
   switch (tool) {
+    case "usage":
+      body = <UsagePanel visible={active} instance={id} />;
+      break;
     case "projects":
       body = <ProjectsTree onAddProject={onAddProject} />;
       break;

@@ -10,6 +10,7 @@ import { useLayout } from "../../lib/stores/layout";
 import { useSettings } from "../../lib/stores/settings";
 import { relativeTo } from "../../lib/paths";
 import { domId, messageOf, normalizePath } from "../../lib/tree";
+import { cancelAgentFileChange } from "../../lib/agent-file-change";
 import { statPath, writeTextFile } from "../../lib/workbench-client";
 import { Button } from "../Button";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "../ContextMenu";
@@ -611,6 +612,7 @@ function ChatBody({
     setFilesOpen(false);
   }
   const fileDiffs = useMemo(() => (project && session ? latestFileDiffs(project, session.items) : new Map()), [project, session]);
+  const changeTarget = session ? { agent: session.agent, session: session.name } : undefined;
   // Streamed output renders at low priority so keystrokes in the composer are never queued behind the transcript.
   const deferredSession = useDeferredValue(session);
   const transcriptSession = deferredSession?.key === session?.key ? deferredSession : session;
@@ -676,7 +678,7 @@ function ChatBody({
             </button>
           </div>
           {filesOpen ? (
-            <div id={sid("agent-changes-list")} className="flex max-h-72 flex-col gap-1 overflow-auto px-2 pb-2">
+            <div id={sid("agent-changes-list")} className="flex max-h-72 flex-col gap-0.5 overflow-auto px-2 pb-2">
               {Object.entries(session.changed)
                 .sort((left, right) => left[1] - right[1])
                 .map(([path], index) => {
@@ -690,6 +692,8 @@ function ChatBody({
                       oldText={pair?.oldText}
                       newText={pair?.newText}
                       missing={missing}
+                      onKeep={() => useAgents.getState().clearChanged(changeTarget, path)}
+                      onCancel={() => void cancelAgentFileChange(project, path, pair?.oldText, changeTarget)}
                     />
                   );
                 })}

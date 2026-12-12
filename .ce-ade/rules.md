@@ -24,3 +24,7 @@ The `ce-ade` MCP server is read-only. After the debug window is up:
 Do not open the Vite URL, use a browser, or run `vite preview` to check the UI. These tools do not click, type, commit, or push. If `app_status` says the app is not running, start `Run Dev` instead of guessing what the window shows.
 
 An agent session keeps the MCP servers it started with. Close it and start another after `.ce-ade/mcp.json` changes.
+
+## Verify changes
+
+After making changes, run the `Typescript Check` task (`pnpm ts:check`) to confirm the TypeScript checks pass.

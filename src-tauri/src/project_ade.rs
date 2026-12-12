@@ -611,7 +611,7 @@ fn agent_task_guidance(project: &str) -> String {
         return String::new();
     }
     let mut text = String::from(
-        "This project keeps named tasks in .ce-ade/tasks.yml. Use the tasks MCP tools to run them: list_tasks, run_task, stop_task, task_status, and task_log. Do not start the same command in a shell.\n",
+        "This project keeps named tasks in .ce-ade/tasks.yml. Use the tasks MCP tools to run them: list_tasks, run_task, stop_task, task_status, and task_log. Do not start the same command in a shell. A tool response may arrive before its task finishes. While a task is running or starting, keep waiting with task_status (name, runId when available, waitSeconds: 20), and keep the user informed. Read task_log after exit. Do not report completion from empty output or a null exit code. Background tasks can remain running once ready. Stop following a run if it is cancelled, replaced, or explicitly left in the background by the user.\n",
     );
     text.push_str("Tasks:\n");
     for task in &files.tasks {

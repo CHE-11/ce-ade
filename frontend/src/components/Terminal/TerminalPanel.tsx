@@ -1,4 +1,4 @@
-import { Columns2, Eraser, Plus, RotateCcw, SquareSplitHorizontal, SquareTerminal, Trash2, X } from "lucide-react";
+import { Columns2, Eraser, Plus, RotateCcw, SquareSplitHorizontal, SquareTerminal, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { cn } from "../../lib/cn";
 import { fileName, projectKey } from "../../lib/paths";
@@ -363,9 +363,9 @@ function TerminalTabRow({
             event.stopPropagation();
             useTerminals.getState().remove(terminal.key);
           }}
-          className="hidden rounded p-0.5 text-zinc-500 group-hover:block hover:bg-zinc-700 hover:text-zinc-100"
+          className="shrink-0 rounded p-0.5 text-zinc-500 hover:bg-zinc-700 hover:text-zinc-100"
         >
-          <X id={domId("terminal-tab-close-icon", terminal.key)} size={11} />
+          <Trash2 id={domId("terminal-tab-close-icon", terminal.key)} size={11} />
         </button>
       </div>
     </li>

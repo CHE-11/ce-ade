@@ -841,20 +841,32 @@ fn kill_tree(pid: u32) {
     }
 }
 
-fn spawn_reader(app: AppHandle, id: u64, alive: Arc<AtomicBool>, mut reader: Box<dyn Read + Send>) {
+fn spawn_reader(app: AppHandle, id: u64, alive: Arc<AtomicBool>, mut reader: Box<dyn Read + Send>, task: Option<(TaskOwner, u64)>) {
     thread::Builder::new()
         .name(format!("terminal-{id}"))
         .spawn(move || {
             let mut buffer = [0u8; 8192];
+            let mut pending = Vec::new();
             loop {
                 if !alive.load(Ordering::SeqCst) {
-                    return;
+                    break;
                 }
                 match reader.read(&mut buffer) {
                     Ok(0) | Err(_) => break,
                     Ok(size) => {
                         if !alive.load(Ordering::SeqCst) {
-                            return;
+                            break;
+                        }
+                        if let Some((owner, generation)) = &task {
+                            pending.extend_from_slice(&buffer[..size]);
+                            while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
+                                let line: Vec<u8> = pending.drain(..=end).collect();
+                                crate::tasks::terminal_line(&app, &owner.project, &owner.name, *generation, String::from_utf8_lossy(&line).trim_end());
+                            }
+                            if pending.len() > 16384 {
+                                crate::tasks::terminal_line(&app, &owner.project, &owner.name, *generation, &String::from_utf8_lossy(&pending));
+                                pending.clear();
+                            }
                         }
                         let _ = app.emit(
                             "terminal-data",
@@ -866,8 +878,15 @@ fn spawn_reader(app: AppHandle, id: u64, alive: Arc<AtomicBool>, mut reader: Box
                     }
                 }
             }
-            if alive.swap(false, Ordering::SeqCst) {
-                let code = exit_code(id);
+            let was_alive = alive.swap(false, Ordering::SeqCst);
+            let code = if was_alive { exit_code(id) } else { None };
+            if let Some((owner, generation)) = &task {
+                if !pending.is_empty() {
+                    crate::tasks::terminal_line(&app, &owner.project, &owner.name, *generation, &String::from_utf8_lossy(&pending));
+                }
+                crate::tasks::terminal_finished(&app, &owner.project, &owner.name, *generation, code);
+            }
+            if was_alive || task.is_some() {
                 let _ = app.emit("terminal-exit", TerminalExit { id, code });
             }
         })
@@ -892,6 +911,12 @@ fn exit_code(id: u64) -> Option<i32> {
 }
 
 /// Opens a shell in `cwd`. `shell` is a program on PATH or a full path; empty uses the platform shell.
+#[derive(serde::Deserialize)]
+pub struct TaskOwner {
+    pub project: String,
+    pub name: String,
+}
+
 pub fn open_session(
     app: AppHandle,
     cwd: &Path,
@@ -900,6 +925,7 @@ pub fn open_session(
     shell: Option<&str>,
     run: Option<&str>,
     env: &[McpPair],
+    task: Option<TaskOwner>,
 ) -> Result<TerminalInfo, String> {
     let cwd = normalize_directory(cwd)?;
     if lock().len() >= MAX_SESSIONS {
@@ -918,25 +944,32 @@ pub fn open_session(
         }
         command.env(name, &pair.value);
     }
-    let system = native_pty_system();
-    let pair = system
-        .openpty(pty_size(rows, cols))
-        .map_err(|error| format!("Could not open a terminal: {error}"))?;
-    let child = pair
-        .slave
-        .spawn_command(command)
-        .map_err(|error| format!("Could not start {shell}: {error}"))?;
-    let reader = pair
-        .master
-        .try_clone_reader()
-        .map_err(|error| format!("Could not open a terminal: {error}"))?;
-    let writer = pair
-        .master
-        .take_writer()
-        .map_err(|error| format!("Could not open a terminal: {error}"))?;
     let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
     let alive = Arc::new(AtomicBool::new(true));
-    spawn_reader(app, id, alive.clone(), reader);
+    let task = if let Some(owner) = task {
+        let generation = crate::tasks::attach_terminal(&owner.project, &owner.name, id)?;
+        Some((owner, generation))
+    } else { None };
+    let opened = (|| {
+        let pair = native_pty_system().openpty(pty_size(rows, cols))
+            .map_err(|error| format!("Could not open a terminal: {error}"))?;
+        let reader = pair.master.try_clone_reader()
+            .map_err(|error| format!("Could not open a terminal: {error}"))?;
+        let writer = pair.master.take_writer()
+            .map_err(|error| format!("Could not open a terminal: {error}"))?;
+        let child = pair.slave.spawn_command(command)
+            .map_err(|error| format!("Could not start {shell}: {error}"))?;
+        Ok::<_, String>((pair, reader, writer, child))
+    })();
+    let (pair, reader, writer, child) = match opened {
+        Ok(opened) => opened,
+        Err(error) => {
+            if let Some((owner, generation)) = &task {
+                crate::tasks::terminal_failed(&app, &owner.project, &owner.name, *generation, error.clone());
+            }
+            return Err(error);
+        }
+    };
     let info = TerminalInfo {
         id,
         cwd: cwd.display().to_string(),
@@ -949,9 +982,15 @@ pub fn open_session(
             writer: Arc::new(Mutex::new(writer)),
             master: Arc::new(Mutex::new(pair.master)),
             child: Arc::new(Mutex::new(child)),
-            alive,
+            alive: alive.clone(),
         },
     );
+    if let Some((owner, generation)) = &task {
+        if !crate::tasks::terminal_is_active(&owner.project, &owner.name, *generation) {
+            close_session(id);
+        }
+    }
+    spawn_reader(app, id, alive, reader, task);
     Ok(info)
 }
 
@@ -979,6 +1018,7 @@ pub fn resize_session(id: u64, rows: u16, cols: u16) -> Result<(), String> {
 }
 
 pub fn close_session(id: u64) {
+    crate::tasks::terminal_closed(id);
     let session = lock().remove(&id);
     if let Some(session) = session {
         shutdown(session);

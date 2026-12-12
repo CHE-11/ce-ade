@@ -320,6 +320,15 @@ export interface TaskOutputEvent {
   line: string;
 }
 
+export interface TaskProgress {
+  name: string;
+  runId: number | null;
+  state: "starting" | "running" | "ready" | "completed" | "failed" | "cancelled" | "unknown";
+  exitCode: number | null;
+  error: string | null;
+  log: string[];
+}
+
 export interface TaskStatusEvent {
   project: string;
   name: string;

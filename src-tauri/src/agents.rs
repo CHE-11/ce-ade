@@ -1983,6 +1983,7 @@ const SKILL_LEADS: &[&str] = &[
 /// Closes a skill group in `skillsPrompt`, so skill text with blank lines is stripped whole.
 const SKILL_GROUP_END: &str = "<!-- end of skills -->";
 const DIRECTIVES: &[&str] = &[
+    "Split this into independent workstreams with clear file ownership. If native subagent tools are available, delegate independent work within the current permissions, track each agent, wait for its result, and integrate and verify the combined changes before finishing. Otherwise do the workstreams sequentially in this session. Do not launch agent CLI processes as a fallback. Keep following running tasks until their exit result or background readiness; an empty log is not completion.",
     "Do not edit files or run commands that change anything. Research the codebase, ask any questions you need, then reply with a concrete implementation plan: the files to change, the steps, and the risks. Stop after the plan.",
     "Answer from the codebase. Read and search only. Do not edit files, do not run commands that change anything, and do not write a patch unless asked.",
     "Debug this. State a few hypotheses, add the smallest logging or checks that can distinguish them, and say what to reproduce. After there is runtime evidence, make a targeted fix and remove the temporary instrumentation. Do not guess a fix first.",

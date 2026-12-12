@@ -159,7 +159,7 @@ type AgentStore = {
   setModel: (model: string, target?: { agent: string; session: string }) => Promise<void>;
   setMode: (mode: string) => Promise<void>;
   setThinking: (level: ThinkingMode | null, target?: { agent: string; session: string }) => void;
-  clearChanged: (target?: { agent: string; session: string }) => void;
+  clearChanged: (target?: { agent: string; session: string }, path?: string) => void;
   applyEvents: (events: AgentEvent[]) => void;
   applyLogs: (logs: AgentLog[]) => void;
   clearLogs: () => void;
@@ -1014,11 +1014,15 @@ export const useAgents = create<AgentStore>((set, get) => {
         patchSession(key, () => ({ error: messageOf(caught) }));
       }
     },
-    clearChanged: (target) => {
+    clearChanged: (target, path) => {
       const key = sessionKey(target?.agent ?? get().active.agent, target?.session ?? get().active.name);
       const state = get().states[key];
       if (!state || Object.keys(state.changed).length === 0) return;
-      const states = { ...get().states, [key]: { ...state, changed: {} } };
+      const changed = path
+        ? Object.fromEntries(Object.entries(state.changed).filter(([changedPath]) => changedPath !== path && changedPath.replaceAll("\\", "/") !== path.replaceAll("\\", "/")))
+        : {};
+      if (Object.keys(changed).length === Object.keys(state.changed).length) return;
+      const states = { ...get().states, [key]: { ...state, changed } };
       const project = get().project;
       if (project) saveChatOptions(project, states[key]);
       set({ states, changed: combinedChanged(states) });

@@ -13,6 +13,7 @@ import { MentionText } from "./MentionChip";
 import { ToolCallCard } from "./ToolCallCard";
 
 const ALLOW_ALL_POLICY = JSON.stringify({ defaultAction: "approve" });
+const PERMISSION_QUESTION = /\b(?:may|can|could|should) i (?:run|execute|use|read|open|access|edit|write|modify|delete|install|download|search)\b|\bwould you (?:allow|like me to)\b|\bdo you (?:allow|want me to)\b/i;
 
 type Props = {
   session: SessionState;
@@ -231,11 +232,25 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
               );
             }
             case "message":
-              return <AgentMarkdown key={item.id} id={id} source={item.text} project={project} />;
+              {
+                const resultItem = items.find((entry) => entry.kind === "result" && entry.turnId === item.turnId);
+                const askedToAct = PERMISSION_QUESTION.test(item.text);
+                return (
+                  <div id={id} key={item.id} className="flex flex-col items-start gap-1.5">
+                    <AgentMarkdown id={`${id}-body`} source={item.text} project={project} />
+                    {askedToAct && resultItem?.kind === "result" && resultItem.result.status === "done" ? (
+                      <Button id={`${id}-allow`} size="xs" variant="primary" onClick={() => onRetry(resultItem.prompt, ALLOW_ALL_POLICY, resultItem.context, resultItem.media)}>
+                        <ShieldCheck id={`${id}-allow-icon`} size={12} />
+                        Allow and retry
+                      </Button>
+                    ) : null}
+                  </div>
+                );
+              }
             case "thought":
               return <Thought key={item.id} id={id} text={item.text} live={item.turnId === runningTurn && index === lastThoughtIndex && index === items.length - 1} />;
             case "tool":
-              return <ToolCallCard key={item.id} item={item} project={project} onOpenDiff={onOpenDiff} />;
+              return <ToolCallCard key={item.id} item={item} project={project} onOpenDiff={onOpenDiff} agent={session.agent} session={session.name} />;
             case "plan":
               return <Plan key={item.id} id={id} entries={item.entries} />;
             case "permission":

@@ -63,6 +63,7 @@ import { ContextMenu, ContextMenuItem, ContextMenuSeparator, contextMenuPanelCla
 import { ActionConfirmDialog } from "../Dialogs/ActionConfirmDialog";
 import { FileIcon } from "../Editor/FileIcon";
 import { ProjectsTreeSettings } from "./ProjectsTreeSettings";
+import { requestAgentFocus } from "../../lib/agent-context";
 import { readProjectsTreeView, writeProjectsTreeView, type ProjectsTreeView } from "./projects-tree-view";
 
 type Props = {
@@ -644,6 +645,7 @@ export function ProjectsTree({ onAddProject }: Props) {
       if (!name) return;
       setOpen(projectKey(project.path), true);
       useEditor.getState().openAgent(agent, name);
+      requestAgentFocus();
     })();
   };
 
@@ -654,6 +656,7 @@ export function ProjectsTree({ onAddProject }: Props) {
       if (!name) return;
       setOpen(projectKey(project.path), true);
       useEditor.getState().openAgent(agent, name);
+      requestAgentFocus();
     })();
   };
 
@@ -2022,11 +2025,13 @@ export function ProjectsTree({ onAddProject }: Props) {
                                 onStop={() => stopChats(project, agent.name, runningChats(project, agent))}
                               />
                             ) : null}
-                            {agent.sessions.length > 0 ? (
-                              <RowAction id={domId("project-agent-close", agentKey)} label="Close chats" onClick={() => closeChats(project, agent)}>
-                                <MessageSquareX id={domId("project-agent-close-icon", agentKey)} size={12} />
-                              </RowAction>
-                            ) : null}
+                            <RowAction
+                              id={domId("project-agent-new-chat", agentKey)}
+                              label={`New ${agent.name} chat`}
+                              onClick={() => startAgentChat(project, agent.name)}
+                            >
+                              <MessageSquarePlus id={domId("project-agent-new-chat-icon", agentKey)} size={12} />
+                            </RowAction>
                           </div>
                           {agentOpen ? (
                             <div id={domId("project-agent-chats", agentKey)} role="group">

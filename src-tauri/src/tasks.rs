@@ -37,6 +37,8 @@ struct Log {
     exit_code: Option<i32>,
     error: Option<String>,
     pid: Option<u32>,
+    terminal_id: Option<u64>,
+    background: bool,
     ready_pattern: Option<Regex>,
     /// A background task matched its ready pattern, or a compound task finished its dependencies.
     ready: bool,
@@ -49,6 +51,8 @@ struct Log {
 #[serde(rename_all = "camelCase")]
 pub struct TaskSnapshot {
     pub name: String,
+    pub run_id: u64,
+    pub stopped: bool,
     pub running: bool,
     pub exit_code: Option<i32>,
     pub error: Option<String>,
@@ -94,6 +98,13 @@ fn external_key(project: &str, name: &str) -> String {
 
 /// Records a task the Tasks panel started in a terminal, so another start does not launch a second copy.
 pub fn note_external(project: &str, name: &str, running: bool) {
+    if running {
+        let mut logs = lock();
+        let key = run_key(project, name);
+        if logs.get(&key).is_some_and(|log| !log.running) {
+            logs.remove(&key);
+        }
+    }
     let key = external_key(project, name);
     let mut set = external_lock();
     if running {
@@ -136,7 +147,82 @@ pub fn is_ready(project: &str, name: &str) -> bool {
     run_state(project, name).is_some_and(|(_, ready, _)| ready)
 }
 
-/// Waits until a background or Tauri dev task is ready, stops, or the timeout ends.
+pub fn attach_terminal(project: &str, name: &str, id: u64) -> Result<u64, String> {
+    let task = project_ade::all_tasks(project)?
+        .into_iter().find(|task| task.name == name)
+        .ok_or_else(|| format!("No task named {name}"))?;
+    let mut logs = lock();
+    let key = run_key(project, name);
+    if logs.get(&key).is_some_and(|log| log.running) {
+        return Err(format!("{name} is already running"));
+    }
+    let generation = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
+    logs.insert(key, Log {
+        name: name.to_string(), generation, lines: Vec::new(), running: true,
+        stopped: false, exit_code: None, error: None, pid: None,
+        terminal_id: Some(id),
+        background: task.is_background,
+        ready_pattern: Regex::new(&task.ready_pattern).ok().filter(|_| !task.ready_pattern.is_empty()),
+        ready: task.is_background && task.ready_pattern.is_empty(),
+        compound: false, children: Vec::new(),
+    });
+    Ok(generation)
+}
+
+pub fn terminal_line(app: &AppHandle, project: &str, name: &str, generation: u64, line: &str) {
+    push_line(app, project, name, &run_key(project, name), generation,
+        strip_ansi(line).chars().take(MAX_LINE).collect());
+}
+
+pub fn terminal_is_active(project: &str, name: &str, generation: u64) -> bool {
+    find_log(&lock(), project, name).is_some_and(|log| log.generation == generation && log.running)
+}
+
+pub fn terminal_finished(app: &AppHandle, project: &str, name: &str, generation: u64, code: Option<i32>) {
+    let key = run_key(project, name);
+    {
+        let mut logs = lock();
+        let Some(log) = logs.get_mut(&key).filter(|log| log.generation == generation) else { return; };
+        log.stopped |= code.is_none();
+        note_external(project, name, false);
+    }
+    let error = code.filter(|code| *code != 0).map(|code| format!("Exited with code {code}"));
+    finish(app, project, name, &key, generation, code, error);
+}
+
+pub fn terminal_closed(id: u64) {
+    let mut logs = lock();
+    for (key, log) in logs.iter_mut() {
+        if log.terminal_id == Some(id) && log.running {
+            log.stopped = true;
+            log.running = false;
+            log.ready = false;
+            log.terminal_id = None;
+            if let Some((project, name)) = key.split_once('\n') {
+                note_external(project, name, false);
+            }
+        }
+    }
+}
+
+pub fn terminal_failed(app: &AppHandle, project: &str, name: &str, generation: u64, error: String) {
+    note_external(project, name, false);
+    finish(app, project, name, &run_key(project, name), generation, None, Some(error));
+}
+
+pub fn phase(project: &str, name: &str) -> &'static str {
+    let logs = lock();
+    match find_log(&logs, project, name) {
+        Some(log) if log.running && log.ready && (log.background || log.compound) => "ready",
+        Some(log) if log.running => "running",
+        Some(log) if log.stopped => "cancelled",
+        Some(log) if log.error.is_some() => "failed",
+        Some(log) if log.exit_code == Some(0) || log.compound => "completed",
+        _ if externally_running(project, name) => "starting",
+        _ => "unknown",
+    }
+}
+
 pub fn wait_for_agent(project: &str, name: &str, timeout: Duration) {
     let Ok(tasks) = project_ade::all_tasks(project) else {
         return;
@@ -149,12 +235,12 @@ pub fn wait_for_agent(project: &str, name: &str, timeout: Duration) {
     };
     let command = task.command.to_ascii_lowercase();
     let tauri = command.contains("tauri dev") || task.name.to_ascii_lowercase().contains("tauri");
-    let watch = task.is_background || tauri;
-    if !watch {
-        return;
-    }
     let started = Instant::now();
+    let generation = { find_log(&lock(), project, name).map(|log| log.generation) };
     loop {
+        if generation.is_some() && find_log(&lock(), project, name).map(|log| log.generation) != generation {
+            return;
+        }
         if let Some((running, ready, _)) = run_state(project, &task.name) {
             if !running {
                 return;
@@ -165,12 +251,10 @@ pub fn wait_for_agent(project: &str, name: &str, timeout: Duration) {
                 {
                     return;
                 }
-            } else if ready {
+            } else if task.is_background && ready {
                 return;
             }
-        } else if externally_running(project, &task.name) {
-            return;
-        } else {
+        } else if !externally_running(project, &task.name) {
             return;
         }
         if started.elapsed() >= timeout {
@@ -206,6 +290,8 @@ pub fn snapshots(project: &str) -> Vec<TaskSnapshot> {
         .filter(|(key, _)| key.starts_with(&prefix))
         .map(|(_, log)| TaskSnapshot {
             name: log.name.clone(),
+            run_id: log.generation,
+            stopped: log.stopped,
             running: log.running,
             exit_code: log.exit_code,
             error: log.error.clone(),
@@ -271,6 +357,8 @@ fn start(
                 exit_code: None,
                 error: None,
                 pid: None,
+                terminal_id: None,
+                background: task.is_background,
                 ready_pattern: (!task.ready_pattern.is_empty())
                     .then(|| Regex::new(&task.ready_pattern).ok())
                     .flatten(),
@@ -515,6 +603,7 @@ fn spawn_process(
         kill_pid(pid);
     }
 
+    let mut readers = Vec::new();
     for reader in [
         stdout.map(|out| Box::new(out) as Box<dyn Read + Send>),
         stderr.map(|err| Box::new(err) as Box<dyn Read + Send>),
@@ -522,14 +611,14 @@ fn spawn_process(
     .into_iter()
     .flatten()
     {
-        spawn_reader(
+        readers.push(spawn_reader(
             app.clone(),
             project.to_string(),
             task.name.clone(),
             key.to_string(),
             generation,
             reader,
-        );
+        ));
     }
 
     let app_wait = app.clone();
@@ -540,6 +629,9 @@ fn spawn_process(
         .name(format!("task-{pid}"))
         .spawn(move || {
             let status = child.wait();
+            for reader in readers.into_iter().flatten() {
+                let _ = reader.join();
+            }
             let stopped = lock()
                 .get(&key_wait)
                 .is_some_and(|log| log.stopped && log.generation == generation);
@@ -588,7 +680,7 @@ fn spawn_process(
 
 pub fn stop(project: &str, name: &str) -> Result<(), String> {
     let key = run_key(project, name);
-    let (pid, children) = {
+    let (pid, terminal_id, children) = {
         let mut logs = lock();
         let Some(log) = logs.get_mut(&key) else {
             return Ok(());
@@ -603,10 +695,13 @@ pub fn stop(project: &str, name: &str) -> Result<(), String> {
             .filter(|(_, started)| *started)
             .map(|(name, _)| name.clone())
             .collect();
-        (log.pid, children)
+        (log.pid, log.terminal_id, children)
     };
     if let Some(pid) = pid {
         kill_pid(pid);
+    }
+    if let Some(id) = terminal_id {
+        crate::terminal::close_session(id);
     }
     for child in children {
         stop(project, &child)?;
@@ -728,7 +823,7 @@ fn spawn_reader(
     key: String,
     generation: u64,
     reader: impl Read + Send + 'static,
-) {
+) -> Option<thread::JoinHandle<()>> {
     thread::Builder::new()
         .name(format!("task-log-{generation}"))
         .spawn(move || {
@@ -755,7 +850,7 @@ fn spawn_reader(
                 }
             }
         })
-        .ok();
+        .ok()
 }
 
 fn shell(cwd: &Path, script: &str, env: &[McpPair]) -> Command {

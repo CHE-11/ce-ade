@@ -1,20 +1,24 @@
-import { CircleHelp, Columns2, Copy, FolderSearch, GitCompare, GitGraph, GitPullRequest, Globe, Keyboard, Layers, MessageSquarePlus, Pin, PinOff, Play, Settings, Sparkles, SquareTerminal, X, XCircle } from "lucide-react";
-import { memo, useState, type MouseEvent } from "react";
+import { CircleAlert, CircleCheck, CircleDashed, CircleHelp, CircleSlash, CircleX, Columns2, Copy, FolderSearch, GitCompare, GitGraph, GitPullRequest, Globe, Keyboard, Layers, Loader2, MessageSquarePlus, Pin, PinOff, Play, Settings, Sparkles, SquareTerminal, X, XCircle } from "lucide-react";
+import { memo, useEffect, useState, type MouseEvent } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { TOOL_ICONS } from "../Workbench/tool-icons";
 import { closeTabsGuarded, diffDocumentPath, requestNewFile } from "../../lib/editor-actions";
 import { runEditorFile } from "../../lib/run-file";
 import { cn } from "../../lib/cn";
 import { filePath } from "../../lib/paths";
-import { useAgents } from "../../lib/stores/agents";
+import { activityKey, chatStatus } from "../../lib/agent-activity";
+import { sessionKey, useAgents } from "../../lib/stores/agents";
 import { MAX_GROUPS, tabTitle, useEditor, type Group, type Tab } from "../../lib/stores/editor";
 import { useRailDrag } from "../../lib/rail-drag";
 import { startTabGesture, useTabDrag } from "../../lib/tab-drag";
 import { domId } from "../../lib/tree";
+import { requestAgentFocus } from "../../lib/agent-context";
 import { AgentBrandIcon, hasAgentBrand } from "../Agent/AgentBrandIcon";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "../ContextMenu";
 import { TerminalShellControl } from "../Terminal/TerminalShellControl";
 import { FileIcon } from "./FileIcon";
+import { Dialog } from "../Dialogs/Dialog";
+import { Button } from "../Button";
 
 type Props = {
   group: Group;
@@ -23,7 +27,7 @@ type Props = {
   onReveal: (path: string) => void;
 };
 
-function TabIcon({ tab }: { tab: Tab }) {
+function TabIcon({ tab, status }: { tab: Tab; status?: ReturnType<typeof chatStatus> }) {
   const id = domId("editor-tab-icon", tab.id);
   switch (tab.kind) {
     case "file":
@@ -43,6 +47,11 @@ function TabIcon({ tab }: { tab: Tab }) {
     case "shortcuts":
       return <Keyboard id={id} size={13} strokeWidth={1.75} className="shrink-0 text-zinc-300" />;
     case "agent":
+      if (status) {
+        const Icon = status.kind === "running" ? Loader2 : status.kind === "attention" ? CircleAlert : status.kind === "failure" ? CircleX : status.kind === "cancelled" ? CircleSlash : status.kind === "done" ? CircleCheck : CircleDashed;
+        const tone = status.kind === "running" ? "text-violet-300" : status.kind === "attention" ? "text-amber-300" : status.kind === "failure" ? "text-red-300" : status.kind === "cancelled" ? "text-zinc-500" : status.kind === "done" ? "text-emerald-400" : "text-zinc-600";
+        return <Icon id={id} size={13} className={cn("shrink-0", tone, status.kind === "running" && "animate-spin")} aria-label={status.label} />;
+      }
       return hasAgentBrand(tab.agent) ? (
         <AgentBrandIcon id={id} agent={tab.agent} className="size-[13px]" />
       ) : (
@@ -92,6 +101,7 @@ function addChat(group: Group) {
   const name = useAgents.getState().createSession(agent);
   if (!name) return;
   const id = useEditor.getState().openAgent(agent, name, { group: group.id });
+  requestAgentFocus();
   const show = (attempt: number) => {
     if (!document.getElementById(domId("editor-tab", id)) && attempt < 4) {
       requestAnimationFrame(() => show(attempt + 1));
@@ -120,8 +130,13 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
   );
   const groupCount = useEditor((state) => state.groups.length);
   const agentChanged = useAgents((state) => state.changed);
+  const agentTabs = useAgents(
+    useShallow((state) => ({ projectPath: state.project, activity: state.activity, states: state.states })),
+  );
   const unpinned = (ids: string[]) => ids.filter((id) => !tabs[id]?.pinned);
   const [menu, setMenu] = useState<{ tabId: string; x: number; y: number } | null>(null);
+  const [pendingClose, setPendingClose] = useState<string | null>(null);
+  const [pendingCloseRest, setPendingCloseRest] = useState<string[]>([]);
   const drag = useTabDrag();
   const rail = useRailDrag();
   const railStrip = rail?.editor?.tabGroupId === group.id ? rail.editor.dropIndex : null;
@@ -136,6 +151,40 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
     closeMenu();
     work();
   };
+  const requestCloseTabs = (tabIds: string[]) => {
+    const states = useAgents.getState().states;
+    const runningId = tabIds.find((id) => {
+      const tab = useEditor.getState().tabs[id];
+      return Boolean(agentTabs.projectPath && tab?.kind === "agent" && states[sessionKey(tab.agent, tab.session)]?.running);
+    });
+    if (runningId) {
+      setPendingClose(runningId);
+      setPendingCloseRest(tabIds.filter((id) => id !== runningId));
+      return;
+    }
+    void closeTabsGuarded(tabIds);
+  };
+  const closePendingTab = async (stopAgent: boolean) => {
+    const tab = pendingClose ? useEditor.getState().tabs[pendingClose] : null;
+    const rest = pendingCloseRest;
+    setPendingClose(null);
+    setPendingCloseRest([]);
+    if (!tab) return;
+    if (stopAgent && agentTabs.projectPath && tab.kind === "agent") {
+      await useAgents.getState().stopChat(agentTabs.projectPath, tab.agent, tab.session);
+    }
+    await closeTabsGuarded([tab.id]);
+    if (rest.length > 0) requestCloseTabs(rest);
+  };
+
+  useEffect(() => {
+    const onCloseRequest = (event: Event) => {
+      const tabId = (event as CustomEvent<string>).detail;
+      if (group.tabs.includes(tabId)) requestCloseTabs([tabId]);
+    };
+    window.addEventListener("ce-ade:close-tab-request", onCloseRequest);
+    return () => window.removeEventListener("ce-ade:close-tab-request", onCloseRequest);
+  }, [group.tabs, agentTabs.projectPath]);
 
   return (
     <div
@@ -155,6 +204,9 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
           const preview = (tab.kind === "file" || tab.kind === "diff") && tab.preview;
           const pinned = Boolean(tab.pinned);
           const byAgent = tab.kind === "file" && Boolean(agentChanged[tab.path]);
+          const status = tab.kind === "agent" && agentTabs.projectPath
+            ? chatStatus(agentTabs.activity[activityKey(agentTabs.projectPath, tab.agent, tab.session)], undefined, Boolean(agentTabs.states[sessionKey(tab.agent, tab.session)]?.running))
+            : null;
           return (
             <div
               id={domId("editor-tab", tabId)}
@@ -172,7 +224,7 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
               onMouseDown={(event: MouseEvent) => {
                 if (event.button === 1) {
                   event.preventDefault();
-                  if (!pinned) void closeTabsGuarded([tabId]);
+                  if (!pinned) requestCloseTabs([tabId]);
                 }
               }}
               onDoubleClick={() => useEditor.getState().keepOpen(tabId)}
@@ -188,7 +240,7 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
                 drag?.tabId === tabId && "opacity-40",
               )}
             >
-              <TabIcon tab={tab} />
+              <TabIcon tab={tab} status={status} />
               <span
                 id={domId("editor-tab-title", tabId)}
                 className={cn(
@@ -228,7 +280,7 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
                   aria-label={`Close ${tabTitle(tab)}`}
                   onClick={(event) => {
                     event.stopPropagation();
-                    void closeTabsGuarded([tabId]);
+                    requestCloseTabs([tabId]);
                   }}
                   className={cn(
                     "relative ml-0.5 flex size-5 shrink-0 items-center justify-center rounded hover:bg-zinc-700/70",
@@ -305,27 +357,27 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
       </div>
       {menu && menuTab ? (
         <ContextMenu id="editor-tab-menu" label="Tab actions" x={menu.x} y={menu.y} onClose={closeMenu}>
-          <ContextMenuItem id="editor-tab-menu-close" icon={<X />} label="Close" trailing={<Kbd text="Ctrl+W" />} onClick={run(() => void closeTabsGuarded([menu.tabId]))} />
+          <ContextMenuItem id="editor-tab-menu-close" icon={<X />} label="Close" trailing={<Kbd text="Ctrl+W" />} onClick={run(() => requestCloseTabs([menu.tabId]))} />
           <ContextMenuItem
             id="editor-tab-menu-close-others"
             icon={<XCircle />}
             label="Close others"
             disabled={unpinned(group.tabs.filter((id) => id !== menu.tabId)).length === 0}
-            onClick={run(() => void closeTabsGuarded(unpinned(group.tabs.filter((id) => id !== menu.tabId))))}
+            onClick={run(() => requestCloseTabs(unpinned(group.tabs.filter((id) => id !== menu.tabId))))}
           />
           <ContextMenuItem
             id="editor-tab-menu-close-left"
             icon={<XCircle />}
             label="Close to the left"
             disabled={unpinned(group.tabs.slice(0, Math.max(0, group.tabs.indexOf(menu.tabId)))).length === 0}
-            onClick={run(() => void closeTabsGuarded(unpinned(group.tabs.slice(0, Math.max(0, group.tabs.indexOf(menu.tabId))))))}
+            onClick={run(() => requestCloseTabs(unpinned(group.tabs.slice(0, Math.max(0, group.tabs.indexOf(menu.tabId))))))}
           />
           <ContextMenuItem
             id="editor-tab-menu-close-right"
             icon={<XCircle />}
             label="Close to the right"
             disabled={unpinned(group.tabs.slice(group.tabs.indexOf(menu.tabId) + 1)).length === 0}
-            onClick={run(() => void closeTabsGuarded(unpinned(group.tabs.slice(group.tabs.indexOf(menu.tabId) + 1))))}
+            onClick={run(() => requestCloseTabs(unpinned(group.tabs.slice(group.tabs.indexOf(menu.tabId) + 1))))}
           />
           <ContextMenuItem
             id="editor-tab-menu-close-saved"
@@ -333,7 +385,7 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
             label="Close saved"
             onClick={run(() => {
               const state = useEditor.getState();
-              void closeTabsGuarded(
+              requestCloseTabs(
                 unpinned(group.tabs).filter((id) => {
                   const tab = state.tabs[id];
                   const path = tab ? tabPath(tab, project) : null;
@@ -342,7 +394,7 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
               );
             })}
           />
-          <ContextMenuItem id="editor-tab-menu-close-all" icon={<XCircle />} label="Close all" onClick={run(() => void closeTabsGuarded(unpinned(group.tabs)))} />
+          <ContextMenuItem id="editor-tab-menu-close-all" icon={<XCircle />} label="Close all" onClick={run(() => requestCloseTabs(unpinned(group.tabs)))} />
           <ContextMenuSeparator id="editor-tab-menu-separator-1" />
           {menuTab.pinned ? (
             <ContextMenuItem id="editor-tab-menu-unpin" icon={<PinOff />} label="Unpin" onClick={run(() => useEditor.getState().pinTab(menu.tabId, false))} />
@@ -386,6 +438,14 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
           ) : null}
         </ContextMenu>
       ) : null}
+      <Dialog id={`editor-tab-running-close-${group.id}`} title="Agent is running" open={Boolean(pendingClose)} onClose={() => setPendingClose(null)}>
+        <p className="text-sm text-zinc-300">Closing this tab will not stop the Agent from running.</p>
+        <div className="mt-4 flex justify-end gap-2">
+          <Button id={`editor-tab-running-close-cancel-${group.id}`} variant="ghost" onClick={() => setPendingClose(null)}>Cancel</Button>
+          <Button id={`editor-tab-running-close-stop-${group.id}`} variant="destructive" onClick={() => void closePendingTab(true)}>Stop Agent and Close</Button>
+          <Button id={`editor-tab-running-close-keep-${group.id}`} variant="secondary" autoFocus onClick={() => void closePendingTab(false)}>Close tab</Button>
+        </div>
+      </Dialog>
     </div>
   );
 });

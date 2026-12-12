@@ -16,7 +16,10 @@ import { TERMINAL_METRICS_EVENT, currentTerminalMetrics, type TerminalMetrics } 
 import { scaleByZoom } from "../../lib/zoom";
 import { messageOf } from "../../lib/tree";
 import { openAppLink } from "../../lib/open-link";
+import { filePath, isAbsolutePath, relativeTo } from "../../lib/paths";
+import { useEditor } from "../../lib/stores/editor";
 import { closeTerminal, openTerminal, resizeTerminal, writeTerminal } from "../../lib/workbench-client";
+import { useTerminals } from "../../lib/stores/terminals";
 
 /** Fit reports NaN while the host is hidden. `??` leaves NaN in place, and the command then receives null. */
 function measuredGrid(size: { rows: number; cols: number } | undefined) {
@@ -35,8 +38,21 @@ export function terminalTheme(): ITheme {
 }
 
 const ANSI_PATTERN = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g;
+const FILE_REFERENCE = /(?<![\w@./\\-])(?:[A-Za-z]:[\\/]|\/)?(?:[\w@.-]+[\\/])*[\w@.-]+\.[A-Za-z0-9]{1,12}(?:(?::\d+(?::\d+)?)|(?:\(\d+(?:,\d+)?\)))?/g;
 /** Output kept for matching a ready pattern that spans chunks. */
 const READY_WINDOW = 4096;
+
+function terminalFileReference(text: string, cwd: string) {
+  const location = /(?::(\d+)(?::(\d+))?)|\((\d+)(?:,(\d+))?\)$/.exec(text);
+  const path = location ? text.slice(0, location.index) : text;
+  const line = location ? Number(location[1] ?? location[3]) : undefined;
+  const column = location ? Number(location[2] ?? location[4] ?? 1) : 1;
+  const project = useEditor.getState().project;
+  if (!project) return null;
+  const absolute = isAbsolutePath(path) ? path : filePath(cwd, path);
+  const relative = relativeTo(project, absolute);
+  return relative ? { path: relative, line, column } : null;
+}
 
 function terminalSearchOptions(caseSensitive: boolean): ISearchOptions {
   const match = cssColor("--app-amber-400", "#fbbf24");
@@ -174,6 +190,30 @@ export function TerminalView({
       setFindIndex(event.resultIndex);
     });
     term.open(host);
+    const fileLinks = term.registerLinkProvider({
+      provideLinks(bufferLineNumber, callback) {
+        const line = term.buffer.active.getLine(bufferLineNumber - 1)?.translateToString() ?? "";
+        const links: NonNullable<Parameters<typeof callback>[0]> = [];
+        for (const match of line.matchAll(FILE_REFERENCE)) {
+          const text = match[0];
+          const start = match.index ?? 0;
+          if (/https?:\/\/\S*$/i.test(line.slice(0, start))) continue;
+          if (!terminalFileReference(text, cwd)) continue;
+          links.push({
+            range: {
+              start: { x: start + 1, y: bufferLineNumber },
+              end: { x: start + text.length, y: bufferLineNumber },
+            },
+            text,
+            activate() {
+              const reference = terminalFileReference(text, cwd);
+              if (reference) useEditor.getState().openFile(reference.path, { line: reference.line, column: reference.column });
+            },
+          });
+        }
+        callback(links);
+      },
+    });
     termRef.current = term;
     fitRef.current = fit;
     searchRef.current = search;
@@ -324,7 +364,9 @@ export function TerminalView({
       .then(() => {
         if (disposed) return null;
         const size = measuredGrid(fit.proposeDimensions());
-        return openTerminal(cwd, size?.rows ?? 24, size?.cols ?? 100, shell || null, command || null, env ?? null);
+        const tab = useTerminals.getState().terminals.find((tab) => tab.key === terminalKey);
+        const task = tab?.task ? { project: tab.project, name: tab.task } : null;
+        return openTerminal(cwd, size?.rows ?? 24, size?.cols ?? 100, shell || null, command || null, env ?? null, task);
       })
       .then((info) => {
         if (!info) return;
@@ -352,6 +394,7 @@ export function TerminalView({
 
     return () => {
       disposed = true;
+      fileLinks.dispose();
       window.clearTimeout(resizeTimer);
       window.clearTimeout(exitTimer);
       releaseOutput?.();

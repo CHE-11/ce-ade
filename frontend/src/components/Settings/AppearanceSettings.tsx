@@ -332,8 +332,8 @@ export function AppearanceSettings({
 
         <SettingsSection
           id="appearance-settings-search"
-          title="Search"
-          hint="Text size, spacing, and row height apply to search results as you change them."
+          title="Search and Command Palette"
+          hint="Text size, spacing, and row height apply to search results and the command palette as you change them."
         >
           <MetricSlider
             id="search-text-size"

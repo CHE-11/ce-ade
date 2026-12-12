@@ -46,9 +46,9 @@ export const WORK_MODES: readonly WorkMode[] = [
   {
     id: "swarm",
     label: "Swarm",
-    hint: "Split the task into workstreams and do them one at a time in this session. Uses the permission mode from Agent settings.",
+    hint: "Delegate independent work with native subagent tools when available; otherwise work sequentially. Uses the permission mode from Agent settings.",
     directive:
-      "Split this into independent workstreams. Do them one at a time in this session, in an order that avoids conflicts. For each workstream, say what it owns, do that work, then move on. Do not start a second agent process.",
+      "Split this into independent workstreams with clear file ownership. If native subagent tools are available, delegate independent work within the current permissions, track each agent, wait for its result, and integrate and verify the combined changes before finishing. Otherwise do the workstreams sequentially in this session. Do not launch agent CLI processes as a fallback. Keep following running tasks until their exit result or background readiness; an empty log is not completion.",
     permission: null,
   },
 ];

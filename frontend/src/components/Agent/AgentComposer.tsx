@@ -286,11 +286,18 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
       ranked.sort((left, right) => right.score - left.score);
       return ranked.slice(0, MENTION_LIMIT).map(({ command }) => ({ kind: "skill", key: `skill:${command.skillId ?? command.id}`, command }));
     }
-    if (mention.filter) return [...filters, ...hits.map(pathItem)];
+    if (mention.filter) {
+      const files = hits.filter((hit) => !hit.folder).map(pathItem);
+      const folders = hits.filter((hit) => hit.folder).map(pathItem);
+      return [...files, ...folders, ...filters];
+    }
     const openItems = rankOpenMentions(openMentions, mention.query).map(openMentionItem);
     const openFiles = new Set(openMentions.flatMap((item) => (item.kind === "file" ? [item.path] : [])));
-    const rest = hits.filter((hit) => hit.folder || !openFiles.has(hit.path)).map(pathItem);
-    return [...openItems, ...filters, ...rest];
+    const files = hits.filter((hit) => !hit.folder && !openFiles.has(hit.path)).map(pathItem);
+    const folders = hits.filter((hit) => hit.folder).map(pathItem);
+    const openFilesFirst = openItems.filter((item) => item.kind === "path");
+    const chats = openItems.filter((item) => item.kind === "chat");
+    return [...openFilesFirst, ...files, ...folders, ...chats, ...filters];
   }, [mention, hits, openMentions, recent, allSlashCommands]);
   const mentionIndexing = Boolean(mention && searchKind && !indexReady);
   const mentionLocal = Boolean(mention && !searchKind);
@@ -599,8 +606,14 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
       const dragged = readPathDrag(event.dataTransfer);
       setPathOver(false);
       if (!dragged?.path) return;
-      useAgents.getState().addContext({ path: dragged.path, startLine: null, endLine: null, text: null, language: "", folder: dragged.folder });
-      if (!dragged.folder && mediaInfo(dragged.path)) void rememberPaths([allProjects ? dragged.path : project ? joinPath(project, dragged.path) : dragged.path], true);
+      const sourceProject = dragged.project;
+      const crossProject = Boolean(sourceProject && (!project || projectKey(sourceProject) !== projectKey(project)));
+      const contextPath = crossProject ? joinPath(sourceProject!, dragged.path) : dragged.path;
+      useAgents.getState().addContext({ path: contextPath, startLine: null, endLine: null, text: null, language: "", folder: dragged.folder });
+      if (!dragged.folder && mediaInfo(dragged.path)) {
+        const mediaPath = sourceProject ? joinPath(sourceProject, dragged.path) : allProjects ? dragged.path : project ? joinPath(project, dragged.path) : dragged.path;
+        void rememberPaths([mediaPath], true);
+      }
       return;
     }
     const files = [...event.dataTransfer.files];
@@ -1131,7 +1144,7 @@ function MentionPopover({
                 index === selected ? "bg-sky-500/20 text-zinc-100" : "text-zinc-300",
               )}
             >
-              <MentionRow item={item} active={index === selected} />
+              <MentionRow item={item} />
             </li>
           ))}
         </ul>
@@ -1151,7 +1164,7 @@ function MentionPopover({
   );
 }
 
-function MentionRow({ item, active }: { item: MentionItem; active: boolean }) {
+function MentionRow({ item }: { item: MentionItem }) {
   if (item.kind === "filter") {
     return (
       <>
@@ -1162,11 +1175,6 @@ function MentionRow({ item, active }: { item: MentionItem; active: boolean }) {
         <span id={domId("agent-mention-path", item.key)} className="min-w-0 flex-1 truncate text-zinc-500">
           {item.filter.hint}
         </span>
-        {active ? (
-          <kbd id={domId("agent-mention-tab", item.key)} className="shrink-0 rounded border border-zinc-700 px-1 font-sans text-[10px] text-zinc-500">
-            Tab
-          </kbd>
-        ) : null}
       </>
     );
   }
@@ -1209,11 +1217,6 @@ function MentionRow({ item, active }: { item: MentionItem; active: boolean }) {
       <span id={domId("agent-mention-path", item.key)} className="min-w-0 flex-1 truncate text-zinc-500">
         <MarkedText id={domId("agent-mention-path-text", item.key)} text={hit.folder ? `${hit.path}/` : hit.path} indices={hit.indices} offset={0} />
       </span>
-      {hit.folder && active ? (
-        <kbd id={domId("agent-mention-tab", item.key)} className="shrink-0 rounded border border-zinc-700 px-1 font-sans text-[10px] text-zinc-500">
-          Tab
-        </kbd>
-      ) : null}
     </>
   );
 }

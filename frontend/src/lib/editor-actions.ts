@@ -215,7 +215,14 @@ export async function closeProjectTabs(projectPath: string, tabs: Tab[]) {
 export function closeActiveTab() {
   const state = useEditor.getState();
   const group = state.groups.find((item) => item.id === state.activeGroup);
-  if (group?.active && !state.tabs[group.active]?.pinned) void closeTabsGuarded([group.active]);
+  if (group?.active && !state.tabs[group.active]?.pinned) {
+    const tab = state.tabs[group.active];
+    if (tab?.kind === "agent" && state.project && useAgents.getState().states[`${tab.agent}\0${tab.session}`]?.running) {
+      window.dispatchEvent(new CustomEvent("ce-ade:close-tab-request", { detail: group.active }));
+    } else {
+      void closeTabsGuarded([group.active]);
+    }
+  }
 }
 
 export function closeAllTabs() {

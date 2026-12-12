@@ -17,6 +17,11 @@ export type AgentContext = {
 };
 
 export const AGENT_CONTEXT_EVENT = "ce-ade:agent-context";
+export const AGENT_FOCUS_EVENT = "ce-ade:agent-focus";
+
+export function requestAgentFocus() {
+  window.dispatchEvent(new Event(AGENT_FOCUS_EVENT));
+}
 
 export function attachToAgent(context: Omit<AgentContext, "id">) {
   window.dispatchEvent(new CustomEvent<Omit<AgentContext, "id">>(AGENT_CONTEXT_EVENT, { detail: context }));

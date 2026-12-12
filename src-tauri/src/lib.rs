@@ -30,6 +30,7 @@ mod task_bridge;
 mod tasks;
 mod terminal;
 mod update;
+mod usage;
 mod watcher;
 
 use std::path::{Path, PathBuf};
@@ -1176,6 +1177,7 @@ async fn terminal_open(
     shell: Option<String>,
     command: Option<String>,
     env: Option<Vec<app_settings::McpPair>>,
+    task: Option<terminal::TaskOwner>,
 ) -> Result<terminal::TerminalInfo, String> {
     blocking(move || {
         terminal::open_session(
@@ -1186,6 +1188,7 @@ async fn terminal_open(
             shell.as_deref(),
             command.as_deref(),
             &env.unwrap_or_default(),
+            task,
         )
     })
     .await
@@ -1436,6 +1439,21 @@ async fn task_stop(project: String, name: String) -> Result<(), String> {
 #[tauri::command]
 async fn task_log(project: String, name: String) -> Result<Vec<String>, String> {
     blocking(move || Ok(tasks::log_lines(&project, &name))).await
+}
+
+#[tauri::command]
+async fn task_snapshot(project: String, name: String) -> Result<serde_json::Value, String> {
+    blocking(move || {
+        let snapshot = tasks::snapshots(&project).into_iter().find(|run| run.name == name);
+        Ok(serde_json::json!({
+            "name": name,
+            "runId": snapshot.as_ref().map(|run| run.run_id),
+            "state": tasks::phase(&project, &name),
+            "exitCode": snapshot.as_ref().and_then(|run| run.exit_code),
+            "error": snapshot.as_ref().and_then(|run| run.error.clone()),
+            "log": tasks::log_lines(&project, &name),
+        }))
+    }).await
 }
 
 #[tauri::command]
@@ -1937,6 +1955,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            usage::usage_snapshot,
             drag_folder,
             git_available,
             git_settings,
@@ -2092,6 +2111,7 @@ pub fn run() {
             task_note,
             task_stop,
             task_log,
+            task_snapshot,
             agent_runtime_status,
             agent_sessions,
             agent_session_ensure,

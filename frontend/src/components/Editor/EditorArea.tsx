@@ -1,4 +1,4 @@
-import { Columns2, FileText, Rows2 } from "lucide-react";
+import { Columns2, FileText, GitCompare, Rows2 } from "lucide-react";
 import { memo, useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { AgentChat } from "../Agent/AgentChat";
@@ -330,7 +330,26 @@ const EditorGroup = memo(function EditorGroup({
           const status = fileStatus[item.path] ?? "";
           return (
             <div id={domId("editor-file-host", item.id)} key={item.id} className={active ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
-              {active ? <Breadcrumbs groupId={group.id} projectName={projectName} path={item.path} onReveal={onReveal} /> : null}
+              {active ? (
+                <Breadcrumbs
+                  groupId={group.id}
+                  projectName={projectName}
+                  path={item.path}
+                  onReveal={onReveal}
+                  actions={
+                    <button
+                      id={`file-diff-${group.id}`}
+                      type="button"
+                      onClick={() => onOpenDiff(item.path)}
+                      className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                      title="Open Git diff"
+                      aria-label="Open Git diff"
+                    >
+                      <GitCompare id={`file-diff-icon-${group.id}`} size={13} />
+                    </button>
+                  }
+                />
+              ) : null}
               {active && doc ? <DiskChangedBar project={project} path={item.path} doc={doc} /> : null}
               {active && status === "image" ? <ImagePreview project={project} path={item.path} mtimeMs={doc?.mtimeMs ?? 0} /> : null}
               {active && status === "pdf" ? (

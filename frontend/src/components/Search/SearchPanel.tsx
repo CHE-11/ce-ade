@@ -665,7 +665,7 @@ function SearchFolder({
       event.preventDefault();
       return;
     }
-    writePathDrag(event.dataTransfer, node.path, true);
+    writePathDrag(event.dataTransfer, node.path, true, filesInNode(node)[0]?.project);
   };
   return (
     <div id={domId("search-folder", node.key)} role="treeitem" aria-expanded={open}>
@@ -768,7 +768,7 @@ function SearchFile({
   const path = file.path;
   const directory = dirName(path);
   const dragFile = (event: DragEvent) => {
-    writePathDrag(event.dataTransfer, path, false);
+    writePathDrag(event.dataTransfer, path, false, file.project);
   };
   const dragFileRow = (event: DragEvent) => {
     if ((event.target as HTMLElement).closest("button")) {
@@ -779,7 +779,7 @@ function SearchFile({
   };
   const dragFolder = (event: DragEvent) => {
     event.stopPropagation();
-    writePathDrag(event.dataTransfer, directory, true);
+    writePathDrag(event.dataTransfer, directory, true, file.project);
   };
   return (
     <div id={domId("search-file", file.key)} role="treeitem" aria-expanded={!collapsed}>

@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, List, ListTree, Loader2, MessageSquare, MessageSquarePlus, RefreshCw, Sparkles, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronRight, List, ListTree, Loader2, MessageSquare, MessageSquarePlus, RefreshCw, Search, Sparkles, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AgentSession } from "../../../../types/agents";
 import { agentSessions } from "../../lib/agent-client";
@@ -20,10 +20,34 @@ const GROUP_KEY = "ce-ade.agent-history-group";
 
 function readGroupedByProvider() {
   try {
-    return localStorage.getItem(GROUP_KEY) !== "0";
+    return localStorage.getItem(GROUP_KEY) === "1";
   } catch {
-    return true;
+    return false;
   }
+}
+
+const TIME_GROUPS = ["Last Hour", "Last 4 Hours", "Today", "Yesterday", "This Week", "Older than a week", "Date unknown"] as const;
+type TimeGroup = (typeof TIME_GROUPS)[number];
+
+function timeGroup(iso: string | null) {
+  if (!iso) return "Date unknown" as const;
+  const stamp = new Date(iso).getTime();
+  if (!Number.isFinite(stamp)) return "Date unknown" as const;
+  const now = new Date();
+  const date = new Date(stamp);
+  const elapsed = now.getTime() - stamp;
+  if (elapsed >= 0 && elapsed < 60 * 60 * 1000) return "Last Hour" as const;
+  if (elapsed >= 60 * 60 * 1000 && elapsed < 4 * 60 * 60 * 1000) return "Last 4 Hours" as const;
+  if (date.toDateString() === now.toDateString()) return "Today" as const;
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (date.toDateString() === yesterday.toDateString()) return "Yesterday" as const;
+  const weekStart = new Date(now);
+  weekStart.setHours(0, 0, 0, 0);
+  weekStart.setDate(now.getDate() - ((now.getDay() + 6) % 7));
+  if (date >= weekStart) return "This Week" as const;
+  if (elapsed > 7 * 24 * 60 * 60 * 1000) return "Older than a week" as const;
+  return "This Week" as const;
 }
 
 function storeGroupedByProvider(grouped: boolean) {
@@ -194,6 +218,7 @@ export function AgentHistoryPanel({ project, active }: Props) {
   const [notice, setNotice] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [grouped, setGrouped] = useState(readGroupedByProvider);
+  const [query, setQuery] = useState("");
   const [menu, setMenu] = useState<{ agent: string; name: string; x: number; y: number } | null>(null);
   const ticket = useRef(0);
   const seenProject = useRef(project);
@@ -278,6 +303,7 @@ export function AgentHistoryPanel({ project, active }: Props) {
   }, [agents, listStamp, runningStamp]);
 
   const groups = displayed.filter((agent) => agent.sessions.length > 0);
+  const labelOf = (name: string) => customAgents.find((agent) => agent.name === name)?.label || name;
   const flat = useMemo(() => {
     const running = new Set(runningStamp ? runningStamp.split("|").filter(Boolean) : []);
     return displayed
@@ -291,9 +317,26 @@ export function AgentHistoryPanel({ project, active }: Props) {
         return rightStamp.localeCompare(leftStamp);
       });
   }, [displayed, runningStamp]);
+  const filteredFlat = useMemo(() => {
+    const needle = query.trim().toLocaleLowerCase();
+    return needle
+      ? flat.filter(({ agent, session }) => [labelOf(agent), chatLabel(session), session.name, session.requestSummary ?? ""].join(" ").toLocaleLowerCase().includes(needle))
+      : flat;
+  }, [flat, query, customAgents]);
+  const filteredGroups = groups
+    .map((agent) => ({
+      ...agent,
+      sessions: agent.sessions.filter((session) => filteredFlat.some((row) => row.agent === agent.name && row.session.name === session.name)),
+    }))
+    .filter((agent) => agent.sessions.length > 0);
+  const timeBuckets = useMemo(() => {
+    const buckets = new Map<TimeGroup, typeof filteredFlat>();
+    for (const label of TIME_GROUPS) buckets.set(label, []);
+    for (const row of filteredFlat) buckets.get(timeGroup(row.session.lastUsedAt))?.push(row);
+    return TIME_GROUPS.map((label) => ({ label, rows: buckets.get(label) ?? [] })).filter((bucket) => bucket.rows.length > 0);
+  }, [filteredFlat]);
   const failed = displayed.filter((agent) => agent.error && agent.sessions.length === 0);
   const allFailed = displayed.length > 0 && groups.length === 0 && failed.length === displayed.length;
-  const labelOf = (name: string) => customAgents.find((agent) => agent.name === name)?.label || name;
   const canStart = Boolean(project && runtime?.ready && agentNames.length > 0);
 
   const startChat = (agent?: string) => {
@@ -360,6 +403,21 @@ export function AgentHistoryPanel({ project, active }: Props) {
         </HeaderButton>
       </div>
 
+      <div className="shrink-0 px-2 pb-2">
+        <label className="flex h-7 items-center gap-2 rounded border border-zinc-800 bg-zinc-950/40 px-2 text-zinc-500">
+          <Search id="agent-history-search-icon" size={13} className="shrink-0" />
+          <input
+            id="agent-history-search"
+            type="search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Search chats"
+            aria-label="Search chats"
+            className="min-w-0 flex-1 bg-transparent text-xs text-zinc-200 outline-none placeholder:text-zinc-600"
+          />
+        </label>
+      </div>
+
       {!project ? (
         <p id="agent-history-no-project" className="px-3 py-2 text-xs leading-5 text-zinc-500">
           Open a project to see its agent chats. Each chat stays with that folder.
@@ -422,7 +480,7 @@ export function AgentHistoryPanel({ project, active }: Props) {
 
       <div id="agent-history-list" className="min-h-0 flex-1 overflow-y-auto pb-2">
         {grouped
-          ? groups.map((agent) => {
+          ? filteredGroups.map((agent) => {
               const open = !collapsed[agent.name];
               const agentId = domId("agent-history-agent", agent.name);
               return (
@@ -471,19 +529,28 @@ export function AgentHistoryPanel({ project, active }: Props) {
                 </section>
               );
             })
-          : flat.map((row) => (
-              <ChatRow
-                key={`${row.agent}:${row.session.name}`}
-                agent={row.agent}
-                session={row.session}
-                provider={labelOf(row.agent)}
-                running={Boolean(current.states[sessionKey(row.agent, row.session.name)]?.running)}
-                selected={selectedKey === `${row.agent}:${row.session.name}`}
-                grouped={false}
-                onOpen={() => openChat(row.agent, row.session.name)}
-                onMenu={(x, y) => setMenu({ agent: row.agent, name: row.session.name, x, y })}
-              />
-            ))}
+          : timeBuckets.map((bucket) => (
+            <section key={bucket.label}>
+              <div className="flex h-6 items-center px-3 text-[10px] font-semibold tracking-wide text-zinc-500 uppercase">
+                <span className="min-w-0 flex-1">{bucket.label}</span>
+                <span className="tabular-nums">{bucket.rows.length}</span>
+              </div>
+              {bucket.rows.map((row) => (
+                <ChatRow
+                  key={`${row.agent}:${row.session.name}`}
+                  agent={row.agent}
+                  session={row.session}
+                  provider={labelOf(row.agent)}
+                  running={Boolean(current.states[sessionKey(row.agent, row.session.name)]?.running)}
+                  selected={selectedKey === `${row.agent}:${row.session.name}`}
+                  grouped={false}
+                  onOpen={() => openChat(row.agent, row.session.name)}
+                  onMenu={(x, y) => setMenu({ agent: row.agent, name: row.session.name, x, y })}
+                />
+              ))}
+            </section>
+          ))}
+        {query.trim() && filteredFlat.length === 0 ? <p className="px-3 py-2 text-xs text-zinc-500">No matching chats.</p> : null}
         {!allFailed
           ? failed.map((agent) => {
               const agentId = domId("agent-history-agent-error", agent.name);

@@ -14,6 +14,7 @@ import { SearchPanel } from "../Search/SearchPanel";
 import { SourceControlPanel } from "../SourceControl/SourceControlPanel";
 import { SkillsPanel } from "../Skills/SkillsPanel";
 import { TasksPanel } from "../Tasks/TasksPanel";
+import { UsagePanel } from "./UsagePanel";
 
 type Props = {
   side: SideId;
@@ -32,10 +33,16 @@ type Props = {
 export const SidePanel = memo(function SidePanel({ side, project, projectName, allProjects, workspace, ui, explorerReveal, searchSeed, onOpenTerminal, onAddProject }: Props) {
   const order = useLayout((state) => state[side].order);
   const view = useLayout((state) => state[side].active);
+  const usageVisible = useLayout((state) => state[side].open && !state.zen && state[side].active === "usage");
   const projects = useProjects((state) => state.projects);
 
   return (
     <aside id={side === "left" ? "side-panel" : "side-panel-right"} className="flex min-h-0 min-w-0 flex-1 flex-col bg-chrome">
+      {order.includes("usage") ? (
+        <div id={`side-view-usage-${side}`} className={cn("min-h-0 min-w-0 flex-1 flex-col", view === "usage" ? "flex" : "hidden")}>
+          <UsagePanel visible={usageVisible} instance={side} />
+        </div>
+      ) : null}
       {order.includes("projects") ? (
         <div id={side === "left" ? "side-view-projects" : "side-view-projects-right"} className={cn("min-h-0 min-w-0 flex-1 flex-col", view === "projects" ? "flex" : "hidden")}>
           <div id={side === "left" ? "projects-pane" : "projects-pane-right"} className="flex min-h-0 min-w-0 flex-1 flex-col">

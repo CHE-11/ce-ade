@@ -255,6 +255,16 @@ fn route(raw: &str, app: &AppHandle, token: &str) -> (u16, String) {
     let Some(project) = project else {
         return (400, r#"{"error":"project is required"}"#.into());
     };
+    if method == "GET" && path == "/tasks" {
+        if let Some(name) = query_value(query, "name") {
+            let expected = query_value(query, "runId").and_then(|value| value.parse::<u64>().ok());
+            let current = crate::tasks::snapshots(&project).into_iter().find(|run| run.name == name);
+            if expected.is_none() || current.as_ref().map(|run| run.run_id) == expected {
+                let seconds = query_value(query, "waitSeconds").and_then(|value| value.parse::<u64>().ok()).unwrap_or(0).min(30);
+                crate::tasks::wait_for_agent(&project, &name, Duration::from_secs(seconds));
+            }
+        }
+    }
     match (method, path) {
         ("GET", "/tasks") => match crate::project_ade::load(&project) {
             Ok(files) => {
@@ -269,6 +279,9 @@ fn route(raw: &str, app: &AppHandle, token: &str) -> (u16, String) {
                         let run = runs.iter().find(|run| run.name == task.name);
                         json!({
                             "name": task.name,
+                            "runId": run.map(|run| run.run_id),
+                            "state": crate::tasks::phase(&project, &task.name),
+                            "stopped": run.is_some_and(|run| run.stopped),
                             "command": task.command,
                             "detail": task.detail,
                             "group": task.group,
@@ -278,7 +291,7 @@ fn route(raw: &str, app: &AppHandle, token: &str) -> (u16, String) {
                             "readyPattern": task.ready_pattern,
                             "mcpServer": task.mcp_server,
                             "ready": crate::tasks::is_ready(&project, &task.name),
-                            "running": run.is_some_and(|run| run.running),
+                            "running": crate::tasks::is_active(&project, &task.name),
                             "exitCode": run.and_then(|run| run.exit_code),
                             "error": run.and_then(|run| run.error.clone()),
                         })
@@ -314,7 +327,7 @@ fn action(app: &AppHandle, project: &str, posted: &Option<Value>, run: bool) -> 
     };
     let result = if run {
         crate::tasks::run(app.clone(), project, name).map(|()| {
-            crate::tasks::wait_for_agent(project, name, std::time::Duration::from_secs(180));
+            crate::tasks::wait_for_agent(project, name, std::time::Duration::from_secs(20));
         })
     } else {
         crate::tasks::stop(project, name)
@@ -328,7 +341,10 @@ fn action(app: &AppHandle, project: &str, posted: &Option<Value>, run: bool) -> 
                 200,
                 json!({
                     "name": name,
-                    "running": snapshot.as_ref().is_some_and(|run| run.running),
+                    "runId": snapshot.as_ref().map(|run| run.run_id),
+                    "state": crate::tasks::phase(project, name),
+                    "running": crate::tasks::is_active(project, name),
+                    "stopped": snapshot.as_ref().is_some_and(|run| run.stopped),
                     "ready": crate::tasks::is_ready(project, name),
                     "exitCode": snapshot.as_ref().and_then(|run| run.exit_code),
                     "error": snapshot.as_ref().and_then(|run| run.error.clone()),

@@ -1,0 +1,68 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtempSync, writeFileSync, unlinkSync, rmdirSync } from "node:fs";
+import { createServer } from "node:http";
+import { dirname, join } from "node:path";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
+import { test } from "node:test";
+
+test("task MCP forwards bounded waits and exposes delayed failure output", async () => {
+  const directory = dirname(fileURLToPath(import.meta.url));
+  const temporary = mkdtempSync(join(directory, ".task-test-"));
+  const bridgeFile = join(temporary, "bridge.json");
+  const queries = [];
+  let done = false;
+  const server = createServer((request, response) => {
+    const url = new URL(request.url, "http://localhost");
+    queries.push(url);
+    const task = { name: "Check", runId: 7, state: done ? "failed" : "running", running: !done, exitCode: done ? 2 : null };
+    response.setHeader("content-type", "application/json");
+    response.end(JSON.stringify(url.pathname === "/tasks/log" ? { lines: ["TS2322"] } : url.pathname === "/tasks/run" ? task : { tasks: [task] }));
+  });
+  let child;
+  try {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    writeFileSync(bridgeFile, JSON.stringify({ port: server.address().port, token: "test" }));
+    child = spawn(process.execPath, [join(directory, "tasks-mcp.mjs")], {
+      cwd: directory,
+      env: { ...process.env, CE_ADE_TASKS_BRIDGE: bridgeFile, CE_ADE_PROJECT: dirname(directory) },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    const pending = new Map();
+    createInterface({ input: child.stdout }).on("line", (line) => {
+      const message = JSON.parse(line);
+      pending.get(message.id)?.(message);
+    });
+    let nextId = 0;
+    const call = (name, args) => new Promise((resolve, reject) => {
+      const id = ++nextId;
+      const timeout = setTimeout(() => reject(new Error("MCP test timed out")), 5000);
+      pending.set(id, (message) => {
+        clearTimeout(timeout);
+        pending.delete(id);
+        resolve(JSON.parse(message.result.content[0].text));
+      });
+      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } })}\n`);
+    });
+    assert.equal((await call("run_task", { name: "Check" })).state, "running");
+    done = true;
+    const result = await call("task_status", { name: "Check", runId: 7, waitSeconds: 100 });
+    assert.equal(result.exitCode, 2);
+    assert.equal(queries.at(-1).searchParams.get("runId"), "7");
+    assert.equal(queries.at(-1).searchParams.get("waitSeconds"), "30");
+    assert.deepEqual((await call("task_log", { name: "Check" })).lines, ["TS2322"]);
+  } finally {
+    if (child) {
+      const closed = once(child, "close");
+      child.kill();
+      await closed;
+    }
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    unlinkSync(bridgeFile);
+    rmdirSync(temporary);
+  }
+});

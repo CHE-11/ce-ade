@@ -175,8 +175,8 @@ export function listTerminalShells() {
   return shellPending;
 }
 
-export function openTerminal(cwd: string, rows: number, cols: number, shell: string | null = null, command: string | null = null, env: TaskEnvVar[] | null = null) {
-  return invoke<TerminalInfo>("terminal_open", { cwd, rows: terminalCells(rows, 24), cols: terminalCells(cols, 100), shell, command, env: env?.length ? env : null });
+export function openTerminal(cwd: string, rows: number, cols: number, shell: string | null = null, command: string | null = null, env: TaskEnvVar[] | null = null, task: { project: string; name: string } | null = null) {
+  return invoke<TerminalInfo>("terminal_open", { cwd, rows: terminalCells(rows, 24), cols: terminalCells(cols, 100), shell, command, env: env?.length ? env : null, task });
 }
 
 export function writeTerminal(id: number, data: string) {
@@ -247,6 +247,10 @@ export function stopTask(project: string, name: string) {
 
 export function taskLog(project: string, name: string) {
   return invoke<string[]>("task_log", { project, name });
+}
+
+export function taskSnapshot(project: string, name: string) {
+  return invoke<import("../../../types/workbench").TaskProgress>("task_snapshot", { project, name });
 }
 
 /** Starts the configured server for a project, or returns the one already running. */

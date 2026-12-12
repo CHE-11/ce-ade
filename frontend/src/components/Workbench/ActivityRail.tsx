@@ -30,6 +30,7 @@ const BINDING_IDS: Partial<Record<ToolId, string>> = {
   history: "show-history",
   chatstats: "show-chat-stats",
   acpx: "show-acpx-test",
+  usage: "show-usage",
 };
 
 const railCaption = "line-clamp-2 w-full min-w-0 px-0.5 text-center text-[9px] leading-[1.15]";

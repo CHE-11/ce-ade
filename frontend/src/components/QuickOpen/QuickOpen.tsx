@@ -371,7 +371,8 @@ export function QuickOpen({ open, initial, nonce, picker, project, commands, onC
               accept(selected, event.ctrlKey || event.metaKey);
             }
           }}
-          className="h-10 shrink-0 border-b border-zinc-800 bg-transparent px-3 text-sm text-zinc-100 outline-none placeholder:text-zinc-600"
+          style={{ height: "calc(var(--search-text-size) + 20px)", fontSize: "var(--search-text-size)" }}
+          className="shrink-0 border-b border-zinc-800 bg-transparent px-3 text-zinc-100 outline-none placeholder:text-zinc-600"
         />
         <div id="quick-open-list" ref={listRef} role="listbox" className="min-h-0 flex-1 overflow-auto py-1">
           {rows.length === 0 ? (
@@ -387,7 +388,8 @@ export function QuickOpen({ open, initial, nonce, picker, project, commands, onC
                 aria-selected={index === selected}
                 onMouseMove={() => setSelected(index)}
                 onClick={(event) => accept(index, event.ctrlKey || event.metaKey)}
-                className={cn("flex h-7 cursor-pointer items-center gap-2 px-3 text-[13px]", index === selected ? "bg-sky-500/20 text-zinc-100" : "text-zinc-300")}
+                style={{ height: "var(--search-row-height)", fontSize: "var(--search-text-size)" }}
+                className={cn("flex cursor-pointer items-center gap-2 px-3", index === selected ? "bg-sky-500/20 text-zinc-100" : "text-zinc-300")}
               >
                 <span id={`quick-open-row-icon-${index}`} className="flex w-4 shrink-0 justify-center">
                   {row.icon}
@@ -401,7 +403,7 @@ export function QuickOpen({ open, initial, nonce, picker, project, commands, onC
                   {row.label}
                 </span>
                 {row.detail ? (
-                  <span id={`quick-open-row-detail-${index}`} className="min-w-0 flex-1 truncate text-xs text-zinc-500">
+                  <span id={`quick-open-row-detail-${index}`} className="min-w-0 flex-1 truncate text-zinc-500">
                     {row.detail}
                   </span>
                 ) : (

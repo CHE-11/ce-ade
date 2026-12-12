@@ -17,7 +17,7 @@ import { Splitter } from "../components/Workbench/Splitter";
 import { TopBar } from "../components/Workbench/TopBar";
 import { WelcomeView } from "../components/Workbench/WelcomeView";
 import { WorkbenchStatusBar } from "../components/Workbench/WorkbenchStatusBar";
-import { AGENT_CONTEXT_EVENT, type AgentContext } from "../lib/agent-context";
+import { AGENT_CONTEXT_EVENT, AGENT_FOCUS_EVENT, type AgentContext } from "../lib/agent-context";
 import { startBrowserAgent } from "../lib/browser-agent";
 import { useKeybindings, type Command } from "../lib/commands";
 import { applyShortcut } from "../lib/shortcuts";
@@ -345,6 +345,12 @@ export function WorkbenchPage() {
     return () => window.removeEventListener(AGENT_CONTEXT_EVENT, onContext);
   }, [focusAgent]);
 
+  useEffect(() => {
+    const onFocusRequest = () => setAgentFocus((nonce) => nonce + 1);
+    window.addEventListener(AGENT_FOCUS_EVENT, onFocusRequest);
+    return () => window.removeEventListener(AGENT_FOCUS_EVENT, onFocusRequest);
+  }, []);
+
   const repoPaths = useMemo(() => workspace.repos.map((repo) => repo.path), [workspace.repos]);
 
   const openQuick = (initial: string, picker: QuickOpenPicker = null) =>
@@ -444,6 +450,7 @@ export function WorkbenchPage() {
     { id: "show-history", label: "Show Agent History", group: "View", keywords: "chats sessions conversations", run: () => useLayout.getState().toggleTool("history") },
     { id: "show-chat-stats", label: "Show Chat Stats", group: "View", keywords: "tokens usage cost context sources agent chat statistics", run: () => useLayout.getState().toggleTool("chatstats") },
     { id: "show-acpx-test", label: "Show ACPX Test", group: "View", keywords: "acpx terminal command error debug agent cli", run: () => useLayout.getState().toggleTool("acpx") },
+    { id: "show-usage", label: "Show Usage", group: "View", keywords: "cpu gpu memory performance lag diagnostics resources", run: () => useLayout.getState().toggleTool("usage") },
     { id: "settings-shortcuts", label: "Keyboard shortcuts", group: "View", keywords: "keybindings hotkeys settings shortcuts", run: () => useEditor.getState().openShortcuts() },
     { id: "show-activity", label: "Show activity log", group: "View", run: () => useLayout.getState().toggleBottom("activity") },
     { id: "reveal-active", label: "Reveal active file in Explorer", group: "View", disabled: !hasTabs, run: () => {
@@ -584,7 +591,7 @@ export function WorkbenchPage() {
     },
   });
 
-  const showsWithoutProject = (tool: typeof leftPane.active) => tool === "projects" || tool === "search" || tool === "skills" || tool === "aichat" || tool === "history" || tool === "chatstats" || tool === "acpx";
+  const showsWithoutProject = (tool: typeof leftPane.active) => tool === "projects" || tool === "search" || tool === "skills" || tool === "aichat" || tool === "history" || tool === "chatstats" || tool === "acpx" || tool === "usage";
   const showLeft = leftPane.open && !zen && leftPane.count > 0 && (hasProject || showsWithoutProject(leftPane.active));
   const showRight = rightPane.open && rightPane.count > 0 && !zen && (hasProject || showsWithoutProject(rightPane.active));
   const showBottom = bottomOpen && !zen;
