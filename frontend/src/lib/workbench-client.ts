@@ -70,6 +70,11 @@ export function statPath(project: string, path: string) {
   return invoke<FileStat>("stat_path", fileLocation(project, path));
 }
 
+/** Whether each path is a folder on this computer. A synced project may be missing here. */
+export function foldersPresent(paths: string[]) {
+  return invoke<boolean[]>("folders_present", { paths });
+}
+
 export function createFile(project: string, path: string) {
   return invoke<FileStat>("create_file", { project, path });
 }

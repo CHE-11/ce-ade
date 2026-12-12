@@ -1408,7 +1408,11 @@ fn user_message_text(project: &str, message: &Value) -> String {
 }
 
 /// Keeps `keep_users` user turns. The agent reply after the last kept user is dropped when `drop_last_reply` is set.
-pub(crate) fn truncate_message_list(messages: &[Value], keep_users: usize, drop_last_reply: bool) -> Vec<Value> {
+pub(crate) fn truncate_message_list(
+    messages: &[Value],
+    keep_users: usize,
+    drop_last_reply: bool,
+) -> Vec<Value> {
     if keep_users == 0 {
         return Vec::new();
     }
@@ -1456,11 +1460,14 @@ pub(crate) fn kept_messages(
     let mut which = offset.saturating_add(user_index).min(positions.len() - 1);
     let shown = |index: usize| user_message_text(project, &messages[positions[index]]);
     if shown(which) != wanted {
-        let found = positions.iter().enumerate().min_by_key(|(index, position)| {
-            let distance = index.abs_diff(which);
-            let matches = user_message_text(project, &messages[**position]) == wanted;
-            (u8::from(!matches), distance)
-        });
+        let found = positions
+            .iter()
+            .enumerate()
+            .min_by_key(|(index, position)| {
+                let distance = index.abs_diff(which);
+                let matches = user_message_text(project, &messages[**position]) == wanted;
+                (u8::from(!matches), distance)
+            });
         let Some((index, position)) = found else {
             return Err("That message is not in the saved chat.".into());
         };
@@ -3753,16 +3760,29 @@ mod tests {
         assert_eq!(entries[6]["status"], "failed");
 
         let messages = record["messages"].as_array().unwrap();
-        let reverted = super::kept_messages(messages, "C:/missing-project", 0, 2, "Open the browser", true).unwrap();
+        let reverted = super::kept_messages(
+            messages,
+            "C:/missing-project",
+            0,
+            2,
+            "Open the browser",
+            true,
+        )
+        .unwrap();
         assert_eq!(reverted.len(), 1);
         assert_eq!(reverted[0]["User"]["id"], "u1");
-        let edited = super::kept_messages(messages, "C:/missing-project", 1, 2, "Agent test", false).unwrap();
+        let edited =
+            super::kept_messages(messages, "C:/missing-project", 1, 2, "Agent test", false)
+                .unwrap();
         assert_eq!(edited.len(), 2);
         assert!(edited[1].get("Agent").is_some());
-        let tail = super::kept_messages(messages, "C:/missing-project", 0, 1, "Agent test", true).unwrap();
+        let tail =
+            super::kept_messages(messages, "C:/missing-project", 0, 1, "Agent test", true).unwrap();
         assert_eq!(tail.len(), 3);
         assert_eq!(tail[2]["User"]["id"], "u2");
-        assert!(super::kept_messages(messages, "C:/missing-project", 0, 2, "missing", true).is_err());
+        assert!(
+            super::kept_messages(messages, "C:/missing-project", 0, 2, "missing", true).is_err()
+        );
 
         let newest = super::transcript_from_record(&record, "C:/missing-project", 1);
         let only = newest["entries"].as_array().unwrap();

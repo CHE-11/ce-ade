@@ -650,6 +650,8 @@ export function SkillsPanel({ project, instance }: { project: string | null; ins
   const renderSection = (scope: SkillScope) => {
     const list = skills.filter((skill) => skill.scope === scope);
     const root = scope === "always" ? roots?.always : roots?.project;
+    const folderMissing = !root || (scope === "project" && list.length === 0);
+    const revealTitle = !root ? "Skills are still loading." : folderMissing ? "The folder is created with the first skill." : root;
     const creating = draft?.mode === "skill" && draft.scope === scope;
     return (
       <section
@@ -664,6 +666,20 @@ export function SkillsPanel({ project, instance }: { project: string | null; ins
             {SCOPE_TITLE[scope]}
           </span>
           <button
+            id={sid(`skills-${scope}-reveal`)}
+            type="button"
+            title={revealTitle}
+            aria-label={`Reveal ${SCOPE_TITLE[scope].toLowerCase()} skills folder`}
+            disabled={folderMissing}
+            onClick={(event) => {
+              event.stopPropagation();
+              if (root) reveal(root);
+            }}
+            className={cn(actionClass, "disabled:opacity-40")}
+          >
+            <ExternalLink id={sid(`skills-${scope}-reveal-icon`)} size={12} />
+          </button>
+          <button
             id={sid(`skills-${scope}-new`)}
             type="button"
             title={`New skill in ${root ?? SCOPE_TITLE[scope]}`}
@@ -675,11 +691,6 @@ export function SkillsPanel({ project, instance }: { project: string | null; ins
             <Plus id={sid(`skills-${scope}-new-icon`)} size={13} />
           </button>
         </div>
-        {root ? (
-          <p id={sid(`skills-${scope}-path`)} className="truncate px-3 pb-1 text-[10px] text-zinc-600" title={root}>
-            {root}
-          </p>
-        ) : null}
         {creating ? nameInput(`skills-new-skill-${scope}`, 0, <Folder id={sid(`skills-new-skill-icon-${scope}`)} size={13} className="shrink-0 text-zinc-500" />, "Skill name, such as postgres-migrations") : null}
         {list.length === 0 && !creating ? (
           <p id={sid(`skills-${scope}-empty`)} className="px-3 py-1 text-xs text-zinc-600">
@@ -760,12 +771,8 @@ export function SkillsPanel({ project, instance }: { project: string | null; ins
           {notice ?? loadError}
         </p>
       ) : null}
-      <p id={sid("skills-hint")} className="shrink-0 px-3 pb-2 text-[11px] leading-4 text-zinc-500">
-        {sent > 0
-          ? `${sent} ${sent === 1 ? "skill is" : "skills are"} listed for the agent. It reads a skill's files when the description fits.`
-          : "Each skill is a folder with a SKILL.md. Turn one on to list it for the agent."}
-      </p>
-      <div id={sid("skills-list")} className={cn("min-h-0 flex-1 overflow-y-auto pb-2", drag && "cursor-grabbing [&_*]:cursor-grabbing")}>
+
+      <div id={sid("skills-list")} className={cn("min-h-0 flex-1 overflow-y-auto pt-2 pb-2", drag && "cursor-grabbing [&_*]:cursor-grabbing")}>
         {project ? (
           renderSection("project")
         ) : (

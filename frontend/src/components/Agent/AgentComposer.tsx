@@ -17,6 +17,7 @@ import { useSentSkillCount, useSkills } from "../../lib/stores/skills";
 import { useEditor } from "../../lib/stores/editor";
 import { useAllProjectsActive } from "../../lib/stores/projects";
 import { indexingLabel, useProjectIndex } from "../../lib/stores/project-index";
+import { usePathDragComposer } from "../../lib/path-drag";
 import { useTabDrag } from "../../lib/tab-drag";
 import { useSettings } from "../../lib/stores/settings";
 import { domId } from "../../lib/tree";
@@ -224,6 +225,7 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
   const mentionLocal = Boolean(mention && !searchKind);
   const work = WORK_MODES.find((item) => item.id === workMode) ?? WORK_MODES[1];
   const tabOver = useTabDrag()?.composerId === sid("agent-composer");
+  const pointerOver = usePathDragComposer() === sid("agent-composer");
 
   useLayoutEffect(() => {
     if (draftIdRef.current !== draftId) {
@@ -530,7 +532,7 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
       onDrop={attachDroppedPath}
     >
       {queue.length > 0 ? <AgentQueue id={sid("agent-queue")} queue={queue} target={target} /> : null}
-      <div id={sid("agent-composer-box")} className={cn("relative rounded-lg border border-zinc-700 focus-within:border-zinc-500", (pathOver || tabOver) && "border-sky-500 bg-sky-500/5")}>
+      <div id={sid("agent-composer-box")} className={cn("relative rounded-lg border border-zinc-700 focus-within:border-zinc-500", (pathOver || tabOver || pointerOver) && "border-sky-500 bg-sky-500/5")}>
         {notice ? (
           <p id={sid("agent-ignore-notice")} className="px-2.5 pt-2 text-[11px] text-amber-200/90">
             {notice}

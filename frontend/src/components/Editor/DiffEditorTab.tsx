@@ -90,11 +90,10 @@ export function DiffEditorTab({ project, tab, sideBySide, gitToken }: Props) {
           const file = await readTextFile(tab.repo, tab.path);
           modified = scratchModel(file.binary || file.tooLarge ? "" : file.text, tab.path, "working");
         }
+        let textless = false;
         if (!modified && !deleted) {
           const doc = documentPath ? useEditor.getState().docs[documentPath] : undefined;
-          if (doc?.status === "binary" || doc?.status === "image" || doc?.status === "tooLarge") {
-            setNotice("This file cannot be compared as text.");
-          }
+          textless = doc?.status === "binary" || doc?.status === "image" || doc?.status === "pdf" || doc?.status === "tooLarge";
         }
         if (cancelled) return;
         const original = scratchModel(head && !head.missing && !head.binary ? head.text : "", tab.previousPath ?? tab.path, "head");
@@ -107,6 +106,7 @@ export function DiffEditorTab({ project, tab, sideBySide, gitToken }: Props) {
         if (previous?.modified.uri.scheme === "ce-ade-diff" && previous.modified !== right) previous.modified.dispose();
         if (head?.binary) setNotice("The committed version is binary.");
         else if (head?.truncated) setNotice("The committed version is too large to show in full.");
+        else if (textless) setNotice("This file cannot be compared as text.");
         else setNotice(null);
       } catch (caught) {
         if (!cancelled) setError(messageOf(caught));

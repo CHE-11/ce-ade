@@ -12,6 +12,7 @@ import type {
   Project,
   AppRelease,
   AppSettings,
+  ProjectGroup,
   CodeRunnerSettings,
   LinkTarget,
   BatchProgress,
@@ -157,6 +158,7 @@ export function patchAppSettings(patch: {
   selectedPrompt?: number;
   clearSelectedPrompt?: boolean;
   projects?: Project[];
+  projectGroups?: ProjectGroup[];
   editor?: EditorSettings;
   codeRunner?: CodeRunnerSettings;
   agents?: AgentSettings;

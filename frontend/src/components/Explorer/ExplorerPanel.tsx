@@ -19,7 +19,7 @@ import {
   SquareTerminal,
   Trash2,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import type { DirEntry } from "../../../../types/git";
 import type { FsChanged, IndexStatus } from "../../../../types/workbench";
 import { attachToAgent } from "../../lib/agent-context";
@@ -42,9 +42,10 @@ import { disposeDocument, renameDocument } from "../../lib/monaco/documents";
 import { dirName, fileName, joinPath, projectKey, relativeTo, sameProject } from "../../lib/paths";
 import { useAgents } from "../../lib/stores/agents";
 import { activeTabOf, useEditor } from "../../lib/stores/editor";
-import { domId, messageOf } from "../../lib/tree";
+import { domId, messageOf, missingFolderError } from "../../lib/tree";
 import type { Workspace } from "../../lib/use-git-ui";
-import { dragHas, endPathDrag, isPathDrag, readPathDrag, writePathDrag } from "../../lib/workbench-drag";
+import { cancelPathDrag, startPathDrag, usePathDragHover, usePathDragPoint } from "../../lib/path-drag";
+import { dragHas, isPathDrag, readPathDrag } from "../../lib/workbench-drag";
 import { createFile, createFolder, deleteProjectPath, importPaths, indexedFiles, indexStatus, renameProjectPath } from "../../lib/workbench-client";
 import { readState, writeState } from "../../lib/workspace-state";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "../ContextMenu";
@@ -89,6 +90,10 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
   changedOnlyRef.current = changedOnly;
   const treeRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  const panelId = useId();
+  const pathHover = usePathDragHover();
+  const movePathRef = useRef<(from: string, toFolder: string) => Promise<void>>(async () => undefined);
+  useEffect(() => () => cancelPathDrag(panelId), [panelId]);
   const acceptedDrop = useRef(0);
   const expandedRef = useRef(expanded);
   expandedRef.current = expanded;
@@ -112,7 +117,10 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
         if (dir === "") setError(null);
       } catch (caught) {
         if (dir !== "") loadFailed.current.add(dir);
-        if (dir === "") setError(messageOf(caught));
+        if (dir === "") {
+          const message = messageOf(caught);
+          setError(missingFolderError(message) ? null : message);
+        }
         setEntries((current) => {
           const next = { ...current };
           delete next[dir];
@@ -254,7 +262,8 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
           setFlatError(null);
         })
         .catch((caught) => {
-          if (!cancel) setFlatError(messageOf(caught));
+          const message = messageOf(caught);
+          if (!cancel) setFlatError(missingFolderError(message) ? null : message);
         });
     };
     pull();
@@ -442,6 +451,7 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
       workspace.reportError(messageOf(caught));
     }
   };
+  movePathRef.current = movePath;
 
   const importExternal = async (folder: string, sources: string[]) => {
     const now = Date.now();
@@ -549,6 +559,9 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
     }
   };
 
+  const shownDrop = pathHover?.hoverPanelId === panelId ? pathHover.explorerFolder : dropTarget;
+  const draggedRelative = pathHover?.sourcePanelId === panelId ? pathHover.relativePath : null;
+
   const draftRow = (parent: string, depth: number) =>
     draft && draft.mode !== "rename" && (flat ? parent === "" : draft.parent === parent) ? (
       <div id="explorer-draft-row" className="flex items-center gap-1" style={explorerRowStyle(depth)}>
@@ -576,13 +589,19 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
           role="treeitem"
           aria-expanded={folder ? isOpen : undefined}
           aria-selected={selected === path}
-          draggable={!renaming}
-          onDragStart={(event: DragEvent) => {
-            writePathDrag(event.dataTransfer, onOpenFile ? joinPath(project, path) : path, folder);
-          }}
-          onDragEnd={() => {
-            endPathDrag();
-            setDropTarget(null);
+          onPointerDown={(event) => {
+            if (renaming) return;
+            startPathDrag(event, {
+              panelId,
+              project,
+              path: onOpenFile ? joinPath(project, path) : path,
+              relativePath: path,
+              folder,
+              label: folder ? `${entry.name}/` : entry.name,
+              onMove: (toFolder) => {
+                void movePathRef.current(path, toFolder);
+              },
+            });
           }}
           onClick={() => open(entry, true)}
           onDoubleClick={() => {
@@ -599,7 +618,8 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
           className={cn(
             "group flex cursor-pointer items-center gap-1 select-none",
             selected === path ? "row-selected text-zinc-100" : "text-zinc-300 hover:bg-zinc-800/60",
-            dropTarget === path && "bg-sky-500/20",
+            draggedRelative === path && "opacity-40",
+            shownDrop === path && "bg-sky-500/20",
           )}
           style={explorerRowStyle(depth)}
           title={path}
@@ -693,6 +713,8 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
     <div
       id="explorer-panel"
       data-text-find=""
+      data-explorer-panel={panelId}
+      data-explorer-project={project}
       ref={panelRef}
       onDragOver={(event) => {
         const internal = isPathDrag(event.dataTransfer.types);
@@ -723,7 +745,7 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
       }}
       className="flex min-h-0 flex-1 flex-col bg-chrome"
     >
-      <div id="explorer-header" className={cn("flex h-8 shrink-0 items-center gap-1 px-3", dropTarget === "" && "bg-sky-500/15")}>
+      <div id="explorer-header" className={cn("flex h-8 shrink-0 items-center gap-1 px-3", shownDrop === "" && "bg-sky-500/15")}>
         <span id="explorer-title" className="min-w-0 flex-1 truncate text-[11px] font-semibold tracking-wide text-zinc-400 uppercase" title={project}>
           {projectName}
         </span>
@@ -774,7 +796,7 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
             setMenu({ path: "", folder: true, x: event.clientX, y: event.clientY });
           }
         }}
-        className={cn("min-h-0 flex-1 overflow-auto pb-6 outline-none", dropTarget === "" && "bg-sky-500/10 ring-1 ring-sky-500 ring-inset")}
+        className={cn("min-h-0 flex-1 overflow-auto pb-6 outline-none", shownDrop === "" && "bg-sky-500/10 ring-1 ring-sky-500 ring-inset")}
       >
         {error ? (
           <p id="explorer-error" className="px-3 py-2 text-xs text-red-300">
@@ -886,6 +908,23 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
         onClose={() => setPendingDelete(null)}
         onConfirm={() => void confirmDelete()}
       />
+      <ExplorerDragGhost panelId={panelId} />
+    </div>
+  );
+}
+
+function ExplorerDragGhost({ panelId }: { panelId: string }) {
+  const point = usePathDragPoint();
+  if (!point || point.sourcePanelId !== panelId) return null;
+  return (
+    <div
+      id="explorer-drag-ghost"
+      className="pointer-events-none fixed z-50 flex max-w-56 items-center rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs text-zinc-100 shadow-lg"
+      style={{ left: point.x + 10, top: point.y + 14 }}
+    >
+      <span id="explorer-drag-ghost-title" className="truncate">
+        {point.label}
+      </span>
     </div>
   );
 }

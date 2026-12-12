@@ -54,7 +54,7 @@ import {
   repoStatuses,
 } from "./git-client";
 import { withDefaultPrompts } from "./commit-prompts";
-import { baseName, collectRepos, containingRoot, findTreeNode, hiddenTreeItems, hideRemovedRepos, messageOf, normalizePath, pathEquals, pathIsInside, pickedFolderPath } from "./tree";
+import { baseName, collectRepos, containingRoot, findTreeNode, hiddenTreeItems, hideRemovedRepos, messageOf, missingFolderError, normalizePath, pathEquals, pathIsInside, pickedFolderPath } from "./tree";
 import { applyUserThemeCss, publishAppearance } from "./appearance";
 import {
   DEFAULT_EDITOR_ID,
@@ -436,7 +436,7 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
               }
             }),
           );
-          const failures = results.flatMap((result) => (result.error ? [result.error] : []));
+          const failures = results.flatMap((result) => (result.error && !missingFolderError(result.error) ? [result.error] : []));
           if (failures.length > 0) {
             const message = failures.join(" ");
             scanErrorRef.current = message;
@@ -459,6 +459,7 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
           return foundPaths;
         } catch (caught) {
           const message = messageOf(caught);
+          if (missingFolderError(message)) return [];
           scanErrorRef.current = message;
           setError(message);
           return [];
@@ -733,7 +734,8 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
           return;
         }
         setStashes([]);
-        setError(messageOf(caught));
+        const message = messageOf(caught);
+        if (!missingFolderError(message)) setError(message);
       });
     void repoDiff(requested)
       .then((next) => {
@@ -747,7 +749,8 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
           return;
         }
         setDiff(null);
-        setError(messageOf(caught));
+        const message = messageOf(caught);
+        if (!missingFolderError(message)) setError(message);
       })
       .finally(() => {
         if (!cancelled && diffRequestRef.current === request) {

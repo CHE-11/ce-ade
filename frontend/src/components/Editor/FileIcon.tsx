@@ -73,6 +73,7 @@ const BY_EXTENSION: Record<string, IconSpec> = {
   mdc: { icon: FileText, color: "text-sky-300" },
   mdx: { icon: FileText, color: "text-amber-300" },
   txt: { icon: FileText, color: "text-zinc-400" },
+  pdf: { icon: FileText, color: "text-red-400" },
   sh: { icon: FileTerminal, color: "text-green-400" },
   bash: { icon: FileTerminal, color: "text-green-400" },
   ps1: { icon: FileTerminal, color: "text-blue-400" },

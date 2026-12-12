@@ -29,6 +29,11 @@ pub struct DirSearch {
     pub truncated: bool,
 }
 
+/// True when each path is a directory on this computer. A synced project can be missing here.
+pub fn folders_present(paths: &[String]) -> Vec<bool> {
+    paths.iter().map(|path| Path::new(path).is_dir()).collect()
+}
+
 pub fn list_directory(repo: &Path, relative: &str) -> Result<Vec<DirEntry>, String> {
     let relative = normalize_relative(relative)?;
     let dir = directory_in_repo(repo, &relative)?;
@@ -686,8 +691,8 @@ pub(crate) fn is_strict_child(root: &Path, target: &Path) -> bool {
     }
 }
 
-/// `git::contained_path` rejects the repository root and `.git`. The explorer
-/// still opens both, so this repeats that canonical-prefix guard without those refusals.
+/// Git path checks reject the repository root and `.git`. The explorer still
+/// opens both, so this repeats that canonical-prefix guard without those refusals.
 fn directory_in_repo(repo: &Path, relative: &str) -> Result<PathBuf, String> {
     if !repo.is_dir() {
         return Err(format!("Folder does not exist: {}", repo.display()));
@@ -792,8 +797,8 @@ mod tests {
 
     use super::{
         DirKind, GITHUB_LOGIN_APPLESCRIPT, accepted_terminal_command, child_directory,
-        display_path, encode_utf16le_base64, github_login_powershell, is_strict_child,
-        list_directory, search_directory, unix_github_login_shell,
+        display_path, encode_utf16le_base64, folders_present, github_login_powershell,
+        is_strict_child, list_directory, search_directory, unix_github_login_shell,
     };
 
     fn scratch(name: &str) -> PathBuf {
@@ -804,6 +809,15 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ce-ade-{name}-{nanos}"));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn folders_present_marks_a_missing_path() {
+        let root = scratch("present");
+        let missing = root.join("gone");
+        let flags = folders_present(&[root.display().to_string(), missing.display().to_string()]);
+        assert_eq!(flags, vec![true, false]);
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

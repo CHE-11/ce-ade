@@ -19,11 +19,16 @@ pub fn sync(projects: Vec<String>) -> Result<String, String> {
         .map_err(|error| format!("Could not create All Projects workspace: {error}"))?;
     let mut paths = Vec::new();
     for project in projects {
-        let path = Path::new(&project)
+        let path = Path::new(&project);
+        // The project list is shared across computers. Skip a folder this one does not have.
+        if !path.is_dir() {
+            continue;
+        }
+        let path = path
             .canonicalize()
             .map_err(|error| format!("Could not open project {project}: {error}"))?;
         if !path.is_dir() {
-            return Err(format!("Project folder does not exist: {project}"));
+            continue;
         }
         if !paths.contains(&path) {
             paths.push(path);

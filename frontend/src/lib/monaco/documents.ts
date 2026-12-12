@@ -1,7 +1,7 @@
 import type { editor as MonacoEditor } from "monaco-editor";
 import { useEditor } from "../stores/editor";
 import { useSettings } from "../stores/settings";
-import { filePath, isImagePath } from "../paths";
+import { filePath, isImagePath, isPdfPath } from "../paths";
 import { messageOf } from "../tree";
 import { readTextFile, statPath, writeTextFile } from "../workbench-client";
 import { attachModel, filesChanged, modelSaved, switchProject } from "../lsp/manager";
@@ -42,7 +42,7 @@ function eolOf(value: "lf" | "crlf") {
   return value === "crlf" ? monaco.editor.EndOfLineSequence.CRLF : monaco.editor.EndOfLineSequence.LF;
 }
 
-/** Loads a file into a Monaco model, once. Binary, oversized, and image files only get document state. */
+/** Loads a file into a Monaco model, once. Binary, oversized, image, and PDF files only get document state. */
 export function loadDocument(project: string, path: string): Promise<MonacoEditor.ITextModel | null> {
   setupMonaco();
   const id = key(project, path);
@@ -51,6 +51,17 @@ export function loadDocument(project: string, path: string): Promise<MonacoEdito
   const pending = loading.get(id);
   if (pending) return pending;
   const store = useEditor.getState();
+  if (isPdfPath(path)) {
+    store.setDoc(path, { status: "pdf", language: "pdf", error: null });
+    void statPath(project, path)
+      .then((stat) => {
+        const current = useEditor.getState().docs[path];
+        if (!current || current.status !== "pdf" || !stat.exists || current.mtimeMs === stat.mtimeMs) return;
+        useEditor.getState().setDoc(path, { mtimeMs: stat.mtimeMs });
+      })
+      .catch(() => undefined);
+    return Promise.resolve(null);
+  }
   if (isImagePath(path) && !path.toLowerCase().endsWith(".svg")) {
     store.setDoc(path, { status: "image", error: null });
     return Promise.resolve(null);
@@ -252,6 +263,22 @@ export async function documentsChangedOnDisk(project: string, paths: string[] | 
       }
     } catch {
       // A file that cannot be read right now is checked again on the next change.
+    }
+  }
+  await refreshOpenPdfs(project, paths);
+}
+
+/** Open PDF previews keep their own viewer. A newer mtime reads the file again. */
+async function refreshOpenPdfs(project: string, paths: string[] | null) {
+  const open = Object.values(useEditor.getState().docs).filter((doc) => doc.status === "pdf" && (paths === null || paths.includes(doc.path)));
+  for (const doc of open) {
+    try {
+      const stat = await statPath(project, doc.path);
+      const current = useEditor.getState().docs[doc.path];
+      if (!current || current.status !== "pdf" || !stat.exists || stat.mtimeMs === current.mtimeMs) continue;
+      useEditor.getState().setDoc(doc.path, { mtimeMs: stat.mtimeMs });
+    } catch {
+      // The next change checks again.
     }
   }
 }

@@ -18,7 +18,7 @@ mod undo;
 pub use branch::{
     BranchDeletion, RepoBranch, checkout_branch, create_branch, delete_branch, list_branches,
 };
-pub use changes::{contained_path, discard_change, discard_changes, ignore_change, restore_commit};
+pub use changes::{discard_change, discard_changes, ignore_change, restore_commit};
 pub use command::git_available;
 
 pub fn init_repo(path: &std::path::Path) -> Result<(), String> {

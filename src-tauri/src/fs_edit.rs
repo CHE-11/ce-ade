@@ -107,6 +107,11 @@ pub(crate) fn resolve(project: &Path, relative: &str) -> Result<PathBuf, String>
     Err("That path is outside the project.".into())
 }
 
+/// A project file, ready to hand to the shell. The folder does not have to be a git repository.
+pub(crate) fn project_file(project: &Path, relative: &str) -> Result<PathBuf, String> {
+    Ok(display_path(&resolve(project, relative)?))
+}
+
 fn mtime_ms(meta: &fs::Metadata) -> u64 {
     meta.modified()
         .ok()
@@ -349,6 +354,7 @@ fn mime_for(path: &Path) -> &'static str {
         "ico" => "image/x-icon",
         "svg" => "image/svg+xml",
         "avif" => "image/avif",
+        "pdf" => "application/pdf",
         _ => "application/octet-stream",
     }
 }
@@ -614,7 +620,7 @@ pub fn delete_path(project: &Path, relative: &str) -> Result<(), String> {
 mod tests {
     use super::{
         create_file, create_folder, decode, delete_path, detect_eol, encode, import_paths,
-        read_text_file, rename_path, resolve, write_text_file,
+        project_file, read_text_file, rename_path, resolve, write_text_file,
     };
     use std::fs;
     use std::path::PathBuf;
@@ -629,6 +635,17 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_plain_folder_can_open_a_file() {
+        let project = temp_project("plain");
+        fs::write(project.join("notes.pdf"), b"%PDF-1.4").unwrap();
+        let path = project_file(&project, "notes.pdf").unwrap();
+        assert!(path.ends_with("notes.pdf"));
+        assert!(!path.to_string_lossy().starts_with(r"\\?\"));
+        assert!(project_file(&project, "../notes.pdf").is_err());
+        let _ = fs::remove_dir_all(&project);
     }
 
     #[test]

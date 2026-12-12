@@ -61,7 +61,7 @@ export type SplitDirection = "left" | "right" | "up" | "down";
 
 export const MAX_GROUPS = 4;
 
-export type DocStatus = "loading" | "ready" | "error" | "binary" | "tooLarge" | "image";
+export type DocStatus = "loading" | "ready" | "error" | "binary" | "tooLarge" | "image" | "pdf";
 
 export type DocState = {
   path: string;

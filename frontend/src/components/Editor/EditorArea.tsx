@@ -9,6 +9,7 @@ import { SkillFileEditor } from "./SkillFileEditor";
 import { TerminalView } from "../Terminal/TerminalView";
 import { cn } from "../../lib/cn";
 import { diffDocumentPath } from "../../lib/editor-actions";
+import { isPdfPath } from "../../lib/paths";
 import { loadDocument } from "../../lib/monaco/documents";
 import { useEditor, type AgentEditorTab, type BrowserEditorTab, type DocsEditorTab, type FileTab, type Group, type SettingsEditorTab, type ShortcutsEditorTab, type SplitNode, type TerminalEditorTab, type ViewEditorTab } from "../../lib/stores/editor";
 import { useSettings } from "../../lib/stores/settings";
@@ -26,6 +27,7 @@ import { BinaryNotice, DiskChangedBar, DocumentLoading } from "./DocumentNotices
 import { EditorTabs } from "./EditorTabs";
 import { GraphTabView, PullRequestsTabView, StashTabView } from "./GitTabs";
 import { ImagePreview } from "./ImagePreview";
+import { PdfPreview } from "./PdfPreview";
 
 type Shared = {
   project: string;
@@ -132,6 +134,8 @@ const EditorGroup = memo(function EditorGroup({
   onToggleSideBySide,
 }: GroupProps) {
   const tab = useEditor((state) => (group.active ? state.tabs[group.active] : undefined));
+  const diffPdfPath = tab?.kind === "diff" && isPdfPath(tab.path) && tab.status !== "deleted" ? diffDocumentPath(tab, project) : null;
+  const diffPdfMtime = useEditor((state) => (diffPdfPath ? (state.docs[diffPdfPath]?.mtimeMs ?? 0) : 0));
   const doc = useEditor((state) => (tab?.kind === "file" ? state.docs[tab.path] : undefined));
   const tabs = useEditor((state) => state.tabs);
   const fileStatus = useEditor(
@@ -154,6 +158,11 @@ const EditorGroup = memo(function EditorGroup({
     if (!project || !unloadedFiles) return;
     for (const path of unloadedFiles.split("\n")) void loadDocument(project, path);
   }, [project, unloadedFiles]);
+  useEffect(() => {
+    if (!project || !diffPdfPath) return;
+    if (useEditor.getState().docs[diffPdfPath]?.status === "pdf") return;
+    void loadDocument(project, diffPdfPath);
+  }, [project, diffPdfPath]);
   const keptAgents = useRef<string[]>([]);
   if (tab?.kind === "agent") {
     keptAgents.current = [tab.id, ...keptAgents.current.filter((id) => id !== tab.id)].slice(0, KEPT_AGENTS);
@@ -188,6 +197,7 @@ const EditorGroup = memo(function EditorGroup({
     );
   } else if (tab.kind === "diff") {
     const documentPath = diffDocumentPath(tab, project);
+    const pdf = isPdfPath(tab.path) && tab.status !== "deleted";
     body = (
       <>
         <Breadcrumbs
@@ -197,10 +207,12 @@ const EditorGroup = memo(function EditorGroup({
           onReveal={onReveal}
           actions={
             <>
-              <button id={`diff-layout-${group.id}`} type="button" onClick={onToggleSideBySide} className={actionClass} title="Switch diff layout">
-                {sideBySide ? <Rows2 id={`diff-layout-icon-${group.id}`} size={12} /> : <Columns2 id={`diff-layout-icon-${group.id}`} size={12} />}
-                {sideBySide ? "Inline" : "Side by side"}
-              </button>
+              {pdf ? null : (
+                <button id={`diff-layout-${group.id}`} type="button" onClick={onToggleSideBySide} className={actionClass} title="Switch diff layout">
+                  {sideBySide ? <Rows2 id={`diff-layout-icon-${group.id}`} size={12} /> : <Columns2 id={`diff-layout-icon-${group.id}`} size={12} />}
+                  {sideBySide ? "Inline" : "Side by side"}
+                </button>
+              )}
               {documentPath !== null && tab.status !== "deleted" ? (
                 <button
                   id={`diff-open-file-${group.id}`}
@@ -216,7 +228,17 @@ const EditorGroup = memo(function EditorGroup({
             </>
           }
         />
-        <DiffEditorTab project={project} tab={tab} sideBySide={sideBySide} gitToken={gitToken} />
+        {pdf ? (
+          <PdfPreview
+            id={domId("pdf-preview", tab.id)}
+            project={documentPath !== null ? project : tab.repo}
+            path={documentPath ?? tab.path}
+            mtimeMs={diffPdfMtime}
+            onOpenExternal={() => void workspace.openChange(tab.repo, tab.path, "default")}
+          />
+        ) : (
+          <DiffEditorTab project={project} tab={tab} sideBySide={sideBySide} gitToken={gitToken} />
+        )}
       </>
     );
   } else if (tab.kind === "graph") {
@@ -311,6 +333,15 @@ const EditorGroup = memo(function EditorGroup({
               {active ? <Breadcrumbs groupId={group.id} projectName={projectName} path={item.path} onReveal={onReveal} /> : null}
               {active && doc ? <DiskChangedBar project={project} path={item.path} doc={doc} /> : null}
               {active && status === "image" ? <ImagePreview project={project} path={item.path} mtimeMs={doc?.mtimeMs ?? 0} /> : null}
+              {active && status === "pdf" ? (
+                <PdfPreview
+                  id={domId("pdf-preview", item.id)}
+                  project={project}
+                  path={item.path}
+                  mtimeMs={doc?.mtimeMs ?? 0}
+                  onOpenExternal={() => void workspace.openChange(project, item.path, "default")}
+                />
+              ) : null}
               {active && (status === "binary" || status === "tooLarge" || status === "error") && doc ? (
                 <BinaryNotice path={item.path} doc={doc} onOpenExternal={() => void workspace.openChange(project, item.path, "default")} />
               ) : null}

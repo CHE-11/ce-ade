@@ -15,8 +15,11 @@ import {
   Folder,
   FolderOpen,
   FolderOpenDot,
+  FolderInput,
+  FolderOutput,
   FolderPlus,
   Folders,
+  Group,
   Ellipsis,
   Globe,
   Loader2,
@@ -36,7 +39,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent as ReactDragEvent, type MouseEvent, type ReactNode } from "react";
 import type { AgentProcessStatus, AgentSession } from "../../../../types/agents";
-import type { Project } from "../../../../types/git";
+import type { Project, ProjectGroup } from "../../../../types/git";
 import { activityKey, chatStatus, pollSessionStatuses, projectChatStatuses, rollupActivity, type AgentActivity, type AgentActivityKind } from "../../lib/agent-activity";
 import { chatLabel } from "../../lib/agent-summary";
 import { selectableAgents } from "../../lib/agent-models";
@@ -49,13 +52,13 @@ import { fileName, filePath, joinPath, projectKey, sameProject } from "../../lib
 import { useAgents } from "../../lib/stores/agents";
 import { activeTabOf, closeAgentEditorTabs, listedTabs, tabTitle, useEditor, type Tab } from "../../lib/stores/editor";
 import { sideOf, useLayout } from "../../lib/stores/layout";
-import { ALL_PROJECTS_ID, useProjects } from "../../lib/stores/projects";
+import { ALL_PROJECTS_ID, groupIdOf, useProjects } from "../../lib/stores/projects";
 import { useSettings } from "../../lib/stores/settings";
 import { domId, messageOf } from "../../lib/tree";
-import { statPath } from "../../lib/workbench-client";
+import { foldersPresent, statPath } from "../../lib/workbench-client";
 import { readState, writeState } from "../../lib/workspace-state";
 import { AgentBrandIcon, hasAgentBrand } from "../Agent/AgentBrandIcon";
-import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "../ContextMenu";
+import { ContextMenu, ContextMenuItem, ContextMenuSeparator, contextMenuPanelClass } from "../ContextMenu";
 import { FileIcon } from "../Editor/FileIcon";
 import { ProjectsTreeSettings } from "./ProjectsTreeSettings";
 import { readProjectsTreeView, writeProjectsTreeView, type ProjectsTreeView } from "./projects-tree-view";
@@ -91,6 +94,7 @@ type TreeMenu =
   | (MenuPoint & { kind: "tab"; project: Project; tab: Tab })
   | (MenuPoint & { kind: "agent"; project: Project; agent: string })
   | (MenuPoint & { kind: "chat"; project: Project; agent: string; session: AgentSession })
+  | (MenuPoint & { kind: "group"; group: ProjectGroup })
   | (MenuPoint & { kind: "panel" });
 
 function filled(value: string | null | undefined) {
@@ -183,6 +187,9 @@ function HeaderButton({ id, label, pressed, onClick, children }: { id: string; l
   );
 }
 
+const PROJECT_DRAG = "application/x-ce-ade-project";
+const GROUP_DRAG = "application/x-ce-ade-group";
+
 function pointInTree(node: HTMLElement | null, position: { x: number; y: number }) {
   if (!node || node.getClientRects().length === 0) return false;
   const rect = node.getBoundingClientRect();
@@ -192,8 +199,21 @@ function pointInTree(node: HTMLElement | null, position: { x: number; y: number 
   return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
 }
 
+function groupAtPoint(position: { x: number; y: number }) {
+  const scale = window.devicePixelRatio || 1;
+  const node = document.elementFromPoint(position.x / scale, position.y / scale);
+  if (!(node instanceof Element)) return null;
+  return node.closest("[data-group-id]")?.getAttribute("data-group-id") ?? null;
+}
+
+function groupFromTarget(target: EventTarget | null) {
+  if (!(target instanceof Element)) return null;
+  return target.closest("[data-group-id]")?.getAttribute("data-group-id") ?? null;
+}
+
 export function ProjectsTree({ onAddProject }: Props) {
   const projects = useProjects((state) => state.projects);
+  const groups = useProjects((state) => state.groups);
   const activeId = useProjects((state) => state.activeId);
   const allProjectsPath = useProjects((state) => state.allProjectsPath);
   const explorerOpen = useLayout((state) => {
@@ -229,8 +249,16 @@ export function ProjectsTree({ onAddProject }: Props) {
   const [menu, setMenu] = useState<TreeMenu | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [renaming, setRenaming] = useState<{ key: string; value: string } | null>(null);
+  const [renamingGroup, setRenamingGroup] = useState<{ id: string; value: string } | null>(null);
+  const [moveMenu, setMoveMenu] = useState(false);
+  const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [stopping, setStopping] = useState<Record<string, boolean>>({});
+  /** projectKey -> the folder exists on this computer. Unchecked keys stay out of the map. */
+  const [onDisk, setOnDisk] = useState<Record<string, boolean>>({});
   const rootRef = useRef<HTMLDivElement>(null);
+  const dragItem = useRef<{ kind: "project" | "group"; id: string } | null>(null);
+  const renamingGroupRef = useRef<{ id: string; value: string } | null>(null);
+  const groupRenameArmed = useRef(false);
   /** Path key the user just collapsed while selecting it, so selection does not open it again. */
   const leaveClosed = useRef<string | null>(null);
   const renamingRef = useRef<{ key: string; value: string } | null>(null);
@@ -255,15 +283,12 @@ export function ProjectsTree({ onAddProject }: Props) {
   const loads = useRef<Record<string, number>>({});
   /** Chats whose acpx close is still running. A reload must not bring them back. */
   const closing = useRef(new Set<string>());
-  const ordered = useMemo(
-    () =>
-      [...projects].sort((left, right) => {
-        if (view.pinnedFirst && left.pinned !== right.pinned) return left.pinned ? -1 : 1;
-        if (view.recentFirst && left.lastOpenedAt !== right.lastOpenedAt) return right.lastOpenedAt - left.lastOpenedAt;
-        return (left.name || fileName(left.path)).localeCompare(right.name || fileName(right.path), undefined, { sensitivity: "base" });
-      }),
-    [projects, view.pinnedFirst, view.recentFirst],
-  );
+  const compareProjects = useCallback((left: Project, right: Project) => {
+    if (view.pinnedFirst && left.pinned !== right.pinned) return left.pinned ? -1 : 1;
+    if (view.recentFirst && left.lastOpenedAt !== right.lastOpenedAt) return right.lastOpenedAt - left.lastOpenedAt;
+    return (left.name || fileName(left.path)).localeCompare(right.name || fileName(right.path), undefined, { sensitivity: "base" });
+  }, [view.pinnedFirst, view.recentFirst]);
+  const ordered = useMemo(() => [...projects].sort(compareProjects), [projects, compareProjects]);
   const projectRows = useMemo(() => {
     if (view.showAllProjects === false || ordered.length < 2 || !allProjectsPath) return ordered;
     return [{ id: ALL_PROJECTS_ID, name: "ALL PROJECTS", path: allProjectsPath, pinned: false, lastOpenedAt: 0 }, ...ordered];
@@ -292,9 +317,22 @@ export function ProjectsTree({ onAddProject }: Props) {
 
   const setOpen = (key: string, open: boolean) => {
     setExpanded((current) => {
-      const next: Record<string, boolean> = open && singleOpen ? {} : { ...current };
-      if (open) next[key] = true;
-      else delete next[key];
+      const grouping = key.startsWith("group:");
+      const next: Record<string, boolean> = {};
+      if (grouping) {
+        Object.assign(next, current);
+        if (open) delete next[key];
+        else next[key] = false;
+      } else if (open && singleOpen) {
+        for (const [item, value] of Object.entries(current)) {
+          if (item.startsWith("group:")) next[item] = value;
+        }
+        next[key] = true;
+      } else {
+        Object.assign(next, current);
+        if (open) next[key] = true;
+        else delete next[key];
+      }
       writeState(TREE_KEY, next);
       return next;
     });
@@ -307,21 +345,45 @@ export function ProjectsTree({ onAddProject }: Props) {
     const collapsedOnSelect = leaveClosed.current === key;
     leaveClosed.current = null;
     setExpanded((current) => {
+      const keepGroups = (next: Record<string, boolean>) => {
+        for (const [item, value] of Object.entries(current)) {
+          if (item.startsWith("group:")) next[item] = value;
+        }
+        return next;
+      };
       if (collapsedOnSelect) {
         const next: Record<string, boolean> = singleOpen ? {} : { ...current };
+        if (singleOpen) keepGroups(next);
         if (!singleOpen) delete next[key];
-        const unchanged = Object.keys(current).length === Object.keys(next).length && Object.keys(next).every((item) => current[item]);
+        const unchanged = Object.keys(current).length === Object.keys(next).length && Object.keys(next).every((item) => current[item] === next[item]);
         if (unchanged) return current;
         writeState(TREE_KEY, next);
         return next;
       }
-      const onlyThis = Object.keys(current).every((item) => item === key);
+      const onlyThis = Object.keys(current).filter((item) => !item.startsWith("group:")).every((item) => item === key);
       if (current[key] && (!singleOpen || onlyThis)) return current;
-      const next = singleOpen ? { [key]: true } : { ...current, [key]: true };
+      const next = singleOpen ? keepGroups({ [key]: true }) : { ...current, [key]: true };
       writeState(TREE_KEY, next);
       return next;
     });
   }, [activeId, projectRows, singleOpen]);
+
+  const activeGroupId = groups.find((group) => activeId !== null && group.projectIds.includes(activeId))?.id ?? null;
+  useEffect(() => {
+    if (!activeGroupId) return;
+    const key = `group:${activeGroupId}`;
+    setExpanded((current) => {
+      if (current[key] !== false) return current;
+      const next = { ...current };
+      delete next[key];
+      writeState(TREE_KEY, next);
+      return next;
+    });
+  }, [activeGroupId]);
+
+  useEffect(() => {
+    setMoveMenu(false);
+  }, [menu]);
 
   const patchView = (patch: Partial<ProjectsTreeView>) => {
     setView((current) => {
@@ -361,6 +423,12 @@ export function ProjectsTree({ onAddProject }: Props) {
     const key = projectKey(project.path);
     const ticket = (loads.current[key] ?? 0) + 1;
     loads.current[key] = ticket;
+    if (project.id !== ALL_PROJECTS_ID && onDisk[key] !== true) {
+      if (onDisk[key] === false) {
+        setChats((current) => ({ ...current, [key]: { agents: [], loading: false, error: null } }));
+      }
+      return;
+    }
     setChats((current) => ({
       ...current,
       [key]: { agents: current[key]?.agents ?? [], loading: (current[key]?.agents.length ?? 0) === 0, error: null },
@@ -385,7 +453,52 @@ export function ProjectsTree({ onAddProject }: Props) {
       if (loads.current[key] !== ticket) return;
       setChats((current) => ({ ...current, [key]: { agents, loading: false, error: null } }));
     })();
-  }, [agentNames, runtime?.message]);
+  }, [agentNames, onDisk, runtime?.message]);
+
+  useEffect(() => {
+    const paths = projects.map((project) => project.path);
+    if (paths.length === 0) {
+      setOnDisk({});
+      return;
+    }
+    let cancel = false;
+    const check = () => {
+      void foldersPresent(paths)
+        .then((flags) => {
+          if (cancel) return;
+          const next: Record<string, boolean> = {};
+          paths.forEach((path, index) => {
+            next[projectKey(path)] = Boolean(flags[index]);
+          });
+          setOnDisk((current) => {
+            const keys = Object.keys(next);
+            if (keys.length === Object.keys(current).length && keys.every((item) => current[item] === next[item])) return current;
+            return next;
+          });
+        })
+        .catch(() => {
+          if (cancel) return;
+          setOnDisk((current) => {
+            const next = { ...current };
+            let changed = false;
+            for (const path of paths) {
+              const item = projectKey(path);
+              if (next[item] === undefined) {
+                next[item] = true;
+                changed = true;
+              }
+            }
+            return changed ? next : current;
+          });
+        });
+    };
+    check();
+    window.addEventListener("focus", check);
+    return () => {
+      cancel = true;
+      window.removeEventListener("focus", check);
+    };
+  }, [projects]);
 
   useEffect(() => {
     for (const project of projectRows) loadProject(project);
@@ -515,11 +628,76 @@ export function ProjectsTree({ onAddProject }: Props) {
   };
 
   const collapseAll = () => {
-    setExpanded({});
-    writeState(TREE_KEY, {});
+    const next: Record<string, boolean> = {};
+    for (const group of groups) next[`group:${group.id}`] = false;
+    setExpanded(next);
+    writeState(TREE_KEY, next);
   };
 
   const notice = (text: string) => usePrompts.getState().setNotice(text);
+
+  const rememberGroupRename = (next: { id: string; value: string } | null) => {
+    renamingGroupRef.current = next;
+    setRenamingGroup(next);
+  };
+
+  const beginGroupRename = (group: ProjectGroup) => {
+    groupRenameArmed.current = false;
+    rememberGroupRename({ id: group.id, value: group.name });
+  };
+
+  const finishGroupRename = (id: string, save: boolean) => {
+    const current = renamingGroupRef.current;
+    if (!current || current.id !== id) return;
+    rememberGroupRename(null);
+    groupRenameArmed.current = false;
+    if (!save) return;
+    const name = current.value.trim();
+    const saved = useProjects.getState().groups.find((group) => group.id === id)?.name ?? "";
+    if (!name || name === saved) return;
+    void useProjects.getState().renameGroup(id, name).catch((caught) => notice(messageOf(caught)));
+  };
+
+  const addGroup = (projectId?: string) => {
+    void (async () => {
+      try {
+        const group = await useProjects.getState().createGroup();
+        if (projectId && projectId !== ALL_PROJECTS_ID) await useProjects.getState().moveToGroup(projectId, group.id);
+        setOpen(`group:${group.id}`, true);
+        beginGroupRename(group);
+      } catch (caught) {
+        notice(messageOf(caught));
+      }
+    })();
+  };
+
+  const moveProject = (projectId: string, groupId: string | null) => {
+    void useProjects.getState().moveToGroup(projectId, groupId).catch((caught) => notice(messageOf(caught)));
+  };
+
+  const beginDrag = (event: ReactDragEvent, kind: "project" | "group", id: string) => {
+    const target = event.target;
+    if (target instanceof Element && target.closest("button, input, textarea")) {
+      event.preventDefault();
+      return;
+    }
+    dragItem.current = { kind, id };
+    event.dataTransfer.setData(kind === "project" ? PROJECT_DRAG : GROUP_DRAG, id);
+    event.dataTransfer.effectAllowed = "move";
+  };
+
+  const endDrag = () => {
+    dragItem.current = null;
+    setDropTarget(null);
+  };
+
+  const takeDrag = (event: ReactDragEvent, target: string) => {
+    if (!dragItem.current) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    setDropTarget((current) => (current === target ? current : target));
+    return true;
+  };
 
   const toggleFiles = (project: Project) => {
     void (async () => {
@@ -644,7 +822,7 @@ export function ProjectsTree({ onAddProject }: Props) {
     })();
   };
 
-  const addDropped = useCallback(async (paths: string[]) => {
+  const addDropped = useCallback(async (paths: string[], groupId?: string | null) => {
     const now = Date.now();
     if (now - acceptedDrop.current < 400) return;
     acceptedDrop.current = now;
@@ -664,7 +842,10 @@ export function ProjectsTree({ onAddProject }: Props) {
       return !existing || existing.id !== state.activeId;
     });
     if (switching && !(await confirmLeaveProject())) return;
-    for (const path of folders) await useProjects.getState().add(path);
+    for (const path of folders) {
+      const project = await useProjects.getState().add(path);
+      if (groupId) await useProjects.getState().moveToGroup(project.id, groupId);
+    }
   }, []);
 
   useEffect(() => {
@@ -680,7 +861,7 @@ export function ProjectsTree({ onAddProject }: Props) {
         const inside = pointInTree(rootRef.current, payload.position);
         if (payload.type === "drop") {
           setDragOver(false);
-          if (inside) void addDropped(payload.paths);
+          if (inside) void addDropped(payload.paths, groupAtPoint(payload.position));
           return;
         }
         setDragOver(inside);
@@ -702,7 +883,7 @@ export function ProjectsTree({ onAddProject }: Props) {
     const paths = [...event.dataTransfer.files]
       .map((file) => (file as File & { path?: string }).path)
       .filter((path): path is string => Boolean(path));
-    if (paths.length > 0) void addDropped(paths);
+    if (paths.length > 0) void addDropped(paths, groupFromTarget(event.target));
   };
 
   const showMenu = (event: MouseEvent, next: TreeMenu) => {
@@ -774,6 +955,68 @@ export function ProjectsTree({ onAddProject }: Props) {
                     void useProjects.getState().togglePin(project.id);
                   }}
                 />
+                {groups.length > 0 ? (
+                  <div
+                    id={domId("project-menu-move-wrap", project.id)}
+                    className="relative"
+                    onMouseEnter={() => setMoveMenu(true)}
+                    onMouseLeave={() => setMoveMenu(false)}
+                  >
+                    <ContextMenuItem
+                      id={domId("project-menu-move", project.id)}
+                      icon={<FolderInput />}
+                      label="Move to group"
+                      hasPopup
+                      expanded={moveMenu}
+                      onClick={() => setMoveMenu((open) => !open)}
+                      trailing={<ChevronRight id={domId("project-menu-move-chevron", project.id)} className="size-3 shrink-0 text-zinc-500" />}
+                    />
+                    {moveMenu ? (
+                      <div id={domId("project-menu-move-anchor", project.id)} className="absolute top-0 left-full z-10 pl-1">
+                        <div id={domId("project-menu-groups", project.id)} role="menu" aria-label="Groups" className={cn(contextMenuPanelClass, "max-h-[70vh] overflow-auto")}>
+                          {groups.map((group) => {
+                            const currentGroup = groupIdOf(groups, project.id) === group.id;
+                            return (
+                              <ContextMenuItem
+                                key={group.id}
+                                id={domId("project-menu-group", `${project.id}:${group.id}`)}
+                                icon={<Group />}
+                                label={group.name}
+                                disabled={currentGroup}
+                                title={currentGroup ? "Already in this group" : `Move to ${group.name}`}
+                                onClick={() => {
+                                  close();
+                                  moveProject(project.id, group.id);
+                                }}
+                              />
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+                <ContextMenuItem
+                  id={domId("project-menu-new-group", project.id)}
+                  icon={<Group />}
+                  label="New group"
+                  title="Make a group and put this project in it"
+                  onClick={() => {
+                    close();
+                    addGroup(project.id);
+                  }}
+                />
+                {groupIdOf(groups, project.id) ? (
+                  <ContextMenuItem
+                    id={domId("project-menu-ungroup", project.id)}
+                    icon={<FolderOutput />}
+                    label="Remove from group"
+                    onClick={() => {
+                      close();
+                      moveProject(project.id, null);
+                    }}
+                  />
+                ) : null}
                 <ContextMenuItem
                   id={domId("project-menu-remove", project.id)}
                   icon={<Trash2 />}
@@ -1095,6 +1338,58 @@ export function ProjectsTree({ onAddProject }: Props) {
           </ContextMenu>
         );
       }
+      case "group": {
+        const group = menu.group;
+        return (
+          <ContextMenu id={domId("project-group-menu", group.id)} label={group.name} x={menu.x} y={menu.y} scrollParentId="projects-list" onClose={close}>
+            <ContextMenuItem
+              id={domId("project-group-menu-rename", group.id)}
+              icon={<Pencil />}
+              label="Rename"
+              onClick={() => {
+                close();
+                beginGroupRename(group);
+              }}
+            />
+            <ContextMenuItem
+              id={domId("project-group-menu-up", group.id)}
+              icon={<ChevronRight className="-rotate-90" />}
+              label="Move up"
+              disabled={groups.findIndex((item) => item.id === group.id) <= 0}
+              onClick={() => {
+                close();
+                const index = useProjects.getState().groups.findIndex((item) => item.id === group.id);
+                const before = useProjects.getState().groups[index - 1];
+                if (before) void useProjects.getState().moveGroup(group.id, before.id).catch((caught) => notice(messageOf(caught)));
+              }}
+            />
+            <ContextMenuItem
+              id={domId("project-group-menu-down", group.id)}
+              icon={<ChevronRight className="rotate-90" />}
+              label="Move down"
+              disabled={groups.findIndex((item) => item.id === group.id) >= groups.length - 1}
+              onClick={() => {
+                close();
+                const list = useProjects.getState().groups;
+                const index = list.findIndex((item) => item.id === group.id);
+                const before = list[index + 2]?.id ?? null;
+                if (index >= 0 && index < list.length - 1) void useProjects.getState().moveGroup(group.id, before).catch((caught) => notice(messageOf(caught)));
+              }}
+            />
+            <ContextMenuItem
+              id={domId("project-group-menu-delete", group.id)}
+              icon={<Trash2 />}
+              label="Delete group"
+              title="Removes the group. Projects stay in the list."
+              danger
+              onClick={() => {
+                close();
+                void useProjects.getState().removeGroup(group.id).catch((caught) => notice(messageOf(caught)));
+              }}
+            />
+          </ContextMenu>
+        );
+      }
       case "panel":
         return (
           <ContextMenu id="projects-panel-menu" label="Projects" x={menu.x} y={menu.y} scrollParentId="projects-list" onClose={close}>
@@ -1105,6 +1400,16 @@ export function ProjectsTree({ onAddProject }: Props) {
               onClick={() => {
                 close();
                 onAddProject();
+              }}
+            />
+            <ContextMenuItem
+              id="projects-panel-menu-group"
+              icon={<Group />}
+              label="New group"
+              title="Organize projects in the list. A group is not a folder."
+              onClick={() => {
+                close();
+                addGroup();
               }}
             />
             {singleOpen ? null : (
@@ -1159,6 +1464,7 @@ export function ProjectsTree({ onAddProject }: Props) {
         setDragOver(false);
       }}
       onDrop={onDomDrop}
+      onDragEnd={endDrag}
       onContextMenu={(event) => {
         const target = event.target;
         if (event.defaultPrevented || (target instanceof Element && target.closest("input, textarea"))) return;
@@ -1190,6 +1496,9 @@ export function ProjectsTree({ onAddProject }: Props) {
         <HeaderButton id="projects-collapse-all" label="Collapse all" onClick={collapseAll}>
           <ChevronsDownUp id="projects-collapse-all-icon" size={14} />
         </HeaderButton>
+        <HeaderButton id="projects-add-group" label="New group" onClick={() => addGroup()}>
+          <Group id="projects-add-group-icon" size={14} />
+        </HeaderButton>
         <HeaderButton id="projects-add" label="Add project folder" onClick={onAddProject}>
           <FolderPlus id="projects-add-icon" size={14} />
         </HeaderButton>
@@ -1213,13 +1522,15 @@ export function ProjectsTree({ onAddProject }: Props) {
         </button>
       </div>
       <div id="projects-list" role="tree" aria-label="Projects" className="min-h-0 min-w-0 flex-1 overflow-auto pb-4">
-        {ordered.length === 0 ? (
+        {ordered.length === 0 && groups.length === 0 ? (
           <p id="projects-empty" className="px-3 py-2 text-xs text-zinc-600">
-            Add a folder, or drop one here. Each project keeps its own editor tabs, files, and chats.
+            Add a folder, or drop one here. Groups organize those folders in the list and are not folders on disk.
           </p>
         ) : (
-          projectRows.map((project) => {
+          (() => {
+            const renderProject = (project: Project, depth: number) => {
             const key = projectKey(project.path);
+            const absent = project.id !== ALL_PROJECTS_ID && onDisk[key] === false;
             const open = Boolean(expanded[key]);
             const cache = chats[key];
             const shown = (cache?.agents ?? []).filter((agent) => agent.sessions.length > 0 || agent.error);
@@ -1388,7 +1699,7 @@ export function ProjectsTree({ onAddProject }: Props) {
                   role="treeitem"
                   aria-expanded={open}
                   aria-selected={current}
-                  title={project.path}
+                  title={absent ? `${project.path} — this folder is not on this computer` : project.path}
                   onClick={(event) => {
                     const target = event.target;
                     const button = target instanceof Element ? target.closest("button") : null;
@@ -1397,11 +1708,27 @@ export function ProjectsTree({ onAddProject }: Props) {
                     void openSavedProject(project.id);
                   }}
                   onContextMenu={(event) => showMenu(event, { kind: "project", project, x: event.clientX, y: event.clientY })}
+                  draggable={project.id !== ALL_PROJECTS_ID}
+                  onDragStart={(event) => beginDrag(event, "project", project.id)}
+                  onDragEnd={endDrag}
+                  onDragOver={(event) => {
+                    if (project.id === ALL_PROJECTS_ID || dragItem.current?.kind !== "project") return;
+                    takeDrag(event, `project:${project.id}`);
+                  }}
+                  onDrop={(event) => {
+                    const drag = dragItem.current;
+                    if (!drag || drag.kind !== "project" || drag.id === project.id || project.id === ALL_PROJECTS_ID) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    endDrag();
+                    moveProject(drag.id, groupIdOf(groups, project.id));
+                  }}
                   className={cn(
                     "group flex cursor-pointer items-center gap-1",
                     current ? "row-selected text-zinc-100" : "text-zinc-300 hover:bg-zinc-800/60",
+                    dropTarget === `project:${project.id}` && "bg-amber-500/15",
                   )}
-                  style={projectsRowStyle(0)}
+                  style={projectsRowStyle(depth)}
                 >
                   <Chevron
                     id={domId("project-chevron", project.id)}
@@ -1428,7 +1755,7 @@ export function ProjectsTree({ onAddProject }: Props) {
                         if (!opened && leaveClosed.current === key) leaveClosed.current = null;
                       })();
                     }}
-                    className="min-w-0 flex-1 truncate"
+                    className={cn("min-w-0 flex-1 truncate", absent && "text-red-400")}
                   >
                     {project.name || fileName(project.path)}
                   </span>
@@ -1483,7 +1810,7 @@ export function ProjectsTree({ onAddProject }: Props) {
                           onClick={() => setCollapsedAgents((current) => ({ ...current, [tabsKey]: tabsOpen }))}
                           onContextMenu={(event) => showMenu(event, { kind: "tabs", project, x: event.clientX, y: event.clientY })}
                           className="group flex cursor-pointer items-center gap-1 text-zinc-300 hover:bg-zinc-800/60"
-                          style={projectsRowStyle(1)}
+                          style={projectsRowStyle(depth + 1)}
                         >
                           <Chevron
                             id={domId("project-tabs-chevron", project.id)}
@@ -1503,14 +1830,14 @@ export function ProjectsTree({ onAddProject }: Props) {
                         </div>
                         {tabsOpen ? (
                           <div id={domId("project-tabs-list", project.id)} role="group">
-                            {tabs.map((tab) => tabRow(tab, 2))}
+                            {tabs.map((tab) => tabRow(tab, depth + 2))}
                           </div>
                         ) : null}
                       </div>
                     ) : null}
-                    {!view.agentsOnly && view.tabs === "flat" ? tabs.map((tab) => tabRow(tab, 1)) : null}
-                    {cache?.error ? (
-                      <p id={domId("project-chats-error", project.id)} className="py-1 text-red-300" style={projectsNoteStyle(0)}>
+                    {!view.agentsOnly && view.tabs === "flat" ? tabs.map((tab) => tabRow(tab, depth + 1)) : null}
+                    {cache?.error && !absent ? (
+                      <p id={domId("project-chats-error", project.id)} className="py-1 text-red-300" style={projectsNoteStyle(depth)}>
                         {cache.error}
                       </p>
                     ) : null}
@@ -1531,7 +1858,7 @@ export function ProjectsTree({ onAddProject }: Props) {
                             onClick={() => setCollapsedAgents((current) => ({ ...current, [agentKey]: agentOpen }))}
                             onContextMenu={(event) => showMenu(event, { kind: "agent", project, agent: agent.name, x: event.clientX, y: event.clientY })}
                             className="group flex cursor-pointer items-center gap-1 text-zinc-300 hover:bg-zinc-800/60"
-                            style={projectsRowStyle(1)}
+                            style={projectsRowStyle(depth + 1)}
                           >
                             <Chevron
                               id={domId("project-agent-chevron", agentKey)}
@@ -1567,12 +1894,12 @@ export function ProjectsTree({ onAddProject }: Props) {
                           </div>
                           {agentOpen ? (
                             <div id={domId("project-agent-chats", agentKey)} role="group">
-                              {agent.error ? (
-                                <p id={domId("project-agent-error", agentKey)} className="py-1 text-red-300" style={projectsNoteStyle(1)}>
+                              {agent.error && !absent ? (
+                                <p id={domId("project-agent-error", agentKey)} className="py-1 text-red-300" style={projectsNoteStyle(depth + 1)}>
                                   {agent.error}
                                 </p>
                               ) : (
-                                orderedSessions(agent.name, agent.sessions).map((session) => chatRow(agent.name, session, 2))
+                                orderedSessions(agent.name, agent.sessions).map((session) => chatRow(agent.name, session, depth + 2))
                               )}
                             </div>
                           ) : null}
@@ -1581,25 +1908,163 @@ export function ProjectsTree({ onAddProject }: Props) {
                     }) : (
                       <>
                         {shown
-                          .filter((agent) => agent.error)
+                          .filter((agent) => agent.error && !absent)
                           .map((agent) => (
                             <p
                               id={domId("project-agent-error", `${project.id}:${agent.name}`)}
                               key={agent.name}
                               className="py-1 text-red-300"
-                              style={projectsNoteStyle(0)}
+                              style={projectsNoteStyle(depth)}
                             >
                               {agent.error}
                             </p>
                           ))}
-                        {flatChats.map((row) => chatRow(row.agentName, row.session, 1))}
+                        {flatChats.map((row) => chatRow(row.agentName, row.session, depth + 1))}
                       </>
                     )}
                   </div>
                 ) : null}
               </div>
             );
-          })
+            };
+            const taken = new Set(groups.flatMap((group) => group.projectIds));
+            const all = projectRows.find((project) => project.id === ALL_PROJECTS_ID) ?? null;
+            const ungrouped = ordered.filter((project) => !taken.has(project.id));
+            return (
+              <>
+                {all ? renderProject(all, 0) : null}
+                {groups.map((group) => {
+                  const groupKey = `group:${group.id}`;
+                  const open = expanded[groupKey] !== false;
+                  const members = group.projectIds
+                    .map((id) => ordered.find((project) => project.id === id))
+                    .filter((project): project is Project => Boolean(project))
+                    .sort(compareProjects);
+                  const editing = renamingGroup?.id === group.id;
+                  return (
+                    <div id={domId("project-group", group.id)} key={group.id} data-group-id={group.id} role="none">
+                      <div
+                        id={domId("project-group-row", group.id)}
+                        role="treeitem"
+                        aria-expanded={open}
+                        title="Group. This organizes projects in the list and is not a folder."
+                        draggable={!editing}
+                        onDragStart={(event) => beginDrag(event, "group", group.id)}
+                        onDragEnd={endDrag}
+                        onDragOver={(event) => {
+                          const drag = dragItem.current;
+                          if (!drag || (drag.kind === "group" && drag.id === group.id)) return;
+                          takeDrag(event, groupKey);
+                        }}
+                        onDrop={(event) => {
+                          const drag = dragItem.current;
+                          if (!drag || (drag.kind === "group" && drag.id === group.id)) return;
+                          event.preventDefault();
+                          event.stopPropagation();
+                          endDrag();
+                          if (drag.kind === "project") moveProject(drag.id, group.id);
+                          else void useProjects.getState().moveGroup(drag.id, group.id).catch((caught) => notice(messageOf(caught)));
+                        }}
+                        onClick={(event) => {
+                          const target = event.target;
+                          if (target instanceof Element && target.closest("button, input")) return;
+                          setOpen(groupKey, !open);
+                        }}
+                        onContextMenu={(event) => showMenu(event, { kind: "group", group, x: event.clientX, y: event.clientY })}
+                        className={cn(
+                          "group flex cursor-pointer items-center gap-1 text-zinc-200 hover:bg-zinc-800/60",
+                          dropTarget === groupKey && "bg-amber-500/15",
+                        )}
+                        style={projectsRowStyle(0)}
+                      >
+                        <Chevron
+                          id={domId("project-group-chevron", group.id)}
+                          open={open}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setOpen(groupKey, !open);
+                          }}
+                        />
+                        <Group id={domId("project-group-icon", group.id)} size={14} className="shrink-0 text-amber-300" />
+                        {editing ? (
+                          <input
+                            id={domId("project-group-rename-input", group.id)}
+                            value={renamingGroup.value}
+                            autoFocus
+                            maxLength={120}
+                            aria-label="Group name"
+                            onClick={(event) => event.stopPropagation()}
+                            onFocus={(event) => {
+                              groupRenameArmed.current = true;
+                              event.currentTarget.select();
+                            }}
+                            onChange={(event) => rememberGroupRename({ id: group.id, value: event.target.value })}
+                            onKeyDown={(event) => {
+                              if (event.key === "Enter") {
+                                event.preventDefault();
+                                finishGroupRename(group.id, true);
+                              } else if (event.key === "Escape") {
+                                event.preventDefault();
+                                finishGroupRename(group.id, false);
+                              }
+                            }}
+                            onBlur={() => {
+                              if (!groupRenameArmed.current) return;
+                              finishGroupRename(group.id, true);
+                            }}
+                            className="min-w-0 flex-1 bg-transparent text-zinc-100 outline-none select-text"
+                          />
+                        ) : (
+                          <span id={domId("project-group-name", group.id)} className="min-w-0 flex-1 truncate">
+                            {group.name}
+                          </span>
+                        )}
+                        <span
+                          id={domId("project-group-count", group.id)}
+                          title={`${members.length} ${members.length === 1 ? "project" : "projects"}`}
+                          aria-label={`${members.length} ${members.length === 1 ? "project" : "projects"}`}
+                          className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-amber-500/20 px-1 text-[0.85em] leading-none font-semibold text-amber-100 tabular-nums"
+                        >
+                          {members.length}
+                        </span>
+                        {editing ? null : (
+                          <RowAction id={domId("project-group-rename", group.id)} label="Rename group" onClick={() => beginGroupRename(group)}>
+                            <Pencil id={domId("project-group-rename-icon", group.id)} size={12} />
+                          </RowAction>
+                        )}
+                      </div>
+                      {open ? (
+                        <div
+                          id={domId("project-group-projects", group.id)}
+                          role="group"
+                          onDragOver={(event) => {
+                            if (dragItem.current?.kind === "project") takeDrag(event, groupKey);
+                          }}
+                          onDrop={(event) => {
+                            const drag = dragItem.current;
+                            if (drag?.kind !== "project") return;
+                            event.preventDefault();
+                            event.stopPropagation();
+                            endDrag();
+                            moveProject(drag.id, group.id);
+                          }}
+                        >
+                          {members.length === 0 ? (
+                            <p id={domId("project-group-empty", group.id)} className="py-1 text-zinc-600" style={projectsNoteStyle(0)}>
+                              Drop a project here.
+                            </p>
+                          ) : (
+                            members.map((project) => renderProject(project, 1))
+                          )}
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })}
+                {ungrouped.map((project) => renderProject(project, 0))}
+              </>
+            );
+          })()
         )}
       </div>
       {settingsMenu ? (

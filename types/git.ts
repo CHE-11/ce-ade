@@ -500,6 +500,17 @@ export interface Project {
   lastOpenedAt: number;
 }
 
+/**
+ * A named group in the projects sidebar.
+ * It only organizes projects inside the app. It is not a folder on disk.
+ */
+export interface ProjectGroup {
+  id: string;
+  name: string;
+  /** Project ids in the order they were added. A project belongs to at most one group. */
+  projectIds: string[];
+}
+
 export type EditorLineNumbers = "on" | "off" | "relative";
 export type EditorWhitespace = "none" | "boundary" | "selection" | "trailing" | "all";
 export type EditorCursorStyle = "line" | "block" | "underline";
@@ -681,6 +692,8 @@ export interface AppSettings {
   shared: boolean;
   warning: string | null;
   projects: Project[];
+  /** Sidebar groups. Missing from a settings file saved before groups existed. */
+  projectGroups: ProjectGroup[];
   editor: EditorSettings;
   codeRunner: CodeRunnerSettings;
   agents: AgentSettings;

@@ -205,6 +205,11 @@ export function messageOf(error: unknown) {
   return "Something went wrong.";
 }
 
+/** A saved project folder is not on this computer. The projects tree shows that on the name. */
+export function missingFolderError(message: string) {
+  return /^(folder|project folder|workspace folder) does not exist\b/i.test(message.trim());
+}
+
 export function pickedFolderPath(picked: unknown): string | null {
   const value = Array.isArray(picked) ? picked[0] : picked;
   if (typeof value === "string") {

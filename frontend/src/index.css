@@ -724,7 +724,9 @@ textarea {
 body.tab-dragging,
 body.tab-dragging *,
 body.queue-dragging,
-body.queue-dragging * {
+body.queue-dragging *,
+body.path-dragging,
+body.path-dragging * {
   cursor: grabbing !important;
   user-select: none !important;
 }

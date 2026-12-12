@@ -852,7 +852,7 @@ async fn reveal_in_explorer(path: String) -> Result<(), String> {
 #[tauri::command]
 async fn reveal_change(repo: String, path: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let full = git::contained_path(Path::new(&repo), &path)?;
+        let full = fs_edit::project_file(Path::new(&repo), &path)?;
         files::reveal_path(&full)
     })
     .await
@@ -911,6 +911,11 @@ async fn read_binary_file(project: String, path: String) -> Result<fs_edit::Bina
 #[tauri::command]
 async fn stat_path(project: String, path: String) -> Result<fs_edit::FileStat, String> {
     blocking(move || fs_edit::stat(Path::new(&project), &path)).await
+}
+
+#[tauri::command]
+async fn folders_present(paths: Vec<String>) -> Result<Vec<bool>, String> {
+    blocking(move || Ok(files::folders_present(&paths))).await
 }
 
 #[tauri::command]
@@ -1550,7 +1555,7 @@ async fn search_directory(repo: String, query: String) -> Result<files::DirSearc
 #[tauri::command]
 async fn open_change(repo: String, path: String, mode: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let full = git::contained_path(Path::new(&repo), &path)?;
+        let full = fs_edit::project_file(Path::new(&repo), &path)?;
         match mode.as_str() {
             "default" => files::open_with_default(&full),
             "editor" => crate::editor::open_file_in_editor(&full, "default", None),
@@ -1915,6 +1920,7 @@ pub fn run() {
             write_text_file,
             read_binary_file,
             stat_path,
+            folders_present,
             create_file,
             create_folder,
             rename_project_path,

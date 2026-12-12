@@ -50,7 +50,7 @@ import { useSettings } from "../lib/stores/settings";
 import { useTerminals } from "../lib/stores/terminals";
 import { takeCliOpen } from "../lib/git-client";
 import { openCommandFolders, openSavedProject } from "../lib/open-project";
-import { messageOf } from "../lib/tree";
+import { messageOf, missingFolderError } from "../lib/tree";
 import { useAppUpdate } from "../lib/use-app-update";
 import { useGitUi } from "../lib/use-git-ui";
 import { useWorkspace } from "../lib/use-workspace";
@@ -75,10 +75,10 @@ function useBootstrap() {
         await loadWorkspaceState();
         useLayout.getState().hydrate();
         const settings = await useSettings.getState().load();
-        useProjects.getState().hydrate(settings.projects ?? []);
+        useProjects.getState().hydrate(settings.projects ?? [], settings.projectGroups ?? []);
       } catch (caught) {
         if (!cancelled) setError(messageOf(caught));
-        useProjects.getState().hydrate([]);
+        useProjects.getState().hydrate([], []);
       } finally {
         if (!cancelled) setReady(true);
       }
@@ -155,7 +155,8 @@ export function WorkbenchPage() {
         if (current) useProjects.getState().setAllProjectsPath(path);
       })
       .catch((caught) => {
-        if (current) workspace.reportError(messageOf(caught));
+        const message = messageOf(caught);
+        if (current && !missingFolderError(message)) workspace.reportError(message);
       });
     return () => { current = false; };
   }, [boot.ready, projects]);
@@ -246,7 +247,12 @@ export function WorkbenchPage() {
     if (!projectPath) return;
     let current = true;
     const watched = allProjects ? projects.map((project) => project.path) : [projectPath];
-    for (const root of watched) void watchProject(root).catch((caught) => workspaceRef.current.reportError(messageOf(caught)));
+    for (const root of watched) {
+      void watchProject(root).catch((caught) => {
+        const message = messageOf(caught);
+        if (!missingFolderError(message)) workspaceRef.current.reportError(message);
+      });
+    }
     if (allProjects) {
       void Promise.allSettled(projects.map((project) => indexProject(project.path))).then((results) => {
         if (!current) return;
@@ -259,7 +265,8 @@ export function WorkbenchPage() {
           if (current) useProjectIndex.getState().setStatus(status);
         })
         .catch((caught) => {
-          if (current) workspaceRef.current.reportError(messageOf(caught));
+          const message = messageOf(caught);
+          if (current && !missingFolderError(message)) workspaceRef.current.reportError(message);
         });
     }
     return () => {
@@ -289,7 +296,10 @@ export function WorkbenchPage() {
           workspaceRef.current.checkForChanges();
           if (payload.git || payload.overflow) setGitToken(String(Date.now()));
           if (!allProjects && (payload.overflow || payload.paths.some((path) => path === ".ce-ade/tasks.yml" || path === ".ce-ade/tasks.yaml" || path === ".ce-ade/mcp.json"))) {
-            void useTasks.getState().load(projectPath).catch((caught) => workspaceRef.current.reportError(messageOf(caught)));
+            void useTasks.getState().load(projectPath).catch((caught) => {
+              const message = messageOf(caught);
+              if (!missingFolderError(message)) workspaceRef.current.reportError(message);
+            });
           }
         });
       }),
@@ -301,7 +311,10 @@ export function WorkbenchPage() {
 
   useEffect(() => {
     if (!boot.ready || !projectPath || allProjects) return;
-    void useTasks.getState().load(projectPath).catch((caught) => workspaceRef.current.reportError(messageOf(caught)));
+    void useTasks.getState().load(projectPath).catch((caught) => {
+      const message = messageOf(caught);
+      if (!missingFolderError(message)) workspaceRef.current.reportError(message);
+    });
   }, [boot.ready, projectPath, allProjects]);
 
   useEffect(() => {

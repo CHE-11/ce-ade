@@ -616,7 +616,15 @@ fn mention_hits(
     let query = query.trim();
     // `@Explorer/con` scopes to folders named Explorer, then matches `con` inside them.
     if let Some((folder_query, name_query)) = path_mention_parts(query) {
-        return path_mention_hits(files, folders, folder_query, name_query, kind, limit, recent);
+        return path_mention_hits(
+            files,
+            folders,
+            folder_query,
+            name_query,
+            kind,
+            limit,
+            recent,
+        );
     }
     let query = query.trim_end_matches('/');
     if query.is_empty() {
@@ -838,10 +846,7 @@ fn empty_path_mentions(
         if hits.len() >= limit {
             break;
         }
-        if roots
-            .iter()
-            .any(|root| immediate_child(folder, root))
-        {
+        if roots.iter().any(|root| immediate_child(folder, root)) {
             push(&mut hits, folder, true);
         }
     }
@@ -877,7 +882,11 @@ fn immediate_child(path: &str, folder: &str) -> bool {
     path_inside(path, folder) && !path[folder.len() + 1..].contains('/')
 }
 
-fn finish_mention_hits(mut ranked: Vec<Ranked<'_>>, limit: usize, pattern: &Pattern) -> Vec<MentionHit> {
+fn finish_mention_hits(
+    mut ranked: Vec<Ranked<'_>>,
+    limit: usize,
+    pattern: &Pattern,
+) -> Vec<MentionHit> {
     ranked.sort_unstable_by(|left, right| {
         right
             .score
@@ -898,7 +907,6 @@ fn finish_mention_hits(mut ranked: Vec<Ranked<'_>>, limit: usize, pattern: &Patt
         })
         .collect()
 }
-
 
 fn empty_mentions(
     files: &[String],

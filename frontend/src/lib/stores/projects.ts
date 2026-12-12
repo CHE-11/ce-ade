@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { Project } from "../../../../types/git";
+import type { Project, ProjectGroup } from "../../../../types/git";
 import { patchAppSettings } from "../git-client";
 import { fileName, newId, relativeTo, sameProject } from "../paths";
 import { readState, writeState } from "../workspace-state";
@@ -9,11 +9,13 @@ export const ALL_PROJECTS_ID = "all-projects";
 
 type ProjectsStore = {
   projects: Project[];
+  /** Sidebar groups. A group organizes projects in the app and is not a folder on disk. */
+  groups: ProjectGroup[];
   activeId: string | null;
   allProjectsPath: string | null;
   loaded: boolean;
   /** Takes the saved list and restores the last active project. */
-  hydrate: (projects: Project[]) => void;
+  hydrate: (projects: Project[], groups?: ProjectGroup[]) => void;
   add: (path: string) => Promise<Project>;
   /** Adds `path` to the list when it is missing, without changing the open project. */
   ensure: (path: string) => Promise<Project>;
@@ -24,10 +26,65 @@ type ProjectsStore = {
   remove: (id: string) => Promise<void>;
   togglePin: (id: string) => Promise<void>;
   rename: (id: string, name: string) => Promise<void>;
+  /** Creates an empty group and returns it. The name defaults to "New group". */
+  createGroup: (name?: string) => Promise<ProjectGroup>;
+  renameGroup: (id: string, name: string) => Promise<void>;
+  /** Removes the group. Projects in it stay in the list. */
+  removeGroup: (id: string) => Promise<void>;
+  /** Puts a project in a group. `null` returns it to the top of the list. */
+  moveToGroup: (projectId: string, groupId: string | null) => Promise<void>;
+  /** Places `id` immediately before `beforeId`. A missing `beforeId` moves it to the end. */
+  moveGroup: (id: string, beforeId: string | null) => Promise<void>;
 };
 
-function persist(projects: Project[]) {
-  return patchAppSettings({ projects });
+const MAX_GROUP_NAME = 120;
+
+function persistProjects() {
+  const { projects, groups } = useProjects.getState();
+  return patchAppSettings({ projects, projectGroups: groups });
+}
+
+function persistGroups() {
+  return patchAppSettings({ projectGroups: useProjects.getState().groups });
+}
+
+/** Keeps each project in the first group that lists it, and drops ids that are not saved projects. */
+export function cleanProjectGroups(groups: readonly ProjectGroup[], projects: readonly Project[]): ProjectGroup[] {
+  const ids = new Set(projects.map((project) => project.id));
+  const seenGroups = new Set<string>();
+  const seenProjects = new Set<string>();
+  const next: ProjectGroup[] = [];
+  for (const group of groups) {
+    if (next.length >= 100) break;
+    const id = group.id?.trim() ?? "";
+    if (!id || seenGroups.has(id)) continue;
+    seenGroups.add(id);
+    const name = (group.name ?? "").trim().slice(0, MAX_GROUP_NAME) || "Group";
+    const projectIds: string[] = [];
+    for (const projectId of group.projectIds ?? []) {
+      const trimmed = projectId.trim();
+      if (!trimmed || !ids.has(trimmed) || seenProjects.has(trimmed)) continue;
+      seenProjects.add(trimmed);
+      projectIds.push(trimmed);
+    }
+    next.push({ id, name, projectIds });
+  }
+  return next;
+}
+
+function uniqueGroupName(groups: readonly ProjectGroup[], name?: string) {
+  const base = (name?.trim() || "New group").slice(0, MAX_GROUP_NAME);
+  const taken = new Set(groups.map((group) => group.name.toLowerCase()));
+  if (!taken.has(base.toLowerCase())) return base;
+  for (let index = 2; index < 1000; index += 1) {
+    const candidate = `${base} ${index}`.slice(0, MAX_GROUP_NAME);
+    if (!taken.has(candidate.toLowerCase())) return candidate;
+  }
+  return base;
+}
+
+export function groupIdOf(groups: readonly ProjectGroup[], projectId: string) {
+  return groups.find((group) => group.projectIds.includes(projectId))?.id ?? null;
 }
 
 /** Pinned projects stay first. Opening a project leaves it where it is. */
@@ -42,13 +99,19 @@ export function orderedProjects(projects: readonly Project[]) {
 
 export const useProjects = create<ProjectsStore>((set, get) => ({
   projects: [],
+  groups: [],
   activeId: null,
   allProjectsPath: null,
   loaded: false,
-  hydrate: (projects) => {
+  hydrate: (projects, groups = []) => {
     const saved = readState<string | null>(ACTIVE_KEY, null);
     const active = projects.find((project) => project.id === saved) ?? null;
-    set({ projects, activeId: saved === ALL_PROJECTS_ID && projects.length > 1 ? ALL_PROJECTS_ID : active?.id ?? null, loaded: true });
+    set({
+      projects,
+      groups: cleanProjectGroups(groups, projects),
+      activeId: saved === ALL_PROJECTS_ID && projects.length > 1 ? ALL_PROJECTS_ID : active?.id ?? null,
+      loaded: true,
+    });
   },
   add: async (path) => {
     const existing = get().projects.find((project) => sameProject(project.path, path));
@@ -66,7 +129,7 @@ export const useProjects = create<ProjectsStore>((set, get) => ({
     const projects = [...get().projects, project];
     set({ projects, activeId: project.id });
     writeState(ACTIVE_KEY, project.id);
-    await persist(projects);
+    await persistProjects();
     return project;
   },
   ensure: async (path) => {
@@ -81,7 +144,7 @@ export const useProjects = create<ProjectsStore>((set, get) => ({
     };
     const projects = [...get().projects, project];
     set({ projects });
-    await persist(projects);
+    await persistProjects();
     return project;
   },
   open: (id) => {
@@ -100,15 +163,16 @@ export const useProjects = create<ProjectsStore>((set, get) => ({
   },
   remove: async (id) => {
     const projects = get().projects.filter((project) => project.id !== id);
+    const groups = cleanProjectGroups(get().groups, projects);
     const activeId = get().activeId === id || (get().activeId === ALL_PROJECTS_ID && projects.length < 2) ? null : get().activeId;
-    set({ projects, activeId });
+    set({ projects, groups, activeId });
     writeState(ACTIVE_KEY, activeId);
-    await persist(projects);
+    await persistProjects();
   },
   togglePin: async (id) => {
     const projects = get().projects.map((project) => (project.id === id ? { ...project, pinned: !project.pinned } : project));
     set({ projects });
-    await persist(projects);
+    await persistProjects();
   },
   rename: async (id, name) => {
     const trimmed = name.trim();
@@ -117,7 +181,52 @@ export const useProjects = create<ProjectsStore>((set, get) => ({
     }
     const projects = get().projects.map((project) => (project.id === id ? { ...project, name: trimmed } : project));
     set({ projects });
-    await persist(projects);
+    await persistProjects();
+  },
+  createGroup: async (name) => {
+    const group: ProjectGroup = {
+      id: newId("group"),
+      name: uniqueGroupName(get().groups, name),
+      projectIds: [],
+    };
+    set({ groups: [...get().groups, group] });
+    await persistGroups();
+    return group;
+  },
+  renameGroup: async (id, name) => {
+    const trimmed = name.trim().slice(0, MAX_GROUP_NAME);
+    if (!trimmed) return;
+    const groups = get().groups.map((group) => (group.id === id ? { ...group, name: trimmed } : group));
+    set({ groups });
+    await persistGroups();
+  },
+  removeGroup: async (id) => {
+    set({ groups: get().groups.filter((group) => group.id !== id) });
+    await persistGroups();
+  },
+  moveToGroup: async (projectId, groupId) => {
+    if (!get().projects.some((project) => project.id === projectId)) return;
+    if (groupId && !get().groups.some((group) => group.id === groupId)) return;
+    if (groupIdOf(get().groups, projectId) === groupId) return;
+    const groups = get().groups.map((group) => {
+      const projectIds = group.projectIds.filter((id) => id !== projectId);
+      if (group.id === groupId) projectIds.push(projectId);
+      return { ...group, projectIds };
+    });
+    set({ groups });
+    await persistGroups();
+  },
+  moveGroup: async (id, beforeId) => {
+    const groups = [...get().groups];
+    const from = groups.findIndex((group) => group.id === id);
+    if (from < 0) return;
+    const [group] = groups.splice(from, 1);
+    if (!group) return;
+    const to = beforeId ? groups.findIndex((item) => item.id === beforeId) : groups.length;
+    if (to < 0) return;
+    groups.splice(to, 0, group);
+    set({ groups });
+    await persistGroups();
   },
 }));
 

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io::Write;
@@ -20,6 +20,8 @@ const STATE_FOLDER_NAME: &str = "state";
 const WORKSPACE_STATE_FILE: &str = "workspace-state.json";
 const MAX_WORKSPACE_STATE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PROJECTS: usize = 200;
+const MAX_PROJECT_GROUPS: usize = 100;
+const MAX_GROUP_NAME: usize = 120;
 const DEFAULT_AGENT: &str = "codex";
 const PERMISSION_MODES: &[&str] = &["approve-reads", "approve-all", "deny-all", "policy"];
 const AUTO_SAVE_MODES: &[&str] = &["off", "afterDelay", "onFocusChange"];
@@ -171,6 +173,8 @@ pub struct AppSettings {
     pub shared: bool,
     pub warning: Option<String>,
     pub projects: Vec<Project>,
+    /// Named groups that organize projects in the sidebar. A group is not a folder on disk.
+    pub project_groups: Vec<ProjectGroup>,
     pub editor: EditorSettings,
     pub code_runner: CodeRunnerSettings,
     pub agents: AgentSettings,
@@ -245,6 +249,15 @@ pub struct Project {
     pub path: String,
     pub pinned: bool,
     pub last_opened_at: u64,
+}
+
+/// A sidebar group. It organizes projects in the app and is not a folder on disk.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProjectGroup {
+    pub id: String,
+    pub name: String,
+    pub project_ids: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -554,11 +567,23 @@ fn command_pairs(items: &[(&str, &str)]) -> BTreeMap<String, String> {
 fn default_executor_map() -> BTreeMap<String, String> {
     command_pairs(&[
         ("javascript", "node"),
-        ("java", "cd $dir && javac $fileName && java $fileNameWithoutExt"),
-        ("c", "cd $dir && gcc $fileName -o $fileNameWithoutExt && $dir$fileNameWithoutExt"),
+        (
+            "java",
+            "cd $dir && javac $fileName && java $fileNameWithoutExt",
+        ),
+        (
+            "c",
+            "cd $dir && gcc $fileName -o $fileNameWithoutExt && $dir$fileNameWithoutExt",
+        ),
         ("zig", "zig run"),
-        ("cpp", "cd $dir && g++ $fileName -o $fileNameWithoutExt && $dir$fileNameWithoutExt"),
-        ("objective-c", "cd $dir && gcc -framework Cocoa $fileName -o $fileNameWithoutExt && $dir$fileNameWithoutExt"),
+        (
+            "cpp",
+            "cd $dir && g++ $fileName -o $fileNameWithoutExt && $dir$fileNameWithoutExt",
+        ),
+        (
+            "objective-c",
+            "cd $dir && gcc -framework Cocoa $fileName -o $fileNameWithoutExt && $dir$fileNameWithoutExt",
+        ),
         ("php", "php"),
         ("python", "python -u"),
         ("perl", "perl"),
@@ -583,14 +608,23 @@ fn default_executor_map() -> BTreeMap<String, String> {
         ("r", "Rscript"),
         ("applescript", "osascript"),
         ("clojure", "lein exec"),
-        ("haxe", "haxe --cwd $dirWithoutTrailingSlash --run $fileNameWithoutExt"),
-        ("rust", "cd $dir && rustc $fileName && $dir$fileNameWithoutExt"),
+        (
+            "haxe",
+            "haxe --cwd $dirWithoutTrailingSlash --run $fileNameWithoutExt",
+        ),
+        (
+            "rust",
+            "cd $dir && rustc $fileName && $dir$fileNameWithoutExt",
+        ),
         ("racket", "racket"),
         ("scheme", "csi -script"),
         ("ahk", "autohotkey"),
         ("autoit", "autoit3"),
         ("dart", "dart"),
-        ("pascal", "cd $dir && fpc $fileName && $dir$fileNameWithoutExt"),
+        (
+            "pascal",
+            "cd $dir && fpc $fileName && $dir$fileNameWithoutExt",
+        ),
         ("d", "cd $dir && dmd $fileName && $dir$fileNameWithoutExt"),
         ("haskell", "runghc"),
         ("nim", "nim compile --verbosity:0 --hints:off --run"),
@@ -600,22 +634,40 @@ fn default_executor_map() -> BTreeMap<String, String> {
         ("sass", "sass --style expanded"),
         ("scss", "scss --style expanded"),
         ("less", "cd $dir && lessc $fileName $fileNameWithoutExt.css"),
-        ("FortranFreeForm", "cd $dir && gfortran $fileName -o $fileNameWithoutExt && $dir$fileNameWithoutExt"),
-        ("fortran-modern", "cd $dir && gfortran $fileName -o $fileNameWithoutExt && $dir$fileNameWithoutExt"),
-        ("fortran_fixed-form", "cd $dir && gfortran $fileName -o $fileNameWithoutExt && $dir$fileNameWithoutExt"),
-        ("fortran", "cd $dir && gfortran $fileName -o $fileNameWithoutExt && $dir$fileNameWithoutExt"),
+        (
+            "FortranFreeForm",
+            "cd $dir && gfortran $fileName -o $fileNameWithoutExt && $dir$fileNameWithoutExt",
+        ),
+        (
+            "fortran-modern",
+            "cd $dir && gfortran $fileName -o $fileNameWithoutExt && $dir$fileNameWithoutExt",
+        ),
+        (
+            "fortran_fixed-form",
+            "cd $dir && gfortran $fileName -o $fileNameWithoutExt && $dir$fileNameWithoutExt",
+        ),
+        (
+            "fortran",
+            "cd $dir && gfortran $fileName -o $fileNameWithoutExt && $dir$fileNameWithoutExt",
+        ),
         ("sml", "cd $dir && sml $fileName"),
         ("mojo", "mojo run"),
         ("erlang", "escript"),
         ("spwn", "spwn build"),
-        ("pkl", "cd $dir && pkl eval -f yaml $fileName -o $fileNameWithoutExt.yaml"),
+        (
+            "pkl",
+            "cd $dir && pkl eval -f yaml $fileName -o $fileNameWithoutExt.yaml",
+        ),
         ("gleam", "gleam run -m $fileNameWithoutExt"),
     ])
 }
 
 fn default_executor_map_by_extension() -> BTreeMap<String, String> {
     command_pairs(&[
-        (".vb", "cd $dir && vbc /nologo $fileName && $dir$fileNameWithoutExt"),
+        (
+            ".vb",
+            "cd $dir && vbc /nologo $fileName && $dir$fileNameWithoutExt",
+        ),
         (".vbs", "cscript //Nologo"),
         (".scala", "scala"),
         (".jl", "julia"),
@@ -623,15 +675,24 @@ fn default_executor_map_by_extension() -> BTreeMap<String, String> {
         (".ml", "ocaml"),
         (".zig", "zig run"),
         (".exs", "elixir"),
-        (".hx", "haxe --cwd $dirWithoutTrailingSlash --run $fileNameWithoutExt"),
+        (
+            ".hx",
+            "haxe --cwd $dirWithoutTrailingSlash --run $fileNameWithoutExt",
+        ),
         (".rkt", "racket"),
         (".scm", "csi -script"),
         (".ahk", "autohotkey"),
         (".au3", "autoit3"),
-        (".kt", "cd $dir && kotlinc $fileName -include-runtime -d $fileNameWithoutExt.jar && java -jar $fileNameWithoutExt.jar"),
+        (
+            ".kt",
+            "cd $dir && kotlinc $fileName -include-runtime -d $fileNameWithoutExt.jar && java -jar $fileNameWithoutExt.jar",
+        ),
         (".kts", "kotlinc -script"),
         (".dart", "dart"),
-        (".pas", "cd $dir && fpc $fileName && $dir$fileNameWithoutExt"),
+        (
+            ".pas",
+            "cd $dir && fpc $fileName && $dir$fileNameWithoutExt",
+        ),
         (".pp", "cd $dir && fpc $fileName && $dir$fileNameWithoutExt"),
         (".d", "cd $dir && dmd $fileName && $dir$fileNameWithoutExt"),
         (".hs", "runhaskell"),
@@ -643,13 +704,19 @@ fn default_executor_map_by_extension() -> BTreeMap<String, String> {
         (".v", "v run"),
         (".vsh", "v run"),
         (".sass", "sass --style expanded"),
-        (".cu", "cd $dir && nvcc $fileName -o $fileNameWithoutExt && $dir$fileNameWithoutExt"),
+        (
+            ".cu",
+            "cd $dir && nvcc $fileName -o $fileNameWithoutExt && $dir$fileNameWithoutExt",
+        ),
         (".ring", "ring"),
         (".sml", "cd $dir && sml $fileName"),
         (".mojo", "mojo run"),
         (".erl", "escript"),
         (".spwn", "spwn build"),
-        (".pkl", "cd $dir && pkl eval -f yaml $fileName -o $fileNameWithoutExt.yaml"),
+        (
+            ".pkl",
+            "cd $dir && pkl eval -f yaml $fileName -o $fileNameWithoutExt.yaml",
+        ),
         (".gleam", "gleam run -m $fileNameWithoutExt"),
     ])
 }
@@ -659,7 +726,10 @@ const MAX_CODE_RUNNER_COMMAND: usize = 4000;
 
 fn normalize_code_runner(runner: &mut CodeRunnerSettings) {
     runner.executor_map = clean_command_map(std::mem::take(&mut runner.executor_map), false);
-    runner.executor_map_by_file_extension = clean_command_map(std::mem::take(&mut runner.executor_map_by_file_extension), true);
+    runner.executor_map_by_file_extension = clean_command_map(
+        std::mem::take(&mut runner.executor_map_by_file_extension),
+        true,
+    );
 }
 
 fn clean_command_map(map: BTreeMap<String, String>, extension: bool) -> BTreeMap<String, String> {
@@ -699,7 +769,10 @@ fn clean_extension_key(value: &str) -> Option<String> {
     if rest.is_empty() || rest.len() > 20 {
         return None;
     }
-    if rest.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '+' | '-')) {
+    if rest
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '+' | '-'))
+    {
         Some(key)
     } else {
         None
@@ -734,6 +807,7 @@ pub struct AppSettingsPatch {
     pub selected_prompt: Option<u8>,
     pub clear_selected_prompt: bool,
     pub projects: Option<Vec<Project>>,
+    pub project_groups: Option<Vec<ProjectGroup>>,
     pub editor: Option<EditorSettings>,
     pub code_runner: Option<CodeRunnerSettings>,
     pub agents: Option<AgentSettings>,
@@ -752,6 +826,7 @@ impl Default for AppSettingsPatch {
             selected_prompt: None,
             clear_selected_prompt: false,
             projects: None,
+            project_groups: None,
             editor: None,
             code_runner: None,
             agents: None,
@@ -768,6 +843,7 @@ impl Default for AppSettingsPatch {
 #[serde(rename_all = "camelCase", default)]
 struct PortableFile {
     projects: Vec<Project>,
+    project_groups: Vec<ProjectGroup>,
     editor: EditorSettings,
     code_runner: CodeRunnerSettings,
     agents: AgentSettings,
@@ -816,6 +892,7 @@ impl Default for PortableFile {
     fn default() -> Self {
         Self {
             projects: Vec::new(),
+            project_groups: Vec::new(),
             editor: EditorSettings::default(),
             code_runner: CodeRunnerSettings::default(),
             agents: AgentSettings::default(),
@@ -938,7 +1015,12 @@ pub fn save_app_settings(
         }
 
         let zoom = clamp_zoom(font_zoom);
-        let base_font = clamp_explorer(base_font_size, MIN_BASE_FONT, MAX_BASE_FONT, DEFAULT_BASE_FONT);
+        let base_font = clamp_explorer(
+            base_font_size,
+            MIN_BASE_FONT,
+            MAX_BASE_FONT,
+            DEFAULT_BASE_FONT,
+        );
         let theme = normalize_theme(&theme);
         let color_mode = normalize_color_mode(&color_mode);
         let prompt = normalize_prompt(selected_prompt);
@@ -1009,6 +1091,9 @@ pub fn patch_app_settings(app: &AppHandle, patch: AppSettingsPatch) -> Result<()
         let (path, mut file) = writable_file(app)?;
         if let Some(projects) = patch.projects {
             file.projects = projects;
+        }
+        if let Some(groups) = patch.project_groups {
+            file.project_groups = groups;
         }
         if let Some(editor) = patch.editor {
             file.editor = editor;
@@ -1190,6 +1275,7 @@ fn view_of(loaded: &Loaded) -> AppSettings {
         shared: loaded.shared,
         warning: loaded.warning.clone(),
         projects: file.projects.clone(),
+        project_groups: file.project_groups.clone(),
         editor: file.editor.clone(),
         code_runner: file.code_runner.clone(),
         agents: file.agents.clone(),
@@ -1481,6 +1567,21 @@ fn prepare_workbench_json(value: &mut JsonValue) {
             }
         }
     }
+    if let Some(groups) = object.get("projectGroups").cloned() {
+        match groups.as_array() {
+            Some(items) => {
+                let kept = items
+                    .iter()
+                    .filter(|item| serde_json::from_value::<ProjectGroup>((*item).clone()).is_ok())
+                    .cloned()
+                    .collect::<Vec<_>>();
+                object.insert("projectGroups".to_string(), JsonValue::Array(kept));
+            }
+            None => {
+                object.remove("projectGroups");
+            }
+        }
+    }
     if let Some(editor) = object.get_mut("editor").and_then(JsonValue::as_object_mut) {
         match editor.get("languageServers").and_then(JsonValue::as_array) {
             Some(items) => {
@@ -1525,7 +1626,10 @@ fn prepare_workbench_json(value: &mut JsonValue) {
     {
         object.remove("agents");
     }
-    if let Some(runner) = object.get_mut("codeRunner").and_then(JsonValue::as_object_mut) {
+    if let Some(runner) = object
+        .get_mut("codeRunner")
+        .and_then(JsonValue::as_object_mut)
+    {
         for name in ["executorMap", "executorMapByFileExtension"] {
             match runner.get(name).cloned() {
                 Some(value) => match value.as_object() {
@@ -1546,9 +1650,10 @@ fn prepare_workbench_json(value: &mut JsonValue) {
             }
         }
     }
-    if object.get("codeRunner").is_some_and(|item| {
-        serde_json::from_value::<CodeRunnerSettings>(item.clone()).is_err()
-    }) {
+    if object
+        .get("codeRunner")
+        .is_some_and(|item| serde_json::from_value::<CodeRunnerSettings>(item.clone()).is_err())
+    {
         object.remove("codeRunner");
     }
     if let Some(keys) = object.get("keybindings").cloned() {
@@ -1615,6 +1720,8 @@ impl PortableFile {
 
     fn normalize_in_place(&mut self) {
         self.projects = normalize_projects(std::mem::take(&mut self.projects));
+        self.project_groups =
+            normalize_project_groups(std::mem::take(&mut self.project_groups), &self.projects);
         normalize_editor_settings(&mut self.editor);
         normalize_code_runner(&mut self.code_runner);
         normalize_agent_settings(&mut self.agents);
@@ -1623,7 +1730,12 @@ impl PortableFile {
         self.commit_verbosity = normalize_verbosity(&self.commit_verbosity);
         self.selected_prompt = normalize_prompt(self.selected_prompt);
         self.font_zoom = clamp_zoom(self.font_zoom);
-        self.base_font_size = clamp_explorer(self.base_font_size, MIN_BASE_FONT, MAX_BASE_FONT, DEFAULT_BASE_FONT);
+        self.base_font_size = clamp_explorer(
+            self.base_font_size,
+            MIN_BASE_FONT,
+            MAX_BASE_FONT,
+            DEFAULT_BASE_FONT,
+        );
         self.projects_row_height = clamp_explorer(
             self.projects_row_height,
             MIN_PROJECTS_ROW_HEIGHT,
@@ -1895,6 +2007,45 @@ fn normalize_projects(projects: Vec<Project>) -> Vec<Project> {
             path,
             pinned: project.pinned,
             last_opened_at: project.last_opened_at,
+        });
+    }
+    kept
+}
+
+/// Drops blank or duplicate groups, trims names, and keeps each project in the first group that lists it.
+fn normalize_project_groups(groups: Vec<ProjectGroup>, projects: &[Project]) -> Vec<ProjectGroup> {
+    let mut kept = Vec::new();
+    let mut seen_groups = HashSet::new();
+    let mut seen_projects = HashSet::new();
+    for group in groups {
+        if kept.len() >= MAX_PROJECT_GROUPS {
+            break;
+        }
+        let id = group.id.trim();
+        if id.is_empty() || !seen_groups.insert(id.to_string()) {
+            continue;
+        }
+        let name = group.name.trim();
+        let name: String = if name.is_empty() {
+            "Group".to_string()
+        } else {
+            name.chars().take(MAX_GROUP_NAME).collect()
+        };
+        let mut project_ids = Vec::new();
+        for project_id in group.project_ids {
+            let project_id = project_id.trim();
+            if project_id.is_empty()
+                || !projects.iter().any(|project| project.id == project_id)
+                || !seen_projects.insert(project_id.to_string())
+            {
+                continue;
+            }
+            project_ids.push(project_id.to_string());
+        }
+        kept.push(ProjectGroup {
+            id: id.to_string(),
+            name,
+            project_ids,
         });
     }
     kept
@@ -2577,13 +2728,100 @@ mod tests {
             .insert("zig".into(), "   ".into());
         let normalized = custom.normalize();
         assert_eq!(normalized.code_runner.executor_map["javascript"], "deno");
-        assert!(!normalized.code_runner.executor_map.contains_key("typescript"));
-        assert!(!normalized.code_runner.executor_map.keys().any(|key| key == "Bad Key"));
-        assert_eq!(normalized.code_runner.executor_map.get("zig").map(String::as_str), Some(""));
+        assert!(
+            !normalized
+                .code_runner
+                .executor_map
+                .contains_key("typescript")
+        );
+        assert!(
+            !normalized
+                .code_runner
+                .executor_map
+                .keys()
+                .any(|key| key == "Bad Key")
+        );
+        assert_eq!(
+            normalized
+                .code_runner
+                .executor_map
+                .get("zig")
+                .map(String::as_str),
+            Some("")
+        );
         assert_eq!(
             normalized.code_runner.executor_map_by_file_extension[".kt"],
             "cd $dir && kotlinc $fileName -include-runtime -d $fileNameWithoutExt.jar && java -jar $fileNameWithoutExt.jar"
         );
+    }
+
+    #[test]
+    fn project_groups_default_on_an_old_file_and_drop_unknown_projects() {
+        let loaded = serde_json::from_str::<PortableFile>(r#"{"fontZoom":100}"#)
+            .unwrap()
+            .normalize();
+        assert!(loaded.project_groups.is_empty());
+
+        let mut file = PortableFile::default();
+        file.projects = vec![super::Project {
+            id: "project-a".into(),
+            name: "app".into(),
+            path: r"C:\Repos\app".into(),
+            pinned: false,
+            last_opened_at: 1,
+        }];
+        file.project_groups = vec![
+            super::ProjectGroup {
+                id: "group-work".into(),
+                name: "  Work  ".into(),
+                project_ids: vec!["project-a".into(), "missing".into(), "project-a".into()],
+            },
+            super::ProjectGroup {
+                id: "group-work".into(),
+                name: "Duplicate".into(),
+                project_ids: vec!["project-a".into()],
+            },
+            super::ProjectGroup {
+                id: "  ".into(),
+                name: "Blank".into(),
+                project_ids: vec![],
+            },
+        ];
+        let normalized = file.normalize();
+        assert_eq!(normalized.project_groups.len(), 1);
+        assert_eq!(normalized.project_groups[0].id, "group-work");
+        assert_eq!(normalized.project_groups[0].name, "Work");
+        assert_eq!(
+            normalized.project_groups[0].project_ids,
+            vec!["project-a".to_string()]
+        );
+    }
+
+    #[test]
+    fn a_bad_project_group_value_does_not_reject_the_file() {
+        let mut value = serde_json::json!({
+            "fontZoom": 100,
+            "projectGroups": "nope"
+        });
+        super::prepare_workbench_json(&mut value);
+        let loaded = serde_json::from_value::<PortableFile>(value)
+            .unwrap()
+            .normalize();
+        assert!(loaded.project_groups.is_empty());
+
+        let mut items = serde_json::json!({
+            "projectGroups": [
+                {"id": "group-work", "name": "Work", "projectIds": []},
+                "bad",
+                {"name": 4}
+            ]
+        });
+        super::prepare_workbench_json(&mut items);
+        let loaded = serde_json::from_value::<PortableFile>(items)
+            .unwrap()
+            .normalize();
+        assert_eq!(loaded.project_groups.len(), 1);
+        assert_eq!(loaded.project_groups[0].name, "Work");
     }
 
     #[test]

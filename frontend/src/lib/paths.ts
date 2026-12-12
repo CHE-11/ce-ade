@@ -71,6 +71,10 @@ export function isImagePath(path: string) {
   return IMAGE_EXTENSIONS.has(extension(path));
 }
 
+export function isPdfPath(path: string) {
+  return extension(path) === "pdf";
+}
+
 /** The innermost repository holding a project file, with the file's path inside that repository. */
 export function repoForPath(repos: string[], project: string, relative: string) {
   const full = filePath(project, relative);
