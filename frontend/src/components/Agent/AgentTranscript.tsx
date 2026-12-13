@@ -334,7 +334,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
     }
     const hasSummary = summaryIndex > index && items[summaryIndex].kind === "message";
     const detailCount = lastIndex - index - (hasResult ? 1 : 0) - (hasSummary ? 1 : 0);
-    const groupKey = hasResult ? result.id : item.id;
+    const groupKey = hasResult ? `run-${result.id}` : `run-${item.id}`;
     const open = Boolean(expandedRuns[groupKey]);
     const runId = sid(`agent-run-${groupKey.replace(/[^\w-]/g, "_")}`);
     renderedItems.push(

@@ -155,8 +155,8 @@ function openHref(href: string, docId: string, onOpen: (id: string, heading: str
     return true;
   }
   const file = path.split(/[/\\]/).pop() ?? path;
-  const id = file.replace(/\.mdx$/i, "");
-  if (file.toLowerCase().endsWith(".mdx") && DOC_PAGES.some((page) => page.id === id)) {
+  const id = file.replace(/\.mdx?$/i, "");
+  if (/\.mdx?$/i.test(file) && DOC_PAGES.some((page) => page.id === id)) {
     onOpen(id, hash || null);
     return true;
   }

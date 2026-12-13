@@ -2,10 +2,10 @@ import { CircleAlert, CircleCheck, CircleX, GripVertical, Loader2, Plus, Refresh
 import { useEffect, useRef, useState } from "react";
 import type { AgentAuthState, AgentCliAuth, AgentCliStatus, AgentModelQuote, AgentSettings, McpServer, SessionModelCatalog, ThinkingMode } from "../../../../types/git";
 import { AGENT_ALERT_EVENTS, AGENT_SOUNDS, allowNotifications, isAgentSound, normalizeAgentAlerts, notificationPermission, playAgentSound, sendAgentNotification, type NotificationPermission } from "../../lib/agent-alerts";
-import { advertisedModelsFor, BUILTIN_AGENTS, isThinkingLevel, orderAgents, quotesForAdvertised, selectableAgents, THINKING_LEVELS } from "../../lib/agent-models";
+import { advertisedModelsFor, BUILTIN_AGENTS, builtinAgentLabel, isThinkingLevel, orderAgents, quotesForAdvertised, selectableAgents, THINKING_LEVELS } from "../../lib/agent-models";
 import { AGENT_PERMISSIONS, SECURITY_RULES, isSecurityToken, normalizeAlwaysAsk, normalizePermissionMode } from "../../lib/agent-security";
 import { cn } from "../../lib/cn";
-import { agentAdvertisedModels, agentCliAuth, agentCliVersions, listAgentModels, probeAgentModels } from "../../lib/git-client";
+import { agentAdvertisedModels, agentCliAuth, agentCliVersions, listAgentModels, openAcpxConfig, probeAgentModels } from "../../lib/git-client";
 import { useAgents } from "../../lib/stores/agents";
 import { domId } from "../../lib/tree";
 import { dragHas } from "../../lib/workbench-drag";
@@ -187,7 +187,7 @@ function CliVersion({ id, status }: { id: string; status?: AgentCliStatus }) {
   if (!status) return null;
   const title = status.latest ? `${status.installed} is installed. ${status.latest} is available.` : `${status.installed} is installed.`;
   return (
-    <span id={id} title={title} className="block truncate font-mono text-[10px] leading-3 text-zinc-500">
+    <span id={id} title={title} className="block truncate font-mono text-[8px] leading-3 text-zinc-500">
       <span id={`${id}-installed`}>{status.installed}</span>
       {status.latest ? (
         <span id={`${id}-latest`} className="text-amber-300">
@@ -295,6 +295,7 @@ export function AgentSettings({ busy, value, error, onChange, onSubmit }: AgentS
   const [authChecking, setAuthChecking] = useState<string[]>([]);
   const [probing, setProbing] = useState<string[]>([]);
   const [probeErrors, setProbeErrors] = useState<Record<string, string>>({});
+  const [configError, setConfigError] = useState<string | null>(null);
   const [selectedProvider, setSelectedProvider] = useState(value.defaultAgent);
   const [customModel, setCustomModel] = useState("");
   const [securityPattern, setSecurityPattern] = useState("");
@@ -371,7 +372,7 @@ export function AgentSettings({ busy, value, error, onChange, onSubmit }: AgentS
     void Promise.all([sessions, statuses]).then(([rows, found]) => {
       if (!modelsMounted.current || rows == null) return;
       const installed = new Set(found.map((status) => status.agent));
-      const missing = listed.filter((agent) => installed.has(agent) && !probedThisRun.has(agent) && !rows.some((row) => row.agent === agent));
+      const missing = listed.filter((agent) => installed.has(agent) && !probedThisRun.has(agent) && (agent === "cursor" || !rows.some((row) => row.agent === agent)));
       probeModels(missing, false);
     });
   };
@@ -397,7 +398,7 @@ export function AgentSettings({ busy, value, error, onChange, onSubmit }: AgentS
   const listed = selectableAgents(agents, value.enabledAgents, value.agentOrder);
   const defaultOptions = listed.includes(value.defaultAgent) ? listed : [value.defaultAgent, ...listed];
   const agentOn = (name: string) => value.enabledAgents === null || value.enabledAgents.includes(name);
-  const labelFor = (name: string) => value.customAgents.find((custom) => custom.name.trim().toLowerCase() === name)?.label.trim() || name;
+  const labelFor = (name: string) => value.customAgents.find((custom) => custom.name.trim().toLowerCase() === name)?.label.trim() || builtinAgentLabel(name);
 
   const provider = ordered.includes(selectedProvider) ? selectedProvider : (ordered[0] ?? "");
   const providerModel = value.models[provider] ?? "";
@@ -554,6 +555,30 @@ export function AgentSettings({ busy, value, error, onChange, onSubmit }: AgentS
               {runtime?.message ?? "Checking…"} Install Node.js 22.13 or later, then run npm install -g acpx.
             </p>
           )}
+          <p id="agent-settings-runtime-config" className="mt-1 text-zinc-500">
+            Agent launch commands live in{" "}
+            <button
+              id="agent-settings-runtime-config-open"
+              type="button"
+              disabled={busy}
+              title="Open ~/.acpx/config.json in the default editor"
+              onClick={() => {
+                setConfigError(null);
+                void openAcpxConfig().catch((caught) => {
+                  setConfigError(caught instanceof Error ? caught.message : String(caught));
+                });
+              }}
+              className="text-sky-400 underline-offset-2 hover:text-sky-300 hover:underline disabled:opacity-50"
+            >
+              ~/.acpx/config.json
+            </button>
+            . Open that file to review or override a built-in agent command.
+          </p>
+          {configError ? (
+            <p id="agent-settings-runtime-config-error" className="mt-1 text-amber-200" role="alert">
+              {configError}
+            </p>
+          ) : null}
         </div>
         <Button id="agent-settings-runtime-check" size="xs" type="button" disabled={runtimeLoading} onClick={() => void useAgents.getState().refreshRuntime()}>
           {runtimeLoading ? <Loader2 id="agent-settings-runtime-spinner" size={12} className="animate-spin" /> : <RefreshCw id="agent-settings-runtime-icon" size={12} />}
@@ -701,7 +726,7 @@ export function AgentSettings({ busy, value, error, onChange, onSubmit }: AgentS
             <select id="agent-settings-default" value={value.defaultAgent} disabled={busy} onChange={(event) => onChange({ defaultAgent: event.target.value })} className={inputClass}>
               {defaultOptions.map((agent) => (
                 <option id={`agent-settings-default-${agent}`} key={agent} value={agent}>
-                  {value.customAgents.find((custom) => custom.name.trim().toLowerCase() === agent)?.label.trim() || agent}
+                  {labelFor(agent)}
                 </option>
               ))}
             </select>
@@ -722,7 +747,7 @@ export function AgentSettings({ busy, value, error, onChange, onSubmit }: AgentS
           </div>
           <AgentAuthStatus
             agent={value.defaultAgent}
-            label={value.customAgents.find((custom) => custom.name.trim().toLowerCase() === value.defaultAgent)?.label.trim() || value.defaultAgent}
+            label={labelFor(value.defaultAgent)}
             auth={auth[value.defaultAgent]}
             error={authErrors[value.defaultAgent]}
             checking={authChecking.includes(value.defaultAgent)}

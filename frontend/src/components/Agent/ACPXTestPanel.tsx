@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import type { AgentSession } from "../../../../types/agents";
 import type { TerminalChunk } from "../../../../types/workbench";
 import { agentSessions } from "../../lib/agent-client";
-import { BUILTIN_AGENTS, orderAgents, selectableAgents } from "../../lib/agent-models";
+import { BUILTIN_AGENTS, builtinAgentLabel, orderAgents, selectableAgents } from "../../lib/agent-models";
 import {
   ACPX_EXIT_GUIDE,
   ACPX_PRESETS,
@@ -128,7 +128,7 @@ export function ACPXTestPanel({ project, visible, instance = "side" }: Props) {
 
   const providers = useMemo(() => selectableAgents(knownAgents, enabledAgents, agentOrder), [agentOrder, enabledAgents, knownAgents]);
 
-  const providerLabel = (name: string) => customAgents.find((item) => item.name === name)?.label || name;
+  const providerLabel = (name: string) => customAgents.find((item) => item.name === name)?.label || builtinAgentLabel(name);
 
   useEffect(() => {
     if (!useAgents.getState().runtime && !useAgents.getState().runtimeLoading) void useAgents.getState().refreshRuntime();

@@ -1,5 +1,6 @@
 import { BarChart3, Copy, Eraser, Loader2, MoreHorizontal, Sparkles } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { builtinAgentLabel } from "../../lib/agent-models";
 import { chatLabel } from "../../lib/agent-summary";
 import { formatCost, formatDuration, formatTokens, hasUsage, projectTotals, totalsOf } from "../../lib/chat-stats";
 import { cn } from "../../lib/cn";
@@ -58,7 +59,7 @@ export function ChatStatsPanel({ project, visible, instance }: Props) {
   const liveTurn = turns.length > 0 && turns[turns.length - 1].status === null ? turns[turns.length - 1] : null;
   const lastFinished = [...turns].reverse().find((turn) => turn.status !== null) ?? null;
 
-  const agentLabel = customAgents.find((item) => item.name === active.agent)?.label || active.agent;
+  const agentLabel = customAgents.find((item) => item.name === active.agent)?.label || builtinAgentLabel(active.agent);
   const listed = sessions.find((item) => item.name === active.name);
   const title = listed ? chatLabel(listed) : active.name;
   const model = liveTurn?.model ?? lastFinished?.model ?? null;

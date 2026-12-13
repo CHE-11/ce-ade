@@ -12,7 +12,7 @@ export type DocPage = {
   headings: DocHeading[];
 };
 
-const rawDocs = import.meta.glob("./docs/*.mdx", {
+const rawDocs = import.meta.glob(["./docs/*.mdx", "./docs/*.md"], {
   query: "?raw",
   import: "default",
   eager: true,
@@ -25,7 +25,7 @@ export const DOC_PAGES: DocPage[] = Object.entries(rawDocs)
 
 function parseDoc(path: string, source: string): DocPage | null {
   const file = path.split(/[/\\]/).pop() ?? path;
-  const id = file.replace(/\.mdx$/i, "");
+  const id = file.replace(/\.mdx?$/i, "");
   const { meta, body } = splitFrontmatter(source);
   if (!body.trim()) return null;
   const headings = readHeadings(body);

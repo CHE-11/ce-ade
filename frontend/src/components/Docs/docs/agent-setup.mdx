@@ -49,6 +49,7 @@ The small line under each agent's name in **Providers/Models** shows its install
 | Pi | `npm install -g @mariozechner/pi-coding-agent` | Follow Pi's own setup |
 | OpenClaw | `npm install -g openclaw` | Follow OpenClaw's own setup |
 | Antigravity | Google's Antigravity CLI (`agy`) | `agy acp --login` |
+| Grok Build | [Grok Build](https://docs.x.ai/build/overview) (`grok`) | `grok login` |
 
 ### Codex
 
@@ -101,7 +102,7 @@ Install the Cursor CLI from [cursor.com/cli](https://cursor.com/cli), then sign 
 agent login
 ```
 
-Setting `CURSOR_API_KEY` in your environment also works. ce-ade looks for `agent` first. acpx starts it with `agent acp`.
+Setting `CURSOR_API_KEY` in your environment also works. ce-ade looks for `agent` first. acpx's Cursor profile is `cursor`. Its built-in command is still `cursor-agent acp`, so ce-ade writes a `cursor` entry into `~/.acpx/config.json` that runs the installed CLI with `acp`. A `cursor` command you wrote yourself, with a full path, is left alone.
 
 ### OpenCode
 
@@ -159,6 +160,20 @@ acpx's own `antigravity` profile launches a separate Google ACP runtime, `agy_ac
 ce-ade leaves that entry alone in two cases: you wrote your own `antigravity` entry, or `agy_acp_server` is on your PATH. Restart ce-ade after you install `agy` so it writes the entry.
 
 Antigravity may ask a question with fixed answers partway through a turn. acpx cancels these questions and reports that an answer is needed, even with **Allow all**. Continue that conversation in `agy` itself.
+
+### Grok Build
+
+Install Grok Build from [docs.x.ai/build/overview](https://docs.x.ai/build/overview), then sign in:
+
+```powershell
+grok login
+```
+
+On a machine without a browser, use `grok login --device-auth`. Setting `XAI_API_KEY` in your environment also works. ce-ade checks the result with `grok status`.
+
+The acpx profile is `grok-build`. It starts the installed `grok` CLI with `grok agent stdio`. ce-ade looks for `grok`, including `%USERPROFILE%\.grok\bin`, and writes a `grok-build` entry into `~/.acpx/config.json` that runs that file with `agent stdio`. A `grok-build` command you wrote yourself, with a full path, is left alone.
+
+Grok Build also installs `agent.exe` next to `grok.exe`. That file is Grok Build, not the Cursor CLI. Cursor's own command is still `agent`, and the Cursor IDE's `grok-build` command is the editor CLI, not Grok Build.
 
 ## Models and thinking
 

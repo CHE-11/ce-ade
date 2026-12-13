@@ -1,6 +1,7 @@
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import type { TurnStatus } from "../../../types/agents";
 import type { AgentAlertRule, AgentAlerts, AgentSettings, AgentSoundId } from "../../../types/git";
+import { builtinAgentLabel } from "./agent-models";
 
 export const AGENT_SOUNDS: { id: AgentSoundId; label: string }[] = [
   { id: "none", label: "None" },
@@ -199,7 +200,7 @@ function clip(text: string, max: number) {
 
 function agentLabel(settings: AgentSettings, agent: string) {
   const custom = settings.customAgents.find((item) => item.name.toLowerCase() === agent.toLowerCase());
-  return custom?.label.trim() || agent;
+  return custom?.label.trim() || builtinAgentLabel(agent);
 }
 
 const VERBS: Record<AgentTurnAlertKind, string> = {

@@ -7,8 +7,9 @@ use std::time::{Duration, Instant};
 use regex::Regex;
 use serde::Serialize;
 
-const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
-const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
+/// A cold Cursor CLI starts Node and can take longer than a few seconds to print its version.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
+const AUTH_TIMEOUT: Duration = Duration::from_secs(20);
 const CACHE_TTL: Duration = Duration::from_secs(15 * 60);
 const DETAIL_LIMIT: usize = 200;
 
@@ -44,7 +45,7 @@ const SPECS: &[Spec] = &[
     },
     Spec {
         agent: "cursor",
-        programs: &["agent", "agent"],
+        programs: &["agent", "cursor-agent"],
         npm: None,
         cursor: true,
         login: Some("agent login"),
@@ -77,6 +78,13 @@ const SPECS: &[Spec] = &[
         cursor: false,
         login: Some("agy acp --login"),
     },
+    Spec {
+        agent: "grok-build",
+        programs: &["grok"],
+        npm: None,
+        cursor: false,
+        login: Some("grok login"),
+    },
 ];
 
 /// Install folders that are not always on PATH.
@@ -92,8 +100,142 @@ fn install_locations(agent: &str) -> Vec<PathBuf> {
             std::env::var_os("APPDATA").map(PathBuf::from).as_deref(),
             home_dir().as_deref(),
         ),
+        "cursor" => {
+            let mut paths = cursor_candidate_paths(
+                std::env::var_os("LOCALAPPDATA")
+                    .map(PathBuf::from)
+                    .as_deref(),
+                home_dir().as_deref(),
+            );
+            paths.extend(cursor_worker_candidate_paths(
+                std::env::var_os("APPDATA")
+                    .map(PathBuf::from)
+                    .as_deref(),
+                home_dir().as_deref(),
+            ));
+            paths
+        }
+        "grok-build" => grok_candidate_paths(home_dir().as_deref()),
         _ => Vec::new(),
     }
+}
+
+/// Grok Build installs `grok` under `~/.grok/bin`. That folder is often missing
+/// from a desktop app's PATH. The same folder also contains `agent.exe`, which
+/// is Grok Build under a name Cursor's CLI also uses, so lookup stays on `grok`
+/// and only falls back to that `agent.exe` after the version text says it is Grok.
+fn grok_candidate_paths(home: Option<&Path>) -> Vec<PathBuf> {
+    let Some(home) = home else {
+        return Vec::new();
+    };
+    let mut paths = Vec::new();
+    let bin = home.join(".grok").join("bin");
+    for name in ["grok.exe", "grok.cmd", "grok.bat", "grok"] {
+        paths.push(bin.join(name));
+    }
+    let local = home.join(".local").join("bin");
+    for name in ["grok.exe", "grok.cmd", "grok"] {
+        paths.push(local.join(name));
+    }
+    for name in ["agent.exe", "agent.cmd", "agent"] {
+        paths.push(bin.join(name));
+    }
+    paths
+}
+
+/// Cursor CLI launchers. The Windows installer writes `agent.cmd` under
+/// `%LOCALAPPDATA%\cursor-agent`, and that folder is often missing from a
+/// desktop app's PATH. The command people run is `agent`. `cursor-agent` is
+/// the same CLI under its package name, used when that is the file on disk.
+fn cursor_candidate_paths(local_app_data: Option<&Path>, home: Option<&Path>) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if let Some(local) = local_app_data {
+        for dir_name in ["cursor-agent", "agent"] {
+            let dir = local.join(dir_name);
+            for name in [
+                "agent.cmd",
+                "agent.exe",
+                "agent.bat",
+                "cursor-agent.cmd",
+                "cursor-agent.exe",
+                "cursor-agent.bat",
+            ] {
+                paths.push(dir.join(name));
+            }
+        }
+    }
+    if let Some(home) = home {
+        let bin = home.join(".local").join("bin");
+        paths.push(bin.join("agent"));
+        paths.push(bin.join("agent.exe"));
+        paths.push(bin.join("agent.cmd"));
+        paths.push(bin.join("cursor-agent"));
+        paths.push(bin.join("cursor-agent.exe"));
+        paths.push(bin.join("cursor-agent.cmd"));
+    }
+    paths
+}
+
+/// The Cursor IDE keeps its own copy of the agent CLI under the worker folder.
+/// That copy is a real Cursor CLI even when the standalone installer has not
+/// added `agent` to PATH, and a cold start of it can take several seconds.
+fn cursor_worker_candidate_paths(app_data: Option<&Path>, home: Option<&Path>) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(app_data) = app_data {
+        roots.push(app_data.join("Cursor"));
+    }
+    if let Some(home) = home {
+        roots.push(
+            home.join("Library")
+                .join("Application Support")
+                .join("Cursor"),
+        );
+        roots.push(home.join(".config").join("Cursor"));
+    }
+    let mut paths = Vec::new();
+    for root in roots {
+        let cli = root
+            .join("User")
+            .join("globalStorage")
+            .join("anysphere.cursor-agent-worker")
+            .join("agent-cli")
+            .join(".local");
+        let bin = cli.join("bin");
+        for name in [
+            "agent",
+            "agent.exe",
+            "agent.cmd",
+            "cursor-agent",
+            "cursor-agent.exe",
+            "cursor-agent.cmd",
+        ] {
+            paths.push(bin.join(name));
+        }
+        let versions = cli.join("share").join("cursor-agent").join("versions");
+        let Ok(entries) = std::fs::read_dir(&versions) else {
+            continue;
+        };
+        let mut dirs: Vec<PathBuf> = entries
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+            .collect();
+        dirs.sort();
+        dirs.reverse();
+        for dir in dirs {
+            for name in [
+                "cursor-agent.cmd",
+                "cursor-agent.exe",
+                "cursor-agent",
+                "agent.cmd",
+                "agent.exe",
+                "agent",
+            ] {
+                paths.push(dir.join(name));
+            }
+        }
+    }
+    paths
 }
 
 /// Global shims for the OpenCode CLI. pnpm and npm put these next to their other globals,
@@ -167,6 +309,172 @@ pub(crate) fn opencode_program() -> Option<PathBuf> {
             .into_iter()
             .find(|path| path.is_file())
     })
+}
+
+/// The installed Cursor CLI. acpx's built-in `cursor` profile still launches
+/// `cursor-agent acp`, while the current CLI is `agent acp`. The located file
+/// is the Cursor build, not another program named `agent`.
+pub(crate) fn cursor_program() -> Option<PathBuf> {
+    let spec = SPECS.iter().find(|spec| spec.agent == "cursor")?;
+    locate(spec).map(|(path, _)| path)
+}
+
+const MODEL_LIST_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// Models the Cursor CLI reports for this account, from `agent --list-models`.
+pub(crate) fn cursor_models() -> Result<Vec<(String, String)>, String> {
+    let program = cursor_program().ok_or_else(|| "The Cursor CLI is not installed.".to_string())?;
+    let output = run_cursor_models(&program)?;
+    if let Some(models) = cursor_models_from_output(&output) {
+        return Ok(models);
+    }
+    Err(cursor_models_error(&output))
+}
+
+fn run_cursor_models(program: &Path) -> Result<CliOutput, String> {
+    let mut command = cli_command(program, &["--list-models"]);
+    command
+        .current_dir(std::env::temp_dir())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env("CI", "1")
+        .env("NO_COLOR", "1");
+    if let Some(dir) = program.parent() {
+        let mut paths = vec![dir.to_path_buf()];
+        if let Some(existing) = std::env::var_os("PATH") {
+            paths.extend(std::env::split_paths(&existing));
+        }
+        if let Ok(joined) = std::env::join_paths(paths) {
+            command.env("PATH", joined);
+        }
+    }
+    hide_window(&mut command);
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("Could not run the Cursor CLI: {error}"))?;
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() < MODEL_LIST_TIMEOUT => {
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            _ => {
+                stop_tree(&mut child);
+                return Err("The Cursor CLI did not list models in time.".into());
+            }
+        }
+    };
+    let mut stdout = String::new();
+    if let Some(mut pipe) = child.stdout.take() {
+        let _ = pipe.read_to_string(&mut stdout);
+    }
+    let mut stderr = String::new();
+    if let Some(mut pipe) = child.stderr.take() {
+        let _ = pipe.read_to_string(&mut stderr);
+    }
+    Ok(CliOutput {
+        code: status.code(),
+        stdout,
+        stderr,
+    })
+}
+
+fn cursor_models_from_output(output: &CliOutput) -> Option<Vec<(String, String)>> {
+    let models = parse_cursor_models(&output.text());
+    (!models.is_empty()).then_some(models)
+}
+
+fn cursor_models_error(output: &CliOutput) -> String {
+    let text = strip_ansi(&output.text());
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("The Cursor CLI did not report a model list.");
+    line.chars().take(DETAIL_LIMIT).collect()
+}
+
+fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\u{1b}' && chars.peek() == Some(&'[') {
+            chars.next();
+            for next in chars.by_ref() {
+                if next.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Reads the `agent --list-models` text. Each model is `id - name`, with optional
+/// `(current)` and `(default)` marks.
+pub(crate) fn parse_cursor_models(text: &str) -> Vec<(String, String)> {
+    let plain = strip_ansi(text);
+    let mut models = Vec::new();
+    let mut in_list = false;
+    for line in plain.lines() {
+        let line = line.trim();
+        if line.eq_ignore_ascii_case("Available models") {
+            in_list = true;
+            continue;
+        }
+        if !in_list {
+            continue;
+        }
+        if line.is_empty() {
+            if models.is_empty() {
+                continue;
+            }
+            break;
+        }
+        if line.starts_with("Tip:") || line.starts_with("No models available") {
+            break;
+        }
+        let line = strip_model_marks(line);
+        let (id, name) = match line.split_once(" - ") {
+            Some((id, name)) => (id.trim(), name.trim()),
+            None => (line, line),
+        };
+        if id.is_empty() || models.iter().any(|(existing, _)| existing == id) {
+            continue;
+        }
+        let name = if name.is_empty() { id } else { name };
+        models.push((id.to_string(), name.to_string()));
+    }
+    models
+}
+
+fn strip_model_marks(line: &str) -> &str {
+    let trimmed = line.trim();
+    let Some(open) = trimmed.rfind(" (") else {
+        return trimmed;
+    };
+    let marks = &trimmed[open + 2..];
+    let marks = marks.strip_suffix(')').unwrap_or(marks);
+    let known = marks.split(',').all(|mark| {
+        matches!(mark.trim(), "current" | "default")
+    });
+    if known {
+        trimmed[..open].trim_end()
+    } else {
+        trimmed
+    }
+}
+
+/// The installed Grok Build CLI. acpx's `grok-build` profile launches
+/// `grok agent stdio`. The located file is Grok Build, not Cursor's `agent`
+/// and not the `grok-build` command the Cursor IDE puts on PATH.
+pub(crate) fn grok_program() -> Option<PathBuf> {
+    let spec = SPECS.iter().find(|spec| spec.agent == "grok-build")?;
+    locate(spec).map(|(path, _)| path)
 }
 
 struct Spec {
@@ -275,29 +583,214 @@ fn probe(spec: &Spec) -> Option<Found> {
     })
 }
 
-/// The first program for `spec` on PATH that prints a version, with that version.
+/// The first program for `spec` that prints a version, with that version.
+/// Every match is tried, because another program named `agent` can sit ahead of
+/// the Cursor CLI on PATH.
 fn locate(spec: &Spec) -> Option<(PathBuf, String)> {
+    let mut seen = Vec::new();
     for program in spec.programs {
-        let Ok(path) = crate::editor::resolve_program(program) else {
-            continue;
-        };
-        let Some(installed) = read_version(&path) else {
-            continue;
-        };
-        if spec.cursor && *program == "agent" && !installed.starts_with("20") {
-            continue;
+        for path in find_programs(program) {
+            if seen.iter().any(|existing| existing == &path) {
+                continue;
+            }
+            seen.push(path.clone());
+            let Some((installed, text)) = read_version_detail(&path) else {
+                continue;
+            };
+            if !version_fits(spec, &path, &installed, &text) {
+                continue;
+            }
+            return Some((path, installed));
         }
-        return Some((path, installed));
     }
     install_locations(spec.agent)
         .into_iter()
         .filter(|path| path.is_file())
-        .find_map(|path| read_version(&path).map(|installed| (path, installed)))
+        .find_map(|path| {
+            if seen.iter().any(|existing| existing == &path) {
+                return None;
+            }
+            let (installed, text) = read_version_detail(&path)?;
+            if !version_fits(spec, &path, &installed, &text) {
+                return None;
+            }
+            Some((path, installed))
+        })
+}
+
+/// Runnable files named `program` on PATH, on the stored user and machine PATH,
+/// and in the folders package managers use for global commands.
+fn find_programs(program: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut push = |path: PathBuf| {
+        if path.is_file() && runnable_program(&path) && !found.iter().any(|existing| existing == &path)
+        {
+            found.push(path);
+        }
+    };
+    if let Ok(path) = crate::editor::resolve_program(program) {
+        push(path);
+    }
+    for dir in search_dirs() {
+        for candidate in candidate_names(&dir, program) {
+            push(candidate);
+        }
+    }
+    found
+}
+
+fn runnable_program(path: &Path) -> bool {
+    if !cfg!(windows) {
+        return true;
+    }
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "exe" | "com" | "cmd" | "bat"
+            )
+        })
+}
+
+fn candidate_names(dir: &Path, program: &str) -> Vec<PathBuf> {
+    if cfg!(windows) {
+        ["exe", "cmd", "bat", "com"]
+            .iter()
+            .map(|extension| dir.join(format!("{program}.{extension}")))
+            .collect()
+    } else {
+        vec![dir.join(program)]
+    }
+}
+
+fn search_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(path) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&path));
+    }
+    #[cfg(windows)]
+    dirs.extend(registry_path_dirs());
+    dirs.extend(extra_cli_dirs());
+    dirs
+}
+
+fn extra_cli_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(home) = home_dir() {
+        dirs.push(home.join(".local").join("bin"));
+        dirs.push(home.join(".cargo").join("bin"));
+        dirs.push(home.join(".bun").join("bin"));
+        dirs.push(home.join(".volta").join("bin"));
+        dirs.push(home.join(".grok").join("bin"));
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let local = PathBuf::from(local);
+        dirs.push(local.join("cursor-agent"));
+        dirs.push(local.join("agent"));
+        dirs.push(local.join("pnpm").join("bin"));
+        dirs.push(local.join("pnpm"));
+    }
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        dirs.push(PathBuf::from(appdata).join("npm"));
+    }
+    if let Some(pnpm_home) = std::env::var_os("PNPM_HOME") {
+        let pnpm_home = PathBuf::from(pnpm_home);
+        dirs.push(pnpm_home.join("bin"));
+        dirs.push(pnpm_home);
+    }
+    if let Some(nvm) = std::env::var_os("NVM_SYMLINK") {
+        dirs.push(PathBuf::from(nvm));
+    }
+    dirs
+}
+
+#[cfg(windows)]
+fn registry_path_dirs() -> Vec<PathBuf> {
+    use winreg::RegKey;
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+
+    let sources = [
+        (HKEY_CURRENT_USER, "Environment"),
+        (
+            HKEY_LOCAL_MACHINE,
+            r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+        ),
+    ];
+    let mut dirs = Vec::new();
+    for (hive, subkey) in sources {
+        let Ok(key) = RegKey::predef(hive).open_subkey(subkey) else {
+            continue;
+        };
+        let Ok(value) = key.get_value::<String, _>("Path") else {
+            continue;
+        };
+        dirs.extend(std::env::split_paths(&expand_percent_env(&value)));
+    }
+    dirs
+}
+
+#[cfg(windows)]
+fn expand_percent_env(value: &str) -> String {
+    let mut expanded = String::new();
+    let mut rest = value;
+    while let Some(start) = rest.find('%') {
+        expanded.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        if let Some(end) = after.find('%') {
+            let name = &after[..end];
+            if name.is_empty() {
+                expanded.push('%');
+            } else if let Some(replacement) = std::env::var_os(name) {
+                expanded.push_str(&replacement.to_string_lossy());
+            } else {
+                expanded.push('%');
+                expanded.push_str(name);
+                expanded.push('%');
+            }
+            rest = &after[end + 1..];
+        } else {
+            expanded.push('%');
+            expanded.push_str(after);
+            break;
+        }
+    }
+    expanded.push_str(rest);
+    expanded
 }
 
 fn read_version(program: &Path) -> Option<String> {
+    read_version_detail(program).map(|(installed, _)| installed)
+}
+
+fn read_version_detail(program: &Path) -> Option<(String, String)> {
     let output = run_cli(program, &["--version"], PROBE_TIMEOUT)?;
-    version_text(&output.stdout).or_else(|| version_text(&output.stderr))
+    if let Some(installed) = version_text(&output.stdout) {
+        return Some((installed, output.stdout));
+    }
+    let installed = version_text(&output.stderr)?;
+    Some((installed, output.stderr))
+}
+
+/// Cursor versions look like `2026.12.04-3564be9`. Grok Build prints a line that
+/// starts with `grok`, including when the file is named `agent.exe`.
+fn version_fits(spec: &Spec, path: &Path, installed: &str, text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    if spec.cursor {
+        return installed.starts_with("20") && !lower.contains("grok") && !path_is_grok(path);
+    }
+    if spec.agent == "grok-build" {
+        return lower.contains("grok");
+    }
+    true
+}
+
+fn path_is_grok(path: &Path) -> bool {
+    path.components().any(|part| {
+        part.as_os_str()
+            .to_str()
+            .is_some_and(|name| name.eq_ignore_ascii_case(".grok"))
+    })
 }
 
 struct CliOutput {
@@ -322,6 +815,15 @@ fn run_cli(program: &Path, args: &[&str], timeout: Duration) -> Option<CliOutput
         .stderr(Stdio::piped())
         .env("CI", "1")
         .env("NO_COLOR", "1");
+    if let Some(dir) = program.parent() {
+        let mut paths = vec![dir.to_path_buf()];
+        if let Some(existing) = std::env::var_os("PATH") {
+            paths.extend(std::env::split_paths(&existing));
+        }
+        if let Ok(joined) = std::env::join_paths(paths) {
+            command.env("PATH", joined);
+        }
+    }
     hide_window(&mut command);
     let mut child = command.spawn().ok()?;
     let started = Instant::now();
@@ -352,7 +854,7 @@ fn run_cli(program: &Path, args: &[&str], timeout: Duration) -> Option<CliOutput
     })
 }
 
-/// `args` must be fixed words: they are joined into a cmd.exe line for `.cmd` shims.
+/// `args` must be fixed words. `.cmd` and `.bat` shims run through cmd.exe.
 fn cli_command(program: &Path, args: &[&str]) -> Command {
     let script = program
         .extension()
@@ -360,11 +862,10 @@ fn cli_command(program: &Path, args: &[&str]) -> Command {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"));
     if script {
         let mut command = Command::new("cmd.exe");
-        command.arg("/d").arg("/s").arg("/c").arg(format!(
-            "\"{}\" {}",
-            program.display(),
-            args.join(" ")
-        ));
+        // Pass the shim and its arguments separately. Joining them into one
+        // quoted command line makes Rust escape the quotes, and cmd.exe then
+        // looks for a program whose name includes those backslashes.
+        command.arg("/d").arg("/c").arg(program).args(args);
         command
     } else {
         let mut command = Command::new(program);
@@ -459,6 +960,15 @@ pub async fn agent_cli_auth(agent: String) -> Result<AgentCliAuth, String> {
         .map_err(|error| error.to_string())
 }
 
+/// The command a person types for this agent. Cursor's CLI is `agent`.
+fn missing_command(spec: &Spec) -> &'static str {
+    if spec.cursor {
+        "agent"
+    } else {
+        spec.programs.first().copied().unwrap_or(spec.agent)
+    }
+}
+
 fn check_auth(agent: &str) -> AgentCliAuth {
     let name = agent.trim().to_ascii_lowercase();
     let Some(spec) = SPECS.iter().find(|spec| spec.agent == name) else {
@@ -472,16 +982,19 @@ fn check_auth(agent: &str) -> AgentCliAuth {
     };
     let login_command = spec.login.map(str::to_string);
     let Some((path, installed)) = locate(spec) else {
-        let install = match (spec.npm, spec.cursor) {
-            (Some(package), _) => format!(" Install it with npm install -g {package}."),
-            (None, true) => " Install it from cursor.com/cli.".to_string(),
+        let install = match (spec.npm, spec.cursor, spec.agent) {
+            (Some(package), _, _) => format!(" Install it with npm install -g {package}."),
+            (None, true, _) => " Install it from cursor.com/cli.".to_string(),
+            (None, false, "grok-build") => {
+                " Install Grok Build from https://docs.x.ai/build/overview.".to_string()
+            }
             _ => String::new(),
         };
         return AgentCliAuth {
             agent: name,
             state: AuthState::Missing,
             installed: None,
-            detail: format!("{} is not on PATH.{install}", spec.programs[0]),
+            detail: format!("{} is not on PATH.{install}", missing_command(spec)),
             login_command,
         };
     };
@@ -493,6 +1006,7 @@ fn check_auth(agent: &str) -> AgentCliAuth {
         "copilot" => copilot_auth(),
         "opencode" => opencode_auth(),
         "antigravity" => antigravity_auth(&path),
+        "grok-build" => grok_auth(&path),
         _ => (
             AuthState::Unknown,
             format!(
@@ -592,14 +1106,16 @@ fn claude_auth(path: &Path) -> (AuthState, String) {
 }
 
 fn cursor_auth(path: &Path) -> (AuthState, String) {
+    if let Some(output) = run_cli(path, &["status", "--format", "json"], AUTH_TIMEOUT) {
+        if let Some(status) = cursor_status(&output.text()) {
+            return status;
+        }
+    }
     if let Some(output) = run_cli(path, &["status"], AUTH_TIMEOUT) {
         let text = output.text();
         if mentions_signed_out(&text) {
-            if env_set("CURSOR_API_KEY") {
-                return (
-                    AuthState::SignedIn,
-                    "Using CURSOR_API_KEY from the environment.".into(),
-                );
+            if let Some(account) = cursor_api_key_or_desktop() {
+                return account;
             }
             return (AuthState::SignedOut, "Not logged in.".into());
         }
@@ -610,13 +1126,103 @@ fn cursor_auth(path: &Path) -> (AuthState, String) {
             return (AuthState::SignedIn, first_line(line).unwrap_or_default());
         }
     }
-    if env_set("CURSOR_API_KEY") {
-        return (
-            AuthState::SignedIn,
-            "Using CURSOR_API_KEY from the environment.".into(),
-        );
+    if let Some(account) = cursor_api_key_or_desktop() {
+        return account;
     }
     (AuthState::Unknown, "agent status gave no answer.".into())
+}
+
+/// `agent status --format json`. A signed-in CLI wins. When that command only
+/// knows its own login file, the Cursor app's saved account still counts.
+fn cursor_status(text: &str) -> Option<(AuthState, String)> {
+    let status = json_object(text)?;
+    let authenticated = status.get("isAuthenticated").and_then(|value| value.as_bool());
+    if authenticated == Some(true) {
+        let email = ["email", "userEmail", "user"]
+            .iter()
+            .find_map(|key| status.get(*key).and_then(|value| value.as_str()))
+            .map(str::trim)
+            .filter(|email| email.contains('@'));
+        return Some(match email {
+            Some(email) => (AuthState::SignedIn, format!("Logged in as {email}.")),
+            None => (AuthState::SignedIn, "Logged in.".into()),
+        });
+    }
+    if authenticated == Some(false) {
+        return Some(
+            cursor_api_key_or_desktop().unwrap_or((AuthState::SignedOut, "Not logged in.".into())),
+        );
+    }
+    None
+}
+
+fn cursor_api_key_or_desktop() -> Option<(AuthState, String)> {
+    if env_set("CURSOR_API_KEY") || env_set("CURSOR_AUTH_TOKEN") {
+        let name = if env_set("CURSOR_API_KEY") {
+            "CURSOR_API_KEY"
+        } else {
+            "CURSOR_AUTH_TOKEN"
+        };
+        return Some((
+            AuthState::SignedIn,
+            format!("Using {name} from the environment."),
+        ));
+    }
+    cursor_desktop_account().map(|detail| (AuthState::SignedIn, detail))
+}
+
+/// The account saved by the Cursor app. The CLI's own `status` stays logged out
+/// until `agent login`, even when this app is already signed in. Only the
+/// account email is read.
+fn cursor_desktop_account() -> Option<String> {
+    let email = cursor_saved_item(&cursor_state_db()?, "cursorAuth/cachedEmail")?;
+    let email = email.trim().trim_matches('"').trim();
+    let email = email.split_whitespace().next().unwrap_or(email);
+    email
+        .contains('@')
+        .then(|| format!("Signed in to Cursor as {email}."))
+}
+
+fn cursor_state_db() -> Option<PathBuf> {
+    Some(
+        std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .or_else(|| home_dir().map(|home| home.join(".config")))?
+            .join("Cursor")
+            .join("User")
+            .join("globalStorage")
+            .join("state.vscdb"),
+    )
+}
+
+fn cursor_saved_email(path: &Path) -> Option<String> {
+    let email = cursor_saved_item(path, "cursorAuth/cachedEmail")?;
+    let email = email.trim().trim_matches('"').trim();
+    email
+        .contains('@')
+        .then(|| email.split_whitespace().next().unwrap_or(email).to_string())
+        .filter(|email| !email.is_empty())
+}
+
+fn cursor_saved_item(path: &Path, key: &str) -> Option<String> {
+    if !path.is_file() {
+        return None;
+    }
+    let conn = rusqlite::Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .ok()?;
+    let _ = conn.busy_timeout(Duration::from_secs(2));
+    let value: String = conn
+        .query_row(
+            "SELECT value FROM ItemTable WHERE key = ?1 LIMIT 1",
+            [key],
+            |row| row.get(0),
+        )
+        .ok()?;
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.to_string())
 }
 
 fn gemini_auth() -> (AuthState, String) {
@@ -730,6 +1336,52 @@ fn opencode_auth() -> (AuthState, String) {
     (
         AuthState::SignedIn,
         format!("Signed in to {}.", providers.join(", ")),
+    )
+}
+
+/// `grok status` reports the cached Grok Build login. `XAI_API_KEY` also signs the CLI in.
+fn grok_auth(path: &Path) -> (AuthState, String) {
+    if let Some(output) = run_cli(path, &["status"], AUTH_TIMEOUT) {
+        let text = output.text();
+        let lower = text.to_ascii_lowercase();
+        if mentions_signed_out(&text) || lower.contains("not logged") || lower.contains("please log in")
+        {
+            if env_set("XAI_API_KEY") {
+                return (
+                    AuthState::SignedIn,
+                    "Using XAI_API_KEY from the environment.".into(),
+                );
+            }
+            return (
+                AuthState::SignedOut,
+                first_line(&text).unwrap_or_else(|| "Not logged in.".into()),
+            );
+        }
+        if let Some(line) = text.lines().find(|line| {
+            let lower = line.to_ascii_lowercase();
+            lower.contains("logged in") || lower.contains("signed in")
+        }) {
+            return (
+                AuthState::SignedIn,
+                first_line(line).unwrap_or_else(|| "Logged in.".into()),
+            );
+        }
+        if output.code == Some(0) && lower.contains("logged") {
+            return (
+                AuthState::SignedIn,
+                first_line(&text).unwrap_or_else(|| "Logged in.".into()),
+            );
+        }
+    }
+    if env_set("XAI_API_KEY") {
+        return (
+            AuthState::SignedIn,
+            "Using XAI_API_KEY from the environment.".into(),
+        );
+    }
+    (
+        AuthState::Unknown,
+        "grok status gave no answer. Run grok login, or set XAI_API_KEY.".into(),
     )
 }
 
@@ -884,8 +1536,10 @@ fn cursor_version_from_install(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        cursor_version_from_install, first_line, json_object, mentions_signed_out,
-        opencode_candidate_paths, tidy_detail, version_is_newer, version_text,
+        candidate_names, cursor_candidate_paths, cursor_saved_email, cursor_version_from_install,
+        cursor_worker_candidate_paths, first_line, grok_candidate_paths, json_object,
+        mentions_signed_out, opencode_candidate_paths, path_is_grok, tidy_detail, version_is_newer,
+        version_text,
     };
     use std::path::Path;
 
@@ -943,6 +1597,177 @@ mod tests {
     }
 
     #[test]
+    fn cursor_saved_email_reads_only_the_account_address() {
+        let path = std::env::temp_dir().join(format!(
+            "ce-ade-cursor-auth-{}.db",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT);
+             INSERT INTO ItemTable (key, value) VALUES ('cursorAuth/accessToken', 'secret-token');
+             INSERT INTO ItemTable (key, value) VALUES ('cursorAuth/cachedEmail', 'person@example.com');",
+        )
+        .unwrap();
+        drop(conn);
+        let email = cursor_saved_email(&path);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(email.as_deref(), Some("person@example.com"));
+    }
+
+    #[test]
+    fn cursor_list_models_text_becomes_ids_and_names() {
+        let text = "\u{1b}[2mAvailable models\u{1b}[0m\n\n\u{1b}[36mgpt-5\u{1b}[0m \u{1b}[2m- GPT-5\u{1b}[0m \u{1b}[2m(default)\u{1b}[0m\nsonnet-4-thinking - Sonnet 4 Thinking (current, default)\nauto\n\nTip: use --model <id>\n";
+        assert_eq!(
+            super::parse_cursor_models(text),
+            vec![
+                ("gpt-5".into(), "GPT-5".into()),
+                ("sonnet-4-thinking".into(), "Sonnet 4 Thinking".into()),
+                ("auto".into(), "auto".into()),
+            ]
+        );
+        assert!(super::parse_cursor_models("No models available for this account.").is_empty());
+    }
+
+
+    #[test]
+    fn grok_build_looks_up_the_grok_cli() {
+        let spec = super::SPECS
+            .iter()
+            .find(|spec| spec.agent == "grok-build")
+            .unwrap();
+        assert_eq!(spec.programs, &["grok"]);
+        assert!(!spec.programs.contains(&"agent"));
+        assert!(!spec.programs.contains(&"grok-build"));
+        assert_eq!(super::missing_command(spec), "grok");
+        assert_eq!(spec.login, Some("grok login"));
+    }
+
+    #[test]
+    fn grok_candidates_include_the_home_install_and_local_bin() {
+        let paths = grok_candidate_paths(Some(Path::new("C:/Users/me")));
+        let text: Vec<String> = paths
+            .iter()
+            .map(|path| path.to_string_lossy().replace('\\', "/"))
+            .collect();
+        assert!(text.iter().any(|path| path.ends_with(".grok/bin/grok.exe")));
+        assert!(text.iter().any(|path| path.ends_with(".grok/bin/grok")));
+        assert!(text.iter().any(|path| path.ends_with(".local/bin/grok")));
+        assert!(text.iter().any(|path| path.ends_with(".grok/bin/agent.exe")));
+        assert!(path_is_grok(Path::new("C:/Users/me/.grok/bin/agent.exe")));
+        assert!(!path_is_grok(Path::new(
+            "C:/Users/me/AppData/Local/cursor-agent/agent.cmd"
+        )));
+    }
+
+    #[test]
+    fn cursor_cli_missing_message_names_agent() {
+        let spec = super::SPECS
+            .iter()
+            .find(|spec| spec.agent == "cursor")
+            .unwrap();
+        assert_eq!(spec.programs[0], "agent");
+        assert!(spec.programs.contains(&"agent"));
+        assert!(spec.programs.contains(&"cursor-agent"));
+        assert_eq!(super::missing_command(spec), "agent");
+    }
+
+    #[test]
+    fn cursor_candidates_include_the_windows_install_and_local_bin() {
+        let paths = cursor_candidate_paths(
+            Some(Path::new("C:/Users/me/AppData/Local")),
+            Some(Path::new("C:/Users/me")),
+        );
+        let text: Vec<String> = paths
+            .iter()
+            .map(|path| path.to_string_lossy().replace('\\', "/"))
+            .collect();
+        assert!(
+            text.iter()
+                .any(|path| path.ends_with("cursor-agent/agent.cmd"))
+        );
+        assert!(
+            text.iter()
+                .any(|path| path.ends_with("cursor-agent/cursor-agent.cmd"))
+        );
+        assert!(text.iter().any(|path| path.ends_with(".local/bin/agent")));
+        assert!(
+            text.iter()
+                .any(|path| path.ends_with(".local/bin/cursor-agent"))
+        );
+    }
+
+    #[test]
+    fn cursor_worker_candidates_include_the_bundled_cli() {
+        let root = std::env::temp_dir().join(format!(
+            "ce-ade-cursor-worker-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let version = root
+            .join("Cursor")
+            .join("User")
+            .join("globalStorage")
+            .join("anysphere.cursor-agent-worker")
+            .join("agent-cli")
+            .join(".local")
+            .join("share")
+            .join("cursor-agent")
+            .join("versions")
+            .join("2026.12.04-3564be9");
+        std::fs::create_dir_all(&version).unwrap();
+        std::fs::write(version.join("cursor-agent.cmd"), "@echo off\r\n").unwrap();
+        let paths = cursor_worker_candidate_paths(Some(&root), None);
+        let _ = std::fs::remove_dir_all(&root);
+        let text: Vec<String> = paths
+            .iter()
+            .map(|path| path.to_string_lossy().replace('\\', "/"))
+            .collect();
+        assert!(
+            text.iter()
+                .any(|path| path.ends_with("versions/2026.12.04-3564be9/cursor-agent.cmd")),
+            "{text:?}"
+        );
+    }
+
+    #[test]
+    fn later_agent_shims_are_listed_beside_an_earlier_agent_exe() {
+        let root = std::env::temp_dir().join(format!(
+            "ce-ade-agent-lookup-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let first = root.join("other");
+        let second = root.join("agent");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        if cfg!(windows) {
+            std::fs::write(first.join("agent.exe"), "").unwrap();
+            std::fs::write(second.join("agent.cmd"), "@echo off\r\n").unwrap();
+        } else {
+            std::fs::write(first.join("agent"), "").unwrap();
+            std::fs::write(second.join("agent"), "").unwrap();
+        }
+        let mut found = Vec::new();
+        for dir in [&first, &second] {
+            for candidate in candidate_names(dir, "agent") {
+                if candidate.is_file() {
+                    found.push(candidate);
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(found.len(), 2);
+    }
+
+    #[test]
     fn opencode_candidates_include_the_pnpm_and_npm_shims() {
         let paths = opencode_candidate_paths(
             Some(Path::new("C:/Users/me/AppData/Local")),
@@ -963,6 +1788,187 @@ mod tests {
             text.iter()
                 .any(|path| path.ends_with("Library/pnpm/opencode"))
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn slow_cmd_shim_version_is_still_read() {
+        let dir = std::env::temp_dir().join(format!(
+            "ce-ade-slow-cli-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shim = dir.join("agent.cmd");
+        std::fs::write(
+            &shim,
+            "@echo off\r\nping -n 7 127.0.0.1 >nul\r\necho 2026.12.10-bbb5732\r\n",
+        )
+        .unwrap();
+        let version = super::read_version(&shim);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(version.as_deref(), Some("2026.12.10-bbb5732"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cursor_desktop_account_is_found_when_the_app_saved_one() {
+        let Some(app_data) = std::env::var_os("APPDATA") else {
+            return;
+        };
+        let db = std::path::PathBuf::from(app_data)
+            .join("Cursor")
+            .join("User")
+            .join("globalStorage")
+            .join("state.vscdb");
+        if !db.is_file() {
+            return;
+        }
+        let has_email = super::cursor_saved_email(&db).is_some();
+        if !has_email {
+            return;
+        }
+        assert!(
+            super::cursor_desktop_account().is_some(),
+            "Cursor saved an account email, but agent settings did not read it"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn grok_build_cli_is_detected_when_installed() {
+        let Some(home) = super::home_dir() else {
+            return;
+        };
+        let grok = home.join(".grok").join("bin").join("grok.exe");
+        if !grok.is_file() {
+            return;
+        }
+        let spec = super::SPECS
+            .iter()
+            .find(|spec| spec.agent == "grok-build")
+            .unwrap();
+        let Some((path, version)) = super::locate(spec) else {
+            panic!("Grok Build is installed at {} but agent settings did not find it", grok.display());
+        };
+        assert!(
+            !version.starts_with("20") || path.to_string_lossy().to_ascii_lowercase().contains("grok"),
+            "found {} at {}, which does not look like Grok Build",
+            version,
+            path.display()
+        );
+        let auth = super::check_auth("grok-build");
+        assert_ne!(
+            auth.state,
+            super::AuthState::Missing,
+            "Grok Build is installed but agent settings reported it missing: {}",
+            auth.detail
+        );
+        if let Some(cursor) = super::SPECS.iter().find(|spec| spec.agent == "cursor") {
+            if let Some((cursor_path, _)) = super::locate(cursor) {
+                assert!(
+                    !super::path_is_grok(&cursor_path),
+                    "Cursor detection picked Grok Build at {}",
+                    cursor_path.display()
+                );
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cursor_cli_is_detected_when_installed() {
+        let spec = super::SPECS
+            .iter()
+            .find(|spec| spec.agent == "cursor")
+            .unwrap();
+        let found = super::locate(spec);
+        let standalone = std::env::var_os("LOCALAPPDATA")
+            .map(std::path::PathBuf::from)
+            .is_some_and(|local| {
+                ["cursor-agent", "agent"].into_iter().any(|folder| {
+                    let dir = local.join(folder);
+                    dir.join("agent.cmd").is_file() || dir.join("cursor-agent.cmd").is_file()
+                })
+            });
+        let bundled = std::env::var_os("APPDATA")
+            .map(std::path::PathBuf::from)
+            .is_some_and(|app_data| {
+                super::cursor_worker_candidate_paths(Some(&app_data), None)
+                    .into_iter()
+                    .any(|path| path.is_file())
+            });
+        let installed = standalone || bundled;
+        if installed {
+            let Some((path, version)) = found else {
+                panic!("Cursor CLI is installed but agent settings did not find it");
+            };
+            assert!(
+                version.starts_with("20"),
+                "found {} at {}, which is not the Cursor CLI",
+                version,
+                path.display()
+            );
+            let auth = super::check_auth("cursor");
+            assert_ne!(
+                auth.state,
+                super::AuthState::Missing,
+                "Cursor CLI is installed but agent settings reported it missing: {}",
+                auth.detail
+            );
+        } else if let Some((path, version)) = found {
+            assert!(
+                version.starts_with("20"),
+                "found {} at {}, which is not the Cursor CLI",
+                version,
+                path.display()
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn installed_codex_shim_is_detected_when_present() {
+        let Some(local) = std::env::var_os("LOCALAPPDATA") else {
+            return;
+        };
+        let shim = std::path::PathBuf::from(local)
+            .join("pnpm")
+            .join("bin")
+            .join("codex.CMD");
+        if !shim.is_file() {
+            return;
+        }
+        let spec = super::SPECS
+            .iter()
+            .find(|spec| spec.agent == "codex")
+            .unwrap();
+        let found = super::locate(spec);
+        assert!(
+            found.is_some(),
+            "codex is installed at {} but agent settings did not find it",
+            shim.display()
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cmd_shim_version_is_read_from_a_path_with_spaces() {
+        let dir = std::env::temp_dir().join(format!(
+            "ce ade cli {}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shim = dir.join("codex.CMD");
+        std::fs::write(&shim, "@echo off\r\necho codex-cli 0.177.3\r\n").unwrap();
+        let version = super::read_version(&shim);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(version.as_deref(), Some("0.177.3"));
     }
 
     #[test]

@@ -26,7 +26,26 @@ export function defaultThinking(settings: Pick<AgentSettings, "thinking" | "mode
 }
 
 /** Built-in acpx agents. Used when the runtime list has not arrived yet. */
-export const BUILTIN_AGENTS = ["codex", "claude", "gemini", "copilot", "cursor", "opencode", "pi", "openclaw", "antigravity"];
+export const BUILTIN_AGENTS = ["codex", "claude", "gemini", "copilot", "cursor", "opencode", "pi", "openclaw", "antigravity", "grok-build"];
+
+const BUILTIN_AGENT_LABELS: Record<string, string> = {
+  codex: "Codex",
+  claude: "Claude Code",
+  gemini: "Gemini CLI",
+  copilot: "GitHub Copilot",
+  cursor: "Cursor",
+  opencode: "OpenCode",
+  pi: "Pi",
+  openclaw: "OpenClaw",
+  antigravity: "Antigravity",
+  "grok-build": "Grok Build",
+};
+
+/** Display name for a built-in agent. Custom labels stay with the caller. */
+export function builtinAgentLabel(name: string) {
+  const key = name.trim().toLowerCase();
+  return BUILTIN_AGENT_LABELS[key] ?? name;
+}
 
 /** Known agents in the saved menu order. Names missing from the order stay at the end, in their original order. */
 export function orderAgents(known: readonly string[], order: readonly string[] | null | undefined) {

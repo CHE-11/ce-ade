@@ -1,6 +1,6 @@
 import { Check, ChevronDown, ChevronRight, ClipboardPaste, Copy, Eraser, Loader2, MessageSquarePlus, Pencil, RefreshCw, Scissors, ScrollText, Sparkles, Square, Trash2, Undo2, X } from "lucide-react";
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
-import { BUILTIN_AGENTS, selectableAgents } from "../../lib/agent-models";
+import { BUILTIN_AGENTS, builtinAgentLabel, selectableAgents } from "../../lib/agent-models";
 import { chatLabel } from "../../lib/agent-summary";
 import { AgentBrandIcon, hasAgentBrand } from "./AgentBrandIcon";
 import { cn } from "../../lib/cn";
@@ -172,7 +172,7 @@ export function AgentChat({ project, agent, sessionName, focusNonce, scope = "",
 
   const knownAgents = [...new Set([...(runtime?.builtinAgents.length ? runtime.builtinAgents : BUILTIN_AGENTS), ...customAgents.map((item) => item.name)])];
   const agents = selectableAgents(knownAgents, enabledAgents, agentOrder);
-  const labelOf = (name: string) => customAgents.find((item) => item.name === name)?.label || name;
+  const labelOf = (name: string) => customAgents.find((item) => item.name === name)?.label || builtinAgentLabel(name);
   const sessionNames = [
     ...new Set([
       "main",

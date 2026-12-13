@@ -37,6 +37,7 @@ pub const BUILTIN_AGENTS: &[&str] = &[
     "pi",
     "openclaw",
     "antigravity",
+    "grok-build",
 ];
 
 #[derive(Debug, Clone, Serialize)]
@@ -386,6 +387,15 @@ fn emit_stream(turn_id: &str, stream: &str, text: &str) {
     }
 }
 
+/// Cursor's ACP server rejects `session/new` until the client calls
+/// `authenticate` with `cursor_login`. acpx only does that when it sees a
+/// credential for the method. The value is not a secret; it only selects the method.
+fn grant_cursor_login(command: &mut Command, args: &[String]) {
+    if args.iter().any(|arg| arg == "cursor") {
+        command.env("ACPX_AUTH_CURSOR_LOGIN", "1");
+    }
+}
+
 fn base_args(project: &str, json: bool) -> Vec<String> {
     let mut args = vec!["--cwd".to_string(), project.to_string()];
     if json {
@@ -432,6 +442,7 @@ fn invoke_acpx(project: &str, args: &[String], log: bool) -> Result<Output, Stri
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    grant_cursor_login(&mut command, args);
     hide_window(&mut command);
     let mut child = match command.spawn() {
         Ok(child) => child,
@@ -818,6 +829,12 @@ pub(crate) fn owns_session(agent: &str, command: &str, configured: Option<&str>)
     if command_names_agent(command, agent) {
         return true;
     }
+    if agent.eq_ignore_ascii_case("grok-build") && grok_stdio_command(command) {
+        return true;
+    }
+    if agent.eq_ignore_ascii_case("cursor") && cursor_acp_command(command) {
+        return true;
+    }
     let Some(configured) = configured.map(str::trim).filter(|text| !text.is_empty()) else {
         return false;
     };
@@ -836,6 +853,57 @@ fn started_by_launcher(command: &str, configured: Option<&str>) -> bool {
     let parts = distinctive_parts(configured);
     let command = command.to_ascii_lowercase();
     parts.is_empty() || parts.iter().any(|part| command.contains(part))
+}
+
+/// acpx starts Grok Build as `grok agent stdio`, which does not contain the profile name `grok-build`.
+fn grok_stdio_command(command: &str) -> bool {
+    let lower = command.to_ascii_lowercase();
+    if !command_has_token(&lower, "stdio") {
+        return false;
+    }
+    let Some(name) = command_program_name(command) else {
+        return false;
+    };
+    name == "grok" || command_path_has_grok_home(command)
+}
+
+/// Cursor sessions are stored as `agent acp` or `cursor-agent acp`. Grok Build's
+/// `agent.exe` lives under `.grok` and is not a Cursor session.
+fn cursor_acp_command(command: &str) -> bool {
+    if command_path_has_grok_home(command) || !command_has_token(&command.to_ascii_lowercase(), "acp")
+    {
+        return false;
+    }
+    matches!(
+        command_program_name(command).as_deref(),
+        Some("agent" | "cursor-agent")
+    )
+}
+
+fn command_program_name(command: &str) -> Option<String> {
+    let first = command.split_whitespace().next()?.trim_matches(['"', '\'']);
+    if first.is_empty() {
+        return None;
+    }
+    let file = first.rsplit(['/', '\\']).next().unwrap_or(first).to_ascii_lowercase();
+    let name = file
+        .strip_suffix(".exe")
+        .or_else(|| file.strip_suffix(".cmd"))
+        .or_else(|| file.strip_suffix(".bat"))
+        .unwrap_or(&file)
+        .to_string();
+    if name.is_empty() { None } else { Some(name) }
+}
+
+fn command_path_has_grok_home(command: &str) -> bool {
+    let lower = command.to_ascii_lowercase().replace('\\', "/");
+    lower.contains("/.grok/") || lower.contains(".grok/")
+}
+
+fn command_has_token(command: &str, token: &str) -> bool {
+    command
+        .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '-' && ch != '_')
+        .any(|part| part == token)
 }
 
 fn command_names_agent(command: &str, agent: &str) -> bool {
@@ -1396,6 +1464,26 @@ fn acpx_home() -> Result<PathBuf, String> {
         .parent()
         .map(Path::to_path_buf)
         .ok_or_else(|| "Could not find the home folder.".to_string())
+}
+
+fn acpx_config_path() -> Result<PathBuf, String> {
+    Ok(acpx_home()?.join(".acpx").join("config.json"))
+}
+
+/// Opens `~/.acpx/config.json` in the default editor. Creates the file when it is missing.
+pub fn open_acpx_config() -> Result<String, String> {
+    let path = acpx_config_path()?;
+    if !path.is_file() {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| format!("Could not create {}: {error}", parent.display()))?;
+        }
+        crate::fs_edit::atomic_write(&path, b"{\n}\n")?;
+    }
+    if crate::editor::open_file_in_editor(&path, "default", None).is_err() {
+        crate::files::open_with_default(&path)?;
+    }
+    Ok(path.display().to_string())
 }
 
 fn sessions_dir() -> Result<PathBuf, String> {
@@ -2903,6 +2991,21 @@ const MODEL_PROBE_SESSION: &str = "ce-ade-models";
 /// The closed record stays so later loads reuse the list. Older probe records for the agent are removed.
 pub fn probe_agent_models(agent: &str) -> Result<SessionModelCatalog, String> {
     validate_token(agent, "agent")?;
+    if agent == "cursor" {
+        let models = crate::agent_cli::cursor_models()?
+            .into_iter()
+            .map(|(id, name)| AdvertisedModel { id, name })
+            .collect::<Vec<_>>();
+        if models.is_empty() {
+            return Err("cursor did not report a model list.".into());
+        }
+        return Ok(SessionModelCatalog {
+            agent: "cursor".into(),
+            session: MODEL_PROBE_SESSION.into(),
+            cwd: String::new(),
+            models,
+        });
+    }
     let folder = std::env::temp_dir().join("ce-ade-models").join(agent);
     std::fs::create_dir_all(&folder)
         .map_err(|error| format!("Could not create {}: {error}", folder.display()))?;
@@ -3200,6 +3303,7 @@ fn run_turn(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    grant_cursor_login(&mut command, &args);
     hide_window(&mut command);
     let mut child = match command.spawn() {
         Ok(child) => child,
@@ -3341,6 +3445,249 @@ fn run_turn(
     ))
 }
 
+/// Wide enough that ordinary ACP lines stay on one row. The parser still rebuilds wrapped JSON.
+const AGENT_PTY_COLS: u16 = 400;
+const AGENT_PTY_EXIT_GRACE: Duration = Duration::from_millis(500);
+
+/// ConPTY and console hosts pause until the terminal answers these queries.
+fn terminal_query_replies(input: &str) -> Vec<u8> {
+    let mut reply = Vec::new();
+    let mut rest = input;
+    while let Some(index) = rest.find('\u{1b}') {
+        rest = &rest[index..];
+        if rest.starts_with("\u{1b}[6n") {
+            reply.extend_from_slice(b"\x1b[1;1R");
+            rest = &rest[4..];
+            continue;
+        }
+        if rest.starts_with("\u{1b}[5n") {
+            reply.extend_from_slice(b"\x1b[0n");
+            rest = &rest[4..];
+            continue;
+        }
+        if rest.starts_with("\u{1b}[0c") {
+            reply.extend_from_slice(b"\x1b[?62;1;2c");
+            rest = &rest[4..];
+            continue;
+        }
+        if rest.starts_with("\u{1b}[c") {
+            reply.extend_from_slice(b"\x1b[?62;1;2c");
+            rest = &rest[3..];
+            continue;
+        }
+        rest = &rest[1.min(rest.len())..];
+    }
+    reply
+}
+
+fn strip_terminal_noise(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\u{1b}' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\u{7}' {
+                            break;
+                        }
+                        if next == '\u{1b}' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    chars.next();
+                }
+                None => {}
+            }
+            continue;
+        }
+        if ch != '\r' {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn incomplete_escape_at(input: &str) -> Option<usize> {
+    let index = input.rfind('\u{1b}')?;
+    let tail = &input[index..];
+    let mut chars = tail.chars();
+    chars.next();
+    match chars.next() {
+        None => Some(index),
+        Some('[') => {
+            if chars.any(|next| ('@'..='~').contains(&next)) {
+                None
+            } else {
+                Some(index)
+            }
+        }
+        Some(']') => {
+            let mut previous_escape = false;
+            for next in chars {
+                if next == '\u{7}' || (previous_escape && next == '\\') {
+                    return None;
+                }
+                previous_escape = next == '\u{1b}';
+            }
+            Some(index)
+        }
+        Some(_) => None,
+    }
+}
+
+fn json_object_end(input: &str) -> Option<usize> {
+    let mut depth = 0i32;
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut started = false;
+    for (index, ch) in input.char_indices() {
+        if ch == '\n' {
+            continue;
+        }
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            '{' => {
+                started = true;
+                depth += 1;
+            }
+            '}' => {
+                depth -= 1;
+                if started && depth == 0 {
+                    return Some(index + ch.len_utf8());
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn json_without_wraps(input: &str) -> String {
+    input.chars().filter(|ch| *ch != '\n').collect()
+}
+
+#[derive(Debug, PartialEq)]
+enum PtyPiece {
+    Message(Value),
+    Text(String),
+    PermissionPrompt,
+}
+
+/// Pull complete ACP records out of terminal output. Raw line breaks are wrap artifacts or record separators.
+fn take_pty_pieces(buffer: &mut String, finished: bool) -> Vec<PtyPiece> {
+    let mut pieces = Vec::new();
+    loop {
+        let start = buffer.find(|ch: char| !ch.is_whitespace());
+        let Some(start) = start else {
+            buffer.clear();
+            break;
+        };
+        if start > 0 {
+            buffer.drain(..start);
+        }
+        if buffer.starts_with('{') {
+            if let Some(end) = json_object_end(buffer) {
+                let raw = buffer[..end].to_string();
+                buffer.drain(..end);
+                let candidate = json_without_wraps(&raw);
+                match serde_json::from_str::<Value>(&candidate) {
+                    Ok(message) => pieces.push(PtyPiece::Message(message)),
+                    Err(_) => pieces.push(PtyPiece::Text(candidate)),
+                }
+                continue;
+            }
+            if !finished {
+                break;
+            }
+            pieces.push(PtyPiece::Text(buffer.clone()));
+            buffer.clear();
+            break;
+        }
+        if let Some(prompt_at) = buffer.find("(y/N)") {
+            let brace = buffer.find('{').unwrap_or(buffer.len());
+            if prompt_at < brace {
+                let end = prompt_at + "(y/N)".len();
+                let text = buffer[..end].trim().to_string();
+                buffer.drain(..end);
+                if !text.is_empty() {
+                    pieces.push(PtyPiece::Text(text));
+                }
+                pieces.push(PtyPiece::PermissionPrompt);
+                continue;
+            }
+        }
+        let next_break = buffer.find(['\n', '{']).unwrap_or(buffer.len());
+        if next_break == buffer.len() && !finished && !buffer.contains("(y/N)") {
+            break;
+        }
+        let take = if buffer.as_bytes().get(next_break) == Some(&b'\n') {
+            next_break + 1
+        } else {
+            next_break
+        };
+        if take == 0 {
+            break;
+        }
+        let text = buffer[..take].trim().to_string();
+        buffer.drain(..take.min(buffer.len()));
+        if !text.is_empty() {
+            pieces.push(PtyPiece::Text(text));
+        }
+    }
+    pieces
+}
+
+fn push_utf8(pending: &mut Vec<u8>, chunk: &[u8], finished: bool) -> String {
+    pending.extend_from_slice(chunk);
+    match std::str::from_utf8(pending) {
+        Ok(text) => {
+            let owned = text.to_string();
+            pending.clear();
+            owned
+        }
+        Err(error) => {
+            let valid = error.valid_up_to();
+            let mut owned = String::from_utf8_lossy(&pending[..valid]).into_owned();
+            if let Some(invalid) = error.error_len() {
+                owned.push('\u{fffd}');
+                pending.drain(..valid + invalid);
+                owned.push_str(&push_utf8(pending, &[], finished));
+                owned
+            } else if finished {
+                owned.push_str(&String::from_utf8_lossy(&pending[valid..]));
+                pending.clear();
+                owned
+            } else {
+                pending.drain(..valid);
+                owned
+            }
+        }
+    }
+}
+
 fn run_interactive_turn(
     app: &AppHandle,
     request: &PromptRequest,
@@ -3359,7 +3706,7 @@ fn run_interactive_turn(
     argv.extend(runner.prefix.iter().cloned());
     argv.extend(args.iter().cloned());
     let result = (|| {
-        let pair = native_pty_system().openpty(PtySize { rows: 40, cols: 120, pixel_width: 0, pixel_height: 0 })
+        let pair = native_pty_system().openpty(PtySize { rows: 40, cols: AGENT_PTY_COLS, pixel_width: 0, pixel_height: 0 })
             .map_err(|error| format!("Could not open agent permissions: {error}"))?;
         let mut reader = pair.master.try_clone_reader()
             .map_err(|error| format!("Could not read agent permissions: {error}"))?;
@@ -3376,81 +3723,164 @@ fn run_interactive_turn(
         }
         command.cwd(&request.project);
         command.env("NO_COLOR", "1");
+        if args.iter().any(|arg| arg == "cursor") {
+            command.env("ACPX_AUTH_CURSOR_LOGIN", "1");
+        }
         let child = Arc::new(Mutex::new(pair.slave.spawn_command(command)
             .map_err(|error| format!("Could not run acpx: {error}"))?));
         running_lock().insert(request.turn_id.clone(), Running { child: RunningChild::Terminal(child.clone()), cancelled: false });
 
+        let (tx, rx) = std::sync::mpsc::channel::<Result<Vec<u8>, String>>();
+        std::thread::spawn(move || {
+            let mut bytes = [0u8; 8192];
+            loop {
+                match reader.read(&mut bytes) {
+                    Ok(0) => break,
+                    Ok(count) => {
+                        if tx.send(Ok(bytes[..count].to_vec())).is_err() {
+                            break;
+                        }
+                    }
+                    Err(error) => {
+                        let _ = tx.send(Err(format!("Could not read acpx output: {error}")));
+                        break;
+                    }
+                }
+            }
+        });
+
         let mut output = String::new();
+        let mut pending_escape = String::new();
+        let mut pending_bytes = Vec::new();
         let mut last_permission: Option<Value> = None;
         let mut permission_preview = String::new();
-        let mut partial_json = String::new();
         let mut stop_reason = None;
         let mut error = None;
         let mut reply = String::new();
         let mut saw_chunk = false;
-        let mut bytes = [0u8; 8192];
-        loop {
-            let count = reader.read(&mut bytes).map_err(|error| format!("Could not read acpx output: {error}"))?;
-            if count == 0 { break; }
-            output.push_str(&String::from_utf8_lossy(&bytes[..count]));
-            while let Some(end) = output.find('\n') {
-                let line = output.drain(..=end).collect::<String>();
-                let trimmed = line.trim();
-                if trimmed.is_empty() { continue; }
-                let candidate = if partial_json.is_empty() { trimmed.to_string() } else { format!("{partial_json}{trimmed}") };
-                match serde_json::from_str::<Value>(&candidate) {
-                    Ok(message) => {
-                        partial_json.clear();
+        let mut exited_at: Option<Instant> = None;
+
+        let apply_pieces = |pieces: Vec<PtyPiece>,
+                            last_permission: &mut Option<Value>,
+                            permission_preview: &mut String,
+                            stop_reason: &mut Option<String>,
+                            error: &mut Option<String>,
+                            reply: &mut String,
+                            saw_chunk: &mut bool| {
+            for piece in pieces {
+                match piece {
+                    PtyPiece::Message(message) => {
                         if message.get("method").and_then(Value::as_str) == Some("session/request_permission") {
-                            last_permission = Some(message.clone());
+                            *last_permission = Some(message.clone());
                             permission_preview.clear();
                         }
                         if let Some(reason) = message.pointer("/result/stopReason").and_then(Value::as_str) {
-                            stop_reason = Some(reason.to_string());
+                            *stop_reason = Some(reason.to_string());
                         }
                         if message.get("id").is_some() && message.get("method").is_none() {
-                            if let Some(text) = error_message(&message) { error = Some(text); }
+                            if let Some(text) = error_message(&message) {
+                                *error = Some(text);
+                            }
                         }
                         match reply_piece(&message) {
-                            Some(ReplyPiece::Chunk(text)) => { saw_chunk = true; reply.push_str(&text); }
-                            Some(ReplyPiece::Full(text)) if !saw_chunk => reply = text,
+                            Some(ReplyPiece::Chunk(text)) => {
+                                *saw_chunk = true;
+                                reply.push_str(&text);
+                            }
+                            Some(ReplyPiece::Full(text)) if !*saw_chunk => *reply = text,
                             _ => {}
                         }
                         let _ = app.emit("agent-event", AgentEvent { turn_id: &request.turn_id, message });
                     }
-                    Err(_) if candidate.starts_with('{') && candidate.len() < STDERR_LIMIT => partial_json = candidate,
-                    Err(_) => {
-                        partial_json.clear();
-                        if last_permission.is_some() && permission_preview.len() < STDERR_LIMIT {
-                            permission_preview.push_str(trimmed);
+                    PtyPiece::Text(text) => {
+                        if permission_preview.len() < STDERR_LIMIT {
+                            permission_preview.push_str(&text);
                             permission_preview.push('\n');
                         }
-                        emit_log(&request.turn_id, "stderr", trimmed.to_string());
+                        emit_log(&request.turn_id, "stderr", text);
+                    }
+                    PtyPiece::PermissionPrompt => {
+                        let request_id = format!("permission-{}", MEDIA_SEQ.fetch_add(1, Ordering::Relaxed));
+                        let tool_call = last_permission.as_ref().and_then(|message| message.pointer("/params/toolCall")).cloned();
+                        pending_permissions().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(
+                            request.turn_id.clone(),
+                            PendingPermission { request_id: request_id.clone(), writer: writer.clone() },
+                        );
+                        let _ = app.emit("agent-permission-request", json!({
+                            "turnId": request.turn_id,
+                            "requestId": request_id,
+                            "toolCall": tool_call,
+                            "prompt": permission_preview.trim(),
+                        }));
+                        permission_preview.clear();
+                        *last_permission = None;
                     }
                 }
             }
-            if output.contains("(y/N)") {
-                if let Some(message) = last_permission.take() {
-                    let request_id = format!("permission-{}", MEDIA_SEQ.fetch_add(1, Ordering::Relaxed));
-                    pending_permissions().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(
-                        request.turn_id.clone(),
-                        PendingPermission { request_id: request_id.clone(), writer: writer.clone() },
-                    );
-                    let _ = app.emit("agent-permission-request", json!({
-                        "turnId": request.turn_id,
-                        "requestId": request_id,
-                        "toolCall": message.pointer("/params/toolCall"),
-                        "prompt": format!("{}{}", permission_preview, output.trim()),
-                    }));
-                    permission_preview.clear();
+        };
+
+        let ingest = |chunk: &[u8],
+                      finished: bool,
+                      pending_bytes: &mut Vec<u8>,
+                      pending_escape: &mut String,
+                      output: &mut String| {
+            let decoded = push_utf8(pending_bytes, chunk, finished);
+            pending_escape.push_str(&decoded);
+            let ready = if !finished {
+                if let Some(index) = incomplete_escape_at(pending_escape) {
+                    let ready = pending_escape[..index].to_string();
+                    *pending_escape = pending_escape[index..].to_string();
+                    ready
+                } else {
+                    let ready = pending_escape.clone();
+                    pending_escape.clear();
+                    ready
                 }
-                output.clear();
+            } else {
+                let ready = pending_escape.clone();
+                pending_escape.clear();
+                ready
+            };
+            let replies = terminal_query_replies(&ready);
+            if !replies.is_empty() {
+                let mut sink = writer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                let _ = sink.write_all(&replies);
+                let _ = sink.flush();
             }
-            if output.len() > STDERR_LIMIT {
-                emit_log(&request.turn_id, "stderr", output.clone());
-                output.clear();
+            output.push_str(&strip_terminal_noise(&ready));
+        };
+
+        loop {
+            match rx.recv_timeout(Duration::from_millis(150)) {
+                Ok(Ok(chunk)) => {
+                    ingest(&chunk, false, &mut pending_bytes, &mut pending_escape, &mut output);
+                    let pieces = take_pty_pieces(&mut output, false);
+                    apply_pieces(pieces, &mut last_permission, &mut permission_preview, &mut stop_reason, &mut error, &mut reply, &mut saw_chunk);
+                    if output.len() > STDERR_LIMIT * 4 {
+                        emit_log(&request.turn_id, "stderr", output.clone());
+                        output.clear();
+                    }
+                    exited_at = None;
+                }
+                Ok(Err(message)) => return Err(message),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    let exited = matches!(
+                        child.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).try_wait(),
+                        Ok(Some(_))
+                    );
+                    if exited {
+                        let started = exited_at.get_or_insert_with(Instant::now);
+                        if started.elapsed() >= AGENT_PTY_EXIT_GRACE {
+                            break;
+                        }
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
             }
         }
+        ingest(&[], true, &mut pending_bytes, &mut pending_escape, &mut output);
+        let pieces = take_pty_pieces(&mut output, true);
+        apply_pieces(pieces, &mut last_permission, &mut permission_preview, &mut stop_reason, &mut error, &mut reply, &mut saw_chunk);
         if !output.trim().is_empty() { emit_log(&request.turn_id, "stderr", output.trim().to_string()); }
         pending_permissions().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&request.turn_id);
         let status = child.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).wait()
@@ -3954,8 +4384,29 @@ pub fn sync_custom_agents(custom: &[CustomAgent]) -> Result<(), String> {
 /// installed CLI and miss the providers it signed in to.
 /// acpx starts Antigravity with Google's separate ACP runtime. Without it, `agy acp` serves
 /// ACP from the Antigravity CLI and uses that CLI's own Google sign-in and subscription.
+/// acpx starts Cursor with `cursor-agent acp`. The installed CLI is `agent acp`,
+/// and the ACPX profile that runs it is `cursor`.
+/// acpx starts Grok Build with `grok agent stdio`. The profile name is `grok-build`.
 fn builtin_launchers() -> Vec<CustomAgent> {
     let mut launchers = Vec::new();
+    if let Some(cursor) = crate::agent_cli::cursor_program() {
+        launchers.push(CustomAgent {
+            name: "cursor".into(),
+            label: "Cursor".into(),
+            argv: vec![cursor.display().to_string(), "acp".into()],
+        });
+    }
+    if let Some(grok) = crate::agent_cli::grok_program() {
+        launchers.push(CustomAgent {
+            name: "grok-build".into(),
+            label: "Grok Build".into(),
+            argv: vec![
+                grok.display().to_string(),
+                "agent".into(),
+                "stdio".into(),
+            ],
+        });
+    }
     if let Some(opencode) = crate::agent_cli::opencode_program() {
         launchers.push(CustomAgent {
             name: "opencode".into(),
@@ -4019,6 +4470,20 @@ pub(crate) fn sync_config_file(
         );
         managed.push(Value::String(agent.name.clone()));
     }
+    if launchers.iter().any(|launcher| launcher.name == "cursor")
+        && agents
+            .get("cursor")
+            .is_some_and(cursor_entry_is_generic)
+    {
+        agents.remove("cursor");
+    }
+    if launchers.iter().any(|launcher| launcher.name == "grok-build")
+        && agents
+            .get("grok-build")
+            .is_some_and(grok_entry_is_generic)
+    {
+        agents.remove("grok-build");
+    }
     for launcher in launchers {
         if launcher.name.is_empty()
             || launcher.argv.is_empty()
@@ -4050,6 +4515,62 @@ pub(crate) fn sync_config_file(
     crate::fs_edit::atomic_write(path, format!("{text}\n").as_bytes())
 }
 
+/// Bare `cursor-agent acp` is ACPX's old Cursor command. Bare `agent acp` is the
+/// current CLI name, and that name can resolve to a different program. A path
+/// the user wrote is left alone.
+fn cursor_entry_is_generic(entry: &Value) -> bool {
+    let Some(first) = entry
+        .get("argv")
+        .and_then(Value::as_array)
+        .and_then(|items| items.first())
+        .and_then(Value::as_str)
+        .or_else(|| entry.get("command").and_then(Value::as_str))
+    else {
+        return false;
+    };
+    let first = first.trim().trim_matches(['"', '\'']);
+    if first.contains('/') || first.contains('\\') {
+        return false;
+    }
+    let name = first
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(first)
+        .trim_end_matches(".exe")
+        .trim_end_matches(".cmd")
+        .trim_end_matches(".bat")
+        .to_ascii_lowercase();
+    name == "agent" || name == "cursor-agent"
+}
+
+/// Bare `grok agent stdio` is ACPX's built-in Grok Build command. A path the
+/// user wrote is left alone. Cursor's `grok-build` command is a different program.
+fn grok_entry_is_generic(entry: &Value) -> bool {
+    let Some(first) = entry
+        .get("argv")
+        .and_then(Value::as_array)
+        .and_then(|items| items.first())
+        .and_then(Value::as_str)
+        .or_else(|| entry.get("command").and_then(Value::as_str))
+    else {
+        return false;
+    };
+    let first = first.trim().trim_matches(['"', '\'']);
+    let command = first.split_whitespace().next().unwrap_or(first);
+    if command.contains('/') || command.contains('\\') {
+        return false;
+    }
+    let name = command
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(command)
+        .trim_end_matches(".exe")
+        .trim_end_matches(".cmd")
+        .trim_end_matches(".bat")
+        .to_ascii_lowercase();
+    name == "grok"
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -4065,11 +4586,11 @@ mod tests {
     }
 
     use super::{
-        AgentProcessState, PromptRequest, TurnStatus, advertised_models_from_record,
+        AgentProcessState, PromptRequest, PtyPiece, TurnStatus, advertised_models_from_record,
         config_options_from_record, error_message, find_record_id, header_from_prefix,
         local_sessions, owns_session, permission_args, prompt_args, reasoning_change_needed,
-        session_from, status_for, sync_config_file, thinking_args, write_session_summary,
-        write_session_title,
+        session_from, status_for, strip_terminal_noise, sync_config_file, take_pty_pieces,
+        terminal_query_replies, thinking_args, write_session_summary, write_session_title,
     };
     use crate::app_settings::{CustomAgent, McpPair, McpServer};
     use serde_json::{Value, json};
@@ -4577,6 +5098,35 @@ mod tests {
     }
 
     #[test]
+    fn terminal_cursor_queries_get_a_reply() {
+        assert_eq!(terminal_query_replies("\u{1b}[6n"), b"\x1b[1;1R");
+        assert_eq!(terminal_query_replies("hello\u{1b}[6nworld\u{1b}[5n"), b"\x1b[1;1R\x1b[0n");
+    }
+
+    #[test]
+    fn wrapped_terminal_json_still_yields_agent_updates() {
+        let line = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"019c","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hello from the provider after a long wait"}}}}"#;
+        let wrapped = format!("{}\n{}\r\n", &line[..40], &line[40..]);
+        let mut buffer = strip_terminal_noise(&format!("\u{1b}[32m{wrapped}\u{1b}[0m"));
+        let pieces = take_pty_pieces(&mut buffer, false);
+        assert_eq!(pieces.len(), 1);
+        match &pieces[0] {
+            PtyPiece::Message(message) => {
+                assert_eq!(message["params"]["update"]["content"]["text"], "Hello from the provider after a long wait");
+            }
+            other => panic!("expected a message, got {other:?}"),
+        }
+        assert!(buffer.trim().is_empty());
+    }
+
+    #[test]
+    fn permission_prompt_is_reported_without_waiting_for_a_newline() {
+        let mut buffer = "Allow shell? (y/N)".to_string();
+        let pieces = take_pty_pieces(&mut buffer, false);
+        assert!(pieces.iter().any(|piece| matches!(piece, PtyPiece::PermissionPrompt)));
+    }
+
+    #[test]
     fn ndjson_lines_parse_into_updates_and_results() {
         let lines = [
             r#"{"jsonrpc":"2.0","id":"req-1","method":"session/prompt","params":{"sessionId":"019c","prompt":[{"type":"text","text":"hi"}]}}"#,
@@ -4619,6 +5169,20 @@ mod tests {
             "helper",
             "node C:\\bots\\run.js",
             Some("node C:\\bots\\run.js")
+        ));
+        assert!(owns_session("grok-build", "grok agent stdio", None));
+        assert!(owns_session(
+            "grok-build",
+            r#""C:\Users\me\.grok\bin\grok.exe" agent --no-leader stdio"#,
+            None
+        ));
+        assert!(!owns_session("grok-build", "agent acp", None));
+        assert!(owns_session("cursor", "agent acp", None));
+        assert!(owns_session("cursor", "cursor-agent acp", None));
+        assert!(!owns_session(
+            "cursor",
+            r#""C:\Users\me\.grok\bin\agent.exe" agent stdio"#,
+            None
         ));
 
         let dir = std::env::temp_dir().join(format!(
@@ -4752,6 +5316,90 @@ mod tests {
             value["agents"]["antigravity"]["argv"][0],
             "agy_acp_server.exe"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cursor_launcher_uses_the_acpx_cursor_profile() {
+        let dir = std::env::temp_dir().join(format!(
+            "ce-ade-acpx-cursor-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let cursor = CustomAgent {
+            name: "cursor".into(),
+            label: "Cursor".into(),
+            argv: vec![
+                "C:/Users/me/AppData/Roaming/Cursor/cursor-agent.cmd".into(),
+                "acp".into(),
+            ],
+        };
+        std::fs::write(
+            &path,
+            r#"{"agents":{"cursor":{"argv":["cursor-agent","acp"]}}}"#,
+        )
+        .unwrap();
+        sync_config_file(&path, &[], std::slice::from_ref(&cursor)).unwrap();
+        let value: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            value["agents"]["cursor"]["argv"][0],
+            "C:/Users/me/AppData/Roaming/Cursor/cursor-agent.cmd"
+        );
+        assert_eq!(value["agents"]["cursor"]["argv"][1], "acp");
+        assert_eq!(value["_ceAdeManagedAgents"][0], "cursor");
+
+        std::fs::write(&path, r#"{"agents":{"cursor":{"argv":["agent","acp"]}}}"#).unwrap();
+        sync_config_file(&path, &[], std::slice::from_ref(&cursor)).unwrap();
+        let value: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            value["agents"]["cursor"]["argv"][0],
+            "C:/Users/me/AppData/Roaming/Cursor/cursor-agent.cmd"
+        );
+
+        std::fs::write(
+            &path,
+            r#"{"agents":{"cursor":{"argv":["C:/custom/agent.exe","acp"]}}}"#,
+        )
+        .unwrap();
+        sync_config_file(&path, &[], std::slice::from_ref(&cursor)).unwrap();
+        let value: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(value["agents"]["cursor"]["argv"][0], "C:/custom/agent.exe");
+
+        let grok = CustomAgent {
+            name: "grok-build".into(),
+            label: "Grok Build".into(),
+            argv: vec![
+                "C:/Users/me/.grok/bin/grok.exe".into(),
+                "agent".into(),
+                "stdio".into(),
+            ],
+        };
+        std::fs::write(
+            &path,
+            r#"{"agents":{"grok-build":{"argv":["grok","agent","stdio"]}}}"#,
+        )
+        .unwrap();
+        sync_config_file(&path, &[], std::slice::from_ref(&grok)).unwrap();
+        let value: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            value["agents"]["grok-build"]["argv"][0],
+            "C:/Users/me/.grok/bin/grok.exe"
+        );
+        assert_eq!(value["agents"]["grok-build"]["argv"][1], "agent");
+        assert_eq!(value["agents"]["grok-build"]["argv"][2], "stdio");
+
+        std::fs::write(
+            &path,
+            r#"{"agents":{"grok-build":{"argv":["C:/custom/grok.exe","agent","stdio"]}}}"#,
+        )
+        .unwrap();
+        sync_config_file(&path, &[], std::slice::from_ref(&grok)).unwrap();
+        let value: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(value["agents"]["grok-build"]["argv"][0], "C:/custom/grok.exe");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

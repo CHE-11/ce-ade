@@ -406,6 +406,9 @@ export const ComposerInput = forwardRef<ComposerInputHandle, Props>(function Com
   const valueRef = useRef(value);
   const caretRef = useRef(0);
   const queuedCaret = useRef<number | null>(null);
+  /** Caret requested by placeCaret. Kept until after paint so a mention insert lands after the chip. */
+  const pendingPlace = useRef<number | null>(null);
+  const placeSerial = useRef(0);
   const fromEditor = useRef(false);
   const paintGeneration = useRef(0);
   const composing = useRef(false);
@@ -468,13 +471,21 @@ export const ComposerInput = forwardRef<ComposerInputHandle, Props>(function Com
     },
     placeCaret(offset: number) {
       queuedCaret.current = offset;
-      const generation = paintGeneration.current;
-      queueMicrotask(() => {
-        if (paintGeneration.current !== generation || queuedCaret.current !== offset) return;
+      pendingPlace.current = offset;
+      caretRef.current = offset;
+      const serial = ++placeSerial.current;
+      const restore = () => {
+        if (placeSerial.current !== serial || pendingPlace.current !== offset) return;
         const root = rootRef.current;
         if (!root) return;
-        queuedCaret.current = null;
         placeCaretNow(root, offset);
+      };
+      // The value update paints in a layout effect. Restore again after that paint,
+      // and once more on the next frame in case Tab moves the selection to the end.
+      queueMicrotask(restore);
+      requestAnimationFrame(() => {
+        restore();
+        if (placeSerial.current === serial) pendingPlace.current = null;
       });
     },
     insertText(text: string) {
@@ -492,7 +503,7 @@ export const ComposerInput = forwardRef<ComposerInputHandle, Props>(function Com
     if (!root || composing.current) return;
     finishInteraction("typing");
     paintGeneration.current += 1;
-    const queued = queuedCaret.current;
+    const queued = queuedCaret.current ?? pendingPlace.current;
     const editorEdit = fromEditor.current;
     queuedCaret.current = null;
     fromEditor.current = false;
@@ -525,6 +536,8 @@ export const ComposerInput = forwardRef<ComposerInputHandle, Props>(function Com
   const commitDom = () => {
     const root = rootRef.current;
     if (!root || composing.current) return;
+    pendingPlace.current = null;
+    placeSerial.current += 1;
     beginInteraction("typing");
     const scanned = scanEditor(root);
     const tidied = tidyMentionDeletion(valueRef.current, scanned.text);
@@ -571,6 +584,8 @@ export const ComposerInput = forwardRef<ComposerInputHandle, Props>(function Com
         }}
         onBlur={onBlur}
         onMouseUp={() => {
+          pendingPlace.current = null;
+          placeSerial.current += 1;
           const root = rootRef.current;
           if (!root) return;
           const caret = caretOffset(root);
@@ -578,9 +593,15 @@ export const ComposerInput = forwardRef<ComposerInputHandle, Props>(function Com
           onCaretRef.current(caret);
         }}
         onKeyUp={(event) => {
-          if (!CARETS.has(event.key)) return;
           const root = rootRef.current;
           if (!root) return;
+          if (event.key === "Tab" && pendingPlace.current != null) {
+            placeCaretNow(root, pendingPlace.current);
+            caretRef.current = pendingPlace.current;
+            onCaretRef.current(pendingPlace.current);
+            return;
+          }
+          if (!CARETS.has(event.key)) return;
           const caret = caretOffset(root);
           caretRef.current = caret;
           onCaretRef.current(caret);

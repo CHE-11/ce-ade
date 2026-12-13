@@ -253,7 +253,7 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
     keywords: "acpx ai assistant",
     preambleIds: ["agent-settings-intro"],
     sections: [
-      { id: "agent-settings-runtime", label: "acpx", keywords: "node npx cli runtime version" },
+      { id: "agent-settings-runtime", label: "acpx", keywords: "node npx cli runtime version config" },
       {
         id: "agent-settings-alerts",
         label: "Alerts",

@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import type { AiPrompts } from "../../../../types/git";
+import { builtinAgentLabel } from "../../lib/agent-models";
 import { useAgents } from "../../lib/stores/agents";
 import { useSettings } from "../../lib/stores/settings";
 import { domId } from "../../lib/tree";
@@ -303,7 +304,7 @@ export function GitSettings({
             >
               {agents.map((agent) => (
                 <option id={`git-ai-agent-${agent}`} key={agent} value={agent}>
-                  {agentSettings.customAgents.find((custom) => custom.name.trim().toLowerCase() === agent)?.label.trim() || agent}
+                  {agentSettings.customAgents.find((custom) => custom.name.trim().toLowerCase() === agent)?.label.trim() || builtinAgentLabel(agent)}
                 </option>
               ))}
             </select>

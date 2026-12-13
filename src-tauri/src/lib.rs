@@ -294,6 +294,13 @@ async fn agent_cli_auth(agent: String) -> Result<agent_cli::AgentCliAuth, String
 }
 
 #[tauri::command]
+async fn open_acpx_config() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(agents::open_acpx_config)
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 async fn list_openai_models(
     app: tauri::AppHandle,
     key: String,
@@ -2158,6 +2165,7 @@ pub fn run() {
             task_log,
             task_snapshot,
             agent_runtime_status,
+            open_acpx_config,
             agent_sessions,
             agent_session_ensure,
             agent_session_new,
