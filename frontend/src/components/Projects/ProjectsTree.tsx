@@ -1,4 +1,5 @@
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { open as openFolder } from "@tauri-apps/plugin-dialog";
 import {
   ChevronDown,
   ChevronRight,
@@ -52,11 +53,11 @@ import { repoStatuses, revealInExplorer } from "../../lib/git-client";
 import { openSavedProject, openSavedProjectChat, openSavedProjectTab } from "../../lib/open-project";
 import { fileName, filePath, joinPath, projectKey, sameProject } from "../../lib/paths";
 import { useAgents } from "../../lib/stores/agents";
-import { activeTabOf, closeAgentEditorTabs, listedTabs, tabTitle, useEditor, type Tab } from "../../lib/stores/editor";
+import { activeTabOf, closeAgentEditorTabs, listedAgentTabs, listedTabs, tabTitle, useEditor, type Tab } from "../../lib/stores/editor";
 import { sideOf, useLayout } from "../../lib/stores/layout";
 import { ALL_PROJECTS_ID, groupIdOf, useProjects } from "../../lib/stores/projects";
 import { useSettings } from "../../lib/stores/settings";
-import { domId, messageOf } from "../../lib/tree";
+import { domId, messageOf, pickedFolderPath } from "../../lib/tree";
 import { foldersPresent, projectGroupWorkspace, statPath } from "../../lib/workbench-client";
 import { readState, writeState } from "../../lib/workspace-state";
 import { AgentBrandIcon, hasAgentBrand } from "../Agent/AgentBrandIcon";
@@ -326,10 +327,10 @@ export function ProjectsTree({ onAddProject }: Props) {
     return (left.name || fileName(left.path)).localeCompare(right.name || fileName(right.path), undefined, { sensitivity: "base" });
   }, [view.pinnedFirst, view.recentFirst]);
   const ordered = useMemo(() => [...projects].sort(compareProjects), [projects, compareProjects]);
-  const projectPathStamp = projects.map((project) => project.path).join("\0");
+  const projectPathStamp = projects.map((project) => `${project.localPath}:${project.path}`).join("\0");
   useEffect(() => {
     let cancelled = false;
-    const paths = projectPathStamp ? projectPathStamp.split("\0") : [];
+    const paths = projects.filter((project) => project.localPath).map((project) => project.path);
     const refresh = () => {
       void repoStatuses(paths).then((statuses) => {
         if (cancelled) return;
@@ -347,12 +348,12 @@ export function ProjectsTree({ onAddProject }: Props) {
   }, [projectPathStamp]);
   const projectRows = useMemo(() => {
     if (view.showAllProjects === false || ordered.length < 2 || !allProjectsPath) return ordered;
-    return [{ id: ALL_PROJECTS_ID, name: "ALL PROJECTS", path: allProjectsPath, pinned: false, lastOpenedAt: 0 }, ...ordered];
+    return [{ id: ALL_PROJECTS_ID, name: "ALL PROJECTS", path: allProjectsPath, paths: [], localPath: true, pinned: false, lastOpenedAt: 0 }, ...ordered];
   }, [ordered, allProjectsPath, view.showAllProjects]);
   const chatProjects = useMemo(() => [
     ...projectRows,
     ...groups.flatMap((group) => groupPaths[group.id]
-      ? [{ id: group.id, name: "Group chats", path: groupPaths[group.id], pinned: false, lastOpenedAt: 0 }]
+      ? [{ id: group.id, name: "Group chats", path: groupPaths[group.id], paths: [], localPath: true, pinned: false, lastOpenedAt: 0 }]
       : []),
   ], [projectRows, groups, groupPaths]);
   const groupChatProject = (group: ProjectGroup) => chatProjects.find((project) => project.id === group.id) ?? null;
@@ -535,7 +536,7 @@ export function ProjectsTree({ onAddProject }: Props) {
   }, [agentNames, onDisk, runtime?.message, groups]);
 
   useEffect(() => {
-    const paths = projects.map((project) => project.path);
+    const paths = projects.filter((project) => project.localPath).map((project) => project.path);
     if (paths.length === 0) {
       setOnDisk({});
       return;
@@ -684,13 +685,16 @@ export function ProjectsTree({ onAddProject }: Props) {
 
   const startGroupChat = (group: ProjectGroup) => {
     void (async () => {
-      const paths = group.projectIds.flatMap((id) => projects.find((project) => project.id === id)?.path ?? []);
+      const paths = group.projectIds.flatMap((id) => {
+        const project = projects.find((entry) => entry.id === id);
+        return project?.localPath ? [project.path] : [];
+      });
       if (paths.length === 0) return;
       try {
         const path = await projectGroupWorkspace(group.id, paths);
         useProjects.getState().setGroupPath(group.id, path);
         setOpen(`group:${group.id}`, true);
-        startAgent({ id: group.id, name: "Group chats", path, pinned: false, lastOpenedAt: 0 });
+        startAgent({ id: group.id, name: "Group chats", path, paths: [], localPath: true, pinned: false, lastOpenedAt: 0 });
       } catch (caught) {
         notice(messageOf(caught));
       }
@@ -715,7 +719,7 @@ export function ProjectsTree({ onAddProject }: Props) {
     })();
   };
 
-  const folderAbsent = (project: Project) => project.id !== ALL_PROJECTS_ID && !isGroupProject(project) && onDisk[projectKey(project.path)] === false;
+  const folderAbsent = (project: Project) => project.id !== ALL_PROJECTS_ID && !isGroupProject(project) && (!project.localPath || onDisk[projectKey(project.path)] === false);
 
   /** Missing folders cannot be opened. Ask whether to drop them from the list. */
   const offerRemoveMissing = (project: Project) => {
@@ -723,6 +727,25 @@ export function ProjectsTree({ onAddProject }: Props) {
     setMenu(null);
     setMissingPrompt(project);
     return true;
+  };
+
+  const locateMissing = (project: Project) => {
+    void (async () => {
+      try {
+        const picked = await openFolder({ directory: true, multiple: false, title: `Locate ${project.name}` });
+        const path = pickedFolderPath(picked);
+        if (!path) return;
+        if (!(await foldersPresent([path]))[0]) throw new Error("Choose a folder that exists on this computer.");
+        if (project.id === useProjects.getState().activeId && !(await confirmLeaveProject("relocate this project"))) return;
+        if (project.id === useProjects.getState().activeId) useProjects.getState().close();
+        await useProjects.getState().locate(project.id, path);
+        setMissingPrompt(null);
+        setOnDisk((current) => ({ ...current, [projectKey(path)]: true }));
+        void openSavedProject(project.id);
+      } catch (caught) {
+        notice(messageOf(caught));
+      }
+    })();
   };
 
   const expandAll = () => {
@@ -965,12 +988,12 @@ export function ProjectsTree({ onAddProject }: Props) {
     return registerProjectChatDismiss((project, agent, names) => {
       const state = useProjects.getState();
       const match =
-        state.projects.find((item) => sameProject(item.path, project)) ??
+        state.projects.find((item) => item.localPath && sameProject(item.path, project)) ??
         state.groups.flatMap((group) => state.groupPaths[group.id] && sameProject(state.groupPaths[group.id], project)
-          ? [{ id: group.id, name: "Group chats", path: state.groupPaths[group.id], pinned: false, lastOpenedAt: 0 }]
+          ? [{ id: group.id, name: "Group chats", path: state.groupPaths[group.id], paths: [], localPath: true, pinned: false, lastOpenedAt: 0 }]
           : [])[0] ??
         (state.allProjectsPath && sameProject(state.allProjectsPath, project)
-          ? { id: ALL_PROJECTS_ID, name: "ALL PROJECTS", path: state.allProjectsPath, pinned: false, lastOpenedAt: 0 }
+          ? { id: ALL_PROJECTS_ID, name: "ALL PROJECTS", path: state.allProjectsPath, paths: [], localPath: true, pinned: false, lastOpenedAt: 0 }
           : null);
       if (!match) {
         void useAgents.getState().closeChats(project, agent, names);
@@ -1110,7 +1133,9 @@ export function ProjectsTree({ onAddProject }: Props) {
     switch (menu.kind) {
       case "project": {
         const project = menu.project;
-        const projectTabs = tabsByProject.get(project.id) ?? [];
+        const projectTabs = [...(tabsByProject.get(project.id) ?? []), ...listedAgentTabs(project.path)];
+        const fileTabs = projectTabs.filter((tab) => tab.kind === "file" || tab.kind === "diff");
+        const agentTabs = projectTabs.filter((tab) => tab.kind === "agent");
         const projectAgents = chats[projectKey(project.path)]?.agents ?? [];
         const projectChatCount = projectAgents.reduce((total, agent) => total + agent.sessions.length, 0);
         return (
@@ -1126,17 +1151,36 @@ export function ProjectsTree({ onAddProject }: Props) {
                 startAgent(project);
               }}
             />
-            {view.tabs === "flat" && !view.agentsOnly && projectTabs.length > 0 ? (
-              <ContextMenuItem
-                id={domId("project-menu-close-tabs", project.id)}
-                icon={<XCircle />}
-                label="Close all tabs"
-                onClick={() => {
-                  close();
-                  void closeProjectTabs(project.path, projectTabs);
-                }}
-              />
-            ) : null}
+            <ContextMenuItem
+              id={domId("project-menu-close-tabs", project.id)}
+              icon={<XCircle />}
+              label="Close All Tabs"
+              disabled={projectTabs.length === 0}
+              onClick={() => {
+                close();
+                void closeProjectTabs(project.path, projectTabs);
+              }}
+            />
+            <ContextMenuItem
+              id={domId("project-menu-close-file-tabs", project.id)}
+              icon={<Files />}
+              label="Close File Tabs"
+              disabled={fileTabs.length === 0}
+              onClick={() => {
+                close();
+                void closeProjectTabs(project.path, fileTabs);
+              }}
+            />
+            <ContextMenuItem
+              id={domId("project-menu-close-agent-tabs", project.id)}
+              icon={<MessageSquareX />}
+              label="Close Agent Tabs"
+              disabled={agentTabs.length === 0}
+              onClick={() => {
+                close();
+                void closeProjectTabs(project.path, agentTabs);
+              }}
+            />
             {view.agents === "flat" && projectChatCount > 0 ? (
               <ContextMenuItem
                 id={domId("project-menu-close-chats", project.id)}
@@ -2406,14 +2450,18 @@ export function ProjectsTree({ onAddProject }: Props) {
       {openedMenu()}
       <ActionConfirmDialog
         id="project-missing-dialog"
-        title="Directory doesn't exist"
+        title="Project folder is missing"
         copy={
           missingPrompt
-            ? `This directory doesn't exist: ${missingPrompt.path}. Want to remove it?`
-            : "This directory doesn't exist. Want to remove it?"
+            ? `This computer can't find ${missingPrompt.name} at ${missingPrompt.path}. Locate its folder or remove it from the project list. Removing it won't delete any files.`
+            : "Locate this project folder or remove it from the project list."
         }
         confirmLabel="Remove"
         confirmTone="destructive"
+        secondaryLabel="Locate folder"
+        onSecondary={() => {
+          if (missingPrompt) locateMissing(missingPrompt);
+        }}
         open={missingPrompt !== null}
         onClose={() => setMissingPrompt(null)}
         onConfirm={() => {

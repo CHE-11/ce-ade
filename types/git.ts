@@ -495,6 +495,8 @@ export interface Project {
   id: string;
   name: string;
   path: string;
+  paths: { machineGuid: string; path: string }[];
+  localPath: boolean;
   pinned: boolean;
   /** Milliseconds since the Unix epoch. Zero when the project has never been opened. */
   lastOpenedAt: number;
@@ -834,6 +836,7 @@ export interface AppSettings {
   shared: boolean;
   warning: string | null;
   projects: Project[];
+  machineGuid: string;
   /** Sidebar groups. Missing from a settings file saved before groups existed. */
   projectGroups: ProjectGroup[];
   editor: EditorSettings;

@@ -37,7 +37,7 @@ import {
 } from "../lib/editor-actions";
 import { documentsChangedOnDisk, switchDocumentsProject } from "../lib/monaco/documents";
 import { watchMonacoTheme } from "../lib/monaco/theme";
-import { joinPath, projectKey, repoForPath, sameProject } from "../lib/paths";
+import { isAbsolutePath, joinPath, projectKey, relativeTo, repoForPath, sameProject } from "../lib/paths";
 import { useRailDragActive } from "../lib/rail-drag";
 import { sessionKey, startAgentEventPump, useAgents } from "../lib/stores/agents";
 import { startAiChatPump } from "../lib/stores/ai-chat";
@@ -78,7 +78,7 @@ function useBootstrap() {
         await loadWorkspaceState();
         useLayout.getState().hydrate();
         const settings = await useSettings.getState().load();
-        useProjects.getState().hydrate(settings.projects ?? [], settings.projectGroups);
+        useProjects.getState().hydrate(settings.projects ?? [], settings.projectGroups, settings.machineGuid);
       } catch (caught) {
         if (cancelled) return;
         setError(messageOf(caught));
@@ -129,6 +129,10 @@ export function WorkbenchPage() {
   const bottomHeightStored = useLayout((state) => state.bottomHeight);
   const railDrag = useRailDragActive();
   const editorProject = useEditor((state) => state.project);
+  const activeFileTab = useEditor((state) => {
+    const tab = activeTabOf(state);
+    return tab?.kind === "file" ? tab : null;
+  });
   const idleGroup = useEditor((state) => (projectPath ? "" : state.activeGroup));
   const agentProject = useAgents((state) => state.project);
   const utilityOpen = useEditor((state) => Object.values(state.tabs).some((tab) => tab.kind === "settings" || tab.kind === "docs" || tab.kind === "shortcuts" || tab.kind === "view"));
@@ -143,18 +147,27 @@ export function WorkbenchPage() {
   const [gitToken, setGitToken] = useState("0");
   const [quick, setQuick] = useState<QuickOpenState>({ open: false, initial: "", nonce: 0, picker: null });
   const [explorerReveal, setExplorerReveal] = useState<{ path: string; nonce: number } | null>(null);
+  useEffect(() => {
+    if (!activeFileTab || !projectPath || editorProject !== projectPath) return;
+    const path = multiProject
+      ? activeFileTab.path
+      : isAbsolutePath(activeFileTab.path) ? relativeTo(projectPath, activeFileTab.path) : activeFileTab.path;
+    if (!path) return;
+    useLayout.getState().showTool("explorer");
+    setExplorerReveal((current) => ({ path, nonce: (current?.nonce ?? 0) + 1 }));
+  }, [activeFileTab?.id, activeFileTab?.path, editorProject, projectPath, multiProject]);
   const [searchSeed, setSearchSeed] = useState<{ text: string; nonce: number } | null>(null);
   const [agentFocus, setAgentFocus] = useState(0);
   const [leftWidth, setLeftWidth] = useState(leftPane.width);
   const [rightWidth, setRightWidth] = useState(rightPane.width);
   const [bottomHeight, setBottomHeight] = useState(bottomHeightStored);
 
-  const roots = useMemo(() => multiProject ? memberProjects.map((project) => project.path) : projectPath ? [projectPath] : [], [multiProject, memberProjects, projectPath]);
+  const roots = useMemo(() => multiProject ? memberProjects.filter((project) => project.localPath).map((project) => project.path) : projectPath ? [projectPath] : [], [multiProject, memberProjects, projectPath]);
   const rootsKey = JSON.stringify(roots);
   useEffect(() => { finishInteraction("project"); }, [projectPath]);
   const addProject = useCallback(async (path: string) => {
     const current = useProjects.getState();
-    const existing = current.projects.find((project) => sameProject(project.path, path));
+    const existing = current.projects.find((project) => project.localPath && sameProject(project.path, path));
     if (existing && existing.id === current.activeId) return;
     if (!(await confirmLeaveProject())) return;
     await useProjects.getState().add(path);
@@ -166,7 +179,7 @@ export function WorkbenchPage() {
   useEffect(() => {
     if (!boot.ready || projects.length < 2) return;
     let current = true;
-    void allProjectsWorkspace(projects.map((project) => project.path))
+    void allProjectsWorkspace(projects.filter((project) => project.localPath).map((project) => project.path))
       .then((path) => {
         if (current) useProjects.getState().setAllProjectsPath(path);
       })
@@ -180,7 +193,10 @@ export function WorkbenchPage() {
   useEffect(() => {
     if (!boot.ready) return;
     for (const item of groups) {
-      const paths = item.projectIds.flatMap((id) => projects.find((project) => project.id === id)?.path ?? []);
+      const paths = item.projectIds.flatMap((id) => {
+        const project = projects.find((entry) => entry.id === id);
+        return project?.localPath ? [project.path] : [];
+      });
       void projectGroupWorkspace(item.id, paths)
         .then((path) => useProjects.getState().setGroupPath(item.id, path))
         .catch((caught) => workspace.reportError(messageOf(caught)));
@@ -272,7 +288,7 @@ export function WorkbenchPage() {
     useProjectIndex.getState().setStatus(null);
     if (!projectPath) return;
     let current = true;
-    const watched = multiProject ? memberProjects.map((project) => project.path) : [projectPath];
+    const watched = multiProject ? roots : [projectPath];
     const leases = new Map(watched.map((root) => [root, acquireProjectWatch(root)]));
     const ensureIndex = async (root: string) => {
       await leases.get(root)?.ready;
@@ -325,7 +341,7 @@ export function WorkbenchPage() {
         const payload = event.payload;
         runWhenIdle(() => {
           if (!multiProject && !sameProject(payload.project, projectPath)) return;
-          if (multiProject && !memberProjects.some((project) => sameProject(project.path, payload.project))) return;
+          if (multiProject && !roots.some((root) => sameProject(root, payload.project))) return;
           if (payload.overflow) void indexProject(payload.project).catch((caught) => workspaceRef.current.reportError(messageOf(caught)));
           void documentsChangedOnDisk(
             multiProject ? projectPath : payload.project,
@@ -659,7 +675,7 @@ export function WorkbenchPage() {
     <div id="app-shell" className="flex h-full flex-col bg-zinc-950 text-zinc-100">
       <TextFind />
       <TopBar
-        active={active ?? (multiProject && projectPath ? { id: group?.id ?? "all-projects", name: projectName, path: projectPath, pinned: false, lastOpenedAt: 0 } : null)}
+        active={active ?? (multiProject && projectPath ? { id: group?.id ?? "all-projects", name: projectName, path: projectPath, paths: [], localPath: true, pinned: false, lastOpenedAt: 0 } : null)}
         commands={commands}
         onQuickOpen={() => openQuick("")}
         onCommands={() => openQuick(">")}

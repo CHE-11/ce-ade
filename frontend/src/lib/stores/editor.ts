@@ -255,6 +255,21 @@ export function listedTabs(projectPath: string) {
   return tabs;
 }
 
+/** Agent tabs saved for a project, in sidebar order. */
+export function listedAgentTabs(projectPath: string) {
+  const state = useEditor.getState();
+  const live = state.project !== null && sameProject(state.project, projectPath);
+  const source = live ? state : restore(projectPath);
+  const tabs: AgentEditorTab[] = [];
+  for (const group of source.groups) {
+    for (const id of group.tabs) {
+      const tab = source.tabs[id];
+      if (tab?.kind === "agent") tabs.push(tab);
+    }
+  }
+  return tabs;
+}
+
 export function skillTabFor(tabs: Record<string, Tab>, root: string, path: string) {
   return Object.values(tabs).find((tab): tab is SkillEditorTab => tab.kind === "skill" && tab.root === root && tab.path === path) ?? null;
 }

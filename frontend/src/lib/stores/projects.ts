@@ -17,11 +17,13 @@ type ProjectsStore = {
   allProjectsPath: string | null;
   groupPaths: Record<string, string>;
   loaded: boolean;
+  machineGuid: string;
   /** Takes the saved list and restores the last active project and its groups. */
-  hydrate: (projects: Project[], groups?: ProjectGroup[]) => void;
+  hydrate: (projects: Project[], groups?: ProjectGroup[], machineGuid?: string) => void;
   add: (path: string) => Promise<Project>;
   /** Adds `path` to the list when it is missing, without changing the open project. */
   ensure: (path: string) => Promise<Project>;
+  locate: (id: string, path: string) => Promise<void>;
   open: (id: string) => void;
   openAll: () => void;
   setAllProjectsPath: (path: string | null) => void;
@@ -134,7 +136,8 @@ export const useProjects = create<ProjectsStore>((set, get) => ({
   allProjectsPath: null,
   groupPaths: {},
   loaded: false,
-  hydrate: (projects, groups) => {
+  machineGuid: "",
+  hydrate: (projects, groups, machineGuid = "") => {
     const saved = readState<string | null>(ACTIVE_KEY, null);
     const active = projects.find((project) => project.id === saved) ?? null;
     const fromFile = cleanProjectGroups(groups ?? [], projects);
@@ -143,7 +146,8 @@ export const useProjects = create<ProjectsStore>((set, get) => ({
     set({
       projects,
       groups: nextGroups,
-      activeId: saved === ALL_PROJECTS_ID && projects.length > 1 ? ALL_PROJECTS_ID : nextGroups.some((group) => group.id === saved) ? saved : active?.id ?? null,
+      activeId: saved === ALL_PROJECTS_ID && projects.length > 1 ? ALL_PROJECTS_ID : nextGroups.some((group) => group.id === saved) ? saved : active?.localPath ? active.id : null,
+      machineGuid,
       loaded: true,
     });
     rememberGroups(nextGroups);
@@ -152,15 +156,18 @@ export const useProjects = create<ProjectsStore>((set, get) => ({
     }
   },
   add: async (path) => {
-    const existing = get().projects.find((project) => sameProject(project.path, path));
+    const existing = get().projects.find((project) => project.localPath && sameProject(project.path, path));
     if (existing) {
       get().open(existing.id);
       return existing;
     }
+    if (!get().machineGuid) throw new Error("This computer's Windows Machine GUID is unavailable.");
     const project: Project = {
       id: newId("project"),
       name: fileName(path),
       path,
+      paths: [{ machineGuid: get().machineGuid, path }],
+      localPath: true,
       pinned: false,
       lastOpenedAt: Date.now(),
     };
@@ -171,12 +178,15 @@ export const useProjects = create<ProjectsStore>((set, get) => ({
     return project;
   },
   ensure: async (path) => {
-    const existing = get().projects.find((project) => sameProject(project.path, path));
+    const existing = get().projects.find((project) => project.localPath && sameProject(project.path, path));
     if (existing) return existing;
+    if (!get().machineGuid) throw new Error("This computer's Windows Machine GUID is unavailable.");
     const project: Project = {
       id: newId("project"),
       name: fileName(path),
       path,
+      paths: [{ machineGuid: get().machineGuid, path }],
+      localPath: true,
       pinned: false,
       lastOpenedAt: Date.now(),
     };
@@ -184,6 +194,27 @@ export const useProjects = create<ProjectsStore>((set, get) => ({
     set({ projects });
     await persistProjects();
     return project;
+  },
+  locate: async (id, path) => {
+    const machineGuid = get().machineGuid;
+    if (!machineGuid) throw new Error("This computer's Windows Machine GUID is unavailable.");
+    if (get().projects.some((project) => project.id !== id && project.localPath && sameProject(project.path, path))) {
+      throw new Error("This folder is already saved as another project.");
+    }
+    const previous = get().projects;
+    const projects = previous.map((project) => project.id === id ? {
+      ...project,
+      path,
+      localPath: true,
+      paths: [...project.paths.filter((entry) => entry.machineGuid.toLowerCase() !== machineGuid.toLowerCase()), { machineGuid, path }],
+    } : project);
+    set({ projects });
+    try {
+      await persistProjects();
+    } catch (caught) {
+      set({ projects: previous });
+      throw caught;
+    }
   },
   open: (id) => {
     set({ activeId: id });

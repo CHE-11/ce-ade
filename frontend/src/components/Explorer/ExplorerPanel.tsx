@@ -348,6 +348,8 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
   useEffect(() => {
     if (!reveal) return;
     const path = reveal.path;
+    setSearchOpen(false);
+    setSearchQuery("");
     if (path) {
       let nextChanged = changedOnly;
       let nextFlat = flat;

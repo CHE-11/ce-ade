@@ -36,7 +36,7 @@ async function openCommandFoldersNow(folders: string[]) {
     await useProjects.getState().ensure(path);
   }
   const state = useProjects.getState();
-  const existing = state.projects.find((project) => sameProject(project.path, last));
+  const existing = state.projects.find((project) => project.localPath && sameProject(project.path, last));
   if ((!existing || existing.id !== state.activeId) && !(await confirmLeaveProject())) {
     await useProjects.getState().ensure(last);
     return;
@@ -68,7 +68,7 @@ export async function openSavedProject(id: string) {
     return true;
   }
   const project = useProjects.getState().projects.find((item) => item.id === id);
-  if (!project) return false;
+  if (!project?.localPath) return false;
   if (id === useProjects.getState().activeId) return true;
   if (!(await confirmLeaveProject())) return false;
   useProjects.getState().open(id);
@@ -105,7 +105,7 @@ export async function openSavedProjectTab(project: Project, tab: Tab) {
 
 /** Opens a file that belongs to a saved project, switching to that project first. */
 export async function openSavedProjectFile(projectPath: string, path: string, options: FileTarget = {}) {
-  const match = useProjects.getState().projects.find((item) => sameProject(item.path, projectPath));
+  const match = useProjects.getState().projects.find((item) => item.localPath && sameProject(item.path, projectPath));
   if (!match || !(await openSavedProject(match.id))) return;
   useEditor.getState().openFile(path, options);
 }

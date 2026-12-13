@@ -186,6 +186,7 @@ pub struct AppSettings {
     pub shared: bool,
     pub warning: Option<String>,
     pub projects: Vec<Project>,
+    pub machine_guid: String,
     /// Named groups that organize projects in the sidebar. A group is not a folder on disk.
     pub project_groups: Vec<ProjectGroup>,
     pub editor: EditorSettings,
@@ -262,8 +263,17 @@ pub struct Project {
     pub id: String,
     pub name: String,
     pub path: String,
+    pub paths: Vec<ProjectPath>,
+    pub local_path: bool,
     pub pinned: bool,
     pub last_opened_at: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProjectPath {
+    pub machine_guid: String,
+    pub path: String,
 }
 
 /// A sidebar group. It organizes projects in the app and is not a folder on disk.
@@ -1211,7 +1221,7 @@ pub fn patch_app_settings(app: &AppHandle, patch: AppSettingsPatch) -> Result<()
     with_settings_lock(|| {
         let (path, mut file) = writable_file(app)?;
         if let Some(projects) = patch.projects {
-            file.projects = projects;
+            file.projects = merge_project_paths(projects, &file.projects, &current_machine_guid());
         }
         if let Some(groups) = patch.project_groups {
             file.project_groups = groups;
@@ -1395,13 +1405,22 @@ fn load_folder(folder: &str) -> Result<Loaded, String> {
 
 fn view_of(loaded: &Loaded) -> AppSettings {
     let file = &loaded.file;
+    let machine_guid = current_machine_guid();
+    let projects = file.projects.iter().cloned().map(|mut project| {
+        let local = project.paths.iter().find(|entry| entry.machine_guid.eq_ignore_ascii_case(&machine_guid))
+            .or_else(|| project.paths.iter().find(|entry| entry.machine_guid.is_empty() && Path::new(&entry.path).is_dir()));
+        project.local_path = local.is_some();
+        project.path = local.or_else(|| project.paths.first()).map(|entry| entry.path.clone()).unwrap_or_default();
+        project
+    }).collect();
     AppSettings {
         settings_file: settings_path(&loaded.folder).display().to_string(),
         settings_folder: loaded.folder.clone(),
         default_settings_folder: default_settings_folder().display().to_string(),
         shared: loaded.shared,
         warning: loaded.warning.clone(),
-        projects: file.projects.clone(),
+        projects,
+        machine_guid,
         project_groups: file.project_groups.clone(),
         editor: file.editor.clone(),
         code_runner: file.code_runner.clone(),
@@ -1813,7 +1832,22 @@ fn prepare_workbench_json(value: &mut JsonValue) {
 }
 
 fn write_portable_file(path: &Path, file: &PortableFile) -> Result<(), String> {
-    let mut payload = serde_json::to_vec_pretty(file)
+    let mut value = serde_json::to_value(file)
+        .map_err(|error| format!("Couldn't save settings: {error}"))?;
+    if let Some(projects) = value.get_mut("projects").and_then(JsonValue::as_array_mut) {
+        for project in projects {
+            if let Some(object) = project.as_object_mut() {
+                if object.get("paths").and_then(JsonValue::as_array).is_some_and(Vec::is_empty) {
+                    if let Some(path) = object.get("path").and_then(JsonValue::as_str).filter(|path| !path.trim().is_empty()) {
+                        object.insert("paths".into(), json!([{ "machineGuid": "", "path": path }]));
+                    }
+                }
+                object.remove("path");
+                object.remove("localPath");
+            }
+        }
+    }
+    let mut payload = serde_json::to_vec_pretty(&value)
         .map_err(|error| format!("Couldn't save settings: {error}"))?;
     payload.push(b'\n');
     let temporary = path.with_extension("json.tmp");
@@ -2176,8 +2210,23 @@ fn normalize_projects(projects: Vec<Project>) -> Vec<Project> {
         if kept.len() >= MAX_PROJECTS {
             break;
         }
-        let path = normalize_folder(&project.path);
-        if path.is_empty() || kept.iter().any(|saved| same_folder(&saved.path, &path)) {
+        let mut paths: Vec<ProjectPath> = Vec::new();
+        for entry in project.paths {
+            let path = normalize_folder(&entry.path);
+            let machine_guid = entry.machine_guid.trim().to_string();
+            if path.is_empty() || paths.iter().any(|saved| saved.machine_guid.eq_ignore_ascii_case(&machine_guid)) {
+                continue;
+            }
+            paths.push(ProjectPath { machine_guid, path });
+        }
+        let legacy_path = normalize_folder(&project.path);
+        if paths.is_empty() && !legacy_path.is_empty() {
+            paths.push(ProjectPath { machine_guid: String::new(), path: legacy_path });
+        }
+        let Some(path) = paths.first().map(|entry| entry.path.clone()) else {
+            continue;
+        };
+        if kept.iter().any(|saved| (saved.id == project.id && !project.id.is_empty()) || saved.paths.iter().any(|entry| paths.iter().any(|candidate| entry.machine_guid.eq_ignore_ascii_case(&candidate.machine_guid) && same_folder(&entry.path, &candidate.path)))) {
             continue;
         }
         let id = project.id.trim();
@@ -2196,11 +2245,50 @@ fn normalize_projects(projects: Vec<Project>) -> Vec<Project> {
             id,
             name,
             path,
+            paths,
+            local_path: false,
             pinned: project.pinned,
             last_opened_at: project.last_opened_at,
         });
     }
     kept
+}
+
+fn merge_project_paths(mut projects: Vec<Project>, saved: &[Project], machine_guid: &str) -> Vec<Project> {
+    for project in &mut projects {
+        if let Some(previous) = saved.iter().find(|entry| entry.id == project.id) {
+            for path in &previous.paths {
+                if let Some(entry) = project.paths.iter_mut().find(|entry| entry.machine_guid.eq_ignore_ascii_case(&path.machine_guid)) {
+                    if !path.machine_guid.eq_ignore_ascii_case(machine_guid) {
+                        *entry = path.clone();
+                    }
+                } else {
+                    project.paths.push(path.clone());
+                }
+            }
+        }
+    }
+    projects
+}
+
+#[cfg(windows)]
+fn current_machine_guid() -> String {
+    use winreg::RegKey;
+    use winreg::enums::HKEY_LOCAL_MACHINE;
+
+    RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey(r"SOFTWARE\Microsoft\Cryptography")
+        .and_then(|key| key.get_value::<String, _>("MachineGuid"))
+        .map(|value| value.trim().to_string())
+        .unwrap_or_default()
+}
+
+#[cfg(not(windows))]
+fn current_machine_guid() -> String {
+    std::env::var("HOSTNAME")
+        .or_else(|_| std::env::var("COMPUTERNAME"))
+        .map(|name| format!("host:{}", name.trim().to_lowercase()))
+        .unwrap_or_default()
 }
 
 /// Drops blank or duplicate groups, trims names, and keeps each project in the first group that lists it.
@@ -2998,6 +3086,7 @@ mod tests {
             path: r"C:\Repos\app".into(),
             pinned: false,
             last_opened_at: 1,
+            ..Default::default()
         }];
         file.project_groups = vec![
             super::ProjectGroup {
@@ -3071,6 +3160,7 @@ mod tests {
             path: r"C:\Repos\app".into(),
             pinned: false,
             last_opened_at: 1,
+            ..Default::default()
         }];
         super::write_portable_file(&path, &file).unwrap();
 
@@ -3371,6 +3461,7 @@ mod tests {
                 path: r"D:\web".into(),
                 pinned: true,
                 last_opened_at: 5,
+                ..Default::default()
             },
         ]);
         assert_eq!(projects.len(), 2);
@@ -3380,6 +3471,59 @@ mod tests {
         assert_eq!(projects[1].id, "keep");
         assert_eq!(projects[1].name, "Web");
         assert!(projects[1].pinned);
+    }
+
+    #[test]
+    fn legacy_project_path_is_kept_in_paths() {
+        let projects = super::normalize_projects(vec![super::Project {
+            id: "project-a".into(),
+            path: r"C:\Repos\app".into(),
+            ..Default::default()
+        }]);
+        assert_eq!(projects[0].paths, vec![super::ProjectPath {
+            machine_guid: String::new(),
+            path: r"C:\Repos\app".into(),
+        }]);
+    }
+
+    #[test]
+    fn updating_one_machine_keeps_other_machine_paths() {
+        let saved = vec![super::Project {
+            id: "project-a".into(),
+            paths: vec![super::ProjectPath { machine_guid: "other".into(), path: r"D:\app-new".into() }],
+            ..Default::default()
+        }];
+        let incoming = vec![super::Project {
+            id: "project-a".into(),
+            paths: vec![
+                super::ProjectPath { machine_guid: "this".into(), path: r"C:\app".into() },
+                super::ProjectPath { machine_guid: "other".into(), path: r"D:\app-old".into() },
+            ],
+            ..Default::default()
+        }];
+        let merged = super::merge_project_paths(incoming, &saved, "this");
+        assert_eq!(merged[0].paths.len(), 2);
+        assert_eq!(merged[0].paths[0].machine_guid, "this");
+        assert_eq!(merged[0].paths[1].path, r"D:\app-new");
+    }
+
+    #[test]
+    fn settings_file_writes_only_the_path_array() {
+        let directory = temp_folder("project-paths");
+        let path = directory.join("ce-ade.json");
+        let mut file = PortableFile::default();
+        file.projects = vec![super::Project {
+            id: "project-a".into(),
+            path: r"C:\app".into(),
+            paths: vec![super::ProjectPath { machine_guid: "this".into(), path: r"C:\app".into() }],
+            ..Default::default()
+        }];
+        write_portable_file(&path, &file).unwrap();
+        let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(saved["projects"][0].get("path").is_none());
+        assert!(saved["projects"][0].get("localPath").is_none());
+        assert_eq!(saved["projects"][0]["paths"][0]["machineGuid"], "this");
+        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[test]

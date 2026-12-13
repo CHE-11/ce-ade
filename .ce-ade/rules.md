@@ -6,7 +6,7 @@ Run the agent in the installed app. The debug window is the app under test. Star
 
 ## Run the debug window
 
-Use the tasks tools. `run_task` with the name `Run Dev` starts `pnpm tauri dev` and leaves it running. It is ready when the log says the dev profile finished. The window title is `ce-ade (dev)`.
+Use the tasks tools to manage the debug window. Before starting anything, call `list_tasks` and `task_status` for `Run Dev` to see whether it is already running or starting. If it is running or starting, do not call `run_task` again; wait on that same run with `task_status` (use its `runId` when available and `waitSeconds: 20`) until it is ready. Read `task_log` for that run to confirm readiness: the log must say the dev profile finished. If the run exits or is cancelled, inspect its log before deciding whether to start it again. Only call `run_task` for `Run Dev` when no run is active. The task starts `pnpm tauri dev` and leaves it running. The window title is `ce-ade (dev)`.
 
 `pnpm dev` only starts the web page. That page is not the app. The `Build` task (`pnpm build:exe`) makes the installer and does not start a debug window.
 
@@ -21,7 +21,7 @@ The `ce-ade` MCP server is read-only. After the debug window is up:
 - `ui_tree` — visible elements that have an id. Pass `idPrefix` to narrow the list
 - `console` — warnings, errors, and unhandled exceptions
 
-Do not open the Vite URL, use a browser, or run `vite preview` to check the UI. These tools do not click, type, commit, or push. If `app_status` says the app is not running, start `Run Dev` instead of guessing what the window shows.
+Do not open the Vite URL, use a browser, or run `vite preview` to check the UI. These tools do not click, type, commit, or push. If `app_status` says the app is not running, first check `Run Dev` with `task_status`; if it is starting, wait for the existing run to finish booting rather than starting a duplicate. If no run is active, start `Run Dev`, then keep checking `task_status` and `task_log` until the dev profile finished message appears. Do not infer readiness from an empty log or a null exit code.
 
 An agent session keeps the MCP servers it started with. Close it and start another after `.ce-ade/mcp.json` changes.
 
