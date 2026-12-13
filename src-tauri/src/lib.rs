@@ -1466,6 +1466,7 @@ async fn agent_sessions(
     app: tauri::AppHandle,
     project: String,
     agent: String,
+    include_closed: Option<bool>,
 ) -> Result<Vec<agents::AgentSession>, String> {
     blocking(move || {
         // A settings read failure still lists, so a broken file does not hide chats.
@@ -1474,7 +1475,11 @@ async fn agent_sessions(
                 return Ok(Vec::new());
             }
         }
-        agents::sessions(&project, &agent)
+        if include_closed.unwrap_or(false) {
+            agents::sessions_with_closed(&project, &agent, true)
+        } else {
+            agents::sessions(&project, &agent)
+        }
     })
     .await
 }
@@ -1566,8 +1571,8 @@ async fn agent_session_truncate(
 #[tauri::command]
 async fn agent_path_blocked(project: String, path: String) -> Result<Option<String>, String> {
     blocking(move || {
-        if all_projects::is_root(&project) {
-            return Ok(match all_projects::project_for(&path) {
+        if all_projects::is_workspace_root(&project) {
+            return Ok(match all_projects::project_for_workspace(&project, &path) {
                 Some((root, relative)) => agent_ignore::block_reason(&root, &relative),
                 None => Some("The path is outside the open projects.".into()),
             });
@@ -1579,6 +1584,7 @@ async fn agent_path_blocked(project: String, path: String) -> Result<Option<Stri
 
 #[tauri::command]
 async fn mention_search_projects(
+    project: String,
     query: String,
     kind: index::MentionKind,
     limit: usize,
@@ -1586,7 +1592,7 @@ async fn mention_search_projects(
     blocking(move || {
         let limit = limit.clamp(1, 500);
         let mut hits = Vec::new();
-        for root in all_projects::roots() {
+        for root in all_projects::workspace_roots(&project) {
             for mut hit in index::mention_search(&root, &query, kind, limit, &[]) {
                 let prefix = root.display().to_string();
                 let shift = prefix.chars().count() as u32 + 1;
@@ -1610,6 +1616,11 @@ async fn mention_search_projects(
 #[tauri::command]
 async fn all_projects_workspace(projects: Vec<String>) -> Result<String, String> {
     blocking(move || all_projects::sync(projects)).await
+}
+
+#[tauri::command]
+async fn project_group_workspace(id: String, projects: Vec<String>) -> Result<String, String> {
+    blocking(move || all_projects::sync_group(&id, projects)).await
 }
 
 #[tauri::command]
@@ -2123,6 +2134,7 @@ pub fn run() {
             agent_session_truncate,
             agent_path_blocked,
             all_projects_workspace,
+            project_group_workspace,
             save_agent_media,
             agent_prompt,
             agent_cancel,

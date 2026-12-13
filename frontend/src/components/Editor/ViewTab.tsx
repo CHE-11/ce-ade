@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { TOOL_LABELS, type ToolId } from "../../lib/stores/layout";
 import { useAllProjectsActive, useProjects } from "../../lib/stores/projects";
 import type { GitUi, Workspace } from "../../lib/use-git-ui";
@@ -31,9 +32,10 @@ type Props = {
 
 function NeedsProject({ id, label }: { id: string; label: string }) {
   const allProjects = useAllProjectsActive();
+  const group = useProjects((state) => state.groups.find((item) => item.id === state.activeId) ?? null);
   return (
     <div id={id} className="flex flex-1 items-center justify-center px-6 text-center text-xs text-zinc-500">
-      {allProjects ? `Please select one Project to use ${label}.` : `Open a project to use ${label}.`}
+      {allProjects || group ? `Please select one Project to use ${label}.` : `Open a project to use ${label}.`}
     </div>
   );
 }
@@ -41,7 +43,9 @@ function NeedsProject({ id, label }: { id: string; label: string }) {
 /** A second copy of a sidebar tool. The rail icon and the side panel stay as they were. */
 export function ViewTab({ id, tool, project, projectName, workspace, ui, explorerReveal, searchSeed, active, onOpenTerminal, onAddProject }: Props) {
   const projects = useProjects((state) => state.projects);
-  const allProjects = useAllProjectsActive();
+  const group = useProjects((state) => state.groups.find((item) => item.id === state.activeId) ?? null);
+  const allProjects = useAllProjectsActive() || group !== null;
+  const visibleProjects = useMemo(() => group ? projects.filter((item) => group.projectIds.includes(item.id)) : projects, [group, projects]);
   const root = project || null;
 
   let body = null;
@@ -54,7 +58,7 @@ export function ViewTab({ id, tool, project, projectName, workspace, ui, explore
       break;
     case "explorer":
       body = allProjects ? (
-        <MultiRootExplorerPanel projects={projects} workspace={workspace} reveal={explorerReveal} onOpenTerminal={onOpenTerminal} />
+        <MultiRootExplorerPanel projects={visibleProjects} workspace={workspace} reveal={explorerReveal} onOpenTerminal={onOpenTerminal} />
       ) : root ? (
         <ExplorerPanel project={root} projectName={projectName || root} workspace={workspace} reveal={explorerReveal} onOpenTerminal={onOpenTerminal} />
       ) : (
@@ -62,7 +66,7 @@ export function ViewTab({ id, tool, project, projectName, workspace, ui, explore
       );
       break;
     case "search":
-      body = <SearchPanel project={allProjects ? null : root} projects={projects} seed={searchSeed} active={active} instance={id} />;
+      body = <SearchPanel project={allProjects ? null : root} projects={visibleProjects} seed={searchSeed} active={active} instance={id} />;
       break;
     case "scm":
       body = allProjects ? <NeedsProject id={`${id}-empty`} label={TOOL_LABELS.scm} /> : <SourceControlPanel workspace={workspace} ui={ui} instance={id} />;

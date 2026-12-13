@@ -170,7 +170,15 @@ export function TerminalPanel({ project, visible, onError }: Props) {
             label="Resize terminal list"
           />
           <div id="terminal-tabs" className="flex shrink-0 flex-col border-l border-zinc-800 bg-chrome" style={{ width: tabsWidth }}>
-          <div id="terminal-tabs-actions" className="flex h-7 shrink-0 items-center justify-end gap-0.5 px-1">
+          <div id="terminal-tabs-actions" className="flex h-7 shrink-0 items-center gap-0.5 px-1">
+            <span
+              id="terminal-count-badge"
+              aria-label={`${mine.length} open ${mine.length === 1 ? "terminal" : "terminals"}`}
+              title={`${mine.length} open ${mine.length === 1 ? "terminal" : "terminals"}`}
+              className="mr-auto rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] leading-none text-zinc-400"
+            >
+              {mine.length}
+            </span>
             <TerminalShellControl
               id="terminal-new"
               label="New terminal (Ctrl+Shift+`)"

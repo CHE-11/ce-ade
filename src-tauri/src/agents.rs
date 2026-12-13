@@ -656,14 +656,18 @@ struct SessionHeader {
 /// Chat list for one agent. Reads `~/.acpx/sessions/*.json` headers instead of `sessions list --local`,
 /// whose JSON output is the full record.
 pub fn sessions(project: &str, agent: &str) -> Result<Vec<AgentSession>, String> {
+    sessions_with_closed(project, agent, false)
+}
+
+pub fn sessions_with_closed(project: &str, agent: &str, include_closed: bool) -> Result<Vec<AgentSession>, String> {
     validate_token(agent, "agent")?;
     let dir = sessions_dir()?;
-    local_sessions(
-        &dir,
-        project,
-        agent,
-        configured_agent_command(agent).as_deref(),
-    )
+    let configured = configured_agent_command(agent);
+    if include_closed {
+        local_sessions_with_closed(&dir, project, agent, configured.as_deref(), true)
+    } else {
+        local_sessions(&dir, project, agent, configured.as_deref())
+    }
 }
 
 pub(crate) fn local_sessions(
@@ -671,6 +675,16 @@ pub(crate) fn local_sessions(
     project: &str,
     agent: &str,
     configured: Option<&str>,
+) -> Result<Vec<AgentSession>, String> {
+    local_sessions_with_closed(dir, project, agent, configured, false)
+}
+
+fn local_sessions_with_closed(
+    dir: &Path,
+    project: &str,
+    agent: &str,
+    configured: Option<&str>,
+    include_closed: bool,
 ) -> Result<Vec<AgentSession>, String> {
     if !dir.is_dir() {
         return Ok(Vec::new());
@@ -693,7 +707,7 @@ pub(crate) fn local_sessions(
         let Some(header) = read_session_header(&path) else {
             continue;
         };
-        if header.record_id != stem || header.closed || header.name == "ce-ade-git" {
+        if header.record_id != stem || (header.closed && !include_closed) || header.name == "ce-ade-git" {
             continue;
         }
         if !header.cwd.is_empty() && !same_dir(&header.cwd, project) {
@@ -708,7 +722,7 @@ pub(crate) fn local_sessions(
             record_id: header.record_id,
             name: header.name,
             cwd: header.cwd,
-            closed: false,
+            closed: header.closed,
             last_used_at: header
                 .last_used_at
                 .or(header.updated_at)
@@ -716,6 +730,11 @@ pub(crate) fn local_sessions(
             title: header.title,
             request_summary,
         });
+    }
+    if include_closed {
+        sessions.sort_by(|left, right| left.closed.cmp(&right.closed).then_with(|| right.last_used_at.cmp(&left.last_used_at)));
+        let mut names = HashSet::new();
+        sessions.retain(|session| names.insert(session.name.clone()));
     }
     sessions.sort_by(|left, right| right.last_used_at.cmp(&left.last_used_at));
     Ok(sessions)
@@ -1941,20 +1960,44 @@ fn unwrap_security_scope(text: &str) -> &str {
 }
 
 fn wrap_security_scope(mode: &str, project: &str, prompt: &str) -> String {
-    let instruction = match mode {
-        "read-project-strict" | "deny-all" => Some(format!(
-            "Security mode: Read this project only (strict). Project root: {project}. You may only read and search files inside {project}. Do NOT read, list, or access files outside {project}. Do NOT edit files, run mutating commands, or ask the user for permission to perform actions outside reading {project}."
-        )),
-        "read-project-ask" | "approve-reads" => Some(format!(
-            "Security mode: Read this project, allow asking for others. Project root: {project}. You may freely read and search inside {project}. Ask permission before editing files, running commands, or accessing paths outside {project}."
-        )),
-        "edit-project-ask" => Some(format!(
-            "Security mode: Read and edit this project, allow asking for others. Project root: {project}. You may freely read, search, and edit files inside {project}. Do NOT read or edit files outside {project}, or run commands that touch outside {project}, without asking first."
-        )),
-        "read-anywhere-edit-project" => Some(format!(
-            "Security mode: Allow reading anywhere, only edit this project. Project root: {project}. You may read files anywhere on this computer, but you must ONLY create, edit, or delete files inside {project}. Never modify files outside {project}."
-        )),
-        _ => None,
+    let roots = crate::all_projects::workspace_roots(project);
+    let instruction = if roots.is_empty() {
+        match mode {
+            "read-project-strict" | "deny-all" => Some(format!(
+                "Security mode: Read this project only (strict). Project root: {project}. You may only read and search files inside {project}. Do NOT read, list, or access files outside {project}. Do NOT edit files, run mutating commands, or ask the user for permission to perform actions outside reading {project}."
+            )),
+            "read-project-ask" | "approve-reads" => Some(format!(
+                "Security mode: Read this project, allow asking for others. Project root: {project}. You may freely read and search inside {project}. Ask permission before editing files, running commands, or accessing paths outside {project}."
+            )),
+            "edit-project-ask" => Some(format!(
+                "Security mode: Read and edit this project, allow asking for others. Project root: {project}. You may freely read, search, and edit files inside {project}. Do NOT read or edit files outside {project}, or run commands that touch outside {project}, without asking first."
+            )),
+            "read-anywhere-edit-project" => Some(format!(
+                "Security mode: Allow reading anywhere, only edit this project. Project root: {project}. You may read files anywhere on this computer, but you must ONLY create, edit, or delete files inside {project}. Never modify files outside {project}."
+            )),
+            _ => None,
+        }
+    } else {
+        let scope = roots
+            .iter()
+            .map(|root| root.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        match mode {
+            "read-project-strict" | "deny-all" => Some(format!(
+                "Security mode: Read this project only (strict). Allowed project roots: {scope}. You may only read and search files inside these roots. Do NOT read, list, or access files outside these roots. Do NOT edit files or run mutating commands."
+            )),
+            "read-project-ask" | "approve-reads" => Some(format!(
+                "Security mode: Read this project, allow asking for others. Allowed project roots: {scope}. You may freely read and search inside these roots. Ask permission before editing files, running commands, or accessing paths outside these roots."
+            )),
+            "edit-project-ask" => Some(format!(
+                "Security mode: Read and edit this project, allow asking for others. Allowed project roots: {scope}. You may freely read, search, and edit files inside these roots. Do NOT read or edit files outside these roots, or run commands that touch outside these roots, without asking first."
+            )),
+            "read-anywhere-edit-project" => Some(format!(
+                "Security mode: Allow reading anywhere, only edit this project. Allowed project roots: {scope}. You may read files anywhere on this computer, but you must ONLY create, edit, or delete files inside these roots. Never modify files outside these roots."
+            )),
+            _ => None,
+        }
     };
     let Some(instruction) = instruction else {
         return prompt.to_string();
@@ -3561,8 +3604,8 @@ pub fn prompt(app: &AppHandle, mut request: PromptRequest) -> Result<TurnResult,
     if request.prompt.trim().is_empty() && request.attachments.is_empty() {
         return Err("Type a prompt first.".into());
     }
-    if crate::all_projects::is_root(&request.project) {
-        crate::all_projects::refresh_rules()?;
+    if crate::all_projects::is_workspace_root(&request.project) {
+        crate::all_projects::refresh_workspace_rules(&request.project)?;
     }
     let root = Path::new(&request.project);
     let guided = crate::project_ade::wrap_task_guidance(&request.project, &request.prompt);

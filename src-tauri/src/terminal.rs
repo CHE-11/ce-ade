@@ -915,6 +915,7 @@ fn exit_code(id: u64) -> Option<i32> {
 pub struct TaskOwner {
     pub project: String,
     pub name: String,
+    pub run_id: Option<u64>,
 }
 
 pub fn open_session(
@@ -947,7 +948,7 @@ pub fn open_session(
     let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
     let alive = Arc::new(AtomicBool::new(true));
     let task = if let Some(owner) = task {
-        let generation = crate::tasks::attach_terminal(&owner.project, &owner.name, id)?;
+        let generation = crate::tasks::attach_terminal(&owner.project, &owner.name, id, owner.run_id)?;
         Some((owner, generation))
     } else { None };
     let opened = (|| {

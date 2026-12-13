@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { relativeTo, sameProject } from "./paths";
-import { useProjects } from "./stores/projects";
+import { relativeTo } from "./paths";
+import { workspaceProjects } from "./stores/projects";
 import type { LspDetection, LspExitEvent, LspLogEvent, LspMessageEvent, LspSession } from "../../../types/git";
 import type {
   BinaryFile,
@@ -36,9 +36,9 @@ export function readTextFile(project: string, path: string) {
 }
 
 function fileLocation(project: string, path: string) {
-  const state = useProjects.getState();
-  if (state.allProjectsPath && sameProject(project, state.allProjectsPath)) {
-    for (const saved of state.projects) {
+  const roots = workspaceProjects(project);
+  if (roots) {
+    for (const saved of roots) {
       const relative = relativeTo(saved.path, path);
       if (relative !== null) return { project: saved.path, path: relative };
     }
@@ -48,6 +48,10 @@ function fileLocation(project: string, path: string) {
 
 export function allProjectsWorkspace(projects: string[]) {
   return invoke<string>("all_projects_workspace", { projects });
+}
+
+export function projectGroupWorkspace(id: string, projects: string[]) {
+  return invoke<string>("project_group_workspace", { id, projects });
 }
 
 export function writeTextFile(request: {
@@ -122,8 +126,8 @@ export function mentionSearch(project: string, query: string, kind: MentionKind,
   return invoke<MentionHit[]>("mention_search", { project, query, kind, limit, recent });
 }
 
-export function mentionSearchProjects(query: string, kind: MentionKind, limit: number) {
-  return invoke<MentionHit[]>("mention_search_projects", { query, kind, limit });
+export function mentionSearchProjects(project: string, query: string, kind: MentionKind, limit: number) {
+  return invoke<MentionHit[]>("mention_search_projects", { project, query, kind, limit });
 }
 
 export function searchText(project: string, query: string, options: SearchOptions, token: number) {
@@ -175,7 +179,7 @@ export function listTerminalShells() {
   return shellPending;
 }
 
-export function openTerminal(cwd: string, rows: number, cols: number, shell: string | null = null, command: string | null = null, env: TaskEnvVar[] | null = null, task: { project: string; name: string } | null = null) {
+export function openTerminal(cwd: string, rows: number, cols: number, shell: string | null = null, command: string | null = null, env: TaskEnvVar[] | null = null, task: { project: string; name: string; runId?: number | null } | null = null) {
   return invoke<TerminalInfo>("terminal_open", { cwd, rows: terminalCells(rows, 24), cols: terminalCells(cols, 100), shell, command, env: env?.length ? env : null, task });
 }
 

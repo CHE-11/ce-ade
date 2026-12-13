@@ -20,6 +20,8 @@ export type TerminalTab = {
   command: string;
   /** Task name when this terminal was opened for a task. */
   task: string;
+  /** Backend run to attach when the task came from the agent. */
+  taskRunId?: number;
   /** A background task, such as a dev server, that is meant to keep running. */
   longRunning: boolean;
   /** Split group. Tabs in the same group show side by side. A lone tab's group is its own key. */
@@ -39,6 +41,7 @@ type TerminalOptions = {
   shell?: string;
   command?: string;
   task?: string;
+  taskRunId?: number;
   /** Background task, such as a dev server, that is meant to keep running. */
   longRunning?: boolean;
   /** Join this split group, by name. Tabs with the same name in one project share a group. */
@@ -153,6 +156,7 @@ export const useTerminals = create<TerminalStore>((set, get) => ({
       exited: false,
       command: options?.command ?? "",
       task: options?.task ?? "",
+      taskRunId: options?.taskRunId,
       longRunning: options?.longRunning ?? false,
       group,
       env: options?.env ?? [],

@@ -1,7 +1,7 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import type { AgentAttachment } from "../../../types/agents";
 import { agentPathBlocked, saveAgentMedia } from "./agent-client";
-import { useProjects } from "./stores/projects";
+import { workspaceProjects } from "./stores/projects";
 import { fileName, joinPath, relativeTo } from "./paths";
 
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
@@ -87,9 +87,9 @@ export async function mediaFromPath(project: string | null, path: string): Promi
   if (!info) return { error: `${fileName(absolute) || "That file"} is not an image or video.` };
   if (project) {
     const relative = relativeTo(project, absolute);
-    const inAllProjects = project === useProjects.getState().allProjectsPath && useProjects.getState().projects.some((item) => relativeTo(item.path, absolute) !== null);
-    if (relative || inAllProjects) {
-      const reason = await agentPathBlocked(project, inAllProjects ? absolute : relative!).catch(() => null);
+    const workspace = workspaceProjects(project);
+    if (relative || workspace) {
+      const reason = await agentPathBlocked(project, workspace ? absolute : relative!).catch(() => null);
       if (reason) return { error: reason };
     }
   }

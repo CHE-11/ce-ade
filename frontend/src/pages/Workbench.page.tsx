@@ -55,7 +55,7 @@ import { messageOf, missingFolderError } from "../lib/tree";
 import { useAppUpdate } from "../lib/use-app-update";
 import { useGitUi } from "../lib/use-git-ui";
 import { useWorkspace } from "../lib/use-workspace";
-import { allProjectsWorkspace, indexProject, unwatchProject, watchProject } from "../lib/workbench-client";
+import { allProjectsWorkspace, projectGroupWorkspace, indexProject, unwatchProject, watchProject } from "../lib/workbench-client";
 import { flushWorkspaceState, loadWorkspaceState } from "../lib/workspace-state";
 
 type QuickOpenPicker = "projects" | null;
@@ -111,7 +111,14 @@ export function WorkbenchPage() {
   const savedProjectCount = projects.length;
   const allProjects = useAllProjectsActive();
   const allProjectsPath = useProjects((state) => state.allProjectsPath);
-  const projectPath = active?.path ?? (allProjects ? allProjectsPath : null);
+  const group = useProjects((state) => state.groups.find((item) => item.id === state.activeId) ?? null);
+  const groups = useProjects((state) => state.groups);
+  const groupPaths = useProjects((state) => state.groupPaths);
+  const groupPath = group ? groupPaths[group.id] ?? null : null;
+  const projectPath = active?.path ?? groupPath ?? (allProjects ? allProjectsPath : null);
+  const multiProject = allProjects || group !== null;
+  const memberProjects = useMemo(() => group ? projects.filter((project) => group.projectIds.includes(project.id)) : projects, [group, projects]);
+  const projectName = active?.name ?? group?.name ?? (allProjects ? "ALL PROJECTS" : "");
   const zen = useLayout((state) => state.zen);
   const leftPane = useLayout(useShallow((state) => ({ open: state.left.open, active: state.left.active, width: state.left.width, count: state.left.order.length })));
   const rightPane = useLayout(useShallow((state) => ({ open: state.right.open, active: state.right.active, width: state.right.width, count: state.right.order.length })));
@@ -140,7 +147,7 @@ export function WorkbenchPage() {
   const [rightWidth, setRightWidth] = useState(rightPane.width);
   const [bottomHeight, setBottomHeight] = useState(bottomHeightStored);
 
-  const roots = useMemo(() => allProjects ? projects.map((project) => project.path) : projectPath ? [projectPath] : [], [allProjects, projects, projectPath]);
+  const roots = useMemo(() => multiProject ? memberProjects.map((project) => project.path) : projectPath ? [projectPath] : [], [multiProject, memberProjects, projectPath]);
   const addProject = useCallback(async (path: string) => {
     const current = useProjects.getState();
     const existing = current.projects.find((project) => sameProject(project.path, path));
@@ -166,14 +173,24 @@ export function WorkbenchPage() {
     return () => { current = false; };
   }, [boot.ready, projects]);
 
+  useEffect(() => {
+    if (!boot.ready) return;
+    for (const item of groups) {
+      const paths = item.projectIds.flatMap((id) => projects.find((project) => project.id === id)?.path ?? []);
+      void projectGroupWorkspace(item.id, paths)
+        .then((path) => useProjects.getState().setGroupPath(item.id, path))
+        .catch((caught) => workspace.reportError(messageOf(caught)));
+    }
+  }, [boot.ready, groups, projects]);
+
   useEffect(() => setLeftWidth(leftPane.width), [leftPane.width]);
   useEffect(() => setRightWidth(rightPane.width), [rightPane.width]);
   useEffect(() => setBottomHeight(bottomHeightStored), [bottomHeightStored]);
 
   useEffect(() => {
-    const base = active ? `ce-ade - ${active.name}` : allProjects ? "ce-ade - ALL PROJECTS" : "ce-ade";
+    const base = projectName ? `ce-ade - ${projectName}` : "ce-ade";
     document.title = import.meta.env.DEV ? `${base} (DEV MODE)` : base;
-  }, [active, allProjects]);
+  }, [projectName]);
 
   const workspaceRef = useRef(workspace);
   workspaceRef.current = workspace;
@@ -231,8 +248,8 @@ export function WorkbenchPage() {
 
   useEffect(() => {
     if (!boot.ready) return;
-    useSkills.getState().setProject(allProjects ? null : projectPath);
-  }, [boot.ready, projectPath, allProjects]);
+    useSkills.getState().setProject(multiProject ? null : projectPath);
+  }, [boot.ready, projectPath, multiProject]);
 
   useLayoutEffect(() => {
     if (useEditor.getState().project !== projectPath) {
@@ -251,15 +268,15 @@ export function WorkbenchPage() {
     useProjectIndex.getState().setStatus(null);
     if (!projectPath) return;
     let current = true;
-    const watched = allProjects ? projects.map((project) => project.path) : [projectPath];
+    const watched = multiProject ? memberProjects.map((project) => project.path) : [projectPath];
     for (const root of watched) {
       void watchProject(root).catch((caught) => {
         const message = messageOf(caught);
         if (!missingFolderError(message)) workspaceRef.current.reportError(message);
       });
     }
-    if (allProjects) {
-      void Promise.allSettled(projects.map((project) => indexProject(project.path))).then((results) => {
+    if (multiProject) {
+      void Promise.allSettled(memberProjects.map((project) => indexProject(project.path))).then((results) => {
         if (!current) return;
         const completed = results.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
         useProjectIndex.getState().setStatus({ project: projectKey(projectPath), ready: true, count: completed.reduce((sum, item) => sum + item.count, 0), truncated: completed.some((item) => item.truncated) });
@@ -278,7 +295,7 @@ export function WorkbenchPage() {
       current = false;
       for (const root of watched) void unwatchProject(root).catch(() => undefined);
     };
-  }, [projectPath, allProjects, projects]);
+  }, [projectPath, multiProject, projects, groups]);
 
   useEffect(() => {
     if (!projectPath) return;
@@ -292,15 +309,15 @@ export function WorkbenchPage() {
       listen<FsChanged>("fs-changed", (event) => {
         const payload = event.payload;
         runWhenIdle(() => {
-          if (!allProjects && !sameProject(payload.project, projectPath)) return;
-          if (allProjects && !projects.some((project) => sameProject(project.path, payload.project))) return;
+          if (!multiProject && !sameProject(payload.project, projectPath)) return;
+          if (multiProject && !memberProjects.some((project) => sameProject(project.path, payload.project))) return;
           void documentsChangedOnDisk(
-            allProjects ? projectPath : payload.project,
-            payload.overflow ? null : allProjects ? payload.paths.map((path) => joinPath(payload.project, path)) : payload.paths,
+            multiProject ? projectPath : payload.project,
+            payload.overflow ? null : multiProject ? payload.paths.map((path) => joinPath(payload.project, path)) : payload.paths,
           );
           workspaceRef.current.checkForChanges();
           if (payload.git || payload.overflow) setGitToken(String(Date.now()));
-          if (!allProjects && (payload.overflow || payload.paths.some((path) => path === ".ce-ade/tasks.yml" || path === ".ce-ade/tasks.yaml" || path === ".ce-ade/mcp.json"))) {
+          if (!multiProject && (payload.overflow || payload.paths.some((path) => path === ".ce-ade/tasks.yml" || path === ".ce-ade/tasks.yaml" || path === ".ce-ade/mcp.json"))) {
             void useTasks.getState().load(projectPath).catch((caught) => {
               const message = messageOf(caught);
               if (!missingFolderError(message)) workspaceRef.current.reportError(message);
@@ -312,22 +329,22 @@ export function WorkbenchPage() {
     return () => {
       for (const stop of stops) void stop.then((unlisten) => unlisten());
     };
-  }, [projectPath, allProjects, projects]);
+  }, [projectPath, multiProject, projects, groups]);
 
   useEffect(() => {
-    if (!boot.ready || !projectPath || allProjects) return;
+    if (!boot.ready || !projectPath || multiProject) return;
     void useTasks.getState().load(projectPath).catch((caught) => {
       const message = messageOf(caught);
       if (!missingFolderError(message)) workspaceRef.current.reportError(message);
     });
-  }, [boot.ready, projectPath, allProjects]);
+  }, [boot.ready, projectPath, multiProject]);
 
   useEffect(() => {
-    if (!projectPath || allProjects || workspace.activePath || workspace.repos.length === 0) return;
+    if (!projectPath || multiProject || workspace.activePath || workspace.repos.length === 0) return;
     const root = workspace.repos.find((repo) => sameProject(repo.path, projectPath)) ?? workspace.repos[0];
     workspace.selectRepo(root.path, "replace");
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectPath, allProjects, workspace.activePath, workspace.repos]);
+  }, [projectPath, multiProject, workspace.activePath, workspace.repos]);
 
   const focusAgent = useCallback(() => {
     const { agent, name } = useAgents.getState().active;
@@ -403,8 +420,8 @@ export function WorkbenchPage() {
   const busy = ui.busy;
   const hasProject = projectPath !== null;
   const hasSingleProject = active !== null;
-  const hasActive = !allProjects && workspace.activePath !== null;
-  const hasRepos = !allProjects && workspace.repos.length > 0;
+  const hasActive = !multiProject && workspace.activePath !== null;
+  const hasRepos = !multiProject && workspace.repos.length > 0;
   const hasTabs = useEditor((state) => Object.keys(state.tabs).length > 0);
   const canRunFile = useEditor((state) => activeTabOf(state)?.kind === "file");
   const keybindings = useSettings((state) => state.keybindings);
@@ -625,7 +642,7 @@ export function WorkbenchPage() {
     <div id="app-shell" className="flex h-full flex-col bg-zinc-950 text-zinc-100">
       <TextFind />
       <TopBar
-        active={active ?? (allProjects && projectPath ? { id: "all-projects", name: "ALL PROJECTS", path: projectPath, pinned: false, lastOpenedAt: 0 } : null)}
+        active={active ?? (multiProject && projectPath ? { id: group?.id ?? "all-projects", name: projectName, path: projectPath, pinned: false, lastOpenedAt: 0 } : null)}
         commands={commands}
         onQuickOpen={() => openQuick("")}
         onCommands={() => openQuick(">")}
@@ -663,8 +680,8 @@ export function WorkbenchPage() {
               <SidePanel
                 side="left"
                 project={projectPath}
-                projectName={active?.name ?? (allProjects ? "ALL PROJECTS" : "")}
-                allProjects={allProjects}
+                projectName={projectName}
+                allProjects={multiProject}
                 workspace={workspace}
                 ui={ui}
                 explorerReveal={explorerReveal}
@@ -696,9 +713,9 @@ export function WorkbenchPage() {
         <main id="center-column" className="flex min-h-0 min-w-0 flex-1 flex-col">
           {showEditor && projectPath ? (
             <EditorArea
-              key={active?.id ?? "all-projects"}
+              key={active?.id ?? group?.id ?? "all-projects"}
               project={projectPath}
-              projectName={active?.name ?? "ALL PROJECTS"}
+              projectName={projectName}
               workspace={workspace}
               ui={ui}
               repos={repoPaths}
@@ -795,8 +812,8 @@ export function WorkbenchPage() {
               <SidePanel
                 side="right"
                 project={projectPath}
-                projectName={active?.name ?? (allProjects ? "ALL PROJECTS" : "")}
-                allProjects={allProjects}
+                projectName={projectName}
+                allProjects={multiProject}
                 workspace={workspace}
                 ui={ui}
                 explorerReveal={explorerReveal}
@@ -812,7 +829,7 @@ export function WorkbenchPage() {
         ) : null}
       </div>
 
-      {!zen ? <WorkbenchStatusBar workspace={workspace} ui={ui} updates={updates} hasProject={hasProject} allProjects={allProjects} onFocusAgent={focusAgent} /> : null}
+      {!zen ? <WorkbenchStatusBar workspace={workspace} ui={ui} updates={updates} hasProject={hasProject} allProjects={multiProject} onFocusAgent={focusAgent} /> : null}
 
       <EditorPrompts />
       <GitDialogs workspace={workspace} ui={ui} updates={updates} defaultParent={projectPath ?? ""} />

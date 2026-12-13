@@ -1,7 +1,7 @@
 import { ChevronDown, ChevronRight, List, ListTree, Loader2, MessageSquare, MessageSquarePlus, RefreshCw, Search, Sparkles, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AgentSession } from "../../../../types/agents";
-import { agentSessions } from "../../lib/agent-client";
+import { agentSessions, ensureAgentSession } from "../../lib/agent-client";
 import { chatLabel } from "../../lib/agent-summary";
 import { BUILTIN_AGENTS, selectableAgents } from "../../lib/agent-models";
 import { AgentBrandIcon, hasAgentBrand } from "./AgentBrandIcon";
@@ -159,7 +159,7 @@ function ChatRow({
   const chatId = domId("agent-history-chat", `${agent}:${session.name}`);
   const when = session.lastUsedAt ? relativeTime(session.lastUsedAt) : "";
   const label = chatLabel(session);
-  const tip = [provider, label, session.lastUsedAt ? absoluteTime(session.lastUsedAt) : ""].filter(Boolean).join(" · ");
+  const tip = [provider, label, session.closed ? "Closed — select to reopen" : "", session.lastUsedAt ? absoluteTime(session.lastUsedAt) : ""].filter(Boolean).join(" · ");
   return (
     <button
       id={chatId}
@@ -168,12 +168,12 @@ function ChatRow({
       onClick={onOpen}
       onContextMenu={(event) => {
         event.preventDefault();
-        onMenu(event.clientX, event.clientY);
+        if (!session.closed) onMenu(event.clientX, event.clientY);
       }}
       className={cn(
         "flex h-[22px] w-full items-center gap-1.5 pr-3 text-left text-xs select-none",
         grouped ? "pl-7" : "pl-2",
-        selected ? "row-selected text-zinc-100" : "text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-200",
+        selected ? "row-selected text-zinc-100" : session.closed ? "text-zinc-500 hover:bg-zinc-800/60 hover:text-zinc-200" : "text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-200",
       )}
     >
       {grouped ? (
@@ -191,6 +191,7 @@ function ChatRow({
       <span id={`${chatId}-name`} className="min-w-0 flex-1 truncate">
         {label}
       </span>
+      {session.closed ? <span id={`${chatId}-closed`} className="shrink-0 text-[10px] text-zinc-600">Closed</span> : null}
       {when ? (
         <span id={`${chatId}-time`} className="shrink-0 text-[10px] text-zinc-600">
           {when}
@@ -266,7 +267,7 @@ export function AgentHistoryPanel({ project, active }: Props) {
       const next = await Promise.all(
         agentNames.map(async (name) => {
           try {
-            return { name, sessions: await agentSessions(project, name), error: null };
+            return { name, sessions: await agentSessions(project, name, true), error: null };
           } catch (caught) {
             return { name, sessions: [] as AgentSession[], error: messageOf(caught) };
           }
@@ -351,8 +352,21 @@ export function AgentHistoryPanel({ project, active }: Props) {
     if (name) useEditor.getState().openAgent(chosen, name);
   };
 
-  const openChat = (agent: string, name: string) => {
+  const openChat = async (agent: string, session: AgentSession) => {
+    if (!project) return;
+    if (session.closed) {
+      try {
+        await ensureAgentSession(project, agent, session.name);
+      } catch (caught) {
+        setNotice(messageOf(caught));
+        return;
+      }
+      load();
+    }
+    setNotice(null);
+    const name = session.name;
     useAgents.getState().select(agent, name);
+    if (session.closed) void useAgents.getState().refreshSessions();
     useEditor.getState().openAgent(agent, name);
   };
 
@@ -518,9 +532,9 @@ export function AgentHistoryPanel({ project, active }: Props) {
                           session={session}
                           provider={null}
                           running={Boolean(current.states[sessionKey(agent.name, session.name)]?.running)}
-                          selected={selectedKey === `${agent.name}:${session.name}`}
+                          selected={!session.closed && selectedKey === `${agent.name}:${session.name}`}
                           grouped
-                          onOpen={() => openChat(agent.name, session.name)}
+                          onOpen={() => void openChat(agent.name, session)}
                           onMenu={(x, y) => setMenu({ agent: agent.name, name: session.name, x, y })}
                         />
                       ))}
@@ -542,9 +556,9 @@ export function AgentHistoryPanel({ project, active }: Props) {
                   session={row.session}
                   provider={labelOf(row.agent)}
                   running={Boolean(current.states[sessionKey(row.agent, row.session.name)]?.running)}
-                  selected={selectedKey === `${row.agent}:${row.session.name}`}
+                  selected={!row.session.closed && selectedKey === `${row.agent}:${row.session.name}`}
                   grouped={false}
-                  onOpen={() => openChat(row.agent, row.session.name)}
+                  onOpen={() => void openChat(row.agent, row.session)}
                   onMenu={(x, y) => setMenu({ agent: row.agent, name: row.session.name, x, y })}
                 />
               ))}

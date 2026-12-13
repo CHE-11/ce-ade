@@ -6,7 +6,7 @@ import { COMMAND_GROUPS, fuzzyScore, keybindingLabel, type Command } from "../..
 import { documentModel } from "../../lib/monaco/documents";
 import { dirName, fileName, joinPath } from "../../lib/paths";
 import { activeTabOf, useEditor } from "../../lib/stores/editor";
-import { ALL_PROJECTS_ID, orderedProjects, useProjects } from "../../lib/stores/projects";
+import { orderedProjects, useProjects, workspaceProjects } from "../../lib/stores/projects";
 import { domId } from "../../lib/tree";
 import { quickOpen } from "../../lib/workbench-client";
 import { FileIcon } from "../Editor/FileIcon";
@@ -117,6 +117,7 @@ export function QuickOpen({ open, initial, nonce, picker, project, commands, onC
   const activeTab = useEditor((state) => activeTabOf(state));
   const projects = useProjects((state) => state.projects);
   const activeProjectId = useProjects((state) => state.activeId);
+  const activeGroup = useProjects((state) => state.groups.find((group) => group.id === state.activeId) ?? null);
 
   useEffect(() => {
     if (!open) return;
@@ -145,10 +146,11 @@ export function QuickOpen({ open, initial, nonce, picker, project, commands, onC
     let cancelled = false;
     const timer = window.setTimeout(
       () => {
-        const request = activeProjectId === ALL_PROJECTS_ID
-          ? Promise.all(projects.map((saved) => quickOpen(saved.path, pathPart, 60, [])))
+        const roots = workspaceProjects(project);
+        const request = roots
+          ? Promise.all(roots.map((saved) => quickOpen(saved.path, pathPart, 60, [])))
             .then((results) => results.flatMap((items, index) => items.map((hit) => {
-              const prefix = projects[index].path;
+              const prefix = roots[index].path;
               return { ...hit, path: joinPath(prefix, hit.path), indices: hit.indices.map((position) => position + prefix.length + 1) };
             })).sort((left, right) => right.score - left.score || left.path.localeCompare(right.path)).slice(0, 60))
           : quickOpen(project, pathPart, 60, recent.slice(0, 30));
@@ -166,7 +168,7 @@ export function QuickOpen({ open, initial, nonce, picker, project, commands, onC
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [open, mode, pathPart, project, recent, activeProjectId, projects]);
+  }, [open, mode, pathPart, project, recent, activeProjectId, projects, activeGroup]);
 
   const symbols = useMemo(() => {
     if (!open || mode !== "symbols" || !project || activeTab?.kind !== "file") return [];

@@ -54,6 +54,16 @@ export async function openSavedProject(id: string) {
     bindProject(path);
     return true;
   }
+  const group = useProjects.getState().groups.find((item) => item.id === id);
+  if (group) {
+    const state = useProjects.getState();
+    const path = state.groupPaths[id];
+    if (!path) return false;
+    if (state.activeId !== id && !(await confirmLeaveProject())) return false;
+    state.open(id);
+    bindProject(path);
+    return true;
+  }
   const project = useProjects.getState().projects.find((item) => item.id === id);
   if (!project) return false;
   if (id === useProjects.getState().activeId) return true;

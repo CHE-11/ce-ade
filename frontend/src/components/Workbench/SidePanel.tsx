@@ -1,4 +1,4 @@
-import { memo } from "react";
+import { memo, useMemo } from "react";
 import { cn } from "../../lib/cn";
 import { useLayout, type SideId } from "../../lib/stores/layout";
 import { useProjects } from "../../lib/stores/projects";
@@ -35,6 +35,8 @@ export const SidePanel = memo(function SidePanel({ side, project, projectName, a
   const view = useLayout((state) => state[side].active);
   const usageVisible = useLayout((state) => state[side].open && !state.zen && state[side].active === "usage");
   const projects = useProjects((state) => state.projects);
+  const group = useProjects((state) => state.groups.find((item) => item.id === state.activeId) ?? null);
+  const visibleProjects = useMemo(() => group ? projects.filter((project) => group.projectIds.includes(project.id)) : projects, [group, projects]);
 
   return (
     <aside id={side === "left" ? "side-panel" : "side-panel-right"} className="flex min-h-0 min-w-0 flex-1 flex-col bg-chrome">
@@ -53,7 +55,7 @@ export const SidePanel = memo(function SidePanel({ side, project, projectName, a
       {project && order.includes("explorer") ? (
         <div id="side-view-explorer" className={cn("min-h-0 flex-1 flex-col", view === "explorer" ? "flex" : "hidden")}>
           {allProjects ? (
-            <MultiRootExplorerPanel projects={projects} workspace={workspace} reveal={explorerReveal} onOpenTerminal={onOpenTerminal} />
+            <MultiRootExplorerPanel projects={visibleProjects} workspace={workspace} reveal={explorerReveal} onOpenTerminal={onOpenTerminal} />
           ) : (
             <ExplorerPanel project={project} projectName={projectName} workspace={workspace} reveal={explorerReveal} onOpenTerminal={onOpenTerminal} />
           )}
@@ -61,7 +63,7 @@ export const SidePanel = memo(function SidePanel({ side, project, projectName, a
       ) : null}
       {order.includes("search") ? (
         <div id={side === "left" ? "side-view-search" : "side-view-search-right"} className={cn("min-h-0 flex-1 flex-col", view === "search" ? "flex" : "hidden")}>
-          <SearchPanel project={allProjects ? null : project} projects={projects} seed={searchSeed} active={view === "search"} />
+          <SearchPanel project={allProjects ? null : project} projects={visibleProjects} seed={searchSeed} active={view === "search"} />
         </div>
       ) : null}
       {project && order.includes("scm") ? (

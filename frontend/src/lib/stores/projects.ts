@@ -15,6 +15,7 @@ type ProjectsStore = {
   groups: ProjectGroup[];
   activeId: string | null;
   allProjectsPath: string | null;
+  groupPaths: Record<string, string>;
   loaded: boolean;
   /** Takes the saved list and restores the last active project and its groups. */
   hydrate: (projects: Project[], groups?: ProjectGroup[]) => void;
@@ -24,6 +25,7 @@ type ProjectsStore = {
   open: (id: string) => void;
   openAll: () => void;
   setAllProjectsPath: (path: string | null) => void;
+  setGroupPath: (id: string, path: string) => void;
   close: () => void;
   remove: (id: string) => Promise<void>;
   togglePin: (id: string) => Promise<void>;
@@ -130,6 +132,7 @@ export const useProjects = create<ProjectsStore>((set, get) => ({
   groups: [],
   activeId: null,
   allProjectsPath: null,
+  groupPaths: {},
   loaded: false,
   hydrate: (projects, groups) => {
     const saved = readState<string | null>(ACTIVE_KEY, null);
@@ -140,7 +143,7 @@ export const useProjects = create<ProjectsStore>((set, get) => ({
     set({
       projects,
       groups: nextGroups,
-      activeId: saved === ALL_PROJECTS_ID && projects.length > 1 ? ALL_PROJECTS_ID : active?.id ?? null,
+      activeId: saved === ALL_PROJECTS_ID && projects.length > 1 ? ALL_PROJECTS_ID : nextGroups.some((group) => group.id === saved) ? saved : active?.id ?? null,
       loaded: true,
     });
     rememberGroups(nextGroups);
@@ -192,6 +195,11 @@ export const useProjects = create<ProjectsStore>((set, get) => ({
     writeState(ACTIVE_KEY, ALL_PROJECTS_ID);
   },
   setAllProjectsPath: (path) => set({ allProjectsPath: path }),
+  setGroupPath: (id, path) => set((state) =>
+    !state.groups.some((group) => group.id === id) || state.groupPaths[id] === path
+      ? state
+      : { groupPaths: { ...state.groupPaths, [id]: path } },
+  ),
   close: () => {
     set({ activeId: null });
     writeState(ACTIVE_KEY, null);
@@ -236,7 +244,11 @@ export const useProjects = create<ProjectsStore>((set, get) => ({
     await persistGroups();
   },
   removeGroup: async (id) => {
-    set({ groups: get().groups.filter((group) => group.id !== id) });
+    const groupPaths = { ...get().groupPaths };
+    delete groupPaths[id];
+    const activeId = get().activeId === id ? null : get().activeId;
+    set({ groups: get().groups.filter((group) => group.id !== id), groupPaths, activeId });
+    writeState(ACTIVE_KEY, activeId);
     await persistGroups();
   },
   moveToGroup: async (projectId, groupId) => {
@@ -273,10 +285,16 @@ export function useAllProjectsActive() {
   return useProjects((state) => state.activeId === ALL_PROJECTS_ID && state.projects.length > 1);
 }
 
+export function workspaceProjects(path: string) {
+  const state = useProjects.getState();
+  if (state.allProjectsPath && sameProject(path, state.allProjectsPath)) return state.projects;
+  const group = state.groups.find((item) => state.groupPaths[item.id] && sameProject(path, state.groupPaths[item.id]));
+  return group ? state.projects.filter((project) => group.projectIds.includes(project.id)) : null;
+}
+
 export function editorPathForFile(project: string, absolute: string) {
   const relative = relativeTo(project, absolute);
   if (relative !== null) return relative || null;
-  const state = useProjects.getState();
-  if (state.allProjectsPath && sameProject(project, state.allProjectsPath) && state.projects.some((item) => relativeTo(item.path, absolute) !== null)) return absolute;
+  if (workspaceProjects(project)?.some((item) => relativeTo(item.path, absolute) !== null)) return absolute;
   return null;
 }

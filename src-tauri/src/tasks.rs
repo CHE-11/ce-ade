@@ -4,9 +4,7 @@
 //! sequence. A dependency counts as done when it exits cleanly, or when a
 //! background task prints a line that matches its ready pattern.
 
-use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
-use std::process::{Command, Stdio};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -17,7 +15,6 @@ use regex::Regex;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
-use crate::app_settings::McpPair;
 use crate::project_ade::{self, ProjectTask, project_key};
 
 /// Processes, not counting compound tasks that only wait on their dependencies.
@@ -36,7 +33,6 @@ struct Log {
     stopped: bool,
     exit_code: Option<i32>,
     error: Option<String>,
-    pid: Option<u32>,
     terminal_id: Option<u64>,
     background: bool,
     ready_pattern: Option<Regex>,
@@ -98,13 +94,6 @@ fn external_key(project: &str, name: &str) -> String {
 
 /// Records a task the Tasks panel started in a terminal, so another start does not launch a second copy.
 pub fn note_external(project: &str, name: &str, running: bool) {
-    if running {
-        let mut logs = lock();
-        let key = run_key(project, name);
-        if logs.get(&key).is_some_and(|log| !log.running) {
-            logs.remove(&key);
-        }
-    }
     let key = external_key(project, name);
     let mut set = external_lock();
     if running {
@@ -147,19 +136,38 @@ pub fn is_ready(project: &str, name: &str) -> bool {
     run_state(project, name).is_some_and(|(_, ready, _)| ready)
 }
 
-pub fn attach_terminal(project: &str, name: &str, id: u64) -> Result<u64, String> {
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TaskTerminalRequest {
+    project: String,
+    task: ProjectTask,
+    run_id: u64,
+}
+
+pub fn attach_terminal(project: &str, name: &str, id: u64, run_id: Option<u64>) -> Result<u64, String> {
     let task = project_ade::all_tasks(project)?
         .into_iter().find(|task| task.name == name)
         .ok_or_else(|| format!("No task named {name}"))?;
     let mut logs = lock();
     let key = run_key(project, name);
+    if let Some(run_id) = run_id {
+        let log = logs.get_mut(&key).ok_or_else(|| format!("{name} is no longer running"))?;
+        if log.generation != run_id || !log.running || log.stopped || log.terminal_id.is_some() {
+            return Err(format!("{name} is no longer waiting for a terminal"));
+        }
+        log.terminal_id = Some(id);
+        if log.background && log.ready_pattern.is_none() {
+            log.ready = true;
+        }
+        return Ok(run_id);
+    }
     if logs.get(&key).is_some_and(|log| log.running) {
         return Err(format!("{name} is already running"));
     }
     let generation = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
     logs.insert(key, Log {
         name: name.to_string(), generation, lines: Vec::new(), running: true,
-        stopped: false, exit_code: None, error: None, pid: None,
+        stopped: false, exit_code: None, error: None,
         terminal_id: Some(id),
         background: task.is_background,
         ready_pattern: Regex::new(&task.ready_pattern).ok().filter(|_| !task.ready_pattern.is_empty()),
@@ -184,14 +192,15 @@ pub fn terminal_finished(app: &AppHandle, project: &str, name: &str, generation:
         let mut logs = lock();
         let Some(log) = logs.get_mut(&key).filter(|log| log.generation == generation) else { return; };
         log.stopped |= code.is_none();
-        note_external(project, name, false);
     }
+    note_external(project, name, false);
     let error = code.filter(|code| *code != 0).map(|code| format!("Exited with code {code}"));
     finish(app, project, name, &key, generation, code, error);
 }
 
 pub fn terminal_closed(id: u64) {
     let mut logs = lock();
+    let mut stopped = Vec::new();
     for (key, log) in logs.iter_mut() {
         if log.terminal_id == Some(id) && log.running {
             log.stopped = true;
@@ -199,9 +208,13 @@ pub fn terminal_closed(id: u64) {
             log.ready = false;
             log.terminal_id = None;
             if let Some((project, name)) = key.split_once('\n') {
-                note_external(project, name, false);
+                stopped.push((project.to_string(), name.to_string()));
             }
         }
+    }
+    drop(logs);
+    for (project, name) in stopped {
+        note_external(&project, &name, false);
     }
 }
 
@@ -356,7 +369,6 @@ fn start(
                 stopped: false,
                 exit_code: None,
                 error: None,
-                pid: None,
                 terminal_id: None,
                 background: task.is_background,
                 ready_pattern: (!task.ready_pattern.is_empty())
@@ -567,120 +579,38 @@ fn spawn_process(
         );
         return Err(message);
     }
-    let mut child = match shell(cwd, &task.command, &task.env).spawn() {
-        Ok(child) => child,
-        Err(error) => {
-            let message = format!("Could not start {}: {error}", task.name);
-            finish(
-                app,
-                project,
-                &task.name,
-                key,
-                generation,
-                None,
-                Some(message.clone()),
-            );
-            return Err(message);
-        }
-    };
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let pid = child.id();
-    let stopped = {
-        let mut logs = lock();
-        match logs.get_mut(key) {
-            Some(log) if log.generation == generation => {
-                log.pid = Some(pid);
-                if task.is_background && log.ready_pattern.is_none() {
-                    log.ready = true;
-                }
-                log.stopped
-            }
-            _ => false,
-        }
-    };
-    if stopped {
-        kill_pid(pid);
+    if let Err(error) = app.emit("task-terminal-request", TaskTerminalRequest {
+        project: project.to_string(),
+        task: task.clone(),
+        run_id: generation,
+    }) {
+        let message = format!("Could not open a terminal for {}: {error}", task.name);
+        finish(app, project, &task.name, key, generation, None, Some(message.clone()));
+        return Err(message);
     }
-
-    let mut readers = Vec::new();
-    for reader in [
-        stdout.map(|out| Box::new(out) as Box<dyn Read + Send>),
-        stderr.map(|err| Box::new(err) as Box<dyn Read + Send>),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        readers.push(spawn_reader(
-            app.clone(),
-            project.to_string(),
-            task.name.clone(),
-            key.to_string(),
-            generation,
-            reader,
-        ));
-    }
-
     let app_wait = app.clone();
     let project_wait = project.to_string();
     let name_wait = task.name.clone();
     let key_wait = key.to_string();
-    let spawned = thread::Builder::new()
-        .name(format!("task-{pid}"))
-        .spawn(move || {
-            let status = child.wait();
-            for reader in readers.into_iter().flatten() {
-                let _ = reader.join();
+    thread::spawn(move || {
+        for _ in 0..100 {
+            thread::sleep(POLL);
+            let state = lock();
+            match state.get(&key_wait) {
+                Some(log) if log.generation == generation && log.running && log.terminal_id.is_some() => return,
+                Some(log) if log.generation == generation && log.running => {}
+                _ => return,
             }
-            let stopped = lock()
-                .get(&key_wait)
-                .is_some_and(|log| log.stopped && log.generation == generation);
-            let (code, error) = if stopped {
-                (None, None)
-            } else {
-                match status {
-                    Ok(status) if status.success() => (status.code(), None),
-                    Ok(status) => {
-                        let code = status.code();
-                        let error = Some(match code {
-                            Some(value) => format!("Exited with code {value}"),
-                            None => "Stopped.".to_string(),
-                        });
-                        (code, error)
-                    }
-                    Err(error) => (None, Some(format!("Could not wait for the task: {error}"))),
-                }
-            };
-            finish(
-                &app_wait,
-                &project_wait,
-                &name_wait,
-                &key_wait,
-                generation,
-                code,
-                error,
-            );
-        });
-    if let Err(error) = spawned {
-        kill_pid(pid);
-        let message = format!("Could not start {}: {error}", task.name);
-        finish(
-            app,
-            project,
-            &task.name,
-            key,
-            generation,
-            None,
-            Some(message.clone()),
-        );
-        return Err(message);
-    }
+        }
+        finish(&app_wait, &project_wait, &name_wait, &key_wait, generation, None,
+            Some("Could not open a terminal for this task.".into()));
+    });
     Ok(())
 }
 
 pub fn stop(project: &str, name: &str) -> Result<(), String> {
     let key = run_key(project, name);
-    let (pid, terminal_id, children) = {
+    let (terminal_id, children) = {
         let mut logs = lock();
         let Some(log) = logs.get_mut(&key) else {
             return Ok(());
@@ -689,17 +619,18 @@ pub fn stop(project: &str, name: &str) -> Result<(), String> {
             return Ok(());
         }
         log.stopped = true;
+        if log.terminal_id.is_none() {
+            log.running = false;
+            log.ready = false;
+        }
         let children: Vec<String> = log
             .children
             .iter()
             .filter(|(_, started)| *started)
             .map(|(name, _)| name.clone())
             .collect();
-        (log.pid, log.terminal_id, children)
+        (log.terminal_id, children)
     };
-    if let Some(pid) = pid {
-        kill_pid(pid);
-    }
     if let Some(id) = terminal_id {
         crate::terminal::close_session(id);
     }
@@ -710,9 +641,9 @@ pub fn stop(project: &str, name: &str) -> Result<(), String> {
 }
 
 pub fn stop_all() {
-    let pids: Vec<u32> = lock().values().filter_map(|log| log.pid).collect();
-    for pid in pids {
-        kill_pid(pid);
+    let ids: Vec<u64> = lock().values().filter_map(|log| log.terminal_id).collect();
+    for id in ids {
+        crate::terminal::close_session(id);
     }
 }
 
@@ -737,7 +668,6 @@ fn finish(
         log.running = false;
         log.exit_code = code;
         log.error = error.clone();
-        log.pid = None;
     }
     emit_status(app, project, name, false, code, error);
 }
@@ -814,122 +744,6 @@ fn strip_ansi(line: &str) -> String {
         }
     }
     out
-}
-
-fn spawn_reader(
-    app: AppHandle,
-    project: String,
-    name: String,
-    key: String,
-    generation: u64,
-    reader: impl Read + Send + 'static,
-) -> Option<thread::JoinHandle<()>> {
-    thread::Builder::new()
-        .name(format!("task-log-{generation}"))
-        .spawn(move || {
-            let mut reader = BufReader::new(reader);
-            let mut buffer = Vec::new();
-            loop {
-                buffer.clear();
-                match reader.read_until(b'\n', &mut buffer) {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {
-                        if buffer.last() == Some(&b'\n') {
-                            buffer.pop();
-                        }
-                        if buffer.last() == Some(&b'\r') {
-                            buffer.pop();
-                        }
-                        let mut line = String::from_utf8_lossy(&buffer).into_owned();
-                        if line.chars().count() > MAX_LINE {
-                            line = line.chars().take(MAX_LINE).collect();
-                            line.push('…');
-                        }
-                        push_line(&app, &project, &name, &key, generation, line);
-                    }
-                }
-            }
-        })
-        .ok()
-}
-
-fn shell(cwd: &Path, script: &str, env: &[McpPair]) -> Command {
-    let mut command = platform_shell(script);
-    command.current_dir(cwd);
-    for pair in env {
-        command.env(&pair.name, &pair.value);
-    }
-    command.stdin(Stdio::null());
-    command.stdout(Stdio::piped());
-    command.stderr(Stdio::piped());
-    hide_window(&mut command);
-    command
-}
-
-#[cfg(windows)]
-fn platform_shell(script: &str) -> Command {
-    let wrapped = format!(
-        "$OutputEncoding = [Console]::InputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()\r\n{script}"
-    );
-    let mut command = Command::new("powershell.exe");
-    command.args([
-        "-NoLogo",
-        "-NoProfile",
-        "-NonInteractive",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-Command",
-        &wrapped,
-    ]);
-    command
-}
-
-#[cfg(not(windows))]
-fn platform_shell(script: &str) -> Command {
-    use std::os::unix::process::CommandExt;
-    let mut command = Command::new("sh");
-    command.args(["-lc", script]);
-    command.process_group(0);
-    command
-}
-
-fn hide_window(command: &mut Command) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
-    }
-    #[cfg(not(windows))]
-    let _ = command;
-}
-
-fn kill_pid(pid: u32) {
-    #[cfg(windows)]
-    {
-        let mut command = Command::new("taskkill");
-        command
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        hide_window(&mut command);
-        let _ = command.status();
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = Command::new("kill")
-            .args(["-KILL", &format!("-{pid}")])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-        let _ = Command::new("kill")
-            .args(["-KILL", &pid.to_string()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
 }
 
 #[cfg(test)]

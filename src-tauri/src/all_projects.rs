@@ -6,17 +6,39 @@ pub fn root() -> PathBuf {
     crate::app_settings::state_folder().join("all-projects")
 }
 
-pub fn is_root(path: &str) -> bool {
-    match (Path::new(path).canonicalize(), root().canonicalize()) {
-        (Ok(path), Ok(root)) => path == root,
-        _ => false,
+fn group_root(id: &str) -> Option<PathBuf> {
+    if id.is_empty() || id.len() > 120 || !id.chars().all(|character| character.is_ascii_alphanumeric() || character == '-' || character == '_') {
+        return None;
     }
+    Some(crate::app_settings::state_folder().join("project-groups").join(id))
+}
+
+fn workspace_root(path: &str) -> Option<PathBuf> {
+    let path = Path::new(path).canonicalize().ok()?;
+    if root().canonicalize().ok().as_ref() == Some(&path) {
+        return Some(path);
+    }
+    let groups = crate::app_settings::state_folder().join("project-groups").canonicalize().ok()?;
+    let parent = path.parent()?;
+    (parent == groups && group_root(path.file_name()?.to_str()?).is_some()).then_some(path)
+}
+
+pub fn is_workspace_root(path: &str) -> bool {
+    workspace_root(path).is_some()
 }
 
 pub fn sync(projects: Vec<String>) -> Result<String, String> {
-    let root = root();
+    sync_at(root(), projects)
+}
+
+pub fn sync_group(id: &str, projects: Vec<String>) -> Result<String, String> {
+    let root = group_root(id).ok_or("Invalid project group id")?;
+    sync_at(root, projects)
+}
+
+fn sync_at(root: PathBuf, projects: Vec<String>) -> Result<String, String> {
     std::fs::create_dir_all(&root)
-        .map_err(|error| format!("Could not create All Projects workspace: {error}"))?;
+        .map_err(|error| format!("Could not create project workspace: {error}"))?;
     let mut paths = Vec::new();
     for project in projects {
         let path = Path::new(&project);
@@ -41,12 +63,16 @@ pub fn sync(projects: Vec<String>) -> Result<String, String> {
     let manifest = serde_json::to_vec_pretty(&json!({ "projects": listed }))
         .map_err(|error| error.to_string())?;
     crate::fs_edit::atomic_write(&root.join("projects.json"), &manifest)?;
-    refresh_rules()?;
+    refresh_rules_at(&root)?;
     Ok(root.display().to_string())
 }
 
-pub fn roots() -> Vec<PathBuf> {
-    let Ok(manifest) = std::fs::read(root().join("projects.json")) else {
+pub fn workspace_roots(path: &str) -> Vec<PathBuf> {
+    workspace_root(path).map(|root| roots_at(&root)).unwrap_or_default()
+}
+
+fn roots_at(root: &Path) -> Vec<PathBuf> {
+    let Ok(manifest) = std::fs::read(root.join("projects.json")) else {
         return Vec::new();
     };
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(&manifest) else {
@@ -61,9 +87,13 @@ pub fn roots() -> Vec<PathBuf> {
         .collect()
 }
 
-pub fn refresh_rules() -> Result<(), String> {
-    let root = root();
-    let projects = roots();
+pub fn refresh_workspace_rules(path: &str) -> Result<(), String> {
+    let root = workspace_root(path).ok_or("Invalid workspace path")?;
+    refresh_rules_at(&root)
+}
+
+fn refresh_rules_at(root: &Path) -> Result<(), String> {
+    let projects = roots_at(root);
     let mut rules = String::from(
         "This workspace contains independent project roots. Use their absolute paths when reading or changing files. Apply each project's rules and ignore patterns only to that project. The roots can change between turns.\n\n",
     );
@@ -96,9 +126,9 @@ pub fn refresh_rules() -> Result<(), String> {
     Ok(())
 }
 
-pub fn project_for(path: &str) -> Option<(PathBuf, String)> {
+pub fn project_for_workspace(workspace: &str, path: &str) -> Option<(PathBuf, String)> {
     let full = Path::new(path).canonicalize().ok()?;
-    for root in roots() {
+    for root in workspace_roots(workspace) {
         if let Ok(relative) = full.strip_prefix(&root) {
             return Some((root, relative.to_string_lossy().replace('\\', "/")));
         }

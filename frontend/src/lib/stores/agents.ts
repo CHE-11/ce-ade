@@ -45,7 +45,7 @@ import { useChatStats } from "./chat-stats";
 import { messageOf } from "../tree";
 import { readState, writeState } from "../workspace-state";
 import { useSettings } from "./settings";
-import { useProjects } from "./projects";
+import { workspaceProjects } from "./projects";
 
 export type ToolItem = {
   kind: "tool";
@@ -523,8 +523,8 @@ export const useAgents = create<AgentStore>((set, get) => {
       const keptMedia: AgentAttachment[] = [];
       for (const item of next.media) {
         const relative = relativeTo(project, item.path);
-        const inAllProjects = project === useProjects.getState().allProjectsPath && useProjects.getState().projects.some((entry) => relativeTo(entry.path, item.path) !== null);
-        const reason = relative || inAllProjects ? await agentPathBlocked(project, inAllProjects ? item.path : relative!).catch(() => null) : null;
+        const workspace = workspaceProjects(project);
+        const reason = relative || workspace ? await agentPathBlocked(project, workspace ? item.path : relative!).catch(() => null) : null;
         if (reason) dropped = reason;
         else keptMedia.push(item);
       }

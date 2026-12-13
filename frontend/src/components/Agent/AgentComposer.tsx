@@ -18,7 +18,7 @@ import { sessionKey, useAgents, type SessionState } from "../../lib/stores/agent
 import { useLayout } from "../../lib/stores/layout";
 import { useSentSkillCount, useSkills } from "../../lib/stores/skills";
 import { activeTabOf, useEditor, type Tab } from "../../lib/stores/editor";
-import { useAllProjectsActive } from "../../lib/stores/projects";
+import { workspaceProjects } from "../../lib/stores/projects";
 import { indexingLabel, useProjectIndex } from "../../lib/stores/project-index";
 import { usePathDragComposer } from "../../lib/path-drag";
 import { useTabDrag } from "../../lib/tab-drag";
@@ -230,7 +230,7 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
   const agentSessions = useAgents((state) => state.sessions);
   const agentActiveName = useAgents((state) => state.active.agent);
   const indexStatus = useProjectIndex((state) => state.status);
-  const allProjects = useAllProjectsActive();
+  const multiProject = Boolean(project && workspaceProjects(project));
   const indexForProject = project && indexStatus?.project === projectKey(project) ? indexStatus : null;
   const indexReady = Boolean(indexForProject?.ready);
   const running = Boolean(session?.running);
@@ -433,7 +433,7 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
     const media = mention.filter === "image";
     let cancelled = false;
     const timer = window.setTimeout(() => {
-      void (allProjects ? mentionSearchProjects(mention.query, kind, media ? 500 : MENTION_LIMIT) : mentionSearch(project, mention.query, kind, media ? 500 : MENTION_LIMIT, recent.slice(0, 20)))
+      void (multiProject ? mentionSearchProjects(project, mention.query, kind, media ? 500 : MENTION_LIMIT) : mentionSearch(project, mention.query, kind, media ? 500 : MENTION_LIMIT, recent.slice(0, 20)))
         .then((result) => {
           if (!cancelled) {
             setHits(media ? mediaHits(result, MENTION_LIMIT) : result);
@@ -448,7 +448,7 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [mention, project, recent, indexReady, allProjects]);
+  }, [mention, project, recent, indexReady, multiProject]);
 
   const updateMention = (value: string, caret: number) => {
     let next = parseMention(value.slice(0, caret));
@@ -611,7 +611,7 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
       const contextPath = crossProject ? joinPath(sourceProject!, dragged.path) : dragged.path;
       useAgents.getState().addContext({ path: contextPath, startLine: null, endLine: null, text: null, language: "", folder: dragged.folder });
       if (!dragged.folder && mediaInfo(dragged.path)) {
-        const mediaPath = sourceProject ? joinPath(sourceProject, dragged.path) : allProjects ? dragged.path : project ? joinPath(project, dragged.path) : dragged.path;
+        const mediaPath = sourceProject ? joinPath(sourceProject, dragged.path) : multiProject ? dragged.path : project ? joinPath(project, dragged.path) : dragged.path;
         void rememberPaths([mediaPath], true);
       }
       return;

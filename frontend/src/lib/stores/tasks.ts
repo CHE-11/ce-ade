@@ -45,6 +45,8 @@ type TasksStore = {
   applyStatus: (event: TaskStatusEvent) => void;
 };
 
+type TaskTerminalRequest = { project: string; task: ProjectTask; runId: number };
+
 const LOG_LIMIT = 400;
 
 let nextGeneration = 1;
@@ -487,10 +489,34 @@ export function startTaskPump() {
   const unlistenStatus = listen<TaskStatusEvent>("task-status", (event) => {
     useTasks.getState().applyStatus(event.payload);
   });
+  const unlistenRequest = listen<TaskTerminalRequest>("task-terminal-request", (event) => {
+    const { project, task, runId } = event.payload;
+    const owner = projectKey(project);
+    const existing = useTerminals.getState().terminals.filter((item) => item.project === owner && item.task === task.name);
+    if (existing.some((item) => item.taskRunId === runId)) return;
+    for (const tab of existing) useTerminals.getState().remove(tab.key);
+    const terminalKey = useTerminals.getState().add(project, task.cwd || project, {
+      title: task.name,
+      command: task.command,
+      task: task.name,
+      taskRunId: runId,
+      group: task.presentation.group,
+      env: task.env,
+      readyPattern: task.readyPattern,
+      color: task.color,
+      longRunning: task.isBackground,
+    });
+    const key = taskRunKey(project, task.name);
+    useTasks.setState((state) => ({
+      runs: { ...state.runs, [key]: runState({ ...state.runs[key], running: true, terminalKey, generation: runId }) },
+    }));
+    revealTerminal(project, terminalKey);
+  });
   return () => {
     pumped = false;
     if (frame) window.cancelAnimationFrame(frame);
     void unlistenOutput.then((unlisten) => unlisten());
     void unlistenStatus.then((unlisten) => unlisten());
+    void unlistenRequest.then((unlisten) => unlisten());
   };
 }

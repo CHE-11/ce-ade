@@ -5,8 +5,8 @@ export function agentRuntimeStatus() {
   return invoke<AgentRuntimeStatus>("agent_runtime_status");
 }
 
-export function agentSessions(project: string, agent: string) {
-  return invoke<AgentSession[]>("agent_sessions", { project, agent });
+export function agentSessions(project: string, agent: string, includeClosed = false) {
+  return invoke<AgentSession[]>("agent_sessions", { project, agent, includeClosed });
 }
 
 export function ensureAgentSession(project: string, agent: string, name: string) {

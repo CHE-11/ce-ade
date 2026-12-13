@@ -365,7 +365,7 @@ export function TerminalView({
         if (disposed) return null;
         const size = measuredGrid(fit.proposeDimensions());
         const tab = useTerminals.getState().terminals.find((tab) => tab.key === terminalKey);
-        const task = tab?.task ? { project: tab.project, name: tab.task } : null;
+        const task = tab?.task ? { project: tab.project, name: tab.task, runId: tab.taskRunId ?? null } : null;
         return openTerminal(cwd, size?.rows ?? 24, size?.cols ?? 100, shell || null, command || null, env ?? null, task);
       })
       .then((info) => {

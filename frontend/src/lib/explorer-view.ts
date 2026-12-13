@@ -5,6 +5,7 @@ import { readState, writeState } from "./workspace-state";
 
 export type ExplorerView = {
   changedOnly: boolean;
+  agentOnly: boolean;
   flat: boolean;
 };
 
@@ -26,6 +27,7 @@ function readView(): StoredView {
   return {
     ...record,
     changedOnly: record.changedOnly === true,
+    agentOnly: record.agentOnly === true,
     flat: record.flat === true,
   };
 }

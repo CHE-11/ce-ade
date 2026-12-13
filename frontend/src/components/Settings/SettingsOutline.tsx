@@ -109,7 +109,7 @@ export function SettingsOutline({ filtering, visibleCategoryIds, hiddenIds, acti
                     aria-controls={`settings-panel-${category.id}`}
                     onClick={() => onOpen(category.id, category.id)}
                     className={cn(
-                      "flex h-6 min-w-0 flex-1 items-center gap-2 border-l-2 pl-2 text-left text-[12px]",
+                      "flex h-6 min-w-0 flex-1 items-center gap-2 border-l-2 pl-2 text-left text-[11px] font-semibold",
                       categoryActive ? "border-sky-500 bg-zinc-800/80 text-zinc-100" : "border-transparent text-zinc-300 hover:bg-zinc-800/60",
                     )}
                   >
@@ -132,8 +132,8 @@ export function SettingsOutline({ filtering, visibleCategoryIds, hiddenIds, acti
                           aria-selected={selected}
                           onClick={() => onOpen(category.id, child.id)}
                           className={cn(
-                            "flex h-6 w-full items-center gap-2 border-l-2 text-left text-[12px]",
-                            child.depth === 2 ? "pl-12" : "pl-8",
+                            "flex h-6 w-full items-center gap-2 border-l-2 text-left text-[11px]",
+                            child.depth === 2 ? "pl-12" : "pl-10",
                             selected ? "border-sky-500 bg-zinc-800/80 text-zinc-100" : "border-transparent text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-200",
                           )}
                         >

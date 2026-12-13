@@ -56,7 +56,7 @@ import { sideOf, useLayout } from "../../lib/stores/layout";
 import { ALL_PROJECTS_ID, groupIdOf, useProjects } from "../../lib/stores/projects";
 import { useSettings } from "../../lib/stores/settings";
 import { domId, messageOf } from "../../lib/tree";
-import { foldersPresent, statPath } from "../../lib/workbench-client";
+import { foldersPresent, projectGroupWorkspace, statPath } from "../../lib/workbench-client";
 import { readState, writeState } from "../../lib/workspace-state";
 import { AgentBrandIcon, hasAgentBrand } from "../Agent/AgentBrandIcon";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator, contextMenuPanelClass } from "../ContextMenu";
@@ -240,6 +240,7 @@ export function ProjectsTree({ onAddProject }: Props) {
   const groups = useProjects((state) => state.groups);
   const activeId = useProjects((state) => state.activeId);
   const allProjectsPath = useProjects((state) => state.allProjectsPath);
+  const groupPaths = useProjects((state) => state.groupPaths);
   const explorerOpen = useLayout((state) => {
     const explorerSide = sideOf(state, "explorer");
     if (!explorerSide) return false;
@@ -327,6 +328,14 @@ export function ProjectsTree({ onAddProject }: Props) {
     if (view.showAllProjects === false || ordered.length < 2 || !allProjectsPath) return ordered;
     return [{ id: ALL_PROJECTS_ID, name: "ALL PROJECTS", path: allProjectsPath, pinned: false, lastOpenedAt: 0 }, ...ordered];
   }, [ordered, allProjectsPath, view.showAllProjects]);
+  const chatProjects = useMemo(() => [
+    ...projectRows,
+    ...groups.flatMap((group) => groupPaths[group.id]
+      ? [{ id: group.id, name: "Group chats", path: groupPaths[group.id], pinned: false, lastOpenedAt: 0 }]
+      : []),
+  ], [projectRows, groups, groupPaths]);
+  const groupChatProject = (group: ProjectGroup) => chatProjects.find((project) => project.id === group.id) ?? null;
+  const isGroupProject = (project: Project) => groups.some((group) => group.id === project.id);
   const agentNames = useMemo(() => {
     const known: string[] = [];
     const seen = new Set<string>();
@@ -341,13 +350,13 @@ export function ProjectsTree({ onAddProject }: Props) {
     for (const agent of customAgents) add(agent.name);
     return selectableAgents(known, enabledAgents, agentOrder);
   }, [runtime, customAgents, enabledAgents, agentOrder]);
-  const liveKey = liveProject && projectRows.some((project) => project.id === activeId && projectKey(liveProject) === projectKey(project.path)) ? `${liveAgent}:${liveSessions.map((item) => `${item.name}:${item.title ?? ""}:${item.requestSummary ?? ""}`).join("|")}` : "";
+  const liveKey = liveProject && chatProjects.some((project) => project.id === activeId && projectKey(liveProject) === projectKey(project.path)) ? `${liveAgent}:${liveSessions.map((item) => `${item.name}:${item.title ?? ""}:${item.requestSummary ?? ""}`).join("|")}` : "";
   const summaryStamp = useAgents((state) => state.summaryStamp);
   const tabsByProject = useMemo(() => {
     const map = new Map<string, ReturnType<typeof listedTabs>>();
-    for (const project of projectRows) map.set(project.id, listedTabs(project.path));
+    for (const project of chatProjects) map.set(project.id, listedTabs(project.path));
     return map;
-  }, [projectRows, tabStamp, activeId, savedRevision]);
+  }, [chatProjects, tabStamp, activeId, savedRevision]);
 
   const setOpen = (key: string, open: boolean) => {
     setExpanded((current) => {
@@ -373,7 +382,7 @@ export function ProjectsTree({ onAddProject }: Props) {
   };
 
   useEffect(() => {
-    const selected = projectRows.find((project) => project.id === activeId);
+    const selected = chatProjects.find((project) => project.id === activeId);
     if (!selected) return;
     const key = projectKey(selected.path);
     const collapsedOnSelect = leaveClosed.current === key;
@@ -400,7 +409,7 @@ export function ProjectsTree({ onAddProject }: Props) {
       writeState(TREE_KEY, next);
       return next;
     });
-  }, [activeId, projectRows, singleOpen]);
+  }, [activeId, chatProjects, singleOpen]);
 
   const activeGroupId = groups.find((group) => activeId !== null && group.projectIds.includes(activeId))?.id ?? null;
   useEffect(() => {
@@ -472,7 +481,7 @@ export function ProjectsTree({ onAddProject }: Props) {
     const key = projectKey(project.path);
     const ticket = (loads.current[key] ?? 0) + 1;
     loads.current[key] = ticket;
-    if (project.id !== ALL_PROJECTS_ID && onDisk[key] !== true) {
+    if (project.id !== ALL_PROJECTS_ID && !groups.some((group) => group.id === project.id) && onDisk[key] !== true) {
       if (onDisk[key] === false) {
         setChats((current) => ({ ...current, [key]: { agents: [], loading: false, error: null } }));
       }
@@ -502,7 +511,7 @@ export function ProjectsTree({ onAddProject }: Props) {
       if (loads.current[key] !== ticket) return;
       setChats((current) => ({ ...current, [key]: { agents, loading: false, error: null } }));
     })();
-  }, [agentNames, onDisk, runtime?.message]);
+  }, [agentNames, onDisk, runtime?.message, groups]);
 
   useEffect(() => {
     const paths = projects.map((project) => project.path);
@@ -550,36 +559,36 @@ export function ProjectsTree({ onAddProject }: Props) {
   }, [projects]);
 
   useEffect(() => {
-    for (const project of projectRows) loadProject(project);
-  }, [projectRows, loadProject]);
+    for (const project of chatProjects) loadProject(project);
+  }, [chatProjects, loadProject]);
 
   useEffect(() => {
     if (!liveKey) return;
-    const selected = projectRows.find((project) => project.id === activeId);
+    const selected = chatProjects.find((project) => project.id === activeId);
     if (selected) loadProject(selected);
-  }, [activeId, projectRows, liveKey, loadProject]);
+  }, [activeId, chatProjects, liveKey, loadProject]);
 
   useEffect(() => {
     if (!summaryStamp) return;
     const path = summaryStamp.split("\0")[0] ?? "";
-    const project = projectRows.find((item) => projectKey(item.path) === path);
+    const project = chatProjects.find((item) => projectKey(item.path) === path);
     if (project) loadProject(project);
-  }, [summaryStamp, projectRows, loadProject]);
+  }, [summaryStamp, chatProjects, loadProject]);
 
   const targetStamp = useMemo(
     () =>
-      projectRows
+      chatProjects
         .map((project) => {
           const agents = chats[projectKey(project.path)]?.agents ?? [];
           return `${projectKey(project.path)}:${agents.flatMap((agent) => agent.sessions.map((session) => `${agent.name}/${session.name}`)).join(",")}`;
         })
         .join("|"),
-    [projectRows, chats],
+    [chatProjects, chats],
   );
   const chatsRef = useRef(chats);
   const orderedRef = useRef(projectRows);
   chatsRef.current = chats;
-  orderedRef.current = projectRows;
+  orderedRef.current = chatProjects;
 
   useEffect(() => {
     if (!runtime?.ready) return;
@@ -652,6 +661,21 @@ export function ProjectsTree({ onAddProject }: Props) {
     })();
   };
 
+  const startGroupChat = (group: ProjectGroup) => {
+    void (async () => {
+      const paths = group.projectIds.flatMap((id) => projects.find((project) => project.id === id)?.path ?? []);
+      if (paths.length === 0) return;
+      try {
+        const path = await projectGroupWorkspace(group.id, paths);
+        useProjects.getState().setGroupPath(group.id, path);
+        setOpen(`group:${group.id}`, true);
+        startAgent({ id: group.id, name: "Group chats", path, pinned: false, lastOpenedAt: 0 });
+      } catch (caught) {
+        notice(messageOf(caught));
+      }
+    })();
+  };
+
   const startAgentChat = (project: Project, agent: string) => {
     void (async () => {
       if (!(await openSavedProject(project.id))) return;
@@ -670,7 +694,7 @@ export function ProjectsTree({ onAddProject }: Props) {
     })();
   };
 
-  const folderAbsent = (project: Project) => project.id !== ALL_PROJECTS_ID && onDisk[projectKey(project.path)] === false;
+  const folderAbsent = (project: Project) => project.id !== ALL_PROJECTS_ID && !isGroupProject(project) && onDisk[projectKey(project.path)] === false;
 
   /** Missing folders cannot be opened. Ask whether to drop them from the list. */
   const offerRemoveMissing = (project: Project) => {
@@ -921,6 +945,9 @@ export function ProjectsTree({ onAddProject }: Props) {
       const state = useProjects.getState();
       const match =
         state.projects.find((item) => sameProject(item.path, project)) ??
+        state.groups.flatMap((group) => state.groupPaths[group.id] && sameProject(state.groupPaths[group.id], project)
+          ? [{ id: group.id, name: "Group chats", path: state.groupPaths[group.id], pinned: false, lastOpenedAt: 0 }]
+          : [])[0] ??
         (state.allProjectsPath && sameProject(state.allProjectsPath, project)
           ? { id: ALL_PROJECTS_ID, name: "ALL PROJECTS", path: state.allProjectsPath, pinned: false, lastOpenedAt: 0 }
           : null);
@@ -1501,6 +1528,18 @@ export function ProjectsTree({ onAddProject }: Props) {
         return (
           <ContextMenu id={domId("project-group-menu", group.id)} label={group.name} x={menu.x} y={menu.y} scrollParentId="projects-list" onClose={close}>
             <ContextMenuItem
+              id={domId("project-group-menu-new-chat", group.id)}
+              icon={<MessageSquarePlus />}
+              label="New group chat"
+              disabled={group.projectIds.length === 0 || !runtime?.ready || agentNames.length === 0}
+              title={group.projectIds.length === 0 ? "Add a folder to this group first" : "Chat with the folders in this group"}
+              onClick={() => {
+                close();
+                startGroupChat(group);
+              }}
+            />
+            <ContextMenuSeparator id={domId("project-group-menu-separator", group.id)} />
+            <ContextMenuItem
               id={domId("project-group-menu-rename", group.id)}
               icon={<Pencil />}
               label="Rename"
@@ -1747,7 +1786,7 @@ export function ProjectsTree({ onAddProject }: Props) {
           (() => {
             const renderProject = (project: Project, depth: number) => {
             const key = projectKey(project.path);
-            const absent = project.id !== ALL_PROJECTS_ID && onDisk[key] === false;
+            const absent = folderAbsent(project);
             const open = Boolean(expanded[key]);
             const cache = chats[key];
             const shown = (cache?.agents ?? []).filter((agent) => agent.sessions.length > 0 || agent.error);
@@ -1926,9 +1965,12 @@ export function ProjectsTree({ onAddProject }: Props) {
                     if (!open) setOpen(key, true);
                     void openSavedProject(project.id);
                   }}
-                  onContextMenu={(event) => showMenu(event, { kind: "project", project, x: event.clientX, y: event.clientY })}
+                  onContextMenu={(event) => {
+                    const group = groups.find((item) => item.id === project.id);
+                    showMenu(event, group ? { kind: "group", group, x: event.clientX, y: event.clientY } : { kind: "project", project, x: event.clientX, y: event.clientY });
+                  }}
                   onPointerDown={(event) => {
-                    if (project.id === ALL_PROJECTS_ID) return;
+                    if (project.id === ALL_PROJECTS_ID || isGroupProject(project)) return;
                     beginPointerDrag(event, "project", project.id, project.name || fileName(project.path));
                   }}
                   className={cn(
@@ -2265,6 +2307,15 @@ export function ProjectsTree({ onAddProject }: Props) {
                           {members.length}
                         </span>
                         {editing ? null : (
+                          <RowAction
+                            id={domId("project-group-new-chat", group.id)}
+                            label="New group chat"
+                            onClick={() => startGroupChat(group)}
+                          >
+                            <MessageSquarePlus id={domId("project-group-new-chat-icon", group.id)} size={12} />
+                          </RowAction>
+                        )}
+                        {editing ? null : (
                           <RowAction id={domId("project-group-rename", group.id)} label="Rename group" onClick={() => beginGroupRename(group)}>
                             <Pencil id={domId("project-group-rename-icon", group.id)} size={12} />
                           </RowAction>
@@ -2275,6 +2326,7 @@ export function ProjectsTree({ onAddProject }: Props) {
                           id={domId("project-group-projects", group.id)}
                           role="group"
                         >
+                          {groupChatProject(group) ? renderProject(groupChatProject(group)!, 1) : null}
                           {members.length === 0 ? (
                             <p id={domId("project-group-empty", group.id)} className="py-1 text-zinc-600" style={projectsNoteStyle(0)}>
                               Drop a project here.

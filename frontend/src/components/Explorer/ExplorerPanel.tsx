@@ -92,7 +92,10 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const { changedOnly, flat } = useExplorerView();
+  const view = useExplorerView();
+  const { flat } = view;
+  const agentOnly = view.agentOnly;
+  const changedOnly = view.changedOnly || agentOnly;
   const changedOnlyRef = useRef(changedOnly);
   changedOnlyRef.current = changedOnly;
   const treeRef = useRef<HTMLDivElement>(null);
@@ -231,7 +234,16 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
     }
     return { marks, folders };
   }, [workspace.activePath, project, diffStamp]);
-  changedFoldersRef.current = gitMarks.folders;
+  const filterMarks = useMemo(() => {
+    if (!agentOnly) return gitMarks;
+    const marks = new Map(Object.keys(agentChanged).map((path) => [path, "agent"]));
+    const folders = new Map<string, string>();
+    for (const path of marks.keys()) {
+      for (const parent of parentFolders(path)) folders.set(parent, "agent");
+    }
+    return { marks, folders };
+  }, [agentOnly, agentChanged, gitMarks]);
+  changedFoldersRef.current = filterMarks.folders;
 
   const deferredSearchQuery = useDeferredValue(searchQuery);
   const searchNeedle = searchOpen ? deferredSearchQuery.trim() : "";
@@ -244,9 +256,9 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
       items.set(path, { path, name: fileName(path), kind });
     };
     if (changedOnly) {
-      for (const path of gitMarks.marks.keys()) add(path, "file");
-      for (const path of gitMarks.folders.keys()) add(path, "folder");
-      for (const path of gitMarks.marks.keys()) {
+      for (const path of filterMarks.marks.keys()) add(path, "file");
+      for (const path of filterMarks.folders.keys()) add(path, "folder");
+      for (const path of filterMarks.marks.keys()) {
         for (const parent of parentFolders(path)) add(parent, "folder");
       }
     } else {
@@ -259,24 +271,24 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
       }
     }
     return [...items.values()];
-  }, [searchOpen, changedOnly, gitMarks, flatFiles, entries]);
+  }, [searchOpen, changedOnly, filterMarks, flatFiles, entries]);
   const rows = useMemo(() => {
     if (searching) return explorerSearchRows(searchItems, searchNeedle, flat);
-    if (flat && changedOnly) return flatChangedRows(gitMarks.marks);
+    if (flat && changedOnly) return flatChangedRows(filterMarks.marks);
     if (flat) return flatFileRows(flatFiles ?? []);
-    return treeRows(entries, expanded, changedOnly, gitMarks.marks, gitMarks.folders, collapsedWhileFiltered.current);
-  }, [searching, searchItems, searchNeedle, flat, changedOnly, entries, expanded, flatFiles, gitMarks]);
+    return treeRows(entries, expanded, changedOnly, filterMarks.marks, filterMarks.folders, collapsedWhileFiltered.current);
+  }, [searching, searchItems, searchNeedle, flat, changedOnly, entries, expanded, flatFiles, filterMarks]);
 
   useEffect(() => {
     if (!changedOnly) {
       collapsedWhileFiltered.current.clear();
       return;
     }
-    for (const folder of gitMarks.folders.keys()) {
+    for (const folder of filterMarks.folders.keys()) {
       if (collapsedWhileFiltered.current.has(folder) || entries[folder] || loading[folder] || loadFailed.current.has(folder)) continue;
       void load(folder);
     }
-  }, [changedOnly, diffStamp, entries, loading, gitMarks, load]);
+  }, [changedOnly, diffStamp, entries, loading, filterMarks, load]);
 
   useEffect(() => {
     if (changedOnly || (!flat && !searchOpen)) return;
@@ -339,9 +351,9 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
     if (path) {
       let nextChanged = changedOnly;
       let nextFlat = flat;
-      if (nextChanged && !gitMarks.marks.has(path) && !gitMarks.folders.has(path)) nextChanged = false;
-      if (nextFlat && !(nextChanged ? gitMarks.marks.has(path) : (flatFiles?.includes(path) ?? false))) nextFlat = false;
-      if (nextChanged !== changedOnly || nextFlat !== flat) setExplorerView({ changedOnly: nextChanged, flat: nextFlat });
+      if (nextChanged && !filterMarks.marks.has(path) && !filterMarks.folders.has(path)) nextChanged = false;
+      if (nextFlat && !(nextChanged ? filterMarks.marks.has(path) : (flatFiles?.includes(path) ?? false))) nextFlat = false;
+      if (nextChanged !== changedOnly || nextFlat !== flat) setExplorerView({ changedOnly: nextChanged && !agentOnly, agentOnly: nextChanged && agentOnly, flat: nextFlat });
     }
     const parents = parentFolders(path);
     setExpanded((current) => {
@@ -616,7 +628,7 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
   const renderNode = (entry: DirEntry, depth: number, showPath: boolean, nested = true) => {
     const path = entry.relativePath;
     const folder = entry.kind === "folder";
-    const isOpen = folder && !showPath && (nested ? folderOpen(path, expanded, changedOnly, gitMarks.folders, collapsedWhileFiltered.current) : true);
+    const isOpen = folder && !showPath && (nested ? folderOpen(path, expanded, changedOnly, filterMarks.folders, collapsedWhileFiltered.current) : true);
     const status = folder ? gitMarks.folders.get(path) : gitMarks.marks.get(path);
     const mark = status ? statusMark(status) : null;
     const agentTouched = !folder && agentChanged[path] !== undefined;
@@ -818,7 +830,7 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
           label="Collapse all folders"
           onClick={() => {
             if (changedOnly) {
-              for (const folder of gitMarks.folders.keys()) collapsedWhileFiltered.current.add(folder);
+              for (const folder of filterMarks.folders.keys()) collapsedWhileFiltered.current.add(folder);
             }
             setExpanded({});
             writeState(stateKey, {});
@@ -826,8 +838,11 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
         >
           <ChevronsDownUp size={14} />
         </HeaderButton>
-        <HeaderButton id="explorer-changed-only" label={changedOnly ? "Show all files" : "Show only changed files"} pressed={changedOnly} onClick={() => setExplorerView({ changedOnly: !changedOnly })}>
+        <HeaderButton id="explorer-changed-only" label={view.changedOnly ? "Show all files" : "Show only changed files"} pressed={view.changedOnly} onClick={() => setExplorerView({ changedOnly: !view.changedOnly, agentOnly: false })}>
           <ListFilter id="explorer-changed-only-icon" size={14} />
+        </HeaderButton>
+        <HeaderButton id="explorer-agent-only" label={agentOnly ? "Show all files" : "Show only agent files"} pressed={agentOnly} onClick={() => setExplorerView({ agentOnly: !agentOnly, changedOnly: false })}>
+          <Sparkles id="explorer-agent-only-icon" size={14} />
         </HeaderButton>
         <HeaderButton id="explorer-view-mode" label={flat ? "View as tree" : "View as list"} pressed={flat} onClick={() => setExplorerView({ flat: !flat })}>
           {flat ? <ListTree id="explorer-view-mode-icon" size={14} /> : <List id="explorer-view-mode-icon" size={14} />}
