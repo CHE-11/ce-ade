@@ -272,6 +272,7 @@ pub struct Project {
 pub struct ProjectGroup {
     pub id: String,
     pub name: String,
+    #[serde(alias = "project_ids")]
     pub project_ids: Vec<String>,
 }
 
@@ -917,6 +918,7 @@ pub struct AppSettingsPatch {
     pub selected_prompt: Option<u8>,
     pub clear_selected_prompt: bool,
     pub projects: Option<Vec<Project>>,
+    #[serde(alias = "project_groups")]
     pub project_groups: Option<Vec<ProjectGroup>>,
     pub editor: Option<EditorSettings>,
     pub code_runner: Option<CodeRunnerSettings>,
@@ -957,6 +959,7 @@ impl Default for AppSettingsPatch {
 #[serde(rename_all = "camelCase", default)]
 struct PortableFile {
     projects: Vec<Project>,
+    #[serde(alias = "project_groups")]
     project_groups: Vec<ProjectGroup>,
     editor: EditorSettings,
     code_runner: CodeRunnerSettings,
@@ -1691,6 +1694,11 @@ fn prepare_workbench_json(value: &mut JsonValue) {
             None => {
                 object.remove("projects");
             }
+        }
+    }
+    if !object.contains_key("projectGroups") {
+        if let Some(groups) = object.remove("project_groups") {
+            object.insert("projectGroups".to_string(), groups);
         }
     }
     if let Some(groups) = object.get("projectGroups").cloned() {
@@ -3043,6 +3051,46 @@ mod tests {
             .normalize();
         assert_eq!(loaded.project_groups.len(), 1);
         assert_eq!(loaded.project_groups[0].name, "Work");
+    }
+
+    #[test]
+    fn project_groups_survive_a_settings_patch() {
+        let directory = std::env::temp_dir().join(format!(
+            "ce-ade-groups-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("ce-ade.json");
+        let mut file = super::PortableFile::default();
+        file.projects = vec![super::Project {
+            id: "project-a".into(),
+            name: "app".into(),
+            path: r"C:\Repos\app".into(),
+            pinned: false,
+            last_opened_at: 1,
+        }];
+        super::write_portable_file(&path, &file).unwrap();
+
+        let patch: super::AppSettingsPatch = serde_json::from_str(
+            r#"{"projectGroups":[{"id":"group-work","name":"Work","projectIds":["project-a"]}]}"#,
+        )
+        .unwrap();
+        let mut loaded = super::read_portable_file(&path).unwrap().normalize();
+        if let Some(groups) = patch.project_groups {
+            loaded.project_groups = groups;
+        }
+        loaded.normalize_in_place();
+        super::write_portable_file(&path, &loaded).unwrap();
+
+        let again = super::read_portable_file(&path).unwrap().normalize();
+        assert_eq!(again.project_groups.len(), 1);
+        assert_eq!(again.project_groups[0].id, "group-work");
+        assert_eq!(again.project_groups[0].name, "Work");
+        assert_eq!(again.project_groups[0].project_ids, vec!["project-a".to_string()]);
+        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[test]

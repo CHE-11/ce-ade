@@ -1,5 +1,5 @@
 import { ChevronDown, EraserIcon, Sparkles } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "../Button";
 import { ActionConfirmDialog } from "../Dialogs/ActionConfirmDialog";
 import type { AiPrompts, LastCommit } from "../../../../types/git";
@@ -61,6 +61,14 @@ export function CommitBox({
   instance,
 }: CommitBoxProps) {
   const filledPrompts = PROMPT_SLOTS.filter((slot) => prompts[slot - 1]?.trim());
+  const [draftMessage, setDraftMessage] = useState(message);
+  const [draftDescription, setDraftDescription] = useState(description);
+  const draftMessageRef = useRef(draftMessage);
+  const draftDescriptionRef = useRef(draftDescription);
+  const publishedRef = useRef({ message, description });
+  const publishTimer = useRef<number | null>(null);
+  draftMessageRef.current = draftMessage;
+  draftDescriptionRef.current = draftDescription;
   const [collapsed, setCollapsed] = useState(false);
   const [amending, setAmending] = useState(false);
   const [prefilled, setPrefilled] = useState<{ subject: string; body: string } | null>(null);
@@ -76,14 +84,52 @@ export function CommitBox({
   const amendBlocked = !headCommit ? "Make a commit first." : headCommit.pushed ? PUSHED_REASON : null;
   const locked = amending ? busy : !dirty || busy;
 
+  useEffect(() => {
+    if (message === publishedRef.current.message && description === publishedRef.current.description) return;
+    publishedRef.current = { message, description };
+    draftMessageRef.current = message;
+    draftDescriptionRef.current = description;
+    setDraftMessage(message);
+    setDraftDescription(description);
+  }, [message, description]);
+
+  const publishDraft = () => {
+    if (publishTimer.current !== null) {
+      window.clearTimeout(publishTimer.current);
+      publishTimer.current = null;
+    }
+    publishedRef.current = { message: draftMessageRef.current, description: draftDescriptionRef.current };
+    onChange(draftMessageRef.current);
+    onDescription(draftDescriptionRef.current);
+  };
+
+  const schedulePublish = () => {
+    if (publishTimer.current !== null) window.clearTimeout(publishTimer.current);
+    publishTimer.current = window.setTimeout(() => {
+      publishTimer.current = null;
+      publishedRef.current = { message: draftMessageRef.current, description: draftDescriptionRef.current };
+      onChange(draftMessageRef.current);
+      onDescription(draftDescriptionRef.current);
+    }, 200);
+  };
+
+  useEffect(() => () => {
+    if (publishTimer.current !== null) window.clearTimeout(publishTimer.current);
+  }, []);
+
   const onClearCommit = () => {
+    setDraftMessage("");
+    setDraftDescription("");
+    draftMessageRef.current = "";
+    draftDescriptionRef.current = "";
+    publishedRef.current = { message: "", description: "" };
     onChange("");
     onDescription("");
   };
 
   const toggleAmend = () => {
     if (amending) {
-      if (prefilled && message === prefilled.subject && description === prefilled.body) {
+      if (prefilled && draftMessage === prefilled.subject && draftDescription === prefilled.body) {
         onClearCommit();
       }
       setAmending(false);
@@ -91,8 +137,13 @@ export function CommitBox({
       return;
     }
     setAmending(true);
-    if (headCommit && !message.trim() && !description.trim()) {
+    if (headCommit && !draftMessage.trim() && !draftDescription.trim()) {
       const split = splitMessage(headCommit.message);
+      setDraftMessage(split.subject);
+      setDraftDescription(split.body);
+      draftMessageRef.current = split.subject;
+      draftDescriptionRef.current = split.body;
+      publishedRef.current = { message: split.subject, description: split.body };
       onChange(split.subject);
       onDescription(split.body);
       setPrefilled(split);
@@ -106,6 +157,7 @@ export function CommitBox({
       onSubmit={(event) => {
         event.preventDefault();
         if (collapsed) return;
+        publishDraft();
         if (amending) {
           setAmending(false);
           setPrefilled(null);
@@ -153,8 +205,14 @@ export function CommitBox({
       <div id="commit-box-body">
         <textarea
           id={fieldId(instance, "commit-message")}
-          value={message}
-          onChange={(event) => onChange(event.target.value)}
+          value={draftMessage}
+          onChange={(event) => {
+            const next = event.target.value;
+            draftMessageRef.current = next;
+            setDraftMessage(next);
+            schedulePublish();
+          }}
+          onBlur={publishDraft}
           placeholder={amending ? "Message for the last commit" : dirty ? "type: summary" : "Working tree clean"}
           rows={2}
           className="w-full resize-none rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 outline-none focus:border-sky-600"
@@ -164,8 +222,14 @@ export function CommitBox({
         </label>
         <textarea
           id={fieldId(instance, "commit-description")}
-          value={description}
-          onChange={(event) => onDescription(event.target.value)}
+          value={draftDescription}
+          onChange={(event) => {
+            const next = event.target.value;
+            draftDescriptionRef.current = next;
+            setDraftDescription(next);
+            schedulePublish();
+          }}
+          onBlur={publishDraft}
           placeholder={amending || dirty ? "What changed and why" : "Working tree clean"}
           rows={4}
           className="w-full resize-none rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 outline-none focus:border-sky-600"
@@ -184,7 +248,7 @@ export function CommitBox({
         <div id="commit-actions" className="mt-2 flex flex-wrap items-center justify-between gap-2">
 
           <div id="actions-left" className="flex items-center gap-2">
-            <Button id="clear-commit" onClick={onClearCommit} disabled={locked || generating || message.trim().length === 0}>
+            <Button id="clear-commit" onClick={onClearCommit} disabled={locked || generating || draftMessage.trim().length === 0}>
               <EraserIcon id="clear-commit-icon" className="size-4" />
             </Button>
           </div>
@@ -233,7 +297,7 @@ export function CommitBox({
               <Sparkles id="generate-commit-icon" className="size-4" />
               <span id="generate-commit-label">{generating ? "Generating…" : "Generate"}</span>
             </Button>
-            <Button id="commit-button" variant="primary" type="submit" disabled={locked || message.trim().length === 0} className="bg-emerald-600 hover:bg-emerald-500">
+            <Button id="commit-button" variant="primary" type="submit" disabled={locked || draftMessage.trim().length === 0} className="bg-emerald-600 hover:bg-emerald-500">
               <span id="commit-button-label">{amending ? "Update last commit" : "Commit"}</span>
             </Button>
           </div>

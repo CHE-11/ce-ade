@@ -48,6 +48,7 @@ export function GitGraph({ path, refreshToken, branch, changedCount, untrackedCo
     minWidth: 320,
     maxWidth: 1400,
     maxFraction: 0.7,
+    paneId: "git-graph-tree-pane",
   });
   const [limit, setLimit] = useState(PAGE);
   const [graph, setGraph] = useState<RepoGraph | null>(null);

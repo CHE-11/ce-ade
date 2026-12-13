@@ -44,7 +44,8 @@ export function editorOptions(settings: EditorSettings, zoom = readZoom()): edit
     guides: { bracketPairs: settings.bracketPairs ? "active" : false, indentation: true, highlightActiveIndentation: false },
     cursorStyle: settings.cursorStyle,
     cursorBlinking: "solid",
-    smoothScrolling: settings.smoothScrolling,
+    // Wheel ticks jump immediately. Animating them waits for the next frame and eases for 125ms.
+    smoothScrolling: false,
     cursorSmoothCaretAnimation: "off",
     matchBrackets: "never",
     occurrencesHighlight: "off",

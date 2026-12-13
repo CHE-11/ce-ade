@@ -1,5 +1,5 @@
 import { ArrowRight, Check, FolderGit2, Hash, Pin, Search, SquareFunction } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { QuickOpenHit } from "../../../../types/workbench";
 import { cn } from "../../lib/cn";
 import { COMMAND_GROUPS, fuzzyScore, keybindingLabel, type Command } from "../../lib/commands";
@@ -130,9 +130,11 @@ export function QuickOpen({ open, initial, nonce, picker, project, commands, onC
     }, 0);
   }, [open, initial, nonce]);
 
+  const deferredValue = useDeferredValue(value);
   const mode =
     picker === "projects" ? "projects" : value.startsWith(">") ? "commands" : value.startsWith("@") ? "symbols" : value.startsWith(":") ? "line" : value.startsWith("#") ? "text" : "files";
-  const fileQuery = mode === "files" ? value.trim() : "";
+  const listValue = deferredValue.startsWith(value.slice(0, 1)) || value.length === 0 ? deferredValue : value;
+  const fileQuery = mode === "files" ? listValue.trim() : "";
   const [pathPart, linePart] = useMemo(() => {
     const match = /^(.*?)(?::(\d+)(?::(\d+))?)?$/.exec(fileQuery);
     return [match?.[1] ?? fileQuery, match?.[2] ? Number(match[2]) : null];
@@ -174,7 +176,7 @@ export function QuickOpen({ open, initial, nonce, picker, project, commands, onC
 
   const rows = useMemo<Row[]>(() => {
     if (mode === "projects") {
-      const query = value.trim();
+      const query = listValue.trim();
       return orderedProjects(projects)
         .map((item) => ({ item, score: fuzzyScore(`${item.name} ${item.path}`, query) }))
         .filter((entry) => entry.score > 0)
@@ -204,7 +206,7 @@ export function QuickOpen({ open, initial, nonce, picker, project, commands, onC
         });
     }
     if (mode === "commands") {
-      const query = value.slice(1).trim();
+      const query = listValue.slice(1).trim();
       return commands
         .filter((command) => !command.disabled)
         .map((command) => ({ command, score: fuzzyScore(`${command.group}: ${command.label} ${command.keywords ?? ""}`, query) }))
@@ -225,7 +227,7 @@ export function QuickOpen({ open, initial, nonce, picker, project, commands, onC
         }));
     }
     if (mode === "symbols") {
-      const query = value.slice(1).trim();
+      const query = listValue.slice(1).trim();
       const path = activeTab?.kind === "file" ? activeTab.path : null;
       if (!path) return [];
       return symbols
@@ -247,7 +249,7 @@ export function QuickOpen({ open, initial, nonce, picker, project, commands, onC
         }));
     }
     if (mode === "line") {
-      const match = /^:(\d+)(?::(\d+))?/.exec(value.trim());
+      const match = /^:(\d+)(?::(\d+))?/.exec(listValue.trim());
       const path = activeTab?.kind === "file" ? activeTab.path : null;
       if (!path) return [{ id: "line-none", label: "Open a file first", icon: <Hash id="quick-open-line-icon" size={13} />, run: () => undefined }];
       const line = match ? Number(match[1]) : null;
@@ -265,7 +267,7 @@ export function QuickOpen({ open, initial, nonce, picker, project, commands, onC
       ];
     }
     if (mode === "text") {
-      const text = value.slice(1).trim();
+      const text = listValue.slice(1).trim();
       return [
         {
           id: "text-search",
@@ -298,7 +300,7 @@ export function QuickOpen({ open, initial, nonce, picker, project, commands, onC
         },
       };
     });
-  }, [mode, value, commands, symbols, activeTab, hits, linePart, project, projects, activeProjectId, onSearchInFiles, onSelectProject]);
+  }, [mode, listValue, commands, symbols, activeTab, hits, linePart, project, projects, activeProjectId, onSearchInFiles, onSelectProject]);
 
   useEffect(() => {
     setSelected(0);

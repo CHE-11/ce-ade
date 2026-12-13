@@ -46,6 +46,8 @@ type Pending = {
 type OpenDocument = {
   model: editor.ITextModel;
   listener: IDisposable;
+  pending: { range: ReturnType<typeof toLspRange>; rangeLength: number; text: string }[] | null;
+  timer: number;
 };
 
 const TOKEN_TYPES = [
@@ -205,6 +207,7 @@ export class LspClient {
 
   request<T>(method: string, params: unknown, token?: CancellationToken, timeoutMs = REQUEST_TIMEOUT_MS): Promise<T> {
     if (this.closed) return Promise.reject(new LspRequestError("The language server is not running.", -32099));
+    this.flushChanges();
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
       const timer = window.setTimeout(() => {
@@ -221,6 +224,7 @@ export class LspClient {
         this.notify("$/cancelRequest", { id });
         reject(new LspRequestError(`${method} was cancelled`, -32800));
       });
+      this.flushChanges();
       this.post({ jsonrpc: "2.0", id, method, params });
     });
   }
@@ -366,6 +370,23 @@ export class LspClient {
     return [...this.documents.values()].map((document) => document.model);
   }
 
+  private flushChanges() {
+    for (const uri of this.documents.keys()) this.flushDocument(uri);
+  }
+
+  private flushDocument(uri: string) {
+    const document = this.documents.get(uri);
+    if (!document?.pending || document.pending.length === 0) return;
+    window.clearTimeout(document.timer);
+    document.timer = 0;
+    const contentChanges = document.pending;
+    document.pending = null;
+    this.notify("textDocument/didChange", {
+      textDocument: { uri, version: document.model.getVersionId() },
+      contentChanges,
+    });
+  }
+
   open(model: editor.ITextModel) {
     const uri = model.uri.toString();
     if (this.closed || this.documents.has(uri)) return;
@@ -373,13 +394,18 @@ export class LspClient {
       if (!this.sendsOpenClose()) return;
       const kind = this.syncKind();
       if (kind === 0) return;
-      const contentChanges =
-        kind === 2
-          ? event.changes.map((change) => ({ range: toLspRange(change.range), rangeLength: change.rangeLength, text: change.text }))
-          : [{ text: model.getValue() }];
-      this.notify("textDocument/didChange", { textDocument: { uri, version: model.getVersionId() }, contentChanges });
+      const document = this.documents.get(uri);
+      if (!document) return;
+      if (kind === 2) {
+        const changes = event.changes.map((change) => ({ range: toLspRange(change.range), rangeLength: change.rangeLength, text: change.text }));
+        document.pending = document.pending ? document.pending.concat(changes) : changes;
+      } else {
+        document.pending = [{ text: model.getValue() } as { range: ReturnType<typeof toLspRange>; rangeLength: number; text: string }];
+      }
+      window.clearTimeout(document.timer);
+      document.timer = window.setTimeout(() => this.flushDocument(uri), 80);
     });
-    this.documents.set(uri, { model, listener });
+    this.documents.set(uri, { model, listener, pending: null, timer: 0 });
     if (this.sendsOpenClose()) {
       this.notify("textDocument/didOpen", {
         textDocument: { uri, languageId: lspLanguageId(model), version: model.getVersionId(), text: model.getValue() },
@@ -391,7 +417,9 @@ export class LspClient {
     const uri = model.uri.toString();
     const document = this.documents.get(uri);
     if (!document) return;
+    window.clearTimeout(document.timer);
     document.listener.dispose();
+    this.flushDocument(uri);
     this.documents.delete(uri);
     if (this.sendsOpenClose()) this.notify("textDocument/didClose", { textDocument: { uri } });
   }

@@ -72,7 +72,7 @@ export function CodeEditor({ project, groupId, tab, focused, visible, repos, git
       }
       const editorSettings = useSettings.getState().editor;
       return {
-        smoothScrolling: editorSettings.smoothScrolling,
+        smoothScrolling: false,
         renderWhitespace: editorSettings.renderWhitespace,
         stickyScroll: { enabled: editorSettings.stickyScroll, maxLineCount: 4 },
         guides: {

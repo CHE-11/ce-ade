@@ -76,10 +76,11 @@ function useBootstrap() {
         await loadWorkspaceState();
         useLayout.getState().hydrate();
         const settings = await useSettings.getState().load();
-        useProjects.getState().hydrate(settings.projects ?? [], settings.projectGroups ?? []);
+        useProjects.getState().hydrate(settings.projects ?? [], settings.projectGroups);
       } catch (caught) {
-        if (!cancelled) setError(messageOf(caught));
-        useProjects.getState().hydrate([], []);
+        if (cancelled) return;
+        setError(messageOf(caught));
+        useProjects.getState().hydrate([], undefined);
       } finally {
         if (!cancelled) setReady(true);
       }

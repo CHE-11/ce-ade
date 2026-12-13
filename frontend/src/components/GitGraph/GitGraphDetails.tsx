@@ -78,6 +78,7 @@ export function GitGraphDetails({
     minWidth: 160,
     maxWidth: 560,
     maxFraction: 0.35,
+    paneId: "commit-files-panel",
   });
   const key = commit ? `${path}\n${commit.hash}` : "";
   const [loaded, setLoaded] = useState<LoadedDiff | null>(null);

@@ -131,7 +131,16 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
   const groupCount = useEditor((state) => state.groups.length);
   const agentChanged = useAgents((state) => state.changed);
   const agentTabs = useAgents(
-    useShallow((state) => ({ projectPath: state.project, activity: state.activity, states: state.states })),
+    useShallow((state) => {
+      let running = "";
+      for (const id of group.tabs) {
+        const item = tabs[id];
+        if (item?.kind !== "agent") continue;
+        const key = sessionKey(item.agent, item.session);
+        if (state.states[key]?.running) running += `${key}\n`;
+      }
+      return { projectPath: state.project, activity: state.activity, running };
+    }),
   );
   const unpinned = (ids: string[]) => ids.filter((id) => !tabs[id]?.pinned);
   const [menu, setMenu] = useState<{ tabId: string; x: number; y: number } | null>(null);
@@ -205,7 +214,7 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
           const pinned = Boolean(tab.pinned);
           const byAgent = tab.kind === "file" && Boolean(agentChanged[tab.path]);
           const status = tab.kind === "agent" && agentTabs.projectPath
-            ? chatStatus(agentTabs.activity[activityKey(agentTabs.projectPath, tab.agent, tab.session)], undefined, Boolean(agentTabs.states[sessionKey(tab.agent, tab.session)]?.running))
+            ? chatStatus(agentTabs.activity[activityKey(agentTabs.projectPath, tab.agent, tab.session)], undefined, agentTabs.running.includes(`${sessionKey(tab.agent, tab.session)}\n`))
             : null;
           return (
             <div

@@ -42,16 +42,19 @@ export function AiChatComposer({ sid, project, disabled }: Props) {
     }
     const recent = useEditor.getState().recent;
     let cancelled = false;
-    void mentionSearch(project, mention.query, "all", 12, recent).then((next) => {
-      if (!cancelled) {
-        setHits(next);
-        setActive(0);
-      }
-    }).catch(() => {
-      if (!cancelled) setHits([]);
-    });
+    const timer = window.setTimeout(() => {
+      void mentionSearch(project, mention.query, "all", 12, recent).then((next) => {
+        if (!cancelled) {
+          setHits(next);
+          setActive(0);
+        }
+      }).catch(() => {
+        if (!cancelled) setHits([]);
+      });
+    }, mention.query ? 40 : 0);
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
   }, [project, mention?.query, mention?.start]);
 

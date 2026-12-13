@@ -35,6 +35,7 @@ export function PullRequests({ path, refreshToken, busy, focusNumber, focusNonce
     minWidth: 280,
     maxWidth: 900,
     maxFraction: 0.6,
+    paneId: "pr-list-aside",
   });
   const [listState, setListState] = useState<PullRequestListState>("open");
   const [filter, setFilter] = useState<PullRequestFilter>("all");

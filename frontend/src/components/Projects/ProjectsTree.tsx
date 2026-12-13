@@ -38,7 +38,7 @@ import {
   XCircle,
   type LucideIcon,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent as ReactDragEvent, type MouseEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent as ReactDragEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import type { AgentProcessStatus, AgentSession } from "../../../../types/agents";
 import type { Project, ProjectGroup } from "../../../../types/git";
 import { activityKey, chatStatus, pollSessionStatuses, projectChatStatuses, rollupActivity, type AgentActivity, type AgentActivityKind } from "../../lib/agent-activity";
@@ -214,9 +214,6 @@ function HeaderButton({
   );
 }
 
-const PROJECT_DRAG = "application/x-ce-ade-project";
-const GROUP_DRAG = "application/x-ce-ade-group";
-
 function pointInTree(node: HTMLElement | null, position: { x: number; y: number }) {
   if (!node || node.getClientRects().length === 0) return false;
   const rect = node.getBoundingClientRect();
@@ -282,12 +279,18 @@ export function ProjectsTree({ onAddProject }: Props) {
   const [renamingGroup, setRenamingGroup] = useState<{ id: string; value: string } | null>(null);
   const [moveMenu, setMoveMenu] = useState(false);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
+  const [projectDrag, setProjectDrag] = useState<{ kind: "project" | "group"; id: string; label: string; x: number; y: number } | null>(null);
   const [stopping, setStopping] = useState<Record<string, boolean>>({});
   /** projectKey -> the folder exists on this computer. Unchecked keys stay out of the map. */
   const [onDisk, setOnDisk] = useState<Record<string, boolean>>({});
   const [missingPrompt, setMissingPrompt] = useState<Project | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
-  const dragItem = useRef<{ kind: "project" | "group"; id: string } | null>(null);
+  const projectDragApi = useRef({
+    hit: (_x: number, _y: number, _kind: "project" | "group", _id: string): string | null => null,
+    drop: (_kind: "project" | "group", _id: string, _target: string | null) => undefined as void,
+  });
+  const stopProjectDrag = useRef<(() => void) | null>(null);
+  const suppressProjectClick = useRef(false);
   const renamingGroupRef = useRef<{ id: string; value: string } | null>(null);
   const groupRenameArmed = useRef(false);
   /** Path key the user just collapsed while selecting it, so selection does not open it again. */
@@ -733,28 +736,124 @@ export function ProjectsTree({ onAddProject }: Props) {
     void useProjects.getState().moveToGroup(projectId, groupId).catch((caught) => notice(messageOf(caught)));
   };
 
-  const beginDrag = (event: ReactDragEvent, kind: "project" | "group", id: string) => {
+  const beginPointerDrag = (event: ReactPointerEvent, kind: "project" | "group", id: string, label: string) => {
+    if (event.button !== 0 || stopProjectDrag.current) return;
     const target = event.target;
-    if (target instanceof Element && target.closest("button, input, textarea")) {
-      event.preventDefault();
+    if (target instanceof Element && target.closest("button, input, textarea")) return;
+    if (!(event.currentTarget instanceof HTMLElement)) return;
+    const handle = event.currentTarget;
+    const pointerId = event.pointerId;
+    const originX = event.clientX;
+    const originY = event.clientY;
+    let moved = false;
+    let dropAt: string | null = null;
+
+    const stop = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      window.removeEventListener("keydown", onKey, true);
+      stopProjectDrag.current = null;
+      setProjectDrag(null);
+      setDropTarget(null);
+    };
+
+    const onMove = (pointer: PointerEvent) => {
+      if (pointer.pointerId !== pointerId) return;
+      if (!moved) {
+        if (Math.hypot(pointer.clientX - originX, pointer.clientY - originY) < 5) return;
+        moved = true;
+        try {
+          handle.setPointerCapture(pointerId);
+        } catch {
+          // The row can unmount if the tree refreshes mid-drag.
+        }
+      }
+      pointer.preventDefault();
+      const list = rootRef.current?.querySelector<HTMLElement>("#projects-list");
+      if (list) {
+        const rect = list.getBoundingClientRect();
+        if (pointer.clientY < rect.top + 18) list.scrollTop -= 8;
+        else if (pointer.clientY > rect.bottom - 18) list.scrollTop += 8;
+      }
+      dropAt = projectDragApi.current.hit(pointer.clientX, pointer.clientY, kind, id);
+      setDropTarget((current) => (current === dropAt ? current : dropAt));
+      setProjectDrag({ kind, id, label, x: pointer.clientX, y: pointer.clientY });
+    };
+
+    const onUp = (pointer: PointerEvent) => {
+      if (pointer.pointerId !== pointerId) return;
+      const targetAt = dropAt;
+      const didMove = moved;
+      stop();
+      if (!didMove) return;
+      suppressProjectClick.current = true;
+      window.setTimeout(() => {
+        suppressProjectClick.current = false;
+      }, 0);
+      if (pointer.type !== "pointercancel") projectDragApi.current.drop(kind, id, targetAt);
+    };
+
+    const onKey = (keyboard: KeyboardEvent) => {
+      if (keyboard.key !== "Escape") return;
+      keyboard.preventDefault();
+      keyboard.stopPropagation();
+      stop();
+    };
+
+    stopProjectDrag.current = stop;
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    window.addEventListener("keydown", onKey, true);
+  };
+
+  useEffect(() => () => stopProjectDrag.current?.(), []);
+
+  projectDragApi.current.hit = (x, y, kind, id) => {
+    const node = document.elementFromPoint(x, y);
+    if (!(node instanceof Element) || !rootRef.current?.contains(node)) return null;
+    if (kind === "group") {
+      const group = node.closest<HTMLElement>("[data-group-id]");
+      const groupId = group?.dataset.groupId;
+      if (groupId && groupId !== id) return `group:${groupId}`;
+      if (node.closest("#projects-list")) return "root";
+      return null;
+    }
+    const group = node.closest<HTMLElement>("[data-group-id]");
+    if (group?.dataset.groupId) return `group:${group.dataset.groupId}`;
+    if (node.closest("[data-project-root]")) return "root";
+    const row = node.closest<HTMLElement>("[data-project-id]");
+    const projectId = row?.dataset.projectId;
+    if (projectId === ALL_PROJECTS_ID) return "root";
+    if (projectId && projectId !== id) return `project:${projectId}`;
+    if (node.closest("#projects-list")) return "root";
+    return null;
+  };
+
+  projectDragApi.current.drop = (kind, id, target) => {
+    if (!target) return;
+    if (kind === "project") {
+      if (target === "root") {
+        moveProject(id, null);
+        return;
+      }
+      if (target.startsWith("group:")) {
+        moveProject(id, target.slice("group:".length));
+        return;
+      }
+      if (target.startsWith("project:")) {
+        const projectId = target.slice("project:".length);
+        moveProject(id, groupIdOf(useProjects.getState().groups, projectId));
+      }
       return;
     }
-    dragItem.current = { kind, id };
-    event.dataTransfer.setData(kind === "project" ? PROJECT_DRAG : GROUP_DRAG, id);
-    event.dataTransfer.effectAllowed = "move";
-  };
-
-  const endDrag = () => {
-    dragItem.current = null;
-    setDropTarget(null);
-  };
-
-  const takeDrag = (event: ReactDragEvent, target: string) => {
-    if (!dragItem.current) return false;
-    event.preventDefault();
-    event.stopPropagation();
-    setDropTarget((current) => (current === target ? current : target));
-    return true;
+    if (target.startsWith("group:")) {
+      const beforeId = target.slice("group:".length);
+      if (beforeId !== id) void useProjects.getState().moveGroup(id, beforeId).catch((caught) => notice(messageOf(caught)));
+      return;
+    }
+    if (target === "root") void useProjects.getState().moveGroup(id, null).catch((caught) => notice(messageOf(caught)));
   };
 
   const toggleFiles = (project: Project) => {
@@ -1523,7 +1622,12 @@ export function ProjectsTree({ onAddProject }: Props) {
         setDragOver(false);
       }}
       onDrop={onDomDrop}
-      onDragEnd={endDrag}
+      onClickCapture={(event) => {
+        if (!suppressProjectClick.current) return;
+        suppressProjectClick.current = false;
+        event.preventDefault();
+        event.stopPropagation();
+      }}
       onContextMenu={(event) => {
         const target = event.target;
         if (event.defaultPrevented || (target instanceof Element && target.closest("input, textarea"))) return;
@@ -1634,7 +1738,7 @@ export function ProjectsTree({ onAddProject }: Props) {
           </label>
         </div>
       ) : null}
-      <div id="projects-list" role="tree" aria-label="Projects" className="min-h-0 min-w-0 flex-1 overflow-auto pb-4">
+      <div id="projects-list" role="tree" aria-label="Projects" className={cn("min-h-0 min-w-0 flex-1 overflow-auto pb-4", dropTarget === "root" && "bg-amber-500/10")}>
         {ordered.length === 0 && groups.length === 0 ? (
           <p id="projects-empty" className="px-3 py-2 text-xs text-zinc-600">
             Add a folder, or drop one here. Groups organize those folders in the list and are not folders on disk.
@@ -1809,6 +1913,7 @@ export function ProjectsTree({ onAddProject }: Props) {
               <div id={domId("project-node", project.id)} key={project.id} role="none">
                 <div
                   id={domId("project-row", project.id)}
+                  data-project-id={project.id}
                   role="treeitem"
                   aria-expanded={open}
                   aria-selected={current}
@@ -1822,20 +1927,9 @@ export function ProjectsTree({ onAddProject }: Props) {
                     void openSavedProject(project.id);
                   }}
                   onContextMenu={(event) => showMenu(event, { kind: "project", project, x: event.clientX, y: event.clientY })}
-                  draggable={project.id !== ALL_PROJECTS_ID}
-                  onDragStart={(event) => beginDrag(event, "project", project.id)}
-                  onDragEnd={endDrag}
-                  onDragOver={(event) => {
-                    if (project.id === ALL_PROJECTS_ID || dragItem.current?.kind !== "project") return;
-                    takeDrag(event, `project:${project.id}`);
-                  }}
-                  onDrop={(event) => {
-                    const drag = dragItem.current;
-                    if (!drag || drag.kind !== "project" || drag.id === project.id || project.id === ALL_PROJECTS_ID) return;
-                    event.preventDefault();
-                    event.stopPropagation();
-                    endDrag();
-                    moveProject(drag.id, groupIdOf(groups, project.id));
+                  onPointerDown={(event) => {
+                    if (project.id === ALL_PROJECTS_ID) return;
+                    beginPointerDrag(event, "project", project.id, project.name || fileName(project.path));
                   }}
                   className={cn(
                     "group flex cursor-pointer items-center gap-1",
@@ -2104,22 +2198,9 @@ export function ProjectsTree({ onAddProject }: Props) {
                         role="treeitem"
                         aria-expanded={open}
                         title="Group. This organizes projects in the list and is not a folder."
-                        draggable={!editing}
-                        onDragStart={(event) => beginDrag(event, "group", group.id)}
-                        onDragEnd={endDrag}
-                        onDragOver={(event) => {
-                          const drag = dragItem.current;
-                          if (!drag || (drag.kind === "group" && drag.id === group.id)) return;
-                          takeDrag(event, groupKey);
-                        }}
-                        onDrop={(event) => {
-                          const drag = dragItem.current;
-                          if (!drag || (drag.kind === "group" && drag.id === group.id)) return;
-                          event.preventDefault();
-                          event.stopPropagation();
-                          endDrag();
-                          if (drag.kind === "project") moveProject(drag.id, group.id);
-                          else void useProjects.getState().moveGroup(drag.id, group.id).catch((caught) => notice(messageOf(caught)));
+                        onPointerDown={(event) => {
+                          if (editing) return;
+                          beginPointerDrag(event, "group", group.id, group.name);
                         }}
                         onClick={(event) => {
                           const target = event.target;
@@ -2193,17 +2274,6 @@ export function ProjectsTree({ onAddProject }: Props) {
                         <div
                           id={domId("project-group-projects", group.id)}
                           role="group"
-                          onDragOver={(event) => {
-                            if (dragItem.current?.kind === "project") takeDrag(event, groupKey);
-                          }}
-                          onDrop={(event) => {
-                            const drag = dragItem.current;
-                            if (drag?.kind !== "project") return;
-                            event.preventDefault();
-                            event.stopPropagation();
-                            endDrag();
-                            moveProject(drag.id, group.id);
-                          }}
                         >
                           {members.length === 0 ? (
                             <p id={domId("project-group-empty", group.id)} className="py-1 text-zinc-600" style={projectsNoteStyle(0)}>
@@ -2218,6 +2288,18 @@ export function ProjectsTree({ onAddProject }: Props) {
                   );
                 })}
                 {ungrouped.map((project) => renderProject(project, 0))}
+                {projectDrag?.kind === "project" && groupIdOf(groups, projectDrag.id) ? (
+                  <div
+                    id="projects-root-drop"
+                    data-project-root=""
+                    className={cn(
+                      "mx-2 mt-1 rounded border border-dashed px-2 py-1.5 text-xs",
+                      dropTarget === "root" ? "border-amber-400 bg-amber-500/15 text-amber-100" : "border-zinc-700 text-zinc-500",
+                    )}
+                  >
+                    Drop here to move out of the group
+                  </div>
+                ) : null}
               </>
             );
           })()
@@ -2232,6 +2314,15 @@ export function ProjectsTree({ onAddProject }: Props) {
           onView={patchView}
           onSingleOpen={toggleSingleOpen}
         />
+      ) : null}
+      {projectDrag ? (
+        <div
+          id="project-drag-ghost"
+          className="pointer-events-none fixed z-50 flex max-w-56 items-center rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs text-zinc-100 shadow-lg select-none"
+          style={{ left: projectDrag.x + 12, top: projectDrag.y + 12 }}
+        >
+          <span id="project-drag-ghost-label" className="truncate">{projectDrag.label}</span>
+        </div>
       ) : null}
       {openedMenu()}
       <ActionConfirmDialog

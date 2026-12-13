@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef } from "react";
+import { inputBusy } from "./input-gate";
 import { sessionKey, useAgents } from "./stores/agents";
 import { tabTitle, useEditor } from "./stores/editor";
 import { useLayout } from "./stores/layout";
@@ -73,6 +74,7 @@ type ConsoleLine = {
 type DevBridge = {
   lines: ConsoleLine[];
   latest: DevWorkspaceInput | null;
+  ui: ReturnType<typeof collectUi>;
   pending: number | null;
   pushing: boolean;
   queued: boolean;
@@ -88,6 +90,7 @@ function devBridge(): DevBridge {
     host.__ceGitDevFeedback = {
       lines: [],
       latest: null,
+      ui: [],
       pending: null,
       pushing: false,
       queued: false,
@@ -295,9 +298,10 @@ async function flush() {
             workbench: readDevWorkbench(),
           })
         : null,
-      ui: collectUi(),
+      ui: (inputBusy() || typingNow()) && bridge.ui.length > 0 ? bridge.ui : collectUi(),
       console: bridge.lines.map((line) => ({ ...line })),
     };
+    bridge.ui = snapshot.ui;
     await invoke("dev_feedback_push", { snapshot });
   } catch {
     // The command exists only while the debug build is running.
@@ -379,12 +383,20 @@ function workspaceSection(input: DevWorkspaceInput) {
   };
 }
 
+function typingNow() {
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement)) return false;
+  if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) return true;
+  return active.isContentEditable;
+}
+
 function collectUi() {
   const nodes: { id: string; tag: string; role: string | null; text: string; disabled: boolean }[] = [];
   for (const el of document.querySelectorAll<HTMLElement>("[id]")) {
     if (nodes.length >= UI_LIMIT) {
       break;
     }
+    if (el.id !== "root" && el.closest("[hidden], .hidden")) continue;
     if (!isVisible(el)) {
       continue;
     }

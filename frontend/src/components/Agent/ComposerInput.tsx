@@ -153,6 +153,14 @@ function itemLength(item: Flat) {
   return 1;
 }
 
+/** One DOM walk for text, caret, and whether the browser left the field clean. */
+function scanEditor(root: HTMLElement) {
+  const selection = window.getSelection();
+  const target = selection?.anchorNode && root.contains(selection.anchorNode) ? selection.anchorNode : null;
+  const scanned = scan(root, target, selection?.anchorOffset ?? 0);
+  return { text: scanned.text, caret: scanned.caret ?? scanned.text.length, clean: isClean(root) };
+}
+
 function isClean(root: HTMLElement) {
   if (isEmptyEditor(root)) return true;
   for (const node of root.childNodes) {
@@ -485,7 +493,8 @@ export const ComposerInput = forwardRef<ComposerInputHandle, Props>(function Com
     const editorEdit = fromEditor.current;
     queuedCaret.current = null;
     fromEditor.current = false;
-    const intact = root.dataset.painted === "1" && chipsHealthy(root) && isClean(root) && readText(root) === value;
+    const scanned = root.dataset.painted === "1" ? scanEditor(root) : null;
+    const intact = Boolean(scanned && scanned.clean && scanned.text === value && chipsHealthy(root));
     if (intact) {
       if (queued != null) placeCaretNow(root, queued);
       return;
@@ -503,7 +512,8 @@ export const ComposerInput = forwardRef<ComposerInputHandle, Props>(function Com
   useLayoutEffect(() => {
     const root = rootRef.current;
     if (!root || composing.current || root.dataset.painted !== "1") return;
-    if (readText(root) === valueRef.current && chipsHealthy(root)) return;
+    const scanned = scanEditor(root);
+    if (scanned.clean && scanned.text === valueRef.current && chipsHealthy(root)) return;
     const caret = document.activeElement === root ? caretRef.current : null;
     paintEditor(root, id, valueRef.current, caret, (chip) => removeRef.current(chip));
     root.dataset.painted = "1";
@@ -520,11 +530,11 @@ export const ComposerInput = forwardRef<ComposerInputHandle, Props>(function Com
   const commitDom = () => {
     const root = rootRef.current;
     if (!root || composing.current) return;
-    const raw = readText(root);
-    const tidied = tidyMentionDeletion(valueRef.current, raw);
-    const next = tidied?.text ?? raw;
-    const dirty = !isClean(root) || tidied != null;
-    const caret = tidied?.caret ?? caretOffset(root);
+    const scanned = scanEditor(root);
+    const tidied = tidyMentionDeletion(valueRef.current, scanned.text);
+    const next = tidied?.text ?? scanned.text;
+    const dirty = !scanned.clean || tidied != null;
+    const caret = tidied?.caret ?? scanned.caret;
     emit(next, caret, dirty);
   };
 

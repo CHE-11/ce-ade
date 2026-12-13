@@ -85,7 +85,7 @@ export function useGitUi(workspace: Workspace) {
             ? "push"
             : null;
 
-  return {
+  const next = {
     busy,
     createRepoOpen,
     setCreateRepoOpen,
@@ -131,6 +131,31 @@ export function useGitUi(workspace: Workspace) {
     syncRunning,
     syncActivity,
   };
+  return stabilizeUi(uiCache as { current: typeof next | null }, next);
+}
+
+const uiCache: { current: object | null } = { current: null };
+
+function stabilizeUi<T extends object>(cache: { current: T | null }, next: T): T {
+  const previous = cache.current;
+  if (previous) {
+    let same = true;
+    for (const key of Object.keys(next)) {
+      if (typeof next[key as keyof T] === "function") continue;
+      if (previous[key as keyof T] !== next[key as keyof T]) {
+        same = false;
+        break;
+      }
+    }
+    if (same) {
+      for (const key of Object.keys(next)) {
+        if (typeof next[key as keyof T] === "function") previous[key as keyof T] = next[key as keyof T];
+      }
+      return previous;
+    }
+  }
+  cache.current = next;
+  return next;
 }
 
 export type GitUi = ReturnType<typeof useGitUi>;

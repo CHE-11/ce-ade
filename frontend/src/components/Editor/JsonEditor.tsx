@@ -39,6 +39,7 @@ export function JsonEditor({ id, value, placeholder, disabled = false, height = 
       glyphMargin: false,
       lineDecorationsWidth: scaleByZoom(6),
       scrollBeyondLastLine: false,
+      smoothScrolling: false,
       renderLineHighlight: "none",
       overviewRulerLanes: 0,
       fontFamily: DEFAULT_EDITOR_FONT,

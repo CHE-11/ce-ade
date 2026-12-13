@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useDeferredValue, useEffect, useRef } from "react";
 import { AgentMarkdown } from "../Agent/AgentMarkdown";
 import { useAiChat } from "@/lib/stores/ai-chat";
 
@@ -10,12 +10,13 @@ type Props = {
 export function AiChatTranscript({ sid, project }: Props) {
   const conversation = useAiChat((state) => state.conversation);
   const streaming = useAiChat((state) => state.streaming);
+  const shownStreaming = useDeferredValue(streaming);
   const error = useAiChat((state) => state.error);
   const endRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ block: "end" });
-  }, [conversation?.messages.length, streaming, error]);
+  }, [conversation?.messages.length, shownStreaming, error]);
 
   const messages = conversation?.messages ?? [];
 
@@ -51,7 +52,7 @@ export function AiChatTranscript({ sid, project }: Props) {
         {streaming ? (
           <article id={sid("ai-chat-streaming")} className="px-0.5">
             <p id={sid("ai-chat-streaming-role")} className="mb-1 text-[10px] font-semibold tracking-wide text-zinc-500 uppercase">AI Chat</p>
-            <AgentMarkdown id={sid("ai-chat-streaming-body")} source={streaming} project={project} />
+            <AgentMarkdown id={sid("ai-chat-streaming-body")} source={shownStreaming} project={project} />
           </article>
         ) : null}
         {error ? <p id={sid("ai-chat-transcript-error")} className="text-xs text-red-300" role="alert">{error}</p> : null}

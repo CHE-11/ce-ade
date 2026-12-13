@@ -401,15 +401,15 @@ export const useTasks = create<TasksStore>((set, get) => ({
   },
   appendLogs: (entries) => {
     if (entries.length === 0) return;
-    set((state) => {
-      const logs = { ...state.logs };
-      for (const entry of entries) {
-        const key = taskRunKey(entry.project, entry.name);
-        const next = [...(logs[key] ?? []), entry.line];
-        logs[key] = next.length > LOG_LIMIT ? next.slice(next.length - LOG_LIMIT) : next;
-      }
-      return { logs };
-    });
+    // The terminal paints live output. Keep the capped line buffer without a React update.
+    const logs = get().logs;
+    for (const entry of entries) {
+      const key = taskRunKey(entry.project, entry.name);
+      const current = logs[key] ?? [];
+      current.push(entry.line);
+      if (current.length > LOG_LIMIT) current.splice(0, current.length - LOG_LIMIT);
+      logs[key] = current;
+    }
   },
   applyStatus: (event) => {
     const key = taskRunKey(event.project, event.name);

@@ -71,7 +71,7 @@ export const SidePanel = memo(function SidePanel({ side, project, projectName, a
       ) : null}
       {project && order.includes("tasks") ? (
         <div id={side === "left" ? "side-view-tasks" : "side-view-tasks-right"} className={cn("min-h-0 flex-1 flex-col", view === "tasks" ? "flex" : "hidden")}>
-          {allProjects ? <ProjectRequired feature="Tasks" /> : <TasksPanel project={project} />}
+          {allProjects ? <ProjectRequired feature="Tasks" /> : <TasksPanel project={project} visible={view === "tasks"} />}
         </div>
       ) : null}
       {order.includes("skills") ? (

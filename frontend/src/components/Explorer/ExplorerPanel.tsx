@@ -21,7 +21,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import type { DirEntry } from "../../../../types/git";
 import type { FsChanged, IndexStatus } from "../../../../types/workbench";
 import { attachToAgent } from "../../lib/agent-context";
@@ -233,7 +233,8 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
   }, [workspace.activePath, project, diffStamp]);
   changedFoldersRef.current = gitMarks.folders;
 
-  const searchNeedle = searchOpen ? searchQuery.trim() : "";
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+  const searchNeedle = searchOpen ? deferredSearchQuery.trim() : "";
   const searching = searchNeedle.length > 0;
   const searchItems = useMemo(() => {
     if (!searchOpen) return [] as ExplorerSearchItem[];
@@ -663,7 +664,7 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
             shownDrop === path && "bg-sky-500/20",
           )}
           style={explorerRowStyle(depth)}
-          title={path}
+          title={fileName(path) === path ? undefined : path}
         >
           {showPath ? null : (
             <span id={domId("explorer-chevron", path)} className="flex w-3.5 shrink-0 items-center justify-center text-zinc-500">
@@ -687,7 +688,7 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
                 {entry.name}
               </span>
               {directory ? (
-                <span id={domId("explorer-dir", path)} dir="rtl" className="min-w-0 flex-1 truncate text-left text-[0.9em] text-zinc-500" title={directory}>
+                <span id={domId("explorer-dir", path)} dir="rtl" className="min-w-0 flex-1 truncate text-left text-[0.9em] text-zinc-500">
                   {`\u202D${directory}\u202C`}
                 </span>
               ) : (

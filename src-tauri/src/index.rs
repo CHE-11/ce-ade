@@ -55,6 +55,11 @@ struct ProjectIndex {
     /// Parent directories of `files`, filled on the first folder mention.
     folders: Vec<String>,
     folders_ready: bool,
+    /// Files and folders the agent is allowed to see, rebuilt when the index or ignore rules change.
+    allowed_files: Vec<String>,
+    allowed_folders: Vec<String>,
+    allowed_ready: bool,
+    allowed_stamp: Option<(std::time::SystemTime, u64)>,
     ready: bool,
     truncated: bool,
     generation: u64,
@@ -406,6 +411,38 @@ pub fn apply_changes(project: &Path, relatives: &[String]) -> bool {
 fn invalidate_folders(entry: &mut ProjectIndex) {
     entry.folders.clear();
     entry.folders_ready = false;
+    entry.allowed_ready = false;
+}
+
+fn ignore_stamp(project: &Path) -> Option<(std::time::SystemTime, u64)> {
+    let path = project.join(".ce-ade").join(".agentignore");
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    Some((meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH), meta.len()))
+}
+
+fn ensure_allowed(project: &Path, entry: &mut ProjectIndex) {
+    ensure_folders(entry);
+    let stamp = ignore_stamp(project);
+    if entry.allowed_ready && entry.allowed_stamp == stamp {
+        return;
+    }
+    entry.allowed_files = entry
+        .files
+        .iter()
+        .filter(|path| !crate::agent_ignore::is_blocked(project, path, false))
+        .cloned()
+        .collect();
+    entry.allowed_folders = entry
+        .folders
+        .iter()
+        .filter(|path| !crate::agent_ignore::is_blocked(project, path, true))
+        .cloned()
+        .collect();
+    entry.allowed_stamp = stamp;
+    entry.allowed_ready = true;
 }
 
 fn ensure_folders(entry: &mut ProjectIndex) {
@@ -610,20 +647,8 @@ pub fn mention_search(
     let Some(entry) = map.get_mut(&key) else {
         return Vec::new();
     };
-    ensure_folders(entry);
-    let files: Vec<String> = entry
-        .files
-        .iter()
-        .filter(|path| !crate::agent_ignore::is_blocked(project, path, false))
-        .cloned()
-        .collect();
-    let folders: Vec<String> = entry
-        .folders
-        .iter()
-        .filter(|path| !crate::agent_ignore::is_blocked(project, path, true))
-        .cloned()
-        .collect();
-    mention_hits(&files, &folders, query, kind, limit, recent)
+    ensure_allowed(project, entry);
+    mention_hits(&entry.allowed_files, &entry.allowed_folders, query, kind, limit, recent)
 }
 
 struct Ranked<'a> {

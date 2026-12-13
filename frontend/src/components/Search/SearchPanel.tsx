@@ -1,6 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { CaseSensitive, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Ellipsis, List, ListTree, Loader2, Regex, Replace, ReplaceAll, TextSearch, WholeWord, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from "react";
 import type { Project } from "../../../../types/git";
 import type { SearchBatch, SearchHit, SearchOptions, SearchSummary } from "../../../../types/workbench";
 import { cn } from "../../lib/cn";
@@ -341,6 +341,21 @@ export function SearchPanel({ project, projects, seed, active, instance }: Props
     }
     useEditor.getState().openFile(file.path, location);
   };
+  const openHitRef = useRef(openHit);
+  openHitRef.current = openHit;
+  const replaceRef = useRef(replacePaths);
+  replaceRef.current = replacePaths;
+  const toggleResult = useCallback((key: string) => setCollapsed((current) => ({ ...current, [key]: !current[key] })), []);
+  const dismissResult = useCallback((key: string) => setDismissed((current) => ({ ...current, [key]: true })), []);
+  const dismissResults = useCallback((keys: string[]) => {
+    setDismissed((current) => {
+      const next = { ...current };
+      for (const key of keys) next[key] = true;
+      return next;
+    });
+  }, []);
+  const openResult = useCallback((file: FileHits, hit: SearchHit, preview: boolean) => openHitRef.current(file, hit, preview), []);
+  const replaceResults = useCallback((targets: { project: string; path: string }[]) => void replaceRef.current(targets), []);
 
   const toggle = (key: "regex" | "caseSensitive" | "wholeWord") => setOptions((current) => ({ ...current, [key]: !current[key] }));
 
@@ -520,45 +535,81 @@ export function SearchPanel({ project, projects, seed, active, instance }: Props
           ) : null}
         </div>
       ) : null}
-      <div id="search-results" role="tree" aria-label="Search results" className="min-h-0 flex-1 overflow-auto pb-4">
-        {sections.map((section) => (
-          <div id={section.name ? domId("search-project", section.project) : "search-results-root"} key={section.project || "root"} role="group">
-            {section.name ? (
-              <div id={domId("search-project-row", section.project)} className="flex text-zinc-300" style={searchRowStyle(SEARCH_PAD)}>
-                <span id={domId("search-project-name", section.project)} className="min-w-0 flex-1 truncate font-medium">
-                  {section.name}
-                </span>
-                <CountBadge id={domId("search-project-count", section.project)} count={section.nodes.reduce((total, node) => total + node.count, 0)} />
-              </div>
-            ) : null}
-            <SearchBranch
-              nodes={section.nodes}
-              depth={0}
-              base={section.name ? SEARCH_FILE_INDENT : SEARCH_PAD}
-              showPath={!asTree}
-              collapsed={collapsed}
-              showReplace={showReplace}
-              replacement={replacement}
-              detailed={showContext}
-              onToggleFile={(key) => setCollapsed((current) => ({ ...current, [key]: !current[key] }))}
-              onToggleFolder={(key) => setCollapsed((current) => ({ ...current, [key]: !current[key] }))}
-              onDismissFile={(key) => setDismissed((current) => ({ ...current, [key]: true }))}
-              onDismissFiles={(keys) =>
-                setDismissed((current) => {
-                  const next = { ...current };
-                  for (const key of keys) next[key] = true;
-                  return next;
-                })
-              }
-              onReplaceFiles={(targets) => void replacePaths(targets)}
-              onOpen={openHit}
-            />
-          </div>
-        ))}
-      </div>
+      <SearchResults
+        sections={sections}
+        asTree={asTree}
+        collapsed={collapsed}
+        showReplace={showReplace}
+        replacement={replacement}
+        detailed={showContext}
+        onToggle={toggleResult}
+        onDismissFile={dismissResult}
+        onDismissFiles={dismissResults}
+        onReplaceFiles={replaceResults}
+        onOpen={openResult}
+      />
     </div>
   );
 }
+
+const SearchResults = memo(function SearchResults({
+  sections,
+  asTree,
+  collapsed,
+  showReplace,
+  replacement,
+  detailed,
+  onToggle,
+  onDismissFile,
+  onDismissFiles,
+  onReplaceFiles,
+  onOpen,
+}: {
+  sections: { project: string; name: string; nodes: SearchTreeNode<FileHits>[] }[];
+  asTree: boolean;
+  collapsed: Record<string, boolean>;
+  showReplace: boolean;
+  replacement: string;
+  detailed: boolean;
+  onToggle: (key: string) => void;
+  onDismissFile: (key: string) => void;
+  onDismissFiles: (keys: string[]) => void;
+  onReplaceFiles: (targets: { project: string; path: string }[]) => void;
+  onOpen: (file: FileHits, hit: SearchHit, preview: boolean) => void;
+}) {
+  return (
+    <div id="search-results" role="tree" aria-label="Search results" className="min-h-0 flex-1 overflow-auto pb-4">
+      {sections.map((section) => (
+        <div id={section.name ? domId("search-project", section.project) : "search-results-root"} key={section.project || "root"} role="group">
+          {section.name ? (
+            <div id={domId("search-project-row", section.project)} className="flex text-zinc-300" style={searchRowStyle(SEARCH_PAD)}>
+              <span id={domId("search-project-name", section.project)} className="min-w-0 flex-1 truncate font-medium">
+                {section.name}
+              </span>
+              <CountBadge id={domId("search-project-count", section.project)} count={section.nodes.reduce((total, node) => total + node.count, 0)} />
+            </div>
+          ) : null}
+          <SearchBranch
+            nodes={section.nodes}
+            depth={0}
+            base={section.name ? SEARCH_FILE_INDENT : SEARCH_PAD}
+            showPath={!asTree}
+            collapsed={collapsed}
+            showReplace={showReplace}
+            replacement={replacement}
+            detailed={detailed}
+            onToggleFile={onToggle}
+            onToggleFolder={onToggle}
+            onDismissFile={onDismissFile}
+            onDismissFiles={onDismissFiles}
+            onReplaceFiles={onReplaceFiles}
+            onOpen={onOpen}
+          />
+        </div>
+      ))}
+    </div>
+  );
+});
 
 function SearchBranch({
   nodes,
@@ -677,7 +728,6 @@ function SearchFolder({
         onClick={() => onToggleFolder(node.key)}
         className="group flex cursor-pointer select-none hover:bg-zinc-800/60"
         style={searchRowStyle(levelIndent(base, depth))}
-        title={node.path}
       >
         {open ? (
           <ChevronDown id={domId("search-folder-chevron", node.key)} size={12} className="shrink-0 text-zinc-500" style={searchIconStyle} />
@@ -791,7 +841,6 @@ function SearchFile({
         onClick={onToggle}
         className="group flex cursor-pointer select-none hover:bg-zinc-800/60"
         style={searchRowStyle(indent)}
-        title={path}
       >
         {collapsed ? (
           <ChevronRight id={domId("search-file-chevron", file.key)} size={12} className="shrink-0 text-zinc-500" style={searchIconStyle} />
@@ -810,7 +859,6 @@ function SearchFile({
             onDragStart={dragFolder}
             onDragEnd={() => endPathDrag()}
             className="min-w-0 flex-1 truncate text-left text-[0.9em] text-zinc-500"
-            title={directory}
           >
             {`\u202D${directory}\u202C`}
           </span>

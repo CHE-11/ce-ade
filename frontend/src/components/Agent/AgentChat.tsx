@@ -150,8 +150,6 @@ export function AgentChat({ project, agent, sessionName, focusNonce, scope = "",
   const sid = (id: string) => (scope ? `${scope}-${id}` : id);
   const runtime = useAgents((state) => state.runtime);
   const sessions = useAgents((state) => state.sessions);
-  const states = useAgents((state) => state.states);
-  const logs = useAgents((state) => state.logs);
   const session = useAgents((state) => state.states[sessionKey(agent, sessionName)] ?? null);
   const changedCount = Object.keys(session?.changed ?? {}).length;
   const activeAgent = useAgents((state) => state.active.agent);
@@ -179,10 +177,10 @@ export function AgentChat({ project, agent, sessionName, focusNonce, scope = "",
     ...new Set([
       "main",
       ...(activeAgent === agent ? sessions.map((item) => item.name) : []),
-      ...Object.values(states).filter((item) => item.agent === agent).map((item) => item.name),
+      ...Object.values(useAgents.getState().states).filter((item) => item.agent === agent).map((item) => item.name),
     ]),
   ];
-  const runningNames = new Set(Object.values(states).filter((item) => item.agent === agent && item.running).map((item) => item.name));
+  const runningNames = new Set(Object.values(useAgents.getState().states).filter((item) => item.agent === agent && item.running).map((item) => item.name));
   const titleOf = (name: string) => {
     if (activeAgent !== agent) return undefined;
     const session = sessions.find((item) => item.name === name);
@@ -362,7 +360,6 @@ export function AgentChat({ project, agent, sessionName, focusNonce, scope = "",
             scope={scope}
             project={project}
             session={session}
-            logs={logs}
             changedCount={changedCount}
             focusNonce={focusNonce}
             runtimeReady={Boolean(runtime?.ready)}
@@ -546,7 +543,7 @@ export function AgentChat({ project, agent, sessionName, focusNonce, scope = "",
             icon={<Trash2 />}
             label={`Close "${sessionName}"`}
             danger
-            disabled={!sessions.some((item) => item.name === sessionName) || Boolean(states[sessionKey(agent, sessionName)]?.running)}
+            disabled={!sessions.some((item) => item.name === sessionName) || Boolean(session?.running)}
             onClick={() => {
               setMenu(null);
               void useAgents.getState().closeSession(agent, sessionName).then(() => {
@@ -584,7 +581,6 @@ function ChatBody({
   scope,
   project,
   session,
-  logs,
   changedCount,
   focusNonce,
   runtimeReady,
@@ -595,7 +591,6 @@ function ChatBody({
   scope: string;
   project: string;
   session: SessionState | null;
-  logs: ReturnType<typeof useAgents.getState>["logs"];
   changedCount: number;
   focusNonce: number;
   runtimeReady: boolean;
@@ -616,6 +611,7 @@ function ChatBody({
   // Streamed output renders at low priority so keystrokes in the composer are never queued behind the transcript.
   const deferredSession = useDeferredValue(session);
   const transcriptSession = deferredSession?.key === session?.key ? deferredSession : session;
+  const logs = useAgents((state) => state.logs);
   const transcriptLogs = useDeferredValue(logs);
   const retryRef = useRef(onRetry);
   const openDiffRef = useRef(onOpenDiff);

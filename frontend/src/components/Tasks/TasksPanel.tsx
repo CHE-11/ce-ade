@@ -38,6 +38,8 @@ async function tasksStamp(project: string) {
 
 type Props = {
   project: string;
+  /** False while another tool on this side is showing. */
+  visible?: boolean;
 };
 
 function taskSlugs(names: string[]) {
@@ -304,7 +306,7 @@ function HeaderButton({ id, label, onClick, children }: { id: string; label: str
   );
 }
 
-export function TasksPanel({ project }: Props) {
+export function TasksPanel({ project, visible = true }: Props) {
   const key = projectKey(project);
   const ade = useTasks((state) => state.loaded[key]);
   const runs = useTasks((state) => state.runs);
@@ -340,7 +342,7 @@ export function TasksPanel({ project }: Props) {
     let busy = false;
 
     const check = async () => {
-      if (cancelled || busy || document.hidden) return;
+      if (cancelled || busy || document.hidden || !visible) return;
       busy = true;
       try {
         const next = await tasksStamp(project);
@@ -373,7 +375,7 @@ export function TasksPanel({ project }: Props) {
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("focus", onVisible);
     };
-  }, [project]);
+  }, [project, visible]);
 
   const openAdeFile = async (path: string, text: string, exists: boolean) => {
     setError(null);

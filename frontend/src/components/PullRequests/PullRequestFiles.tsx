@@ -32,6 +32,7 @@ export function PullRequestFiles({ files, truncated }: PullRequestFilesProps) {
     minWidth: 180,
     maxWidth: 700,
     maxFraction: 0.5,
+    paneId: "pr-files-pane",
   });
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [query, setQuery] = useState("");

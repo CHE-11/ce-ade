@@ -6,6 +6,8 @@ export type ResizableWidthOptions = {
   minWidth: number;
   maxWidth: number;
   maxFraction: number;
+  /** Element whose width is painted during a drag. React state updates when the drag ends. */
+  paneId?: string;
 };
 
 export type ResizableWidth = {
@@ -100,13 +102,16 @@ export function useResizableWidth(options: ResizableWidthOptions): ResizableWidt
     const next = clampFor(optionsRef.current, dragStart.current.width + event.clientX - dragStart.current.x);
     if (Math.abs(event.clientX - dragStart.current.x) > 2) moved.current = true;
     widthRef.current = next;
-    setWidth(next);
+    const pane = optionsRef.current.paneId ? document.getElementById(optionsRef.current.paneId) : null;
+    if (pane) pane.style.width = `${next}px`;
+    else setWidth(next);
   }
 
   function finishDrag() {
     if (!dragStart.current) return;
     dragStart.current = null;
     setDragging(false);
+    setWidth(clampFor(optionsRef.current, widthRef.current));
     store(optionsRef.current.storageKey, clampFor(optionsRef.current, widthRef.current));
   }
 

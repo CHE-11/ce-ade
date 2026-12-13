@@ -1741,7 +1741,9 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
     if (!activePath) {
       return;
     }
-    const message = joinCommit(commitMessage, commitDescription);
+    const draft = commitDraftRef.current;
+    const sameDraft = draft.path !== null && pathEquals(draft.path, activePath);
+    const message = joinCommit(sameDraft ? draft.message : commitMessage, sameDraft ? draft.description : commitDescription);
     if (!message) {
       setError("Enter a commit message.");
       return;
@@ -1769,7 +1771,9 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
     if (!repo) {
       return;
     }
-    const message = joinCommit(commitMessage, commitDescription);
+    const draft = commitDraftRef.current;
+    const sameDraft = draft.path !== null && pathEquals(draft.path, repo);
+    const message = joinCommit(sameDraft ? draft.message : commitMessage, sameDraft ? draft.description : commitDescription);
     if (!message) {
       setError("Enter a commit message.");
       return;
@@ -2009,7 +2013,7 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
 
   const activeStatus = activePath ? (statuses[activePath] ?? null) : null;
 
-  return {
+  const next = {
     rootPaths,
     toolbarLabels,
     treeStyle,
@@ -2032,11 +2036,8 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
       const sameDraft = path !== null && commitDraftRef.current.path !== null && pathEquals(commitDraftRef.current.path, path);
       const description = sameDraft ? commitDraftRef.current.description : path ? (readSaved(path)?.description ?? "") : "";
       commitDraftRef.current = { path, message, description };
-      setCommitMessage(message);
-      if (!path) {
-        return;
-      }
-      writeSaved(path, message, description);
+      if (path) writeSaved(path, message, description);
+      setCommitMessage((current) => (current === message ? current : message));
     },
     commitDescription,
     setCommitDescription: (description: string) => {
@@ -2047,11 +2048,8 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
       const sameDraft = path !== null && commitDraftRef.current.path !== null && pathEquals(commitDraftRef.current.path, path);
       const message = sameDraft ? commitDraftRef.current.message : path ? (readSaved(path)?.message ?? "") : "";
       commitDraftRef.current = { path, message, description };
-      setCommitDescription(description);
-      if (!path) {
-        return;
-      }
-      writeSaved(path, message, description);
+      if (path) writeSaved(path, message, description);
+      setCommitDescription((current) => (current === description ? current : description));
     },
     commitPrompts,
     selectedPrompt,
@@ -2203,4 +2201,30 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
       );
     },
   };
+  return stabilizeWorkspace(workspaceCache as { current: typeof next | null }, next);
+}
+
+const workspaceCache: { current: object | null } = { current: null };
+
+/** Keeps the workspace object identity when only freshly created callbacks changed. */
+function stabilizeWorkspace<T extends object>(cache: { current: T | null }, next: T): T {
+  const previous = cache.current;
+  if (previous) {
+    let same = true;
+    for (const key of Object.keys(next)) {
+      if (typeof next[key as keyof T] === "function") continue;
+      if (previous[key as keyof T] !== next[key as keyof T]) {
+        same = false;
+        break;
+      }
+    }
+    if (same) {
+      for (const key of Object.keys(next)) {
+        if (typeof next[key as keyof T] === "function") previous[key as keyof T] = next[key as keyof T];
+      }
+      return previous;
+    }
+  }
+  cache.current = next;
+  return next;
 }

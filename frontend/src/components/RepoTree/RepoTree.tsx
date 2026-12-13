@@ -390,13 +390,18 @@ export function RepoTree({
     const next = clampWidth(dragStart.current.width + event.clientX - dragStart.current.x);
     if (Math.abs(event.clientX - dragStart.current.x) > 2) moved.current = true;
     widthRef.current = next;
-    setWidth(next);
+    const panel = document.getElementById("repo-tree-panel");
+    if (panel) {
+      panel.style.width = `${next}px`;
+      panel.style.minWidth = `${next}px`;
+    } else setWidth(next);
   }
 
   function finishDrag() {
     if (!dragStart.current) return;
     dragStart.current = null;
     setDragging(false);
+    setWidth(clampWidth(widthRef.current));
     storeWidth(clampWidth(widthRef.current));
   }
 

@@ -326,13 +326,16 @@ export function ChangedFiles({
     const next = clampWidth(dragStart.current.width + event.clientX - dragStart.current.x);
     if (Math.abs(event.clientX - dragStart.current.x) > 2) moved.current = true;
     widthRef.current = next;
-    setWidth(next);
+    const panel = document.getElementById("changed-files-panel");
+    if (panel) panel.style.width = `${next}px`;
+    else setWidth(next);
   }
 
   function finishDrag() {
     if (!dragStart.current) return;
     dragStart.current = null;
     setDragging(false);
+    setWidth(clampWidth(widthRef.current));
     storeWidth(clampWidth(widthRef.current));
   }
 
@@ -508,7 +511,6 @@ export function ChangedFiles({
                   <span
                     id={domId("changed-file-path", key)}
                     className="flex min-w-0 flex-1"
-                    title={file.path}
                   >
                     {fileDir(file.path) ? (
                       <span id={domId("changed-file-dir", key)} className="truncate text-zinc-500">

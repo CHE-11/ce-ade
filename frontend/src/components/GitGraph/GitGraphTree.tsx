@@ -89,10 +89,22 @@ export function GitGraphTree({
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(0);
   const [hoveredHash, setHoveredHash] = useState<string | null>(null);
+  const hoverFrame = useRef(0);
+  const spineCache = useRef(new Map<string, Set<string>>());
   const trackHeight = rows.length * GRAPH_ROW_HEIGHT;
   const start = Math.max(0, Math.floor(scrollTop / GRAPH_ROW_HEIGHT) - OVERSCAN);
   const end = Math.min(rows.length, Math.ceil((scrollTop + viewportHeight) / GRAPH_ROW_HEIGHT) + OVERSCAN);
-  const spine = useMemo(() => (hoveredHash ? commitSpine(rows, hoveredHash) : null), [rows, hoveredHash]);
+  useEffect(() => {
+    spineCache.current.clear();
+  }, [rows]);
+  const spine = useMemo(() => {
+    if (!hoveredHash) return null;
+    const cached = spineCache.current.get(hoveredHash);
+    if (cached) return cached;
+    const next = commitSpine(rows, hoveredHash);
+    spineCache.current.set(hoveredHash, next);
+    return next;
+  }, [rows, hoveredHash]);
   const visibleEdges = useMemo(() => edges.filter((edge) => edgeIntersects(edge, start, end, rows.length)), [edges, start, end, rows.length]);
   const showList = Boolean(path && graph && graph.commits.length > 0);
 
@@ -185,7 +197,16 @@ export function GitGraphTree({
           No commits match.
         </p>
       ) : null}
-      <div id="git-graph-scroll" ref={scrollRef} className="min-h-0 flex-1 overflow-auto" onScroll={onScroll}>
+      <div
+        id="git-graph-scroll"
+        ref={scrollRef}
+        className="min-h-0 flex-1 overflow-auto"
+        onScroll={onScroll}
+        onMouseLeave={() => {
+          window.cancelAnimationFrame(hoverFrame.current);
+          setHoveredHash(null);
+        }}
+      >
         {!path ? (
           <p id="git-graph-unselected" className="px-3 py-6 text-sm text-zinc-500">
             Select a repository to see its history.
@@ -221,14 +242,16 @@ export function GitGraphTree({
                     matched && !pressed && !dropped && "bg-sky-950/40",
                   )}
                   style={{ top: index * GRAPH_ROW_HEIGHT, height: GRAPH_ROW_HEIGHT }}
-                  onMouseEnter={() => setHoveredHash(hash)}
-                  onMouseLeave={() => setHoveredHash((current) => (current === hash ? null : current))}
+                  onMouseEnter={() => {
+                    window.cancelAnimationFrame(hoverFrame.current);
+                    hoverFrame.current = window.requestAnimationFrame(() => setHoveredHash(hash));
+                  }}
                 >
                   <button
                     id={`git-graph-row-${hash}`}
                     type="button"
                     aria-pressed={pressed}
-                    title={dropped ? `${commit.subject}\nRemoved from the branch if you go back` : commit.subject}
+                    title={dropped ? `${commit.subject}\nRemoved from the branch if you go back` : undefined}
                     onClick={() => onSelect(hash)}
                     onContextMenu={(event) => {
                       event.preventDefault();

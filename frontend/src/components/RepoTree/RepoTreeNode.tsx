@@ -184,7 +184,6 @@ export function RepoTreeNode({
             depth === 0 && canToggle && "cursor-pointer",
           )}
           style={tintFont ? { color: "var(--tree-folder)" } : undefined}
-          title={node.path}
           onClick={depth === 0 ? onRootLabelClick : undefined}
         >
           {node.name}

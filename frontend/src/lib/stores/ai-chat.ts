@@ -98,12 +98,34 @@ export function startAiChatPump() {
   };
 }
 
+let pendingDelta = "";
+let pendingTurn: string | null = null;
+let deltaFrame = 0;
+
+function flushDelta() {
+  deltaFrame = 0;
+  if (!pendingDelta) return;
+  const text = pendingDelta;
+  const turnId = pendingTurn;
+  pendingDelta = "";
+  pendingTurn = null;
+  const state = useAiChat.getState();
+  if (turnId && state.turnId && state.turnId !== turnId) return;
+  useAiChat.setState({ streaming: state.streaming + text, turnId: turnId ?? state.turnId });
+}
+
 function applyEvent(event: AiChatEvent) {
   const state = useAiChat.getState();
   if (state.turnId && event.turnId !== state.turnId) return;
   if (event.kind === "delta") {
-    useAiChat.setState({ streaming: state.streaming + event.text, turnId: event.turnId });
+    pendingDelta += event.text;
+    pendingTurn = event.turnId;
+    if (!deltaFrame) deltaFrame = window.requestAnimationFrame(flushDelta);
     return;
+  }
+  if (deltaFrame) {
+    window.cancelAnimationFrame(deltaFrame);
+    flushDelta();
   }
   const title = state.conversation?.title ?? "AI Chat";
   const watching = state.visible && aiChatIsShowing();

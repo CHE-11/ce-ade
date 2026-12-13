@@ -2,9 +2,11 @@ import { create } from "zustand";
 import type { Project, ProjectGroup } from "../../../../types/git";
 import { patchAppSettings } from "../git-client";
 import { fileName, newId, relativeTo, sameProject } from "../paths";
-import { readState, writeState } from "../workspace-state";
+import { flushWorkspaceState, readState, writeState } from "../workspace-state";
 
 const ACTIVE_KEY = "activeProject";
+/** Same list as `projectGroups` in ce-ade.json. Restored when that file has none. */
+const GROUPS_KEY = "projectGroups";
 export const ALL_PROJECTS_ID = "all-projects";
 
 type ProjectsStore = {
@@ -14,7 +16,7 @@ type ProjectsStore = {
   activeId: string | null;
   allProjectsPath: string | null;
   loaded: boolean;
-  /** Takes the saved list and restores the last active project. */
+  /** Takes the saved list and restores the last active project and its groups. */
   hydrate: (projects: Project[], groups?: ProjectGroup[]) => void;
   add: (path: string) => Promise<Project>;
   /** Adds `path` to the list when it is missing, without changing the open project. */
@@ -39,17 +41,43 @@ type ProjectsStore = {
 
 const MAX_GROUP_NAME = 120;
 
-function persistProjects() {
-  const { projects, groups } = useProjects.getState();
-  return patchAppSettings({ projects, projectGroups: groups });
+function rememberGroups(groups: readonly ProjectGroup[]) {
+  writeState(GROUPS_KEY, groups);
 }
 
-function persistGroups() {
-  return patchAppSettings({ projectGroups: useProjects.getState().groups });
+function readSavedGroups(): ProjectGroup[] {
+  const saved = readState<unknown>(GROUPS_KEY, []);
+  if (!Array.isArray(saved)) return [];
+  const groups: ProjectGroup[] = [];
+  for (const item of saved) {
+    if (!item || typeof item !== "object") continue;
+    const group = item as Partial<ProjectGroup>;
+    if (typeof group.id !== "string" || typeof group.name !== "string") continue;
+    const projectIds = Array.isArray(group.projectIds) ? group.projectIds.filter((id): id is string => typeof id === "string") : [];
+    groups.push({ id: group.id, name: group.name, projectIds });
+  }
+  return groups;
+}
+
+async function persistProjects() {
+  const { projects, groups, loaded } = useProjects.getState();
+  if (!loaded) return;
+  rememberGroups(groups);
+  await flushWorkspaceState();
+  await patchAppSettings({ projects, projectGroups: groups });
+}
+
+async function persistGroups() {
+  const { groups, loaded } = useProjects.getState();
+  if (!loaded) return;
+  rememberGroups(groups);
+  await flushWorkspaceState();
+  await patchAppSettings({ projectGroups: groups });
 }
 
 /** Keeps each project in the first group that lists it, and drops ids that are not saved projects. */
 export function cleanProjectGroups(groups: readonly ProjectGroup[], projects: readonly Project[]): ProjectGroup[] {
+  if (!Array.isArray(groups)) return [];
   const ids = new Set(projects.map((project) => project.id));
   const seenGroups = new Set<string>();
   const seenProjects = new Set<string>();
@@ -103,15 +131,22 @@ export const useProjects = create<ProjectsStore>((set, get) => ({
   activeId: null,
   allProjectsPath: null,
   loaded: false,
-  hydrate: (projects, groups = []) => {
+  hydrate: (projects, groups) => {
     const saved = readState<string | null>(ACTIVE_KEY, null);
     const active = projects.find((project) => project.id === saved) ?? null;
+    const fromFile = cleanProjectGroups(groups ?? [], projects);
+    const fromSession = cleanProjectGroups(readSavedGroups(), projects);
+    const nextGroups = fromFile.length > 0 ? fromFile : fromSession;
     set({
       projects,
-      groups: cleanProjectGroups(groups, projects),
+      groups: nextGroups,
       activeId: saved === ALL_PROJECTS_ID && projects.length > 1 ? ALL_PROJECTS_ID : active?.id ?? null,
       loaded: true,
     });
+    rememberGroups(nextGroups);
+    if (fromFile.length === 0 && nextGroups.length > 0) {
+      void patchAppSettings({ projectGroups: nextGroups }).catch(() => undefined);
+    }
   },
   add: async (path) => {
     const existing = get().projects.find((project) => sameProject(project.path, path));
