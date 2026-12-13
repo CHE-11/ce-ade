@@ -27,6 +27,7 @@ import {
   ensureAgentSession,
   newAgentSession,
   renameAgentSession,
+  respondAgentPermission,
   truncateAgentSession,
   sendAgentPrompt,
   setAgentSessionSummary,
@@ -38,7 +39,7 @@ import { slashEffects } from "../agent-slash";
 import { workModeOf, type WorkModeId } from "../agent-work-modes";
 import { invokedSkillsPrompt, skillsCatalog, skillsCatalogPrompt, skillsForPrompt } from "./skills";
 import { newId, projectKey, relativeTo, sameProject } from "../paths";
-import { alertAgentTurn } from "../agent-alerts";
+import { alertAgentApproval, alertAgentTurn } from "../agent-alerts";
 import { activityKey, outcomeOf, type AgentActivity, type TurnRecord } from "../agent-activity";
 import { requestSummary } from "../agent-summary";
 import { editedPaths } from "../chat-stats";
@@ -59,6 +60,13 @@ export type ToolItem = {
   content: AcpToolContent[];
   rawInput: unknown;
   rawOutput: unknown;
+};
+
+export type AgentPermissionRequest = {
+  turnId: string;
+  requestId: string;
+  toolCall: { title?: string; kind?: string; rawInput?: unknown } | null;
+  prompt: string;
 };
 
 export type TranscriptItem =
@@ -119,6 +127,7 @@ type AgentStore = {
   /** Bumps when a chat's request summary is saved or a turn ends, so the projects tree reloads that project. */
   summaryStamp: string;
   logs: Record<string, AgentLog[]>;
+  pendingPermissions: Record<string, AgentPermissionRequest>;
   setProject: (project: string | null) => void;
   refreshRuntime: () => Promise<void>;
   refreshSessions: () => Promise<void>;
@@ -162,6 +171,8 @@ type AgentStore = {
   setThinking: (level: ThinkingMode | null, target?: { agent: string; session: string }) => void;
   clearChanged: (target?: { agent: string; session: string }, path?: string) => void;
   applyEvents: (events: AgentEvent[]) => void;
+  applyPermissionRequest: (request: AgentPermissionRequest) => void;
+  respondPermission: (turnId: string, requestId: string, allow: boolean) => Promise<void>;
   applyLogs: (logs: AgentLog[]) => void;
   clearLogs: () => void;
 };
@@ -369,6 +380,7 @@ function migrateProjectWorkMode(project: string, agent: string, name: string) {
 
 export const useAgents = create<AgentStore>((set, get) => {
   const projectSnapshots = new Map<string, { at: number; states: Record<string, SessionState> }>();
+  const turnOwners = new Map<string, { project: string; agent: string; session: string }>();
   const restoredHistory = new Set<string>();
   let projectGeneration = 0;
   const patchSession = (key: string, patch: (state: SessionState) => Partial<SessionState>) => {
@@ -554,6 +566,7 @@ export const useAgents = create<AgentStore>((set, get) => {
       const creating = pendingSession.get(key);
       if (creating) await creating;
       if (!get().states[key]) return;
+      turnOwners.set(next.turnId, { project, agent: agentName, session: sessionName });
       try {
         const result = await sendAgentPrompt({
           turnId: next.turnId,
@@ -587,18 +600,27 @@ export const useAgents = create<AgentStore>((set, get) => {
   };
 
   const finish = (project: string, agent: string, session: string, key: string, result: TurnResult, turn: Queued, startedAt: number) => {
+    turnOwners.delete(result.turnId);
+    set((state) => {
+      const pendingPermissions = { ...state.pendingPermissions };
+      delete pendingPermissions[result.turnId];
+      return { pendingPermissions };
+    });
     projectSnapshots.delete(project);
     const openProject = get().project;
     const watching = Boolean(openProject && sameProject(openProject, project) && get().active.agent === agent && get().active.name === session);
+    const hasQueuedTurns = Boolean(openProject && sameProject(openProject, project) && get().states[key]?.queue.length);
     remember(project, agent, session, outcomeOf(result.status, result.message), result.status === "done" ? watching : true);
-    void alertAgentTurn(useSettings.getState().agents, {
-      agent,
-      session,
-      status: result.status,
-      message: result.message,
-      prompt: turn.text,
-      watching,
-    }).catch(() => undefined);
+    if (result.status !== "done" || !hasQueuedTurns) {
+      void alertAgentTurn(useSettings.getState().agents, {
+        agent,
+        session,
+        status: result.status,
+        message: result.message,
+        prompt: turn.text,
+        watching,
+      }).catch(() => undefined);
+    }
     if (result.recordId) summaryRecords.set(summaryKey(project, agent, session), result.recordId);
     const pendingSummary = summaryWanted.get(summaryKey(project, agent, session));
     if (pendingSummary) noteRequestSummary(project, agent, session, pendingSummary);
@@ -667,6 +689,7 @@ export const useAgents = create<AgentStore>((set, get) => {
     composerDraft: null,
     changed: {},
     logs: {},
+    pendingPermissions: {},
     activity: {},
     summaryStamp: "",
     setProject: (project) => {
@@ -1054,6 +1077,28 @@ export const useAgents = create<AgentStore>((set, get) => {
       if (project) saveChatOptions(project, states[key]);
       set({ states, changed: combinedChanged(states) });
     },
+    applyPermissionRequest: (request) => {
+      const owner = turnOwners.get(request.turnId);
+      if (!owner || get().pendingPermissions[request.turnId]?.requestId === request.requestId) return;
+      set((state) => ({ pendingPermissions: { ...state.pendingPermissions, [request.turnId]: request } }));
+      const current = get().project;
+      const watching = Boolean(current && sameProject(current, owner.project) && get().active.agent === owner.agent && get().active.name === owner.session);
+      void alertAgentApproval(useSettings.getState().agents, {
+        agent: owner.agent,
+        session: owner.session,
+        tool: request.toolCall?.title?.trim() || request.prompt.trim(),
+        watching,
+      }).catch(() => undefined);
+    },
+    respondPermission: async (turnId, requestId, allow) => {
+      await respondAgentPermission(turnId, requestId, allow);
+      set((state) => {
+        if (state.pendingPermissions[turnId]?.requestId !== requestId) return state;
+        const pendingPermissions = { ...state.pendingPermissions };
+        delete pendingPermissions[turnId];
+        return { pendingPermissions };
+      });
+    },
     applyEvents: (events) => {
       if (events.length === 0) return;
       const states = { ...get().states };
@@ -1152,9 +1197,13 @@ export function startAgentEventPump() {
     logs.push(event.payload);
     schedule();
   });
+  const unlistenPermission = listen<AgentPermissionRequest>("agent-permission-request", (event) => {
+    useAgents.getState().applyPermissionRequest(event.payload);
+  });
   return () => {
     if (frame) window.cancelAnimationFrame(frame);
     void unlistenEvent.then((stop) => stop());
     void unlistenLog.then((stop) => stop());
+    void unlistenPermission.then((stop) => stop());
   };
 }

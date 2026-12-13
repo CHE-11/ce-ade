@@ -1679,6 +1679,11 @@ async fn agent_cancel(
 }
 
 #[tauri::command]
+fn agent_permission_respond(turn_id: String, request_id: String, allow: bool) -> Result<(), String> {
+    agents::respond_permission(&turn_id, &request_id, allow)
+}
+
+#[tauri::command]
 async fn agent_set_model(
     app: tauri::AppHandle,
     project: String,
@@ -2167,6 +2172,7 @@ pub fn run() {
             project_group_workspace,
             save_agent_media,
             agent_prompt,
+            agent_permission_respond,
             agent_cancel,
             agent_set_model,
             agent_set_mode,

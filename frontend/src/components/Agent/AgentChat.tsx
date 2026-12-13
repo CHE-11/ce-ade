@@ -612,6 +612,20 @@ function ChatBody({
   const deferredSession = useDeferredValue(session);
   const transcriptSession = deferredSession?.key === session?.key ? deferredSession : session;
   const logs = useAgents((state) => state.logs);
+  const permission = useAgents((state) => session?.running ? state.pendingPermissions[session.running.turnId] : undefined);
+  const [answeringPermission, setAnsweringPermission] = useState(false);
+  const permissionDetail = permission?.toolCall?.rawInput == null
+    ? permission?.prompt
+    : typeof permission.toolCall.rawInput === "string"
+      ? permission.toolCall.rawInput
+      : JSON.stringify(permission.toolCall.rawInput, null, 2);
+  const answerPermission = (allow: boolean) => {
+    if (!permission) return;
+    setAnsweringPermission(true);
+    void useAgents.getState().respondPermission(permission.turnId, permission.requestId, allow)
+      .catch((caught: unknown) => useAgents.getState().showNotice(messageOf(caught)))
+      .finally(() => setAnsweringPermission(false));
+  };
   const transcriptLogs = useDeferredValue(logs);
   const retryRef = useRef(onRetry);
   const openDiffRef = useRef(onOpenDiff);
@@ -695,6 +709,16 @@ function ChatBody({
                 })}
             </div>
           ) : null}
+        </div>
+      ) : null}
+      {permission ? (
+        <div id={sid("agent-permission-request")} className="mx-3 mb-2 shrink-0 rounded-md border border-amber-500/40 bg-zinc-950 p-3 text-xs text-zinc-200">
+          <p id={sid("agent-permission-title")} className="font-medium text-amber-200">Permission requested: {permission.toolCall?.title ?? "Agent tool"}</p>
+          <pre id={sid("agent-permission-script")} className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded bg-zinc-900 p-2 font-mono text-[11px]">{permissionDetail || "The agent did not provide command details."}</pre>
+          <div className="mt-2 flex gap-2">
+            <Button id={sid("agent-permission-approve")} size="xs" variant="primary" disabled={answeringPermission} onClick={() => answerPermission(true)}>Allow once</Button>
+            <Button id={sid("agent-permission-deny")} size="xs" disabled={answeringPermission} onClick={() => answerPermission(false)}>Deny</Button>
+          </div>
         </div>
       ) : null}
       <AgentComposer scope={scope} project={project} session={session} disabled={!runtimeReady} focusNonce={focusNonce} />

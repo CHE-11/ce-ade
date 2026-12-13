@@ -15,7 +15,8 @@ export const AGENT_SOUNDS: { id: AgentSoundId; label: string }[] = [
 
 export const AGENT_ALERT_EVENTS: { id: keyof Omit<AgentAlerts, "whenBackground">; label: string; hint: string }[] = [
   { id: "done", label: "Done", hint: "The agent finished the turn." },
-  { id: "attention", label: "Needs attention", hint: "The agent is waiting for permission." },
+  { id: "approval", label: "Approval needed", hint: "A tool is waiting for your approval during a turn." },
+  { id: "attention", label: "Needs attention", hint: "The turn ended because permission was denied." },
   { id: "failure", label: "Failed", hint: "The turn stopped with an error or a timeout." },
   { id: "cancelled", label: "Cancelled", hint: "The turn was cancelled." },
 ];
@@ -23,6 +24,7 @@ export const AGENT_ALERT_EVENTS: { id: keyof Omit<AgentAlerts, "whenBackground">
 export const DEFAULT_AGENT_ALERTS: AgentAlerts = {
   whenBackground: true,
   done: { sound: "chime", notify: true },
+  approval: { sound: "bell", notify: true },
   attention: { sound: "bell", notify: true },
   failure: { sound: "alert", notify: true },
   cancelled: { sound: "none", notify: false },
@@ -46,6 +48,7 @@ export function normalizeAgentAlerts(value: Partial<AgentAlerts> | null | undefi
   return {
     whenBackground: typeof value?.whenBackground === "boolean" ? value.whenBackground : DEFAULT_AGENT_ALERTS.whenBackground,
     done: normalizeRule(value?.done, DEFAULT_AGENT_ALERTS.done),
+    approval: normalizeRule(value?.approval, DEFAULT_AGENT_ALERTS.approval),
     attention: normalizeRule(value?.attention, DEFAULT_AGENT_ALERTS.attention),
     failure: normalizeRule(value?.failure, DEFAULT_AGENT_ALERTS.failure),
     cancelled: normalizeRule(value?.cancelled, DEFAULT_AGENT_ALERTS.cancelled),
@@ -166,7 +169,9 @@ export async function sendAgentNotification(title: string, body: string) {
   return "granted" as const;
 }
 
-export function alertKindFor(status: TurnStatus): keyof Omit<AgentAlerts, "whenBackground"> {
+type AgentTurnAlertKind = Exclude<keyof Omit<AgentAlerts, "whenBackground">, "approval">;
+
+export function alertKindFor(status: TurnStatus): AgentTurnAlertKind {
   switch (status) {
     case "done":
       return "done";
@@ -197,12 +202,30 @@ function agentLabel(settings: AgentSettings, agent: string) {
   return custom?.label.trim() || agent;
 }
 
-const VERBS: Record<keyof Omit<AgentAlerts, "whenBackground">, string> = {
+const VERBS: Record<AgentTurnAlertKind, string> = {
   done: "finished",
   attention: "needs attention",
   failure: "failed",
   cancelled: "was cancelled",
 };
+
+export async function alertAgentApproval(
+  settings: AgentSettings,
+  input: { agent: string; session: string; tool: string; watching: boolean },
+) {
+  const alerts = normalizeAgentAlerts(settings.alerts);
+  const rule = alerts.approval;
+  if (rule.sound === "none" && !rule.notify) return;
+  if (alertSuppressed(alerts.whenBackground, input.watching)) return;
+  const title = clip(`${agentLabel(settings, input.agent)} needs approval`, 100);
+  const body = clip(`${input.session} — ${input.tool || "A tool"} is waiting for approval. Open the chat to review.`, 180);
+  if (rule.sound !== "none") {
+    try {
+      playAgentSound(rule.sound);
+    } catch {}
+  }
+  if (rule.notify) await sendAgentNotification(title, body);
+}
 
 export async function alertAgentTurn(
   settings: AgentSettings,

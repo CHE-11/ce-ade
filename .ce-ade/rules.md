@@ -27,4 +27,4 @@ An agent session keeps the MCP servers it started with. Close it and start anoth
 
 ## Verify changes
 
-After making changes, run the `Typescript Check` task (`pnpm ts:check`) to confirm the TypeScript checks pass.
+After making changes, run the `Typescript Check` task (`pnpm ts:check`) to confirm the TypeScript checks pass. Run it at most once at a time: if a check is already running, wait for that run to finish instead of starting another.

@@ -469,6 +469,13 @@ fn default_attention_alert() -> AgentAlertRule {
     }
 }
 
+fn default_approval_alert() -> AgentAlertRule {
+    AgentAlertRule {
+        sound: "bell".to_string(),
+        notify: true,
+    }
+}
+
 fn default_failure_alert() -> AgentAlertRule {
     AgentAlertRule {
         sound: "alert".to_string(),
@@ -483,7 +490,7 @@ fn default_cancelled_alert() -> AgentAlertRule {
     }
 }
 
-/// What the app does when an agent turn ends. Missing from older settings files.
+/// What the app does when an agent needs approval or a turn ends.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AgentAlerts {
@@ -491,6 +498,8 @@ pub struct AgentAlerts {
     pub when_background: bool,
     #[serde(default = "default_done_alert")]
     pub done: AgentAlertRule,
+    #[serde(default = "default_approval_alert")]
+    pub approval: AgentAlertRule,
     #[serde(default = "default_attention_alert")]
     pub attention: AgentAlertRule,
     #[serde(default = "default_failure_alert")]
@@ -504,6 +513,7 @@ impl Default for AgentAlerts {
         Self {
             when_background: true,
             done: default_done_alert(),
+            approval: default_approval_alert(),
             attention: default_attention_alert(),
             failure: default_failure_alert(),
             cancelled: default_cancelled_alert(),
@@ -2604,6 +2614,7 @@ const AGENT_SOUNDS: &[&str] = &[
 fn normalize_agent_alerts(alerts: &mut AgentAlerts) {
     let defaults = AgentAlerts::default();
     alerts.done.sound = pick(&alerts.done.sound, AGENT_SOUNDS, &defaults.done.sound);
+    alerts.approval.sound = pick(&alerts.approval.sound, AGENT_SOUNDS, &defaults.approval.sound);
     alerts.attention.sound = pick(
         &alerts.attention.sound,
         AGENT_SOUNDS,

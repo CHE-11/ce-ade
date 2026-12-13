@@ -69,6 +69,10 @@ export function cancelAgentTurn(project: string, agent: string, session: string,
   return invoke<void>("agent_cancel", { project, agent, session, turnId });
 }
 
+export function respondAgentPermission(turnId: string, requestId: string, allow: boolean) {
+  return invoke<void>("agent_permission_respond", { turnId, requestId, allow });
+}
+
 export function setAgentModel(project: string, agent: string, session: string, model: string) {
   return invoke<unknown>("agent_set_model", { project, agent, session, model });
 }

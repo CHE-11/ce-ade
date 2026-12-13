@@ -652,7 +652,7 @@ export interface McpDiscovery {
 /** A short sound the app can play. `none` stays quiet. */
 export type AgentSoundId = "none" | "chime" | "bell" | "pop" | "ding" | "soft" | "knock" | "alert";
 
-/** Sound and Windows notification for one kind of agent outcome. */
+/** Sound and Windows notification for an agent event. */
 export interface AgentAlertRule {
   sound: AgentSoundId;
   /** Show a Windows notification. */
@@ -660,13 +660,14 @@ export interface AgentAlertRule {
 }
 
 /**
- * What ce-ade does when an agent turn ends.
+ * What ce-ade does when an agent needs approval or a turn ends.
  * An older settings file omits this and gets the defaults.
  */
 export interface AgentAlerts {
   /** Stay quiet while this window is focused and that chat is on screen. */
   whenBackground: boolean;
   done: AgentAlertRule;
+  approval: AgentAlertRule;
   attention: AgentAlertRule;
   failure: AgentAlertRule;
   cancelled: AgentAlertRule;

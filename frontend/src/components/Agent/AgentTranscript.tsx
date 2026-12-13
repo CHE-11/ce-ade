@@ -242,7 +242,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
               return (
                 <div id={id} key={item.id} className="flex items-center gap-1.5 text-xs text-amber-300">
                   <ShieldAlert id={`${id}-icon`} size={13} />
-                  <span id={`${id}-text`}>{item.title} asked for permission. The current permission mode decided it.</span>
+                  <span id={`${id}-text`}>{item.title} requested permission.</span>
                 </div>
               );
             case "result": {

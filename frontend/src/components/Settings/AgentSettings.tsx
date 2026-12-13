@@ -585,7 +585,7 @@ export function AgentSettings({ busy, value, error, onChange, onSubmit }: AgentS
           </Button>
         </div>
         <p id="agent-settings-alerts-hint" className="mt-1 text-xs text-zinc-500">
-          Play a sound and show a Windows notification when an agent finishes, needs a decision, or stops.
+          Choose a sound and Windows notification for approval requests and turn outcomes. Approval alerts fire while the agent is still running.
         </p>
         <label id="agent-settings-alerts-background-label" htmlFor="agent-settings-alerts-background" className="mt-3 flex cursor-pointer items-center gap-2 text-xs text-zinc-300">
           <input

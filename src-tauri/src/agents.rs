@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use tauri::{AppHandle, Emitter};
 
 use crate::app_settings::{CustomAgent, McpPair, McpServer, normalize_always_ask};
@@ -99,7 +100,7 @@ pub struct PromptRequest {
     pub permission_mode: String,
     #[serde(default)]
     pub policy_json: String,
-    /// Tool names and command heads denied on top of the permission mode.
+    /// Tool names and command heads that require approval on top of the permission mode.
     /// "Allow and retry" sets `policy_override` and these are not applied.
     #[serde(default)]
     pub always_ask: Vec<String>,
@@ -171,8 +172,37 @@ struct AgentLog<'a> {
 }
 
 struct Running {
-    child: Arc<Mutex<Child>>,
+    child: RunningChild,
     cancelled: bool,
+}
+
+#[derive(Clone)]
+enum RunningChild {
+    Process(Arc<Mutex<Child>>),
+    Terminal(Arc<Mutex<Box<dyn portable_pty::Child + Send + Sync>>>),
+}
+
+struct PendingPermission {
+    request_id: String,
+    writer: Arc<Mutex<Box<dyn Write + Send>>>,
+}
+
+fn pending_permissions() -> &'static Mutex<HashMap<String, PendingPermission>> {
+    static PENDING: OnceLock<Mutex<HashMap<String, PendingPermission>>> = OnceLock::new();
+    PENDING.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn respond_permission(turn_id: &str, request_id: &str, allow: bool) -> Result<(), String> {
+    let mut pending = pending_permissions().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let request = pending.get(turn_id).ok_or("That permission request is no longer active.")?;
+    if request.request_id != request_id {
+        return Err("That permission request is no longer active.".into());
+    }
+    let request = pending.remove(turn_id).expect("checked pending request");
+    let mut writer = request.writer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    writer.write_all(if allow { b"y\r" } else { b"n\r" })
+        .and_then(|()| writer.flush())
+        .map_err(|error| format!("Could not answer the permission request: {error}"))
 }
 
 fn running() -> &'static Mutex<HashMap<String, Running>> {
@@ -2312,18 +2342,19 @@ pub fn cancel(
     }
     let result = control(app, project, agent, session, &["cancel"]).map(|_| ());
     if let Some(turn_id) = turn_id.map(str::to_string) {
-        let child = running_lock()
-            .get(&turn_id)
-            .map(|entry| entry.child.clone());
+        let child = running_lock().get(&turn_id).map(|entry| entry.child.clone());
         if let Some(child) = child {
             std::thread::spawn(move || {
                 std::thread::sleep(CANCEL_GRACE);
                 if running_lock().contains_key(&turn_id) {
-                    let mut child = child
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    if matches!(child.try_wait(), Ok(None)) {
-                        stop_tree(&mut child);
+                    match child {
+                        RunningChild::Process(child) => {
+                            let mut child = child.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                            if matches!(child.try_wait(), Ok(None)) { stop_tree(&mut child); }
+                        }
+                        RunningChild::Terminal(child) => {
+                            let _ = child.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).kill();
+                        }
                     }
                 }
             });
@@ -2347,9 +2378,8 @@ pub fn status_for(code: Option<i32>, cancelled: bool) -> TurnStatus {
     }
 }
 
-/// Adds always-ask names to `autoDeny` and drops them from `autoApprove`.
-/// `autoDeny` is checked first, so these names are denied in Allow all and when an autoApprove rule would match.
-fn merge_always_ask(base: Option<&str>, patterns: &[String]) -> Result<String, String> {
+/// Adds always-ask names to the requested policy action and drops them from `autoApprove`.
+fn merge_always_ask(base: Option<&str>, patterns: &[String], action: &str) -> Result<String, String> {
     let mut policy: Map<String, Value> = match base {
         Some(text) => serde_json::from_str(text)
             .map_err(|error| format!("The permission policy is not a JSON object: {error}"))?,
@@ -2365,24 +2395,24 @@ fn merge_always_ask(base: Option<&str>, patterns: &[String]) -> Result<String, S
             None => true,
         });
     }
-    let mut deny = match policy.remove("autoDeny") {
+    let mut entries = match policy.remove(action) {
         Some(Value::Array(items)) => items,
         Some(other) => {
-            policy.insert("autoDeny".into(), other);
-            return Err("The permission policy autoDeny list is not an array.".into());
+            policy.insert(action.into(), other);
+            return Err(format!("The permission policy {action} list is not an array."));
         }
         None => Vec::new(),
     };
-    let mut seen: HashSet<String> = deny
+    let mut seen: HashSet<String> = entries
         .iter()
         .filter_map(|item| item.as_str().map(|text| text.trim().to_ascii_lowercase()))
         .collect();
     for pattern in patterns {
         if seen.insert(pattern.to_ascii_lowercase()) {
-            deny.push(Value::String(pattern.clone()));
+            entries.push(Value::String(pattern.clone()));
         }
     }
-    policy.insert("autoDeny".into(), Value::Array(deny));
+    policy.insert(action.into(), Value::Array(entries));
     serde_json::to_string(&policy)
         .map_err(|error| format!("Could not write the permission policy: {error}"))
 }
@@ -2422,7 +2452,8 @@ fn permission_args(request: &PromptRequest) -> Result<(Vec<String>, Option<PathB
     let policy = if patterns.is_empty() {
         base
     } else {
-        Some(merge_always_ask(base.as_deref(), &patterns)?)
+        let action = if matches!(request.permission_mode.as_str(), "read-project-strict" | "deny-all") { "autoDeny" } else { "escalate" };
+        Some(merge_always_ask(base.as_deref(), &patterns, action)?)
     };
     if let Some(policy) = policy {
         serde_json::from_str::<Map<String, Value>>(&policy)
@@ -3153,6 +3184,14 @@ fn run_turn(
         );
     }
 
+    let interactive = !quiet
+        && request.policy_override.is_none()
+        && (matches!(request.permission_mode.as_str(), "read-project-ask" | "edit-project-ask" | "read-anywhere-edit-project" | "policy")
+            || !request.always_ask.is_empty());
+    if interactive {
+        return run_interactive_turn(app, request, runner, args, policy_file, argv);
+    }
+
     let mut command = Command::new(&runner.program);
     command
         .args(&runner.prefix)
@@ -3177,7 +3216,7 @@ fn run_turn(
     running_lock().insert(
         request.turn_id.clone(),
         Running {
-            child: child.clone(),
+            child: RunningChild::Process(child.clone()),
             cancelled: false,
         },
     );
@@ -3300,6 +3339,138 @@ fn run_turn(
         },
         reply,
     ))
+}
+
+fn run_interactive_turn(
+    app: &AppHandle,
+    request: &PromptRequest,
+    runner: Acpx,
+    mut args: Vec<String>,
+    policy_file: Option<PathBuf>,
+    _argv: Vec<String>,
+) -> Result<(Attempt, String), String> {
+    let prompt_file = std::env::temp_dir().join(format!("ce-ade-prompt-{}-{}.txt", std::process::id(), MEDIA_SEQ.fetch_add(1, Ordering::Relaxed)));
+    fs::write(&prompt_file, &request.prompt).map_err(|error| format!("Could not prepare the agent prompt: {error}"))?;
+    if let Some(last) = args.last_mut() {
+        *last = prompt_file.display().to_string();
+    }
+    args.retain(|arg| arg != "--json-strict");
+    let mut argv = vec![runner.program.display().to_string()];
+    argv.extend(runner.prefix.iter().cloned());
+    argv.extend(args.iter().cloned());
+    let result = (|| {
+        let pair = native_pty_system().openpty(PtySize { rows: 40, cols: 120, pixel_width: 0, pixel_height: 0 })
+            .map_err(|error| format!("Could not open agent permissions: {error}"))?;
+        let mut reader = pair.master.try_clone_reader()
+            .map_err(|error| format!("Could not read agent permissions: {error}"))?;
+        let writer = Arc::new(Mutex::new(pair.master.take_writer()
+            .map_err(|error| format!("Could not answer agent permissions: {error}"))?));
+        let is_batch = cfg!(windows) && runner.program.extension().is_some_and(|extension| extension.to_string_lossy().eq_ignore_ascii_case("cmd"));
+        let mut command = if is_batch { CommandBuilder::new("cmd.exe") } else { CommandBuilder::new(runner.program.as_os_str()) };
+        if is_batch {
+            command.arg("/C");
+            command.arg(runner.program.as_os_str());
+        }
+        for arg in runner.prefix.iter().chain(args.iter()) {
+            command.arg(arg);
+        }
+        command.cwd(&request.project);
+        command.env("NO_COLOR", "1");
+        let child = Arc::new(Mutex::new(pair.slave.spawn_command(command)
+            .map_err(|error| format!("Could not run acpx: {error}"))?));
+        running_lock().insert(request.turn_id.clone(), Running { child: RunningChild::Terminal(child.clone()), cancelled: false });
+
+        let mut output = String::new();
+        let mut last_permission: Option<Value> = None;
+        let mut permission_preview = String::new();
+        let mut partial_json = String::new();
+        let mut stop_reason = None;
+        let mut error = None;
+        let mut reply = String::new();
+        let mut saw_chunk = false;
+        let mut bytes = [0u8; 8192];
+        loop {
+            let count = reader.read(&mut bytes).map_err(|error| format!("Could not read acpx output: {error}"))?;
+            if count == 0 { break; }
+            output.push_str(&String::from_utf8_lossy(&bytes[..count]));
+            while let Some(end) = output.find('\n') {
+                let line = output.drain(..=end).collect::<String>();
+                let trimmed = line.trim();
+                if trimmed.is_empty() { continue; }
+                let candidate = if partial_json.is_empty() { trimmed.to_string() } else { format!("{partial_json}{trimmed}") };
+                match serde_json::from_str::<Value>(&candidate) {
+                    Ok(message) => {
+                        partial_json.clear();
+                        if message.get("method").and_then(Value::as_str) == Some("session/request_permission") {
+                            last_permission = Some(message.clone());
+                            permission_preview.clear();
+                        }
+                        if let Some(reason) = message.pointer("/result/stopReason").and_then(Value::as_str) {
+                            stop_reason = Some(reason.to_string());
+                        }
+                        if message.get("id").is_some() && message.get("method").is_none() {
+                            if let Some(text) = error_message(&message) { error = Some(text); }
+                        }
+                        match reply_piece(&message) {
+                            Some(ReplyPiece::Chunk(text)) => { saw_chunk = true; reply.push_str(&text); }
+                            Some(ReplyPiece::Full(text)) if !saw_chunk => reply = text,
+                            _ => {}
+                        }
+                        let _ = app.emit("agent-event", AgentEvent { turn_id: &request.turn_id, message });
+                    }
+                    Err(_) if candidate.starts_with('{') && candidate.len() < STDERR_LIMIT => partial_json = candidate,
+                    Err(_) => {
+                        partial_json.clear();
+                        if last_permission.is_some() && permission_preview.len() < STDERR_LIMIT {
+                            permission_preview.push_str(trimmed);
+                            permission_preview.push('\n');
+                        }
+                        emit_log(&request.turn_id, "stderr", trimmed.to_string());
+                    }
+                }
+            }
+            if output.contains("(y/N)") {
+                if let Some(message) = last_permission.take() {
+                    let request_id = format!("permission-{}", MEDIA_SEQ.fetch_add(1, Ordering::Relaxed));
+                    pending_permissions().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(
+                        request.turn_id.clone(),
+                        PendingPermission { request_id: request_id.clone(), writer: writer.clone() },
+                    );
+                    let _ = app.emit("agent-permission-request", json!({
+                        "turnId": request.turn_id,
+                        "requestId": request_id,
+                        "toolCall": message.pointer("/params/toolCall"),
+                        "prompt": format!("{}{}", permission_preview, output.trim()),
+                    }));
+                    permission_preview.clear();
+                }
+                output.clear();
+            }
+            if output.len() > STDERR_LIMIT {
+                emit_log(&request.turn_id, "stderr", output.clone());
+                output.clear();
+            }
+        }
+        if !output.trim().is_empty() { emit_log(&request.turn_id, "stderr", output.trim().to_string()); }
+        pending_permissions().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&request.turn_id);
+        let status = child.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).wait()
+            .map_err(|error| format!("acpx failed: {error}"))?;
+        let cancelled = running_lock().remove(&request.turn_id).map(|entry| entry.cancelled).unwrap_or(false);
+        let code = Some(status.exit_code() as i32);
+        emit_log(&request.turn_id, "ce-ade", format!("← exit {}", status.exit_code()));
+        Ok((Attempt { code, stop_reason, error, stderr: String::new(), argv, cancelled }, reply))
+    })();
+    pending_permissions().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&request.turn_id);
+    if result.is_err() {
+        if let Some(entry) = running_lock().remove(&request.turn_id) {
+            if let RunningChild::Terminal(child) = entry.child {
+                let _ = child.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).kill();
+            }
+        }
+    }
+    let _ = fs::remove_file(prompt_file);
+    if let Some(path) = policy_file { let _ = fs::remove_file(path); }
+    result
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -3749,16 +3920,21 @@ pub fn ask(
 }
 
 pub fn stop_all() {
-    let children: Vec<Arc<Mutex<Child>>> = running_lock()
+    let children: Vec<RunningChild> = running_lock()
         .values()
         .map(|entry| entry.child.clone())
         .collect();
     for child in children {
-        let mut child = child
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        stop_tree(&mut child);
-        let _ = child.try_wait();
+        match child {
+            RunningChild::Process(child) => {
+                let mut child = child.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                stop_tree(&mut child);
+                let _ = child.try_wait();
+            }
+            RunningChild::Terminal(child) => {
+                let _ = child.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).kill();
+            }
+        }
     }
 }
 
@@ -4320,7 +4496,7 @@ mod tests {
     }
 
     #[test]
-    fn always_ask_is_denied_without_replacing_the_mode() {
+    fn always_ask_escalates_without_replacing_the_mode() {
         let mut request = request();
         request.permission_mode = "approve-all".into();
         request.always_ask = vec![
@@ -4332,7 +4508,7 @@ mod tests {
         let (permission, file) = permission_args(&request).unwrap();
         let file = file.unwrap();
         let policy: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-        assert_eq!(policy["autoDeny"], json!(["doppler", "sudo"]));
+        assert_eq!(policy["escalate"], json!(["doppler", "sudo"]));
         assert_eq!(permission[0], "--permission-policy");
         assert!(permission.iter().any(|arg| arg == "--approve-all"));
         let _ = std::fs::remove_file(&file);
@@ -4344,7 +4520,8 @@ mod tests {
         let file = file.unwrap();
         let policy: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
         assert_eq!(policy["autoApprove"], json!(["execute"]));
-        assert_eq!(policy["autoDeny"], json!(["delete", "doppler", "sudo"]));
+        assert_eq!(policy["autoDeny"], json!(["delete"]));
+        assert_eq!(policy["escalate"], json!(["doppler", "sudo"]));
         assert_eq!(policy["defaultAction"], "approve");
         assert!(!permission.iter().any(|arg| {
             arg == "--approve-all" || arg == "--approve-reads" || arg == "--deny-all"
