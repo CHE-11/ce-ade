@@ -1,4 +1,4 @@
-//! `<project>/.ce-ade/.agentignore` — gitignore rules for the agent.
+//! Project-level gitignore-style rules for paths the agent cannot see.
 //!
 //! A missing file blocks nothing. Comments and blank lines are skipped.
 //! A line the gitignore parser rejects is skipped so one bad line does not
@@ -18,9 +18,9 @@ const MAX_LISTED: usize = 200;
 
 struct Cached {
     key: String,
-    fingerprint: Option<(SystemTime, u64)>,
+    fingerprints: [Option<(SystemTime, u64)>; 2],
     lines: Vec<String>,
-    set: Gitignore,
+    sets: [Gitignore; 2],
 }
 
 static CACHE: Mutex<Option<Cached>> = Mutex::new(None);
@@ -44,8 +44,8 @@ fn project_key(root: &Path) -> String {
     }
 }
 
-fn ignore_path(root: &Path) -> PathBuf {
-    root.join(".ce-ade").join(".agentignore")
+fn ignore_paths(root: &Path) -> [PathBuf; 2] {
+    [".agentignore", ".agent_ignore"].map(|name| root.join(".ce-ade").join(name))
 }
 
 fn fingerprint(path: &Path) -> Option<(SystemTime, u64)> {
@@ -59,7 +59,7 @@ fn fingerprint(path: &Path) -> Option<(SystemTime, u64)> {
     ))
 }
 
-fn read_rules(path: &Path) -> (Vec<String>, Gitignore, PathBuf) {
+fn read_rules(path: &Path, hard_deny: bool) -> (Vec<String>, Gitignore) {
     let root = path
         .parent()
         .and_then(Path::parent)
@@ -70,11 +70,7 @@ fn read_rules(path: &Path) -> (Vec<String>, Gitignore, PathBuf) {
     let mut file = match File::open(path) {
         Ok(file) => file,
         Err(_) => {
-            return (
-                lines,
-                builder.build().unwrap_or_else(|_| empty_set(&root)),
-                root,
-            );
+            return (lines, builder.build().unwrap_or_else(|_| empty_set(&root)));
         }
     };
     let mut buf = vec![0_u8; MAX_BYTES];
@@ -82,6 +78,9 @@ fn read_rules(path: &Path) -> (Vec<String>, Gitignore, PathBuf) {
     buf.truncate(read);
     let text = String::from_utf8_lossy(&buf);
     for line in text.lines() {
+        if hard_deny && line.trim_start().starts_with('!') {
+            continue;
+        }
         if builder.add_line(Some(path.to_path_buf()), line).is_err() {
             continue;
         }
@@ -92,7 +91,7 @@ fn read_rules(path: &Path) -> (Vec<String>, Gitignore, PathBuf) {
         lines.push(trimmed.to_string());
     }
     let set = builder.build().unwrap_or_else(|_| empty_set(&root));
-    (lines, set, root)
+    (lines, set)
 }
 
 fn empty_set(root: &Path) -> Gitignore {
@@ -101,31 +100,37 @@ fn empty_set(root: &Path) -> Gitignore {
         .unwrap_or_else(|_| GitignoreBuilder::new(".").build().expect("empty gitignore"))
 }
 
-fn load(root: &Path) -> (Vec<String>, Gitignore) {
-    let path = ignore_path(root);
+fn load(root: &Path) -> (Vec<String>, [Gitignore; 2]) {
+    let paths = ignore_paths(root);
     let key = project_key(root);
-    let finger = fingerprint(&path);
+    let fingerprints = paths.each_ref().map(|path| fingerprint(path));
     {
         let cache = cache_lock();
         if let Some(cached) = cache.as_ref() {
-            if cached.key == key && cached.fingerprint == finger {
-                return (cached.lines.clone(), cached.set.clone());
+            if cached.key == key && cached.fingerprints == fingerprints {
+                return (cached.lines.clone(), cached.sets.clone());
             }
         }
     }
-    let (lines, set, _) = if finger.is_some() {
-        read_rules(&path)
-    } else {
-        (Vec::new(), empty_set(root), root.to_path_buf())
-    };
+    let loaded = std::array::from_fn(|index| {
+        let path = &paths[index];
+        if fingerprints[index].is_some() {
+            read_rules(path, index == 1)
+        } else {
+            (Vec::new(), empty_set(root))
+        }
+    });
+    let [(mut lines, legacy_set), (hard_lines, hard_set)] = loaded;
+    lines.extend(hard_lines);
+    let sets = [legacy_set, hard_set];
     let mut cache = cache_lock();
     *cache = Some(Cached {
         key,
-        fingerprint: finger,
+        fingerprints,
         lines: lines.clone(),
-        set: set.clone(),
+        sets: sets.clone(),
     });
-    (lines, set)
+    (lines, sets)
 }
 
 fn candidate(root: &Path, relative: &str) -> Option<PathBuf> {
@@ -141,34 +146,42 @@ fn candidate(root: &Path, relative: &str) -> Option<PathBuf> {
     Some(root.join(text))
 }
 
-/// True when `relative` matches a rule in `.ce-ade/.agentignore`.
+/// True when `relative` matches a rule in either project agent ignore file.
 pub fn is_blocked(root: &Path, relative: &str, is_dir: bool) -> bool {
     let Some(path) = candidate(root, relative) else {
         return relative.split(['/', '\\']).any(|part| part == "..");
     };
-    let (_lines, set) = load(root);
-    matches!(
-        set.matched_path_or_any_parents(&path, is_dir),
-        Match::Ignore(_)
-    )
+    let (_lines, sets) = load(root);
+    sets.iter().any(|set| matches!(set.matched_path_or_any_parents(&path, is_dir), Match::Ignore(_)))
 }
 
 /// Why this path cannot be given to the agent, if it is blocked.
 pub fn block_reason(root: &Path, relative: &str) -> Option<String> {
     let folder = relative.trim().replace('\\', "/").ends_with('/');
     let relative = relative.trim().trim_matches(['/', '\\']);
-    if !is_blocked(root, relative, folder) {
+    let shown = relative.replace('\\', "/");
+    let Some(path) = candidate(root, relative) else {
+        return is_blocked(root, relative, folder).then(|| format!("{shown} is outside the project."));
+    };
+    let is_dir = folder || path.is_dir();
+    if !is_blocked(root, relative, is_dir) {
         return None;
     }
-    let shown = relative.replace('\\', "/");
-    Some(format!("{shown} is blocked by .ce-ade/.agentignore."))
+    let (_, sets) = load(root);
+    let source = if matches!(sets[1].matched_path_or_any_parents(&path, is_dir), Match::Ignore(_)) {
+        ".ce-ade/.agent_ignore"
+    } else {
+        ".ce-ade/.agentignore"
+    };
+    Some(format!("{shown} is blocked by {source}."))
 }
 
-const WRAP_LEAD: &str = "Paths matched by .ce-ade/.agentignore are blocked. Do not read, search, list, edit, or run commands that reveal them.\n";
+const WRAP_LEAD: &str = "Paths matched by .ce-ade/.agentignore or .ce-ade/.agent_ignore are blocked. Do not read, search, list, edit, or run commands that reveal them. .agent_ignore is a hard-deny list; ! exceptions do not apply there.\n";
+const LEGACY_WRAP_LEAD: &str = "Paths matched by .ce-ade/.agentignore are blocked. Do not read, search, list, edit, or run commands that reveal them.\n";
 
 /// Drops the prefix `wrap_prompt` added. Listed rules end at the first blank line.
 pub(crate) fn unwrap_prompt(text: &str) -> &str {
-    let Some(rest) = text.strip_prefix(WRAP_LEAD) else {
+    let Some(rest) = text.strip_prefix(WRAP_LEAD).or_else(|| text.strip_prefix(LEGACY_WRAP_LEAD)) else {
         return text;
     };
     match rest.find("\n\n") {
@@ -244,6 +257,32 @@ mod tests {
         assert!(!wrapped.contains("# secrets"), "{wrapped}");
         assert_eq!(unwrap_prompt(&wrapped), "look here");
         assert_eq!(unwrap_prompt("hello"), "hello");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn hard_deny_rules_cannot_be_overridden_by_negation() {
+        let root = temp_project("hard-deny");
+        fs::create_dir(root.join("secrets")).unwrap();
+        fs::write(root.join(".ce-ade").join(".agentignore"), "!secret.pem\n").unwrap();
+        fs::write(root.join(".ce-ade").join(".agent_ignore"), "*.pem\n!secret.pem\nsecrets/\n").unwrap();
+        assert!(is_blocked(&root, "secret.pem", false));
+        assert!(block_reason(&root, "secrets").is_some());
+        assert_eq!(
+            block_reason(&root, "secret.pem").as_deref(),
+            Some("secret.pem is blocked by .ce-ade/.agent_ignore.")
+        );
+        assert!(wrap_prompt(&root, "hello").contains("*.pem"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parent_paths_return_a_block_reason() {
+        let root = temp_project("parent-path");
+        assert_eq!(
+            block_reason(&root, "../secret.txt").as_deref(),
+            Some("../secret.txt is outside the project.")
+        );
         let _ = fs::remove_dir_all(&root);
     }
 }

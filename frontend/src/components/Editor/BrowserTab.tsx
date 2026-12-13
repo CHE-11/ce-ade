@@ -4,6 +4,7 @@ import { browserAddress, browserLabel, consumeBrowserLocation } from "../../lib/
 import { browserLayout, browserNavigate, browserOpen, browserOpenExternal, browserPick, browserPickCancel, browserReload, browserDevtools, releaseBrowser, retainBrowser, type BrowserBounds, type BrowserElement } from "../../lib/browser-client";
 import { useTabDrag } from "../../lib/tab-drag";
 import { messageOf } from "../../lib/tree";
+import { observeResize } from "../../lib/observe-resize";
 import { useAgents } from "../../lib/stores/agents";
 import { useEditor, type AgentEditorTab, type BrowserEditorTab } from "../../lib/stores/editor";
 
@@ -170,11 +171,10 @@ export function BrowserTab({ tab, active }: Props) {
       void browserLayout(label, bounds, true);
     };
     place();
-    const observer = new ResizeObserver(place);
-    observer.observe(node);
+    const stopResize = observeResize(node, place);
     window.addEventListener("resize", place);
     return () => {
-      observer.disconnect();
+      stopResize();
       window.removeEventListener("resize", place);
       void browserLayout(label, HIDDEN, false);
     };

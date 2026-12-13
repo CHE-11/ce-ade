@@ -1341,6 +1341,26 @@ pub fn close_session(project: &str, agent: &str, name: &str) -> Result<(), Strin
     }
 }
 
+pub fn discard_empty_session(project: &str, agent: &str, name: &str) -> Result<bool, String> {
+    let Some(session) = sessions_with_closed(project, agent, true)?
+        .into_iter()
+        .find(|session| session.name == name)
+    else {
+        return Ok(false);
+    };
+    let path = session_file(&session.record_id)?;
+    let record = read_session_file(&path)?;
+    let Some(messages) = record.get("messages").and_then(Value::as_array) else {
+        return Ok(false);
+    };
+    if !messages.is_empty() {
+        return Ok(false);
+    }
+    std::fs::remove_file(&path).map_err(|error| format!("Could not remove the empty chat: {error}"))?;
+    let _ = std::fs::remove_file(summary_file(&sessions_dir()?, &session.record_id));
+    Ok(true)
+}
+
 fn acpx_home() -> Result<PathBuf, String> {
     crate::app_settings::default_settings_folder()
         .parent()

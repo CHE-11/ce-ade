@@ -13,6 +13,7 @@ import {
   Copy,
   ExternalLink,
   Files,
+  Focus,
   GitBranch,
   Folder,
   FolderOpen,
@@ -49,7 +50,7 @@ import { selectableAgents } from "../../lib/agent-models";
 import { agentSessions } from "../../lib/agent-client";
 import { cn } from "../../lib/cn";
 import { closeProjectTabs, confirmLeaveProject, diffDocumentPath, registerProjectChatDismiss, usePrompts } from "../../lib/editor-actions";
-import { repoStatuses, revealInExplorer } from "../../lib/git-client";
+import { openInTerminal, repoStatuses, revealInExplorer } from "../../lib/git-client";
 import { openSavedProject, openSavedProjectChat, openSavedProjectTab } from "../../lib/open-project";
 import { fileName, filePath, joinPath, projectKey, sameProject } from "../../lib/paths";
 import { useAgents } from "../../lib/stores/agents";
@@ -110,7 +111,7 @@ function filled(value: string | null | undefined) {
 function projectMatchesQuery(project: Project, needle: string) {
   if (!needle) return true;
   const name = (project.name || fileName(project.path)).toLowerCase();
-  return name.includes(needle) || project.path.toLowerCase().includes(needle);
+  return name.includes(needle);
 }
 
 /** Copy text for a tab, plus a filesystem path the file manager can show. */
@@ -271,6 +272,7 @@ export function ProjectsTree({ onAddProject }: Props) {
   const [expanded, setExpanded] = useState<Record<string, boolean>>(() => readState<Record<string, boolean>>(TREE_KEY, {}));
   const [collapsedAgents, setCollapsedAgents] = useState<Record<string, boolean>>({});
   const [view, setView] = useState<ProjectsTreeView>(readProjectsTreeView);
+  const [focusedGroupId, setFocusedGroupId] = useState<string | null>(null);
   const [settingsMenu, setSettingsMenu] = useState<{ x: number; y: number; right: number } | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [projectQuery, setProjectQuery] = useState("");
@@ -459,6 +461,12 @@ export function ProjectsTree({ onAddProject }: Props) {
   };
 
   const showAllProjects = view.showAllProjects !== false;
+  const visibleProjects = useMemo(
+    () => view.editedProjectsOnly
+      ? ordered.filter((project) => gitStatuses[projectKey(project.path)]?.dirty === true)
+      : ordered,
+    [ordered, gitStatuses, view.editedProjectsOnly],
+  );
   const projectNeedle = searchOpen ? projectQuery.trim().toLowerCase() : "";
 
   useEffect(() => {
@@ -1197,6 +1205,15 @@ export function ProjectsTree({ onAddProject }: Props) {
             {project.id === ALL_PROJECTS_ID ? null : (
               <>
                 <ContextMenuItem
+                  id={domId("project-menu-native-terminal", project.id)}
+                  icon={<SquareTerminal />}
+                  label="Open in Native Terminal"
+                  onClick={() => {
+                    close();
+                    void openInTerminal(project.path).catch((caught) => notice(messageOf(caught)));
+                  }}
+                />
+                <ContextMenuItem
                   id={domId("project-menu-pin", project.id)}
                   icon={project.pinned ? <PinOff /> : <Pin />}
                   label={project.pinned ? "Unpin" : "Pin"}
@@ -1300,7 +1317,7 @@ export function ProjectsTree({ onAddProject }: Props) {
             <ContextMenuItem
               id={domId("project-files-menu-terminal", project.id)}
               icon={<SquareTerminal />}
-              label="Open in terminal"
+              label="Open in Terminal"
               onClick={() => {
                 close();
                 openProjectTerminal(project);
@@ -1765,6 +1782,22 @@ export function ProjectsTree({ onAddProject }: Props) {
         >
           <Folders id="projects-all-projects-icon" size={14} />
         </HeaderButton>
+        <HeaderButton
+          id="projects-hide-group-chats"
+          label={view.hideGroupChats ? "Show Group Chats" : "Hide Group Chats"}
+          pressed={view.hideGroupChats}
+          onClick={() => patchView({ hideGroupChats: !view.hideGroupChats })}
+        >
+          <MessageSquare id="projects-hide-group-chats-icon" size={14} />
+        </HeaderButton>
+        <HeaderButton
+          id="projects-show-edited"
+          label={view.editedProjectsOnly ? "Show All Projects" : "Show Edited Projects"}
+          pressed={view.editedProjectsOnly}
+          onClick={() => patchView({ editedProjectsOnly: !view.editedProjectsOnly })}
+        >
+          <GitBranch id="projects-show-edited-icon" size={14} />
+        </HeaderButton>
         {singleOpen ? null : (
           <HeaderButton id="projects-expand-all" label="Expand all" onClick={expandAll}>
             <ChevronsUpDown id="projects-expand-all-icon" size={14} />
@@ -1798,6 +1831,17 @@ export function ProjectsTree({ onAddProject }: Props) {
           <Ellipsis id="projects-tree-settings-icon" size={14} />
         </button>
       </div>
+      {focusedGroupId ? (
+        <button
+          id="projects-unfocus-group"
+          type="button"
+          onClick={() => setFocusedGroupId(null)}
+          className="flex h-7 w-full shrink-0 items-center justify-center gap-1 border-b border-zinc-800 bg-zinc-900/70 px-2 text-xs text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
+        >
+          <X id="projects-unfocus-group-icon" size={13} />
+          <span>Unfocus {groups.find((group) => group.id === focusedGroupId)?.name ?? "group"}</span>
+        </button>
+      ) : null}
       {searchOpen ? (
         <div id="projects-search" className="shrink-0 border-b border-zinc-800 px-1.5 py-1">
           <label id="projects-search-field" className="flex h-6 items-center gap-1 rounded border border-zinc-800 bg-zinc-950 px-1.5 focus-within:border-sky-500">
@@ -2272,14 +2316,18 @@ export function ProjectsTree({ onAddProject }: Props) {
             };
             const taken = new Set(groups.flatMap((group) => group.projectIds));
             const all = projectRows.find((project) => project.id === ALL_PROJECTS_ID) ?? null;
-            const showAll = Boolean(all && projectMatchesQuery(all, projectNeedle));
-            const ungrouped = ordered.filter((project) => !taken.has(project.id) && projectMatchesQuery(project, projectNeedle));
+            const showAll = Boolean(!focusedGroupId && all && !view.editedProjectsOnly && projectMatchesQuery(all, projectNeedle));
+            const ungrouped = focusedGroupId ? [] : visibleProjects.filter((project) => !taken.has(project.id) && projectMatchesQuery(project, projectNeedle));
             const visibleGroups = groups.flatMap((group) => {
+              if (focusedGroupId && group.id !== focusedGroupId) return [];
               const members = group.projectIds
-                .map((id) => ordered.find((project) => project.id === id))
+                .map((id) => visibleProjects.find((project) => project.id === id))
                 .filter((project): project is Project => Boolean(project))
                 .sort(compareProjects);
-              if (!projectNeedle) return [{ group, members }];
+              if (!projectNeedle) {
+                if (view.editedProjectsOnly && members.length === 0) return [];
+                return [{ group, members }];
+              }
               const groupHit = group.name.toLowerCase().includes(projectNeedle);
               const shownMembers = groupHit ? members : members.filter((project) => projectMatchesQuery(project, projectNeedle));
               if (!groupHit && shownMembers.length === 0) return [];
@@ -2378,6 +2426,11 @@ export function ProjectsTree({ onAddProject }: Props) {
                           {members.length}
                         </span>
                         {editing ? null : (
+                          <RowAction id={domId("project-group-focus", group.id)} label="Focus this group" onClick={() => setFocusedGroupId(group.id)}>
+                            <Focus id={domId("project-group-focus-icon", group.id)} size={12} />
+                          </RowAction>
+                        )}
+                        {editing ? null : (
                           <RowAction
                             id={domId("project-group-new-chat", group.id)}
                             label="New group chat"
@@ -2397,7 +2450,7 @@ export function ProjectsTree({ onAddProject }: Props) {
                           id={domId("project-group-projects", group.id)}
                           role="group"
                         >
-                          {groupChatProject(group) ? renderProject(groupChatProject(group)!, 1) : null}
+                          {!view.hideGroupChats && groupChatProject(group) ? renderProject(groupChatProject(group)!, 1) : null}
                           {members.length === 0 ? (
                             <p id={domId("project-group-empty", group.id)} className="py-1 text-zinc-600" style={projectsNoteStyle(0)}>
                               Drop a project here.

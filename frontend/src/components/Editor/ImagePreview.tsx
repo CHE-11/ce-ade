@@ -1,6 +1,7 @@
 import { Minus, Plus } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type SyntheticEvent } from "react";
 import { cn } from "../../lib/cn";
+import { observeResize } from "../../lib/observe-resize";
 import { fileName } from "../../lib/paths";
 import { messageOf } from "../../lib/tree";
 import { readBinaryFile } from "../../lib/workbench-client";
@@ -136,9 +137,8 @@ export function ImagePreview({ project, path, mtimeMs }: { project: string; path
       setViewport(next);
     };
     measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(canvas);
-    return () => observer.disconnect();
+    const stopResize = observeResize(canvas, measure);
+    return stopResize;
   }, []);
 
   useEffect(() => {

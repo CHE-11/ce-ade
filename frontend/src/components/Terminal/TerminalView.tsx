@@ -20,6 +20,7 @@ import { filePath, isAbsolutePath, relativeTo } from "../../lib/paths";
 import { useEditor } from "../../lib/stores/editor";
 import { closeTerminal, openTerminal, resizeTerminal, writeTerminal } from "../../lib/workbench-client";
 import { useTerminals } from "../../lib/stores/terminals";
+import { observeResize } from "../../lib/observe-resize";
 
 /** Fit reports NaN while the host is hidden. `??` leaves NaN in place, and the command then receives null. */
 function measuredGrid(size: { rows: number; cols: number } | undefined) {
@@ -338,8 +339,7 @@ export function TerminalView({
         if (opened && idRef.current) void resizeTerminal(idRef.current, size.rows, size.cols).catch(() => undefined);
       }, 60);
     };
-    const observer = new ResizeObserver(resize);
-    observer.observe(host.parentElement ?? host);
+    const stopResize = observeResize(host.parentElement ?? host, resize);
     const onPointerDown = (event: PointerEvent) => {
       if (event.button !== 0 || !idRef.current) return;
       selecting = true;
@@ -399,7 +399,7 @@ export function TerminalView({
       window.clearTimeout(exitTimer);
       releaseOutput?.();
       if (idRef.current) holdTerminalOutput(idRef.current, false);
-      observer.disconnect();
+      stopResize();
       themeObserver.disconnect();
       host.removeEventListener("contextmenu", onContextMenu);
       host.removeEventListener("pointerdown", onPointerDown);

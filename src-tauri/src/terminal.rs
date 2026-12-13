@@ -847,7 +847,30 @@ fn kill_tree(pid: u32) {
     }
 }
 
-fn spawn_reader(app: AppHandle, id: u64, alive: Arc<AtomicBool>, mut reader: Box<dyn Read + Send>, task: Option<(TaskOwner, u64)>) {
+fn report_exit(
+    app: &AppHandle,
+    id: u64,
+    code: Option<i32>,
+    task: &Option<(TaskOwner, u64)>,
+    reported: &AtomicBool,
+) {
+    if reported.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    if let Some((owner, generation)) = task {
+        crate::tasks::terminal_finished(app, &owner.project, &owner.name, *generation, code);
+    }
+    let _ = app.emit("terminal-exit", TerminalExit { id, code });
+}
+
+fn spawn_reader(
+    app: AppHandle,
+    id: u64,
+    alive: Arc<AtomicBool>,
+    mut reader: Box<dyn Read + Send>,
+    task: Option<(TaskOwner, u64)>,
+    reported: Arc<AtomicBool>,
+) {
     thread::Builder::new()
         .name(format!("terminal-{id}"))
         .spawn(move || {
@@ -890,10 +913,40 @@ fn spawn_reader(app: AppHandle, id: u64, alive: Arc<AtomicBool>, mut reader: Box
                 if !pending.is_empty() {
                     crate::tasks::terminal_line(&app, &owner.project, &owner.name, *generation, &String::from_utf8_lossy(&pending));
                 }
-                crate::tasks::terminal_finished(&app, &owner.project, &owner.name, *generation, code);
             }
             if was_alive || task.is_some() {
-                let _ = app.emit("terminal-exit", TerminalExit { id, code });
+                report_exit(&app, id, code, &task, &reported);
+            }
+        })
+        .ok();
+}
+
+fn spawn_exit_watcher(
+    app: AppHandle,
+    id: u64,
+    alive: Arc<AtomicBool>,
+    task: Option<(TaskOwner, u64)>,
+    reported: Arc<AtomicBool>,
+) {
+    thread::Builder::new()
+        .name(format!("terminal-exit-{id}"))
+        .spawn(move || {
+            while alive.load(Ordering::SeqCst) && !reported.load(Ordering::SeqCst) {
+                let Some(child) = lock().get(&id).map(|session| Arc::clone(&session.child)) else {
+                    return;
+                };
+                let result = session_lock(&child).try_wait();
+                match result {
+                    Ok(Some(status)) => {
+                        thread::sleep(std::time::Duration::from_millis(250));
+                        if alive.load(Ordering::SeqCst) {
+                            report_exit(&app, id, Some(status.exit_code() as i32), &task, &reported);
+                        }
+                        return;
+                    }
+                    Err(_) => return,
+                    Ok(None) => thread::sleep(std::time::Duration::from_millis(50)),
+                }
             }
         })
         .ok();
@@ -917,7 +970,7 @@ fn exit_code(id: u64) -> Option<i32> {
 }
 
 /// Opens a shell in `cwd`. `shell` is a program on PATH or a full path; empty uses the platform shell.
-#[derive(serde::Deserialize)]
+#[derive(Clone, serde::Deserialize)]
 pub struct TaskOwner {
     pub project: String,
     pub name: String,
@@ -997,7 +1050,11 @@ pub fn open_session(
             close_session(id);
         }
     }
-    spawn_reader(app, id, alive, reader, task);
+    let reported = Arc::new(AtomicBool::new(false));
+    if run.is_some() {
+        spawn_exit_watcher(app.clone(), id, alive.clone(), task.clone(), reported.clone());
+    }
+    spawn_reader(app, id, alive, reader, task, reported);
     Ok(info)
 }
 

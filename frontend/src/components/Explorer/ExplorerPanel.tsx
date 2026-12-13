@@ -26,6 +26,7 @@ import type { DirEntry } from "../../../../types/git";
 import type { FsChanged, IndexStatus } from "../../../../types/workbench";
 import { attachToAgent } from "../../lib/agent-context";
 import { cn } from "../../lib/cn";
+import { observeResize } from "../../lib/observe-resize";
 import {
   childEntries,
   explorerRowHeight,
@@ -385,11 +386,10 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
     };
     update();
     node.addEventListener("scroll", update, { passive: true });
-    const observer = new ResizeObserver(update);
-    observer.observe(node);
+    const stopResize = observeResize(node, update);
     return () => {
       node.removeEventListener("scroll", update);
-      observer.disconnect();
+      stopResize();
     };
   }, [virtual, rows.length]);
 
@@ -990,7 +990,7 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
               <ContextMenuItem
                 id="explorer-menu-terminal"
                 icon={<SquareTerminal />}
-                label="Open in terminal"
+                label="Open in Terminal"
                 onClick={run(() => onOpenTerminal(joinPath(project, menu.folder ? menu.path : dirName(menu.path))))}
               />
               <ContextMenuItem id="explorer-menu-reveal" icon={<ExternalLink />} label="Reveal in file manager" onClick={run(() => void workspace.revealChange(project, menu.path))} />
@@ -1008,7 +1008,12 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
               />
             </>
           ) : (
-            <ContextMenuItem id="explorer-menu-terminal-root" icon={<SquareTerminal />} label="Open in terminal" onClick={run(() => onOpenTerminal(project))} />
+            <>
+              <ContextMenuSeparator id="explorer-menu-separator-root" />
+              <ContextMenuItem id="explorer-menu-reveal-root" icon={<ExternalLink />} label="Open in File Explorer" onClick={run(() => void workspace.revealInExplorer(project))} />
+              <ContextMenuItem id="explorer-menu-native-terminal-root" icon={<SquareTerminal />} label="Open in Native Terminal" onClick={run(() => void workspace.openInTerminal(project))} />
+              <ContextMenuItem id="explorer-menu-terminal-root" icon={<SquareTerminal />} label="Open in Terminal" onClick={run(() => onOpenTerminal(project))} />
+            </>
           )}
         </ContextMenu>
       ) : null}

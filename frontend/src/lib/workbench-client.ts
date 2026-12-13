@@ -112,6 +112,14 @@ export function indexStatus(project: string) {
   return invoke<IndexStatus>("index_status", { project });
 }
 
+export function indexIgnore() {
+  return invoke<string>("index_ignore");
+}
+
+export function saveIndexIgnore(text: string) {
+  return invoke<void>("save_index_ignore", { text });
+}
+
 /** Relative paths from the project index. Empty until the index is ready. */
 export function indexedFiles(project: string) {
   return invoke<string[]>("indexed_files", { project });

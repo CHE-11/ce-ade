@@ -23,6 +23,7 @@ import {
   agentPathBlocked,
   cancelAgentTurn,
   closeAgentSession,
+  discardEmptyAgentSession,
   ensureAgentSession,
   newAgentSession,
   renameAgentSession,
@@ -109,7 +110,7 @@ type AgentStore = {
   context: AgentContext[];
   /** Images and videos waiting on the next message. */
   media: AgentMedia[];
-  /** Set when a path was refused because of `.ce-ade/.agentignore`. */
+  /** Set when a path was refused because of a project agent ignore file. */
   notice: string | null;
   /** Project-relative paths an agent edited, with the time of the last edit. */
   changed: Record<string, number>;
@@ -775,6 +776,10 @@ export const useAgents = create<AgentStore>((set, get) => {
       for (const name of names) {
         try {
           await closeAgentSession(project, agent, name);
+          const state = get().states[sessionKey(agent, name)];
+          if (state?.historyLoaded && state.items.length === 0 && !state.running && state.queue.length === 0) {
+            await discardEmptyAgentSession(project, agent, name).catch(() => false);
+          }
           closed.push(name);
         } catch (caught) {
           error ??= messageOf(caught);

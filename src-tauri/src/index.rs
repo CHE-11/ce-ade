@@ -1,13 +1,16 @@
 use std::collections::{HashMap, HashSet};
+use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use grep_matcher::Matcher as _;
 use grep_regex::{RegexMatcher, RegexMatcherBuilder};
 use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkMatch};
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use ignore::overrides::{Override, OverrideBuilder};
-use ignore::{DirEntry, WalkBuilder, WalkState};
+use ignore::{DirEntry, Match, WalkBuilder, WalkState};
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use regex::{Regex, RegexBuilder};
@@ -23,6 +26,8 @@ const HIT_BATCH: usize = 64;
 const PREVIEW_CHARS: usize = 240;
 const PREVIEW_LEAD: usize = 60;
 const ALWAYS_SKIPPED: &[&str] = &[".git", "node_modules", ".hg", ".svn"];
+const MAX_INDEX_IGNORE_BYTES: usize = 256 * 1024;
+const INDEX_IGNORE_FILE: &str = "index.ignore";
 
 /// In-flight content searches. Cancelling a token stops that walk and leaves the others running.
 static SEARCH_TOKENS: LazyLock<Mutex<HashSet<u64>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
@@ -61,9 +66,14 @@ struct ProjectIndex {
     allowed_files: Vec<String>,
     allowed_folders: Vec<String>,
     allowed_ready: bool,
-    allowed_stamp: Option<(std::time::SystemTime, u64)>,
+    allowed_stamp: [Option<(std::time::SystemTime, u64)>; 2],
     ready: bool,
     truncated: bool,
+    started_at_ms: Option<u64>,
+    started_at: Option<Instant>,
+    last_indexed_at_ms: Option<u64>,
+    duration_ms: Option<u64>,
+    ignore_set: Option<Gitignore>,
     generation: u64,
     cancelled: Arc<AtomicBool>,
 }
@@ -99,6 +109,30 @@ pub struct IndexStatus {
     pub ready: bool,
     pub count: usize,
     pub truncated: bool,
+    pub started_at_ms: Option<u64>,
+    pub last_indexed_at_ms: Option<u64>,
+    pub duration_ms: Option<u64>,
+    pub current_file: Option<String>,
+}
+
+fn timestamp_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn entry_status(project: String, entry: &ProjectIndex) -> IndexStatus {
+    IndexStatus {
+        project,
+        ready: entry.ready,
+        count: entry.files.len(),
+        truncated: entry.truncated,
+        started_at_ms: entry.started_at_ms,
+        last_indexed_at_ms: entry.last_indexed_at_ms,
+        duration_ms: entry.duration_ms,
+        current_file: None,
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -198,7 +232,71 @@ fn relative_of(root: &Path, path: &Path) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-fn walker(root: &Path, overrides: Option<Override>) -> WalkBuilder {
+fn build_index_ignore(root: &Path, text: &str, project_text: &str) -> Result<Gitignore, String> {
+    let mut builder = GitignoreBuilder::new(root);
+    for (source, rules) in [("application", text), ("project", project_text)] {
+        for (line_number, line) in rules.lines().enumerate() {
+            builder.add_line(None, line).map_err(|error| {
+                format!("Invalid {source} index ignore rule on line {}: {error}", line_number + 1)
+            })?;
+        }
+    }
+    builder.build().map_err(|error| error.to_string())
+}
+
+fn project_index_ignore(project: &Path) -> Result<String, String> {
+    let path = project.join(".ce-ade").join(".index_ignore");
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
+        Err(error) => return Err(format!("Couldn't read {}: {error}", path.display())),
+    };
+    if bytes.len() > MAX_INDEX_IGNORE_BYTES {
+        return Err(format!("{} exceeds the 256 KB limit.", path.display()));
+    }
+    String::from_utf8(bytes).map_err(|error| format!("{} is not UTF-8: {error}", path.display()))
+}
+
+fn index_ignore_for_project(app: &AppHandle, project: &Path) -> Result<Gitignore, String> {
+    build_index_ignore(project, &index_ignore(app)?, &project_index_ignore(project)?)
+}
+
+pub fn index_ignore(app: &AppHandle) -> Result<String, String> {
+    let folder = crate::app_settings::settings_folder(app)?;
+    let path = Path::new(&folder).join(INDEX_IGNORE_FILE);
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
+        Err(error) => return Err(format!("Couldn't read {}: {error}", path.display())),
+    };
+    if bytes.len() > MAX_INDEX_IGNORE_BYTES {
+        return Err(format!("{} exceeds the 256 KB limit.", path.display()));
+    }
+    String::from_utf8(bytes).map_err(|error| format!("{} is not UTF-8: {error}", path.display()))
+}
+
+pub fn save_index_ignore(app: &AppHandle, text: &str) -> Result<(), String> {
+    if text.len() > MAX_INDEX_IGNORE_BYTES {
+        return Err("Index ignore rules exceed the 256 KB limit.".into());
+    }
+    build_index_ignore(Path::new("."), text, "")?;
+    let folder = crate::app_settings::settings_folder(app)?;
+    let path = Path::new(&folder).join(INDEX_IGNORE_FILE);
+    fs::write(&path, text).map_err(|error| format!("Couldn't save {}: {error}", path.display()))?;
+    invalidate_all();
+    let _ = app.emit("index-ignore-changed", ());
+    Ok(())
+}
+
+pub fn invalidate_all() {
+    for entry in lock().values_mut() {
+        entry.ready = false;
+        entry.started_at_ms = None;
+        entry.cancelled.store(true, Ordering::Relaxed);
+    }
+}
+
+fn walker(root: &Path, overrides: Option<Override>, ignore_set: Option<Gitignore>) -> WalkBuilder {
     let mut builder = WalkBuilder::new(root);
     builder
         .hidden(false)
@@ -225,25 +323,34 @@ fn walker(root: &Path, overrides: Option<Override>) -> WalkBuilder {
         }
         let name = entry.file_name().to_string_lossy();
         let relative = relative_of(&root_for_filter, entry.path()).unwrap_or_default();
-        !skipped(&name) && !skipped(&relative)
+        !skipped(&name)
+            && !skipped(&relative)
+            && !matches!(
+                ignore_set.as_ref().map(|set| set.matched_path_or_any_parents(
+                    entry.path(),
+                    entry.file_type().is_some_and(|kind| kind.is_dir()),
+                )),
+                Some(Match::Ignore(_))
+            )
     });
     builder
 }
 
 #[cfg(test)]
 fn walk_files(root: &Path) -> (Vec<String>, bool) {
-    walk_files_with(root, &|_| {}, &AtomicBool::new(false))
+    walk_files_with(root, &|_, _| {}, &AtomicBool::new(false), None)
 }
 
 fn walk_files_with(
     root: &Path,
-    progress: &(dyn Fn(usize) + Sync),
+    progress: &(dyn Fn(usize, &str) + Sync),
     cancelled: &AtomicBool,
+    ignore_set: Option<Gitignore>,
 ) -> (Vec<String>, bool) {
     let found = Mutex::new(Vec::new());
     let count = AtomicUsize::new(0);
     let truncated = AtomicBool::new(false);
-    walker(root, None).build_parallel().run(|| {
+    walker(root, None, ignore_set).build_parallel().run(|| {
         Box::new(|entry| {
             if cancelled.load(Ordering::Relaxed) {
                 return WalkState::Quit;
@@ -259,15 +366,17 @@ fn walk_files_with(
                 return WalkState::Quit;
             }
             if let Some(relative) = relative_of(root, entry.path()) {
-                let seen = {
+                let progress_file = {
                     let mut files = found
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
                     files.push(relative);
-                    files.len()
+                    let seen = files.len();
+                    seen.is_multiple_of(INDEX_PROGRESS_EVERY)
+                        .then(|| (seen, files[seen - 1].clone()))
                 };
-                if seen.is_multiple_of(INDEX_PROGRESS_EVERY) {
-                    progress(seen);
+                if let Some((seen, current_file)) = progress_file {
+                    progress(seen, &current_file);
                 }
             }
             WalkState::Continue
@@ -296,24 +405,24 @@ pub fn index_project(app: &AppHandle, project: &Path) -> Result<IndexStatus, Str
         .or_default()
         .clone();
     let _job = job.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let ignore_set = index_ignore_for_project(app, project)?;
     let generation = INDEX_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     let cancelled = Arc::new(AtomicBool::new(false));
-    {
+    let started_at_ms = timestamp_ms();
+    let previous_indexed_at_ms = {
         let mut map = lock();
         let entry = map.entry(key.clone()).or_default();
         if entry.ready {
-            return Ok(IndexStatus {
-                project: key,
-                ready: true,
-                count: entry.files.len(),
-                truncated: entry.truncated,
-            });
+            return Ok(entry_status(key, entry));
         }
         entry.cancelled.store(true, Ordering::Relaxed);
         entry.cancelled = cancelled.clone();
         entry.generation = generation;
         entry.ready = false;
-    }
+        entry.started_at_ms = Some(started_at_ms);
+        entry.started_at = Some(Instant::now());
+        entry.last_indexed_at_ms
+    };
     let _ = app.emit(
         "index-progress",
         IndexStatus {
@@ -321,11 +430,15 @@ pub fn index_project(app: &AppHandle, project: &Path) -> Result<IndexStatus, Str
             ready: false,
             count: 0,
             truncated: false,
+            started_at_ms: Some(started_at_ms),
+            last_indexed_at_ms: previous_indexed_at_ms,
+            duration_ms: None,
+            current_file: None,
         },
     );
     let progress_app = app.clone();
     let progress_key = key.clone();
-    let (files, truncated) = walk_files_with(project, &|seen| {
+    let (files, truncated) = walk_files_with(project, &|seen, current_file| {
         let current = lock()
             .get(&progress_key)
             .is_some_and(|entry| entry.generation == generation);
@@ -339,34 +452,34 @@ pub fn index_project(app: &AppHandle, project: &Path) -> Result<IndexStatus, Str
                 ready: false,
                 count: seen,
                 truncated: false,
+                started_at_ms: Some(started_at_ms),
+                last_indexed_at_ms: previous_indexed_at_ms,
+                duration_ms: None,
+                current_file: Some(current_file.to_string()),
             },
         );
-    }, &cancelled);
-    let status = IndexStatus {
-        project: key.clone(),
-        ready: true,
-        count: files.len(),
-        truncated,
-    };
-    {
+    }, &cancelled, Some(ignore_set.clone()));
+    let status = {
         let mut map = lock();
         let entry = map.entry(key.clone()).or_default();
         // A newer walk owns the slot. A missing slot (generation 0) still accepts this result,
         // so a watcher restart cannot drop a walk that already finished.
         if entry.generation > generation || cancelled.load(Ordering::Relaxed) {
-            return Ok(IndexStatus {
-                project: key,
-                ready: entry.ready,
-                count: entry.files.len(),
-                truncated: entry.truncated,
-            });
+            return Ok(entry_status(key, entry));
         }
         entry.generation = generation;
         entry.files = files;
         invalidate_folders(entry);
         entry.ready = true;
         entry.truncated = truncated;
-    }
+        entry.ignore_set = Some(ignore_set);
+        entry.duration_ms = entry
+            .started_at
+            .take()
+            .map(|started| started.elapsed().as_millis() as u64);
+        entry.last_indexed_at_ms = Some(timestamp_ms());
+        entry_status(key.clone(), entry)
+    };
     let _ = app.emit("index-ready", status.clone());
     Ok(status)
 }
@@ -382,17 +495,16 @@ pub fn index_status(project: &Path) -> IndexStatus {
     let key = project_key(project);
     let map = lock();
     match map.get(&key) {
-        Some(entry) => IndexStatus {
-            project: key,
-            ready: entry.ready,
-            count: entry.files.len(),
-            truncated: entry.truncated,
-        },
+        Some(entry) => entry_status(key, entry),
         None => IndexStatus {
             project: key,
             ready: false,
             count: 0,
             truncated: false,
+            started_at_ms: None,
+            last_indexed_at_ms: None,
+            duration_ms: None,
+            current_file: None,
         },
     }
 }
@@ -412,10 +524,13 @@ pub fn apply_changes(project: &Path, relatives: &[String]) -> bool {
         let full = project.join(relative);
         let name = relative.rsplit('/').next().unwrap_or(relative);
         let hidden = skipped(name) || skipped(relative);
+        let ignored = entry.ignore_set.as_ref().is_some_and(|set| {
+            matches!(set.matched_path_or_any_parents(&full, full.is_dir()), Match::Ignore(_))
+        });
         let position = entry
             .files
             .binary_search_by(|probe| probe.to_lowercase().cmp(&relative.to_lowercase()));
-        if full.is_file() && !hidden {
+        if full.is_file() && !hidden && !ignored {
             if let Err(index) = position {
                 if entry.files.len() < MAX_INDEXED_FILES {
                     entry.files.insert(index, relative.clone());
@@ -451,13 +566,11 @@ fn invalidate_folders(entry: &mut ProjectIndex) {
     entry.allowed_ready = false;
 }
 
-fn ignore_stamp(project: &Path) -> Option<(std::time::SystemTime, u64)> {
-    let path = project.join(".ce-ade").join(".agentignore");
-    let meta = std::fs::metadata(path).ok()?;
-    if !meta.is_file() {
-        return None;
-    }
-    Some((meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH), meta.len()))
+fn ignore_stamp(project: &Path) -> [Option<(std::time::SystemTime, u64)>; 2] {
+    [".agentignore", ".agent_ignore"].map(|name| {
+        let meta = std::fs::metadata(project.join(".ce-ade").join(name)).ok()?;
+        meta.is_file().then(|| (meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH), meta.len()))
+    })
 }
 
 fn ensure_allowed(project: &Path, entry: &mut ProjectIndex) {
@@ -1374,9 +1487,10 @@ fn search_folder(
         .map_err(|error| format!("Could not open {}: {error}", project.display()))?;
     let matcher = build_matcher(query, options)?;
     let overrides = build_overrides(&root, options)?;
+    let ignore_set = index_ignore_for_project(app, &root)?;
     let label = label.to_string();
 
-    walker(&root, overrides).build_parallel().run(|| {
+    walker(&root, overrides, Some(ignore_set)).build_parallel().run(|| {
         let matcher = &matcher;
         let root = &root;
         let label = &label;
@@ -1637,7 +1751,7 @@ mod tests {
         let project = temp_project("cancelled");
         fs::write(project.join("file.txt"), "text").unwrap();
         let cancelled = std::sync::atomic::AtomicBool::new(true);
-        let (files, truncated) = super::walk_files_with(&project, &|_| panic!("cancelled walk reported progress"), &cancelled);
+        let (files, truncated) = super::walk_files_with(&project, &|_, _| panic!("cancelled walk reported progress"), &cancelled, None);
         assert!(files.is_empty());
         assert!(!truncated);
         fs::remove_dir_all(project).unwrap();
@@ -1693,6 +1807,46 @@ mod tests {
             "{files:?}"
         );
         let _ = fs::remove_dir_all(&project);
+    }
+
+    #[test]
+    fn the_walk_honors_global_index_ignore_rules() {
+        let project = temp_project("global-ignore");
+        fs::create_dir_all(project.join("build")).unwrap();
+        fs::write(project.join("build/out.js"), "x").unwrap();
+        fs::write(project.join("debug.log"), "x").unwrap();
+        fs::write(project.join("keep.log"), "x").unwrap();
+        let rules = super::build_index_ignore(&project, "build/\n*.log\n!keep.log\n", "").unwrap();
+        let (files, truncated) = super::walk_files_with(
+            &project,
+            &|_, _| {},
+            &std::sync::atomic::AtomicBool::new(false),
+            Some(rules),
+        );
+        assert!(!truncated);
+        assert_eq!(files, vec!["keep.log".to_string()]);
+        fs::remove_dir_all(project).unwrap();
+    }
+
+    #[test]
+    fn project_index_rules_extend_and_override_application_rules() {
+        let project = temp_project("project-ignore");
+        fs::write(project.join("keep.log"), "x").unwrap();
+        fs::write(project.join("skip.log"), "x").unwrap();
+        fs::write(project.join("private.txt"), "x").unwrap();
+        let rules = super::build_index_ignore(
+            &project,
+            "*.log\n",
+            "!keep.log\nprivate.txt\n",
+        ).unwrap();
+        let (files, _) = super::walk_files_with(
+            &project,
+            &|_, _| {},
+            &std::sync::atomic::AtomicBool::new(false),
+            Some(rules),
+        );
+        assert_eq!(files, vec!["keep.log".to_string()]);
+        fs::remove_dir_all(project).unwrap();
     }
 
     #[test]

@@ -1,8 +1,13 @@
-import { ArrowDown, ArrowUp, Braces, Database, GitBranch, Loader2, Minus, Plus, Sparkles, TriangleAlert } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { ArrowDown, ArrowUp, Braces, CheckCircle2, Database, GitBranch, Loader2, Minus, Plus, Sparkles, TriangleAlert } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import type { IndexStatus } from "../../../../types/workbench";
 import { cn } from "../../lib/cn";
 import { appVersion } from "../../lib/git-client";
+import { projectKey } from "../../lib/paths";
 import { indexingLabel, useProjectIndex } from "../../lib/stores/project-index";
+import { useActiveProject, useProjects } from "../../lib/stores/projects";
 import { activeTabOf, useEditor } from "../../lib/stores/editor";
 import { sessionKey, useAgents } from "../../lib/stores/agents";
 import { lspKey, useLsp } from "../../lib/stores/lsp";
@@ -10,6 +15,7 @@ import { useSettings } from "../../lib/stores/settings";
 import { useFontZoom } from "../../lib/zoom";
 import type { GitUi, Workspace } from "../../lib/use-git-ui";
 import type { AppUpdates } from "../../lib/use-git-ui";
+import { indexStatus } from "../../lib/workbench-client";
 import { TaskStatusItems } from "../Tasks/TaskStatusItems";
 
 type Props = {
@@ -61,6 +67,162 @@ function CursorPosition() {
       Ln {cursor.line}, Col {cursor.column}
       {cursor.selected > 0 ? ` (${cursor.selected} selected)` : ""}
     </Item>
+  );
+}
+
+function formatDuration(milliseconds: number) {
+  if (milliseconds < 1000) return `${milliseconds} ms`;
+  if (milliseconds < 60_000) return `${(milliseconds / 1000).toFixed(1)} s`;
+  const minutes = Math.floor(milliseconds / 60_000);
+  return `${minutes} min ${Math.floor((milliseconds % 60_000) / 1000)} s`;
+}
+
+function projectIndexSummary(localPath: boolean, status: IndexStatus | null | undefined) {
+  if (!localPath) return "Unavailable on this computer";
+  if (status === undefined) return "Checking…";
+  if (status === null) return "Status unavailable";
+  if (status.ready) return `Indexed · ${status.count.toLocaleString()} files`;
+  if (status.startedAtMs) return `Indexing · ${status.count.toLocaleString()} files found`;
+  return "Not indexed";
+}
+
+function IndexStatusItem({ index }: { index: IndexStatus | null }) {
+  const currentProject = useActiveProject();
+  const projects = useProjects((state) => state.projects);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const [anchor, setAnchor] = useState<DOMRect | null>(null);
+  const [now, setNow] = useState(Date.now());
+  const [otherStatuses, setOtherStatuses] = useState<Record<string, IndexStatus | null>>({});
+  const ready = Boolean(index?.ready);
+  const otherProjects = projects.filter((project) => project.id !== currentProject?.id);
+
+  useEffect(() => {
+    if (!anchor) return;
+    let active = true;
+    const update = (status: IndexStatus) => {
+      if (!active) return;
+      setOtherStatuses((previous) => ({ ...previous, [status.project]: status }));
+    };
+    const stops = [
+      listen<IndexStatus>("index-progress", (event) => update(event.payload)),
+      listen<IndexStatus>("index-ready", (event) => update(event.payload)),
+    ];
+    for (const project of projects) {
+      if (project.id === currentProject?.id || !project.localPath) continue;
+      void indexStatus(project.path).then(update).catch(() => {
+        if (active) setOtherStatuses((previous) => ({ ...previous, [projectKey(project.path)]: null }));
+      });
+    }
+    return () => {
+      active = false;
+      for (const stop of stops) void stop.then((unlisten) => unlisten());
+    };
+  }, [anchor, projects, currentProject?.id]);
+
+  useEffect(() => {
+    if (!anchor) return;
+    const onPointer = (event: PointerEvent) => {
+      const target = event.target;
+      if (target instanceof Node && !buttonRef.current?.contains(target) && !panelRef.current?.contains(target)) setAnchor(null);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setAnchor(null);
+        buttonRef.current?.focus();
+      }
+    };
+    const onResize = () => setAnchor(null);
+    window.addEventListener("pointerdown", onPointer, true);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("resize", onResize);
+    return () => {
+      window.removeEventListener("pointerdown", onPointer, true);
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", onResize);
+    };
+  }, [anchor]);
+
+  useEffect(() => {
+    if (!anchor || ready) return;
+    const interval = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(interval);
+  }, [anchor, ready]);
+
+  const projectName = currentProject?.name ?? index?.project.split("/").filter(Boolean).pop() ?? "Project";
+  const elapsed = index?.startedAtMs ? Math.max(0, now - index.startedAtMs) : null;
+
+  return (
+    <>
+      <button
+        id="status-index"
+        ref={buttonRef}
+        type="button"
+        title="Project file index details"
+        aria-label={ready ? "Indexed project details" : "Project indexing details"}
+        aria-expanded={Boolean(anchor)}
+        aria-controls="status-index-popover"
+        onClick={() => {
+          setNow(Date.now());
+          setAnchor(anchor ? null : buttonRef.current?.getBoundingClientRect() ?? null);
+        }}
+        className={cn("flex h-full shrink-0 items-center gap-1 px-1.5 whitespace-nowrap hover:bg-zinc-800 hover:text-zinc-100", index?.truncated && "text-amber-300")}
+      >
+        {ready ? <Database id="status-index-icon" className="size-[1em]" /> : <Loader2 id="status-index-spinner" className="size-[1em] animate-spin" />}
+        <span id="status-index-label">{ready ? "Indexed" : indexingLabel(index)}</span>
+      </button>
+      {anchor ? createPortal(
+        <div
+          id="status-index-popover"
+          ref={panelRef}
+          role="dialog"
+          aria-label="Project file index"
+          data-covers-browser=""
+          className="fixed z-50 max-h-[75vh] w-96 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-md border border-zinc-700 bg-zinc-900 p-3 text-xs leading-5 text-zinc-300 shadow-2xl"
+          style={{ left: Math.max(8, Math.min(anchor.left, window.innerWidth - Math.min(384, window.innerWidth - 16) - 8)), bottom: window.innerHeight - anchor.top + 8 }}
+        >
+          <div className="flex items-center gap-2 font-medium text-zinc-100">
+            {ready ? <CheckCircle2 className="size-4 text-emerald-400" /> : <Loader2 className="size-4 animate-spin text-sky-400" />}
+            <span id="status-index-state">{ready ? "Index complete" : "Indexing files"}</span>
+          </div>
+          <div id="status-index-project" className="mt-1 truncate text-zinc-400" title={index?.project}>{projectName}</div>
+          <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 border-t border-zinc-700/70 pt-2">
+            <dt className="text-zinc-500">Files {ready ? "indexed" : "found"}</dt>
+            <dd id="status-index-count" className="text-right tabular-nums">{(index?.count ?? 0).toLocaleString()}</dd>
+            <dt className="text-zinc-500">Started</dt>
+            <dd id="status-index-started" className="text-right">{index?.startedAtMs ? new Date(index.startedAtMs).toLocaleString() : "—"}</dd>
+            <dt className="text-zinc-500">{ready ? "Time to index" : "Elapsed"}</dt>
+            <dd id="status-index-duration" className="text-right tabular-nums">{ready && index?.durationMs != null ? formatDuration(index.durationMs) : elapsed != null ? formatDuration(elapsed) : "—"}</dd>
+            <dt className="text-zinc-500">Last indexed</dt>
+            <dd id="status-index-last" className="text-right">{index?.lastIndexedAtMs ? new Date(index.lastIndexedAtMs).toLocaleString() : "Never"}</dd>
+          </dl>
+          {!ready && index?.currentFile ? (
+            <div className="mt-2 border-t border-zinc-700/70 pt-2">
+              <div className="text-zinc-500">Recently scanned</div>
+              <div id="status-index-current-file" className="truncate" title={index.currentFile}>{index.currentFile}</div>
+            </div>
+          ) : null}
+          {index?.truncated ? <p id="status-index-limit" className="mt-2 text-amber-300">File limit reached; some files are not indexed.</p> : null}
+          {otherProjects.length > 0 ? (
+            <div id="status-index-other-projects" className="mt-3 border-t border-zinc-700/70 pt-2">
+              <div className="mb-1 font-medium text-zinc-400">Other projects ({otherProjects.length})</div>
+              <ul className="space-y-1">
+                {otherProjects.map((project) => {
+                  const status = otherStatuses[projectKey(project.path)];
+                  return (
+                    <li id={`status-index-other-${project.id}`} key={project.id} className="flex items-center justify-between gap-2">
+                      <span className="min-w-0 truncate text-zinc-200" title={project.name}>{project.name}</span>
+                      <span className={cn("shrink-0 text-[10px]", status?.ready ? "text-emerald-400" : "text-zinc-500")}>{projectIndexSummary(project.localPath, status)}</span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ) : null}
+        </div>,
+        document.body,
+      ) : null}
+    </>
   );
 }
 
@@ -136,24 +298,7 @@ export function WorkbenchStatusBar({ workspace, ui, updates, hasProject, allProj
         ) : null}
         {hasProject && !allProjects ? (
           <Group id="status-group-index">
-            <Item
-              id="status-index"
-              title={
-                index?.truncated
-                  ? "The project has more files than the index limit."
-                  : index?.ready
-                    ? "Project file index"
-                    : "Indexing the project for quick open and @ mentions"
-              }
-              className={index?.truncated ? "text-amber-300" : undefined}
-            >
-              {index?.ready ? (
-                <Database id="status-index-icon" className="size-[1em]" />
-              ) : (
-                <Loader2 id="status-index-spinner" className="size-[1em] animate-spin" />
-              )}
-              <span id="status-index-label">{index?.ready ? `${index.count.toLocaleString()} files` : indexingLabel(index)}</span>
-            </Item>
+            <IndexStatusItem index={index} />
           </Group>
         ) : null}
         {hasProject ? (

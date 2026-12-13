@@ -2,6 +2,7 @@ import { History, Search, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type UIEvent } from "react";
 import type { GraphCommit, GraphRef, RepoGraph } from "../../../../types/git";
 import { cn } from "../../lib/cn";
+import { observeResize } from "../../lib/observe-resize";
 import {
   GRAPH_ROW_HEIGHT,
   columnX,
@@ -115,9 +116,8 @@ export function GitGraphTree({
     setScrollTop(0);
     const measure = () => setViewportHeight(el.clientHeight);
     measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(el);
-    return () => observer.disconnect();
+    const stopResize = observeResize(el, measure);
+    return stopResize;
   }, [path]);
 
   useLayoutEffect(() => {

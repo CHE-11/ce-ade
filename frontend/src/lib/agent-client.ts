@@ -21,6 +21,10 @@ export function closeAgentSession(project: string, agent: string, name: string) 
   return invoke<void>("agent_session_close", { project, agent, name });
 }
 
+export function discardEmptyAgentSession(project: string, agent: string, name: string) {
+  return invoke<boolean>("agent_session_discard_empty", { project, agent, name });
+}
+
 export function renameAgentSession(project: string, agent: string, name: string, recordId: string, title: string) {
   return invoke<void>("agent_session_rename", { project, agent, name, recordId, title });
 }

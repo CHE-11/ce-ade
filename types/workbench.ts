@@ -50,6 +50,10 @@ export interface IndexStatus {
   ready: boolean;
   count: number;
   truncated: boolean;
+  startedAtMs?: number | null;
+  lastIndexedAtMs?: number | null;
+  durationMs?: number | null;
+  currentFile?: string | null;
 }
 
 export interface QuickOpenHit {

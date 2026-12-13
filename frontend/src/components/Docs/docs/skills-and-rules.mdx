@@ -187,7 +187,9 @@ For each message, ce-ade puts the parts in this order:
 5. Files and selections you attached
 6. Your message
 
-Paths listed in `.ce-ade/.agentignore` are hidden from the agent whatever the rules or skills say.
+Paths listed in `.ce-ade/.agent_ignore` or the older `.ce-ade/.agentignore` are hidden from the agent whatever the rules or skills say. `.agent_ignore` is a hard-deny list: it accepts gitignore-style patterns, but `!` exceptions are not applied.
+
+Each project can also have `.ce-ade/.index_ignore`. Its gitignore-style patterns are applied after the application-wide `index.ignore`, so `!` rules can include paths that the application-wide rules exclude. Ordinary `.gitignore` rules still apply. `.ce-ade/.suggestion_ignore` is reserved for future inline suggestion filtering and has no effect yet.
 
 ## Troubleshooting
 

@@ -116,6 +116,7 @@ fn handle(app: &AppHandle, project: &str, root: &Path, result: DebounceEventResu
     crate::index::apply_changes(root, &paths);
     let ignore_changed = paths.iter().any(|path| {
         matches!(path.rsplit('/').next(), Some(".gitignore" | ".ignore"))
+            || path == ".ce-ade/.index_ignore"
     });
     let overflow = overflow || ignore_changed || paths.len() > MAX_PATHS_PER_EVENT || !crate::index::index_status(root).ready;
     if overflow {

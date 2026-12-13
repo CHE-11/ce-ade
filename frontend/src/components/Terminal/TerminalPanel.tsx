@@ -9,6 +9,7 @@ import { domId, messageOf } from "../../lib/tree";
 import { Splitter } from "../Workbench/Splitter";
 import { TerminalShellControl } from "./TerminalShellControl";
 import { TerminalView } from "./TerminalView";
+import { observeResize } from "../../lib/observe-resize";
 
 const MIN_PANE = 80;
 
@@ -67,10 +68,9 @@ export function TerminalPanel({ project, visible, onError }: Props) {
       publishedWidth.current = width;
       setViewsWidth(width);
     };
-    const observer = new ResizeObserver(publish);
-    observer.observe(element);
+    const stopResize = observeResize(element, publish);
     publish();
-    return () => observer.disconnect();
+    return stopResize;
   }, []);
   const paneWidth = Math.max(0, viewsWidth - (panes.length - 1));
 

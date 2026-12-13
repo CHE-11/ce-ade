@@ -86,6 +86,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
   const stickRef = useRef(true);
   const scrollSession = useRef(session.key);
   const [expandedLogs, setExpandedLogs] = useState<Record<string, boolean>>({});
+  const [expandedRuns, setExpandedRuns] = useState<Record<string, boolean>>({});
   const runningTurn = session.running?.turnId ?? null;
 
   useLayoutEffect(() => {
@@ -103,30 +104,9 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
   const items = session.items;
   const lastThoughtIndex = items.reduce((last, item, index) => (item.kind === "thought" ? index : last), -1);
 
-  return (
-    <div
-      id={sid("agent-transcript")}
-      ref={scrollRef}
-      onScroll={(event) => {
-        const target = event.currentTarget;
-        stickRef.current = target.scrollHeight - target.scrollTop - target.clientHeight < 40;
-      }}
-      className="min-h-0 flex-1 overflow-y-auto px-3 py-3"
-    >
-      {items.length === 0 && !session.running ? (
-        <div id={sid("agent-transcript-empty")} className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
-          <p id={sid("agent-transcript-empty-title")} className="text-sm font-medium text-zinc-300">
-            Ask {session.agent} about this project
-          </p>
-          <p id={sid("agent-transcript-empty-copy")} className="text-xs text-zinc-500">
-            Type @ to attach files, paste or drop an image or video, or / for plan, ask, and skills. Press Ctrl+L in the editor to add a selection. Rules in .ce-ade/rules.md are sent with every message. Paths in .ce-ade/.agentignore are hidden from the agent.
-          </p>
-        </div>
-      ) : null}
-      <div id={sid("agent-transcript-items")} className="flex flex-col" style={{ gap: "var(--chat-message-gap)" }}>
-        {items.map((item, index) => {
-          const id = `agent-item-${item.id.replace(/[^\w-]/g, "_")}`;
-          switch (item.kind) {
+  const renderItem = (item: TranscriptItem, index: number, showCompletionNote = true) => {
+    const id = `agent-item-${item.id.replace(/[^\w-]/g, "_")}`;
+    switch (item.kind) {
             case "user": {
               const mentioned = new Set(mentionSpans(item.text).map((span) => span.token));
               const attached = item.context.filter((entry) => {
@@ -267,7 +247,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
               );
             case "result": {
               const { result } = item;
-              const note = completionNote(items, index);
+              const note = showCompletionNote ? completionNote(items, index) : null;
               const ok = result.status === "done";
               const showLogs = expandedLogs[item.id];
               const turnLogs = logs[result.turnId] ?? [];
@@ -329,7 +309,98 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
               );
             }
           }
-        })}
+  };
+
+  const renderedItems = [];
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index];
+    if (item.kind !== "user") {
+      renderedItems.push(renderItem(item, index));
+      continue;
+    }
+    renderedItems.push(renderItem(item, index));
+    let endIndex = index + 1;
+    while (endIndex < items.length && items[endIndex].kind !== "user" && items[endIndex].turnId === item.turnId) endIndex += 1;
+    const lastIndex = endIndex - 1;
+    const result = items[lastIndex];
+    if (lastIndex <= index || (result.kind !== "result" && item.turnId !== "history")) continue;
+    const hasResult = result.kind === "result";
+
+    let summaryIndex = hasResult ? lastIndex - 1 : lastIndex;
+    while (summaryIndex > index) {
+      const candidate = items[summaryIndex];
+      if (candidate.kind === "message" && candidate.text.trim()) break;
+      summaryIndex -= 1;
+    }
+    const hasSummary = summaryIndex > index && items[summaryIndex].kind === "message";
+    const detailCount = lastIndex - index - (hasResult ? 1 : 0) - (hasSummary ? 1 : 0);
+    const groupKey = hasResult ? result.id : item.id;
+    const open = Boolean(expandedRuns[groupKey]);
+    const runId = sid(`agent-run-${groupKey.replace(/[^\w-]/g, "_")}`);
+    renderedItems.push(
+      <div id={runId} key={groupKey} className="flex flex-col gap-2 rounded-lg border border-zinc-800 bg-zinc-900/30 px-3 py-2.5">
+        <div id={`${runId}-summary`} className="flex flex-col gap-1.5">
+          <span id={`${runId}-heading`} className="text-[10px] font-medium tracking-wide text-zinc-500 uppercase">Run summary</span>
+          {hasSummary ? renderItem(items[summaryIndex], summaryIndex) : (
+            <p id={`${runId}-fallback`} className="text-sm text-zinc-300">
+              {hasResult && result.result.status === "cancelled"
+                ? "This run was cancelled. Some work may be incomplete."
+                : hasResult && result.result.status !== "done"
+                  ? result.result.message ?? `This run ${TURN_LABELS[result.result.status].toLowerCase()}.`
+                  : detailCount > 0
+                    ? "This run ended without a final summary. Expand actions to review what happened."
+                    : "This run ended without a final summary."}
+            </p>
+          )}
+          {hasResult ? renderItem(result, lastIndex, false) : null}
+        </div>
+        {detailCount > 0 ? (
+          <>
+            <button
+              id={`${runId}-toggle`}
+              type="button"
+              aria-expanded={open}
+              aria-controls={`${runId}-details`}
+              onClick={() => setExpandedRuns((current) => ({ ...current, [groupKey]: !current[groupKey] }))}
+              className="flex items-center gap-1.5 self-start text-xs text-zinc-400 hover:text-zinc-200"
+            >
+              {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+              {open ? "Hide" : "Show"} actions ({detailCount})
+            </button>
+            {open ? (
+              <div id={`${runId}-details`} className="flex flex-col gap-2 border-t border-zinc-800 pt-2">
+                {items.slice(index + 1, hasResult ? lastIndex : endIndex).map((entry, offset) => index + 1 + offset === summaryIndex ? null : renderItem(entry, index + 1 + offset))}
+              </div>
+            ) : null}
+          </>
+        ) : null}
+      </div>,
+    );
+    index = lastIndex;
+  }
+
+  return (
+    <div
+      id={sid("agent-transcript")}
+      ref={scrollRef}
+      onScroll={(event) => {
+        const target = event.currentTarget;
+        stickRef.current = target.scrollHeight - target.scrollTop - target.clientHeight < 40;
+      }}
+      className="min-h-0 flex-1 overflow-y-auto px-3 py-3"
+    >
+      {items.length === 0 && !session.running ? (
+        <div id={sid("agent-transcript-empty")} className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
+          <p id={sid("agent-transcript-empty-title")} className="text-sm font-medium text-zinc-300">
+            Ask {session.agent} about this project
+          </p>
+          <p id={sid("agent-transcript-empty-copy")} className="text-xs text-zinc-500">
+            Type @ to attach files, paste or drop an image or video, or / for plan, ask, and skills. Press Ctrl+L in the editor to add a selection. Rules in .ce-ade/rules.md are sent with every message. Paths in .ce-ade/.agent_ignore or .agentignore are hidden from the agent.
+          </p>
+        </div>
+      ) : null}
+      <div id={sid("agent-transcript-items")} className="flex flex-col" style={{ gap: "var(--chat-message-gap)" }}>
+        {renderedItems}
         {session.running ? (
           <div id={sid("agent-working")} className="flex items-center gap-2 text-xs text-violet-300">
             <Loader2 id={sid("agent-working-icon")} size={12} className="animate-spin" />

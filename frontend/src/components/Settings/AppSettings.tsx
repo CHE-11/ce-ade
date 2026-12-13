@@ -1,8 +1,9 @@
 import { fileManagerLabel } from "@/lib/changes";
 import { cn } from "@/lib/cn";
 import { FolderSearch, Loader2, RefreshCcw, Trash2 } from "lucide-react";
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Button } from "../Button";
+import { indexIgnore, saveIndexIgnore } from "../../lib/workbench-client";
 import { ChangedMark, useChangedClass } from "./setting-changed";
 
 
@@ -23,6 +24,8 @@ type AppSettingsProps = {
   onCheckForUpdates: () => void;
   checkingUpdates: boolean;
   singleProjectOpen: boolean;
+  indexIgnoreFolder: string;
+  indexIgnoreDisabled: boolean;
   onSingleProjectOpenChange: (singleProjectOpen: boolean) => void;
   onSubmit: () => void;
 };
@@ -43,6 +46,8 @@ export function AppSettings({
   onCheckForUpdates,
   checkingUpdates,
   singleProjectOpen,
+  indexIgnoreFolder,
+  indexIgnoreDisabled,
   onSingleProjectOpenChange,
   onSubmit,
 }: AppSettingsProps) {
@@ -182,6 +187,14 @@ export function AppSettings({
             <span id="app-settings-single-project-text">Keep one project open at a time. Opening a project in the Projects tree collapses the others.</span>
           </label>
         </SettingsSection>
+
+        <SettingsSection
+          id="app-settings-indexing"
+          title="Indexing"
+          hint="These gitignore-style rules exclude files and folders from the index and content search in every project. Use one pattern per line; # starts a comment and ! makes an exception. A project's .ce-ade/.index_ignore can add rules or override these with ! exceptions."
+        >
+          <IndexIgnoreEditor folder={indexIgnoreFolder} disabled={busy || indexIgnoreDisabled} pendingFolder={indexIgnoreDisabled} />
+        </SettingsSection>
       </form>
       {warning ? (
         <p id="app-settings-warning" className="mt-3 text-sm text-amber-200" role="status">
@@ -196,6 +209,73 @@ export function AppSettings({
     </>
   );
 }
+
+function IndexIgnoreEditor({ folder, disabled, pendingFolder }: { folder: string; disabled: boolean; pendingFolder: boolean }) {
+  const [text, setText] = useState("");
+  const [savedText, setSavedText] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError(null);
+    void indexIgnore()
+      .then((rules) => {
+        if (!active) return;
+        setText(rules);
+        setSavedText(rules);
+      })
+      .catch((caught) => {
+        if (active) setError(String(caught));
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => { active = false; };
+  }, [folder]);
+
+  const save = async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      await saveIndexIgnore(text);
+      setSavedText(text);
+    } catch (caught) {
+      setError(String(caught));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div id="app-settings-indexing-editor">
+      <label htmlFor="app-settings-indexing-rules" className="mb-1 block text-xs font-medium text-zinc-400">Ignore rules</label>
+      <textarea
+        id="app-settings-indexing-rules"
+        value={text}
+        onChange={(event) => setText(event.target.value)}
+        disabled={disabled || loading || saving}
+        rows={7}
+        spellCheck={false}
+        placeholder={"build/\n*.log\n!important.log"}
+        className="w-full resize-y rounded-md border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-xs leading-5 text-zinc-100 outline-none placeholder:text-zinc-600 focus:border-sky-500 disabled:opacity-50"
+      />
+      <div className="mt-2 flex items-center justify-between gap-3">
+        <p id="app-settings-indexing-file" className="min-w-0 truncate font-mono text-[11px] text-zinc-500" title={settingsChildPath(folder, "index.ignore")}>
+          {settingsChildPath(folder, "index.ignore")}
+        </p>
+        <Button id="app-settings-indexing-save" type="button" size="sm" disabled={disabled || loading || saving || text === savedText} onClick={() => void save()}>
+          {saving ? "Saving…" : "Save rules"}
+        </Button>
+      </div>
+      {pendingFolder ? <p id="app-settings-indexing-disabled" className="mt-1 text-xs text-zinc-500">Save the settings folder before editing these rules.</p> : null}
+      {error ? <p id="app-settings-indexing-error" role="alert" className="mt-2 text-xs text-red-400">{error}</p> : null}
+    </div>
+  );
+}
+
 
 function SettingsSection({ id, title, hint, children }: { id: string; title: string; hint?: string; children: ReactNode }) {
   return (

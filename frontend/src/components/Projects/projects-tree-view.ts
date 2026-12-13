@@ -18,6 +18,8 @@ export type ProjectsTreeView = {
   runningFirst: boolean;
   /** Show the All Projects folder when two or more projects are open. */
   showAllProjects: boolean;
+  hideGroupChats: boolean;
+  editedProjectsOnly: boolean;
 };
 
 const DEFAULT_PROJECTS_TREE_VIEW: ProjectsTreeView = {
@@ -29,6 +31,8 @@ const DEFAULT_PROJECTS_TREE_VIEW: ProjectsTreeView = {
   recentFirst: false,
   runningFirst: false,
   showAllProjects: true,
+  hideGroupChats: false,
+  editedProjectsOnly: false,
 };
 
 /** Older saves and unknown values fall back to the current tree. */
@@ -43,6 +47,8 @@ export function readProjectsTreeView(): ProjectsTreeView {
     recentFirst: saved.recentFirst === true,
     runningFirst: saved.runningFirst === true,
     showAllProjects: saved.showAllProjects !== false,
+    hideGroupChats: saved.hideGroupChats === true,
+    editedProjectsOnly: saved.editedProjectsOnly === true,
   };
 }
 

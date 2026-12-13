@@ -132,7 +132,7 @@ export function TreeContextMenu({
         <ContextMenuItem
           id="tree-context-terminal"
           icon={<Terminal id="tree-context-terminal-glyph" aria-hidden="true" />}
-          label="Open in terminal"
+          label="Open in Terminal"
           title="Open this repository in a terminal"
           onClick={onOpenTerminal}
         />

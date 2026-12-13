@@ -108,15 +108,17 @@ fn refresh_rules_at(root: &Path) -> Result<(), String> {
                 project.display()
             ));
         }
-        let ignored = project.join(".ce-ade").join(".agentignore");
-        if let Ok(lines) = std::fs::read_to_string(ignored) {
-            let lines: Vec<&str> = lines
-                .lines()
-                .filter(|line| !line.trim().is_empty() && !line.trim().starts_with('#'))
-                .take(200)
-                .collect();
-            if !lines.is_empty() {
-                rules.push_str(&format!("\nDo not read, search, list, edit, or reveal paths matching these ignore patterns under {}:\n{}\n", project.display(), lines.join("\n")));
+        for name in [".agentignore", ".agent_ignore"] {
+            let ignored = project.join(".ce-ade").join(name);
+            if let Ok(lines) = std::fs::read_to_string(ignored) {
+                let lines: Vec<&str> = lines
+                    .lines()
+                    .filter(|line| !line.trim().is_empty() && !line.trim().starts_with('#') && (name != ".agent_ignore" || !line.trim_start().starts_with('!')))
+                    .take(200)
+                    .collect();
+                if !lines.is_empty() {
+                    rules.push_str(&format!("\nDo not read, search, list, edit, or reveal paths matching these {name} patterns under {}:\n{}\n", project.display(), lines.join("\n")));
+                }
             }
         }
     }

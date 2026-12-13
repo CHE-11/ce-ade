@@ -126,7 +126,8 @@ fn save_app_settings(
     selected_prompt: Option<u8>,
     prompts: Vec<String>,
 ) -> Result<app_settings::AppSettings, String> {
-    app_settings::save_app_settings(
+    let previous_folder = app_settings::settings_folder(&app)?;
+    let saved = app_settings::save_app_settings(
         &app,
         settings_folder,
         font_zoom,
@@ -158,7 +159,12 @@ fn save_app_settings(
         chat_width,
         selected_prompt,
         prompts,
-    )
+    )?;
+    if saved.settings_folder != previous_folder {
+        index::invalidate_all();
+        let _ = app.emit("index-ignore-changed", ());
+    }
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -1072,6 +1078,16 @@ fn index_status(project: String) -> index::IndexStatus {
 }
 
 #[tauri::command]
+fn index_ignore(app: tauri::AppHandle) -> Result<String, String> {
+    index::index_ignore(&app)
+}
+
+#[tauri::command]
+fn save_index_ignore(app: tauri::AppHandle, text: String) -> Result<(), String> {
+    index::save_index_ignore(&app, &text)
+}
+
+#[tauri::command]
 async fn quick_open(
     project: String,
     query: String,
@@ -1513,6 +1529,11 @@ async fn agent_session_new(
 #[tauri::command]
 async fn agent_session_close(project: String, agent: String, name: String) -> Result<(), String> {
     blocking(move || agents::close_session(&project, &agent, &name)).await
+}
+
+#[tauri::command]
+async fn agent_session_discard_empty(project: String, agent: String, name: String) -> Result<bool, String> {
+    blocking(move || agents::discard_empty_session(&project, &agent, &name)).await
 }
 
 #[tauri::command]
@@ -2094,6 +2115,8 @@ pub fn run() {
             import_paths,
             index_project,
             index_status,
+            index_ignore,
+            save_index_ignore,
             quick_open,
             mention_search,
             mention_search_projects,
@@ -2134,6 +2157,7 @@ pub fn run() {
             agent_session_ensure,
             agent_session_new,
             agent_session_close,
+            agent_session_discard_empty,
             agent_session_rename,
             agent_session_summary,
             agent_session_history,

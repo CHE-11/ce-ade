@@ -219,6 +219,7 @@ export function SettingsPanel({
   const [version, setVersion] = useState("");
   const [warning, setWarning] = useState<string | null>(null);
   const [defaultFolder, setDefaultFolder] = useState("");
+  const [activeSettingsFolder, setActiveSettingsFolder] = useState("");
   const [appError, setAppError] = useState<string | null>(null);
   const [appearanceError, setAppearanceError] = useState<string | null>(null);
 
@@ -494,6 +495,7 @@ export function SettingsPanel({
         });
         const shownFolder = folderOrBlank(settings.settingsFolder, settings.defaultSettingsFolder);
         setDefaultFolder(settings.defaultSettingsFolder);
+        setActiveSettingsFolder(settings.settingsFolder);
         setFolder(shownFolder);
         setSettledFolder(shownFolder);
         setWarning(settings.warning);
@@ -906,6 +908,7 @@ export function SettingsPanel({
         selectedPrompt: live.selectedPrompt,
         prompts: live.prompts,
       });
+      ifMounted(() => setActiveSettingsFolder(saved.settingsFolder));
       const nextSharedTree = sharedTreeMetricsFromSettings(saved);
       const nextProjects = asProjectsMetrics(nextSharedTree);
       const nextExplorer = asExplorerMetrics(nextSharedTree);
@@ -1653,6 +1656,8 @@ export function SettingsPanel({
               busy={busy}
               folder={folder}
               defaultFolder={defaultFolder}
+              indexIgnoreFolder={activeSettingsFolder}
+              indexIgnoreDisabled={folder !== folderOrBlank(activeSettingsFolder, defaultFolder)}
               exePath={exePath}
               version={version}
               warning={warning}

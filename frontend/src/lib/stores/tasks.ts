@@ -12,6 +12,7 @@ export type TaskRunState = {
   error: string | null;
   /** Terminal tab that is running this task, when it was opened from the tasks list. */
   terminalKey: string | null;
+  returnTerminalKey: string | null;
   /** A background task matched its ready pattern, or a compound task finished its dependencies. */
   ready: boolean;
   /** The user stopped this run. */
@@ -70,6 +71,7 @@ function runState(patch: Partial<TaskRunState>): TaskRunState {
     exitCode: null,
     error: null,
     terminalKey: null,
+    returnTerminalKey: null,
     ready: false,
     stopped: false,
     children: [],
@@ -191,6 +193,7 @@ async function launchTerminal(project: string, task: ProjectTask, group: string 
     return;
   }
   const reveal = task.presentation.reveal === "always" || task.presentation.focus;
+  const returnTerminalKey = useTerminals.getState().active[owner] ?? null;
   const terminalKey = useTerminals.getState().add(project, task.cwd || project, {
     title: task.name,
     command: task.command,
@@ -203,7 +206,7 @@ async function launchTerminal(project: string, task: ProjectTask, group: string 
     background: !reveal,
   });
   if (reveal) revealTerminal(project, terminalKey);
-  patchRun(key, { terminalKey, ready: task.isBackground && !task.readyPattern });
+  patchRun(key, { terminalKey, returnTerminalKey, ready: task.isBackground && !task.readyPattern });
 }
 
 /** Starts a task and its dependencies. Returns whether this call started it. */
@@ -370,10 +373,15 @@ export const useTasks = create<TasksStore>((set, get) => ({
     const failed = code != null && code !== 0;
     if (failed && owner.task.presentation.reveal === "silent") revealTerminal(owner.project, terminalKey);
     if (!failed && owner.task.presentation.close) {
-      useTerminals.getState().remove(terminalKey);
+      const terminals = useTerminals.getState();
+      const wasActive = terminals.active[owner.project] === terminalKey;
+      const returnTerminalKey = get().runs[owner.key]?.returnTerminalKey;
+      terminals.remove(terminalKey);
+      if (wasActive && returnTerminalKey && useTerminals.getState().terminals.some((item) => item.key === returnTerminalKey)) {
+        useTerminals.getState().activate(owner.project, returnTerminalKey);
+      }
       return;
     }
-    if (!failed && !owner.task.isBackground) returnToWorkingTerminal(owner.project, terminalKey);
   },
   terminalReady: (terminalKey) => {
     set((state) => {
@@ -421,21 +429,18 @@ export const useTasks = create<TasksStore>((set, get) => ({
       return {
         runs: {
           ...state.runs,
-          [key]: runState({ running: event.running, exitCode: event.exitCode, error: event.error, terminalKey: current?.terminalKey ?? null }),
+          [key]: runState({
+            running: event.running,
+            exitCode: event.exitCode,
+            error: event.error,
+            terminalKey: current?.terminalKey ?? null,
+            returnTerminalKey: current?.returnTerminalKey ?? null,
+          }),
         },
       };
     });
   },
 }));
-
-/** Leaves a finished one-shot task for an interactive shell that is still running. */
-function returnToWorkingTerminal(project: string, finishedKey: string) {
-  const state = useTerminals.getState();
-  const owner = projectKey(project);
-  if (state.active[owner] !== finishedKey) return;
-  const shell = [...state.terminals].reverse().find((item) => item.project === owner && item.key !== finishedKey && !item.exited && item.task === "");
-  if (shell) state.activate(project, shell.key);
-}
 
 function revealTerminal(project: string, terminalKey: string) {
   const layout = useLayout.getState();
@@ -495,6 +500,7 @@ export function startTaskPump() {
     const existing = useTerminals.getState().terminals.filter((item) => item.project === owner && item.task === task.name);
     if (existing.some((item) => item.taskRunId === runId)) return;
     for (const tab of existing) useTerminals.getState().remove(tab.key);
+    const returnTerminalKey = useTerminals.getState().active[owner] ?? null;
     const terminalKey = useTerminals.getState().add(project, task.cwd || project, {
       title: task.name,
       command: task.command,
@@ -508,7 +514,7 @@ export function startTaskPump() {
     });
     const key = taskRunKey(project, task.name);
     useTasks.setState((state) => ({
-      runs: { ...state.runs, [key]: runState({ ...state.runs[key], running: true, terminalKey, generation: runId }) },
+      runs: { ...state.runs, [key]: runState({ ...state.runs[key], running: true, terminalKey, returnTerminalKey, generation: runId }) },
     }));
     revealTerminal(project, terminalKey);
   });

@@ -330,6 +330,7 @@ export function WorkbenchPage() {
 
   useEffect(() => {
     if (!projectPath) return;
+    let active = true;
     const key = projectKey(projectPath);
     const onIndex = (status: IndexStatus) => {
       if (status.project === key) useProjectIndex.getState().setStatus(status);
@@ -337,6 +338,21 @@ export function WorkbenchPage() {
     const stops = [
       listen<IndexStatus>("index-progress", (event) => onIndex(event.payload)),
       listen<IndexStatus>("index-ready", (event) => onIndex(event.payload)),
+      listen("index-ignore-changed", () => {
+        useProjectIndex.getState().setStatus({ project: key, ready: false, count: 0, truncated: false });
+        void Promise.allSettled(roots.map((root) => indexProject(root))).then((results) => {
+          if (!active) return;
+          const indexed = results.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
+          for (const result of results) {
+            if (result.status === "rejected") workspaceRef.current.reportError(messageOf(result.reason));
+          }
+          if (multiProject) {
+            useProjectIndex.getState().setStatus({ project: key, ready: indexed.length === roots.length && indexed.every((item) => item.ready), count: indexed.reduce((sum, item) => sum + item.count, 0), truncated: indexed.some((item) => item.truncated) });
+          } else if (indexed[0]) {
+            useProjectIndex.getState().setStatus(indexed[0]);
+          }
+        });
+      }),
       listen<FsChanged>("fs-changed", (event) => {
         const payload = event.payload;
         runWhenIdle(() => {
@@ -359,6 +375,7 @@ export function WorkbenchPage() {
       }),
     ];
     return () => {
+      active = false;
       for (const stop of stops) void stop.then((unlisten) => unlisten());
     };
   }, [projectPath, multiProject, rootsKey]);

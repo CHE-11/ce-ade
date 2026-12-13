@@ -59,6 +59,7 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
       { id: "app-settings-application", label: "Application", keywords: "executable version updates check path install" },
       { id: "app-settings-location", label: "Settings folder", keywords: "ce-ade.json directory path share home drive" },
       { id: "app-settings-projects", label: "Projects", keywords: "single project open collapse tree" },
+      { id: "app-settings-indexing", label: "Indexing", keywords: "index ignore file gitignore patterns exclude search" },
     ],
   },
   {

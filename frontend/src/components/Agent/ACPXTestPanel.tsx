@@ -21,6 +21,7 @@ import {
   type AcpxPreset,
 } from "../../lib/acpx-test";
 import { cn } from "../../lib/cn";
+import { observeResize } from "../../lib/observe-resize";
 import { useAgents } from "../../lib/stores/agents";
 import { closeAgentEditorTabs } from "../../lib/stores/editor";
 import { useSettings } from "../../lib/stores/settings";
@@ -143,10 +144,9 @@ export function ACPXTestPanel({ project, visible, instance = "side" }: Props) {
       setWide(nextWide);
       setSpan(Math.max(0, Math.floor(nextWide ? rect.width : rect.height)));
     };
-    const observer = new ResizeObserver(measure);
-    observer.observe(body);
+    const stopResize = observeResize(body, measure);
     measure();
-    return () => observer.disconnect();
+    return stopResize;
   }, []);
 
   useEffect(() => {
