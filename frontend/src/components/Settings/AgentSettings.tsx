@@ -332,9 +332,17 @@ export function AgentSettings({ busy, value, error, onChange, onSubmit }: AgentS
       void probeAgentModels(agent)
         .then((found) => {
           if (!modelsMounted.current) return;
-          setAdvertised((current) => [found, ...(current ?? []).filter((row) => !(row.agent === found.agent && row.session === found.session))]);
+          setAdvertised((current) => [
+            found,
+            ...(current ?? []).filter((row) =>
+              found.agent === "cursor"
+                ? row.agent !== found.agent
+                : !(row.agent === found.agent && row.session === found.session),
+            ),
+          ]);
         })
         .catch((caught) => {
+          probedThisRun.delete(agent);
           if (modelsMounted.current && showErrors) setProbeErrors((current) => ({ ...current, [agent]: caught instanceof Error ? caught.message : String(caught) }));
         })
         .finally(() => {
@@ -359,16 +367,20 @@ export function AgentSettings({ busy, value, error, onChange, onSubmit }: AgentS
       });
     const sessions = agentAdvertisedModels().catch(() => null);
     const statuses = agentCliVersions(refresh).catch(() => [] as AgentCliStatus[]);
-    void sessions.then((rows) => {
-      if (modelsMounted.current) setAdvertised(rows);
-    });
     void statuses.then((found) => {
       if (modelsMounted.current) setClis(Object.fromEntries(found.map((status) => [status.agent, status])));
     });
     if (refresh) {
-      probeModels(listed, true);
+      void sessions.then((rows) => {
+        if (!modelsMounted.current) return;
+        setAdvertised(rows);
+        probeModels(listed, true);
+      });
       return;
     }
+    void sessions.then((rows) => {
+      if (modelsMounted.current) setAdvertised(rows);
+    });
     void Promise.all([sessions, statuses]).then(([rows, found]) => {
       if (!modelsMounted.current || rows == null) return;
       const installed = new Set(found.map((status) => status.agent));

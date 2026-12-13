@@ -1,5 +1,5 @@
 import { Columns2, Eraser, Plus, RotateCcw, SquareSplitHorizontal, SquareTerminal, Trash2 } from "lucide-react";
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { cn } from "../../lib/cn";
 import { fileName, projectKey } from "../../lib/paths";
 import { LAYOUT_LIMITS, useLayout } from "../../lib/stores/layout";
@@ -43,6 +43,27 @@ export function TerminalPanel({ project, visible, onError }: Props) {
   const focusNonce = useTerminals((state) => state.focusNonce);
   const clearNonce = useTerminals((state) => state.clearNonce);
   const paneSizes = useTerminals((state) => state.paneSizes);
+  const opened = useTerminals((state) => state.opened);
+  const exited = useTerminals((state) => state.exited);
+  const ready = useTerminals((state) => state.ready);
+  const activateHandlers = useRef(new Map<string, () => void>());
+  const projectRef = useRef(project);
+  projectRef.current = project;
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
+  const handleError = useCallback((message: string) => {
+    onErrorRef.current(message);
+  }, []);
+  const activateFor = useCallback((key: string) => {
+    let handler = activateHandlers.current.get(key);
+    if (!handler) {
+      handler = () => {
+        if (projectRef.current) useTerminals.getState().activate(projectRef.current, key);
+      };
+      activateHandlers.current.set(key, handler);
+    }
+    return handler;
+  }, []);
   const owner = project ? projectKey(project) : null;
   const mine = owner ? terminals.filter((terminal) => terminal.project === owner) : [];
   const activeKey = owner ? active[owner] : undefined;
@@ -120,11 +141,11 @@ export function TerminalPanel({ project, visible, onError }: Props) {
               style={shown ? { order: index * 2, flexGrow: fractions[index] ?? 1, flexBasis: 0 } : undefined}
               highlighted={split && terminal.key === activeKey}
               dropHighlight={drag?.target === terminal.key}
-              onActivate={project && terminal.key !== activeKey ? () => useTerminals.getState().activate(project, terminal.key) : undefined}
-              onOpened={useTerminals.getState().opened}
-              onExit={useTerminals.getState().exited}
-              onReady={useTerminals.getState().ready}
-              onError={onError}
+              onActivate={shown && project && terminal.key !== activeKey ? activateFor(terminal.key) : undefined}
+              onOpened={opened}
+              onExit={exited}
+              onReady={ready}
+              onError={handleError}
             />
           );
         })}

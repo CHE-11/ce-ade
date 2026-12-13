@@ -9,11 +9,13 @@ use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::Path;
 #[cfg(debug_assertions)]
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
+#[cfg(debug_assertions)]
+use tauri::Emitter;
 
 #[cfg(debug_assertions)]
 const FIRST_PORT: u16 = 47321;
@@ -27,14 +29,36 @@ static BOUND: AtomicBool = AtomicBool::new(false);
 
 pub struct DevFeedback {
     enabled: bool,
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
+    app: Option<tauri::AppHandle>,
     body: Mutex<String>,
+    version: AtomicU64,
+    last_ui_at: Mutex<Option<Instant>>,
+    notify: (Mutex<u64>, Condvar),
 }
 
 impl DevFeedback {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn enabled() -> Self {
         Self {
             enabled: true,
+            app: None,
             body: Mutex::new(EMPTY_BODY.to_string()),
+            version: AtomicU64::new(0),
+            last_ui_at: Mutex::new(None),
+            notify: (Mutex::new(0), Condvar::new()),
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn enabled_with_app(app: tauri::AppHandle) -> Self {
+        Self {
+            enabled: true,
+            app: Some(app),
+            body: Mutex::new(EMPTY_BODY.to_string()),
+            version: AtomicU64::new(0),
+            last_ui_at: Mutex::new(None),
+            notify: (Mutex::new(0), Condvar::new()),
         }
     }
 
@@ -42,7 +66,11 @@ impl DevFeedback {
     pub fn disabled() -> Self {
         Self {
             enabled: false,
+            app: None,
             body: Mutex::new(EMPTY_BODY.to_string()),
+            version: AtomicU64::new(0),
+            last_ui_at: Mutex::new(None),
+            notify: (Mutex::new(0), Condvar::new()),
         }
     }
 
@@ -53,13 +81,53 @@ impl DevFeedback {
         if !snapshot.is_object() {
             return Err("Dev feedback snapshot must be a JSON object.".into());
         }
+        let has_ui = snapshot
+            .get("ui")
+            .and_then(Value::as_array)
+            .is_some_and(|items| !items.is_empty());
         scrub(&mut snapshot);
         let body = serde_json::to_string(&snapshot).map_err(|error| error.to_string())?;
         if body.len() > MAX_SNAPSHOT_BYTES {
             return Err("Dev feedback snapshot is too large.".into());
         }
         *self.lock() = body;
+        if has_ui {
+            *self
+                .last_ui_at
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Instant::now());
+        }
+        let version = self.version.fetch_add(1, Ordering::SeqCst) + 1;
+        let (lock, cvar) = &self.notify;
+        *lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = version;
+        cvar.notify_all();
         Ok(())
+    }
+
+    fn refresh_ui_if_stale(&self) {
+        #[cfg(debug_assertions)]
+        {
+            let Some(app) = &self.app else {
+                return;
+            };
+            let fresh = self
+                .last_ui_at
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .is_some_and(|at| at.elapsed() < Duration::from_millis(1000));
+            if fresh {
+                return;
+            }
+            let target = self.version.load(Ordering::SeqCst);
+            if app.emit("dev-feedback-request", ()).is_err() {
+                return;
+            }
+            let (lock, cvar) = &self.notify;
+            let guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let _ = cvar.wait_timeout_while(guard, Duration::from_millis(600), |version| {
+                *version == target
+            });
+        }
     }
 
     pub fn current(&self) -> String {
@@ -173,7 +241,13 @@ fn accept_loop(listener: TcpListener, feedback: Arc<DevFeedback>, token: String)
         let Ok(stream) = incoming else {
             continue;
         };
-        let _ = serve_client(stream, &feedback, &token);
+        let feedback = Arc::clone(&feedback);
+        let token = token.clone();
+        let _ = std::thread::Builder::new()
+            .name("ce-ade-dev-feedback-conn".into())
+            .spawn(move || {
+                let _ = serve_client(stream, &feedback, &token);
+            });
     }
 }
 
@@ -246,6 +320,7 @@ fn route(raw: &str, feedback: &DevFeedback, token: &str) -> (u16, String) {
     if !bearer_matches(authorization, token) {
         return (401, r#"{"error":"unauthorized"}"#.into());
     }
+    feedback.refresh_ui_if_stale();
     (200, feedback.current())
 }
 

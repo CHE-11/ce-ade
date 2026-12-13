@@ -45,14 +45,15 @@ export function installDisableInputSuggestions() {
   host[marker] = true;
 
   apply(document);
-  const observer = new MutationObserver((records) => {
-    for (const record of records) {
-      for (const node of record.addedNodes) {
-        if (node instanceof Element) {
-          apply(node);
-        }
-      }
-    }
-  });
-  observer.observe(document.documentElement, { childList: true, subtree: true });
+  document.addEventListener(
+    "focusin",
+    (event) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      disableSuggestions(target);
+      const form = target.closest("form");
+      if (form) disableSuggestions(form);
+    },
+    true,
+  );
 }

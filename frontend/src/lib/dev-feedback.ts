@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef } from "react";
 import { inputBusy } from "./input-gate";
 import { sessionKey, useAgents } from "./stores/agents";
@@ -9,7 +10,7 @@ import { useProjects } from "./stores/projects";
 import { useTerminals } from "./stores/terminals";
 import type { BatchProgress, FileChange, RepoStatus } from "../../../types/git";
 
-const PUSH_DELAY_MS = 300;
+const PUSH_DELAY_MS = 1500;
 const UI_LIMIT = 400;
 const TEXT_LIMIT = 120;
 const LOG_LIMIT = 30;
@@ -78,6 +79,7 @@ type DevBridge = {
   pending: number | null;
   pushing: boolean;
   queued: boolean;
+  queuedUi: boolean;
   wrapped: boolean;
   probed: boolean;
   remember: (level: ConsoleLine["level"], args: unknown[]) => void;
@@ -94,6 +96,7 @@ function devBridge(): DevBridge {
       pending: null,
       pushing: false,
       queued: false,
+      queuedUi: false,
       wrapped: false,
       probed: false,
       remember: () => {},
@@ -135,6 +138,16 @@ export function installDevConsole() {
     return;
   }
   bridge.probed = true;
+  void listen("dev-feedback-request", () => {
+    const current = devBridge();
+    if (current.pending !== null) {
+      window.clearTimeout(current.pending);
+      current.pending = null;
+    }
+    void flush(true);
+  }).catch(() => {
+    // The event is absent outside the debug build.
+  });
   void invoke<boolean>("dev_feedback_probe")
     .then((enabled) => {
       if (enabled) {
@@ -180,11 +193,34 @@ function formatArgs(args: unknown[]) {
 export function useDevFeedback(input: DevWorkspaceInput) {
   const latest = useRef(input);
   latest.current = input;
+  const status = input.activeStatus;
+  const digest = import.meta.env.DEV
+    ? [
+        input.rootPaths.join("\0"),
+        input.repoCount,
+        input.selectedPaths.join("\0"),
+        input.activePath ?? "",
+        status?.branch ?? "",
+        status?.dirty ? 1 : 0,
+        status?.ahead ?? 0,
+        status?.behind ?? 0,
+        input.busyAction ?? "",
+        input.error ?? "",
+        input.discovering ? 1 : 0,
+        input.statusLoading ? 1 : 0,
+        input.diffLoading ? 1 : 0,
+        input.gitReady ? 1 : 0,
+        input.diffFiles.length,
+        input.diffTruncated ? 1 : 0,
+        input.logs.length,
+        JSON.stringify(input.dialogs),
+      ].join("|")
+    : "";
   useEffect(() => {
     if (!import.meta.env.DEV) return;
     devBridge().latest = latest.current;
     devBridge().schedule();
-  });
+  }, [digest]);
   useEffect(() => {
     if (!import.meta.env.DEV) return;
     return useEditor.subscribe((state, previous) => {
@@ -271,22 +307,24 @@ function schedulePush() {
   }
   bridge.pending = window.setTimeout(() => {
     devBridge().pending = null;
-    void flush();
+    void flush(false);
   }, PUSH_DELAY_MS);
 }
 
-async function flush() {
+async function flush(includeUi = false) {
   if (!import.meta.env.DEV) {
     return;
   }
   const bridge = devBridge();
   if (bridge.pushing) {
     bridge.queued = true;
+    if (includeUi) bridge.queuedUi = true;
     return;
   }
   bridge.pushing = true;
   try {
     const latest = bridge.latest;
+    const ui = includeUi && !(inputBusy() || typingNow()) ? collectUi() : bridge.ui;
     const snapshot = {
       ready: true,
       title: document.title,
@@ -298,7 +336,7 @@ async function flush() {
             workbench: readDevWorkbench(),
           })
         : null,
-      ui: (inputBusy() || typingNow()) && bridge.ui.length > 0 ? bridge.ui : collectUi(),
+      ui,
       console: bridge.lines.map((line) => ({ ...line })),
     };
     bridge.ui = snapshot.ui;
@@ -308,7 +346,11 @@ async function flush() {
   } finally {
     const current = devBridge();
     current.pushing = false;
-    if (current.queued) {
+    if (current.queuedUi) {
+      current.queuedUi = false;
+      current.queued = false;
+      void flush(true);
+    } else if (current.queued) {
       current.queued = false;
       current.schedule();
     }
@@ -396,7 +438,7 @@ function collectUi() {
     if (nodes.length >= UI_LIMIT) {
       break;
     }
-    if (el.id !== "root" && el.closest("[hidden], .hidden")) continue;
+    if (el.id !== "root" && el.closest("[hidden], .hidden, .xterm-rows, .monaco-editor")) continue;
     if (!isVisible(el)) {
       continue;
     }
@@ -412,9 +454,21 @@ function collectUi() {
 }
 
 function isVisible(el: HTMLElement) {
-  const style = getComputedStyle(el);
-  if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) {
-    return false;
+  if (el !== document.body && el.id !== "root" && el.offsetParent === null) {
+    const style = getComputedStyle(el);
+    if (style.position !== "fixed" && style.position !== "sticky") {
+      return false;
+    }
+  }
+  if (typeof el.checkVisibility === "function") {
+    if (!el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) {
+      return false;
+    }
+  } else {
+    const style = getComputedStyle(el);
+    if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) {
+      return false;
+    }
   }
   const rect = el.getBoundingClientRect();
   return rect.width > 0 && rect.height > 0;

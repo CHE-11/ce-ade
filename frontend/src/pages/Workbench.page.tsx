@@ -335,6 +335,77 @@ export function WorkbenchPage() {
     const onIndex = (status: IndexStatus) => {
       if (status.project === key) useProjectIndex.getState().setStatus(status);
     };
+    let docTimer = 0;
+    let docOverflow = false;
+    const docPaths = new Set<string>();
+    const indexTimers = new Map<string, number>();
+    const indexing = new Set<string>();
+    const indexDirty = new Set<string>();
+    let changesTimer = 0;
+    let tasksTimer = 0;
+    let cancelIdleDocs: (() => void) | null = null;
+    let cancelIdleChanges: (() => void) | null = null;
+
+    const scheduleIndex = (root: string) => {
+      if (indexing.has(root)) {
+        indexDirty.add(root);
+        return;
+      }
+      const existing = indexTimers.get(root);
+      if (existing) window.clearTimeout(existing);
+      indexTimers.set(
+        root,
+        window.setTimeout(() => {
+          indexTimers.delete(root);
+          if (!active) return;
+          indexing.add(root);
+          void indexProject(root)
+            .catch((caught) => workspaceRef.current.reportError(messageOf(caught)))
+            .finally(() => {
+              indexing.delete(root);
+              if (active && indexDirty.delete(root)) scheduleIndex(root);
+            });
+        }, 1500),
+      );
+    };
+
+    const flushDocs = () => {
+      docTimer = 0;
+      const overflow = docOverflow;
+      const batch = [...docPaths];
+      docOverflow = false;
+      docPaths.clear();
+      cancelIdleDocs?.();
+      cancelIdleDocs = runWhenIdle(() => {
+        if (!active) return;
+        void documentsChangedOnDisk(projectPath, overflow ? null : batch);
+      });
+    };
+
+    const scheduleChanges = () => {
+      if (changesTimer) window.clearTimeout(changesTimer);
+      changesTimer = window.setTimeout(() => {
+        changesTimer = 0;
+        cancelIdleChanges?.();
+        cancelIdleChanges = runWhenIdle(() => {
+          if (!active) return;
+          workspaceRef.current.checkForChanges();
+        });
+      }, 1200);
+    };
+
+    const scheduleTasksLoad = (delayMs: number) => {
+      if (tasksTimer) window.clearTimeout(tasksTimer);
+      tasksTimer = window.setTimeout(() => {
+        tasksTimer = 0;
+        if (!active) return;
+        void useTasks.getState().load(projectPath).catch((caught) => {
+          const message = messageOf(caught);
+          if (!missingFolderError(message)) workspaceRef.current.reportError(message);
+        });
+      }, delayMs);
+    };
+
     const stops = [
       listen<IndexStatus>("index-progress", (event) => onIndex(event.payload)),
       listen<IndexStatus>("index-ready", (event) => onIndex(event.payload)),
@@ -355,27 +426,37 @@ export function WorkbenchPage() {
       }),
       listen<FsChanged>("fs-changed", (event) => {
         const payload = event.payload;
-        runWhenIdle(() => {
-          if (!multiProject && !sameProject(payload.project, projectPath)) return;
-          if (multiProject && !roots.some((root) => sameProject(root, payload.project))) return;
-          if (payload.overflow) void indexProject(payload.project).catch((caught) => workspaceRef.current.reportError(messageOf(caught)));
-          void documentsChangedOnDisk(
-            multiProject ? projectPath : payload.project,
-            payload.overflow ? null : multiProject ? payload.paths.map((path) => joinPath(payload.project, path)) : payload.paths,
+        if (!multiProject && !sameProject(payload.project, projectPath)) return;
+        if (multiProject && !roots.some((root) => sameProject(root, payload.project))) return;
+        if (payload.overflow) {
+          scheduleIndex(payload.project);
+          docOverflow = true;
+        } else {
+          const paths = multiProject ? payload.paths.map((path) => joinPath(payload.project, path)) : payload.paths;
+          for (const path of paths) docPaths.add(path);
+        }
+        if (docTimer) window.clearTimeout(docTimer);
+        docTimer = window.setTimeout(flushDocs, 250);
+        scheduleChanges();
+        if (payload.git) setGitToken(String(Date.now()));
+        if (!multiProject) {
+          const tasksTouched = payload.paths.some(
+            (path) => path === ".ce-ade/tasks.yml" || path === ".ce-ade/tasks.yaml" || path === ".ce-ade/mcp.json",
           );
-          workspaceRef.current.checkForChanges();
-          if (payload.git || payload.overflow) setGitToken(String(Date.now()));
-          if (!multiProject && (payload.overflow || payload.paths.some((path) => path === ".ce-ade/tasks.yml" || path === ".ce-ade/tasks.yaml" || path === ".ce-ade/mcp.json"))) {
-            void useTasks.getState().load(projectPath).catch((caught) => {
-              const message = messageOf(caught);
-              if (!missingFolderError(message)) workspaceRef.current.reportError(message);
-            });
-          }
-        });
+          if (tasksTouched) scheduleTasksLoad(150);
+          else if (payload.overflow) scheduleTasksLoad(1500);
+        }
       }),
     ];
     return () => {
       active = false;
+      window.clearTimeout(docTimer);
+      window.clearTimeout(changesTimer);
+      window.clearTimeout(tasksTimer);
+      for (const timer of indexTimers.values()) window.clearTimeout(timer);
+      indexTimers.clear();
+      cancelIdleDocs?.();
+      cancelIdleChanges?.();
       for (const stop of stops) void stop.then((unlisten) => unlisten());
     };
   }, [projectPath, multiProject, rootsKey]);

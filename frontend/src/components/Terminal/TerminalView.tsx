@@ -1,14 +1,22 @@
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon, type ISearchOptions } from "@xterm/addon-search";
+import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal, type ITheme } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { listen } from "@tauri-apps/api/event";
 import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { holdTerminalOutput, startTerminalOutput, subscribeTerminalOutput } from "../../lib/terminal-output";
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import {
+  clearTerminalQueue,
+  holdTerminalOutput,
+  setTerminalInspector,
+  setTerminalVisible,
+  startTerminalOutput,
+  subscribeTerminalExit,
+  subscribeTerminalOutput,
+} from "../../lib/terminal-output";
+import { memo, useEffect, useRef, useState, type CSSProperties } from "react";
 import { FindBar } from "../Find/FindBar";
 import { CLOSE_TERMINAL_FIND, CLOSE_TEXT_FIND } from "../../lib/text-find";
-import type { TaskEnvVar, TerminalExit } from "../../../../types/workbench";
+import type { TaskEnvVar } from "../../../../types/workbench";
 import { cn } from "../../lib/cn";
 import { cssColor } from "../../lib/monaco/theme";
 import { terminalKeyAction } from "../../lib/terminal-keys";
@@ -117,7 +125,7 @@ type Props = {
 };
 
 /** One shell session. It stays mounted while hidden so the process and scrollback survive tab switches. */
-export function TerminalView({
+export const TerminalView = memo(function TerminalView({
   terminalKey,
   cwd,
   shell,
@@ -141,7 +149,10 @@ export function TerminalView({
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const searchRef = useRef<SearchAddon | null>(null);
+  const webglRef = useRef<WebglAddon | null>(null);
   const idRef = useRef(0);
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
   const findInputRef = useRef<HTMLInputElement>(null);
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
@@ -167,7 +178,7 @@ export function TerminalView({
     if (!host) return;
     const metrics = currentTerminalMetrics();
     const term = new Terminal({
-      cursorBlink: true,
+      cursorBlink: visibleRef.current,
       fontFamily: "'Cascadia Mono', 'Cascadia Code', Consolas, 'SF Mono', Menlo, monospace",
       fontSize: scaleByZoom(metrics.fontSize),
       lineHeight: metrics.lineHeight / 100,
@@ -228,6 +239,7 @@ export function TerminalView({
     let resizeTimer = 0;
     let fitted = { rows: 0, cols: 0 };
     let releaseOutput: (() => void) | null = null;
+    let releaseExit: (() => void) | null = null;
     let exitNote = "";
     let exitTimer = 0;
     /** Closing the process can clear the screen after the exit event, so the note follows the last bytes. */
@@ -240,29 +252,30 @@ export function TerminalView({
       exitTimer = window.setTimeout(showExit, 80);
     };
 
-    const write = (bytes: Uint8Array) => {
-      term.write(bytes);
-      if (exitNote) queueExit();
+    const checkReady = (bytes: Uint8Array) => {
       if (!matcher || ready) return;
       recent = (recent + decoder.decode(bytes, { stream: true }).replace(ANSI_PATTERN, "")).slice(-READY_WINDOW);
       if (matcher.test(recent)) {
         ready = true;
         recent = "";
+        if (idRef.current) setTerminalInspector(idRef.current, null);
         callbacks.current.onReady?.(terminalKey);
       }
     };
 
+    const write = (bytes: Uint8Array) => {
+      term.write(bytes);
+      if (exitNote) queueExit();
+      checkReady(bytes);
+    };
+
     const attachOutput = (id: number) => {
       releaseOutput?.();
-      releaseOutput = subscribeTerminalOutput(id, (bytes) => write(bytes));
+      releaseOutput = subscribeTerminalOutput(id, write, {
+        visible: visibleRef.current,
+        onInspect: matcher && !ready ? checkReady : undefined,
+      });
     };
-    const unlistenExit = listen<TerminalExit>("terminal-exit", (event) => {
-      if (event.payload.id !== idRef.current || disposed) return;
-      const code = event.payload.code ?? null;
-      exitNote = terminalExitNote(finiteTask.current, code);
-      queueExit();
-      callbacks.current.onExit(terminalKey, code);
-    });
 
     const paste = () => {
       void readText()
@@ -360,7 +373,7 @@ export function TerminalView({
     themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-theme", "data-mode"] });
 
     if (host.offsetParent) resize();
-    void Promise.all([startTerminalOutput(), unlistenExit])
+    void startTerminalOutput()
       .then(() => {
         if (disposed) return null;
         const size = measuredGrid(fit.proposeDimensions());
@@ -378,6 +391,13 @@ export function TerminalView({
         idRef.current = info.id;
         opened = true;
         attachOutput(info.id);
+        releaseExit?.();
+        releaseExit = subscribeTerminalExit(info.id, (code) => {
+          if (disposed) return;
+          exitNote = terminalExitNote(finiteTask.current, code);
+          queueExit();
+          callbacks.current.onExit(terminalKey, code);
+        });
         const queued = pendingInput.join("");
         pendingInput.length = 0;
         if (queued) void writeTerminal(info.id, queued);
@@ -398,7 +418,11 @@ export function TerminalView({
       window.clearTimeout(resizeTimer);
       window.clearTimeout(exitTimer);
       releaseOutput?.();
-      if (idRef.current) holdTerminalOutput(idRef.current, false);
+      releaseExit?.();
+      if (idRef.current) {
+        holdTerminalOutput(idRef.current, false);
+        clearTerminalQueue(idRef.current);
+      }
       stopResize();
       themeObserver.disconnect();
       host.removeEventListener("contextmenu", onContextMenu);
@@ -406,8 +430,16 @@ export function TerminalView({
       window.removeEventListener("pointerup", onPointerUp);
       window.removeEventListener("pointercancel", onPointerUp);
       input.dispose();
-      void unlistenExit.then((stop) => stop());
       if (idRef.current > 0) void closeTerminal(idRef.current);
+      if (webglRef.current) {
+        const addon = webglRef.current;
+        webglRef.current = null;
+        try {
+          addon.dispose();
+        } catch {
+          // Ignore disposal errors during teardown.
+        }
+      }
       searchResults.dispose();
       searchRef.current = null;
       term.dispose();
@@ -441,6 +473,48 @@ export function TerminalView({
     window.addEventListener(TERMINAL_METRICS_EVENT, onChange);
     return () => window.removeEventListener(TERMINAL_METRICS_EVENT, onChange);
   }, []);
+
+  useEffect(() => {
+    if (idRef.current > 0) {
+      setTerminalVisible(idRef.current, visible);
+    }
+    const term = termRef.current;
+    if (!term) return;
+    term.options.cursorBlink = visible;
+    if (visible) {
+      if (!webglRef.current) {
+        let addon: WebglAddon | null = null;
+        try {
+          addon = new WebglAddon();
+          addon.onContextLoss(() => {
+            try {
+              addon?.dispose();
+            } catch {
+              // Ignore disposal errors after context loss.
+            }
+            if (webglRef.current === addon) webglRef.current = null;
+          });
+          term.loadAddon(addon);
+          webglRef.current = addon;
+        } catch {
+          try {
+            addon?.dispose();
+          } catch {
+            // Fall back to DOM renderer when WebGL is unavailable.
+          }
+          webglRef.current = null;
+        }
+      }
+    } else if (webglRef.current) {
+      const addon = webglRef.current;
+      webglRef.current = null;
+      try {
+        addon.dispose();
+      } catch {
+        // Ignore disposal errors when hiding.
+      }
+    }
+  }, [visible, terminalKey]);
 
   useEffect(() => {
     if (!visible) return;
@@ -537,4 +611,4 @@ export function TerminalView({
       <div id={`terminal-grid-${terminalKey}`} ref={hostRef} className="h-full min-h-0 min-w-0 flex-1" />
     </div>
   );
-}
+});

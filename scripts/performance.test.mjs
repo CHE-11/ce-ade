@@ -256,3 +256,164 @@ test("disk revalidation does not overwrite typing during the read", async () => 
   assert.equal(app.store.docs["file.ts"].dirty, true);
   assert.equal(app.store.docs["file.ts"].diskChanged, true);
 });
+
+function terminalHarness() {
+  const listeners = new Map();
+  let nextFrame = 0;
+  const frames = new Map();
+  const globals = {
+    window: {},
+    atob: (value) => Buffer.from(value, "base64").toString("binary"),
+    TextEncoder,
+    Uint8Array,
+    requestAnimationFrame(callback) {
+      const id = ++nextFrame;
+      frames.set(id, callback);
+      return id;
+    },
+    cancelAnimationFrame(id) {
+      frames.delete(id);
+    },
+  };
+  return {
+    globals,
+    dependencies: {
+      "@tauri-apps/api/event": {
+        listen: async (event, handler) => {
+          listeners.set(event, handler);
+          return () => listeners.delete(event);
+        },
+      },
+    },
+    emit(event, payload) {
+      listeners.get(event)?.({ payload });
+    },
+    flushOneFrame() {
+      const first = frames.entries().next();
+      if (first.done) return false;
+      const [id, callback] = first.value;
+      frames.delete(id);
+      callback(performance.now());
+      return true;
+    },
+    get pendingFrames() {
+      return frames.size;
+    },
+  };
+}
+
+test("terminal output budgets large bursts across frames", async () => {
+  const harness = terminalHarness();
+  const output = await load("terminal-output", harness.globals, harness.dependencies);
+  await output.startTerminalOutput();
+  const chunks = [];
+  const unsubscribe = output.subscribeTerminalOutput(1, (bytes) => chunks.push(bytes.length), { visible: true });
+  const large = Buffer.alloc(150 * 1024, 65).toString("base64");
+  harness.emit("terminal-data", { id: 1, data: large });
+  assert.equal(chunks.length, 0);
+  assert.equal(harness.flushOneFrame(), true);
+  assert.equal(chunks[0], 64 * 1024);
+  assert.equal(harness.pendingFrames, 1);
+  while (harness.flushOneFrame()) {}
+  assert.equal(chunks.reduce((sum, n) => sum + n, 0), 150 * 1024);
+  unsubscribe();
+  output.clearTerminalQueue(1);
+});
+
+test("hidden terminals buffer output, inspect ready patterns, and cap backlog", async () => {
+  const harness = terminalHarness();
+  const output = await load("terminal-output", harness.globals, harness.dependencies);
+  await output.startTerminalOutput();
+  const delivered = [];
+  const inspected = [];
+  const unsubscribe = output.subscribeTerminalOutput(2, (bytes) => delivered.push(Buffer.from(bytes).toString("utf8")), {
+    visible: false,
+    onInspect: (bytes) => inspected.push(Buffer.from(bytes).toString("utf8")),
+  });
+  // First 400KB, then another 300KB (> 512KB hidden cap) so earliest chunk is trimmed.
+  harness.emit("terminal-data", { id: 2, data: Buffer.from("A".repeat(400 * 1024)).toString("base64") });
+  harness.emit("terminal-data", { id: 2, data: Buffer.from("READY:" + "B".repeat(300 * 1024)).toString("base64") });
+  assert.equal(delivered.length, 0);
+  assert.equal(harness.pendingFrames, 0);
+  assert.equal(inspected.length, 2);
+  assert.match(inspected[1], /^READY:/);
+
+  output.setTerminalVisible(2, true);
+  while (harness.flushOneFrame()) {}
+  const combined = delivered.join("");
+  assert.match(combined, /earlier output trimmed while hidden/);
+  assert.ok(!combined.includes("A".repeat(1000)));
+  assert.ok(combined.includes("READY:"));
+  unsubscribe();
+  output.clearTerminalQueue(2);
+});
+
+test("shared terminal exit listener delivers early and live exits", async () => {
+  const harness = terminalHarness();
+  const output = await load("terminal-output", harness.globals, harness.dependencies);
+  await output.startTerminalOutput();
+  harness.emit("terminal-exit", { id: 9, code: 0 });
+  let earlyCode = null;
+  const stopEarly = output.subscribeTerminalExit(9, (code) => { earlyCode = code; });
+  assert.equal(earlyCode, 0);
+  stopEarly();
+
+  let liveCode = null;
+  const stopLive = output.subscribeTerminalExit(10, (code) => { liveCode = code; });
+  harness.emit("terminal-exit", { id: 10, code: 2 });
+  assert.equal(liveCode, 2);
+  stopLive();
+  output.clearTerminalQueue(9);
+  output.clearTerminalQueue(10);
+});
+
+test("disable-input-suggestions uses focusin instead of MutationObserver", async () => {
+  class FakeElement {
+    constructor(tag) {
+      this.tag = tag;
+      this.attrs = new Map();
+      this.parent = null;
+    }
+    setAttribute(key, value) { this.attrs.set(key, value); }
+    closest(selector) {
+      let cur = this;
+      while (cur) {
+        if (selector === "form" && cur instanceof FakeForm) return cur;
+        cur = cur.parent;
+      }
+      return null;
+    }
+  }
+  class FakeForm extends FakeElement { constructor() { super("form"); this.autocomplete = ""; } }
+  class FakeInput extends FakeElement { constructor(type = "text") { super("input"); this.type = type; this.autocomplete = ""; this.spellcheck = true; } }
+  class FakeTextArea extends FakeElement { constructor() { super("textarea"); this.autocomplete = ""; this.spellcheck = true; } }
+
+  const listeners = new Map();
+  let observerUsed = false;
+  const globals = {
+    window: {},
+    Element: FakeElement,
+    HTMLFormElement: FakeForm,
+    HTMLInputElement: FakeInput,
+    HTMLTextAreaElement: FakeTextArea,
+    MutationObserver: class { constructor() { observerUsed = true; } observe() { observerUsed = true; } },
+    document: {
+      querySelectorAll: () => [],
+      addEventListener: (name, cb, capture) => listeners.set(`${name}:${Boolean(capture)}`, cb),
+    },
+  };
+  const mod = await load("disable-input-suggestions", globals);
+  mod.installDisableInputSuggestions();
+  assert.equal(observerUsed, false);
+  const focusin = listeners.get("focusin:true");
+  assert.equal(typeof focusin, "function");
+
+  const form = new FakeForm();
+  const input = new FakeInput("text");
+  input.parent = form;
+  focusin({ target: input });
+  assert.equal(input.autocomplete, "off");
+  assert.equal(input.spellcheck, false);
+  assert.equal(input.attrs.get("data-1p-ignore"), "true");
+  assert.equal(form.autocomplete, "off");
+});

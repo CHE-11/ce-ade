@@ -33,7 +33,10 @@ type Props = {
 export const SidePanel = memo(function SidePanel({ side, project, projectName, allProjects, workspace, ui, explorerReveal, searchSeed, onOpenTerminal, onAddProject }: Props) {
   const order = useLayout((state) => state[side].order);
   const view = useLayout((state) => state[side].active);
-  const usageVisible = useLayout((state) => state[side].open && !state.zen && state[side].active === "usage");
+  const sideVisible = useLayout((state) => state[side].open && !state.zen);
+  const usageVisible = sideVisible && view === "usage";
+  const projectsVisible = sideVisible && view === "projects";
+  const explorerVisible = sideVisible && view === "explorer";
   const projects = useProjects((state) => state.projects);
   const group = useProjects((state) => state.groups.find((item) => item.id === state.activeId) ?? null);
   const visibleProjects = useMemo(() => group ? projects.filter((project) => group.projectIds.includes(project.id)) : projects, [group, projects]);
@@ -48,16 +51,16 @@ export const SidePanel = memo(function SidePanel({ side, project, projectName, a
       {order.includes("projects") ? (
         <div id={side === "left" ? "side-view-projects" : "side-view-projects-right"} className={cn("min-h-0 min-w-0 flex-1 flex-col", view === "projects" ? "flex" : "hidden")}>
           <div id={side === "left" ? "projects-pane" : "projects-pane-right"} className="flex min-h-0 min-w-0 flex-1 flex-col">
-            <ProjectsTree onAddProject={onAddProject} />
+            <ProjectsTree visible={projectsVisible} onAddProject={onAddProject} />
           </div>
         </div>
       ) : null}
       {project && order.includes("explorer") ? (
         <div id="side-view-explorer" className={cn("min-h-0 flex-1 flex-col", view === "explorer" ? "flex" : "hidden")}>
           {allProjects ? (
-            <MultiRootExplorerPanel projects={visibleProjects} workspace={workspace} reveal={explorerReveal} onOpenTerminal={onOpenTerminal} />
+            <MultiRootExplorerPanel projects={visibleProjects} workspace={workspace} reveal={explorerReveal} visible={explorerVisible} onOpenTerminal={onOpenTerminal} />
           ) : (
-            <ExplorerPanel project={project} projectName={projectName} workspace={workspace} reveal={explorerReveal} onOpenTerminal={onOpenTerminal} />
+            <ExplorerPanel project={project} projectName={projectName} workspace={workspace} reveal={explorerReveal} visible={explorerVisible} onOpenTerminal={onOpenTerminal} />
           )}
         </div>
       ) : null}

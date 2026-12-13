@@ -10,10 +10,11 @@ type Props = {
   projects: Project[];
   workspace: Workspace;
   reveal: { path: string; nonce: number } | null;
+  visible?: boolean;
   onOpenTerminal: (cwd: string) => void;
 };
 
-export function MultiRootExplorerPanel({ projects, workspace, reveal, onOpenTerminal }: Props) {
+export function MultiRootExplorerPanel({ projects, workspace, reveal, visible = true, onOpenTerminal }: Props) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const selected = projects.find((project) => project.id === selectedId) ?? projects[0];
   const revealed = reveal && projects.map((project) => ({ project, path: relativeTo(project.path, reveal.path) })).find((item) => item.path !== null);
@@ -45,6 +46,7 @@ export function MultiRootExplorerPanel({ projects, workspace, reveal, onOpenTerm
           projectName={selected.name}
           workspace={workspace}
           reveal={revealed?.project.id === selected.id && reveal ? { path: revealed.path ?? "", nonce: reveal.nonce } : null}
+          visible={visible}
           onOpenTerminal={onOpenTerminal}
           onOpenFile={(path, options) => useEditor.getState().openFile(joinPath(selected.path, path), options)}
         />

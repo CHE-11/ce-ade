@@ -1,14 +1,17 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
 
-use notify_debouncer_full::notify::{EventKind, RecommendedWatcher, RecursiveMode};
-use notify_debouncer_full::{DebounceEventResult, Debouncer, RecommendedCache, new_debouncer};
+use notify::event::ModifyKind;
+use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
 const DEBOUNCE: Duration = Duration::from_millis(180);
+const MAX_DEBOUNCE_WINDOW: Duration = Duration::from_millis(500);
 const MAX_WATCHED: usize = 8;
 const MAX_PATHS_PER_EVENT: usize = 2000;
 const NOISY_DIRS: &[&str] = &[
@@ -18,6 +21,13 @@ const NOISY_DIRS: &[&str] = &[
     ".turbo",
     ".cache",
     "__pycache__",
+    "dist",
+    ".vite",
+    "build",
+    "out",
+    "coverage",
+    ".svelte-kit",
+    ".nuxt",
 ];
 const GIT_SIGNALS: &[&str] = &[
     "HEAD",
@@ -28,7 +38,23 @@ const GIT_SIGNALS: &[&str] = &[
     "packed-refs",
 ];
 
-type ProjectWatcher = Debouncer<RecommendedWatcher, RecommendedCache>;
+struct ProjectWatcher {
+    _watcher: RecommendedWatcher,
+    stop: Arc<AtomicBool>,
+}
+
+impl ProjectWatcher {
+    fn stop_nonblocking(self) {
+        self.stop.store(true, Ordering::Relaxed);
+        drop(self._watcher);
+    }
+}
+
+struct RawBatch {
+    paths: Vec<(String, bool)>,
+    git: bool,
+    overflow: bool,
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -52,6 +78,11 @@ fn lock() -> std::sync::MutexGuard<'static, HashMap<String, ProjectWatcher>> {
     watchers()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn is_index_rule_file(path: &str) -> bool {
+    matches!(path.rsplit('/').next(), Some(".gitignore" | ".ignore"))
+        || path == ".ce-ade/.index_ignore"
 }
 
 pub(crate) fn classify(root: &Path, path: &Path) -> Option<(String, bool)> {
@@ -86,39 +117,28 @@ pub(crate) fn classify(root: &Path, path: &Path) -> Option<(String, bool)> {
     Some((text, false))
 }
 
-fn handle(app: &AppHandle, project: &str, root: &Path, result: DebounceEventResult) {
-    let Ok(events) = result else {
-        return;
-    };
-    let mut paths = BTreeSet::new();
-    let mut git = false;
-    let mut overflow = false;
-    for event in events {
-        if matches!(event.kind, EventKind::Access(_)) {
-            continue;
-        }
-        if event.need_rescan() {
-            overflow = true;
-        }
-        for path in &event.paths {
-            if let Some((relative, signal)) = classify(root, path) {
-                git |= signal;
-                if !relative.is_empty() {
-                    paths.insert(relative);
-                }
-            }
-        }
-    }
-    if paths.is_empty() && !git && !overflow {
+fn handle(
+    app: &AppHandle,
+    project: &str,
+    root: &Path,
+    pending: BTreeMap<String, bool>,
+    git: bool,
+    overflow: bool,
+) {
+    let changes: Vec<(String, bool)> = pending
+        .into_iter()
+        .filter(|(path, _)| is_index_rule_file(path) || !crate::index::is_ignored(root, path))
+        .collect();
+    if changes.is_empty() && !git && !overflow {
         return;
     }
-    let paths: Vec<String> = paths.into_iter().collect();
-    crate::index::apply_changes(root, &paths);
-    let ignore_changed = paths.iter().any(|path| {
-        matches!(path.rsplit('/').next(), Some(".gitignore" | ".ignore"))
-            || path == ".ce-ade/.index_ignore"
-    });
-    let overflow = overflow || ignore_changed || paths.len() > MAX_PATHS_PER_EVENT || !crate::index::index_status(root).ready;
+    crate::index::apply_watcher_changes(root, &changes);
+    let paths: Vec<String> = changes.into_iter().map(|(path, _)| path).collect();
+    let ignore_changed = paths.iter().any(|path| is_index_rule_file(path));
+    let overflow = overflow
+        || ignore_changed
+        || paths.len() > MAX_PATHS_PER_EVENT
+        || !crate::index::index_status(root).ready;
     if overflow {
         crate::index::invalidate_project(root);
     }
@@ -131,6 +151,57 @@ fn handle(app: &AppHandle, project: &str, root: &Path, result: DebounceEventResu
             git,
         },
     );
+}
+
+fn drain_batches(
+    app: AppHandle,
+    project: String,
+    root: PathBuf,
+    rx: mpsc::Receiver<RawBatch>,
+    stop: Arc<AtomicBool>,
+) {
+    while !stop.load(Ordering::Relaxed) {
+        let first = match rx.recv_timeout(Duration::from_millis(250)) {
+            Ok(batch) => batch,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+        let mut pending = BTreeMap::new();
+        let mut git = first.git;
+        let mut overflow = first.overflow;
+        for (path, structural) in first.paths {
+            pending
+                .entry(path)
+                .and_modify(|existing: &mut bool| *existing |= structural)
+                .or_insert(structural);
+        }
+        let started = Instant::now();
+        while !stop.load(Ordering::Relaxed) {
+            let elapsed = started.elapsed();
+            if elapsed >= MAX_DEBOUNCE_WINDOW {
+                break;
+            }
+            let wait = DEBOUNCE.min(MAX_DEBOUNCE_WINDOW - elapsed);
+            match rx.recv_timeout(wait) {
+                Ok(more) => {
+                    git |= more.git;
+                    overflow |= more.overflow;
+                    for (path, structural) in more.paths {
+                        pending
+                            .entry(path)
+                            .and_modify(|existing: &mut bool| *existing |= structural)
+                            .or_insert(structural);
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout)
+                | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        handle(&app, &project, &root, pending, git, overflow);
+    }
 }
 
 pub fn watch_project(app: AppHandle, project: &str) -> Result<(), String> {
@@ -154,14 +225,59 @@ pub fn watch_project(app: AppHandle, project: &str) -> Result<(), String> {
     }
     let label = project.to_string();
     let event_root = root.clone();
-    let mut debouncer = new_debouncer(DEBOUNCE, None, move |result: DebounceEventResult| {
-        handle(&app, &label, &event_root, result);
+    let cb_root = root.clone();
+    let (tx, rx) = mpsc::channel::<RawBatch>();
+    let stop = Arc::new(AtomicBool::new(false));
+    let worker_stop = Arc::clone(&stop);
+    thread::Builder::new()
+        .name("ce-ade-watcher".into())
+        .spawn(move || drain_batches(app, label, event_root, rx, worker_stop))
+        .map_err(|error| format!("Could not start watcher for {project}: {error}"))?;
+
+    let mut watcher = notify::recommended_watcher(move |result: notify::Result<Event>| {
+        let Ok(event) = result else {
+            return;
+        };
+        if matches!(event.kind, EventKind::Access(_)) {
+            return;
+        }
+        let overflow = event.need_rescan();
+        let structural = matches!(
+            event.kind,
+            EventKind::Create(_)
+                | EventKind::Remove(_)
+                | EventKind::Modify(ModifyKind::Name(_))
+        );
+        let mut paths = Vec::new();
+        let mut git = false;
+        for path in &event.paths {
+            if let Some((relative, signal)) = classify(&cb_root, path) {
+                git |= signal;
+                if !relative.is_empty() {
+                    paths.push((relative, structural));
+                }
+            }
+        }
+        if paths.is_empty() && !git && !overflow {
+            return;
+        }
+        let _ = tx.send(RawBatch {
+            paths,
+            git,
+            overflow,
+        });
     })
     .map_err(|error| format!("Could not watch {project}: {error}"))?;
-    debouncer
+    watcher
         .watch(&root, RecursiveMode::Recursive)
         .map_err(|error| format!("Could not watch {project}: {error}"))?;
-    map.insert(key, debouncer);
+    map.insert(
+        key,
+        ProjectWatcher {
+            _watcher: watcher,
+            stop,
+        },
+    );
     Ok(())
 }
 
@@ -199,6 +315,11 @@ mod tests {
             None
         );
         assert_eq!(classify(root, Path::new("/p/.a.ts.ce-ade-1-2.tmp")), None);
+        assert_eq!(classify(root, Path::new("/p/dist/app.js")), None);
+        assert_eq!(classify(root, Path::new("/p/frontend/.vite/deps/react.js")), None);
+        assert_eq!(classify(root, Path::new("/p/build/output.bin")), None);
+        assert_eq!(classify(root, Path::new("/p/out/bundle.js")), None);
+        assert_eq!(classify(root, Path::new("/p/coverage/lcov.info")), None);
         assert_eq!(classify(root, Path::new("/p")), None);
     }
 }

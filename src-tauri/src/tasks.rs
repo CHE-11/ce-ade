@@ -56,14 +56,6 @@ pub struct TaskSnapshot {
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct TaskOutput {
-    project: String,
-    name: String,
-    line: String,
-}
-
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
 struct TaskStatus {
     project: String,
     name: String,
@@ -177,9 +169,9 @@ pub fn attach_terminal(project: &str, name: &str, id: u64, run_id: Option<u64>) 
     Ok(generation)
 }
 
-pub fn terminal_line(app: &AppHandle, project: &str, name: &str, generation: u64, line: &str) {
-    push_line(app, project, name, &run_key(project, name), generation,
-        strip_ansi(line).chars().take(MAX_LINE).collect());
+pub fn terminal_line(project: &str, name: &str, generation: u64, line: &str) {
+    let cleaned: String = strip_ansi(line).chars().take(MAX_LINE).collect();
+    push_line(&run_key(project, name), generation, cleaned);
 }
 
 pub fn terminal_is_active(project: &str, name: &str, generation: u64) -> bool {
@@ -444,14 +436,7 @@ fn coordinate(
             _ => return,
         }
     }
-    push_line(
-        app,
-        project,
-        &task.name,
-        key,
-        generation,
-        "Dependencies are ready.".into(),
-    );
+    push_line(key, generation, "Dependencies are ready.".into());
 
     let children: Vec<String> = loop {
         thread::sleep(POLL);
@@ -496,14 +481,7 @@ fn run_dependencies(
         if is_stopped(key, generation) {
             return Err("Stopped.".into());
         }
-        push_line(
-            app,
-            project,
-            &task.name,
-            key,
-            generation,
-            format!("> {dependency}"),
-        );
+        push_line(key, generation, format!("> {dependency}"));
         let started = start(app, project, dependency, tasks)
             .map_err(|error| format!("Could not start \"{dependency}\": {error}"))?;
         {
@@ -692,37 +670,27 @@ fn emit_status(
     );
 }
 
-fn push_line(app: &AppHandle, project: &str, name: &str, key: &str, generation: u64, line: String) {
-    {
-        let mut logs = lock();
-        let Some(log) = logs.get_mut(key) else {
-            return;
-        };
-        if log.generation != generation {
-            return;
-        }
-        if !log.ready
-            && log
-                .ready_pattern
-                .as_ref()
-                .is_some_and(|pattern| pattern.is_match(&strip_ansi(&line)))
-        {
-            log.ready = true;
-        }
-        log.lines.push(line.clone());
-        if log.lines.len() > MAX_LOG_LINES {
-            let extra = log.lines.len() - MAX_LOG_LINES;
-            log.lines.drain(0..extra);
-        }
+fn push_line(key: &str, generation: u64, line: String) {
+    let mut logs = lock();
+    let Some(log) = logs.get_mut(key) else {
+        return;
+    };
+    if log.generation != generation {
+        return;
     }
-    let _ = app.emit(
-        "task-output",
-        TaskOutput {
-            project: project.to_string(),
-            name: name.to_string(),
-            line,
-        },
-    );
+    if !log.ready
+        && log
+            .ready_pattern
+            .as_ref()
+            .is_some_and(|pattern| pattern.is_match(&line))
+    {
+        log.ready = true;
+    }
+    log.lines.push(line);
+    if log.lines.len() > MAX_LOG_LINES {
+        let extra = log.lines.len() - MAX_LOG_LINES;
+        log.lines.drain(0..extra);
+    }
 }
 
 /// Drops terminal color and cursor sequences so a ready pattern matches the visible text.

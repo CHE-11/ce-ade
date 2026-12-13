@@ -54,13 +54,13 @@ export function ViewTab({ id, tool, project, projectName, workspace, ui, explore
       body = <UsagePanel visible={active} instance={id} />;
       break;
     case "projects":
-      body = <ProjectsTree onAddProject={onAddProject} />;
+      body = <ProjectsTree visible={active} onAddProject={onAddProject} />;
       break;
     case "explorer":
       body = allProjects ? (
-        <MultiRootExplorerPanel projects={visibleProjects} workspace={workspace} reveal={explorerReveal} onOpenTerminal={onOpenTerminal} />
+        <MultiRootExplorerPanel projects={visibleProjects} workspace={workspace} reveal={explorerReveal} visible={active} onOpenTerminal={onOpenTerminal} />
       ) : root ? (
-        <ExplorerPanel project={root} projectName={projectName || root} workspace={workspace} reveal={explorerReveal} onOpenTerminal={onOpenTerminal} />
+        <ExplorerPanel project={root} projectName={projectName || root} workspace={workspace} reveal={explorerReveal} visible={active} onOpenTerminal={onOpenTerminal} />
       ) : (
         <NeedsProject id={`${id}-empty`} label={TOOL_LABELS.explorer} />
       );

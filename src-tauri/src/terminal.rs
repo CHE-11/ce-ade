@@ -863,6 +863,24 @@ fn report_exit(
     let _ = app.emit("terminal-exit", TerminalExit { id, code });
 }
 
+fn drain_task_lines(pending: &mut Vec<u8>, mut on_line: impl FnMut(&str)) {
+    let mut start = 0;
+    while let Some(offset) = pending[start..].iter().position(|byte| *byte == b'\n') {
+        let end = start + offset;
+        let text = String::from_utf8_lossy(&pending[start..end]);
+        on_line(text.trim_end());
+        start = end + 1;
+    }
+    if start > 0 {
+        pending.drain(..start);
+    }
+    if pending.len() > 16384 {
+        let text = String::from_utf8_lossy(pending);
+        on_line(&text);
+        pending.clear();
+    }
+}
+
 fn spawn_reader(
     app: AppHandle,
     id: u64,
@@ -871,9 +889,75 @@ fn spawn_reader(
     task: Option<(TaskOwner, u64)>,
     reported: Arc<AtomicBool>,
 ) {
+    const EMIT_COALESCE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(16);
+    const EMIT_BATCH_LIMIT: usize = 32 * 1024;
+
     thread::Builder::new()
         .name(format!("terminal-{id}"))
         .spawn(move || {
+            let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(64);
+            let emit_app = app.clone();
+            let emit_handle = thread::Builder::new()
+                .name(format!("terminal-emit-{id}"))
+                .spawn(move || {
+                    let mut last_emit: Option<std::time::Instant> = None;
+                    while let Ok(first) = rx.recv() {
+                        let mut batch = first;
+                        let immediate = last_emit
+                            .is_none_or(|at| at.elapsed() >= EMIT_COALESCE_INTERVAL)
+                            && batch.len() < EMIT_BATCH_LIMIT;
+                        if immediate {
+                            match rx.try_recv() {
+                                Ok(next) => batch.extend_from_slice(&next),
+                                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                                    let _ = emit_app.emit(
+                                        "terminal-data",
+                                        TerminalChunk {
+                                            id,
+                                            data: base64_encode(&batch),
+                                        },
+                                    );
+                                    last_emit = Some(std::time::Instant::now());
+                                    continue;
+                                }
+                                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                                    let _ = emit_app.emit(
+                                        "terminal-data",
+                                        TerminalChunk {
+                                            id,
+                                            data: base64_encode(&batch),
+                                        },
+                                    );
+                                    break;
+                                }
+                            }
+                        }
+                        let deadline = last_emit
+                            .map(|at| at + EMIT_COALESCE_INTERVAL)
+                            .unwrap_or_else(|| std::time::Instant::now() + EMIT_COALESCE_INTERVAL);
+                        while batch.len() < EMIT_BATCH_LIMIT {
+                            let now = std::time::Instant::now();
+                            if now >= deadline {
+                                break;
+                            }
+                            match rx.recv_timeout(deadline - now) {
+                                Ok(next) => batch.extend_from_slice(&next),
+                                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                                | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                            }
+                        }
+                        let _ = emit_app.emit(
+                            "terminal-data",
+                            TerminalChunk {
+                                id,
+                                data: base64_encode(&batch),
+                            },
+                        );
+                        last_emit = Some(std::time::Instant::now());
+                    }
+                })
+                .ok();
+
             let mut buffer = [0u8; 8192];
             let mut pending = Vec::new();
             loop {
@@ -888,30 +972,35 @@ fn spawn_reader(
                         }
                         if let Some((owner, generation)) = &task {
                             pending.extend_from_slice(&buffer[..size]);
-                            while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
-                                let line: Vec<u8> = pending.drain(..=end).collect();
-                                crate::tasks::terminal_line(&app, &owner.project, &owner.name, *generation, String::from_utf8_lossy(&line).trim_end());
-                            }
-                            if pending.len() > 16384 {
-                                crate::tasks::terminal_line(&app, &owner.project, &owner.name, *generation, &String::from_utf8_lossy(&pending));
-                                pending.clear();
-                            }
+                            drain_task_lines(&mut pending, |line| {
+                                crate::tasks::terminal_line(
+                                    &owner.project,
+                                    &owner.name,
+                                    *generation,
+                                    line,
+                                );
+                            });
                         }
-                        let _ = app.emit(
-                            "terminal-data",
-                            TerminalChunk {
-                                id,
-                                data: base64_encode(&buffer[..size]),
-                            },
-                        );
+                        if tx.send(buffer[..size].to_vec()).is_err() {
+                            break;
+                        }
                     }
                 }
+            }
+            drop(tx);
+            if let Some(handle) = emit_handle {
+                let _ = handle.join();
             }
             let was_alive = alive.swap(false, Ordering::SeqCst);
             let code = if was_alive { exit_code(id) } else { None };
             if let Some((owner, generation)) = &task {
                 if !pending.is_empty() {
-                    crate::tasks::terminal_line(&app, &owner.project, &owner.name, *generation, &String::from_utf8_lossy(&pending));
+                    crate::tasks::terminal_line(
+                        &owner.project,
+                        &owner.name,
+                        *generation,
+                        &String::from_utf8_lossy(&pending),
+                    );
                 }
             }
             if was_alive || task.is_some() {
@@ -1098,7 +1187,7 @@ pub fn close_all() {
 
 #[cfg(test)]
 mod tests {
-    use super::{local_profiles, parse_wsl_list, pty_size, shell_command};
+    use super::{drain_task_lines, local_profiles, parse_wsl_list, pty_size, shell_command};
     use std::path::Path;
 
     fn argv(command: portable_pty::CommandBuilder) -> Vec<String> {
@@ -1225,5 +1314,19 @@ mod tests {
         let shells = local_profiles();
         assert!(shells.iter().any(|shell| shell.id == "powershell"));
         assert!(shells.iter().any(|shell| shell.id == "cmd"));
+    }
+
+    #[test]
+    fn drain_task_lines_splits_chunks_and_preserves_trailing_partial() {
+        let mut pending = b"first line\r\nsecond line\npartial".to_vec();
+        let mut seen = Vec::new();
+        drain_task_lines(&mut pending, |line| seen.push(line.to_string()));
+        assert_eq!(seen, vec!["first line", "second line"]);
+        assert_eq!(pending, b"partial");
+
+        pending.extend_from_slice(b" tail\n");
+        drain_task_lines(&mut pending, |line| seen.push(line.to_string()));
+        assert_eq!(seen, vec!["first line", "second line", "partial tail"]);
+        assert!(pending.is_empty());
     }
 }

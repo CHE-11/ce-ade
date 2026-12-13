@@ -470,8 +470,8 @@ async fn spawn_git<T: Send + 'static>(
 fn status_concurrency(count: usize) -> usize {
     let cpus = std::thread::available_parallelism()
         .map(|value| value.get())
-        .unwrap_or(8);
-    cpus.clamp(8, 32).min(count.max(1))
+        .unwrap_or(4);
+    cpus.clamp(2, 6).min(count.max(1))
 }
 
 fn repo_statuses_blocking(paths: Vec<String>, fetch: bool) -> Vec<RepoStatus> {
@@ -1989,7 +1989,9 @@ pub fn run() {
             }
             #[cfg(debug_assertions)]
             {
-                let feedback = Arc::new(dev_feedback::DevFeedback::enabled());
+                let feedback = Arc::new(dev_feedback::DevFeedback::enabled_with_app(
+                    app.handle().clone(),
+                ));
                 if let Err(error) = dev_feedback::start(Arc::clone(&feedback)) {
                     eprintln!("ce-ade dev feedback bridge did not start: {error}");
                 }

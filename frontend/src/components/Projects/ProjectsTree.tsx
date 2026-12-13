@@ -67,11 +67,57 @@ import { ActionConfirmDialog } from "../Dialogs/ActionConfirmDialog";
 import { FileIcon } from "../Editor/FileIcon";
 import { ProjectsTreeSettings } from "./ProjectsTreeSettings";
 import { requestAgentFocus } from "../../lib/agent-context";
+import { inputBusy } from "../../lib/input-gate";
 import { readProjectsTreeView, writeProjectsTreeView, type ProjectsTreeView } from "./projects-tree-view";
 
 type Props = {
+  visible?: boolean;
   onAddProject: () => void;
 };
+
+function sameGitStatuses(left: Record<string, RepoStatus>, right: Record<string, RepoStatus>) {
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  if (leftKeys.length !== rightKeys.length) return false;
+  for (const key of rightKeys) {
+    const a = left[key];
+    const b = right[key];
+    if (!a || !b) return false;
+    if (
+      a.path !== b.path ||
+      a.branch !== b.branch ||
+      a.ahead !== b.ahead ||
+      a.behind !== b.behind ||
+      a.dirty !== b.dirty ||
+      a.staged !== b.staged ||
+      a.unstaged !== b.unstaged ||
+      a.untracked !== b.untracked ||
+      a.detached !== b.detached ||
+      a.upstream !== b.upstream ||
+      a.error !== b.error
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sameProcessUpdates(current: Record<string, AgentProcessStatus>, updates: Record<string, AgentProcessStatus>) {
+  for (const [key, next] of Object.entries(updates)) {
+    const prev = current[key];
+    if (
+      !prev ||
+      prev.state !== next.state ||
+      prev.summary !== next.summary ||
+      prev.exitCode !== next.exitCode ||
+      prev.signal !== next.signal ||
+      prev.uptime !== next.uptime
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
 
 type AgentChats = { name: string; sessions: AgentSession[]; error: string | null };
 
@@ -238,7 +284,7 @@ function groupFromTarget(target: EventTarget | null) {
   return target.closest("[data-group-id]")?.getAttribute("data-group-id") ?? null;
 }
 
-export function ProjectsTree({ onAddProject }: Props) {
+export function ProjectsTree({ visible = true, onAddProject }: Props) {
   const projects = useProjects((state) => state.projects);
   const groups = useProjects((state) => state.groups);
   const activeId = useProjects((state) => state.activeId);
@@ -331,23 +377,28 @@ export function ProjectsTree({ onAddProject }: Props) {
   const ordered = useMemo(() => [...projects].sort(compareProjects), [projects, compareProjects]);
   const projectPathStamp = projects.map((project) => `${project.localPath}:${project.path}`).join("\0");
   useEffect(() => {
+    if (!visible) return;
     let cancelled = false;
     const paths = projects.filter((project) => project.localPath).map((project) => project.path);
     const refresh = () => {
       void repoStatuses(paths).then((statuses) => {
         if (cancelled) return;
-        setGitStatuses(Object.fromEntries(statuses.map((status) => [projectKey(status.path), status])));
+        const next = Object.fromEntries(statuses.map((status) => [projectKey(status.path), status]));
+        setGitStatuses((current) => (sameGitStatuses(current, next) ? current : next));
       }).catch(() => {
-        if (!cancelled) setGitStatuses({});
+        if (!cancelled) setGitStatuses((current) => (Object.keys(current).length === 0 ? current : {}));
       });
     };
     refresh();
-    const timer = window.setInterval(refresh, 10_000);
+    const timer = window.setInterval(() => {
+      if (document.hidden || inputBusy()) return;
+      refresh();
+    }, 15_000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [projectPathStamp]);
+  }, [visible, projectPathStamp]);
   const projectRows = useMemo(() => {
     if (view.showAllProjects === false || ordered.length < 2 || !allProjectsPath) return ordered;
     return [{ id: ALL_PROJECTS_ID, name: "ALL PROJECTS", path: allProjectsPath, paths: [], localPath: true, pinned: false, lastOpenedAt: 0 }, ...ordered];
@@ -621,7 +672,7 @@ export function ProjectsTree({ onAddProject }: Props) {
   orderedRef.current = chatProjects;
 
   useEffect(() => {
-    if (!runtime?.ready) return;
+    if (!visible || !runtime?.ready) return;
     let cancel = false;
     let busy = false;
     const poll = async () => {
@@ -636,18 +687,23 @@ export function ProjectsTree({ onAddProject }: Props) {
       busy = true;
       try {
         const updates = await pollSessionStatuses(targets, () => cancel);
-        if (!cancel && Object.keys(updates).length > 0) setProcessStatus((current) => ({ ...current, ...updates }));
+        if (!cancel && Object.keys(updates).length > 0) {
+          setProcessStatus((current) => (sameProcessUpdates(current, updates) ? current : { ...current, ...updates }));
+        }
       } finally {
         busy = false;
       }
     };
     void poll();
-    const timer = window.setInterval(() => void poll(), 5000);
+    const timer = window.setInterval(() => {
+      if (document.hidden || inputBusy()) return;
+      void poll();
+    }, 15_000);
     return () => {
       cancel = true;
       window.clearInterval(timer);
     };
-  }, [runtime?.ready, targetStamp]);
+  }, [visible, runtime?.ready, targetStamp]);
 
   const statusFor = (projectPath: string, agent: string, session: string) => {
     const live = Boolean(liveProject && sameProject(liveProject, projectPath) && liveRunning.has(`${agent}\0${session}`));

@@ -2896,7 +2896,7 @@ fn reasoning_option(options: &[AdvertisedConfig]) -> Option<&AdvertisedConfig> {
         .find(|option| option.id == "reasoning_effort" || option.id == "thought_level")
 }
 
-#[derive(Clone, Debug, Serialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AdvertisedModel {
     pub id: String,
@@ -2912,68 +2912,113 @@ pub struct SessionModelCatalog {
     pub models: Vec<AdvertisedModel>,
 }
 
+fn cursor_models_cache_path() -> PathBuf {
+    crate::app_settings::default_settings_folder().join("cursor-models.json")
+}
+
+fn read_cursor_models_cache(path: &Path) -> Option<Vec<AdvertisedModel>> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let parsed: Vec<AdvertisedModel> = serde_json::from_str(&text).ok()?;
+    let models: Vec<AdvertisedModel> = parsed
+        .into_iter()
+        .filter_map(|model| {
+            let id = model.id.trim().to_string();
+            if id.is_empty() {
+                return None;
+            }
+            let name = model.name.trim();
+            Some(AdvertisedModel {
+                name: if name.is_empty() {
+                    id.clone()
+                } else {
+                    name.to_string()
+                },
+                id,
+            })
+        })
+        .collect();
+    (!models.is_empty()).then_some(models)
+}
+
+fn write_cursor_models_cache(path: &Path, models: &[AdvertisedModel]) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string(models) {
+        let _ = std::fs::write(path, json);
+    }
+}
+
 /// Models each saved chat's agent advertised. Newest sessions come first.
 /// A chat whose record has no `available_models` is omitted.
 pub fn advertised_session_models(agents: &[String]) -> Vec<SessionModelCatalog> {
-    let Ok(dir) = sessions_dir() else {
-        return Vec::new();
-    };
-    if !dir.is_dir() {
-        return Vec::new();
-    }
-    let configured: Vec<Option<String>> = agents
-        .iter()
-        .map(|agent| configured_agent_command(agent))
-        .collect();
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
+    let wants_cursor = agents.iter().any(|agent| agent.eq_ignore_ascii_case("cursor"));
+    let cursor_cached = wants_cursor
+        .then(|| read_cursor_models_cache(&cursor_models_cache_path()))
+        .flatten();
     let mut found = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
-            continue;
+    if let Ok(dir) = sessions_dir() {
+        if dir.is_dir() {
+            let configured: Vec<Option<String>> = agents
+                .iter()
+                .map(|agent| configured_agent_command(agent))
+                .collect();
+            if let Ok(entries) = std::fs::read_dir(dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                        continue;
+                    }
+                    let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+                        continue;
+                    };
+                    if !valid_record_id(stem) {
+                        continue;
+                    }
+                    let Some(header) = read_session_header(&path) else {
+                        continue;
+                    };
+                    let probe = header.name == MODEL_PROBE_SESSION;
+                    if header.record_id != stem
+                        || (header.closed && !probe)
+                        || header.name.is_empty()
+                    {
+                        continue;
+                    }
+                    let Some(index) = matching_agent(&header.agent_command, agents, &configured)
+                    else {
+                        continue;
+                    };
+                    if cursor_cached.is_some() && agents[index].eq_ignore_ascii_case("cursor") {
+                        continue;
+                    }
+                    let launcher = configured.get(index).and_then(|item| item.as_deref());
+                    if !started_by_launcher(&header.agent_command, launcher) {
+                        continue;
+                    }
+                    let Ok(text) = std::fs::read_to_string(&path) else {
+                        continue;
+                    };
+                    let Some(models) = advertised_models_from_record(&text) else {
+                        continue;
+                    };
+                    let stamp = header
+                        .last_used_at
+                        .or(header.updated_at)
+                        .or(header.created_at)
+                        .unwrap_or_default();
+                    found.push((
+                        stamp,
+                        SessionModelCatalog {
+                            agent: agents[index].clone(),
+                            session: header.name,
+                            cwd: header.cwd,
+                            models,
+                        },
+                    ));
+                }
+            }
         }
-        let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
-            continue;
-        };
-        if !valid_record_id(stem) {
-            continue;
-        }
-        let Some(header) = read_session_header(&path) else {
-            continue;
-        };
-        let probe = header.name == MODEL_PROBE_SESSION;
-        if header.record_id != stem || (header.closed && !probe) || header.name.is_empty() {
-            continue;
-        }
-        let Some(index) = matching_agent(&header.agent_command, agents, &configured) else {
-            continue;
-        };
-        let launcher = configured.get(index).and_then(|item| item.as_deref());
-        if !started_by_launcher(&header.agent_command, launcher) {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            continue;
-        };
-        let Some(models) = advertised_models_from_record(&text) else {
-            continue;
-        };
-        let stamp = header
-            .last_used_at
-            .or(header.updated_at)
-            .or(header.created_at)
-            .unwrap_or_default();
-        found.push((
-            stamp,
-            SessionModelCatalog {
-                agent: agents[index].clone(),
-                session: header.name,
-                cwd: header.cwd,
-                models,
-            },
-        ));
     }
     found.sort_by(|left, right| {
         right
@@ -2981,7 +3026,20 @@ pub fn advertised_session_models(agents: &[String]) -> Vec<SessionModelCatalog> 
             .cmp(&left.0)
             .then_with(|| left.1.session.cmp(&right.1.session))
     });
-    found.into_iter().map(|(_, catalog)| catalog).collect()
+    let mut catalogs: Vec<SessionModelCatalog> =
+        found.into_iter().map(|(_, catalog)| catalog).collect();
+    if let Some(models) = cursor_cached {
+        catalogs.insert(
+            0,
+            SessionModelCatalog {
+                agent: "cursor".into(),
+                session: MODEL_PROBE_SESSION.into(),
+                cwd: String::new(),
+                models,
+            },
+        );
+    }
+    catalogs
 }
 
 /// Name of the closed session ce-ade opens in a temp folder to read an agent's model list.
@@ -2998,6 +3056,15 @@ pub fn probe_agent_models(agent: &str) -> Result<SessionModelCatalog, String> {
             .collect::<Vec<_>>();
         if models.is_empty() {
             return Err("cursor did not report a model list.".into());
+        }
+        write_cursor_models_cache(&cursor_models_cache_path(), &models);
+        if let Ok(dir) = sessions_dir() {
+            let project = std::env::temp_dir()
+                .join("ce-ade-models")
+                .join("cursor")
+                .display()
+                .to_string();
+            remove_probe_records(&dir, &project, "");
         }
         return Ok(SessionModelCatalog {
             agent: "cursor".into(),
@@ -5587,5 +5654,55 @@ mod tests {
         assert_eq!(saved.kind, "image");
         assert_eq!(saved.mime, "image/png");
         let _ = std::fs::remove_file(&saved.path);
+    }
+
+    #[test]
+    fn cursor_models_cache_round_trips_and_skips_blank_entries() {
+        let dir = std::env::temp_dir().join(format!(
+            "ce-ade-cursor-cache-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let path = dir.join("nested").join("cursor-models.json");
+        assert!(super::read_cursor_models_cache(&path).is_none());
+
+        let models = vec![
+            super::AdvertisedModel {
+                id: "auto".into(),
+                name: "Auto".into(),
+            },
+            super::AdvertisedModel {
+                id: "  ".into(),
+                name: "Blank".into(),
+            },
+            super::AdvertisedModel {
+                id: "gemini-4-neon-high".into(),
+                name: " ".into(),
+            },
+        ];
+        super::write_cursor_models_cache(&path, &models);
+        let read_back = super::read_cursor_models_cache(&path).unwrap();
+        assert_eq!(
+            read_back,
+            vec![
+                super::AdvertisedModel {
+                    id: "auto".into(),
+                    name: "Auto".into(),
+                },
+                super::AdvertisedModel {
+                    id: "gemini-4-neon-high".into(),
+                    name: "gemini-4-neon-high".into(),
+                },
+            ]
+        );
+
+        super::write_cursor_models_cache(&path, &[]);
+        assert!(super::read_cursor_models_cache(&path).is_none());
+
+        std::fs::write(&path, "not valid json").unwrap();
+        assert!(super::read_cursor_models_cache(&path).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

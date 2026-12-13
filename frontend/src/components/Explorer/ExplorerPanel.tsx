@@ -67,13 +67,14 @@ type Props = {
   workspace: Workspace;
   /** Path to expand to and select, with a nonce so the same path can be revealed twice. */
   reveal: { path: string; nonce: number } | null;
+  visible?: boolean;
   onOpenTerminal: (cwd: string) => void;
   onOpenFile?: (path: string, options?: { preview?: boolean; group?: string }) => void;
 };
 
 const FLAT_VIRTUAL_THRESHOLD = 80;
 
-export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenTerminal, onOpenFile }: Props) {
+export function ExplorerPanel({ project, projectName, workspace, reveal, visible = true, onOpenTerminal, onOpenFile }: Props) {
   const stateKey = `explorer:${projectKey(project)}`;
   const [entries, setEntries] = useState<Record<string, DirEntry[]>>({});
   const [expanded, setExpanded] = useState<Record<string, boolean>>(() => readState<Record<string, boolean>>(stateKey, {}));
@@ -108,6 +109,11 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
   const acceptedDrop = useRef(0);
   const expandedRef = useRef(expanded);
   expandedRef.current = expanded;
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+  const dirtyDirsRef = useRef(new Set<string>());
+  const overflowPendingRef = useRef(false);
+  const fsTimerRef = useRef(0);
   const collapsedWhileFiltered = useRef(new Set<string>());
   const loadFailed = useRef(new Set<string>());
   const changedFoldersRef = useRef(new Map<string, string>());
@@ -161,6 +167,10 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
   useEffect(() => {
     collapsedWhileFiltered.current.clear();
     loadFailed.current.clear();
+    dirtyDirsRef.current.clear();
+    overflowPendingRef.current = false;
+    window.clearTimeout(fsTimerRef.current);
+    fsTimerRef.current = 0;
     setEntries({});
     setSelected(null);
     setDraft(null);
@@ -183,21 +193,55 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, onOpenT
   }, [expanded]);
 
   useEffect(() => {
-    const stop = listen<FsChanged>("fs-changed", (event) => {
-      if (!sameProject(event.payload.project, project)) return;
-      if (event.payload.overflow) {
+    const flushFs = () => {
+      fsTimerRef.current = 0;
+      if (!visibleRef.current) return;
+      if (overflowPendingRef.current) {
+        overflowPendingRef.current = false;
+        dirtyDirsRef.current.clear();
         reloadOpen();
         return;
       }
-      const dirs = new Set(event.payload.paths.map((path) => dirName(path)));
-      for (const dir of dirs) {
-        if (dir === "" || expandedRef.current[dir]) void load(dir);
+      if (dirtyDirsRef.current.size === 0) return;
+      const dirs = [...dirtyDirsRef.current];
+      dirtyDirsRef.current.clear();
+      for (const dir of dirs) void load(dir);
+    };
+    const stop = listen<FsChanged>("fs-changed", (event) => {
+      if (!sameProject(event.payload.project, project)) return;
+      if (event.payload.overflow) {
+        overflowPendingRef.current = true;
+      } else {
+        for (const path of event.payload.paths) {
+          const dir = dirName(path);
+          if (dir === "" || expandedRef.current[dir]) dirtyDirsRef.current.add(dir);
+        }
       }
+      if (!overflowPendingRef.current && dirtyDirsRef.current.size === 0) return;
+      window.clearTimeout(fsTimerRef.current);
+      fsTimerRef.current = window.setTimeout(flushFs, 300);
     });
     return () => {
+      window.clearTimeout(fsTimerRef.current);
+      fsTimerRef.current = 0;
       void stop.then((unlisten) => unlisten());
     };
   }, [project, load, reloadOpen]);
+
+  useEffect(() => {
+    if (!visible) return;
+    if (overflowPendingRef.current) {
+      overflowPendingRef.current = false;
+      dirtyDirsRef.current.clear();
+      reloadOpen();
+      return;
+    }
+    if (dirtyDirsRef.current.size > 0) {
+      const dirs = [...dirtyDirsRef.current];
+      dirtyDirsRef.current.clear();
+      for (const dir of dirs) void load(dir);
+    }
+  }, [visible, load, reloadOpen]);
 
   const setOpen = (dir: string, open: boolean) => {
     if (open) collapsedWhileFiltered.current.delete(dir);

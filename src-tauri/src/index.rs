@@ -308,10 +308,11 @@ fn walker(root: &Path, overrides: Option<Override>, ignore_set: Option<Gitignore
         .require_git(false)
         .follow_links(false)
         .threads(
-            std::thread::available_parallelism()
+            (std::thread::available_parallelism()
                 .map(|n| n.get())
                 .unwrap_or(4)
-                .min(12),
+                / 2)
+                .clamp(2, 4),
         );
     if let Some(overrides) = overrides {
         builder.overrides(overrides);
@@ -438,12 +439,26 @@ pub fn index_project(app: &AppHandle, project: &Path) -> Result<IndexStatus, Str
     );
     let progress_app = app.clone();
     let progress_key = key.clone();
+    let last_progress = Mutex::new(
+        Instant::now()
+            .checked_sub(std::time::Duration::from_millis(200))
+            .unwrap_or_else(Instant::now),
+    );
     let (files, truncated) = walk_files_with(project, &|seen, current_file| {
         let current = lock()
             .get(&progress_key)
             .is_some_and(|entry| entry.generation == generation);
         if !current {
             return;
+        }
+        {
+            let mut last = last_progress
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if last.elapsed() < std::time::Duration::from_millis(150) {
+                return;
+            }
+            *last = Instant::now();
         }
         let _ = progress_app.emit(
             "index-progress",
@@ -509,8 +524,27 @@ pub fn index_status(project: &Path) -> IndexStatus {
     }
 }
 
-/// Applies watcher changes. A path that exists as a file is added; anything else is removed.
-pub fn apply_changes(project: &Path, relatives: &[String]) -> bool {
+pub(crate) fn is_ignored(project: &Path, relative: &str) -> bool {
+    let name = relative.rsplit('/').next().unwrap_or(relative);
+    if skipped(name) || skipped(relative) {
+        return true;
+    }
+    let key = project_key(project);
+    let map = lock();
+    let Some(entry) = map.get(&key) else {
+        return false;
+    };
+    let Some(set) = entry.ignore_set.as_ref() else {
+        return false;
+    };
+    let full = project.join(relative);
+    matches!(
+        set.matched_path_or_any_parents(&full, full.is_dir()),
+        Match::Ignore(_)
+    )
+}
+
+pub fn apply_watcher_changes(project: &Path, changes: &[(String, bool)]) -> bool {
     let key = project_key(project);
     let mut map = lock();
     let Some(entry) = map.get_mut(&key) else {
@@ -520,7 +554,7 @@ pub fn apply_changes(project: &Path, relatives: &[String]) -> bool {
         return false;
     }
     let mut changed = false;
-    for relative in relatives {
+    for (relative, structural) in changes {
         let full = project.join(relative);
         let name = relative.rsplit('/').next().unwrap_or(relative);
         let hidden = skipped(name) || skipped(relative);
@@ -538,6 +572,9 @@ pub fn apply_changes(project: &Path, relatives: &[String]) -> bool {
                 }
             }
         } else if full.is_dir() {
+            if hidden || ignored || !*structural {
+                continue;
+            }
             entry.ready = false;
             entry.cancelled.store(true, Ordering::Relaxed);
             continue;
@@ -1766,6 +1803,38 @@ mod tests {
         super::invalidate_project(&project);
         assert!(!super::index_status(&project).ready);
         assert!(cancelled.load(std::sync::atomic::Ordering::Relaxed));
+        super::lock().remove(&key);
+        fs::remove_dir_all(project).unwrap();
+    }
+
+    #[test]
+    fn non_structural_and_ignored_directory_events_do_not_invalidate_index() {
+        let project = temp_project("watcher-dir");
+        fs::create_dir_all(project.join("src")).unwrap();
+        fs::create_dir_all(project.join("ignored-dir")).unwrap();
+        let key = super::project_key(&project);
+        let ignore_set = super::build_index_ignore(&project, "ignored-dir/\n", "").unwrap();
+        super::lock().insert(
+            key.clone(),
+            super::ProjectIndex {
+                files: vec!["src/main.ts".into()],
+                ready: true,
+                ignore_set: Some(ignore_set),
+                ..Default::default()
+            },
+        );
+        // Non-structural directory modify (e.g. Windows updating folder timestamp on child write) keeps index ready.
+        super::apply_watcher_changes(&project, &[("src".into(), false)]);
+        assert!(super::index_status(&project).ready);
+
+        // Ignored directory structural event keeps index ready.
+        super::apply_watcher_changes(&project, &[("ignored-dir".into(), true)]);
+        assert!(super::index_status(&project).ready);
+
+        // Non-ignored structural directory event invalidates index.
+        super::apply_watcher_changes(&project, &[("src".into(), true)]);
+        assert!(!super::index_status(&project).ready);
+
         super::lock().remove(&key);
         fs::remove_dir_all(project).unwrap();
     }

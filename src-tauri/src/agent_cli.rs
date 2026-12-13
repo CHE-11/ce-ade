@@ -332,52 +332,11 @@ pub(crate) fn cursor_models() -> Result<Vec<(String, String)>, String> {
 }
 
 fn run_cursor_models(program: &Path) -> Result<CliOutput, String> {
-    let mut command = cli_command(program, &["--list-models"]);
-    command
-        .current_dir(std::env::temp_dir())
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .env("CI", "1")
-        .env("NO_COLOR", "1");
-    if let Some(dir) = program.parent() {
-        let mut paths = vec![dir.to_path_buf()];
-        if let Some(existing) = std::env::var_os("PATH") {
-            paths.extend(std::env::split_paths(&existing));
+    run_cli_output(program, &["--list-models"], MODEL_LIST_TIMEOUT).map_err(|error| match error {
+        CliRunError::Spawn(error) => format!("Could not run the Cursor CLI: {error}"),
+        CliRunError::Timeout | CliRunError::Wait => {
+            "The Cursor CLI did not list models in time.".into()
         }
-        if let Ok(joined) = std::env::join_paths(paths) {
-            command.env("PATH", joined);
-        }
-    }
-    hide_window(&mut command);
-    let mut child = command
-        .spawn()
-        .map_err(|error| format!("Could not run the Cursor CLI: {error}"))?;
-    let started = Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if started.elapsed() < MODEL_LIST_TIMEOUT => {
-                std::thread::sleep(Duration::from_millis(40));
-            }
-            _ => {
-                stop_tree(&mut child);
-                return Err("The Cursor CLI did not list models in time.".into());
-            }
-        }
-    };
-    let mut stdout = String::new();
-    if let Some(mut pipe) = child.stdout.take() {
-        let _ = pipe.read_to_string(&mut stdout);
-    }
-    let mut stderr = String::new();
-    if let Some(mut pipe) = child.stderr.take() {
-        let _ = pipe.read_to_string(&mut stderr);
-    }
-    Ok(CliOutput {
-        code: status.code(),
-        stdout,
-        stderr,
     })
 }
 
@@ -390,23 +349,49 @@ fn cursor_models_error(output: &CliOutput) -> String {
     let text = strip_ansi(&output.text());
     let line = text
         .lines()
-        .map(str::trim)
+        .map(clean_line)
         .find(|line| !line.is_empty())
         .unwrap_or("The Cursor CLI did not report a model list.");
     line.chars().take(DETAIL_LIMIT).collect()
+}
+
+fn clean_line(line: &str) -> &str {
+    let trimmed = line.trim_end_matches('\r');
+    trimmed.rsplit('\r').next().unwrap_or(trimmed).trim()
 }
 
 fn strip_ansi(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
-        if ch == '\u{1b}' && chars.peek() == Some(&'[') {
-            chars.next();
-            for next in chars.by_ref() {
-                if next.is_ascii_alphabetic() {
-                    break;
+        if ch == '\u{1b}' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for next in chars.by_ref() {
+                        if next.is_ascii_alphabetic() {
+                            break;
+                        }
+                    }
+                    continue;
                 }
+                Some(']') => {
+                    chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\u{7}' {
+                            break;
+                        }
+                        if next == '\u{1b}' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                _ => {}
             }
+        }
+        if matches!(ch, '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{feff}') {
             continue;
         }
         out.push(ch);
@@ -415,14 +400,17 @@ fn strip_ansi(text: &str) -> String {
 }
 
 /// Reads the `agent --list-models` text. Each model is `id - name`, with optional
-/// `(current)` and `(default)` marks.
+/// `(current)` and `(default)` marks, or `- id` / `* id` bullets.
 pub(crate) fn parse_cursor_models(text: &str) -> Vec<(String, String)> {
     let plain = strip_ansi(text);
     let mut models = Vec::new();
     let mut in_list = false;
     for line in plain.lines() {
-        let line = line.trim();
-        if line.eq_ignore_ascii_case("Available models") {
+        let line = clean_line(line);
+        if line
+            .trim_end_matches(':')
+            .eq_ignore_ascii_case("Available models")
+        {
             in_list = true;
             continue;
         }
@@ -438,6 +426,12 @@ pub(crate) fn parse_cursor_models(text: &str) -> Vec<(String, String)> {
         if line.starts_with("Tip:") || line.starts_with("No models available") {
             break;
         }
+        let line = line
+            .strip_prefix("- ")
+            .or_else(|| line.strip_prefix("* "))
+            .or_else(|| line.strip_prefix("• "))
+            .unwrap_or(line)
+            .trim();
         let line = strip_model_marks(line);
         let (id, name) = match line.split_once(" - ") {
             Some((id, name)) => (id.trim(), name.trim()),
@@ -805,8 +799,30 @@ impl CliOutput {
     }
 }
 
-/// Runs `program` with fixed `args` and no stdin. Returns None when it cannot start or overruns `timeout`.
-fn run_cli(program: &Path, args: &[&str], timeout: Duration) -> Option<CliOutput> {
+enum CliRunError {
+    Spawn(std::io::Error),
+    Timeout,
+    Wait,
+}
+
+fn spawn_pipe_reader(pipe: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<String> {
+    std::thread::spawn(move || {
+        let Some(mut pipe) = pipe else {
+            return String::new();
+        };
+        let mut buf = Vec::new();
+        let _ = pipe.read_to_end(&mut buf);
+        String::from_utf8_lossy(&buf).into_owned()
+    })
+}
+
+/// Runs `program` with fixed `args` and no stdin, draining stdout and stderr concurrently
+/// so outputs larger than the OS pipe buffer do not deadlock.
+fn run_cli_output(
+    program: &Path,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<CliOutput, CliRunError> {
     let mut command = cli_command(program, args);
     command
         .current_dir(std::env::temp_dir())
@@ -825,7 +841,9 @@ fn run_cli(program: &Path, args: &[&str], timeout: Duration) -> Option<CliOutput
         }
     }
     hide_window(&mut command);
-    let mut child = command.spawn().ok()?;
+    let mut child = command.spawn().map_err(CliRunError::Spawn)?;
+    let stdout_reader = spawn_pipe_reader(child.stdout.take());
+    let stderr_reader = spawn_pipe_reader(child.stderr.take());
     let started = Instant::now();
     let status = loop {
         match child.try_wait() {
@@ -833,25 +851,34 @@ fn run_cli(program: &Path, args: &[&str], timeout: Duration) -> Option<CliOutput
             Ok(None) if started.elapsed() < timeout => {
                 std::thread::sleep(Duration::from_millis(40))
             }
-            _ => {
+            Ok(None) => {
                 stop_tree(&mut child);
-                return None;
+                let _ = child.wait();
+                let _ = stdout_reader.join();
+                let _ = stderr_reader.join();
+                return Err(CliRunError::Timeout);
+            }
+            Err(_) => {
+                stop_tree(&mut child);
+                let _ = child.wait();
+                let _ = stdout_reader.join();
+                let _ = stderr_reader.join();
+                return Err(CliRunError::Wait);
             }
         }
     };
-    let mut stdout = String::new();
-    if let Some(mut pipe) = child.stdout.take() {
-        let _ = pipe.read_to_string(&mut stdout);
-    }
-    let mut stderr = String::new();
-    if let Some(mut pipe) = child.stderr.take() {
-        let _ = pipe.read_to_string(&mut stderr);
-    }
-    Some(CliOutput {
+    let stdout = stdout_reader.join().unwrap_or_default();
+    let stderr = stderr_reader.join().unwrap_or_default();
+    Ok(CliOutput {
         code: status.code(),
         stdout,
         stderr,
     })
+}
+
+/// Runs `program` with fixed `args` and no stdin. Returns None when it cannot start or overruns `timeout`.
+fn run_cli(program: &Path, args: &[&str], timeout: Duration) -> Option<CliOutput> {
+    run_cli_output(program, args, timeout).ok()
 }
 
 /// `args` must be fixed words. `.cmd` and `.bat` shims run through cmd.exe.
@@ -1630,6 +1657,96 @@ mod tests {
             ]
         );
         assert!(super::parse_cursor_models("No models available for this account.").is_empty());
+    }
+
+    #[test]
+    fn cursor_list_models_handles_spinners_zero_width_spaces_and_bullets() {
+        let text = "Loading models...\rAvailable models\n\n\
+            grok-4.7-low-fast - Grok 4.7 Low Fast\u{200b}\u{200b}\n\
+            claude-fable-5-thinking-high - Claude Fable 5 1M Thinking (NO ZDR)\n\
+            \nTip: use --model <id>\n";
+        assert_eq!(
+            super::parse_cursor_models(text),
+            vec![
+                ("grok-4.7-low-fast".into(), "Grok 4.7 Low Fast".into()),
+                (
+                    "claude-fable-5-thinking-high".into(),
+                    "Claude Fable 5 1M Thinking (NO ZDR)".into()
+                ),
+            ]
+        );
+
+        let bulleted = "\u{1b}]0;cursor\u{7}You are logged in with cursor.com.\n\nAvailable models:\n  - default\n  * grok-4.7 (default)\n  - grok-4.6\n";
+        assert_eq!(
+            super::parse_cursor_models(bulleted),
+            vec![
+                ("default".into(), "default".into()),
+                ("grok-4.7".into(), "grok-4.7".into()),
+                ("grok-4.6".into(), "grok-4.6".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn large_cli_output_does_not_deadlock() {
+        let dir = std::env::temp_dir().join(format!(
+            "ce-ade-large-models-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let data = dir.join("models.txt");
+        let mut body = String::from("Available models\n\n");
+        let count = 1200;
+        for index in 0..count {
+            body.push_str(&format!(
+                "model-{index:04} - Test Model {index:04} With A Long Description To Exceed Pipe Buffer\n"
+            ));
+        }
+        assert!(body.len() > 64 * 1024);
+        std::fs::write(&data, &body).unwrap();
+
+        let script = if cfg!(windows) {
+            let path = dir.join("agent.cmd");
+            std::fs::write(
+                &path,
+                format!("@echo off\r\ntype \"{}\"\r\n", data.display()),
+            )
+            .unwrap();
+            path
+        } else {
+            let path = dir.join("agent");
+            std::fs::write(&path, format!("#!/bin/sh\ncat \"{}\"\n", data.display())).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mut perms = std::fs::metadata(&path).unwrap().permissions();
+                perms.set_mode(0o755);
+                std::fs::set_permissions(&path, perms).unwrap();
+            }
+            path
+        };
+
+        let output = super::run_cursor_models(&script).unwrap();
+        let models = super::parse_cursor_models(&output.text());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(models.len(), count);
+        assert_eq!(
+            models.first().unwrap(),
+            &(
+                "model-0000".to_string(),
+                "Test Model 0000 With A Long Description To Exceed Pipe Buffer".to_string()
+            )
+        );
+        assert_eq!(
+            models.last().unwrap(),
+            &(
+                "model-1199".to_string(),
+                "Test Model 1199 With A Long Description To Exceed Pipe Buffer".to_string()
+            )
+        );
     }
 
 

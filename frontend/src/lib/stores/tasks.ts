@@ -1,6 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
-import type { ProjectAde, ProjectTask, TaskOutputEvent, TaskStatusEvent } from "../../../../types/workbench";
+import type { ProjectAde, ProjectTask, TaskStatusEvent } from "../../../../types/workbench";
 import { projectKey } from "../paths";
 import { closeTerminal, noteTask, projectAde, stopTask, taskLog } from "../workbench-client";
 import { useLayout } from "./layout";
@@ -42,13 +42,10 @@ type TasksStore = {
   /** Marks a task ready when its terminal output matches the ready pattern. */
   terminalReady: (terminalKey: string) => void;
   select: (project: string, name: string) => Promise<void>;
-  appendLogs: (entries: TaskOutputEvent[]) => void;
   applyStatus: (event: TaskStatusEvent) => void;
 };
 
 type TaskTerminalRequest = { project: string; task: ProjectTask; runId: number };
-
-const LOG_LIMIT = 400;
 
 let nextGeneration = 1;
 const rerunning = new Set<string>();
@@ -409,18 +406,6 @@ export const useTasks = create<TasksStore>((set, get) => ({
       // The live log is still shown.
     }
   },
-  appendLogs: (entries) => {
-    if (entries.length === 0) return;
-    // The terminal paints live output. Keep the capped line buffer without a React update.
-    const logs = get().logs;
-    for (const entry of entries) {
-      const key = taskRunKey(entry.project, entry.name);
-      const current = logs[key] ?? [];
-      current.push(entry.line);
-      if (current.length > LOG_LIMIT) current.splice(0, current.length - LOG_LIMIT);
-      logs[key] = current;
-    }
-  },
   applyStatus: (event) => {
     const key = taskRunKey(event.project, event.name);
     set((state) => {
@@ -479,18 +464,6 @@ let pumped = false;
 export function startTaskPump() {
   if (pumped) return () => undefined;
   pumped = true;
-  let lines: TaskOutputEvent[] = [];
-  let frame = 0;
-  const flush = () => {
-    frame = 0;
-    const batch = lines;
-    lines = [];
-    useTasks.getState().appendLogs(batch);
-  };
-  const unlistenOutput = listen<TaskOutputEvent>("task-output", (event) => {
-    lines.push(event.payload);
-    if (!frame) frame = window.requestAnimationFrame(flush);
-  });
   const unlistenStatus = listen<TaskStatusEvent>("task-status", (event) => {
     useTasks.getState().applyStatus(event.payload);
   });
@@ -520,8 +493,6 @@ export function startTaskPump() {
   });
   return () => {
     pumped = false;
-    if (frame) window.cancelAnimationFrame(frame);
-    void unlistenOutput.then((unlisten) => unlisten());
     void unlistenStatus.then((unlisten) => unlisten());
     void unlistenRequest.then((unlisten) => unlisten());
   };
