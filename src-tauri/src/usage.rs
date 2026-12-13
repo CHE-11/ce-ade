@@ -20,13 +20,21 @@ pub struct UsageSnapshot {
     app_gpu_percent: Option<f64>,
     system_gpu_percent: Option<f64>,
     gpu_note: String,
+    gpu_disabled_by_environment: bool,
     processes: Vec<ProcessUsage>,
     note: String,
 }
 
 #[tauri::command]
 pub async fn usage_snapshot() -> Result<UsageSnapshot, String> {
-    tauri::async_runtime::spawn_blocking(sample)
+    tauri::async_runtime::spawn_blocking(|| {
+        let mut snapshot = sample()?;
+        snapshot.gpu_disabled_by_environment = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")
+            .unwrap_or_default()
+            .split_whitespace()
+            .any(|flag| flag.trim_matches('"') == "--disable-gpu");
+        Ok(snapshot)
+    })
         .await
         .map_err(|error| error.to_string())?
 }
@@ -47,6 +55,7 @@ fn sample() -> Result<UsageSnapshot, String> {
         app_gpu_percent: None,
         system_gpu_percent: None,
         gpu_note: "GPU counters are available on Windows only.".into(),
+        gpu_disabled_by_environment: false,
         processes: Vec::new(),
         note: "Native resource sampling is currently available on Windows. UI responsiveness is measured in this window.".into(),
     })
@@ -445,6 +454,7 @@ mod windows {
             system_memory_used: memory_ok.then(|| memory.total.saturating_sub(memory.available)),
             system_memory_total: memory_ok.then_some(memory.total),
             app_gpu_percent: gpu.map(|(app, _)| app),
+            gpu_disabled_by_environment: false,
             system_gpu_percent: gpu.map(|(_, system)| system),
             gpu_note: if gpu.is_some() { "Busiest GPU engine; app includes its current child processes." } else { "GPU counters unavailable or warming up. Driver support is required." }.into(),
             processes,

@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{LazyLock, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 use grep_matcher::Matcher as _;
 use grep_regex::{RegexMatcher, RegexMatcherBuilder};
@@ -48,6 +48,8 @@ fn search_end(token: u64) {
         .remove(&token);
 }
 static INDEX_GENERATION: AtomicU64 = AtomicU64::new(0);
+static INDEX_JOBS: LazyLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 #[derive(Default)]
 struct ProjectIndex {
@@ -63,6 +65,7 @@ struct ProjectIndex {
     ready: bool,
     truncated: bool,
     generation: u64,
+    cancelled: Arc<AtomicBool>,
 }
 
 fn indexes() -> &'static Mutex<HashMap<String, ProjectIndex>> {
@@ -229,15 +232,22 @@ fn walker(root: &Path, overrides: Option<Override>) -> WalkBuilder {
 
 #[cfg(test)]
 fn walk_files(root: &Path) -> (Vec<String>, bool) {
-    walk_files_with(root, &|_| {})
+    walk_files_with(root, &|_| {}, &AtomicBool::new(false))
 }
 
-fn walk_files_with(root: &Path, progress: &(dyn Fn(usize) + Sync)) -> (Vec<String>, bool) {
+fn walk_files_with(
+    root: &Path,
+    progress: &(dyn Fn(usize) + Sync),
+    cancelled: &AtomicBool,
+) -> (Vec<String>, bool) {
     let found = Mutex::new(Vec::new());
     let count = AtomicUsize::new(0);
     let truncated = AtomicBool::new(false);
     walker(root, None).build_parallel().run(|| {
         Box::new(|entry| {
+            if cancelled.load(Ordering::Relaxed) {
+                return WalkState::Quit;
+            }
             let Ok(entry) = entry else {
                 return WalkState::Continue;
             };
@@ -266,7 +276,7 @@ fn walk_files_with(root: &Path, progress: &(dyn Fn(usize) + Sync)) -> (Vec<Strin
     let mut files = found
         .into_inner()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    files.sort_unstable_by(|left, right| left.to_lowercase().cmp(&right.to_lowercase()));
+    files.sort_by_cached_key(|path| path.to_lowercase());
     (files, truncated.load(Ordering::Relaxed))
 }
 
@@ -279,10 +289,28 @@ pub fn index_project(app: &AppHandle, project: &Path) -> Result<IndexStatus, Str
         ));
     }
     let key = project_key(project);
+    let job = INDEX_JOBS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .entry(key.clone())
+        .or_default()
+        .clone();
+    let _job = job.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let generation = INDEX_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    let cancelled = Arc::new(AtomicBool::new(false));
     {
         let mut map = lock();
         let entry = map.entry(key.clone()).or_default();
+        if entry.ready {
+            return Ok(IndexStatus {
+                project: key,
+                ready: true,
+                count: entry.files.len(),
+                truncated: entry.truncated,
+            });
+        }
+        entry.cancelled.store(true, Ordering::Relaxed);
+        entry.cancelled = cancelled.clone();
         entry.generation = generation;
         entry.ready = false;
     }
@@ -313,7 +341,7 @@ pub fn index_project(app: &AppHandle, project: &Path) -> Result<IndexStatus, Str
                 truncated: false,
             },
         );
-    });
+    }, &cancelled);
     let status = IndexStatus {
         project: key.clone(),
         ready: true,
@@ -325,7 +353,7 @@ pub fn index_project(app: &AppHandle, project: &Path) -> Result<IndexStatus, Str
         let entry = map.entry(key.clone()).or_default();
         // A newer walk owns the slot. A missing slot (generation 0) still accepts this result,
         // so a watcher restart cannot drop a walk that already finished.
-        if entry.generation > generation {
+        if entry.generation > generation || cancelled.load(Ordering::Relaxed) {
             return Ok(IndexStatus {
                 project: key,
                 ready: entry.ready,
@@ -341,6 +369,13 @@ pub fn index_project(app: &AppHandle, project: &Path) -> Result<IndexStatus, Str
     }
     let _ = app.emit("index-ready", status.clone());
     Ok(status)
+}
+
+pub(crate) fn invalidate_project(project: &Path) {
+    if let Some(entry) = lock().get_mut(&project_key(project)) {
+        entry.ready = false;
+        entry.cancelled.store(true, Ordering::Relaxed);
+    }
 }
 
 pub fn index_status(project: &Path) -> IndexStatus {
@@ -388,6 +423,8 @@ pub fn apply_changes(project: &Path, relatives: &[String]) -> bool {
                 }
             }
         } else if full.is_dir() {
+            entry.ready = false;
+            entry.cancelled.store(true, Ordering::Relaxed);
             continue;
         } else {
             if let Ok(index) = position {
@@ -1593,6 +1630,30 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn cancelled_index_walk_returns_no_files() {
+        let project = temp_project("cancelled");
+        fs::write(project.join("file.txt"), "text").unwrap();
+        let cancelled = std::sync::atomic::AtomicBool::new(true);
+        let (files, truncated) = super::walk_files_with(&project, &|_| panic!("cancelled walk reported progress"), &cancelled);
+        assert!(files.is_empty());
+        assert!(!truncated);
+        fs::remove_dir_all(project).unwrap();
+    }
+
+    #[test]
+    fn invalidation_cancels_an_inflight_index() {
+        let project = temp_project("invalidate");
+        let key = super::project_key(&project);
+        let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        super::lock().insert(key.clone(), super::ProjectIndex { ready: true, cancelled: cancelled.clone(), ..Default::default() });
+        super::invalidate_project(&project);
+        assert!(!super::index_status(&project).ready);
+        assert!(cancelled.load(std::sync::atomic::Ordering::Relaxed));
+        super::lock().remove(&key);
+        fs::remove_dir_all(project).unwrap();
     }
 
     #[test]

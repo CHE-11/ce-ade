@@ -1056,8 +1056,14 @@ async fn import_paths(
 async fn index_project(
     app: tauri::AppHandle,
     project: String,
+    force: Option<bool>,
 ) -> Result<index::IndexStatus, String> {
-    blocking(move || index::index_project(&app, Path::new(&project))).await
+    blocking(move || {
+        if force.unwrap_or(false) {
+            index::invalidate_project(Path::new(&project));
+        }
+        index::index_project(&app, Path::new(&project))
+    }).await
 }
 
 #[tauri::command]

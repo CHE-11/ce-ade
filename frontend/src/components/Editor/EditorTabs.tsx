@@ -5,7 +5,7 @@ import { TOOL_ICONS } from "../Workbench/tool-icons";
 import { closeTabsGuarded, diffDocumentPath, requestNewFile } from "../../lib/editor-actions";
 import { runEditorFile } from "../../lib/run-file";
 import { cn } from "../../lib/cn";
-import { filePath } from "../../lib/paths";
+import { filePath, sameProject } from "../../lib/paths";
 import { activityKey, chatStatus } from "../../lib/agent-activity";
 import { sessionKey, useAgents } from "../../lib/stores/agents";
 import { MAX_GROUPS, tabTitle, useEditor, type Group, type Tab } from "../../lib/stores/editor";
@@ -226,7 +226,12 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
               title={tab.kind === "terminal" ? tab.cwd : (path ?? tabTitle(tab))}
               onPointerDown={(event) => {
                 const onButton = event.target instanceof Element && event.target.closest("button");
-                if (event.button === 0 && !onButton) useEditor.getState().activate(tabId, group.id);
+                if (event.button === 0 && !onButton) {
+                  if (tab.kind === "agent" && agentTabs.projectPath && sameProject(agentTabs.projectPath, project)) {
+                    useAgents.getState().select(tab.agent, tab.session);
+                  }
+                  useEditor.getState().activate(tabId, group.id);
+                }
                 startTabGesture(event, tabId, tabTitle(tab));
               }}
               onDragStart={(event) => event.preventDefault()}

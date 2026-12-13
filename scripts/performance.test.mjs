@@ -1,0 +1,258 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+import vm from "node:vm";
+import ts from "../frontend/node_modules/typescript/lib/typescript.js";
+
+async function load(name, globals = {}, dependencies = {}) {
+  const source = await readFile(new URL(`../frontend/src/lib/${name}.ts`, import.meta.url), "utf8");
+  const exports = {};
+  const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } });
+  vm.runInNewContext(compiled.outputText, {
+    exports,
+    require: (id) => {
+      assert.ok(id in dependencies, `Unexpected dependency ${id}`);
+      return dependencies[id];
+    },
+    ...globals,
+  });
+  return exports;
+}
+
+test("completed turns without a closing reply receive an honest completion note", async () => {
+  const { completionNote } = await load("agent-completion");
+  const result = { kind: "result", turnId: "turn", result: { status: "done" } };
+  const message = { kind: "message", turnId: "turn", text: "I will check this." };
+  const tool = { kind: "tool", turnId: "turn", status: "completed" };
+  assert.match(completionNote([message, tool, result], 2), /without a final summary/);
+  assert.equal(completionNote([tool, message, result], 2), null);
+  assert.match(completionNote([{ ...tool, status: "failed" }, result], 1), /reported a failure/);
+  assert.match(completionNote([{ ...message, text: " " }, result], 1), /without a final summary/);
+  assert.match(completionNote([{ ...message, turnId: "previous" }, result], 1), /without a final summary/);
+  assert.match(completionNote([{ ...result, result: { status: "cancelled" } }], 0), /cancelled/);
+  assert.equal(completionNote([{ ...result, result: { status: "error" } }], 0), null);
+});
+
+function clock() {
+  let now = 200;
+  let nextId = 0;
+  const listeners = new Map();
+  const timers = new Map();
+  return {
+    performance: { now: () => now },
+    window: {
+      addEventListener: (name, callback) => listeners.set(name, callback),
+      setInterval: (callback) => { timers.set(++nextId, callback); return nextId; },
+      clearInterval: (id) => timers.delete(id),
+    },
+    event(name) { listeners.get(name)?.(); },
+    advance(ms) { now += ms; for (const callback of [...timers.values()]) callback(); },
+    get timers() { return timers.size; },
+  };
+}
+
+test("typing defers background work until quiet", async () => {
+  const time = clock();
+  const gate = await load("input-gate", time);
+  gate.installInputGate();
+  let runs = 0;
+  time.event("keydown");
+  gate.runWhenIdle(() => { runs += 1; });
+  time.advance(100);
+  assert.equal(runs, 0);
+  time.advance(30);
+  assert.equal(runs, 1);
+  assert.equal(time.timers, 0);
+});
+
+test("continuous typing cannot starve work and cancelled work stays cancelled", async () => {
+  const time = clock();
+  const gate = await load("input-gate", time);
+  gate.installInputGate();
+  time.event("input");
+  let runs = 0;
+  gate.runWhenIdle(() => { runs += 1; });
+  const cancel = gate.runWhenIdle(() => { runs += 100; });
+  cancel();
+  for (let tick = 0; tick < 11; tick += 1) {
+    time.event("input");
+    time.advance(100);
+  }
+  assert.equal(runs, 1);
+  time.event("pointerdown");
+  time.event("blur");
+  time.advance(200);
+  assert.equal(gate.inputBusy(), false);
+});
+
+test("watch leases survive rapid release/reacquire in order", async () => {
+  const calls = [];
+  let finishWatch;
+  const firstWatch = new Promise((resolve) => { finishWatch = resolve; });
+  let count = 0;
+  const watches = await load("project-watch", {}, {
+    "./paths": { projectKey: (path) => path.toLowerCase() },
+    "./workbench-client": {
+      watchProject: async () => { calls.push("watch"); if (++count === 1) await firstWatch; },
+      unwatchProject: async () => { calls.push("unwatch"); },
+    },
+  });
+  const first = watches.acquireProjectWatch("Project");
+  first.release();
+  first.release();
+  const second = watches.acquireProjectWatch("project");
+  finishWatch();
+  await second.ready;
+  assert.deepEqual(calls, ["watch", "unwatch", "watch"]);
+  const third = watches.acquireProjectWatch("PROJECT");
+  await third.ready;
+  second.release();
+  await Promise.resolve();
+  assert.deepEqual(calls, ["watch", "unwatch", "watch"]);
+  third.release();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(calls, ["watch", "unwatch", "watch", "unwatch"]);
+});
+
+test("watch failure can be released and retried", async () => {
+  let attempts = 0;
+  const watches = await load("project-watch", {}, {
+    "./paths": { projectKey: (path) => path },
+    "./workbench-client": {
+      watchProject: async () => { if (++attempts === 1) throw new Error("missing folder"); },
+      unwatchProject: async () => {},
+    },
+  });
+  const first = watches.acquireProjectWatch("project");
+  await assert.rejects(first.ready, /missing folder/);
+  first.release();
+  const second = watches.acquireProjectWatch("project");
+  await second.ready;
+  second.release();
+  assert.equal(attempts, 2);
+});
+
+test("interaction history is bounded and reports p95", async () => {
+  let now = 0;
+  const metrics = await load("interaction-metrics", {
+    performance: { now: () => now },
+    requestAnimationFrame: (callback) => callback(),
+    setTimeout: (callback) => callback(),
+  });
+  for (let duration = 1; duration <= 130; duration += 1) {
+    metrics.beginInteraction("typing");
+    now += duration;
+    metrics.finishInteraction("typing");
+  }
+  const result = metrics.interactionMetrics().typing;
+  assert.equal(result.count, 120);
+  assert.equal(result.p95Ms, 124);
+  assert.equal(result.maxMs, 130);
+  metrics.clearInteractionMetrics();
+  assert.equal(Object.keys(metrics.interactionMetrics()).length, 0);
+});
+
+async function documentHarness(readTextFile) {
+  const store = {
+    docs: {},
+    setDoc(path, patch) { this.docs[path] = { path, dirty: false, ...this.docs[path], ...patch }; },
+    dropDoc(path) { delete this.docs[path]; },
+  };
+  const models = new Map();
+  const documents = await load("monaco/documents", { window: { clearTimeout() {} } }, {
+    "../stores/editor": { useEditor: { getState: () => store } },
+    "../stores/settings": { useSettings: { getState: () => ({ editor: { autoSave: "off" } }) } },
+    "../paths": { filePath: (project, path) => `${project}/${path}`, isImagePath: () => false, isPdfPath: () => false },
+    "../tree": { messageOf: (error) => error.message },
+    "../workbench-client": {
+      readTextFile: readTextFile ?? (async () => ({ text: "saved", eol: "lf", encoding: "utf8", mtimeMs: 1 })),
+      statPath: async () => ({ exists: true, mtimeMs: 1 }),
+    },
+    "../lsp/manager": { attachModel() {}, switchProject() {}, filesChanged() {} },
+    "./setup": {
+      setupMonaco() {},
+      monaco: {
+        Uri: { file: (path) => path },
+        editor: {
+          EndOfLineSequence: { LF: 0, CRLF: 1 },
+          getModel: (uri) => models.get(uri),
+          createModel(text, language, uri) {
+            let disposed = false;
+            let version = 1;
+            const model = {
+              getValue: () => text,
+              getValueLength: () => text.length,
+              setEOL() {},
+              getAlternativeVersionId: () => version,
+              edit() { version += 1; },
+              onDidChangeContent: () => ({ dispose() {} }),
+              getLanguageId: () => "text",
+              dispose() { disposed = true; models.delete(uri); },
+              isDisposed: () => disposed,
+            };
+            models.set(uri, model);
+            return model;
+          },
+        },
+      },
+    },
+  });
+  return {
+    documents, store,
+    switchProject(project) { documents.switchDocumentsProject(project); store.docs = {}; },
+  };
+}
+
+test("recent clean models survive a project round trip and older projects are evicted", async () => {
+  const app = await documentHarness();
+  app.switchProject("alpha");
+  const alpha = await app.documents.loadDocument("alpha", "file.ts");
+  app.switchProject("beta");
+  const beta = await app.documents.loadDocument("beta", "file.ts");
+  app.switchProject("alpha");
+  assert.equal(await app.documents.loadDocument("alpha", "file.ts"), alpha);
+  assert.equal(app.store.docs["file.ts"].status, "ready");
+  app.switchProject("gamma");
+  assert.equal(beta.isDisposed(), true);
+  assert.equal(alpha.isDisposed(), false);
+});
+
+test("a failed file read from an old project cannot overwrite the new project", async () => {
+  let rejectRead;
+  const pending = new Promise((resolve, reject) => { rejectRead = reject; });
+  const app = await documentHarness(() => pending);
+  app.switchProject("alpha");
+  const read = app.documents.loadDocument("alpha", "file.ts");
+  app.switchProject("beta");
+  app.store.setDoc("file.ts", { status: "ready" });
+  rejectRead(new Error("old read failed"));
+  await read;
+  assert.equal(app.store.docs["file.ts"].status, "ready");
+});
+
+test("discarded dirty models are not revived by the cache", async () => {
+  const app = await documentHarness();
+  app.switchProject("alpha");
+  const model = await app.documents.loadDocument("alpha", "file.ts");
+  app.store.setDoc("file.ts", { dirty: true });
+  app.switchProject("beta");
+  assert.equal(model.isDisposed(), true);
+});
+
+test("disk revalidation does not overwrite typing during the read", async () => {
+  let finishRead;
+  let reads = 0;
+  const app = await documentHarness(async () => {
+    if (++reads === 1) return { text: "saved", eol: "lf", encoding: "utf8", mtimeMs: 1 };
+    return new Promise((resolve) => { finishRead = resolve; });
+  });
+  app.switchProject("alpha");
+  const model = await app.documents.loadDocument("alpha", "file.ts");
+  const reload = app.documents.reloadDocument("alpha", "file.ts");
+  model.edit();
+  app.store.setDoc("file.ts", { dirty: true });
+  finishRead({ text: "disk change", eol: "lf", encoding: "utf8", mtimeMs: 2 });
+  await reload;
+  assert.equal(app.store.docs["file.ts"].dirty, true);
+  assert.equal(app.store.docs["file.ts"].diskChanged, true);
+});

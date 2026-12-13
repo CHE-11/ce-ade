@@ -1,4 +1,5 @@
 import { createRoot, type Root } from "react-dom/client";
+import { beginInteraction, finishInteraction } from "../../lib/interaction-metrics";
 import { forwardRef, useImperativeHandle, useLayoutEffect, useRef, type ClipboardEvent as ReactClipboardEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { composerParts, mentionTokenLabel, removeMentionSpan, tidyMentionDeletion } from "../../lib/agent-mentions";
 import { domId } from "../../lib/tree";
@@ -409,6 +410,7 @@ export const ComposerInput = forwardRef<ComposerInputHandle, Props>(function Com
   const paintGeneration = useRef(0);
   const composing = useRef(false);
   const inserting = useRef(false);
+  const verifiedValue = useRef<string | null>(null);
   const onValueRef = useRef(onValue);
   const onCaretRef = useRef(onCaret);
   const onKeyDownRef = useRef(onKeyDown);
@@ -487,42 +489,35 @@ export const ComposerInput = forwardRef<ComposerInputHandle, Props>(function Com
 
   useLayoutEffect(() => {
     const root = rootRef.current;
-    if (!root) return;
+    if (!root || composing.current) return;
+    finishInteraction("typing");
     paintGeneration.current += 1;
     const queued = queuedCaret.current;
     const editorEdit = fromEditor.current;
     queuedCaret.current = null;
     fromEditor.current = false;
+    if (verifiedValue.current === value && queued == null) return;
     const scanned = root.dataset.painted === "1" ? scanEditor(root) : null;
     const intact = Boolean(scanned && scanned.clean && scanned.text === value && chipsHealthy(root));
     if (intact) {
+      verifiedValue.current = value;
       if (queued != null) placeCaretNow(root, queued);
       return;
     }
     const caret = queued ?? (editorEdit ? caretRef.current : document.activeElement === root ? value.length : null);
     paintEditor(root, id, value, caret, (chip) => removeRef.current(chip));
     root.dataset.painted = "1";
+    verifiedValue.current = value;
     if (caret != null && (queued != null || editorEdit || document.activeElement === root)) {
       caretRef.current = caret;
       placeCaretNow(root, caret);
     }
-  }, [value, id]);
-
-  // React does not own the editor's children. If a render clears them, put the chips back before paint.
-  useLayoutEffect(() => {
-    const root = rootRef.current;
-    if (!root || composing.current || root.dataset.painted !== "1") return;
-    const scanned = scanEditor(root);
-    if (scanned.clean && scanned.text === valueRef.current && chipsHealthy(root)) return;
-    const caret = document.activeElement === root ? caretRef.current : null;
-    paintEditor(root, id, valueRef.current, caret, (chip) => removeRef.current(chip));
-    root.dataset.painted = "1";
-    if (caret != null) setCaretOffset(root, caret);
   });
 
   useLayoutEffect(() => {
     const root = rootRef.current;
     return () => {
+      verifiedValue.current = null;
       if (root) unmountChips(root);
     };
   }, []);
@@ -530,10 +525,12 @@ export const ComposerInput = forwardRef<ComposerInputHandle, Props>(function Com
   const commitDom = () => {
     const root = rootRef.current;
     if (!root || composing.current) return;
+    beginInteraction("typing");
     const scanned = scanEditor(root);
     const tidied = tidyMentionDeletion(valueRef.current, scanned.text);
     const next = tidied?.text ?? scanned.text;
     const dirty = !scanned.clean || tidied != null;
+    verifiedValue.current = dirty ? null : next;
     const caret = tidied?.caret ?? scanned.caret;
     emit(next, caret, dirty);
   };

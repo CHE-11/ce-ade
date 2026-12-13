@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useSyncExternalStore } from "react";
+import { clearInteractionMetrics, interactionMetrics, type InteractionKind, type InteractionMetric } from "./interaction-metrics";
 
 export type ProcessUsage = {
   pid: number;
@@ -17,6 +18,7 @@ export type NativeUsage = {
   appGpuPercent: number | null;
   systemGpuPercent: number | null;
   gpuNote: string;
+  gpuDisabledByEnvironment: boolean;
   processes: ProcessUsage[];
   note: string;
 };
@@ -31,6 +33,8 @@ export type UsageSample = {
   longTasks: number | null;
   heapBytes: number | null;
   roundTripMs: number;
+  interactions: Partial<Record<InteractionKind, InteractionMetric>>;
+  renderer: string;
 };
 
 type UsageState = {
@@ -58,6 +62,18 @@ function subscribe(listener: () => void) {
 
 const idleSubscribe = () => () => {};
 const snapshot = () => state;
+let renderer: string | null = null;
+
+function graphicsRenderer() {
+  if (renderer !== null) return renderer;
+  const canvas = document.createElement("canvas");
+  const context = canvas.getContext("webgl");
+  if (!context) return renderer = "WebGL unavailable; compositor status unknown";
+  const debug = context.getExtension("WEBGL_debug_renderer_info");
+  renderer = String(context.getParameter(debug?.UNMASKED_RENDERER_WEBGL ?? context.RENDERER));
+  context.getExtension("WEBGL_lose_context")?.loseContext();
+  return renderer;
+}
 
 function start() {
   let cancelled = false;
@@ -121,6 +137,8 @@ function start() {
       frameStalls, longestFrameMs, longTasks: observer ? longTasks : null,
       heapBytes: typeof heap === "number" && Number.isFinite(heap) ? heap : null,
       roundTripMs: now - sent,
+      interactions: interactionMetrics(),
+      renderer: graphicsRenderer(),
     };
     publish({ samples: [...state.samples.slice(-119), sample] });
     started = now;
@@ -158,6 +176,7 @@ export function setUsagePaused(paused: boolean) {
 }
 
 export function clearUsageHistory() {
+  clearInteractionMetrics();
   publish({ samples: [], errors: [] });
 }
 

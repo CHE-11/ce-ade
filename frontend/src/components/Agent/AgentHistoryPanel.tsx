@@ -218,6 +218,7 @@ export function AgentHistoryPanel({ project, active }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [collapsedTimes, setCollapsedTimes] = useState<Partial<Record<TimeGroup, boolean>>>({});
   const [grouped, setGrouped] = useState(readGroupedByProvider);
   const [query, setQuery] = useState("");
   const [menu, setMenu] = useState<{ agent: string; name: string; x: number; y: number } | null>(null);
@@ -543,27 +544,46 @@ export function AgentHistoryPanel({ project, active }: Props) {
                 </section>
               );
             })
-          : timeBuckets.map((bucket) => (
-            <section key={bucket.label}>
-              <div className="flex h-6 items-center px-3 text-[10px] font-semibold tracking-wide text-zinc-500 uppercase">
-                <span className="min-w-0 flex-1">{bucket.label}</span>
-                <span className="tabular-nums">{bucket.rows.length}</span>
-              </div>
-              {bucket.rows.map((row) => (
-                <ChatRow
-                  key={`${row.agent}:${row.session.name}`}
-                  agent={row.agent}
-                  session={row.session}
-                  provider={labelOf(row.agent)}
-                  running={Boolean(current.states[sessionKey(row.agent, row.session.name)]?.running)}
-                  selected={!row.session.closed && selectedKey === `${row.agent}:${row.session.name}`}
-                  grouped={false}
-                  onOpen={() => void openChat(row.agent, row.session)}
-                  onMenu={(x, y) => setMenu({ agent: row.agent, name: row.session.name, x, y })}
-                />
-              ))}
-            </section>
-          ))}
+          : timeBuckets.map((bucket) => {
+              const open = !collapsedTimes[bucket.label];
+              const sectionId = domId("agent-history-time", bucket.label);
+              return (
+                <section id={sectionId} key={bucket.label} className="mt-2 first:mt-0">
+                  <button
+                    id={`${sectionId}-row`}
+                    type="button"
+                    aria-expanded={open}
+                    onClick={() => setCollapsedTimes((current) => ({ ...current, [bucket.label]: open }))}
+                    className="flex h-7 w-full items-center gap-1 px-2 text-left text-[10px] font-semibold tracking-wide text-zinc-500 uppercase select-none hover:bg-zinc-800/60 hover:text-zinc-300"
+                  >
+                    {open ? (
+                      <ChevronDown id={`${sectionId}-chevron`} size={13} className="shrink-0" />
+                    ) : (
+                      <ChevronRight id={`${sectionId}-chevron`} size={13} className="shrink-0" />
+                    )}
+                    <span id={`${sectionId}-name`} className="min-w-0 flex-1">{bucket.label}</span>
+                    <span id={`${sectionId}-count`} className="tabular-nums">{bucket.rows.length}</span>
+                  </button>
+                  {open ? (
+                    <div id={`${sectionId}-chats`}>
+                      {bucket.rows.map((row) => (
+                        <ChatRow
+                          key={`${row.agent}:${row.session.name}`}
+                          agent={row.agent}
+                          session={row.session}
+                          provider={labelOf(row.agent)}
+                          running={Boolean(current.states[sessionKey(row.agent, row.session.name)]?.running)}
+                          selected={!row.session.closed && selectedKey === `${row.agent}:${row.session.name}`}
+                          grouped={false}
+                          onOpen={() => void openChat(row.agent, row.session)}
+                          onMenu={(x, y) => setMenu({ agent: row.agent, name: row.session.name, x, y })}
+                        />
+                      ))}
+                    </div>
+                  ) : null}
+                </section>
+              );
+            })}
         {query.trim() && filteredFlat.length === 0 ? <p className="px-3 py-2 text-xs text-zinc-500">No matching chats.</p> : null}
         {!allFailed
           ? failed.map((agent) => {

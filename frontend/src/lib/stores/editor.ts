@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { beginInteraction } from "../interaction-metrics";
 import type { LineEnding, TextEncoding } from "../../../../types/workbench";
 import { BROWSER_TAB_LIMIT, browserAddress, newBrowserKey } from "../browser-address";
 import { fileName, projectKey, sameProject } from "../paths";
@@ -1000,6 +1001,7 @@ export const useEditor = create<EditorStore>((set, get) => {
       const group = groupId ? state.groups.find((item) => item.id === groupId) : groupOf(tabId);
       if (!group || !group.tabs.includes(tabId)) return;
       if (group.active === tabId && state.activeGroup === group.id) return;
+      beginInteraction("tab");
       const tab = state.tabs[tabId];
       let recent = state.recent;
       if (tab?.kind === "file") {

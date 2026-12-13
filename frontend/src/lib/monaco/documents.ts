@@ -1,5 +1,5 @@
 import type { editor as MonacoEditor } from "monaco-editor";
-import { useEditor } from "../stores/editor";
+import { useEditor, type DocState } from "../stores/editor";
 import { useSettings } from "../stores/settings";
 import { filePath, isImagePath, isPdfPath } from "../paths";
 import { messageOf } from "../tree";
@@ -11,11 +11,14 @@ type Entry = {
   model: MonacoEditor.ITextModel;
   savedVersion: number;
   listener: { dispose(): void };
+  doc?: DocState;
 };
 
 const entries = new Map<string, Entry>();
 const loading = new Map<string, Promise<MonacoEditor.ITextModel | null>>();
 let currentProject: string | null = null;
+let projectGeneration = 0;
+const recentProjects: string[] = [];
 
 export type SaveOutcome = "saved" | "conflict" | "failed" | "skipped";
 
@@ -47,7 +50,14 @@ export function loadDocument(project: string, path: string): Promise<MonacoEdito
   setupMonaco();
   const id = key(project, path);
   const existing = entries.get(id);
-  if (existing) return Promise.resolve(existing.model);
+  if (existing) {
+    attachModel(project, existing.model);
+    if (currentProject === project && existing.doc && !useEditor.getState().docs[path]) {
+      useEditor.getState().setDoc(path, existing.doc);
+      void documentsChangedOnDisk(project, [path]);
+    }
+    return Promise.resolve(existing.model);
+  }
   const pending = loading.get(id);
   if (pending) return pending;
   const store = useEditor.getState();
@@ -55,6 +65,7 @@ export function loadDocument(project: string, path: string): Promise<MonacoEdito
     store.setDoc(path, { status: "pdf", language: "pdf", error: null });
     void statPath(project, path)
       .then((stat) => {
+        if (currentProject !== project) return;
         const current = useEditor.getState().docs[path];
         if (!current || current.status !== "pdf" || !stat.exists || current.mtimeMs === stat.mtimeMs) return;
         useEditor.getState().setDoc(path, { mtimeMs: stat.mtimeMs });
@@ -69,9 +80,10 @@ export function loadDocument(project: string, path: string): Promise<MonacoEdito
   if (!store.docs[path]) {
     store.setDoc(path, { status: "loading" });
   }
+  const generation = projectGeneration;
   const task = readTextFile(project, path)
     .then((file) => {
-      if (currentProject !== project) return null;
+      if (currentProject !== project || generation !== projectGeneration) return null;
       if (file.binary || file.tooLarge) {
         useEditor.getState().setDoc(path, { status: file.binary ? "binary" : "tooLarge", mtimeMs: file.mtimeMs, error: null });
         return null;
@@ -84,6 +96,7 @@ export function loadDocument(project: string, path: string): Promise<MonacoEdito
         model,
         savedVersion: model.getAlternativeVersionId(),
         listener: model.onDidChangeContent(() => {
+          if (currentProject !== project) return;
           const dirty = model.getAlternativeVersionId() !== entry.savedVersion;
           const doc = useEditor.getState().docs[path];
           if (doc && doc.dirty !== dirty) {
@@ -109,10 +122,11 @@ export function loadDocument(project: string, path: string): Promise<MonacoEdito
       return model;
     })
     .catch((caught) => {
+      if (currentProject !== project || generation !== projectGeneration) return null;
       useEditor.getState().setDoc(path, { status: "error", error: messageOf(caught) });
       return null;
     })
-    .finally(() => loading.delete(id));
+    .finally(() => { if (loading.get(id) === task) loading.delete(id); });
   loading.set(id, task);
   return task;
 }
@@ -174,7 +188,13 @@ export async function reloadDocument(project: string, path: string) {
     await loadDocument(project, path);
     return;
   }
+  const version = entry.model.getAlternativeVersionId();
   const file = await readTextFile(project, path);
+  if (currentProject !== project || entries.get(key(project, path)) !== entry || entry.model.isDisposed()) return;
+  if (entry.model.getAlternativeVersionId() !== version) {
+    useEditor.getState().setDoc(path, { diskChanged: true });
+    return;
+  }
   if (file.binary || file.tooLarge) {
     disposeDocument(project, path);
     useEditor.getState().setDoc(path, { status: file.binary ? "binary" : "tooLarge" });
@@ -206,10 +226,32 @@ export function disposeDocument(project: string, path: string) {
 
 /** Drops every model that belongs to another project. */
 export function switchDocumentsProject(project: string | null) {
-  currentProject = project;
-  switchProject(project);
+  if (currentProject === project) return;
+  const previous = currentProject;
   for (const [id, entry] of entries) {
-    if (!project || !id.startsWith(`${project}\u0000`)) {
+    if (previous && id.startsWith(`${previous}\u0000`)) {
+      entry.doc = useEditor.getState().docs[id.slice(previous.length + 1)];
+    }
+  }
+  currentProject = project;
+  projectGeneration += 1;
+  loading.clear();
+  for (const timer of autoSaveTimers.values()) window.clearTimeout(timer);
+  autoSaveTimers.clear();
+  if (project) {
+    const index = recentProjects.indexOf(project);
+    if (index >= 0) recentProjects.splice(index, 1);
+    recentProjects.unshift(project);
+  }
+  recentProjects.splice(2);
+  switchProject(project);
+  let retainedCharacters = 0;
+  for (const [id, entry] of entries) {
+    if (project && id.startsWith(`${project}\u0000`)) continue;
+    retainedCharacters += entry.model.getValueLength();
+    const keep = project && recentProjects.some((root) => id.startsWith(`${root}\u0000`)) &&
+      entry.doc?.status === "ready" && !entry.doc.dirty && retainedCharacters <= 4_000_000;
+    if (!keep) {
       entry.listener.dispose();
       entry.model.dispose();
       entries.delete(id);
@@ -244,10 +286,12 @@ export async function documentsChangedOnDisk(project: string, paths: string[] | 
     .filter((path) => paths === null || paths.includes(path));
   if (paths) filesChanged(project, paths);
   for (const path of targets) {
+    if (currentProject !== project) return;
     const doc = useEditor.getState().docs[path];
     if (!doc) continue;
     try {
       const stat = await statPath(project, path);
+      if (currentProject !== project || useEditor.getState().docs[path] !== doc) continue;
       if (!stat.exists) {
         useEditor.getState().setDoc(path, { deleted: true });
         continue;
@@ -274,6 +318,7 @@ async function refreshOpenPdfs(project: string, paths: string[] | null) {
   for (const doc of open) {
     try {
       const stat = await statPath(project, doc.path);
+      if (currentProject !== project) return;
       const current = useEditor.getState().docs[doc.path];
       if (!current || current.status !== "pdf" || !stat.exists || stat.mtimeMs === current.mtimeMs) continue;
       useEditor.getState().setDoc(doc.path, { mtimeMs: stat.mtimeMs });
@@ -299,7 +344,7 @@ function scheduleAutoSave(project: string, path: string) {
     id,
     window.setTimeout(() => {
       autoSaveTimers.delete(id);
-      if (useEditor.getState().docs[path]?.dirty) {
+      if (currentProject === project && useEditor.getState().docs[path]?.dirty) {
         void saveDocument(project, path);
       }
     }, Math.max(200, autoSaveDelay)),

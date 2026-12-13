@@ -606,7 +606,7 @@ function ChatBody({
     setFilesOpenFor(sessionIdentity);
     setFilesOpen(false);
   }
-  const fileDiffs = useMemo(() => (project && session ? latestFileDiffs(project, session.items) : new Map()), [project, session]);
+  const fileDiffs = useMemo(() => (filesOpen && project && session ? latestFileDiffs(project, session.items) : new Map()), [filesOpen, project, session?.items]);
   const changeTarget = session ? { agent: session.agent, session: session.name } : undefined;
   // Streamed output renders at low priority so keystrokes in the composer are never queued behind the transcript.
   const deferredSession = useDeferredValue(session);

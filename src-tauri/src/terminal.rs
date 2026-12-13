@@ -84,7 +84,9 @@ fn pty_size(rows: u16, cols: u16) -> PtySize {
 fn default_shell() -> String {
     #[cfg(windows)]
     {
-        "powershell.exe".to_string()
+        pwsh_program()
+            .map(|program| program.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "powershell.exe".to_string())
     }
     #[cfg(not(windows))]
     {
@@ -162,7 +164,11 @@ fn profiles() -> Vec<Profile> {
 
 fn preferred_id(profiles: &[Profile]) -> Option<String> {
     #[cfg(windows)]
-    let wanted = "powershell".to_string();
+    let wanted = if profiles.iter().any(|profile| profile.id == "pwsh") {
+        "pwsh".to_string()
+    } else {
+        "powershell".to_string()
+    };
     #[cfg(not(windows))]
     let wanted = std::env::var("SHELL")
         .ok()

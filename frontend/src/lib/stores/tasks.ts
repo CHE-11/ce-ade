@@ -369,7 +369,7 @@ export const useTasks = create<TasksStore>((set, get) => ({
     if (!owner?.task || removed) return;
     const failed = code != null && code !== 0;
     if (failed && owner.task.presentation.reveal === "silent") revealTerminal(owner.project, terminalKey);
-    if (!failed && code === 0 && owner.task.presentation.close) {
+    if (!failed && owner.task.presentation.close) {
       useTerminals.getState().remove(terminalKey);
       return;
     }

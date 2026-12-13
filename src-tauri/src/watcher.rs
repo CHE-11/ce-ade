@@ -114,7 +114,13 @@ fn handle(app: &AppHandle, project: &str, root: &Path, result: DebounceEventResu
     }
     let paths: Vec<String> = paths.into_iter().collect();
     crate::index::apply_changes(root, &paths);
-    let overflow = overflow || paths.len() > MAX_PATHS_PER_EVENT;
+    let ignore_changed = paths.iter().any(|path| {
+        matches!(path.rsplit('/').next(), Some(".gitignore" | ".ignore"))
+    });
+    let overflow = overflow || ignore_changed || paths.len() > MAX_PATHS_PER_EVENT || !crate::index::index_status(root).ready;
+    if overflow {
+        crate::index::invalidate_project(root);
+    }
     let _ = app.emit(
         "fs-changed",
         FsChanged {
@@ -136,6 +142,7 @@ pub fn watch_project(app: AppHandle, project: &str) -> Result<(), String> {
     if map.contains_key(&key) {
         return Ok(());
     }
+    crate::index::invalidate_project(&root);
     if map.len() >= MAX_WATCHED {
         let oldest = map.keys().next().cloned();
         if let Some(oldest) = oldest {
@@ -158,6 +165,7 @@ pub fn watch_project(app: AppHandle, project: &str) -> Result<(), String> {
 }
 
 pub fn unwatch_project(project: &str) {
+    crate::index::invalidate_project(Path::new(project));
     let key = crate::index::project_key(Path::new(project));
     if let Some(watcher) = lock().remove(&key) {
         watcher.stop_nonblocking();

@@ -1,10 +1,11 @@
 let pointers = 0;
 let wheelAt = 0;
+let keyboardAt = -Infinity;
 let installed = false;
 
 /** True while a pointer button is down or the wheel moved in the last moment. */
 export function inputBusy() {
-  return pointers > 0 || performance.now() - wheelAt < 120;
+  return pointers > 0 || performance.now() - wheelAt < 120 || performance.now() - keyboardAt < 120;
 }
 
 export function installInputGate() {
@@ -19,6 +20,9 @@ export function installInputGate() {
   window.addEventListener("pointerdown", down, true);
   window.addEventListener("pointerup", up, true);
   window.addEventListener("pointercancel", up, true);
+  window.addEventListener("keydown", () => { keyboardAt = performance.now(); }, true);
+  window.addEventListener("input", () => { keyboardAt = performance.now(); }, true);
+  window.addEventListener("blur", () => { pointers = 0; });
   window.addEventListener("wheel", () => {
     wheelAt = performance.now();
   }, { capture: true, passive: true });
@@ -30,8 +34,9 @@ export function runWhenIdle(work: () => void) {
     work();
     return () => {};
   }
+  const deadline = performance.now() + 1000;
   const timer = window.setInterval(() => {
-    if (inputBusy()) return;
+    if (inputBusy() && performance.now() < deadline) return;
     window.clearInterval(timer);
     work();
   }, 40);

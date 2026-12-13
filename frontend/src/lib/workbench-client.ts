@@ -104,8 +104,8 @@ export function headFile(repo: string, path: string, previousPath: string | null
   return invoke<HeadFile>("head_file", { repo, path, previousPath });
 }
 
-export function indexProject(project: string) {
-  return invoke<IndexStatus>("index_project", { project });
+export function indexProject(project: string, force = false) {
+  return invoke<IndexStatus>("index_project", { project, force });
 }
 
 export function indexStatus(project: string) {

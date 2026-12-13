@@ -36,6 +36,7 @@ export function editorOptions(settings: EditorSettings, zoom = readZoom()): edit
     insertSpaces: settings.insertSpaces,
     detectIndentation: true,
     wordWrap: settings.wordWrap ? "on" : "off",
+    wrappingStrategy: "advanced",
     minimap: { enabled: settings.minimap, renderCharacters: false, scale: 1, showSlider: "mouseover" },
     lineNumbers: settings.lineNumbers,
     renderWhitespace: settings.renderWhitespace,

@@ -1,5 +1,5 @@
 import { Columns2, FileText, GitCompare, Rows2 } from "lucide-react";
-import { memo, useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { Activity, memo, useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { AgentChat } from "../Agent/AgentChat";
 import { DocsPanel } from "../Docs/DocsPanel";
@@ -8,6 +8,7 @@ import { ShortcutsPanel } from "../Shortcuts/ShortcutsPanel";
 import { SkillFileEditor } from "./SkillFileEditor";
 import { TerminalView } from "../Terminal/TerminalView";
 import { cn } from "../../lib/cn";
+import { finishInteraction } from "../../lib/interaction-metrics";
 import { diffDocumentPath } from "../../lib/editor-actions";
 import { isPdfPath } from "../../lib/paths";
 import { loadDocument } from "../../lib/monaco/documents";
@@ -134,6 +135,7 @@ const EditorGroup = memo(function EditorGroup({
   onToggleSideBySide,
 }: GroupProps) {
   const tab = useEditor((state) => (group.active ? state.tabs[group.active] : undefined));
+  useEffect(() => { finishInteraction("tab"); }, [group.active]);
   const diffPdfPath = tab?.kind === "diff" && isPdfPath(tab.path) && tab.status !== "deleted" ? diffDocumentPath(tab, project) : null;
   const diffPdfMtime = useEditor((state) => (diffPdfPath ? (state.docs[diffPdfPath]?.mtimeMs ?? 0) : 0));
   const doc = useEditor((state) => (tab?.kind === "file" ? state.docs[tab.path] : undefined));
@@ -151,7 +153,7 @@ const EditorGroup = memo(function EditorGroup({
   const unloadedFiles = group.tabs
     .flatMap((id) => {
       const item = tabs[id];
-      return item?.kind === "file" && !fileStatus[item.path] ? [item.path] : [];
+      return item?.kind === "file" && item.id === group.active && !fileStatus[item.path] ? [item.path] : [];
     })
     .join("\n");
   useEffect(() => {
@@ -372,7 +374,8 @@ const EditorGroup = memo(function EditorGroup({
           );
         })}
         {mountedAgents.map((item) => (
-          <div id={domId("editor-agent-host", item.id)} key={item.id} className={tab?.id === item.id ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
+          <Activity key={item.id} mode={tab?.id === item.id ? "visible" : "hidden"}>
+          <div id={domId("editor-agent-host", item.id)} className="flex min-h-0 min-w-0 flex-1 flex-col">
             <AgentChat
               scope={domId("editor-agent", item.id)}
               project={project || null}
@@ -385,6 +388,7 @@ const EditorGroup = memo(function EditorGroup({
               onOpenSettings={onOpenAgentSettings}
             />
           </div>
+          </Activity>
         ))}
         {tab?.kind === "settings" || tab?.kind === "docs" || tab?.kind === "shortcuts" || tab?.kind === "browser" || tab?.kind === "terminal" || tab?.kind === "view" || tab?.kind === "file" || tab?.kind === "agent" ? null : body}
         <EditorDropOverlay groupId={group.id} />

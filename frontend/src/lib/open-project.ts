@@ -1,4 +1,5 @@
 import type { Project } from "../../../types/git";
+import { beginInteraction } from "./interaction-metrics";
 import { confirmLeaveProject } from "./editor-actions";
 import { switchDocumentsProject } from "./monaco/documents";
 import { sameProject } from "./paths";
@@ -51,6 +52,7 @@ export async function openSavedProject(id: string) {
     if (!path || state.projects.length < 2) return false;
     if (state.activeId !== id && !(await confirmLeaveProject())) return false;
     state.openAll();
+    beginInteraction("project");
     bindProject(path);
     return true;
   }
@@ -61,6 +63,7 @@ export async function openSavedProject(id: string) {
     if (!path) return false;
     if (state.activeId !== id && !(await confirmLeaveProject())) return false;
     state.open(id);
+    beginInteraction("project");
     bindProject(path);
     return true;
   }
@@ -69,6 +72,7 @@ export async function openSavedProject(id: string) {
   if (id === useProjects.getState().activeId) return true;
   if (!(await confirmLeaveProject())) return false;
   useProjects.getState().open(id);
+  beginInteraction("project");
   bindProject(project.path);
   return true;
 }

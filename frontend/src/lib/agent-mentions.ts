@@ -306,7 +306,7 @@ export function removeMentionSpan(text: string, start: number, end: number): { t
  * Returns the cleaned sentence when `next` is `previous` with exactly one mention token removed.
  */
 export function tidyMentionDeletion(previous: string, next: string): { text: string; caret: number } | null {
-  if (previous === next) return null;
+  if (next.length >= previous.length || !previous.includes("@")) return null;
   const matches = mentionSpans(previous).filter((span) => previous.slice(0, span.start) + previous.slice(span.end) === next);
   if (matches.length !== 1) return null;
   const span = matches[0];

@@ -259,6 +259,9 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
   const discoveringRef = useRef(false);
   const gitReadyRef = useRef(true);
   const scanRef = useRef<Promise<string[]> | null>(null);
+  const scanRootsRef = useRef("");
+  const scanGeneration = useRef(0);
+  const statusGeneration = useRef(0);
   const statusPollRef = useRef<Promise<void> | null>(null);
   const statusesRef = useRef<Record<string, RepoStatus>>({});
   const activePathRef = useRef<string | null>(null);
@@ -329,8 +332,10 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
   }, [statuses]);
 
   const loadStatuses = useCallback(async (paths: string[], quiet = false, fetchRemote = false) => {
+    const generation = ++statusGeneration.current;
     if (paths.length === 0) {
       setStatuses((current) => (Object.keys(current).length === 0 ? current : {}));
+      setStatusLoading(false);
       return;
     }
     if (!quiet) {
@@ -338,6 +343,7 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
     }
     try {
       const rows = await repoStatuses(paths, fetchRemote);
+      if (generation !== statusGeneration.current) return;
       setStatuses((current) => (sameStatuses(current, rows) ? current : Object.fromEntries(rows.map((row) => [row.path, row]))));
       if (fetchRemote) {
         const failed = rows.filter((row) => row.error?.startsWith("git fetch failed"));
@@ -354,9 +360,10 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
         }
       }
     } catch (caught) {
+      if (generation !== statusGeneration.current) return;
       setError(messageOf(caught));
     } finally {
-      if (!quiet) {
+      if (generation === statusGeneration.current) {
         setStatusLoading(false);
       }
     }
@@ -399,12 +406,15 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
 
   const reloadTrees = useCallback(
     async (roots: string[], quiet = false, fetchRemote = false) => {
-      if (scanRef.current) {
+      const rootsKey = JSON.stringify(roots);
+      if (scanRef.current && scanRootsRef.current === rootsKey) {
         if (quiet) {
           return repoPathsRef.current;
         }
-        await scanRef.current.catch(() => []);
+        return scanRef.current;
       }
+      scanRootsRef.current = rootsKey;
+      const generation = ++scanGeneration.current;
 
       const run = (async () => {
         interactionEpoch.current += 1;
@@ -438,6 +448,7 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
             }),
           );
           const failures = results.flatMap((result) => (result.error && !missingFolderError(result.error) ? [result.error] : []));
+          if (generation !== scanGeneration.current) return [];
           if (failures.length > 0) {
             const message = failures.join(" ");
             scanErrorRef.current = message;
@@ -459,13 +470,14 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
           await loadStatuses(foundPaths, quiet, fetchRemote);
           return foundPaths;
         } catch (caught) {
+          if (generation !== scanGeneration.current) return [];
           const message = messageOf(caught);
           if (missingFolderError(message)) return [];
           scanErrorRef.current = message;
           setError(message);
           return [];
         } finally {
-          if (!quiet) {
+          if (!quiet && generation === scanGeneration.current) {
             discoveringRef.current = false;
             setDiscovering(false);
           }
@@ -574,6 +586,13 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
     }
     const first = rootPathsRef.current.length === 0;
     rootPathsRef.current = roots;
+    scanGeneration.current += 1;
+    statusGeneration.current += 1;
+    scanRef.current = null;
+    setStatuses({});
+    setStatusLoading(false);
+    discoveringRef.current = false;
+    setDiscovering(false);
     setRootPaths(roots);
     activePathRef.current = null;
     selectedPathsRef.current = [];

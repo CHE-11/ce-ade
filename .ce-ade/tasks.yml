@@ -23,8 +23,12 @@
   color: "#cef413"
   showInStatusBar: false
 "Bump":
-  command: "pnpm version:bump"
+  command: |
+    node scripts/bump-version.mjs
+    exit $LASTEXITCODE
   color: "#c49816"
+  presentation:
+    close: true
 "Build":
   command: "pnpm build:exe"
   detail: "Signed Windows installer. This does not start the debug window."

@@ -3,6 +3,7 @@ import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { AcpPlanEntry, AgentAttachment } from "../../../../types/agents";
 import { contextMentionToken, mentionSpans } from "../../lib/agent-mentions";
 import { cn } from "../../lib/cn";
+import { completionNote } from "../../lib/agent-completion";
 import { fileName } from "../../lib/paths";
 import { TURN_LABELS, useAgents, type SessionState, type TranscriptItem } from "../../lib/stores/agents";
 import { useEditor } from "../../lib/stores/editor";
@@ -83,6 +84,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
   const permissionMode = useSettings((state) => state.agents.permissionMode);
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
+  const scrollSession = useRef(session.key);
   const [expandedLogs, setExpandedLogs] = useState<Record<string, boolean>>({});
   const runningTurn = session.running?.turnId ?? null;
 
@@ -92,7 +94,10 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
   }, [session.items, runningTurn]);
 
   useEffect(() => {
-    stickRef.current = true;
+    if (scrollSession.current !== session.key) {
+      scrollSession.current = session.key;
+      stickRef.current = true;
+    }
   }, [session.key]);
 
   const items = session.items;
@@ -262,11 +267,18 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
               );
             case "result": {
               const { result } = item;
+              const note = completionNote(items, index);
               const ok = result.status === "done";
               const showLogs = expandedLogs[item.id];
               const turnLogs = logs[result.turnId] ?? [];
               return (
                 <div id={id} key={item.id} className="flex flex-col gap-1.5">
+                  {note ? (
+                    <div id={`${id}-completion-note`} className="rounded-md border border-zinc-800 px-3 py-2 text-sm text-zinc-300">
+                      <span className="mb-1 block text-[10px] text-zinc-500">ce-ade completion note</span>
+                      <p>{note}</p>
+                    </div>
+                  ) : null}
                   <div id={`${id}-line`} className="flex items-center gap-2 text-[11px] text-zinc-500">
                     <span id={`${id}-rule-left`} className="h-px flex-1 bg-zinc-800" />
                     {ok ? (

@@ -55,7 +55,9 @@ import { messageOf, missingFolderError } from "../lib/tree";
 import { useAppUpdate } from "../lib/use-app-update";
 import { useGitUi } from "../lib/use-git-ui";
 import { useWorkspace } from "../lib/use-workspace";
-import { allProjectsWorkspace, projectGroupWorkspace, indexProject, unwatchProject, watchProject } from "../lib/workbench-client";
+import { allProjectsWorkspace, projectGroupWorkspace, indexProject } from "../lib/workbench-client";
+import { acquireProjectWatch } from "../lib/project-watch";
+import { finishInteraction } from "../lib/interaction-metrics";
 import { flushWorkspaceState, loadWorkspaceState } from "../lib/workspace-state";
 
 type QuickOpenPicker = "projects" | null;
@@ -148,6 +150,8 @@ export function WorkbenchPage() {
   const [bottomHeight, setBottomHeight] = useState(bottomHeightStored);
 
   const roots = useMemo(() => multiProject ? memberProjects.map((project) => project.path) : projectPath ? [projectPath] : [], [multiProject, memberProjects, projectPath]);
+  const rootsKey = JSON.stringify(roots);
+  useEffect(() => { finishInteraction("project"); }, [projectPath]);
   const addProject = useCallback(async (path: string) => {
     const current = useProjects.getState();
     const existing = current.projects.find((project) => sameProject(project.path, path));
@@ -269,20 +273,31 @@ export function WorkbenchPage() {
     if (!projectPath) return;
     let current = true;
     const watched = multiProject ? memberProjects.map((project) => project.path) : [projectPath];
-    for (const root of watched) {
-      void watchProject(root).catch((caught) => {
-        const message = messageOf(caught);
-        if (!missingFolderError(message)) workspaceRef.current.reportError(message);
-      });
-    }
+    const leases = new Map(watched.map((root) => [root, acquireProjectWatch(root)]));
+    const ensureIndex = async (root: string) => {
+      await leases.get(root)?.ready;
+      if (!current) {
+        return { project: projectKey(root), ready: false, count: 0, truncated: false };
+      }
+      return indexProject(root);
+    };
     if (multiProject) {
-      void Promise.allSettled(memberProjects.map((project) => indexProject(project.path))).then((results) => {
+      const pending = [...watched];
+      const indexed: IndexStatus[] = [];
+      const worker = async () => {
+        while (current && pending.length) {
+          const root = pending.shift();
+          if (root) indexed.push(await ensureIndex(root));
+        }
+      };
+      void Promise.allSettled([worker(), worker()]).then((results) => {
         if (!current) return;
-        const completed = results.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
-        useProjectIndex.getState().setStatus({ project: projectKey(projectPath), ready: true, count: completed.reduce((sum, item) => sum + item.count, 0), truncated: completed.some((item) => item.truncated) });
+        const failed = results.find((result) => result.status === "rejected");
+        if (failed?.status === "rejected") workspaceRef.current.reportError(messageOf(failed.reason));
+        useProjectIndex.getState().setStatus({ project: projectKey(projectPath), ready: !failed && indexed.every((item) => item.ready), count: indexed.reduce((sum, item) => sum + item.count, 0), truncated: indexed.some((item) => item.truncated) });
       });
     } else {
-      void indexProject(projectPath)
+      void ensureIndex(projectPath)
         .then((status) => {
           if (current) useProjectIndex.getState().setStatus(status);
         })
@@ -293,9 +308,9 @@ export function WorkbenchPage() {
     }
     return () => {
       current = false;
-      for (const root of watched) void unwatchProject(root).catch(() => undefined);
+      for (const lease of leases.values()) lease.release();
     };
-  }, [projectPath, multiProject, projects, groups]);
+  }, [projectPath, multiProject, rootsKey]);
 
   useEffect(() => {
     if (!projectPath) return;
@@ -311,6 +326,7 @@ export function WorkbenchPage() {
         runWhenIdle(() => {
           if (!multiProject && !sameProject(payload.project, projectPath)) return;
           if (multiProject && !memberProjects.some((project) => sameProject(project.path, payload.project))) return;
+          if (payload.overflow) void indexProject(payload.project).catch((caught) => workspaceRef.current.reportError(messageOf(caught)));
           void documentsChangedOnDisk(
             multiProject ? projectPath : payload.project,
             payload.overflow ? null : multiProject ? payload.paths.map((path) => joinPath(payload.project, path)) : payload.paths,
@@ -329,7 +345,7 @@ export function WorkbenchPage() {
     return () => {
       for (const stop of stops) void stop.then((unlisten) => unlisten());
     };
-  }, [projectPath, multiProject, projects, groups]);
+  }, [projectPath, multiProject, rootsKey]);
 
   useEffect(() => {
     if (!boot.ready || !projectPath || multiProject) return;
@@ -452,6 +468,7 @@ export function WorkbenchPage() {
     { id: "replace-files", label: "Replace in files", group: "Edit", keybinding: "Mod+Shift+H", global: true, disabled: savedProjectCount === 0, run: () => searchInFiles() },
 
     { id: "split-editor", label: "Split editor right", group: "View", keybinding: "Mod+Backslash", disabled: !hasTabs, run: () => useEditor.getState().splitRight() },
+    { id: "toggle-word-wrap", label: "Toggle word wrap", group: "View", keywords: "wrap lines editor", run: () => { const settings = useSettings.getState(); void settings.saveEditor({ ...settings.editor, wordWrap: !settings.editor.wordWrap }); } },
     { id: "open-browser", label: "Open browser", group: "View", keywords: "web url page preview site", keybinding: "Mod+Shift+B", global: true, run: () => useEditor.getState().openBrowser("") },
     { id: "open-terminal", label: "Open terminal", group: "View", keywords: "shell console pty tab", disabled: !hasProject, run: () => { if (projectPath) useEditor.getState().openTerminal(projectPath); } },
     { id: "toggle-side", label: "Toggle primary side bar", group: "View", keybinding: "Mod+B", global: true, run: () => useLayout.getState().toggleSide("left") },
@@ -484,7 +501,7 @@ export function WorkbenchPage() {
     { id: "create-gist", label: "Create gist", group: "Project", disabled: busy, run: () => ui.setCreateGistOpen(true) },
     { id: "close-project", label: "Close project", group: "Project", disabled: !hasProject, run: () => void closeProject() },
     { id: "reindex", label: "Rebuild file index", group: "Project", keywords: "quick open refresh", disabled: !hasSingleProject, run: () => {
-      if (projectPath) void indexProject(projectPath).then((status) => useProjectIndex.getState().setStatus(status)).catch((caught) => workspace.reportError(messageOf(caught)));
+      if (projectPath) void indexProject(projectPath, true).then((status) => useProjectIndex.getState().setStatus(status)).catch((caught) => workspace.reportError(messageOf(caught)));
     } },
     { id: "reveal-project", label: "Reveal project in file manager", group: "Project", disabled: !hasSingleProject, run: () => {
       if (projectPath) void workspace.revealInExplorer(projectPath);

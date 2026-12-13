@@ -12,6 +12,7 @@ import {
   Copy,
   ExternalLink,
   Files,
+  GitBranch,
   Folder,
   FolderOpen,
   FolderOpenDot,
@@ -40,14 +41,14 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent as ReactDragEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import type { AgentProcessStatus, AgentSession } from "../../../../types/agents";
-import type { Project, ProjectGroup } from "../../../../types/git";
+import type { Project, ProjectGroup, RepoStatus } from "../../../../types/git";
 import { activityKey, chatStatus, pollSessionStatuses, projectChatStatuses, rollupActivity, type AgentActivity, type AgentActivityKind } from "../../lib/agent-activity";
 import { chatLabel } from "../../lib/agent-summary";
 import { selectableAgents } from "../../lib/agent-models";
 import { agentSessions } from "../../lib/agent-client";
 import { cn } from "../../lib/cn";
 import { closeProjectTabs, confirmLeaveProject, diffDocumentPath, registerProjectChatDismiss, usePrompts } from "../../lib/editor-actions";
-import { revealInExplorer } from "../../lib/git-client";
+import { repoStatuses, revealInExplorer } from "../../lib/git-client";
 import { openSavedProject, openSavedProjectChat, openSavedProjectTab } from "../../lib/open-project";
 import { fileName, filePath, joinPath, projectKey, sameProject } from "../../lib/paths";
 import { useAgents } from "../../lib/stores/agents";
@@ -284,6 +285,7 @@ export function ProjectsTree({ onAddProject }: Props) {
   const [stopping, setStopping] = useState<Record<string, boolean>>({});
   /** projectKey -> the folder exists on this computer. Unchecked keys stay out of the map. */
   const [onDisk, setOnDisk] = useState<Record<string, boolean>>({});
+  const [gitStatuses, setGitStatuses] = useState<Record<string, RepoStatus>>({});
   const [missingPrompt, setMissingPrompt] = useState<Project | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const projectDragApi = useRef({
@@ -324,6 +326,25 @@ export function ProjectsTree({ onAddProject }: Props) {
     return (left.name || fileName(left.path)).localeCompare(right.name || fileName(right.path), undefined, { sensitivity: "base" });
   }, [view.pinnedFirst, view.recentFirst]);
   const ordered = useMemo(() => [...projects].sort(compareProjects), [projects, compareProjects]);
+  const projectPathStamp = projects.map((project) => project.path).join("\0");
+  useEffect(() => {
+    let cancelled = false;
+    const paths = projectPathStamp ? projectPathStamp.split("\0") : [];
+    const refresh = () => {
+      void repoStatuses(paths).then((statuses) => {
+        if (cancelled) return;
+        setGitStatuses(Object.fromEntries(statuses.map((status) => [projectKey(status.path), status])));
+      }).catch(() => {
+        if (!cancelled) setGitStatuses({});
+      });
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 10_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [projectPathStamp]);
   const projectRows = useMemo(() => {
     if (view.showAllProjects === false || ordered.length < 2 || !allProjectsPath) return ordered;
     return [{ id: ALL_PROJECTS_ID, name: "ALL PROJECTS", path: allProjectsPath, pinned: false, lastOpenedAt: 0 }, ...ordered];
@@ -2012,6 +2033,7 @@ export function ProjectsTree({ onAddProject }: Props) {
                     {project.name || fileName(project.path)}
                   </span>
                   {summary ? <StatusMark id={domId("project-status", project.id)} status={summary.activity} count={summary.count} /> : null}
+                  {gitStatuses[key]?.dirty ? <GitBranch id={domId("project-git-dirty", project.id)} size={12} className="shrink-0 text-red-400" aria-label="Uncommitted Git changes" /> : null}
                   {project.pinned ? <Pin id={domId("project-pin", project.id)} size={11} className="shrink-0 text-zinc-500" /> : null}
                   {open && cache?.loading ? <Loader2 id={domId("project-loading", project.id)} size={12} className="shrink-0 animate-spin text-zinc-500" /> : null}
                   {view.agentsOnly ? null : (
@@ -2233,6 +2255,10 @@ export function ProjectsTree({ onAddProject }: Props) {
                   const groupKey = `group:${group.id}`;
                   const open = projectNeedle ? true : expanded[groupKey] !== false;
                   const editing = renamingGroup?.id === group.id;
+                  const groupHasRunningAgent = members.some((member) => {
+                    const memberSessions = (chats[projectKey(member.path)]?.agents ?? []).flatMap((agent) => agent.sessions.map((session) => ({ agent: agent.name, session: session.name })));
+                    return projectChatStatuses(member.path, memberSessions, activity, processStatus, liveProject, liveRunning).some((status) => status.kind === "running");
+                  });
                   return (
                     <div id={domId("project-group", group.id)} key={group.id} data-group-id={group.id} role="none">
                       <div
@@ -2265,6 +2291,7 @@ export function ProjectsTree({ onAddProject }: Props) {
                           }}
                         />
                         <Group id={domId("project-group-icon", group.id)} size={14} className="shrink-0 text-amber-300" />
+                        {groupHasRunningAgent ? <Loader2 id={domId("project-group-running", group.id)} size={12} className="shrink-0 animate-spin text-violet-300" aria-label="An agent is running in this group" /> : null}
                         {editing ? (
                           <input
                             id={domId("project-group-rename-input", group.id)}

@@ -23,7 +23,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   ligatures: true,
   tabSize: 2,
   insertSpaces: true,
-  wordWrap: false,
+  wordWrap: true,
   minimap: false,
   lineNumbers: "on",
   renderWhitespace: "selection",

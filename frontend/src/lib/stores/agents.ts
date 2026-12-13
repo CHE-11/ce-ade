@@ -367,6 +367,9 @@ function migrateProjectWorkMode(project: string, agent: string, name: string) {
 }
 
 export const useAgents = create<AgentStore>((set, get) => {
+  const projectSnapshots = new Map<string, { at: number; states: Record<string, SessionState> }>();
+  const restoredHistory = new Set<string>();
+  let projectGeneration = 0;
   const patchSession = (key: string, patch: (state: SessionState) => Partial<SessionState>) => {
     const current = get().states[key];
     if (!current) return;
@@ -389,12 +392,14 @@ export const useAgents = create<AgentStore>((set, get) => {
     const project = get().project;
     const key = ensureState(agent, name);
     if (!project || get().states[key]?.historyLoaded) return;
+    const generation = projectGeneration;
+    const restoredCount = restoredHistory.delete(key) ? get().states[key].items.length : 0;
     patchSession(key, () => ({ historyLoaded: true }));
     try {
       const raw = await agentSessionHistory(project, agent, name, 40);
-      if (get().project !== project) return;
+      if (get().project !== project || generation !== projectGeneration) return;
       const history = historyItems(raw);
-      if (history.length > 0) patchSession(key, (state) => ({ items: [...history, ...state.items] }));
+      if (history.length > 0 || restoredCount > 0) patchSession(key, (state) => ({ items: [...history, ...state.items.slice(restoredCount)] }));
     } catch {
       // A session with no record yet has no history.
     }
@@ -581,6 +586,7 @@ export const useAgents = create<AgentStore>((set, get) => {
   };
 
   const finish = (project: string, agent: string, session: string, key: string, result: TurnResult, turn: Queued, startedAt: number) => {
+    projectSnapshots.delete(project);
     const openProject = get().project;
     const watching = Boolean(openProject && sameProject(openProject, project) && get().active.agent === agent && get().active.name === session);
     remember(project, agent, session, outcomeOf(result.status, result.message), result.status === "done" ? watching : true);
@@ -664,6 +670,18 @@ export const useAgents = create<AgentStore>((set, get) => {
     summaryStamp: "",
     setProject: (project) => {
       if (project === get().project) return;
+      const previous = get();
+      if (previous.project) {
+        const states = Object.fromEntries(Object.entries(previous.states)
+          .filter(([, state]) => !state.running && state.queue.length === 0 && state.historyLoaded && state.items.length <= 200)
+          .slice(-4)
+          .map(([key, state]) => [key, { ...state, historyLoaded: false }]));
+        projectSnapshots.delete(previous.project);
+        projectSnapshots.set(previous.project, { at: Date.now(), states });
+        while (projectSnapshots.size > 2) projectSnapshots.delete(projectSnapshots.keys().next().value!);
+      }
+      projectGeneration += 1;
+      restoredHistory.clear();
       useChatStats.getState().hydrate(project);
       if (!project) {
         for (const item of get().media) releasePreview(item.previewUrl);
@@ -673,7 +691,11 @@ export const useAgents = create<AgentStore>((set, get) => {
       const active = savedActive(project);
       migrateProjectWorkMode(project, active.agent, active.name);
       for (const item of get().media) releasePreview(item.previewUrl);
-      set({ project, active, sessions: [], states: {}, context: [], media: [], notice: null, changed: {}, logs: {}, composerDraft: null });
+      const cached = projectSnapshots.get(project);
+      const states = cached && Date.now() - cached.at < 30_000 ? cached.states : {};
+      projectSnapshots.delete(project);
+      for (const key of Object.keys(states)) restoredHistory.add(key);
+      set({ project, active, sessions: [], states, context: [], media: [], notice: null, changed: combinedChanged(states), logs: {}, composerDraft: null });
       ensureState(active.agent, active.name);
       void get().refreshSessions();
       void loadHistory(active.agent, active.name);

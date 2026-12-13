@@ -115,6 +115,7 @@ function TaskRow({ project, task, slug, runs, activeTerminal, byName, slugByName
   const running = Boolean(run?.running);
   const active = Boolean(run?.terminalKey) && run?.terminalKey === activeTerminal;
   const failure = runFailure(run);
+  const completed = Boolean(run?.terminalKey && !running && !run?.stopped && !run?.error && (run?.exitCode === 0 || run?.exitCode == null));
   const compound = task.dependsOn.length > 0;
   const summary = compound
     ? `Runs ${task.dependsOn.length} ${task.dependsOn.length === 1 ? "task" : "tasks"}${task.dependsOn.length > 1 ? ` in ${task.dependsOrder}` : ""}${task.command ? ", then its command" : ""}`
@@ -144,6 +145,11 @@ function TaskRow({ project, task, slug, runs, activeTerminal, byName, slugByName
         {failure ? (
           <span id={`task-exit-${slug}`} className="shrink-0 text-[10px] text-red-400 tabular-nums">
             {failure}
+          </span>
+        ) : null}
+        {completed ? (
+          <span id={`task-complete-${slug}`} className="shrink-0 text-[10px] text-emerald-400">
+            Complete
           </span>
         ) : null}
         <button

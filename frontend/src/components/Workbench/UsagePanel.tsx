@@ -79,7 +79,13 @@ export function UsagePanel({ visible, instance }: { visible: boolean; instance: 
           <Metric id={`${id}-long-tasks`} label="Main-thread long tasks" value={sample?.longTasks == null ? "Unavailable" : String(sample.longTasks)} detail="Tasks over 50 ms, this interval" />
           <Metric id={`${id}-heap`} label="UI JavaScript heap" value={bytes(sample?.heapBytes)} detail="Runtime estimate, when exposed" />
           <Metric id={`${id}-round-trip`} label="Resource request" value={sample ? `${sample.roundTripMs.toFixed(0)} ms` : "Waiting"} detail="Collection + IPC + scheduling" />
+          {(["typing", "tab", "project"] as const).map((kind) => {
+            const timing = sample?.interactions[kind];
+            return <Metric key={kind} id={`${id}-${kind}-latency`} label={`${kind} p95`} value={timing ? `${timing.p95Ms.toFixed(0)} ms` : "Waiting"} detail={timing ? `${timing.count} samples; max ${timing.maxMs.toFixed(0)} ms` : "Interact with the app to measure"} />;
+          })}
         </div>
+        <p id={`${id}-interaction-scope`} className="text-[10px] text-zinc-500">Interaction timings estimate handler-to-paint opportunity, not display latency. Project timing ends at the shell, before background loading completes.</p>
+        <p id={`${id}-renderer`} className="break-words text-[10px] text-zinc-500">WebGL renderer: {sample?.renderer ?? "Waiting"}. This does not establish compositor acceleration. {native?.gpuDisabledByEnvironment ? "The WebView2 environment contains --disable-gpu." : "No environment GPU-disable flag reported."}</p>
         <p id={`${id}-scope`} className="text-[10px] leading-relaxed text-zinc-500">{native?.note ?? "UI measurements cover this window while Usage is visible. Native counters warm up over two samples."} {partial ? "Some process readings are unavailable or warming up; totals are partial." : ""} {native?.gpuNote}</p>
         <div id={`${id}-history`}>
           <h3 className="mb-2 font-medium text-zinc-300">Recent app CPU · 0–100%</h3>

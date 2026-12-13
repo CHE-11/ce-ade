@@ -144,6 +144,7 @@ function readDraft(key: string) {
 }
 
 function dropRemovedMentionContext(previous: string, next: string) {
+  if (!previous.includes("@") || previous === next) return;
   const leftover = mentionSpans(next).map((span) => span.token);
   const removed: string[] = [];
   for (const span of mentionSpans(previous)) {

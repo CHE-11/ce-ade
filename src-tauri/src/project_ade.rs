@@ -587,10 +587,8 @@ const TASKS_END: &str = "\n<!-- end of ce-ade-tasks -->\n\n";
 /// Instructions that tell the agent how to run this project's tasks and reach its dev MCP.
 pub fn wrap_task_guidance(project: &str, prompt: &str) -> String {
     let guidance = agent_task_guidance(project);
-    if guidance.is_empty() {
-        return prompt.to_string();
-    }
-    format!("{TASKS_LEAD}{guidance}{TASKS_END}{prompt}")
+    let completion = "End every turn with a visible final response, even if it is only one sentence. State the outcome, checks actually run and their results, and any remaining issues or next steps. If blocked or interrupted, say what is incomplete. Do not end with only tool calls or a status indicator, and do not claim completion or successful checks without evidence.";
+    format!("{TASKS_LEAD}{guidance}\n\n{completion}{TASKS_END}{prompt}")
 }
 
 pub fn unwrap_task_guidance(text: &str) -> &str {

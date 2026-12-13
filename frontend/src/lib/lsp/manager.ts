@@ -41,6 +41,8 @@ const watchedDisposal = new WeakSet<editor.ITextModel>();
 /** Servers left over from before a webview reload are stopped once per project. */
 const cleanups = new Map<string, Promise<void>>();
 let initialized = false;
+let retireTimer: ReturnType<typeof setTimeout> | null = null;
+let activeProject: string | null = null;
 let builtinTypescriptOff = false;
 let builtinJavascriptOff = false;
 
@@ -340,12 +342,25 @@ async function stopEntry(entry: Entry) {
 
 /** Stops every server that belongs to another project. */
 export function switchProject(project: string | null) {
+  if (activeProject === project) return;
+  const previous = activeProject;
+  activeProject = project;
+  if (retireTimer !== null) clearTimeout(retireTimer);
   for (const entry of [...entries.values()]) {
-    if (entry.project !== project) {
+    if (entry.project !== project && (project === null || entry.project !== previous)) {
       void stopEntry(entry);
       useLsp.getState().forgetProject(entry.project);
     }
   }
+  retireTimer = setTimeout(() => {
+    retireTimer = null;
+    for (const entry of [...entries.values()]) {
+      if (entry.project !== activeProject) {
+        void stopEntry(entry);
+        useLsp.getState().forgetProject(entry.project);
+      }
+    }
+  }, 15_000);
 }
 
 function reattach() {
