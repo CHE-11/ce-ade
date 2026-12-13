@@ -1,10 +1,12 @@
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
+
+use crate::lsp_client::Protocol;
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
@@ -24,6 +26,7 @@ struct Session {
     stdin: Arc<Mutex<ChildStdin>>,
     child: Child,
     alive: Arc<AtomicBool>,
+    protocol: Arc<Protocol>,
 }
 
 #[derive(Clone, Serialize)]
@@ -40,13 +43,6 @@ pub struct LspDetection {
     pub program: String,
     pub found: bool,
     pub path: Option<String>,
-}
-
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct LspMessage {
-    id: u64,
-    message: String,
 }
 
 #[derive(Clone, Serialize)]
@@ -156,7 +152,7 @@ pub fn detect(programs: &[String]) -> Vec<LspDetection> {
         .collect()
 }
 
-fn write_frame(stdin: &Mutex<ChildStdin>, message: &str) -> Result<(), String> {
+pub(crate) fn write_frame(stdin: &Mutex<ChildStdin>, message: &str) -> Result<(), String> {
     let mut stdin = stdin
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -199,7 +195,7 @@ fn read_frame(reader: &mut impl BufRead) -> Option<Vec<u8>> {
     Some(body)
 }
 
-fn spawn_readers(app: AppHandle, id: u64, alive: Arc<AtomicBool>, child: &mut Child) {
+fn spawn_readers(app: AppHandle, id: u64, alive: Arc<AtomicBool>, protocol: Arc<Protocol>, child: &mut Child) {
     if let Some(stdout) = child.stdout.take() {
         let app = app.clone();
         let alive = alive.clone();
@@ -211,14 +207,9 @@ fn spawn_readers(app: AppHandle, id: u64, alive: Arc<AtomicBool>, child: &mut Ch
                     if !alive.load(Ordering::SeqCst) {
                         return;
                     }
-                    let _ = app.emit(
-                        "lsp-message",
-                        LspMessage {
-                            id,
-                            message: String::from_utf8_lossy(&body).into_owned(),
-                        },
-                    );
+                    protocol.handle(&body);
                 }
+                protocol.fail_all("The language server stopped.");
                 if alive.swap(false, Ordering::SeqCst) {
                     let removed = sessions().remove(&id);
                     let code = removed
@@ -300,17 +291,20 @@ pub fn start(
         .ok_or_else(|| format!("Could not talk to {program}."))?;
     let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
     let alive = Arc::new(AtomicBool::new(true));
-    spawn_readers(app, id, alive.clone(), &mut child);
+    let stdin = Arc::new(Mutex::new(stdin));
     let display = server.command.join(" ");
+    let protocol = Protocol::new(id, project.to_string(), app.clone(), stdin.clone(), server.label.clone());
+    spawn_readers(app, id, alive.clone(), protocol.clone(), &mut child);
     sessions().insert(
         id,
         Session {
             project: project.to_string(),
             server_id: server.id.clone(),
             command: display.clone(),
-            stdin: Arc::new(Mutex::new(stdin)),
+            stdin,
             child,
             alive,
+            protocol,
         },
     );
     Ok(LspSession {
@@ -330,9 +324,27 @@ pub fn send(id: u64, message: &str) -> Result<(), String> {
 
 fn shutdown(mut session: Session) {
     session.alive.store(false, Ordering::SeqCst);
+    session.protocol.fail_all("The language server was stopped.");
     kill_tree(session.child.id());
     let _ = session.child.kill();
     let _ = session.child.wait();
+}
+
+pub fn protocol(id: u64) -> Result<Arc<Protocol>, String> {
+    sessions()
+        .get(&id)
+        .map(|session| session.protocol.clone())
+        .ok_or_else(|| "That language server is not running.".into())
+}
+
+pub fn emit_coalesced_diagnostics(id: u64, uri: &str, _app: AppHandle) {
+    let protocol = sessions().get(&id).map(|session| session.protocol.clone());
+    let Some(protocol) = protocol else {
+        return;
+    };
+    if let Some(diagnostics) = protocol.take_diagnostics(uri) {
+        protocol.emit_diagnostics(uri, diagnostics);
+    }
 }
 
 fn kill_tree(pid: u32) {

@@ -1,5 +1,3 @@
-import { X } from "lucide-react";
-import { useEffect } from "react";
 import { usePrompts } from "../../lib/editor-actions";
 import { fileName } from "../../lib/paths";
 import { domId } from "../../lib/tree";
@@ -10,14 +8,6 @@ import { Dialog } from "../Dialogs/Dialog";
 export function EditorPrompts() {
   const unsaved = usePrompts((state) => state.unsaved);
   const conflict = usePrompts((state) => state.conflict);
-  const notice = usePrompts((state) => state.notice);
-
-  useEffect(() => {
-    if (!notice) return;
-    const timer = window.setTimeout(() => usePrompts.getState().setNotice(null), 6000);
-    return () => window.clearTimeout(timer);
-  }, [notice]);
-
   return (
     <>
       <Dialog
@@ -85,26 +75,6 @@ export function EditorPrompts() {
           </div>
         ) : null}
       </Dialog>
-      {notice ? (
-        <div
-          id="editor-notice"
-          role="status"
-          className="fixed bottom-10 left-1/2 z-50 flex max-w-lg -translate-x-1/2 items-center gap-2 rounded-md border border-red-500/40 bg-zinc-900 px-3 py-2 text-xs text-red-200 shadow-2xl"
-        >
-          <span id="editor-notice-text" className="min-w-0 flex-1">
-            {notice}
-          </span>
-          <button
-            id="editor-notice-close"
-            type="button"
-            aria-label="Dismiss"
-            onClick={() => usePrompts.getState().setNotice(null)}
-            className="rounded p-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-          >
-            <X id="editor-notice-close-icon" size={12} />
-          </button>
-        </div>
-      ) : null}
     </>
   );
 }

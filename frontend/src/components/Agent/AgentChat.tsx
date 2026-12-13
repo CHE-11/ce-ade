@@ -1,13 +1,16 @@
 import { Check, ChevronDown, ChevronRight, ClipboardPaste, Copy, Eraser, Loader2, MessageSquarePlus, Pencil, RefreshCw, Scissors, ScrollText, Sparkles, Square, Trash2, Undo2, X } from "lucide-react";
-import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { BUILTIN_AGENTS, builtinAgentLabel, selectableAgents } from "../../lib/agent-models";
 import { chatLabel } from "../../lib/agent-summary";
 import { AgentBrandIcon, hasAgentBrand } from "./AgentBrandIcon";
 import { cn } from "../../lib/cn";
-import { sessionKey, useAgents, type SessionState, type TranscriptItem } from "../../lib/stores/agents";
+import type { AgentLog } from "../../../../types/agents";
+import { logsForSession, sessionKey, useAgentSession, useAgents, type TranscriptItem } from "../../lib/stores/agents";
 import { agentTabFor, useEditor } from "../../lib/stores/editor";
 import { useLayout } from "../../lib/stores/layout";
 import { useSettings } from "../../lib/stores/settings";
+import { useOnline } from "../../lib/use-online";
 import { relativeTo } from "../../lib/paths";
 import { domId, messageOf, normalizePath } from "../../lib/tree";
 import { cancelAgentFileChange } from "../../lib/agent-file-change";
@@ -18,6 +21,8 @@ import { AgentComposer } from "./AgentComposer";
 import { AgentTranscript } from "./AgentTranscript";
 import { FileChangeCard } from "./FileChangeCard";
 
+const EMPTY_LOGS: Record<string, AgentLog[]> = {};
+
 type Props = {
   project: string | null;
   agent: string;
@@ -27,6 +32,8 @@ type Props = {
   scope?: string;
   groupId?: string;
   tabId?: string;
+  /** False while this chat tab is mounted but hidden. */
+  visible?: boolean;
   onOpenDiff: (path: string) => void;
   onOpenSettings: () => void;
 };
@@ -146,12 +153,28 @@ async function openRules(project: string | null) {
   }
 }
 
-export function AgentChat({ project, agent, sessionName, focusNonce, scope = "", groupId, tabId, onOpenDiff, onOpenSettings }: Props) {
+export const AgentChat = memo(function AgentChat({ project, agent, sessionName, focusNonce, scope = "", groupId, tabId, visible = true, onOpenDiff, onOpenSettings }: Props) {
   const sid = (id: string) => (scope ? `${scope}-${id}` : id);
   const runtime = useAgents((state) => state.runtime);
   const sessions = useAgents((state) => state.sessions);
-  const session = useAgents((state) => state.states[sessionKey(agent, sessionName)] ?? null);
-  const changedCount = Object.keys(session?.changed ?? {}).length;
+  const header = useAgents(
+    useShallow((state) => {
+      const session = state.states[sessionKey(agent, sessionName)];
+      return {
+        running: Boolean(session?.running),
+        itemCount: session?.items.length ?? 0,
+        hasSession: Boolean(session),
+        recordId: session?.recordId ?? null,
+      };
+    }),
+  );
+  const sessionMenuStamp = useAgents((state) =>
+    Object.values(state.states)
+      .filter((item) => item.agent === agent)
+      .map((item) => `${item.name}:${item.running ? 1 : 0}`)
+      .sort()
+      .join("|"),
+  );
   const activeAgent = useAgents((state) => state.active.agent);
   const customAgents = useSettings((state) => state.agents.customAgents);
   const enabledAgents = useSettings((state) => state.agents.enabledAgents);
@@ -164,23 +187,26 @@ export function AgentChat({ project, agent, sessionName, focusNonce, scope = "",
   const skipRename = useRef(false);
   const target = { agent, session: sessionName };
   const listed = activeAgent === agent ? sessions.find((item) => item.name === sessionName) ?? null : null;
-  const recordId = listed?.recordId ?? session?.recordId ?? null;
+  const recordId = listed?.recordId ?? header.recordId;
 
   useEffect(() => {
-    useAgents.getState().prepareSession(agent, sessionName);
-  }, [agent, sessionName]);
+    if (visible) useAgents.getState().prepareSession(agent, sessionName);
+  }, [visible, agent, sessionName]);
 
   const knownAgents = [...new Set([...(runtime?.builtinAgents.length ? runtime.builtinAgents : BUILTIN_AGENTS), ...customAgents.map((item) => item.name)])];
   const agents = selectableAgents(knownAgents, enabledAgents, agentOrder);
   const labelOf = (name: string) => customAgents.find((item) => item.name === name)?.label || builtinAgentLabel(name);
-  const sessionNames = [
+  const sessionNames = useMemo(() => [
     ...new Set([
       "main",
       ...(activeAgent === agent ? sessions.map((item) => item.name) : []),
       ...Object.values(useAgents.getState().states).filter((item) => item.agent === agent).map((item) => item.name),
     ]),
-  ];
-  const runningNames = new Set(Object.values(useAgents.getState().states).filter((item) => item.agent === agent && item.running).map((item) => item.name));
+  ], [activeAgent, agent, sessions, sessionMenuStamp]);
+  const runningNames = useMemo(
+    () => new Set(Object.values(useAgents.getState().states).filter((item) => item.agent === agent && item.running).map((item) => item.name)),
+    [agent, sessionMenuStamp],
+  );
   const titleOf = (name: string) => {
     if (activeAgent !== agent) return undefined;
     const session = sessions.find((item) => item.name === name);
@@ -227,7 +253,7 @@ export function AgentChat({ project, agent, sessionName, focusNonce, scope = "",
 
   const copyChat = () => {
     closeChatMenu();
-    const text = transcriptPlain(session?.items ?? []);
+    const text = transcriptPlain(useAgents.getState().states[sessionKey(agent, sessionName)]?.items ?? []);
     if (!text) return;
     void navigator.clipboard.writeText(text).catch((caught: unknown) => useAgents.getState().showNotice(messageOf(caught)));
   };
@@ -277,9 +303,9 @@ export function AgentChat({ project, agent, sessionName, focusNonce, scope = "",
     <section id={sid("agent-panel")} data-text-find="" className="flex min-h-0 min-w-0 flex-1 flex-col bg-zinc-900" onContextMenu={openChatMenu}>
       <header id={sid("agent-header")} className="flex h-9 shrink-0 items-center gap-1 border-b border-zinc-800 px-2">
         {hasAgentBrand(agent) ? (
-          <AgentBrandIcon id={sid("agent-header-icon")} agent={agent} className={cn(session?.running && "agent-pulse")} />
+          <AgentBrandIcon id={sid("agent-header-icon")} agent={agent} className={cn(header.running && "agent-pulse")} />
         ) : (
-          <Sparkles id={sid("agent-header-icon")} size={14} className={cn("shrink-0 text-violet-300", session?.running && "agent-pulse")} />
+          <Sparkles id={sid("agent-header-icon")} size={14} className={cn("shrink-0 text-violet-300", header.running && "agent-pulse")} />
         )}
         <button
           id={sid("agent-picker")}
@@ -343,7 +369,7 @@ export function AgentChat({ project, agent, sessionName, focusNonce, scope = "",
         <HeaderButton
           id={sid("agent-clear")}
           label="Clear the transcript (the agent keeps its memory)"
-          disabled={!session || session.items.length === 0}
+          disabled={!header.hasSession || header.itemCount === 0}
           onClick={() => useAgents.getState().clearTranscript(target)}
         >
           <Eraser size={13} />
@@ -359,8 +385,9 @@ export function AgentChat({ project, agent, sessionName, focusNonce, scope = "",
           <ChatBody
             scope={scope}
             project={project}
-            session={session}
-            changedCount={changedCount}
+            agent={agent}
+            sessionName={sessionName}
+            visible={visible}
             focusNonce={focusNonce}
             runtimeReady={Boolean(runtime?.ready)}
             onOpenDiff={onOpenDiff}
@@ -378,7 +405,7 @@ export function AgentChat({ project, agent, sessionName, focusNonce, scope = "",
                 id={sid("agent-chat-menu-edit")}
                 icon={<Pencil />}
                 label="Edit message"
-                disabled={Boolean(session?.running)}
+                disabled={header.running}
                 title="Change this message and continue from here"
                 onClick={() => {
                   const userId = chatMenu.userId;
@@ -390,7 +417,7 @@ export function AgentChat({ project, agent, sessionName, focusNonce, scope = "",
                 id={sid("agent-chat-menu-revert")}
                 icon={<Undo2 />}
                 label="Revert to here"
-                disabled={Boolean(session?.running)}
+                disabled={header.running}
                 title="Drop the reply and everything after this message"
                 onClick={() => {
                   const userId = chatMenu.userId;
@@ -423,7 +450,7 @@ export function AgentChat({ project, agent, sessionName, focusNonce, scope = "",
               <ContextMenuSeparator id={sid("agent-chat-menu-separator-selection")} />
             </>
           ) : null}
-          <ContextMenuItem id={sid("agent-chat-menu-copy-chat")} icon={<Copy />} label="Copy chat" disabled={!session || session.items.length === 0} onClick={copyChat} />
+          <ContextMenuItem id={sid("agent-chat-menu-copy-chat")} icon={<Copy />} label="Copy chat" disabled={!header.hasSession || header.itemCount === 0} onClick={copyChat} />
           <ContextMenuSeparator id={sid("agent-chat-menu-separator-actions")} />
           <ContextMenuItem id={sid("agent-chat-menu-new")} icon={<MessageSquarePlus />} label="New chat" onClick={() => { closeChatMenu(); createChat(); }} />
           <ContextMenuItem id={sid("agent-chat-menu-rename")} icon={<Pencil />} label="Rename" disabled={!project || !recordId} title={recordId ? "Rename this chat" : "This chat is not saved yet"} onClick={startRename} />
@@ -431,7 +458,7 @@ export function AgentChat({ project, agent, sessionName, focusNonce, scope = "",
             id={sid("agent-chat-menu-clear")}
             icon={<Eraser />}
             label="Clear transcript"
-            disabled={!session || session.items.length === 0}
+            disabled={!header.hasSession || header.itemCount === 0}
             onClick={() => {
               closeChatMenu();
               useAgents.getState().clearTranscript(target);
@@ -448,7 +475,7 @@ export function AgentChat({ project, agent, sessionName, focusNonce, scope = "",
             }}
           />
           <ContextMenuSeparator id={sid("agent-chat-menu-separator-session")} />
-          {session?.running ? (
+          {header.running ? (
             <ContextMenuItem
               id={sid("agent-chat-menu-stop")}
               icon={<Square />}
@@ -464,7 +491,7 @@ export function AgentChat({ project, agent, sessionName, focusNonce, scope = "",
             icon={<Trash2 />}
             label="Close chat"
             danger
-            disabled={!sessions.some((item) => item.name === sessionName) || Boolean(session?.running)}
+            disabled={!sessions.some((item) => item.name === sessionName) || header.running}
             onClick={() => {
               closeChatMenu();
               void useAgents.getState().closeSession(agent, sessionName).then(() => {
@@ -543,7 +570,7 @@ export function AgentChat({ project, agent, sessionName, focusNonce, scope = "",
             icon={<Trash2 />}
             label={`Close "${sessionName}"`}
             danger
-            disabled={!sessions.some((item) => item.name === sessionName) || Boolean(session?.running)}
+            disabled={!sessions.some((item) => item.name === sessionName) || header.running}
             onClick={() => {
               setMenu(null);
               void useAgents.getState().closeSession(agent, sessionName).then(() => {
@@ -558,7 +585,7 @@ export function AgentChat({ project, agent, sessionName, focusNonce, scope = "",
       ) : null}
     </section>
   );
-}
+});
 
 function latestFileDiffs(project: string, items: TranscriptItem[]) {
   const found = new Map<string, { oldText: string | null; newText: string | null }>();
@@ -577,11 +604,12 @@ function changeId(path: string) {
   return path.replace(/[^\w-]+/g, "_");
 }
 
-function ChatBody({
+const ChatBody = memo(function ChatBody({
   scope,
   project,
-  session,
-  changedCount,
+  agent,
+  sessionName,
+  visible,
   focusNonce,
   runtimeReady,
   onOpenDiff,
@@ -590,8 +618,9 @@ function ChatBody({
 }: {
   scope: string;
   project: string;
-  session: SessionState | null;
-  changedCount: number;
+  agent: string;
+  sessionName: string;
+  visible: boolean;
   focusNonce: number;
   runtimeReady: boolean;
   onOpenDiff: (path: string) => void;
@@ -599,6 +628,8 @@ function ChatBody({
   onRetry: (text: string, policyOverride: string | null, context: Extract<TranscriptItem, { kind: "user" }>["context"], media: Extract<TranscriptItem, { kind: "user" }>["media"]) => void;
 }) {
   const sid = (id: string) => (scope ? `${scope}-${id}` : id);
+  const session = useAgentSession(agent, sessionName, visible);
+  const changedCount = Object.keys(session?.changed ?? {}).length;
   const sessionIdentity = session ? `${session.agent}:${session.name}` : "";
   const [filesOpen, setFilesOpen] = useState(false);
   const [filesOpenFor, setFilesOpenFor] = useState(sessionIdentity);
@@ -611,18 +642,19 @@ function ChatBody({
   // Streamed output renders at low priority so keystrokes in the composer are never queued behind the transcript.
   const deferredSession = useDeferredValue(session);
   const transcriptSession = deferredSession?.key === session?.key ? deferredSession : session;
-  const logs = useAgents((state) => state.logs);
+  const logs = useAgents(useShallow((state) => (visible ? logsForSession(state.logs, session) : EMPTY_LOGS)));
   const permission = useAgents((state) => session?.running ? state.pendingPermissions[session.running.turnId] : undefined);
   const [answeringPermission, setAnsweringPermission] = useState(false);
+  const online = useOnline();
   const permissionDetail = permission?.toolCall?.rawInput == null
     ? permission?.prompt
     : typeof permission.toolCall.rawInput === "string"
       ? permission.toolCall.rawInput
       : JSON.stringify(permission.toolCall.rawInput, null, 2);
-  const answerPermission = (allow: boolean) => {
+  const answerPermission = (allow: boolean, decision: "once" | "deny" | "alwaysProject" | "alwaysAny" | "never") => {
     if (!permission) return;
     setAnsweringPermission(true);
-    void useAgents.getState().respondPermission(permission.turnId, permission.requestId, allow)
+    void useAgents.getState().respondPermission(permission.turnId, permission.requestId, allow, decision)
       .catch((caught: unknown) => useAgents.getState().showNotice(messageOf(caught)))
       .finally(() => setAnsweringPermission(false));
   };
@@ -646,7 +678,7 @@ function ChatBody({
         </div>
       ) : null}
       {transcriptSession ? (
-        <AgentTranscript scope={scope} session={transcriptSession} project={project} logs={transcriptLogs} onRetry={retry} onOpenDiff={openDiff} />
+        <AgentTranscript scope={scope} session={transcriptSession} project={project} logs={transcriptLogs} visible={visible} onRetry={retry} onOpenDiff={openDiff} />
       ) : (
         <div id={sid("agent-transcript-placeholder")} className="flex-1" />
       )}
@@ -715,16 +747,24 @@ function ChatBody({
         <div id={sid("agent-permission-request")} className="mx-3 mb-2 shrink-0 rounded-md border border-amber-500/40 bg-zinc-950 p-3 text-xs text-zinc-200">
           <p id={sid("agent-permission-title")} className="font-medium text-amber-200">Permission requested: {permission.toolCall?.title ?? "Agent tool"}</p>
           <pre id={sid("agent-permission-script")} className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded bg-zinc-900 p-2 font-mono text-[11px]">{permissionDetail || "The agent did not provide command details."}</pre>
-          <div className="mt-2 flex gap-2">
-            <Button id={sid("agent-permission-approve")} size="xs" variant="primary" disabled={answeringPermission} onClick={() => answerPermission(true)}>Allow once</Button>
-            <Button id={sid("agent-permission-deny")} size="xs" disabled={answeringPermission} onClick={() => answerPermission(false)}>Deny</Button>
+          <div id={sid("agent-permission-actions")} className="mt-2 flex flex-wrap gap-2">
+            <Button id={sid("agent-permission-approve")} size="xs" variant="primary" disabled={answeringPermission} onClick={() => answerPermission(true, "once")}>Allow Once</Button>
+            <Button id={sid("agent-permission-always-project")} size="xs" disabled={answeringPermission} onClick={() => answerPermission(true, "alwaysProject")}>Always (This Project Only)</Button>
+            <Button id={sid("agent-permission-always-any")} size="xs" disabled={answeringPermission} onClick={() => answerPermission(true, "alwaysAny")}>Always (Any Project)</Button>
+            <Button id={sid("agent-permission-never")} size="xs" disabled={answeringPermission} onClick={() => answerPermission(false, "never")}>Never</Button>
+            <Button id={sid("agent-permission-deny")} size="xs" disabled={answeringPermission} onClick={() => answerPermission(false, "deny")}>Deny</Button>
           </div>
         </div>
       ) : null}
-      <AgentComposer scope={scope} project={project} session={session} disabled={!runtimeReady} focusNonce={focusNonce} />
+      {!online ? (
+        <p id={sid("agent-offline-notice")} role="status" className="mx-3 mb-2 shrink-0 rounded-md border border-amber-900/80 bg-amber-950/50 px-2.5 py-1.5 text-xs text-amber-200">
+          You're offline. Past chats stay readable here, and file editing still works. Cloud agents need an internet connection.
+        </p>
+      ) : null}
+      <AgentComposer scope={scope} project={project} session={session} visible={visible} disabled={!runtimeReady} focusNonce={focusNonce} />
     </>
   );
-}
+});
 
 function HeaderButton({ id, label, disabled, onClick, children }: { id: string; label: string; disabled?: boolean; onClick: () => void; children: ReactNode }) {
   return (

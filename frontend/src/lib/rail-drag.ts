@@ -63,6 +63,14 @@ export function useRailDragActive() {
   return useSyncExternalStore(subscribe, () => drag !== null);
 }
 
+export function useRailStripDropIndex(groupId: string) {
+  return useSyncExternalStore(subscribe, () => (drag?.editor?.tabGroupId === groupId ? drag.editor.dropIndex : null));
+}
+
+export function useRailBodyZone(groupId: string) {
+  return useSyncExternalStore(subscribe, () => (drag?.editor?.groupId === groupId && !drag.editor.tabGroupId ? drag.editor.zone : null));
+}
+
 function zoneAt(x: number, y: number, rect: DOMRect, canSplit: boolean): TabDropZone {
   if (!canSplit) return "center";
   const px = (x - rect.left) / Math.max(1, rect.width);

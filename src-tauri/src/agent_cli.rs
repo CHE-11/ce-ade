@@ -503,7 +503,11 @@ struct Cache {
 
 static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
 
-pub async fn agent_cli_versions(refresh: bool) -> Result<Vec<AgentCliStatus>, String> {
+pub async fn agent_cli_versions(
+    refresh: bool,
+    offline: Option<bool>,
+) -> Result<Vec<AgentCliStatus>, String> {
+    let offline = offline.unwrap_or(false);
     if !refresh {
         if let Some(statuses) = fresh_cache() {
             return Ok(statuses);
@@ -512,7 +516,18 @@ pub async fn agent_cli_versions(refresh: bool) -> Result<Vec<AgentCliStatus>, St
     let found = tauri::async_runtime::spawn_blocking(probe_all)
         .await
         .map_err(|error| error.to_string())?;
+    if offline {
+        return Ok(found
+            .into_iter()
+            .map(|item| AgentCliStatus {
+                agent: item.agent,
+                installed: item.installed,
+                latest: None,
+            })
+            .collect());
+    }
     let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(12))
         .build()
         .map_err(|error| error.to_string())?;

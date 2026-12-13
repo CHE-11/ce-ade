@@ -592,6 +592,9 @@ pub struct AiChatSettings {
     pub provider: String,
     /// Provider id to model id. A missing provider uses the first listed model.
     pub models: BTreeMap<String, String>,
+    /// Provider id to model ids hidden from the AI Chat picker. Missing from an older file, so those files show every model.
+    #[serde(default)]
+    pub hidden_models: BTreeMap<String, Vec<String>>,
     pub cloudflare_account_id: String,
     /// `global` or `eu`.
     pub requesty_region: String,
@@ -604,6 +607,7 @@ impl Default for AiChatSettings {
         Self {
             provider: "vercel".to_string(),
             models: BTreeMap::new(),
+            hidden_models: BTreeMap::new(),
             cloudflare_account_id: String::new(),
             requesty_region: "global".to_string(),
             litellm_base_url: DEFAULT_LITELLM_BASE.to_string(),
@@ -644,6 +648,17 @@ pub struct AgentSettings {
     /// Expose the built-in computer use MCP server (`ce-ade-computer`) to agents.
     #[serde(default = "default_true")]
     pub computer_use: bool,
+    /// Commands and tools the user allowed for every project.
+    #[serde(default)]
+    pub permission_allow: Vec<PermissionRule>,
+}
+
+/// One remembered agent permission. `key` is the match used on later requests.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PermissionRule {
+    pub key: String,
+    pub label: String,
 }
 
 impl Default for AgentSettings {
@@ -664,6 +679,7 @@ impl Default for AgentSettings {
             mcp_servers: Vec::new(),
             alerts: AgentAlerts::default(),
             computer_use: true,
+            permission_allow: Vec::new(),
         }
     }
 }
@@ -1174,6 +1190,7 @@ pub fn save_app_settings(
                 let path = settings_path(&next_folder);
                 let file = read_portable_file(&path)?.normalize();
                 write_pointer(app, &next_folder)?;
+                cache_settings_file(&next_folder, Some(&cached_settings_path()), &file);
                 Ok(view_of(&Loaded {
                     folder: next_folder,
                     shared: true,
@@ -1215,7 +1232,9 @@ pub fn save_app_settings(
                 file.normalize_in_place();
                 let path = settings_path(&next_folder);
                 write_portable_file(&path, &file)?;
+
                 write_pointer(app, &next_folder)?;
+                cache_settings_file(&next_folder, Some(&cached_settings_path()), &file);
                 Ok(view_of(&Loaded {
                     folder: next_folder,
                     shared: true,
@@ -1278,7 +1297,11 @@ pub fn patch_app_settings(app: &AppHandle, patch: AppSettingsPatch) -> Result<()
             file.ai_chat = ai_chat;
         }
         file.normalize_in_place();
-        write_portable_file(&path, &file)
+        write_portable_file(&path, &file)?;
+        if let Some(dir) = path.parent() {
+            cache_settings_file(&dir.to_string_lossy(), Some(&cached_settings_path()), &file);
+        }
+        Ok(())
     })
 }
 
@@ -1303,6 +1326,10 @@ pub fn write_shared_ai(app: &AppHandle, agent: &str, prompts: &[String]) -> Resu
         file.commit_agent = normalize_commit_agent(agent);
         file.prompts = normalize_prompts(prompts.to_vec());
         write_portable_file(&path, &file)?;
+        if let Some(dir) = path.parent() {
+            cache_settings_file(&dir.to_string_lossy(), Some(&cached_settings_path()), &file);
+        }
+
         Ok(true)
     })
 }
@@ -1370,7 +1397,80 @@ fn preview_folder(settings_folder: &str) -> Result<AppSettings, String> {
 
 fn load_locked(app: &AppHandle) -> Result<Loaded, String> {
     let folder = settings_folder(app)?;
-    load_folder(&folder)
+    load_folder_with_cache(&folder, Some(&cached_settings_path()))
+}
+
+fn cached_settings_path() -> PathBuf {
+    state_folder().join("settings-cache.json")
+}
+
+fn cached_theme_css_path() -> PathBuf {
+    state_folder().join("theme-cache.css")
+}
+
+fn cache_settings_file(folder: &str, cache_path: Option<&Path>, file: &PortableFile) {
+    if is_default_folder(folder) {
+        return;
+    }
+    let Some(cache) = cache_path else {
+        return;
+    };
+    if let Some(parent) = cache.parent() {
+        if fs::create_dir_all(parent).is_err() {
+            return;
+        }
+    }
+    let _ = write_portable_file(cache, file);
+}
+
+fn cache_theme_css_file(folder: &str, cache_path: Option<&Path>, css: &str) {
+    if is_default_folder(folder) {
+        return;
+    }
+    let Some(cache) = cache_path else {
+        return;
+    };
+    if let Some(parent) = cache.parent() {
+        if fs::create_dir_all(parent).is_err() {
+            return;
+        }
+    }
+    let _ = fs::write(cache, css);
+}
+
+fn load_folder_with_cache(folder: &str, cache_path: Option<&Path>) -> Result<Loaded, String> {
+    let loaded = load_folder(folder)?;
+    if !is_default_folder(folder) {
+        if loaded.shared && loaded.warning.is_none() {
+            cache_settings_file(folder, cache_path, &loaded.file);
+        } else if !settings_path(folder).is_file() {
+            if let Some(cache) = cache_path.filter(|path| path.is_file()) {
+                if let Ok(cached) = read_portable_file(cache) {
+                    return Ok(Loaded {
+                        folder: folder.to_string(),
+                        shared: false,
+                        warning: Some(
+                            "Shared settings folder is unavailable. Using cached settings until it reconnects."
+                                .into(),
+                        ),
+                        file: cached.normalize(),
+                    });
+                }
+            }
+        }
+    }
+    Ok(loaded)
+}
+
+fn read_theme_css_with_cache(folder: &str, cache_path: Option<&Path>) -> Result<String, String> {
+    if !is_default_folder(folder) && !Path::new(folder).is_dir() {
+        if let Some(cache) = cache_path {
+            return Ok(fs::read_to_string(cache).unwrap_or_default());
+        }
+    }
+    let css = read_theme_css_file(folder)?;
+    cache_theme_css_file(folder, cache_path, &css);
+    Ok(css)
 }
 
 /// Reads `ce-ade.json` from `folder`. The default folder gets a new file with
@@ -1382,6 +1482,7 @@ fn load_folder(folder: &str) -> Result<Loaded, String> {
         if is_default_folder(folder) {
             let file = PortableFile::default();
             write_portable_file(&path, &file)?;
+
             return Ok(Loaded {
                 folder: folder.to_string(),
                 shared: true,
@@ -1638,7 +1739,7 @@ fn settings_path(folder: &str) -> PathBuf {
 pub fn theme_css(app: &AppHandle) -> Result<String, String> {
     with_settings_lock(|| {
         let folder = settings_folder(app)?;
-        read_theme_css_file(&folder)
+        read_theme_css_with_cache(&folder, Some(&cached_theme_css_path()))
     })
 }
 
@@ -1779,6 +1880,19 @@ fn prepare_workbench_json(value: &mut JsonValue) {
             }
             Some(_) => {
                 agents.remove("alwaysAsk");
+            }
+            None => {}
+        }
+        match agents.get("permissionAllow").cloned() {
+            Some(JsonValue::Array(items)) => {
+                let kept = items
+                    .into_iter()
+                    .filter(|item| serde_json::from_value::<PermissionRule>(item.clone()).is_ok())
+                    .collect();
+                agents.insert("permissionAllow".to_string(), JsonValue::Array(kept));
+            }
+            Some(_) => {
+                agents.remove("permissionAllow");
             }
             None => {}
         }
@@ -2605,6 +2719,50 @@ fn normalize_agent_settings(agents: &mut AgentSettings) {
     agents.custom_agents = kept;
     agents.mcp_servers = normalize_mcp_servers(std::mem::take(&mut agents.mcp_servers));
     normalize_agent_alerts(&mut agents.alerts);
+    agents.permission_allow = normalize_permission_allow(std::mem::take(&mut agents.permission_allow));
+}
+
+const MAX_PERMISSION_ALLOW: usize = 200;
+
+fn normalize_permission_allow(rules: Vec<PermissionRule>) -> Vec<PermissionRule> {
+    let mut kept = Vec::new();
+    for rule in rules {
+        let key = rule.key.trim().to_string();
+        if key.is_empty() || kept.iter().any(|item: &PermissionRule| item.key == key) {
+            continue;
+        }
+        kept.push(PermissionRule {
+            key: key.chars().take(2_100).collect(),
+            label: rule.label.trim().chars().take(240).collect(),
+        });
+        if kept.len() >= MAX_PERMISSION_ALLOW {
+            break;
+        }
+    }
+    kept
+}
+
+/// Selected repository and global allow rules used when an agent asks for permission.
+pub(crate) fn permission_memory(app: &AppHandle) -> (String, Vec<PermissionRule>) {
+    match app_settings(app) {
+        Ok(settings) => (settings.last_opened_repo, settings.agents.permission_allow),
+        Err(_) => (String::new(), Vec::new()),
+    }
+}
+
+/// Remembers one allow rule for every project without changing other agent settings.
+pub(crate) fn add_permission_allow(app: &AppHandle, rule: PermissionRule) -> Result<(), String> {
+    with_settings_lock(|| {
+        let (path, mut file) = writable_file(app)?;
+        file.agents.permission_allow.retain(|item| item.key != rule.key);
+        file.agents.permission_allow.push(rule);
+        file.normalize_in_place();
+        write_portable_file(&path, &file)?;
+        if let Some(parent) = path.parent() {
+            cache_settings_file(&parent.to_string_lossy(), Some(&cached_settings_path()), &file);
+        }
+        Ok(())
+    })
 }
 
 const AGENT_SOUNDS: &[&str] = &[
@@ -2845,6 +3003,20 @@ fn normalize_ai_chat(settings: &mut AiChatSettings) {
             !model.is_empty()
         }
     });
+    settings.hidden_models = std::mem::take(&mut settings.hidden_models)
+        .into_iter()
+        .map(|(provider, ids)| {
+            let mut kept: Vec<String> = Vec::new();
+            for id in ids {
+                let id = id.trim().to_string();
+                if !id.is_empty() && id.len() <= 300 && !kept.contains(&id) && kept.len() < 400 {
+                    kept.push(id);
+                }
+            }
+            (provider.trim().to_string(), kept)
+        })
+        .filter(|(provider, ids)| AI_CHAT_PROVIDERS.contains(&provider.as_str()) && !ids.is_empty())
+        .collect();
     normalize_ai_chat_alert(&mut settings.alerts.done, "chime", true);
     normalize_ai_chat_alert(&mut settings.alerts.failure, "alert", true);
     normalize_ai_chat_alert(&mut settings.alerts.cancelled, "none", false);
@@ -2953,8 +3125,8 @@ fn folder_plan(previous: &str, next: &str, destination_exists: bool) -> FolderPl
 #[cfg(test)]
 mod tests {
     use super::{
-        DEFAULT_ZOOM, FolderPlan, PortableFile, clamp_zoom, folder_plan, normalize_folder,
-        same_folder, write_portable_file,
+        DEFAULT_ZOOM, FolderPlan, PortableFile, clamp_zoom, folder_plan,
+        normalize_folder, same_folder, write_portable_file,
     };
 
     #[test]
@@ -3914,6 +4086,29 @@ mod tests {
         assert_eq!(migrated.chat.send_key, "enter");
         assert!(migrated.chat.auto_lists);
         assert!(!migrated.chat.spell_check);
+        assert!(migrated.agents.permission_allow.is_empty());
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn permission_allow_round_trips_and_defaults_when_missing() {
+        let directory = temp_folder("permission-allow");
+        let path = directory.join("ce-ade.json");
+        std::fs::write(&path, br#"{"agents":{"permissionMode":"read-project-ask"}}"#).unwrap();
+        let loaded = super::read_portable_file(&path).unwrap().normalize();
+        assert!(loaded.agents.permission_allow.is_empty());
+
+        std::fs::write(
+            &path,
+            br#"{"agents":{"permissionAllow":[{"key":"cmd:npm test","label":"npm test"},{"key":"","label":"bad"},"nope"]}}"#,
+        )
+        .unwrap();
+        let loaded = super::read_portable_file(&path).unwrap().normalize();
+        assert_eq!(loaded.agents.permission_allow.len(), 1);
+        assert_eq!(loaded.agents.permission_allow[0].key, "cmd:npm test");
+        write_portable_file(&path, &loaded).unwrap();
+        let again = super::read_portable_file(&path).unwrap().normalize();
+        assert_eq!(again.agents.permission_allow, loaded.agents.permission_allow);
         let _ = std::fs::remove_dir_all(&directory);
     }
 
@@ -3929,21 +4124,25 @@ mod tests {
         assert!(loaded.ai_chat.alerts.when_background);
         assert_eq!(loaded.ai_chat.alerts.done.sound, "chime");
         assert!(loaded.ai_chat.alerts.done.notify);
+        assert!(loaded.ai_chat.hidden_models.is_empty());
 
         let mut next = loaded;
         next.ai_chat.provider = "requesty".to_string();
         next.ai_chat.requesty_region = "eu".to_string();
         next.ai_chat.models.insert("requesty".to_string(), "openai/gpt-4o-mini".to_string());
+        next.ai_chat.hidden_models.insert("requesty".to_string(), vec![" openai/gpt-4o ".to_string(), "openai/gpt-4o".to_string(), String::new()]);
         write_portable_file(&path, &next).unwrap();
         let again = super::read_portable_file(&path).unwrap().normalize();
         assert_eq!(again.ai_chat.provider, "requesty");
         assert_eq!(again.ai_chat.models.get("requesty").map(String::as_str), Some("openai/gpt-4o-mini"));
+        assert_eq!(again.ai_chat.hidden_models.get("requesty").map(Vec::as_slice), Some(["openai/gpt-4o".to_string()].as_slice()));
 
         std::fs::write(&path, br#"{"aiChat":{"provider":"openai","requestyRegion":"mars","alerts":{"done":{"sound":"horn","notify":true}}}}"#).unwrap();
         let fallback = super::read_portable_file(&path).unwrap().normalize();
         assert_eq!(fallback.ai_chat.provider, "vercel");
         assert_eq!(fallback.ai_chat.requesty_region, "global");
         assert_eq!(fallback.ai_chat.alerts.done.sound, "chime");
+        assert!(fallback.ai_chat.hidden_models.is_empty());
         let _ = std::fs::remove_dir_all(&directory);
     }
 
@@ -4055,6 +4254,59 @@ mod tests {
                 .unwrap_err()
                 .contains("256 KB")
         );
+
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn unreachable_shared_settings_uses_cached_settings_and_theme() {
+        let directory = temp_folder("offline-cache");
+        let shared = directory.join("shared");
+        let cache_dir = directory.join("state");
+        let settings_cache = cache_dir.join("settings-cache.json");
+        let theme_cache = cache_dir.join("theme-cache.css");
+        std::fs::create_dir_all(&shared).unwrap();
+
+        let mut initial = PortableFile::default();
+        initial.theme = "nord".into();
+        initial.editor.tab_size = 4;
+        initial.projects = vec![super::Project {
+            id: "proj-1".into(),
+            name: "offline-proj".into(),
+            path: String::new(),
+            paths: vec![super::ProjectPath {
+                machine_guid: "guid-1".into(),
+                path: directory.to_string_lossy().into_owned(),
+            }],
+            local_path: false,
+            pinned: true,
+            last_opened_at: 42,
+        }];
+        write_portable_file(&super::settings_path(&shared.to_string_lossy()), &initial).unwrap();
+        std::fs::write(shared.join("ce-ade.css"), "html { color: cyan; }").unwrap();
+
+        let shared_str = shared.to_string_lossy().into_owned();
+        let first = super::load_folder_with_cache(&shared_str, Some(&settings_cache)).unwrap();
+        assert!(first.shared);
+        assert!(first.warning.is_none());
+        assert!(settings_cache.is_file());
+
+        let css = super::read_theme_css_with_cache(&shared_str, Some(&theme_cache)).unwrap();
+        assert_eq!(css, "html { color: cyan; }");
+        assert!(theme_cache.is_file());
+
+        std::fs::remove_dir_all(&shared).unwrap();
+
+        let offline = super::load_folder_with_cache(&shared_str, Some(&settings_cache)).unwrap();
+        assert!(!offline.shared);
+        assert!(offline.warning.as_deref().unwrap_or("").contains("cached settings"));
+        assert_eq!(offline.file.theme, "nord");
+        assert_eq!(offline.file.editor.tab_size, 4);
+        assert_eq!(offline.file.projects.len(), 1);
+        assert_eq!(offline.file.projects[0].name, "offline-proj");
+
+        let cached_css = super::read_theme_css_with_cache(&shared_str, Some(&theme_cache)).unwrap();
+        assert_eq!(cached_css, "html { color: cyan; }");
 
         let _ = std::fs::remove_dir_all(&directory);
     }

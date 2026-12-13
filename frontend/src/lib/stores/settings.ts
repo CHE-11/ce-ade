@@ -47,6 +47,7 @@ export const DEFAULT_CHAT_SETTINGS: ChatSettings = {
 export const DEFAULT_AI_CHAT_SETTINGS: AiChatSettings = {
   provider: "vercel",
   models: {},
+  hiddenModels: {},
   cloudflareAccountId: "",
   requestyRegion: "global",
   litellmBaseUrl: "http://127.0.0.1:4000/v1",
@@ -61,6 +62,24 @@ export const DEFAULT_AI_CHAT_SETTINGS: AiChatSettings = {
 const AI_CHAT_PROVIDERS = new Set(["vercel", "openrouter", "cloudflare", "requesty", "litellm"]);
 const AI_CHAT_SOUNDS = new Set(["none", "chime", "bell", "pop", "ding", "soft", "knock", "alert"]);
 
+function normalizeHiddenModels(value: unknown): Record<string, string[]> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const next: Record<string, string[]> = {};
+  for (const [provider, ids] of Object.entries(value as Record<string, unknown>)) {
+    if (!AI_CHAT_PROVIDERS.has(provider) || !Array.isArray(ids)) continue;
+    const kept: string[] = [];
+    for (const id of ids) {
+      if (typeof id !== "string") continue;
+      const trimmed = id.trim();
+      if (!trimmed || kept.includes(trimmed)) continue;
+      kept.push(trimmed);
+      if (kept.length >= 400) break;
+    }
+    if (kept.length > 0) next[provider] = kept;
+  }
+  return next;
+}
+
 export function normalizeAiChatSettings(value: Partial<AiChatSettings> | null | undefined): AiChatSettings {
   const provider = value?.provider && AI_CHAT_PROVIDERS.has(value.provider) ? value.provider : "vercel";
   const sound = (rule: { sound?: string; notify?: boolean } | undefined, fallback: AiChatSettings["alerts"]["done"]) => ({
@@ -70,6 +89,7 @@ export function normalizeAiChatSettings(value: Partial<AiChatSettings> | null | 
   return {
     provider,
     models: value?.models && typeof value.models === "object" ? { ...value.models } : {},
+    hiddenModels: normalizeHiddenModels(value?.hiddenModels),
     cloudflareAccountId: value?.cloudflareAccountId?.trim() ?? "",
     requestyRegion: value?.requestyRegion === "eu" ? "eu" : "global",
     litellmBaseUrl: value?.litellmBaseUrl?.trim() || DEFAULT_AI_CHAT_SETTINGS.litellmBaseUrl,
@@ -98,6 +118,7 @@ export const DEFAULT_AGENT_SETTINGS: AgentSettings = {
   mcpServers: [],
   alerts: DEFAULT_AGENT_ALERTS,
   computerUse: true,
+  permissionAllow: [],
 };
 
 type SettingsStore = {
@@ -157,6 +178,9 @@ export const useSettings = create<SettingsStore>((set, get) => ({
         mcpServers: settings.agents.mcpServers ?? [],
         alerts: normalizeAgentAlerts(settings.agents.alerts),
         alwaysAsk: normalizeAlwaysAsk(settings.agents.alwaysAsk),
+        permissionAllow: Array.isArray(settings.agents.permissionAllow)
+          ? settings.agents.permissionAllow.filter((rule) => rule && typeof rule.key === "string" && rule.key.trim())
+          : [],
       },
       keybindings: cleanKeybindings(settings.keybindings),
       singleProjectOpen: settings.singleProjectOpen === true,

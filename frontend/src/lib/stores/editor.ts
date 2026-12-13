@@ -22,7 +22,19 @@ export type DiffTab = TabBase & {
 export type GraphTab = TabBase & { kind: "graph"; repo: string };
 export type PrsTab = TabBase & { kind: "prs"; repo: string; focus: number | null; nonce: number };
 export type StashTab = TabBase & { kind: "stash"; repo: string; stashId: string; label: string; path: string | null };
-export type SettingsSection = "app" | "appearance" | "editor" | "chat" | "aichat" | "agents" | "mcp" | "git" | "browser" | "runner";
+export type SettingsSection =
+  | "app"
+  | "appearance"
+  | "editor"
+  | "runner"
+  | "chat"
+  | "aichat"
+  | "agent-providers"
+  | "agents"
+  | "notifications"
+  | "mcp"
+  | "git"
+  | "browser";
 export type SettingsEditorTab = TabBase & { kind: "settings"; section: SettingsSection };
 export type DocsSection = "home";
 export type DocsEditorTab = TabBase & { kind: "docs"; section: DocsSection };
@@ -96,7 +108,7 @@ type EditorStore = {
   recent: string[];
   reveal: RevealRequest | null;
   cursor: CursorInfo | null;
-  setProject: (project: string | null) => void;
+  setProject: (project: string | null, initialDocs?: Record<string, DocState>) => void;
   openFile: (path: string, options?: OpenOptions) => string;
   openDiff: (repo: string, file: { path: string; previousPath?: string | null; status: string }, options?: OpenOptions) => string;
   openGraph: (repo: string) => string;
@@ -468,7 +480,7 @@ function isSavedTab(value: unknown): value is TabDraft {
     case "stash":
       return typeof tab.repo === "string" && typeof tab.stashId === "string";
     case "settings":
-      return tab.section === "app" || tab.section === "appearance" || tab.section === "editor" || tab.section === "chat" || tab.section === "aichat" || tab.section === "agents" || tab.section === "mcp" || tab.section === "git" || tab.section === "browser" || tab.section === "runner";
+      return tab.section === "app" || tab.section === "appearance" || tab.section === "editor" || tab.section === "chat" || tab.section === "aichat" || tab.section === "agent-providers" || tab.section === "agents" || tab.section === "notifications" || tab.section === "mcp" || tab.section === "git" || tab.section === "browser" || tab.section === "runner";
     case "docs":
     case "shortcuts":
       return true;
@@ -493,8 +505,10 @@ function isSavedTab(value: unknown): value is TabDraft {
   }
 }
 
-function restore(project: string) {
-  const saved = readState<Saved | null>(stateKey(project), null);
+const restoreCache = new WeakMap<object, ReturnType<typeof restoreUncached>>();
+
+function restoreUncached(saved: Saved | null) {
+  // read from saved argument
   const tabs: Record<string, Tab> = {};
   const groups: Group[] = [];
   const used = new Set<string>();
@@ -562,6 +576,23 @@ function restore(project: string) {
   const recent = Array.isArray(saved?.recent) ? saved.recent.filter((item): item is string => typeof item === "string").slice(0, RECENT_LIMIT) : [];
   const collapsed = collapseEmpty(groups, tree, activeGroup);
   return { tabs, groups: collapsed.groups, tree: collapsed.tree, activeGroup: collapsed.activeGroup, recent };
+}
+
+function restore(project: string, clone = false) {
+  const saved = readState<Saved | null>(stateKey(project), null);
+  let parsed = saved && typeof saved === "object" ? restoreCache.get(saved) : undefined;
+  if (!parsed) {
+    parsed = restoreUncached(saved);
+    if (saved && typeof saved === "object") restoreCache.set(saved, parsed);
+  }
+  if (!clone) return parsed;
+  return {
+    tabs: { ...parsed.tabs },
+    groups: parsed.groups.map((group) => ({ ...group, tabs: [...group.tabs] })),
+    tree: parsed.tree,
+    activeGroup: parsed.activeGroup,
+    recent: [...parsed.recent],
+  };
 }
 
 let persistTimer = 0;
@@ -793,7 +824,7 @@ export const useEditor = create<EditorStore>((set, get) => {
       return true;
     }
     const movedId = `${tabIdentity(tab)}@${target.id}`;
-    moveViewState(tabId, movedId);
+    moveViewState(state.project, tabId, movedId);
     const tabs = { ...state.tabs };
     delete tabs[tabId];
     tabs[movedId] = { ...tab, id: movedId };
@@ -825,7 +856,7 @@ export const useEditor = create<EditorStore>((set, get) => {
     reveal: null,
     cursor: null,
     savedRevision: 0,
-    setProject: (project) => {
+    setProject: (project, initialDocs) => {
       const current = get();
       if (project === current.project) return;
       if (current.project) persist(current);
@@ -862,7 +893,7 @@ export const useEditor = create<EditorStore>((set, get) => {
         });
         return;
       }
-      const restored = restore(project);
+      const restored = restore(project, true);
       const present = new Set(Object.values(restored.tabs).map((tab) => tabIdentity(tab)));
       const group = restored.groups[0];
       let added = false;
@@ -884,7 +915,7 @@ export const useEditor = create<EditorStore>((set, get) => {
         group.active = focusId;
         restored.activeGroup = group.id;
       }
-      set({ project, ...restored, docs: {}, reveal: null, cursor: null });
+      set({ project, ...restored, docs: initialDocs ? { ...initialDocs } : {}, reveal: null, cursor: null });
       if (added) persist(get());
     },
     openFile: (path, options = {}) => open({ kind: "file", path, preview: options.preview ?? false }, options),
@@ -1000,7 +1031,7 @@ export const useEditor = create<EditorStore>((set, get) => {
       const tabs = { ...state.tabs };
       delete tabs[tabId];
       tabs[newId] = { ...tab, id: newId, agent, session };
-      moveViewState(tabId, newId);
+      moveViewState(state.project, tabId, newId);
       commit({
         tabs,
         groups: state.groups.map((item) =>
@@ -1019,11 +1050,11 @@ export const useEditor = create<EditorStore>((set, get) => {
       beginInteraction("tab");
       const tab = state.tabs[tabId];
       let recent = state.recent;
-      if (tab?.kind === "file") {
+      if (tab?.kind === "file" && recent[0] !== tab.path) {
         recent = [tab.path, ...recent.filter((path) => path !== tab.path)].slice(0, RECENT_LIMIT);
       }
       commit({
-        groups: get().groups.map((item) => (item.id === group.id ? { ...item, active: tabId } : item)),
+        groups: get().groups.map((item) => (item.id === group.id && item.active !== tabId ? { ...item, active: tabId } : item)),
         activeGroup: group.id,
         recent,
       });
@@ -1050,7 +1081,7 @@ export const useEditor = create<EditorStore>((set, get) => {
       commit({ tabs, groups: state.groups.map((item) => (item.id === group.id ? { ...item, tabs: others } : item)) });
     },
     closeTabs: (tabIds) => {
-      for (const id of tabIds) dropViewState(id);
+      for (const id of tabIds) dropViewState(get().project, id);
       const state = get();
       commit(withoutTabs(state.tabs, state.groups, state.tree, state.activeGroup, new Set(tabIds)));
     },
@@ -1061,7 +1092,7 @@ export const useEditor = create<EditorStore>((set, get) => {
         get().closeTabs(tabIds);
         return;
       }
-      const restored = restore(projectPath);
+      const restored = restore(projectPath, true);
       if (!tabIds.some((id) => restored.tabs[id])) return;
       const next = withoutTabs(restored.tabs, restored.groups, restored.tree, restored.activeGroup, new Set(tabIds));
       persist({ project: projectPath, ...next, recent: restored.recent });
@@ -1175,7 +1206,7 @@ export const useEditor = create<EditorStore>((set, get) => {
           const newId = `${tabIdentity({ ...tab, path: next })}@${group}`;
           tabs[newId] = { ...tab, id: newId, path: next };
           rename.set(id, newId);
-          moveViewState(id, newId);
+          moveViewState(state.project, id, newId);
         } else {
           tabs[id] = tab;
         }

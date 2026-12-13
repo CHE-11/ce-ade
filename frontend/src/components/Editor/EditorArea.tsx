@@ -1,5 +1,5 @@
 import { Columns2, FileText, GitCompare, Rows2 } from "lucide-react";
-import { Activity, memo, useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { AgentChat } from "../Agent/AgentChat";
 import { DocsPanel } from "../Docs/DocsPanel";
@@ -12,12 +12,24 @@ import { finishInteraction } from "../../lib/interaction-metrics";
 import { diffDocumentPath } from "../../lib/editor-actions";
 import { isPdfPath } from "../../lib/paths";
 import { loadDocument } from "../../lib/monaco/documents";
-import { useEditor, type AgentEditorTab, type BrowserEditorTab, type DocsEditorTab, type FileTab, type Group, type SettingsEditorTab, type ShortcutsEditorTab, type SplitNode, type TerminalEditorTab, type ViewEditorTab } from "../../lib/stores/editor";
+import {
+  useEditor,
+  type AgentEditorTab,
+  type BrowserEditorTab,
+  type DocsEditorTab,
+  type Group,
+  type SettingsEditorTab,
+  type ShortcutsEditorTab,
+  type SplitNode,
+  type Tab,
+  type TerminalEditorTab,
+  type ViewEditorTab,
+} from "../../lib/stores/editor";
 import { useSettings } from "../../lib/stores/settings";
 import { domId } from "../../lib/tree";
 import type { GitUi, Workspace } from "../../lib/use-git-ui";
-import { useRailDrag } from "../../lib/rail-drag";
-import { useTabDrag, type TabDropZone } from "../../lib/tab-drag";
+import { useRailBodyZone } from "../../lib/rail-drag";
+import { useTabBodyZone, useTabDrag, type TabDropZone } from "../../lib/tab-drag";
 import { ViewTab } from "./ViewTab";
 import { readState, writeState } from "../../lib/workspace-state";
 import { Breadcrumbs } from "./Breadcrumbs";
@@ -87,11 +99,11 @@ function DropOverlay({ id, zone }: { id: string; zone: TabDropZone }) {
 }
 
 export function EditorDropOverlay({ groupId }: { groupId: string }) {
-  const drag = useTabDrag();
-  const rail = useRailDrag();
-  if (drag?.groupId === groupId && drag.zone) return <DropOverlay id={`editor-drop-${groupId}`} zone={drag.zone} />;
-  if (rail?.editor?.groupId === groupId && rail.editor.zone && !rail.editor.tabGroupId) return <DropOverlay id={`editor-drop-${groupId}`} zone={rail.editor.zone} />;
-  return null;
+  const tabZone = useTabBodyZone(groupId);
+  const railZone = useRailBodyZone(groupId);
+  const zone = tabZone ?? railZone;
+  if (!zone) return null;
+  return <DropOverlay id={`editor-drop-${groupId}`} zone={zone} />;
 }
 
 function TabDragGhost() {
@@ -135,58 +147,59 @@ const EditorGroup = memo(function EditorGroup({
   onToggleSideBySide,
 }: GroupProps) {
   const tab = useEditor((state) => (group.active ? state.tabs[group.active] : undefined));
-  useEffect(() => { finishInteraction("tab"); }, [group.active]);
+  useEffect(() => {
+    finishInteraction("tab");
+  }, [group.active]);
   const diffPdfPath = tab?.kind === "diff" && isPdfPath(tab.path) && tab.status !== "deleted" ? diffDocumentPath(tab, project) : null;
   const diffPdfMtime = useEditor((state) => (diffPdfPath ? (state.docs[diffPdfPath]?.mtimeMs ?? 0) : 0));
   const doc = useEditor((state) => (tab?.kind === "file" ? state.docs[tab.path] : undefined));
-  const tabs = useEditor((state) => state.tabs);
-  const fileStatus = useEditor(
-    useShallow((state) => {
-      const next: Record<string, string> = {};
-      for (const id of group.tabs) {
-        const item = state.tabs[id];
-        if (item?.kind === "file") next[item.path] = state.docs[item.path]?.status ?? "";
-      }
-      return next;
-    }),
+  const groupTabs = useEditor(
+    useShallow((state) => group.tabs.map((id) => state.tabs[id]).filter((item): item is Tab => Boolean(item))),
   );
-  const unloadedFiles = group.tabs
-    .flatMap((id) => {
-      const item = tabs[id];
-      return item?.kind === "file" && item.id === group.active && !fileStatus[item.path] ? [item.path] : [];
-    })
-    .join("\n");
+  const activeFile = tab?.kind === "file" ? tab : null;
+  const activeFileStatus = doc?.status ?? "";
+  const activeFileReady = activeFile !== null && activeFileStatus === "ready";
+  const activeFilePath = activeFile?.path ?? null;
+
   useEffect(() => {
-    if (!project || !unloadedFiles) return;
-    for (const path of unloadedFiles.split("\n")) void loadDocument(project, path);
-  }, [project, unloadedFiles]);
+    if (!project || !activeFilePath || activeFileStatus) return;
+    void loadDocument(project, activeFilePath);
+  }, [project, activeFilePath, activeFileStatus]);
+
   useEffect(() => {
     if (!project || !diffPdfPath) return;
     if (useEditor.getState().docs[diffPdfPath]?.status === "pdf") return;
     void loadDocument(project, diffPdfPath);
   }, [project, diffPdfPath]);
+
   const keptAgents = useRef<string[]>([]);
+  const prevProjectRef = useRef(project);
+  if (prevProjectRef.current !== project) {
+    prevProjectRef.current = project;
+    keptAgents.current = [];
+  } else {
+    const validIds = new Set(group.tabs);
+    keptAgents.current = keptAgents.current.filter((id) => validIds.has(id));
+  }
   if (tab?.kind === "agent") {
     keptAgents.current = [tab.id, ...keptAgents.current.filter((id) => id !== tab.id)].slice(0, KEPT_AGENTS);
   }
+
   let settingsTab: SettingsEditorTab | null = null;
   let docsTab: DocsEditorTab | null = null;
   let shortcutsTab: ShortcutsEditorTab | null = null;
   const browserTabs: BrowserEditorTab[] = [];
   const terminalTabs: TerminalEditorTab[] = [];
   const viewTabs: ViewEditorTab[] = [];
-  const fileTabs: FileTab[] = [];
   const agentTabs: AgentEditorTab[] = [];
-  for (const id of group.tabs) {
-    const item = tabs[id];
-    if (!settingsTab && item?.kind === "settings") settingsTab = item;
-    if (!docsTab && item?.kind === "docs") docsTab = item;
-    if (!shortcutsTab && item?.kind === "shortcuts") shortcutsTab = item;
-    if (item?.kind === "browser") browserTabs.push(item);
-    if (item?.kind === "terminal") terminalTabs.push(item);
-    if (item?.kind === "view") viewTabs.push(item);
-    if (item?.kind === "file") fileTabs.push(item);
-    if (item?.kind === "agent") agentTabs.push(item);
+  for (const item of groupTabs) {
+    if (!settingsTab && item.kind === "settings") settingsTab = item;
+    if (!docsTab && item.kind === "docs") docsTab = item;
+    if (!shortcutsTab && item.kind === "shortcuts") shortcutsTab = item;
+    if (item.kind === "browser") browserTabs.push(item);
+    if (item.kind === "terminal") terminalTabs.push(item);
+    if (item.kind === "view") viewTabs.push(item);
+    if (item.kind === "agent") agentTabs.push(item);
   }
   const mountedAgents = agentTabs.filter((item) => item.id === tab?.id || keptAgents.current.includes(item.id));
 
@@ -327,69 +340,74 @@ const EditorGroup = memo(function EditorGroup({
             />
           </div>
         ))}
-        {fileTabs.map((item) => {
+        {activeFile ? (
+          <div id={domId("editor-file-chrome", group.id)} className={activeFileReady ? "flex shrink-0 flex-col" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
+            <Breadcrumbs
+              groupId={group.id}
+              projectName={projectName}
+              path={activeFile.path}
+              onReveal={onReveal}
+              actions={
+                <button
+                  id={`file-diff-${group.id}`}
+                  type="button"
+                  onClick={() => onOpenDiff(activeFile.path)}
+                  className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                  title="Open Git diff"
+                  aria-label="Open Git diff"
+                >
+                  <GitCompare id={`file-diff-icon-${group.id}`} size={13} />
+                </button>
+              }
+            />
+            {doc ? <DiskChangedBar project={project} path={activeFile.path} doc={doc} /> : null}
+            {activeFileStatus === "image" ? <ImagePreview project={project} path={activeFile.path} mtimeMs={doc?.mtimeMs ?? 0} /> : null}
+            {activeFileStatus === "pdf" ? (
+              <PdfPreview
+                id={domId("pdf-preview", activeFile.id)}
+                project={project}
+                path={activeFile.path}
+                mtimeMs={doc?.mtimeMs ?? 0}
+                onOpenExternal={() => void workspace.openChange(project, activeFile.path, "default")}
+              />
+            ) : null}
+            {(activeFileStatus === "binary" || activeFileStatus === "tooLarge" || activeFileStatus === "error") && doc ? (
+              <BinaryNotice path={activeFile.path} doc={doc} onOpenExternal={() => void workspace.openChange(project, activeFile.path, "default")} />
+            ) : null}
+            {activeFileStatus === "loading" || activeFileStatus === "" ? <DocumentLoading id={domId("document-loading", activeFile.id)} /> : null}
+          </div>
+        ) : null}
+        <div id={domId("editor-code-host", group.id)} className={activeFileReady ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
+          <CodeEditor
+            project={project}
+            groupId={group.id}
+            tab={activeFile}
+            ready={activeFileReady}
+            focused={focused && activeFileReady}
+            visible={activeFileReady}
+            repos={repos}
+            gitToken={gitToken}
+          />
+        </div>
+        {mountedAgents.map((item) => {
           const active = tab?.id === item.id;
-          const status = fileStatus[item.path] ?? "";
           return (
-            <div id={domId("editor-file-host", item.id)} key={item.id} className={active ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
-              {active ? (
-                <Breadcrumbs
-                  groupId={group.id}
-                  projectName={projectName}
-                  path={item.path}
-                  onReveal={onReveal}
-                  actions={
-                    <button
-                      id={`file-diff-${group.id}`}
-                      type="button"
-                      onClick={() => onOpenDiff(item.path)}
-                      className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-                      title="Open Git diff"
-                      aria-label="Open Git diff"
-                    >
-                      <GitCompare id={`file-diff-icon-${group.id}`} size={13} />
-                    </button>
-                  }
-                />
-              ) : null}
-              {active && doc ? <DiskChangedBar project={project} path={item.path} doc={doc} /> : null}
-              {active && status === "image" ? <ImagePreview project={project} path={item.path} mtimeMs={doc?.mtimeMs ?? 0} /> : null}
-              {active && status === "pdf" ? (
-                <PdfPreview
-                  id={domId("pdf-preview", item.id)}
-                  project={project}
-                  path={item.path}
-                  mtimeMs={doc?.mtimeMs ?? 0}
-                  onOpenExternal={() => void workspace.openChange(project, item.path, "default")}
-                />
-              ) : null}
-              {active && (status === "binary" || status === "tooLarge" || status === "error") && doc ? (
-                <BinaryNotice path={item.path} doc={doc} onOpenExternal={() => void workspace.openChange(project, item.path, "default")} />
-              ) : null}
-              {active && (status === "loading" || status === "") ? <DocumentLoading id={domId("document-loading", item.id)} /> : null}
-              {status === "ready" ? (
-                <CodeEditor project={project} groupId={group.id} tab={item} focused={focused && active} visible={active} repos={repos} gitToken={gitToken} />
-              ) : null}
+            <div id={domId("editor-agent-host", item.id)} key={`${project}\0${item.id}`} className={active ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
+              <AgentChat
+                scope={domId("editor-agent", item.id)}
+                project={project || null}
+                agent={item.agent}
+                sessionName={item.session}
+                focusNonce={focused && active ? agentFocus : 0}
+                groupId={group.id}
+                tabId={item.id}
+                visible={active}
+                onOpenDiff={onOpenDiff}
+                onOpenSettings={onOpenAgentSettings}
+              />
             </div>
           );
         })}
-        {mountedAgents.map((item) => (
-          <Activity key={item.id} mode={tab?.id === item.id ? "visible" : "hidden"}>
-          <div id={domId("editor-agent-host", item.id)} className="flex min-h-0 min-w-0 flex-1 flex-col">
-            <AgentChat
-              scope={domId("editor-agent", item.id)}
-              project={project || null}
-              agent={item.agent}
-              sessionName={item.session}
-              focusNonce={focused && tab?.id === item.id ? agentFocus : 0}
-              groupId={group.id}
-              tabId={item.id}
-              onOpenDiff={onOpenDiff}
-              onOpenSettings={onOpenAgentSettings}
-            />
-          </div>
-          </Activity>
-        ))}
         {tab?.kind === "settings" || tab?.kind === "docs" || tab?.kind === "shortcuts" || tab?.kind === "browser" || tab?.kind === "terminal" || tab?.kind === "view" || tab?.kind === "file" || tab?.kind === "agent" ? null : body}
         <EditorDropOverlay groupId={group.id} />
       </div>
@@ -465,7 +483,7 @@ function EditorBranch({ node, groups, ...props }: { node: SplitNode; groups: Gro
 type AreaProps = Shared & { welcome: ReactNode };
 
 /** Editor groups in a split tree. With no open tabs the welcome view fills the area. */
-export function EditorArea({ welcome, ...props }: AreaProps) {
+export const EditorArea = memo(function EditorArea({ welcome, ...props }: AreaProps) {
   const groups = useEditor((state) => state.groups);
   const tree = useEditor((state) => state.tree);
   const activeGroup = useEditor((state) => state.activeGroup);
@@ -500,4 +518,4 @@ export function EditorArea({ welcome, ...props }: AreaProps) {
       <TabDragGhost />
     </div>
   );
-}
+});

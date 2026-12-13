@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { editor } from "monaco-editor";
 import { attachToAgent } from "../../lib/agent-context";
 import { runWhenIdle } from "../../lib/input-gate";
@@ -18,10 +18,28 @@ import { headFile } from "../../lib/workbench-client";
 
 let lastFocused: editor.ICodeEditor | null = null;
 
+const HEAD_CACHE_LIMIT = 100;
+const headCache = new Map<string, string | null>();
+
+function readHeadCache(key: string) {
+  if (!headCache.has(key)) return undefined;
+  const value = headCache.get(key)!;
+  headCache.delete(key);
+  headCache.set(key, value);
+  return value;
+}
+
+function writeHeadCache(key: string, value: string | null) {
+  headCache.delete(key);
+  headCache.set(key, value);
+  while (headCache.size > HEAD_CACHE_LIMIT) headCache.delete(headCache.keys().next().value!);
+}
+
 type Props = {
   project: string;
   groupId: string;
-  tab: FileTab;
+  tab: FileTab | null;
+  ready: boolean;
   focused: boolean;
   visible: boolean;
   repos: string[];
@@ -29,19 +47,22 @@ type Props = {
   gitToken: string;
 };
 
-/** One Monaco editor per open file tab. Hidden tabs stay mounted so switching back is instant. */
-export function CodeEditor({ project, groupId, tab, focused, visible, repos, gitToken }: Props) {
+/** One persistent Monaco editor per editor group. Switching file tabs swaps models in place for instant transitions. */
+export function CodeEditor({ project, groupId, tab, ready, focused, visible, repos, gitToken }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null);
   const gutterRef = useRef<GitGutter | null>(null);
+  const projectRef = useRef(project);
   const tabRef = useRef(tab);
   const focusedRef = useRef(focused);
   const visibleRef = useRef(visible);
+  const attachedRef = useRef<{ project: string; tabId: string } | null>(null);
   const [modelPath, setModelPath] = useState<string | null>(null);
   const suspendChrome = useRef(false);
   const settings = useSettings((state) => state.editor);
   const zoom = useZoomLevel();
-  const reveal = useEditor((state) => (state.reveal?.tabId === tab.id ? state.reveal : null));
+  const reveal = useEditor((state) => (tab && state.reveal?.tabId === tab.id ? state.reveal : null));
+  projectRef.current = project;
   tabRef.current = tab;
   focusedRef.current = focused;
   visibleRef.current = visible;
@@ -145,7 +166,9 @@ export function CodeEditor({ project, groupId, tab, focused, visible, repos, git
         focusedRef.current = true;
         reportCursor();
       }),
-      instance.onDidBlurEditorText(() => saveAllOnBlur(project)),
+      instance.onDidBlurEditorText(() => {
+        if (projectRef.current) saveAllOnBlur(projectRef.current);
+      }),
       instance.addAction({
         id: "ce-ade.addSelectionToAgent",
         label: "Add Selection to Agent",
@@ -154,10 +177,11 @@ export function CodeEditor({ project, groupId, tab, focused, visible, repos, git
         run: (current) => {
           const model = current.getModel();
           const selection = current.getSelection();
-          if (!model) return;
+          const activeTab = tabRef.current;
+          if (!model || !activeTab) return;
           const empty = !selection || selection.isEmpty();
           attachToAgent({
-            path: tabRef.current.path,
+            path: activeTab.path,
             startLine: empty ? null : selection.startLineNumber,
             endLine: empty ? null : selection.endLineNumber,
             text: empty ? null : model.getValueInRange(selection),
@@ -168,8 +192,11 @@ export function CodeEditor({ project, groupId, tab, focused, visible, repos, git
     ];
 
     return () => {
-      const current = tabRef.current;
-      writeViewState(current.id, instance.saveViewState());
+      const model = instance.getModel();
+      if (model && !model.isDisposed() && attachedRef.current) {
+        writeViewState(attachedRef.current.project, attachedRef.current.tabId, instance.saveViewState());
+      }
+      attachedRef.current = null;
       window.clearTimeout(cursorTimer);
       stopGesture?.();
       suspendChrome.current = false;
@@ -180,8 +207,9 @@ export function CodeEditor({ project, groupId, tab, focused, visible, repos, git
       instance.setModel(null);
       instance.dispose();
       editorRef.current = null;
+      if (lastFocused === instance) lastFocused = null;
     };
-  }, [groupId, project, tab.id]);
+  }, [groupId]);
 
   const optionStamp = `${settings.fontFamily}\0${settings.fontSize}\0${settings.lineHeight}\0${settings.tabSize}\0${settings.wordWrap}\0${settings.minimap}\0${settings.lineNumbers}\0${settings.renderWhitespace}\0${settings.stickyScroll}\0${settings.bracketPairs}\0${settings.cursorStyle}\0${settings.ligatures}\0${settings.insertSpaces}\0${settings.smoothScrolling}`;
   useEffect(() => {
@@ -189,64 +217,106 @@ export function CodeEditor({ project, groupId, tab, focused, visible, repos, git
     editorRef.current?.updateOptions(editorOptions(settings, zoom));
   }, [settings, optionStamp, zoom]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const instance = editorRef.current;
     const host = hostRef.current;
     if (!instance || !host || !visible) return;
+    if (host.clientWidth > 0 && host.clientHeight > 0) {
+      instance.layout({ width: host.clientWidth, height: host.clientHeight });
+    }
     return watchEditorSize(instance, host);
-  }, [visible, tab.id]);
+  }, [visible, groupId]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const instance = editorRef.current;
     if (!instance) return;
+    const prevModel = instance.getModel();
+    if (prevModel && !prevModel.isDisposed() && attachedRef.current) {
+      writeViewState(attachedRef.current.project, attachedRef.current.tabId, instance.saveViewState());
+    }
+    attachedRef.current = null;
+
+    if (!tab || !ready || !project) {
+      if (prevModel) instance.setModel(null);
+      gutterRef.current?.setBase(null);
+      setModelPath(null);
+      return;
+    }
+
     let cancelled = false;
     const apply = (model: editor.ITextModel | null) => {
       if (cancelled || editorRef.current !== instance) return;
+      if (model && model.isDisposed()) return;
       if (model && instance.getModel() === model) {
+        attachedRef.current = { project, tabId: tab.id };
         setModelPath(tab.path);
         return;
       }
       instance.setModel(model);
       if (model) {
-        const state = readViewState(tab.id);
+        attachedRef.current = { project, tabId: tab.id };
+        const state = readViewState(project, tab.id);
         if (state) instance.restoreViewState(state);
         if (focusedRef.current && visibleRef.current) instance.focus();
       }
       setModelPath(model ? tab.path : null);
     };
+
     const cached = documentModel(project, tab.path);
-    if (cached) apply(cached);
-    else {
+    if (cached && !cached.isDisposed()) {
+      apply(cached);
+      void loadDocument(project, tab.path);
+    } else {
+      if (prevModel) instance.setModel(null);
+      gutterRef.current?.setBase(null);
+      setModelPath(null);
       void loadDocument(project, tab.path).then((model) => {
         if (!cancelled) apply(model);
       });
     }
+
     return () => {
       cancelled = true;
-      if (instance.getModel()) writeViewState(tab.id, instance.saveViewState());
+      const currentModel = instance.getModel();
+      if (currentModel && !currentModel.isDisposed() && attachedRef.current) {
+        writeViewState(attachedRef.current.project, attachedRef.current.tabId, instance.saveViewState());
+      }
     };
-  }, [project, tab.id, tab.path]);
+  }, [project, tab?.id, tab?.path, ready]);
 
   useEffect(() => {
     if (focused && visible && modelPath) editorRef.current?.focus();
   }, [focused, visible, modelPath]);
 
   useEffect(() => {
-    if (!visible) return;
     const gutter = gutterRef.current;
-    if (!gutter || !modelPath) return;
+    if (!visible) return;
+    if (!gutter || !modelPath || !project) {
+      gutter?.setBase(null);
+      return;
+    }
     const location = repoForPath(repos, project, modelPath);
     if (!location) {
       gutter.setBase(null);
       return;
     }
+    const cacheKey = `${location.repo}\0${location.path}\0${gitToken}`;
+    const cached = readHeadCache(cacheKey);
+    if (cached !== undefined) {
+      gutter.setBase(cached);
+      return;
+    }
+    gutter.setBase(null);
     let cancelled = false;
     const stop = runWhenIdle(() => {
       void headFile(location.repo, location.path, null)
         .then((head) => {
-          if (!cancelled) gutter.setBase(head.missing || head.binary || head.truncated ? null : head.text);
+          const base = head.missing || head.binary || head.truncated ? null : head.text;
+          writeHeadCache(cacheKey, base);
+          if (!cancelled) gutter.setBase(base);
         })
         .catch(() => {
+          writeHeadCache(cacheKey, null);
           if (!cancelled) gutter.setBase(null);
         });
     });
@@ -258,7 +328,7 @@ export function CodeEditor({ project, groupId, tab, focused, visible, repos, git
 
   useEffect(() => {
     const instance = editorRef.current;
-    if (!reveal || reveal.tabId !== tab.id || modelPath !== tab.path || !instance) return;
+    if (!reveal || !tab || reveal.tabId !== tab.id || modelPath !== tab.path || !instance) return;
     const model = instance.getModel();
     if (!model) return;
     const line = Math.min(Math.max(1, reveal.line), model.getLineCount());
@@ -268,14 +338,22 @@ export function CodeEditor({ project, groupId, tab, focused, visible, repos, git
     instance.revealRangeInCenterIfOutsideViewport(range, monaco.editor.ScrollType.Immediate);
     if (visibleRef.current) instance.focus();
     useEditor.getState().consumeReveal(reveal.nonce);
-  }, [reveal, tab.id, tab.path, modelPath]);
+  }, [reveal, tab?.id, tab?.path, modelPath]);
 
-  return <div id={domId("code-editor", tab.id)} ref={hostRef} className="min-h-0 min-w-0 flex-1" />;
+  return <div id={domId("code-editor", groupId)} ref={hostRef} className="min-h-0 min-w-0 flex-1" />;
 }
 
 /** The editor that last had focus, for commands such as "Go to Line" or "Format Document". */
 export function focusedCodeEditor() {
   const editors = monaco.editor.getEditors();
-  if (lastFocused && editors.includes(lastFocused)) return lastFocused;
-  return editors.find((item) => item.hasTextFocus()) ?? editors[0] ?? null;
+  const activeFocused = editors.find((item) => item.hasTextFocus() && item.getModel());
+  if (activeFocused) return activeFocused;
+  if (lastFocused && editors.includes(lastFocused) && lastFocused.getModel() && lastFocused.getDomNode()?.offsetParent !== null) {
+    return lastFocused;
+  }
+  return (
+    editors.find((item) => item.getModel() && item.getDomNode()?.offsetParent !== null) ??
+    editors.find((item) => item.getModel()) ??
+    null
+  );
 }

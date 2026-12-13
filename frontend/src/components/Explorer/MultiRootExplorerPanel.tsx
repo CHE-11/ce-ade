@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { Project } from "../../../../types/git";
 import { cn } from "../../lib/cn";
 import { joinPath, relativeTo } from "../../lib/paths";
-import { useEditor } from "../../lib/stores/editor";
+import { activeTabOf, useEditor } from "../../lib/stores/editor";
 import type { Workspace } from "../../lib/use-git-ui";
 import { ExplorerPanel } from "./ExplorerPanel";
 
@@ -18,10 +18,21 @@ export function MultiRootExplorerPanel({ projects, workspace, reveal, visible = 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const selected = projects.find((project) => project.id === selectedId) ?? projects[0];
   const revealed = reveal && projects.map((project) => ({ project, path: relativeTo(project.path, reveal.path) })).find((item) => item.path !== null);
+  const activeFilePath = useEditor((state) => {
+    if (!visible) return null;
+    const tab = activeTabOf(state);
+    return tab?.kind === "file" ? tab.path : null;
+  });
 
   useEffect(() => {
     if (revealed) setSelectedId(revealed.project.id);
   }, [reveal?.nonce]);
+
+  useEffect(() => {
+    if (!visible || !activeFilePath) return;
+    const match = projects.find((project) => relativeTo(project.path, activeFilePath) !== null);
+    if (match && match.id !== selected?.id) setSelectedId(match.id);
+  }, [visible, activeFilePath, projects, selected?.id]);
 
   return (
     <div id="multi-root-explorer" data-text-find="" className="flex min-h-0 flex-1 flex-col bg-chrome">

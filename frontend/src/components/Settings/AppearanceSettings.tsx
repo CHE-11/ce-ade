@@ -46,11 +46,13 @@ import {
   MIN_CHAT_TEXT_SIZE,
   MIN_CHAT_WIDTH,
 } from "@/lib/chat-metrics";
+import { folderColorMode, type TreeStyle } from "@/lib/tree-style";
 import { MIN_ZOOM, MAX_ZOOM, ZOOM_STEP, MIN_BASE_FONT, MAX_BASE_FONT } from "@/lib/zoom";
+import { FileCode2, FolderOpen, RotateCcw } from "lucide-react";
+import { memo, type ReactNode } from "react";
+import { Button } from "../Button";
 import { NumberInput } from "../NumberInput";
 import { ChangedMark, useChangedClass } from "./setting-changed";
-import type { ReactNode } from "react";
-
 
 type AppearanceSettingsProps = {
   busy: boolean;
@@ -61,6 +63,8 @@ type AppearanceSettingsProps = {
   baseFont: number;
   theme: ThemeId;
   colorMode: ColorMode;
+  toolbarLabels: boolean;
+  treeStyle: TreeStyle;
   tree: TreeMetrics;
   search: SearchMetrics;
   terminal: TerminalMetrics;
@@ -71,16 +75,22 @@ type AppearanceSettingsProps = {
   onBaseFontChange: (baseFont: number) => void;
   onThemeChange: (theme: ThemeId) => void;
   onColorModeChange: (colorMode: ColorMode) => void;
+  onToolbarLabelsChange: (enabled: boolean) => void;
+  onTreeStyleChange: (patch: Partial<TreeStyle>) => void;
   onTreeChange: (patch: Partial<TreeMetrics>) => void;
   onSearchChange: (patch: Partial<SearchMetrics>) => void;
   onTerminalChange: (patch: Partial<TerminalMetrics>) => void;
   onStatusBarChange: (patch: Partial<StatusBarMetrics>) => void;
   onChatChange: (patch: Partial<ChatMetrics>) => void;
+  onApplyDensity: (preset: "compact" | "default" | "comfortable") => void;
+  onResetDefaults: () => void;
+  onOpenStylesheet: (path: string) => void;
+  onRevealFolder: (folder: string) => void;
   onOpenEditorSettings: () => void;
   onSubmit: () => void;
 };
 
-export function AppearanceSettings({
+export const AppearanceSettings = memo(function AppearanceSettings({
   busy,
   folder,
   defaultFolder,
@@ -88,6 +98,8 @@ export function AppearanceSettings({
   baseFont,
   theme,
   colorMode,
+  toolbarLabels,
+  treeStyle,
   tree,
   search,
   terminal,
@@ -98,16 +110,24 @@ export function AppearanceSettings({
   onBaseFontChange,
   onThemeChange,
   onColorModeChange,
+  onToolbarLabelsChange,
+  onTreeStyleChange,
   onTreeChange,
   onSearchChange,
   onTerminalChange,
   onStatusBarChange,
   onChatChange,
+  onApplyDensity,
+  onResetDefaults,
+  onOpenStylesheet,
+  onRevealFolder,
   onOpenEditorSettings,
   onSubmit,
 }: AppearanceSettingsProps) {
   const activeFolder = folder.trim() || defaultFolder;
   const themeStylesheet = themeStylesheetPath(activeFolder);
+  const tintMode = folderColorMode(treeStyle);
+  const uniqueColors = tintMode === "background" ? treeStyle.folderColorBackgroundUnique : treeStyle.folderFontColorUnique;
 
   return (
     <>
@@ -210,18 +230,83 @@ export function AppearanceSettings({
               );
             })}
           </div>
-          <p id="app-settings-theme-css-hint" className="mt-2 text-xs leading-5 text-zinc-500">
-            {themeStylesheet
-              ? `${themeStylesheet} is created when it is missing. The sample rules are commented out. ce-ade reads the file when it starts and when this window is focused.`
-              : `ce-ade adds ${THEME_STYLESHEET_NAME} to the settings folder, with the color overrides commented out.`}
-          </p>
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+            <p id="app-settings-theme-css-hint" className="min-w-0 flex-1 text-xs leading-5 text-zinc-500">
+              {themeStylesheet
+                ? `${themeStylesheet} is created when missing and reloaded on focus.`
+                : `ce-ade adds ${THEME_STYLESHEET_NAME} to the settings folder for custom color overrides.`}
+            </p>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {themeStylesheet ? (
+                <Button
+                  id="appearance-settings-edit-css"
+                  size="xs"
+                  variant="outline"
+                  type="button"
+                  disabled={busy}
+                  onClick={() => onOpenStylesheet(themeStylesheet)}
+                >
+                  <FileCode2 size={12} />
+                  Edit {THEME_STYLESHEET_NAME}
+                </Button>
+              ) : null}
+              {activeFolder ? (
+                <Button
+                  id="appearance-settings-reveal-folder"
+                  size="xs"
+                  variant="ghost"
+                  type="button"
+                  disabled={busy}
+                  onClick={() => onRevealFolder(activeFolder)}
+                >
+                  <FolderOpen size={12} />
+                  Reveal folder
+                </Button>
+              ) : null}
+            </div>
+          </div>
         </SettingsSection>
 
         <SettingsSection
           id="appearance-settings"
-          title="Appearance"
-          hint="The base size is what fonts start from. Text size scales the whole app from that size, including the editor, projects tree, file explorer, search, chat, terminal, and status bar."
+          title="Scaling & Density"
+          hint="Quickly switch UI density or fine-tune base font size and window zoom."
         >
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-zinc-800/90 bg-zinc-900/40 px-3 py-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="mr-1 text-xs font-medium text-zinc-400">Density presets:</span>
+              {(
+                [
+                  { id: "compact", label: "Compact" },
+                  { id: "default", label: "Default" },
+                  { id: "comfortable", label: "Comfortable" },
+                ] as const
+              ).map((preset) => (
+                <Button
+                  key={preset.id}
+                  id={`appearance-density-${preset.id}`}
+                  size="xs"
+                  variant="outline"
+                  type="button"
+                  disabled={busy}
+                  onClick={() => onApplyDensity(preset.id)}
+                >
+                  {preset.label}
+                </Button>
+              ))}
+            </div>
+            <Button
+              id="appearance-reset-defaults"
+              size="xs"
+              variant="ghost"
+              type="button"
+              disabled={busy}
+              onClick={onResetDefaults}
+            >
+              <RotateCcw size={12} />
+              Restore defaults
+            </Button>
+          </div>
           <div id="app-settings-base-font-block" className={useChangedClass("app-settings-base-font-block")}>
             <label id="app-settings-base-font-label" htmlFor="app-settings-base-font" className="mb-1 flex items-center text-xs font-medium text-zinc-400">
               <ChangedMark id="app-settings-base-font-block" />
@@ -272,6 +357,125 @@ export function AppearanceSettings({
             <p id="app-settings-zoom-hint" className="mt-1 text-xs text-zinc-500">
               100% keeps the base size. Ctrl plus and Ctrl minus change this while you work. The window font is {Math.round((baseFont * zoom) / 100)}px at the current size.
             </p>
+          </div>
+        </SettingsSection>
+
+        <SettingsSection
+          id="appearance-settings-interface"
+          title="Interface & Trees"
+          hint="Customize toolbar labels and folder tree visual cues across the sidebar."
+        >
+          <div className="flex flex-col gap-3">
+            <label
+              id="appearance-settings-toolbar-labels-label"
+              htmlFor="appearance-settings-toolbar-labels"
+              className={cn("flex cursor-pointer items-start gap-2.5", useChangedClass("appearance-settings-toolbar-labels-label"))}
+            >
+              <ChangedMark id="appearance-settings-toolbar-labels-label" />
+              <input
+                id="appearance-settings-toolbar-labels"
+                type="checkbox"
+                checked={toolbarLabels}
+                disabled={busy}
+                onChange={(event) => onToolbarLabelsChange(event.target.checked)}
+                className="mt-0.5 size-4 shrink-0 accent-sky-500"
+              />
+              <span>
+                <span className="block text-sm text-zinc-100">Show toolbar button labels</span>
+                <span className="block text-xs text-zinc-500">Display text captions alongside icons in the top toolbar.</span>
+              </span>
+            </label>
+
+            <label
+              id="appearance-settings-folder-indicator-label"
+              htmlFor="appearance-settings-folder-indicator"
+              className={cn("flex cursor-pointer items-start gap-2.5", useChangedClass("appearance-settings-folder-indicator-label"))}
+            >
+              <ChangedMark id="appearance-settings-folder-indicator-label" />
+              <input
+                id="appearance-settings-folder-indicator"
+                type="checkbox"
+                checked={treeStyle.folderIndicator}
+                disabled={busy}
+                onChange={(event) => onTreeStyleChange({ folderIndicator: event.target.checked })}
+                className="mt-0.5 size-4 shrink-0 accent-sky-500"
+              />
+              <span>
+                <span className="block text-sm text-zinc-100">Folder indent guides</span>
+                <span className="block text-xs text-zinc-500">Draw vertical indent lines beside expanded folder children in project and explorer trees.</span>
+              </span>
+            </label>
+
+            <div id="appearance-settings-folder-color-block" className={useChangedClass("appearance-settings-folder-color-block")}>
+              <span className="mb-1.5 flex items-center text-xs font-medium text-zinc-400">
+                <ChangedMark id="appearance-settings-folder-color-block" />
+                Folder color tinting
+              </span>
+              <div className="flex overflow-hidden rounded-md border border-zinc-700" role="group" aria-label="Folder color tinting">
+                {(
+                  [
+                    { id: "off", label: "Off" },
+                    { id: "background", label: "Row background" },
+                    { id: "font", label: "Folder name" },
+                  ] as const
+                ).map((opt) => {
+                  const selected = (tintMode ?? "off") === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      id={`appearance-settings-folder-color-${opt.id}`}
+                      type="button"
+                      aria-pressed={selected}
+                      disabled={busy}
+                      onClick={() => {
+                        if (opt.id === "off") {
+                          onTreeStyleChange({ folderColorBackground: false, folderFontColor: false });
+                        } else if (opt.id === "background") {
+                          onTreeStyleChange({ folderColorBackground: true, folderFontColor: false });
+                        } else {
+                          onTreeStyleChange({ folderColorBackground: false, folderFontColor: true });
+                        }
+                      }}
+                      className={cn(
+                        "h-8 flex-1 text-xs transition-colors disabled:opacity-50",
+                        selected ? "bg-sky-600 text-white" : "bg-zinc-950 text-zinc-300 hover:bg-zinc-800",
+                      )}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {tintMode ? (
+              <label
+                id="appearance-settings-folder-unique-label"
+                htmlFor="appearance-settings-folder-unique"
+                className={cn("flex cursor-pointer items-start gap-2.5 pl-1", useChangedClass("appearance-settings-folder-unique-label"))}
+              >
+                <ChangedMark id="appearance-settings-folder-unique-label" />
+                <input
+                  id="appearance-settings-folder-unique"
+                  type="checkbox"
+                  checked={uniqueColors}
+                  disabled={busy}
+                  onChange={(event) => {
+                    const next = event.target.checked;
+                    onTreeStyleChange(
+                      tintMode === "background"
+                        ? { folderColorBackgroundUnique: next }
+                        : { folderFontColorUnique: next },
+                    );
+                  }}
+                  className="mt-0.5 size-4 shrink-0 accent-sky-500"
+                />
+                <span>
+                  <span className="block text-sm text-zinc-100">Unique color per top-level folder</span>
+                  <span className="block text-xs text-zinc-500">Cycle through distinct folder palette colors instead of using the single accent color.</span>
+                </span>
+              </label>
+            ) : null}
           </div>
         </SettingsSection>
 
@@ -485,7 +689,7 @@ export function AppearanceSettings({
       ) : null}
     </>
   );
-}
+});
 
 function MetricSlider({
   id,

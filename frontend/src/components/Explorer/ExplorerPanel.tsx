@@ -21,7 +21,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import type { DirEntry } from "../../../../types/git";
 import type { FsChanged, IndexStatus } from "../../../../types/workbench";
 import { attachToAgent } from "../../lib/agent-context";
@@ -44,7 +44,7 @@ import { statusMark } from "../../lib/file-status";
 import { listDirectory } from "../../lib/git-client";
 import { NEW_FILE_EVENT } from "../../lib/editor-actions";
 import { disposeDocument, renameDocument } from "../../lib/monaco/documents";
-import { dirName, fileName, joinPath, projectKey, relativeTo, sameProject } from "../../lib/paths";
+import { dirName, fileName, isAbsolutePath, joinPath, projectKey, relativeTo, sameProject } from "../../lib/paths";
 import { useAgents } from "../../lib/stores/agents";
 import { activeTabOf, useEditor } from "../../lib/stores/editor";
 import { domId, messageOf, missingFolderError } from "../../lib/tree";
@@ -73,10 +73,36 @@ type Props = {
 };
 
 const FLAT_VIRTUAL_THRESHOLD = 80;
+const MAX_EXPLORER_CACHE = 4;
+const explorerEntriesCache = new Map<string, Record<string, DirEntry[]>>();
 
-export function ExplorerPanel({ project, projectName, workspace, reveal, visible = true, onOpenTerminal, onOpenFile }: Props) {
-  const stateKey = `explorer:${projectKey(project)}`;
-  const [entries, setEntries] = useState<Record<string, DirEntry[]>>({});
+function readExplorerCache(key: string): Record<string, DirEntry[]> | null {
+  const hit = explorerEntriesCache.get(key);
+  if (!hit) return null;
+  explorerEntriesCache.delete(key);
+  explorerEntriesCache.set(key, hit);
+  return hit;
+}
+
+function writeExplorerCache(key: string, value: Record<string, DirEntry[]>) {
+  if (!key || Object.keys(value).length === 0) return;
+  if (explorerEntriesCache.has(key)) explorerEntriesCache.delete(key);
+  explorerEntriesCache.set(key, value);
+  while (explorerEntriesCache.size > MAX_EXPLORER_CACHE) {
+    const oldest = explorerEntriesCache.keys().next().value;
+    if (oldest === undefined) break;
+    explorerEntriesCache.delete(oldest);
+  }
+}
+
+export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName, workspace, reveal, visible = true, onOpenTerminal, onOpenFile }: Props) {
+  const currentProjectKey = projectKey(project);
+  const stateKey = `explorer:${currentProjectKey}`;
+  const [entries, setEntries] = useState<Record<string, DirEntry[]>>(() => readExplorerCache(currentProjectKey) ?? {});
+  const entriesRef = useRef(entries);
+  entriesRef.current = entries;
+  const prevProjectKeyRef = useRef(currentProjectKey);
+  const loadedProjectKeyRef = useRef(currentProjectKey);
   const [expanded, setExpanded] = useState<Record<string, boolean>>(() => readState<Record<string, boolean>>(stateKey, {}));
   const [loading, setLoading] = useState<Record<string, boolean>>({});
   const [error, setError] = useState<string | null>(null);
@@ -126,13 +152,17 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, visible
 
   const load = useCallback(
     async (dir: string) => {
+      const targetProject = project;
+      const targetKey = projectKey(targetProject);
       setLoading((current) => ({ ...current, [dir]: true }));
       try {
-        const rows = await listDirectory(project, dir);
+        const rows = await listDirectory(targetProject, dir);
+        if (prevProjectKeyRef.current !== targetKey) return;
         loadFailed.current.delete(dir);
         setEntries((current) => ({ ...current, [dir]: rows.filter((row) => !HIDDEN.has(row.name)) }));
         if (dir === "") setError(null);
       } catch (caught) {
+        if (prevProjectKeyRef.current !== targetKey) return;
         if (dir !== "") loadFailed.current.add(dir);
         if (dir === "") {
           const message = messageOf(caught);
@@ -144,7 +174,9 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, visible
           return next;
         });
       } finally {
-        setLoading((current) => ({ ...current, [dir]: false }));
+        if (prevProjectKeyRef.current === targetKey) {
+          setLoading((current) => ({ ...current, [dir]: false }));
+        }
       }
     },
     [project],
@@ -165,13 +197,27 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, visible
   }, [load]);
 
   useEffect(() => {
+    if (loadedProjectKeyRef.current === currentProjectKey) {
+      writeExplorerCache(currentProjectKey, entries);
+    }
+  }, [entries, currentProjectKey]);
+
+  useEffect(() => {
+    const prevKey = prevProjectKeyRef.current;
+    if (prevKey !== currentProjectKey) {
+      writeExplorerCache(prevKey, entriesRef.current);
+      prevProjectKeyRef.current = currentProjectKey;
+    }
+    const cached = readExplorerCache(currentProjectKey);
+    loadedProjectKeyRef.current = currentProjectKey;
     collapsedWhileFiltered.current.clear();
     loadFailed.current.clear();
     dirtyDirsRef.current.clear();
     overflowPendingRef.current = false;
     window.clearTimeout(fsTimerRef.current);
     fsTimerRef.current = 0;
-    setEntries({});
+    setLoading({});
+    setEntries(cached ?? {});
     setSelected(null);
     setDraft(null);
     setFlatFiles(null);
@@ -180,17 +226,36 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, visible
     setFlatError(null);
     setSearchOpen(false);
     setSearchQuery("");
-    setExpanded(readState<Record<string, boolean>>(stateKey, {}));
-    void load("");
+    const nextExpanded = readState<Record<string, boolean>>(stateKey, {});
+    setExpanded(nextExpanded);
+    if (visibleRef.current) {
+      if (cached) {
+        const dirs = new Set<string>([""]);
+        for (const [dir, open] of Object.entries(nextExpanded)) {
+          if (open) dirs.add(dir);
+        }
+        for (const dir of dirs) void load(dir);
+      } else {
+        void load("");
+      }
+    } else {
+      overflowPendingRef.current = true;
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project]);
 
   useEffect(() => {
+    if (!visible) {
+      for (const [dir, open] of Object.entries(expanded)) {
+        if (open && !entries[dir] && !loading[dir]) dirtyDirsRef.current.add(dir);
+      }
+      return;
+    }
     for (const [dir, open] of Object.entries(expanded)) {
       if (open && !entries[dir] && !loading[dir]) void load(dir);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [expanded]);
+  }, [expanded, visible]);
 
   useEffect(() => {
     const flushFs = () => {
@@ -255,13 +320,7 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, visible
     });
   };
 
-  useEffect(() => {
-    if (!activePath) return;
-    const frame = requestAnimationFrame(() => {
-      setSelected((current) => (current === activePath ? current : activePath));
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [activePath]);
+  const pendingAutoRevealRef = useRef<string | null>(null);
 
   const diffStamp = workspace.diff ? workspace.diff.files.map((file) => `${file.path}\0${file.status}`).join("\n") + (workspace.diff.truncated ? "\n*" : "") : "";
   const gitMarks = useMemo(() => {
@@ -628,6 +687,45 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, visible
       node.querySelector<HTMLElement>(`#${domId("explorer-row", path)}`)?.scrollIntoView({ block: "nearest" });
     });
   };
+
+  useEffect(() => {
+    if (!visible || !activePath) return;
+    const normalized = isAbsolutePath(activePath) ? relativeTo(project, activePath) : activePath;
+    if (!normalized) return;
+    const frame = requestAnimationFrame(() => {
+      setSelected((current) => (current === normalized ? current : normalized));
+      const missingParents = parentFolders(normalized).filter((parent) => !expandedRef.current[parent]);
+      if (missingParents.length > 0) {
+        setExpanded((current) => {
+          const next = { ...current };
+          let changed = false;
+          for (const parent of missingParents) {
+            if (!next[parent]) {
+              next[parent] = true;
+              collapsedWhileFiltered.current.delete(parent);
+              changed = true;
+            }
+          }
+          if (!changed) return current;
+          writeState(stateKey, next);
+          return next;
+        });
+      }
+      pendingAutoRevealRef.current = normalized;
+      scrollToRow(normalized);
+    });
+    return () => cancelAnimationFrame(frame);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible, activePath, project, stateKey]);
+
+  useEffect(() => {
+    const target = pendingAutoRevealRef.current;
+    if (!visible || !target) return;
+    if (!rows.some((row) => row.entry.relativePath === target)) return;
+    pendingAutoRevealRef.current = null;
+    scrollToRow(target);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rows, visible]);
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (draft) return;
@@ -1078,7 +1176,7 @@ export function ExplorerPanel({ project, projectName, workspace, reveal, visible
       <ExplorerDragGhost panelId={panelId} />
     </div>
   );
-}
+});
 
 function ExplorerDragGhost({ panelId }: { panelId: string }) {
   const point = usePathDragPoint();

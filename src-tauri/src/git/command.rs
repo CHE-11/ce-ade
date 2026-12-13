@@ -94,6 +94,77 @@ pub fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&stdout).into_owned())
 }
 
+pub(crate) fn git_with_timeout(
+    dir: &Path,
+    args: &[&str],
+    timeout: std::time::Duration,
+) -> Result<String, String> {
+    use std::io::Read;
+
+    let mut child = prepare(dir, args, false)
+        .spawn()
+        .map_err(|error| map_start_error(error, dir))?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let out_thread = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(mut reader) = stdout {
+            let _ = reader.read_to_end(&mut bytes);
+        }
+        bytes
+    });
+    let err_thread = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(mut reader) = stderr {
+            let _ = reader.read_to_end(&mut bytes);
+        }
+        bytes
+    });
+
+    let command_name = args.first().copied().unwrap_or("git");
+    let started = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() > timeout => {
+                stop_process(child.id());
+                let _ = child.wait();
+                let _ = out_thread.join();
+                let _ = err_thread.join();
+                return Err(format!(
+                    "git {command_name} failed: timed out after {}s",
+                    timeout.as_secs()
+                ));
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(40)),
+            Err(error) => {
+                stop_process(child.id());
+                let _ = child.wait();
+                let _ = out_thread.join();
+                let _ = err_thread.join();
+                return Err(format!("Failed to wait for git {command_name}: {error}"));
+            }
+        }
+    };
+
+    let out_bytes = out_thread.join().unwrap_or_default();
+    let err_bytes = err_thread.join().unwrap_or_default();
+    if status.success() {
+        return Ok(String::from_utf8_lossy(&out_bytes).into_owned());
+    }
+
+    let stderr = String::from_utf8_lossy(&err_bytes).trim().to_string();
+    let stdout = String::from_utf8_lossy(&out_bytes).trim().to_string();
+    let detail = if !stderr.is_empty() {
+        stderr
+    } else if !stdout.is_empty() {
+        stdout
+    } else {
+        format!("exit {status}")
+    };
+    Err(format!("git {command_name} failed: {detail}"))
+}
+
 /// Stdout bytes, so a binary patch is not damaged by a text conversion.
 pub(crate) fn git_stdout(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let output = prepare(dir, args, false)

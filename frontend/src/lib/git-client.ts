@@ -205,8 +205,8 @@ export function probeAgentModels(agent: string) {
   return invoke<SessionModelCatalog>("probe_agent_models", { agent });
 }
 
-export function agentCliVersions(refresh = false) {
-  return invoke<AgentCliStatus[]>("agent_cli_versions", { refresh });
+export function agentCliVersions(refresh = false, offline = false) {
+  return invoke<AgentCliStatus[]>("agent_cli_versions", { refresh, offline });
 }
 
 export function agentCliAuth(agent: string) {

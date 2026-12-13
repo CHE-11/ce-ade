@@ -1,14 +1,14 @@
 import { Plus, Trash2 } from "lucide-react";
-import { useState, type FormEvent } from "react";
-import { acceptedExtensionKey, acceptedLanguageKey, type CodeRunnerSettings } from "../../lib/code-runner";
+import { memo, useState, type FormEvent } from "react";
+import { acceptedExtensionKey, acceptedLanguageKey, type CodeRunnerSettings as CodeRunnerSettingsData } from "../../lib/code-runner";
 
 type CodeRunnerSettingsProps = {
   busy: boolean;
-  value: CodeRunnerSettings;
+  value: CodeRunnerSettingsData;
   error: string | null;
   /** When set, the settings search owns filtering and this tab's own filter box stays hidden. */
   externalFilter?: string;
-  onChange: (value: CodeRunnerSettings) => void;
+  onChange: (value: CodeRunnerSettingsData) => void;
   onReset: () => void;
   onSubmit: () => void;
 };
@@ -37,7 +37,7 @@ function sortedEntries(map: Record<string, string>) {
 }
 
 /** Commands used by the editor's Run button. A blank command skips that language or extension. */
-export function CodeRunnerSettings({ busy, value, error, externalFilter, onChange, onReset, onSubmit }: CodeRunnerSettingsProps) {
+export const CodeRunnerSettings = memo(function CodeRunnerSettings({ busy, value, error, externalFilter, onChange, onReset, onSubmit }: CodeRunnerSettingsProps) {
   const [query, setQuery] = useState("");
   const needle = (externalFilter ?? query).trim().toLowerCase();
   const languages = sortedEntries(value.executorMap).filter(([key, command]) => matches(needle, key, command));
@@ -117,7 +117,7 @@ export function CodeRunnerSettings({ busy, value, error, externalFilter, onChang
       ) : null}
     </form>
   );
-}
+});
 
 function matches(needle: string, key: string, command: string) {
   if (!needle) return true;

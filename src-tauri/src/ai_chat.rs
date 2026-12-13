@@ -189,8 +189,11 @@ pub fn clear_key(provider: &str) -> Result<(), String> {
     })
 }
 
-pub async fn list_models(app: AppHandle) -> Result<Vec<AiChatModel>, String> {
-    let settings = chat_settings(&app)?;
+pub async fn list_models(app: AppHandle, provider: Option<String>) -> Result<Vec<AiChatModel>, String> {
+    let mut settings = chat_settings(&app)?;
+    if let Some(provider) = provider {
+        settings.provider = normalize_provider(&provider)?.to_string();
+    }
     let key = require_key(&settings.provider)?;
     let base = provider_base(&settings)?;
     let client = http_client()?;
@@ -722,6 +725,7 @@ fn is_private_host(host: &str) -> bool {
 
 fn http_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
         .timeout(REQUEST_TIMEOUT)
         .build()
         .map_err(|error| format!("Could not start the chat client: {error}"))

@@ -18,6 +18,7 @@ struct LatestManifest {
 
 pub async fn app_release() -> Result<AppRelease, String> {
     let client = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(5))
         .timeout(std::time::Duration::from_secs(20))
         .build()
         .map_err(|error| format!("Could not reach GitHub: {error}"))?;

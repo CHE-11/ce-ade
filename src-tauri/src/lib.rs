@@ -1,4 +1,5 @@
 mod agent_cli;
+mod agent_permissions;
 mod agent_ignore;
 mod agent_models;
 mod agent_rules;
@@ -21,6 +22,7 @@ mod git;
 mod index;
 mod mention_match;
 mod lsp;
+mod lsp_client;
 mod mcp_discover;
 mod mcp_stdio;
 mod project_ade;
@@ -284,8 +286,11 @@ async fn probe_agent_models(agent: String) -> Result<agents::SessionModelCatalog
 }
 
 #[tauri::command]
-async fn agent_cli_versions(refresh: bool) -> Result<Vec<agent_cli::AgentCliStatus>, String> {
-    agent_cli::agent_cli_versions(refresh).await
+async fn agent_cli_versions(
+    refresh: bool,
+    offline: Option<bool>,
+) -> Result<Vec<agent_cli::AgentCliStatus>, String> {
+    agent_cli::agent_cli_versions(refresh, offline).await
 }
 
 #[tauri::command]
@@ -325,8 +330,8 @@ fn clear_ai_chat_key(provider: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn ai_chat_models(app: tauri::AppHandle) -> Result<Vec<ai_chat::AiChatModel>, String> {
-    ai_chat::list_models(app).await
+async fn ai_chat_models(app: tauri::AppHandle, provider: Option<String>) -> Result<Vec<ai_chat::AiChatModel>, String> {
+    ai_chat::list_models(app, provider).await
 }
 
 #[tauri::command]
@@ -1271,6 +1276,85 @@ async fn lsp_send(id: u64, message: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn lsp_initialize(id: u64, locale: String) -> Result<lsp_client::LspInitializeInfo, String> {
+    blocking(move || lsp::protocol(id)?.initialize(&locale)).await
+}
+
+#[tauri::command]
+async fn lsp_request(
+    id: u64,
+    method: String,
+    params: serde_json::Value,
+    cancel_id: Option<String>,
+    timeout_ms: Option<u64>,
+) -> Result<serde_json::Value, String> {
+    blocking(move || lsp::protocol(id)?.request(&method, params, cancel_id, timeout_ms)).await
+}
+
+#[tauri::command]
+async fn lsp_cancel(id: u64, cancel_id: String) -> Result<(), String> {
+    blocking(move || {
+        lsp::protocol(id)?.cancel(&cancel_id);
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn lsp_document_open(
+    id: u64,
+    uri: String,
+    language_id: String,
+    version: i32,
+    text: String,
+) -> Result<(), String> {
+    blocking(move || lsp::protocol(id)?.document_open(uri, language_id, version, text)).await
+}
+
+#[tauri::command]
+async fn lsp_document_change(
+    id: u64,
+    uri: String,
+    version: i32,
+    text: String,
+    changes: Vec<serde_json::Value>,
+) -> Result<(), String> {
+    blocking(move || lsp::protocol(id)?.document_change(uri, version, text, changes)).await
+}
+
+#[tauri::command]
+async fn lsp_document_save(id: u64, uri: String, text: String) -> Result<(), String> {
+    blocking(move || lsp::protocol(id)?.document_save(uri, text)).await
+}
+
+#[tauri::command]
+async fn lsp_document_close(id: u64, uri: String) -> Result<(), String> {
+    blocking(move || lsp::protocol(id)?.document_close(uri)).await
+}
+
+#[tauri::command]
+async fn lsp_files_changed(id: u64, uris: Vec<String>) -> Result<(), String> {
+    blocking(move || lsp::protocol(id)?.files_changed(uris)).await
+}
+
+#[tauri::command]
+async fn lsp_apply_edit_reply(id: u64, request_id: String, applied: bool) -> Result<(), String> {
+    blocking(move || lsp::protocol(id)?.apply_edit_reply(&request_id, applied)).await
+}
+
+#[tauri::command]
+async fn lsp_shutdown(id: u64) -> Result<(), String> {
+    blocking(move || {
+        if let Ok(protocol) = lsp::protocol(id) {
+            let _ = protocol.shutdown();
+        }
+        lsp::stop(id);
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
 async fn lsp_stop(id: u64) -> Result<(), String> {
     blocking(move || {
         lsp::stop(id);
@@ -1686,8 +1770,8 @@ async fn agent_cancel(
 }
 
 #[tauri::command]
-fn agent_permission_respond(turn_id: String, request_id: String, allow: bool) -> Result<(), String> {
-    agents::respond_permission(&turn_id, &request_id, allow)
+fn agent_permission_respond(turn_id: String, request_id: String, allow: bool, decision: Option<String>) -> Result<(), String> {
+    agents::respond_permission(&turn_id, &request_id, allow, decision)
 }
 
 #[tauri::command]
@@ -2148,6 +2232,16 @@ pub fn run() {
             terminal_close,
             lsp_start,
             lsp_send,
+            lsp_initialize,
+            lsp_request,
+            lsp_cancel,
+            lsp_document_open,
+            lsp_document_change,
+            lsp_document_save,
+            lsp_document_close,
+            lsp_files_changed,
+            lsp_apply_edit_reply,
+            lsp_shutdown,
             lsp_stop,
             lsp_stop_project,
             lsp_detect,

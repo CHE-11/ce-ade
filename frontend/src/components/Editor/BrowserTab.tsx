@@ -2,7 +2,7 @@ import { ArrowLeft, ArrowRight, Bug, Crosshair, ExternalLink, RotateCw, Send, X 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { browserAddress, browserLabel, consumeBrowserLocation } from "../../lib/browser-address";
 import { browserLayout, browserNavigate, browserOpen, browserOpenExternal, browserPick, browserPickCancel, browserReload, browserDevtools, releaseBrowser, retainBrowser, type BrowserBounds, type BrowserElement } from "../../lib/browser-client";
-import { useTabDrag } from "../../lib/tab-drag";
+import { useTabDragging } from "../../lib/tab-drag";
 import { messageOf } from "../../lib/tree";
 import { observeResize } from "../../lib/observe-resize";
 import { useAgents } from "../../lib/stores/agents";
@@ -61,7 +61,7 @@ function openAgentTarget() {
 }
 
 export function BrowserTab({ tab, active }: Props) {
-  const dragging = useTabDrag() !== null;
+  const dragging = useTabDragging();
   const covered = useBrowserCovered(dragging);
   const surfaceRef = useRef<HTMLDivElement>(null);
   const opened = useRef(false);

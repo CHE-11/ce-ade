@@ -62,6 +62,26 @@ export function useTabDrag() {
   return useSyncExternalStore(subscribe, getTabDrag);
 }
 
+export function useTabDragging() {
+  return useSyncExternalStore(subscribe, () => drag !== null);
+}
+
+export function useTabDraggingId() {
+  return useSyncExternalStore(subscribe, () => drag?.tabId ?? null);
+}
+
+export function useTabStripDropIndex(groupId: string) {
+  return useSyncExternalStore(subscribe, () => (drag?.tabGroupId === groupId ? drag.dropIndex : null));
+}
+
+export function useTabBodyZone(groupId: string) {
+  return useSyncExternalStore(subscribe, () => (drag?.groupId === groupId ? drag.zone : null));
+}
+
+export function useTabComposerOver(composerId: string) {
+  return useSyncExternalStore(subscribe, () => drag?.composerId === composerId);
+}
+
 function setDrag(next: TabDrag | null) {
   if (next === drag) return;
   if (

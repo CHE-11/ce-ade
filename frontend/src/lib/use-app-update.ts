@@ -4,6 +4,7 @@ import { check, type Update } from "@tauri-apps/plugin-updater";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { appRelease, appVersion } from "./git-client";
 import { messageOf } from "./tree";
+import { isOnline, subscribeOnline } from "./use-online";
 
 const settingsStore = new LazyStore("settings.json");
 
@@ -36,6 +37,7 @@ export function useAppUpdate() {
   const notesVersionRef = useRef<string | null>(null);
   const checkingRef = useRef(false);
   const installingRef = useRef(false);
+  const checkedOnlineRef = useRef(false);
 
   const closeUpdate = useCallback(() => {
     const pending = updateRef.current;
@@ -92,9 +94,20 @@ export function useAppUpdate() {
       }
       return;
     }
+    if (!isOnline()) {
+      if (manual) {
+        closeUpdate();
+        notesVersionRef.current = null;
+        setError("You're offline. Connect to the internet to check for updates.");
+        setMode("error");
+        setOpen(true);
+      }
+      return;
+    }
     if (checkingRef.current || installingRef.current) {
       return;
     }
+    checkedOnlineRef.current = true;
     checkingRef.current = true;
     setChecking(true);
     try {
@@ -133,7 +146,14 @@ export function useAppUpdate() {
   }, [closeUpdate, showRelease, showWhatsNew]);
 
   useEffect(() => {
-    void checkForUpdate(false);
+    if (isOnline()) {
+      void checkForUpdate(false);
+    }
+    return subscribeOnline((online) => {
+      if (online && !checkedOnlineRef.current) {
+        void checkForUpdate(false);
+      }
+    });
   }, [checkForUpdate]);
 
   const install = useCallback(async () => {

@@ -340,6 +340,7 @@ pub(crate) fn prepare_github_repos(account: &str) -> Result<PreparedGithubRepos,
 fn github_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(std::time::Duration::from_secs(5))
         .timeout(std::time::Duration::from_secs(30))
         .build()
         .map_err(|error| format!("Could not reach GitHub: {error}"))

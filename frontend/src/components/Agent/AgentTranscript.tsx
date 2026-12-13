@@ -1,5 +1,17 @@
 import { Brain, ChevronDown, ChevronRight, CircleCheck, CircleDashed, Clock, Film, Loader2, MessageCircle, Pencil, RotateCcw, ShieldAlert, ShieldCheck, TriangleAlert, Undo2 } from "lucide-react";
-import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  TRANSCRIPT_VIRTUAL_THRESHOLD,
+  estimateTranscriptHeight,
+  findTranscriptMatches,
+  findTranscriptRow,
+  groupTranscript,
+  transcriptOffset,
+  transcriptWindow,
+  type TranscriptGroup,
+} from "../../lib/agent-transcript-rows";
+import { observeResize } from "../../lib/observe-resize";
+import { registerTranscriptFind } from "../../lib/transcript-find";
 import type { AcpPlanEntry, AgentAttachment } from "../../../../types/agents";
 import { contextMentionToken, mentionSpans } from "../../lib/agent-mentions";
 import { cn } from "../../lib/cn";
@@ -24,6 +36,7 @@ type Props = {
   onOpenDiff: (path: string) => void;
   /** Prefix so a docked chat and an editor chat can be mounted together. */
   scope?: string;
+  visible?: boolean;
 };
 
 function formatDuration(ms: number) {
@@ -50,6 +63,14 @@ function Thought({ id, text, live }: { id: string; text: string; live: boolean }
     </div>
   );
 }
+
+const StableRow = memo(function StableRow({ id, signature, children }: { id: string; signature: string; children: ReactNode }) {
+  return (
+    <div id={id} data-row-signature={signature}>
+      {children}
+    </div>
+  );
+}, (previous, next) => previous.signature === next.signature);
 
 function Plan({ id, entries }: { id: string; entries: AcpPlanEntry[] }) {
   const done = entries.filter((entry) => entry.status === "completed").length;
@@ -79,7 +100,7 @@ function Plan({ id, entries }: { id: string; entries: AcpPlanEntry[] }) {
 }
 
 /** The conversation for one session. Follows new output while the user is scrolled to the bottom. */
-export const AgentTranscript = memo(function AgentTranscript({ session, project, logs, onRetry, onOpenDiff, scope = "" }: Props) {
+export const AgentTranscript = memo(function AgentTranscript({ session, project, logs, onRetry, onOpenDiff, scope = "", visible = true }: Props) {
   const sid = (id: string) => (scope ? `${scope}-${id}` : id);
   const permissionMode = useSettings((state) => state.agents.permissionMode);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -87,297 +108,414 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
   const scrollSession = useRef(session.key);
   const [expandedLogs, setExpandedLogs] = useState<Record<string, boolean>>({});
   const [expandedRuns, setExpandedRuns] = useState<Record<string, boolean>>({});
+  const [findOpen, setFindOpen] = useState(false);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewport, setViewport] = useState(480);
+  const [gap, setGap] = useState(8);
+  const heightsRef = useRef<Record<string, number>>({});
+  const [heightTick, setHeightTick] = useState(0);
+  const windowStartRef = useRef(0);
+  const savedScrollTopRef = useRef(0);
+  const prevVisibleRef = useRef(visible);
   const runningTurn = session.running?.turnId ?? null;
-
-  useLayoutEffect(() => {
-    const scroller = scrollRef.current;
-    if (scroller && stickRef.current) scroller.scrollTop = scroller.scrollHeight;
-  }, [session.items, runningTurn]);
 
   useEffect(() => {
     if (scrollSession.current !== session.key) {
       scrollSession.current = session.key;
       stickRef.current = true;
+      heightsRef.current = {};
+      savedScrollTopRef.current = 0;
+      setScrollTop(0);
     }
   }, [session.key]);
 
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    if (!scroller || !visible) return;
+    if (scroller.clientHeight > 0) setViewport(scroller.clientHeight);
+    return observeResize(scroller, () => {
+      if (scroller.clientHeight > 0) setViewport(scroller.clientHeight);
+    });
+  }, [session.key, visible]);
+
   const items = session.items;
   const lastThoughtIndex = items.reduce((last, item, index) => (item.kind === "thought" ? index : last), -1);
+  const rows = useMemo(() => groupTranscript(items), [items]);
+
+  useEffect(() => {
+    const root = scrollRef.current?.closest("[data-text-find]");
+    if (!root) return;
+    const update = () => setFindOpen(Boolean(root.querySelector("[data-find-bar]")));
+    update();
+    const observer = new MutationObserver(update);
+    observer.observe(root, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, [session.key]);
+
+  useEffect(() => {
+    const root = scrollRef.current?.closest<HTMLElement>("[data-text-find]");
+    if (!root) return;
+    return registerTranscriptFind(root, {
+      matchRows: (query, caseSensitive) => findTranscriptMatches(session.items, groupTranscript(session.items), query, caseSensitive),
+      revealRow: (row) => {
+        const scroller = scrollRef.current;
+        if (!scroller) return;
+        const grouped = groupTranscript(session.items);
+        const heights = grouped.map((entry) => heightsRef.current[entry.key] ?? estimateTranscriptHeight(entry, entry.kind === "run" && Boolean(expandedRuns[entry.groupKey])));
+        stickRef.current = false;
+        scroller.scrollTop = Math.max(0, transcriptOffset(heights, row, gap) - 24);
+        savedScrollTopRef.current = scroller.scrollTop;
+        setScrollTop(scroller.scrollTop);
+        const node = scroller.querySelector(`[data-transcript-row="${row}"]`);
+        if (node instanceof HTMLElement) node.scrollIntoView({ block: "nearest" });
+      },
+    });
+  }, [session.items, expandedRuns, gap]);
+
+  useEffect(() => {
+    if (!findOpen) return;
+    const root = scrollRef.current?.closest("[data-text-find]");
+    const input = root?.querySelector("[data-find-bar] input");
+    const query = input instanceof HTMLInputElement ? input.value : "";
+    if (!query) return;
+    const match = findTranscriptRow(items, rows, query, false);
+    if (match < 0) return;
+    const node = scrollRef.current?.querySelector(`[data-transcript-row="${match}"]`);
+    if (node instanceof HTMLElement) node.scrollIntoView({ block: "nearest" });
+  }, [findOpen, items, rows]);
 
   const renderItem = (item: TranscriptItem, index: number, showCompletionNote = true) => {
     const id = `agent-item-${item.id.replace(/[^\w-]/g, "_")}`;
     switch (item.kind) {
-            case "user": {
-              const mentioned = new Set(mentionSpans(item.text).map((span) => span.token));
-              const attached = item.context.filter((entry) => {
-                const token = contextMentionToken(entry);
-                return token == null || !mentioned.has(token);
-              });
-              const rewind = (mode: "edit" | "keep") => void useAgents.getState().rewindChat(item.id, mode, { agent: session.agent, session: session.name });
-              return (
-                <div id={id} key={item.id} data-chat-user={item.id} className="group relative flex max-w-[92%] flex-col gap-1 self-end">
-                  {item.media.length > 0 ? (
-                    <div id={`${id}-media`} className="flex flex-wrap justify-end gap-1">
-                      {item.media.map((file, index) => (
-                        <span id={`${id}-media-${index}`} key={`${file.path}:${index}`} className="flex items-center gap-1 rounded bg-zinc-800 px-1.5 py-0.5 text-[10.5px] text-zinc-300" title={file.path}>
-                          {file.kind === "video" ? <Film id={`${id}-media-icon-${index}`} size={11} className="shrink-0 text-sky-300" /> : null}
-                          <span id={`${id}-media-name-${index}`} className="max-w-40 truncate font-mono">
-                            {file.name}
-                          </span>
-                        </span>
-                      ))}
-                    </div>
-                  ) : null}
-                  {attached.length > 0 ? (
-                    <div id={`${id}-context`} className="flex flex-wrap justify-end gap-1">
-                      {attached.map((context) => {
-                        if (context.page) {
-                          return (
-                            <span
-                              id={`${id}-context-${context.id}`}
-                              key={context.id}
-                              className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10.5px] text-sky-300"
-                              title={`${context.page.selector}\n${context.page.url}`}
-                            >
-                              {context.page.name}
-                            </span>
-                          );
-                        }
-                        if (context.chat) {
-                          return (
-                            <span
-                              id={`${id}-context-${context.id}`}
-                              key={context.id}
-                              className="inline-flex items-center gap-1 rounded bg-zinc-800 px-1.5 py-0.5 text-[10.5px] text-sky-300"
-                              title={`${context.chat.agent} · ${context.chat.session}`}
-                            >
-                              <MessageCircle id={`${id}-context-icon-${context.id}`} size={11} className="shrink-0" />
-                              {context.chat.title.trim() || context.chat.session}
-                            </span>
-                          );
-                        }
-                        const range = context.startLine ? `:${context.startLine}${context.endLine && context.endLine !== context.startLine ? `-${context.endLine}` : ""}` : "";
-                        const path = context.folder ? `${context.path.replace(/\/+$/, "")}/` : context.path;
-                        const label = `${fileName(context.path)}${context.folder ? "/" : ""}${range}`;
-                        return context.folder ? (
-                          <span id={`${id}-context-${context.id}`} key={context.id} title={path} className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10.5px] text-sky-300">
-                            {label}
-                          </span>
-                        ) : (
-                          <button
-                            id={`${id}-context-${context.id}`}
-                            key={context.id}
-                            type="button"
-                            title={path}
-                            onClick={() => useEditor.getState().openFile(context.path, { line: context.startLine ?? undefined, column: 1, preview: true })}
-                            className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10.5px] text-sky-300 hover:bg-zinc-700"
-                          >
-                            {label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  ) : null}
-                  {item.text ? (
-                    <p
-                      id={`${id}-text`}
-                      className="rounded-lg rounded-br-sm bg-sky-600/20 px-3 py-2 whitespace-pre-wrap text-zinc-100"
-                      style={{ fontSize: "var(--chat-text-size)", lineHeight: "var(--chat-line-height)" }}
-                    >
-                      <MentionText id={`${id}-text`} text={item.text} />
-                    </p>
-                  ) : null}
-                  <div id={`${id}-actions`} className="pointer-events-none absolute top-full right-0 z-10 flex justify-end gap-1 pt-0.5 opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100">
-                    <button
-                      id={`${id}-edit`}
-                      type="button"
-                      title="Edit this message and continue from here"
-                      aria-label="Edit this message"
-                      disabled={Boolean(session.running)}
-                      onClick={() => rewind("edit")}
-                      className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-30"
-                    >
-                      <Pencil id={`${id}-edit-icon`} size={11} />
-                      <span id={`${id}-edit-label`}>Edit</span>
-                    </button>
-                    <button
-                      id={`${id}-revert`}
-                      type="button"
-                      title="Drop the reply and everything after this message"
-                      aria-label="Revert to this message"
-                      disabled={Boolean(session.running)}
-                      onClick={() => rewind("keep")}
-                      className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-30"
-                    >
-                      <Undo2 id={`${id}-revert-icon`} size={11} />
-                      <span id={`${id}-revert-label`}>Revert</span>
-                    </button>
-                  </div>
-                </div>
-              );
-            }
-            case "message":
-              {
-                const resultItem = items.find((entry) => entry.kind === "result" && entry.turnId === item.turnId);
-                const askedToAct = PERMISSION_QUESTION.test(item.text);
-                return (
-                  <div id={id} key={item.id} className="flex flex-col items-start gap-1.5">
-                    <AgentMarkdown id={`${id}-body`} source={item.text} project={project} />
-                    {askedToAct && resultItem?.kind === "result" && resultItem.result.status === "done" ? (
-                      <Button id={`${id}-allow`} size="xs" variant="primary" onClick={() => onRetry(resultItem.prompt, ALLOW_ALL_POLICY, resultItem.context, resultItem.media)}>
-                        <ShieldCheck id={`${id}-allow-icon`} size={12} />
-                        Allow and retry
-                      </Button>
-                    ) : null}
-                  </div>
-                );
-              }
-            case "thought":
-              return <Thought key={item.id} id={id} text={item.text} live={item.turnId === runningTurn && index === lastThoughtIndex && index === items.length - 1} />;
-            case "tool":
-              return <ToolCallCard key={item.id} item={item} project={project} onOpenDiff={onOpenDiff} agent={session.agent} session={session.name} />;
-            case "plan":
-              return <Plan key={item.id} id={id} entries={item.entries} />;
-            case "permission":
-              return (
-                <div id={id} key={item.id} className="flex items-center gap-1.5 text-xs text-amber-300">
-                  <ShieldAlert id={`${id}-icon`} size={13} />
-                  <span id={`${id}-text`}>{item.title} requested permission.</span>
-                </div>
-              );
-            case "result": {
-              const { result } = item;
-              const note = showCompletionNote ? completionNote(items, index) : null;
-              const ok = result.status === "done";
-              const showLogs = expandedLogs[item.id];
-              const turnLogs = logs[result.turnId] ?? [];
-              return (
-                <div id={id} key={item.id} className="flex flex-col gap-1.5">
-                  {note ? (
-                    <div id={`${id}-completion-note`} className="rounded-md border border-zinc-800 px-3 py-2 text-sm text-zinc-300">
-                      <span className="mb-1 block text-[10px] text-zinc-500">ce-ade completion note</span>
-                      <p>{note}</p>
-                    </div>
-                  ) : null}
-                  <div id={`${id}-line`} className="flex items-center gap-2 text-[11px] text-zinc-500">
-                    <span id={`${id}-rule-left`} className="h-px flex-1 bg-zinc-800" />
-                    {ok ? (
-                      <CircleCheck id={`${id}-icon`} size={11} className="text-emerald-500" />
-                    ) : result.status === "cancelled" ? (
-                      <Clock id={`${id}-icon`} size={11} />
-                    ) : (
-                      <TriangleAlert id={`${id}-icon`} size={11} className="text-amber-400" />
-                    )}
-                    <span id={`${id}-label`}>
-                      {TURN_LABELS[result.status]}
-                      {result.stopReason && result.stopReason !== "end_turn" ? ` · ${result.stopReason}` : ""} · {formatDuration(item.durationMs)}
+      case "user": {
+        const mentioned = new Set(mentionSpans(item.text).map((span) => span.token));
+        const attached = item.context.filter((entry) => {
+          const token = contextMentionToken(entry);
+          return token == null || !mentioned.has(token);
+        });
+        const rewind = (mode: "edit" | "keep") => void useAgents.getState().rewindChat(item.id, mode, { agent: session.agent, session: session.name });
+        return (
+          <div id={id} key={item.id} data-chat-user={item.id} className="group relative flex max-w-[92%] flex-col gap-1 self-end">
+            {item.media.length > 0 ? (
+              <div id={`${id}-media`} className="flex flex-wrap justify-end gap-1">
+                {item.media.map((file, mediaIndex) => (
+                  <span id={`${id}-media-${mediaIndex}`} key={`${file.path}:${mediaIndex}`} className="flex items-center gap-1 rounded bg-zinc-800 px-1.5 py-0.5 text-[10.5px] text-zinc-300" title={file.path}>
+                    {file.kind === "video" ? <Film id={`${id}-media-icon-${mediaIndex}`} size={11} className="shrink-0 text-sky-300" /> : null}
+                    <span id={`${id}-media-name-${mediaIndex}`} className="max-w-40 truncate font-mono">
+                      {file.name}
                     </span>
-                    <span id={`${id}-rule-right`} className="h-px flex-1 bg-zinc-800" />
-                  </div>
-                  {!ok && result.status !== "cancelled" ? (
-                    <div id={`${id}-error`} className="rounded-md border border-amber-500/30 bg-amber-500/5 px-2.5 py-2 text-xs text-amber-100">
-                      <p id={`${id}-message`} className="whitespace-pre-wrap">
-                        {result.message ?? "The agent stopped with an error."}
-                      </p>
-                      <div id={`${id}-actions`} className="mt-2 flex flex-wrap gap-1.5">
-                        {result.status === "permissionDenied" && permissionMode !== "read-project-strict" ? (
-                          <Button id={`${id}-allow`} size="xs" variant="primary" onClick={() => onRetry(item.prompt, ALLOW_ALL_POLICY, item.context, item.media)}>
-                            <ShieldCheck id={`${id}-allow-icon`} size={12} />
-                            Allow and retry
-                          </Button>
-                        ) : null}
-                        <Button id={`${id}-retry`} size="xs" onClick={() => onRetry(item.prompt, null, item.context, item.media)}>
-                          <RotateCcw id={`${id}-retry-icon`} size={12} />
-                          Retry
-                        </Button>
-                        {result.stderr || turnLogs.length > 0 ? (
-                          <Button id={`${id}-logs`} size="xs" variant="ghost" onClick={() => setExpandedLogs((current) => ({ ...current, [item.id]: !current[item.id] }))}>
-                            {showLogs ? "Hide details" : "Show details"}
-                          </Button>
-                        ) : null}
-                      </div>
-                      {showLogs ? (
-                        <pre id={`${id}-stderr`} className="mt-2 max-h-48 overflow-auto rounded bg-zinc-950 px-2 py-1.5 font-mono text-[10.5px] whitespace-pre-wrap text-zinc-400">
-                          {[result.argv.length > 0 ? `$ ${result.argv.join(" ")}` : "", result.stderr, ...turnLogs.map((log) => `[${log.stream}] ${log.line}`)]
-                            .filter(Boolean)
-                            .join("\n")}
-                        </pre>
-                      ) : null}
-                    </div>
+                  </span>
+                ))}
+              </div>
+            ) : null}
+            {attached.length > 0 ? (
+              <div id={`${id}-context`} className="flex flex-wrap justify-end gap-1">
+                {attached.map((context) => {
+                  if (context.page) {
+                    return (
+                      <span
+                        id={`${id}-context-${context.id}`}
+                        key={context.id}
+                        className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10.5px] text-sky-300"
+                        title={`${context.page.selector}\n${context.page.url}`}
+                      >
+                        {context.page.name}
+                      </span>
+                    );
+                  }
+                  if (context.chat) {
+                    return (
+                      <span
+                        id={`${id}-context-${context.id}`}
+                        key={context.id}
+                        className="inline-flex items-center gap-1 rounded bg-zinc-800 px-1.5 py-0.5 text-[10.5px] text-sky-300"
+                        title={`${context.chat.agent} · ${context.chat.session}`}
+                      >
+                        <MessageCircle id={`${id}-context-icon-${context.id}`} size={11} className="shrink-0" />
+                        {context.chat.title.trim() || context.chat.session}
+                      </span>
+                    );
+                  }
+                  const range = context.startLine ? `:${context.startLine}${context.endLine && context.endLine !== context.startLine ? `-${context.endLine}` : ""}` : "";
+                  const path = context.folder ? `${context.path.replace(/\/+$/, "")}/` : context.path;
+                  const label = `${fileName(context.path)}${context.folder ? "/" : ""}${range}`;
+                  return context.folder ? (
+                    <span id={`${id}-context-${context.id}`} key={context.id} title={path} className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10.5px] text-sky-300">
+                      {label}
+                    </span>
+                  ) : (
+                    <button
+                      id={`${id}-context-${context.id}`}
+                      key={context.id}
+                      type="button"
+                      title={path}
+                      onClick={() => useEditor.getState().openFile(context.path, { line: context.startLine ?? undefined, column: 1, preview: true })}
+                      className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10.5px] text-sky-300 hover:bg-zinc-700"
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
+            {item.text ? (
+              <p
+                id={`${id}-text`}
+                className="rounded-lg rounded-br-sm bg-sky-600/20 px-3 py-2 whitespace-pre-wrap text-zinc-100"
+                style={{ fontSize: "var(--chat-text-size)", lineHeight: "var(--chat-line-height)" }}
+              >
+                <MentionText id={`${id}-text`} text={item.text} />
+              </p>
+            ) : null}
+            <div id={`${id}-actions`} className="pointer-events-none absolute top-full right-0 z-10 flex justify-end gap-1 pt-0.5 opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100">
+              <button
+                id={`${id}-edit`}
+                type="button"
+                title="Edit this message and continue from here"
+                aria-label="Edit this message"
+                disabled={Boolean(session.running)}
+                onClick={() => rewind("edit")}
+                className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-30"
+              >
+                <Pencil id={`${id}-edit-icon`} size={11} />
+                <span id={`${id}-edit-label`}>Edit</span>
+              </button>
+              <button
+                id={`${id}-revert`}
+                type="button"
+                title="Drop the reply and everything after this message"
+                aria-label="Revert to this message"
+                disabled={Boolean(session.running)}
+                onClick={() => rewind("keep")}
+                className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-30"
+              >
+                <Undo2 id={`${id}-revert-icon`} size={11} />
+                <span id={`${id}-revert-label`}>Revert</span>
+              </button>
+            </div>
+          </div>
+        );
+      }
+      case "message": {
+        const resultItem = items.find((entry) => entry.kind === "result" && entry.turnId === item.turnId);
+        const askedToAct = PERMISSION_QUESTION.test(item.text);
+        return (
+          <div id={id} key={item.id} className="flex flex-col items-start gap-1.5">
+            <AgentMarkdown id={`${id}-body`} source={item.text} project={project} />
+            {askedToAct && resultItem?.kind === "result" && resultItem.result.status === "done" ? (
+              <Button id={`${id}-allow`} size="xs" variant="primary" onClick={() => onRetry(resultItem.prompt, ALLOW_ALL_POLICY, resultItem.context, resultItem.media)}>
+                <ShieldCheck id={`${id}-allow-icon`} size={12} />
+                Allow and retry
+              </Button>
+            ) : null}
+          </div>
+        );
+      }
+      case "thought":
+        return <Thought key={item.id} id={id} text={item.text} live={item.turnId === runningTurn && index === lastThoughtIndex && index === items.length - 1} />;
+      case "tool":
+        return <ToolCallCard key={item.id} item={item} project={project} onOpenDiff={onOpenDiff} agent={session.agent} session={session.name} />;
+      case "plan":
+        return <Plan key={item.id} id={id} entries={item.entries} />;
+      case "permission":
+        return (
+          <div id={id} key={item.id} className="flex items-center gap-1.5 text-xs text-amber-300">
+            <ShieldAlert id={`${id}-icon`} size={13} />
+            <span id={`${id}-text`}>{item.title} requested permission.</span>
+          </div>
+        );
+      case "result": {
+        const { result } = item;
+        const note = showCompletionNote ? completionNote(items, index) : null;
+        const ok = result.status === "done";
+        const showLogs = expandedLogs[item.id];
+        const turnLogs = logs[result.turnId] ?? [];
+        return (
+          <div id={id} key={item.id} className="flex flex-col gap-1.5">
+            {note ? (
+              <div id={`${id}-completion-note`} className="rounded-md border border-zinc-800 px-3 py-2 text-sm text-zinc-300">
+                <span className="mb-1 block text-[10px] text-zinc-500">ce-ade completion note</span>
+                <p>{note}</p>
+              </div>
+            ) : null}
+            <div id={`${id}-line`} className="flex items-center gap-2 text-[11px] text-zinc-500">
+              <span id={`${id}-rule-left`} className="h-px flex-1 bg-zinc-800" />
+              {ok ? (
+                <CircleCheck id={`${id}-icon`} size={11} className="text-emerald-500" />
+              ) : result.status === "cancelled" ? (
+                <Clock id={`${id}-icon`} size={11} />
+              ) : (
+                <TriangleAlert id={`${id}-icon`} size={11} className="text-amber-400" />
+              )}
+              <span id={`${id}-label`}>
+                {TURN_LABELS[result.status]}
+                {result.stopReason && result.stopReason !== "end_turn" ? ` · ${result.stopReason}` : ""} · {formatDuration(item.durationMs)}
+              </span>
+              <span id={`${id}-rule-right`} className="h-px flex-1 bg-zinc-800" />
+            </div>
+            {!ok && result.status !== "cancelled" ? (
+              <div id={`${id}-error`} className="rounded-md border border-amber-500/30 bg-amber-500/5 px-2.5 py-2 text-xs text-amber-100">
+                <p id={`${id}-message`} className="whitespace-pre-wrap">
+                  {result.message ?? "The agent stopped with an error."}
+                </p>
+                <div id={`${id}-actions`} className="mt-2 flex flex-wrap gap-1.5">
+                  {result.status === "permissionDenied" && permissionMode !== "read-project-strict" ? (
+                    <Button id={`${id}-allow`} size="xs" variant="primary" onClick={() => onRetry(item.prompt, ALLOW_ALL_POLICY, item.context, item.media)}>
+                      <ShieldCheck id={`${id}-allow-icon`} size={12} />
+                      Allow and retry
+                    </Button>
+                  ) : null}
+                  <Button id={`${id}-retry`} size="xs" onClick={() => onRetry(item.prompt, null, item.context, item.media)}>
+                    <RotateCcw id={`${id}-retry-icon`} size={12} />
+                    Retry
+                  </Button>
+                  {result.stderr || turnLogs.length > 0 ? (
+                    <Button id={`${id}-logs`} size="xs" variant="ghost" onClick={() => setExpandedLogs((current) => ({ ...current, [item.id]: !current[item.id] }))}>
+                      {showLogs ? "Hide details" : "Show details"}
+                    </Button>
                   ) : null}
                 </div>
-              );
-            }
-          }
+                {showLogs ? (
+                  <pre id={`${id}-stderr`} className="mt-2 max-h-48 overflow-auto rounded bg-zinc-950 px-2 py-1.5 font-mono text-[10.5px] whitespace-pre-wrap text-zinc-400">
+                    {[result.argv.length > 0 ? `$ ${result.argv.join(" ")}` : "", result.stderr, ...turnLogs.map((log) => `[${log.stream}] ${log.line}`)]
+                      .filter(Boolean)
+                      .join("\n")}
+                  </pre>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        );
+      }
+    }
   };
 
-  const renderedItems = [];
-  for (let index = 0; index < items.length; index += 1) {
-    const item = items[index];
-    if (item.kind !== "user") {
-      renderedItems.push(renderItem(item, index));
-      continue;
-    }
-    renderedItems.push(renderItem(item, index));
-    let endIndex = index + 1;
-    while (endIndex < items.length && items[endIndex].kind !== "user" && items[endIndex].turnId === item.turnId) endIndex += 1;
-    const lastIndex = endIndex - 1;
-    const result = items[lastIndex];
-    if (lastIndex <= index || (result.kind !== "result" && item.turnId !== "history")) continue;
-    const hasResult = result.kind === "result";
-
-    let summaryIndex = hasResult ? lastIndex - 1 : lastIndex;
-    while (summaryIndex > index) {
-      const candidate = items[summaryIndex];
-      if (candidate.kind === "message" && candidate.text.trim()) break;
-      summaryIndex -= 1;
-    }
-    const hasSummary = summaryIndex > index && items[summaryIndex].kind === "message";
-    const detailCount = lastIndex - index - (hasResult ? 1 : 0) - (hasSummary ? 1 : 0);
-    const groupKey = hasResult ? `run-${result.id}` : `run-${item.id}`;
-    const open = Boolean(expandedRuns[groupKey]);
-    const runId = sid(`agent-run-${groupKey.replace(/[^\w-]/g, "_")}`);
-    renderedItems.push(
-      <div id={runId} key={groupKey} className="flex flex-col gap-2 rounded-lg border border-zinc-800 bg-zinc-900/30 px-3 py-2.5">
+  const renderRow = (row: TranscriptGroup) => {
+    if (row.kind === "item") return renderItem(row.item, row.index, row.showCompletionNote);
+    const result = items[row.lastIndex];
+    const open = Boolean(expandedRuns[row.groupKey]);
+    const runId = sid(`agent-run-${row.groupKey.replace(/[^\w-]/g, "_")}`);
+    return (
+      <div id={runId} className="flex flex-col gap-2 rounded-lg border border-zinc-800 bg-zinc-900/30 px-3 py-2.5">
         <div id={`${runId}-summary`} className="flex flex-col gap-1.5">
           <span id={`${runId}-heading`} className="text-[10px] font-medium tracking-wide text-zinc-500 uppercase">Run summary</span>
-          {hasSummary ? renderItem(items[summaryIndex], summaryIndex) : (
+          {row.hasSummary ? renderItem(items[row.summaryIndex], row.summaryIndex) : (
             <p id={`${runId}-fallback`} className="text-sm text-zinc-300">
-              {hasResult && result.result.status === "cancelled"
+              {row.hasResult && result?.kind === "result" && result.result.status === "cancelled"
                 ? "This run was cancelled. Some work may be incomplete."
-                : hasResult && result.result.status !== "done"
+                : row.hasResult && result?.kind === "result" && result.result.status !== "done"
                   ? result.result.message ?? `This run ${TURN_LABELS[result.result.status].toLowerCase()}.`
-                  : detailCount > 0
+                  : row.detailCount > 0
                     ? "This run ended without a final summary. Expand actions to review what happened."
                     : "This run ended without a final summary."}
             </p>
           )}
-          {hasResult ? renderItem(result, lastIndex, false) : null}
+          {row.hasResult && result ? renderItem(result, row.lastIndex, false) : null}
         </div>
-        {detailCount > 0 ? (
+        {row.detailCount > 0 ? (
           <>
             <button
               id={`${runId}-toggle`}
               type="button"
               aria-expanded={open}
               aria-controls={`${runId}-details`}
-              onClick={() => setExpandedRuns((current) => ({ ...current, [groupKey]: !current[groupKey] }))}
+              onClick={() => setExpandedRuns((current) => ({ ...current, [row.groupKey]: !current[row.groupKey] }))}
               className="flex items-center gap-1.5 self-start text-xs text-zinc-400 hover:text-zinc-200"
             >
               {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-              {open ? "Hide" : "Show"} actions ({detailCount})
+              {open ? "Hide" : "Show"} actions ({row.detailCount})
             </button>
             {open ? (
               <div id={`${runId}-details`} className="flex flex-col gap-2 border-t border-zinc-800 pt-2">
-                {items.slice(index + 1, hasResult ? lastIndex : endIndex).map((entry, offset) => index + 1 + offset === summaryIndex ? null : renderItem(entry, index + 1 + offset))}
+                {items.slice(row.userIndex + 1, row.hasResult ? row.lastIndex : row.endIndex).map((entry, offset) => row.userIndex + 1 + offset === row.summaryIndex ? null : renderItem(entry, row.userIndex + 1 + offset))}
               </div>
             ) : null}
           </>
         ) : null}
-      </div>,
+      </div>
     );
-    index = lastIndex;
-  }
+  };
+
+  const virtual = !findOpen && rows.length > TRANSCRIPT_VIRTUAL_THRESHOLD;
+  const heights = rows.map((row) => heightsRef.current[row.key] ?? estimateTranscriptHeight(row, row.kind === "run" && Boolean(expandedRuns[row.groupKey])));
+  const windowRange = virtual ? transcriptWindow(heights, scrollTop, viewport, undefined, gap) : { start: 0, end: rows.length, padTop: 0, padBottom: 0 };
+  windowStartRef.current = windowRange.start;
+  const rowSignature = (row: TranscriptGroup) => {
+    if (row.kind === "item") {
+      const item = row.item;
+      if (item.kind === "message" || item.kind === "thought" || item.kind === "user") {
+        return `${item.id}:${item.kind}:${item.text}:${session.running ? 1 : 0}:${runningTurn}:${lastThoughtIndex}:${project ?? ""}`;
+      }
+      if (item.kind === "result") {
+        return `${item.id}:result:${expandedLogs[item.id] ? 1 : 0}:${logs[item.result.turnId]?.length ?? 0}:${permissionMode}:${item.result.status}:${item.durationMs}`;
+      }
+      if (item.kind === "tool") {
+        const content = item.content.map((part) => `${part.type}:${part.path ?? ""}:${part.newText?.length ?? 0}:${part.oldText?.length ?? 0}:${part.content?.text?.length ?? 0}`).join(",");
+        return `${item.id}:tool:${item.status}:${item.title}:${content}:${item.locations.length}:${project ?? ""}`;
+      }
+      if (item.kind === "plan") return `${item.id}:plan:${item.entries.map((entry) => `${entry.status}:${entry.content}`).join("|")}`;
+      if (item.kind === "permission") return `${item.id}:permission:${item.title}`;
+      return row.key;
+    }
+    const open = Boolean(expandedRuns[row.groupKey]);
+    const summary = items[row.summaryIndex];
+    const details = open
+      ? items.slice(row.userIndex, row.endIndex).map((item) => {
+          if (item.kind === "message" || item.kind === "thought" || item.kind === "user") return `${item.id}:${item.text}`;
+          if (item.kind === "tool") return `${item.id}:${item.status}:${item.title}:${item.content.length}`;
+          if (item.kind === "result") return `${item.id}:${item.result.status}:${expandedLogs[item.id] ? 1 : 0}`;
+          return row.key;
+        }).join("|")
+      : "";
+    return `${row.key}:${open ? 1 : 0}:${row.detailCount}:${summary?.kind === "message" ? summary.text : ""}:${details}:${session.running ? 1 : 0}`;
+  };
+  const renderedItems = rows.slice(windowRange.start, windowRange.end).map((row, offset) => {
+    const index = windowRange.start + offset;
+    const rowId = sid(`agent-transcript-row-${row.key.replace(/[^\w-]/g, "_")}`);
+    return (
+      <div id={`${rowId}-slot`} key={row.key} data-transcript-row={index}>
+        <StableRow id={rowId} signature={rowSignature(row)}>
+          {renderRow(row)}
+        </StableRow>
+      </div>
+    );
+  });
+
+  useLayoutEffect(() => {
+    const becameVisible = !prevVisibleRef.current && visible;
+    prevVisibleRef.current = visible;
+    const scroller = scrollRef.current;
+    if (!scroller || !visible || scroller.clientHeight <= 0) return;
+    const list = scroller.querySelector<HTMLElement>(`#${CSS.escape(sid("agent-transcript-items"))}`);
+    if (list) {
+      const nextGap = Number.parseFloat(getComputedStyle(list).rowGap || getComputedStyle(list).gap) || 0;
+      if (Math.abs(nextGap - gap) > 0.5) setGap(nextGap);
+    }
+    let changed = false;
+    let aboveDelta = 0;
+    scroller.querySelectorAll<HTMLElement>("[data-transcript-row]").forEach((node) => {
+      const index = Number(node.dataset.transcriptRow);
+      const row = rows[index];
+      if (!row) return;
+      const height = node.getBoundingClientRect().height;
+      const previous = heightsRef.current[row.key];
+      if (height > 0 && Math.abs((previous ?? 0) - height) > 1) {
+        if (previous != null && index < windowStartRef.current) aboveDelta += height - previous;
+        heightsRef.current[row.key] = height;
+        changed = true;
+      }
+    });
+    if (becameVisible) {
+      scroller.scrollTop = stickRef.current ? scroller.scrollHeight : savedScrollTopRef.current;
+    } else {
+      if (aboveDelta && !stickRef.current) scroller.scrollTop += aboveDelta;
+      if (stickRef.current) scroller.scrollTop = scroller.scrollHeight;
+    }
+    savedScrollTopRef.current = scroller.scrollTop;
+    if (virtual) setScrollTop(scroller.scrollTop);
+    if (scroller.clientHeight > 0) setViewport(scroller.clientHeight);
+    if (changed) setHeightTick((tick) => tick + 1);
+  }, [visible, session.items, runningTurn, heightTick, expandedRuns, expandedLogs, virtual, rows, gap, session.key]);
 
   return (
     <div
@@ -385,7 +523,11 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
       ref={scrollRef}
       onScroll={(event) => {
         const target = event.currentTarget;
+        if (!visible || target.clientHeight <= 0) return;
+        savedScrollTopRef.current = target.scrollTop;
         stickRef.current = target.scrollHeight - target.scrollTop - target.clientHeight < 40;
+        setScrollTop(target.scrollTop);
+        setViewport(target.clientHeight);
       }}
       className="min-h-0 flex-1 overflow-y-auto px-3 py-3"
     >
@@ -399,7 +541,11 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
           </p>
         </div>
       ) : null}
-      <div id={sid("agent-transcript-items")} className="flex flex-col" style={{ gap: "var(--chat-message-gap)" }}>
+      <div
+        id={sid("agent-transcript-items")}
+        className="flex flex-col"
+        style={{ gap: "var(--chat-message-gap)", paddingTop: windowRange.padTop, paddingBottom: windowRange.padBottom }}
+      >
         {renderedItems}
         {session.running ? (
           <div id={sid("agent-working")} className="flex items-center gap-2 text-xs text-violet-300">

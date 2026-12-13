@@ -1,7 +1,9 @@
 import { History, MessageSquarePlus } from "lucide-react";
 import { useEffect } from "react";
-import { useAiChat } from "@/lib/stores/ai-chat";
+import { chosenAiChatModel, hiddenAiChatModels, shownAiChatModels } from "@/lib/ai-chat-models";
+import { isLocalAiChat, useAiChat } from "@/lib/stores/ai-chat";
 import { useSettings } from "@/lib/stores/settings";
+import { useOnline } from "@/lib/use-online";
 import { AiChatComposer } from "./AiChatComposer";
 import { AiChatHistory } from "./AiChatHistory";
 import { AiChatTranscript } from "./AiChatTranscript";
@@ -25,7 +27,11 @@ export function AiChatPanel({ project, visible, instance, onOpenSettings }: Prop
   const chooseModel = useAiChat((state) => state.chooseModel);
   const refresh = useAiChat((state) => state.refresh);
   const settings = useSettings((state) => state.aiChat);
-  const model = settings.models[settings.provider] || models[0]?.id || "";
+  const online = useOnline();
+  const offlineBlocked = !online && !isLocalAiChat(settings);
+  const hidden = hiddenAiChatModels(settings);
+  const shownModels = shownAiChatModels(models, hidden);
+  const model = chosenAiChatModel(models, hidden, settings.models[settings.provider] || "");
   const configured = status?.keys.find((item) => item.provider === settings.provider)?.configured === true;
 
   useEffect(() => {
@@ -41,7 +47,7 @@ export function AiChatPanel({ project, visible, instance, onOpenSettings }: Prop
     <section id={sid("ai-chat-panel")} className="flex min-h-0 min-w-0 flex-1 flex-col" data-text-find="">
       <div id={sid("ai-chat-header")} className="flex h-8 shrink-0 items-center gap-1 px-3">
         <span id={sid("ai-chat-title")} className="min-w-0 flex-1 truncate text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">AI Chat</span>
-        {models.length > 0 ? (
+        {shownModels.length > 0 ? (
           <select
             id={sid("ai-chat-model")}
             value={model}
@@ -49,11 +55,15 @@ export function AiChatPanel({ project, visible, instance, onOpenSettings }: Prop
             className="max-w-36 truncate rounded border border-zinc-800 bg-zinc-950 px-1 py-0.5 text-[11px] text-zinc-300"
             title="Model"
           >
-            {model && !models.some((item) => item.id === model) ? <option id={sid("ai-chat-model-saved")} value={model}>{model}</option> : null}
-            {models.map((item) => (
+            {model && !shownModels.some((item) => item.id === model) ? <option id={sid("ai-chat-model-saved")} value={model}>{model}</option> : null}
+            {shownModels.map((item) => (
               <option id={sid(`ai-chat-model-${item.id}`)} key={item.id} value={item.id}>{item.name || item.id}</option>
             ))}
           </select>
+        ) : models.length > 0 ? (
+          <span id={sid("ai-chat-model-none")} className="max-w-36 truncate text-[11px] text-zinc-500" title="No models are selected in AI Chat settings">
+            No models shown
+          </span>
         ) : (
           <input
             id={sid("ai-chat-model")}
@@ -86,7 +96,12 @@ export function AiChatPanel({ project, visible, instance, onOpenSettings }: Prop
           {historyOpen ? <AiChatHistory sid={sid} /> : null}
           <div id={sid("ai-chat-main")} className="flex min-h-0 min-w-0 flex-1 flex-col">
             <AiChatTranscript sid={sid} project={project} />
-            <AiChatComposer sid={sid} project={project} disabled={!configured} />
+            {offlineBlocked ? (
+              <p id={sid("ai-chat-offline")} role="status" className="mx-2 mb-1.5 rounded border border-amber-900/80 bg-amber-950/50 px-2.5 py-1.5 text-xs text-amber-200">
+                Offline — past conversations stay readable. Connect to the internet (or use local LiteLLM) to send messages.
+              </p>
+            ) : null}
+            <AiChatComposer sid={sid} project={project} disabled={!configured || offlineBlocked} />
           </div>
         </div>
       )}

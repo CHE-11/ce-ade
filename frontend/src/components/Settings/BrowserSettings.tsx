@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { cn } from "@/lib/cn";
 import type { LinkTarget } from "../../../../types/git";
 
@@ -21,7 +22,7 @@ type BrowserSettingsProps = {
   onChange: (value: LinkTarget) => void;
 };
 
-export function BrowserSettings({ busy, value, error, onChange }: BrowserSettingsProps) {
+export const BrowserSettings = memo(function BrowserSettings({ busy, value, error, onChange }: BrowserSettingsProps) {
   return (
     <form
       id="settings-panel-browser"
@@ -80,4 +81,4 @@ export function BrowserSettings({ busy, value, error, onChange }: BrowserSetting
       ) : null}
     </form>
   );
-}
+});

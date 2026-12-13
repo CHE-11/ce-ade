@@ -186,6 +186,8 @@ enum RunningChild {
 struct PendingPermission {
     request_id: String,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    project: String,
+    rule: crate::app_settings::PermissionRule,
 }
 
 fn pending_permissions() -> &'static Mutex<HashMap<String, PendingPermission>> {
@@ -193,11 +195,16 @@ fn pending_permissions() -> &'static Mutex<HashMap<String, PendingPermission>> {
     PENDING.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-pub fn respond_permission(turn_id: &str, request_id: &str, allow: bool) -> Result<(), String> {
+pub fn respond_permission(turn_id: &str, request_id: &str, allow: bool, decision: Option<String>) -> Result<(), String> {
+    let decision = decision.unwrap_or_else(|| if allow { "once".into() } else { "deny".into() });
+    let allow = matches!(decision.as_str(), "once" | "alwaysProject" | "alwaysAny") || (decision != "deny" && decision != "never" && allow);
     let mut pending = pending_permissions().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let request = pending.get(turn_id).ok_or("That permission request is no longer active.")?;
     if request.request_id != request_id {
         return Err("That permission request is no longer active.".into());
+    }
+    if matches!(decision.as_str(), "alwaysProject" | "alwaysAny" | "never") {
+        crate::agent_permissions::remember(emitter(), &request.project, &request.rule, &decision)?;
     }
     let request = pending.remove(turn_id).expect("checked pending request");
     let mut writer = request.writer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -2508,7 +2515,7 @@ fn merge_always_ask(base: Option<&str>, patterns: &[String], action: &str) -> Re
 fn mode_base_policy(mode: &str) -> Option<&'static str> {
     match mode {
         "read-project-strict" | "deny-all" => Some(
-            r#"{"autoApprove":["read","search"],"autoDeny":["ce-ade-computer","launch_program","mouse_click","mouse_drag","mouse_move","mouse_scroll","keyboard_type","keyboard_press","focus_window"],"defaultAction":"deny"}"#,
+            r#"{"autoApprove":["read","search"],"autoDeny":["ce-ade-computer","launch_program","mouse_click","mouse_drag","mouse_move","mouse_scroll","keyboard_type","keyboard_press","focus_window"],"escalate":["execute","bash","shell"],"defaultAction":"deny"}"#,
         ),
         "edit-project-ask" | "read-anywhere-edit-project" => {
             Some(r#"{"autoApprove":["read","search","edit","write"],"defaultAction":"escalate"}"#)
@@ -2543,6 +2550,10 @@ fn permission_args(request: &PromptRequest) -> Result<(Vec<String>, Option<PathB
         let action = if matches!(request.permission_mode.as_str(), "read-project-strict" | "deny-all") { "autoDeny" } else { "escalate" };
         Some(merge_always_ask(base.as_deref(), &patterns, action)?)
     };
+    let policy = match policy {
+        Some(policy) if overridden.is_none() => Some(inspect_strict_commands(&request.permission_mode, policy)?),
+        other => other,
+    };
     if let Some(policy) = policy {
         serde_json::from_str::<Map<String, Value>>(&policy)
             .map_err(|error| format!("The permission policy is not a JSON object: {error}"))?;
@@ -2568,6 +2579,40 @@ fn permission_args(request: &PromptRequest) -> Result<(Vec<String>, Option<PathB
         return Ok((args, Some(path)));
     }
     Ok((vec![mode_flag(&request.permission_mode).to_string()], None))
+}
+
+/// Lets strict mode inspect shell commands so read-only git can be approved without asking.
+fn inspect_strict_commands(mode: &str, policy: String) -> Result<String, String> {
+    if !matches!(mode, "read-project-strict" | "deny-all") {
+        return Ok(policy);
+    }
+    let mut value: Map<String, Value> = serde_json::from_str(&policy)
+        .map_err(|error| format!("The permission policy is not a JSON object: {error}"))?;
+    let mut escalate = match value.remove("escalate") {
+        Some(Value::Array(items)) => items,
+        Some(other) => {
+            value.insert("escalate".into(), other);
+            return Err("The permission policy escalate list is not an array.".into());
+        }
+        None => Vec::new(),
+    };
+    let mut seen: HashSet<String> = escalate
+        .iter()
+        .filter_map(|item| item.as_str().map(|text| text.trim().to_ascii_lowercase()))
+        .collect();
+    for token in ["execute", "bash", "shell"] {
+        if seen.insert(token.to_string()) {
+            escalate.push(Value::String(token.to_string()));
+        }
+    }
+    if let Some(Value::Array(items)) = value.get_mut("autoDeny") {
+        items.retain(|item| match item.as_str() {
+            Some(text) => !matches!(text.trim().to_ascii_lowercase().as_str(), "execute" | "bash" | "shell"),
+            None => true,
+        });
+    }
+    value.insert("escalate".into(), Value::Array(escalate));
+    serde_json::to_string(&value).map_err(|error| format!("Could not write the permission policy: {error}"))
 }
 
 fn mode_flag(mode: &str) -> &'static str {
@@ -3356,8 +3401,10 @@ fn run_turn(
 
     let interactive = !quiet
         && request.policy_override.is_none()
-        && (matches!(request.permission_mode.as_str(), "read-project-ask" | "edit-project-ask" | "read-anywhere-edit-project" | "policy")
-            || !request.always_ask.is_empty());
+        && (matches!(
+            request.permission_mode.as_str(),
+            "read-project-ask" | "edit-project-ask" | "read-anywhere-edit-project" | "policy" | "read-project-strict" | "deny-all"
+        ) || !request.always_ask.is_empty());
     if interactive {
         return run_interactive_turn(app, request, runner, args, policy_file, argv);
     }
@@ -3869,16 +3916,39 @@ fn run_interactive_turn(
                     PtyPiece::PermissionPrompt => {
                         let request_id = format!("permission-{}", MEDIA_SEQ.fetch_add(1, Ordering::Relaxed));
                         let tool_call = last_permission.as_ref().and_then(|message| message.pointer("/params/toolCall")).cloned();
-                        pending_permissions().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(
-                            request.turn_id.clone(),
-                            PendingPermission { request_id: request_id.clone(), writer: writer.clone() },
-                        );
-                        let _ = app.emit("agent-permission-request", json!({
-                            "turnId": request.turn_id,
-                            "requestId": request_id,
-                            "toolCall": tool_call,
-                            "prompt": permission_preview.trim(),
-                        }));
+                        let preview = permission_preview.trim().to_string();
+                        match crate::agent_permissions::auto_decision(Some(app), &request.project, tool_call.as_ref(), &preview) {
+                            decision @ (crate::agent_permissions::AutoDecision::Allow | crate::agent_permissions::AutoDecision::Deny) => {
+                                let allow = decision == crate::agent_permissions::AutoDecision::Allow;
+                                let mut sink = writer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                                let _ = sink.write_all(if allow { b"y\r" } else { b"n\r" });
+                                let _ = sink.flush();
+                            }
+                            crate::agent_permissions::AutoDecision::Ask => {
+                                if matches!(request.permission_mode.as_str(), "read-project-strict" | "deny-all") {
+                                    let mut sink = writer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                                    let _ = sink.write_all(b"n\r");
+                                    let _ = sink.flush();
+                                } else {
+                                    let rule = crate::agent_permissions::rule_for(tool_call.as_ref(), &preview);
+                                    pending_permissions().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(
+                                        request.turn_id.clone(),
+                                        PendingPermission {
+                                            request_id: request_id.clone(),
+                                            writer: writer.clone(),
+                                            project: request.project.clone(),
+                                            rule,
+                                        },
+                                    );
+                                    let _ = app.emit("agent-permission-request", json!({
+                                        "turnId": request.turn_id,
+                                        "requestId": request_id,
+                                        "toolCall": tool_call,
+                                        "prompt": preview,
+                                    }));
+                                }
+                            }
+                        }
                         permission_preview.clear();
                         *last_permission = None;
                     }
@@ -5135,6 +5205,7 @@ mod tests {
         let file = file.unwrap();
         let policy: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
         assert_eq!(policy["defaultAction"], "deny");
+        assert_eq!(policy["escalate"], json!(["execute", "bash", "shell"]));
         assert!(perm.iter().any(|arg| arg == "--approve-reads"));
         let _ = std::fs::remove_file(file);
 

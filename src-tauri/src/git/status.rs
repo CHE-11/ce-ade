@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use super::command::{dir_name, git};
+use super::command::{dir_name, git, git_with_timeout};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -221,7 +221,12 @@ pub fn fetch_origin(path: &Path) -> Result<(), String> {
     if origin_url_from_disk(path).is_none() {
         return Ok(());
     }
-    git(path, &["fetch", "--quiet", "origin"]).map(|_| ())
+    git_with_timeout(
+        path,
+        &["fetch", "--quiet", "origin"],
+        std::time::Duration::from_secs(12),
+    )
+    .map(|_| ())
 }
 
 pub fn refresh_status(path: &Path) -> RepoStatus {

@@ -1,19 +1,69 @@
 import type { Project } from "../../../types/git";
 import { beginInteraction } from "./interaction-metrics";
 import { confirmLeaveProject } from "./editor-actions";
-import { switchDocumentsProject } from "./monaco/documents";
+import { runWhenIdle } from "./input-gate";
+import { cachedDocsForProject, documentsChangedOnDisk, switchDocumentsProject } from "./monaco/documents";
 import { sameProject } from "./paths";
 import { useAgents } from "./stores/agents";
-import { tabIdentity, useEditor, type Tab } from "./stores/editor";
+import { dirtyPaths, tabIdentity, useEditor, type Tab } from "./stores/editor";
 import { ALL_PROJECTS_ID, useProjects } from "./stores/projects";
 
 type FileTarget = { preview?: boolean; group?: string; line?: number; column?: number; endColumn?: number };
 
-/** Points the editor and agent stores at `path` before a tab opens, so a later project effect does not restore something else. */
-function bindProject(path: string) {
+let switchSequence = 0;
+
+/** Points the editor and agent stores at `path`, immediately hydrating cached ready documents and revalidating them when idle. */
+export function bindProjectState(path: string | null) {
   switchDocumentsProject(path);
-  useEditor.getState().setProject(path);
+  const cachedDocs = path ? cachedDocsForProject(path) : {};
+  useEditor.getState().setProject(path, cachedDocs);
   useAgents.getState().setProject(path);
+  const paths = path ? Object.keys(cachedDocs) : [];
+  if (path && paths.length > 0) {
+    runWhenIdle(() => void documentsChangedOnDisk(path, paths));
+  }
+}
+
+function resolveProjectTarget(id: string): { path: string; mode: "all" | "group" | "project" } | null {
+  const state = useProjects.getState();
+  if (id === ALL_PROJECTS_ID) {
+    const path = state.allProjectsPath;
+    if (!path || state.projects.length < 2) return null;
+    return { path, mode: "all" };
+  }
+  const group = state.groups.find((item) => item.id === id);
+  if (group) {
+    const path = state.groupPaths[id];
+    if (!path) return null;
+    return { path, mode: "group" };
+  }
+  const project = state.projects.find((item) => item.id === id);
+  if (!project?.localPath) return null;
+  return { path: project.path, mode: "project" };
+}
+
+function commitProjectSwitch(id: string, target: { path: string; mode: "all" | "group" | "project" }) {
+  beginInteraction("project");
+  if (target.mode === "all") useProjects.getState().openAll();
+  else useProjects.getState().open(id);
+  bindProjectState(target.path);
+}
+
+/** Opens a saved project synchronously when there are no unsaved edits; returns `null` if user confirmation is needed. */
+export function openSavedProjectSyncIfClean(id: string): boolean | null {
+  const target = resolveProjectTarget(id);
+  if (!target) return false;
+  if (useProjects.getState().activeId === id) {
+    if (useEditor.getState().project !== target.path || useAgents.getState().project !== target.path) {
+      beginInteraction("project");
+      bindProjectState(target.path);
+    }
+    return true;
+  }
+  if (dirtyPaths(useEditor.getState().docs).length > 0) return null;
+  switchSequence += 1;
+  commitProjectSwitch(id, target);
+  return true;
 }
 
 let opening = Promise.resolve();
@@ -41,71 +91,88 @@ async function openCommandFoldersNow(folders: string[]) {
     await useProjects.getState().ensure(last);
     return;
   }
+  switchSequence += 1;
   await useProjects.getState().add(last);
 }
 
 /** Opens a saved project. Returns false when unsaved work keeps the current one open. */
 export async function openSavedProject(id: string) {
-  if (id === ALL_PROJECTS_ID) {
-    const state = useProjects.getState();
-    const path = state.allProjectsPath;
-    if (!path || state.projects.length < 2) return false;
-    if (state.activeId !== id && !(await confirmLeaveProject())) return false;
-    state.openAll();
-    beginInteraction("project");
-    bindProject(path);
-    return true;
-  }
-  const group = useProjects.getState().groups.find((item) => item.id === id);
-  if (group) {
-    const state = useProjects.getState();
-    const path = state.groupPaths[id];
-    if (!path) return false;
-    if (state.activeId !== id && !(await confirmLeaveProject())) return false;
-    state.open(id);
-    beginInteraction("project");
-    bindProject(path);
-    return true;
-  }
-  const project = useProjects.getState().projects.find((item) => item.id === id);
-  if (!project?.localPath) return false;
-  if (id === useProjects.getState().activeId) return true;
+  const fast = openSavedProjectSyncIfClean(id);
+  if (fast !== null) return fast;
+  const seq = ++switchSequence;
   if (!(await confirmLeaveProject())) return false;
-  useProjects.getState().open(id);
-  beginInteraction("project");
-  bindProject(project.path);
+  if (seq !== switchSequence) return false;
+  const target = resolveProjectTarget(id);
+  if (!target) return false;
+  if (useProjects.getState().activeId === id) {
+    if (useEditor.getState().project !== target.path || useAgents.getState().project !== target.path) {
+      beginInteraction("project");
+      bindProjectState(target.path);
+    }
+    return true;
+  }
+  commitProjectSwitch(id, target);
   return true;
 }
 
 /** Closes the open project and returns to the projects root. */
 export async function closeSavedProject() {
   if (!useProjects.getState().activeId) return true;
+  const seq = ++switchSequence;
   if (!(await confirmLeaveProject("close the project"))) return false;
+  if (seq !== switchSequence) return false;
   useProjects.getState().close();
   return true;
 }
 
-/** Opens `project` and that agent chat. */
-export async function openSavedProjectChat(project: Project, agent: string, session: string) {
-  if (!(await openSavedProject(project.id))) return;
+function focusSavedProjectChat(agent: string, session: string) {
   useAgents.getState().select(agent, session);
   useEditor.getState().openAgent(agent, session);
 }
 
-/** Opens `project` and focuses one of its editor tabs. */
-export async function openSavedProjectTab(project: Project, tab: Tab) {
-  if (!(await openSavedProject(project.id))) return;
+/** Opens `project` and that agent chat. */
+export async function openSavedProjectChat(project: Project, agent: string, session: string) {
+  const fast = openSavedProjectSyncIfClean(project.id);
+  if (fast === true) {
+    focusSavedProjectChat(agent, session);
+    return;
+  }
+  if (fast === false || !(await openSavedProject(project.id))) return;
+  focusSavedProjectChat(agent, session);
+}
+
+function focusSavedProjectTab(tab: Tab) {
   const state = useEditor.getState();
   const identity = tabIdentity(tab);
-  const match = Object.values(state.tabs).find((item) => tabIdentity(item) === identity);
+  const match = state.tabs[tab.id] ?? Object.values(state.tabs).find((item) => tabIdentity(item) === identity);
   if (!match) return;
   const group = state.groups.find((item) => item.tabs.includes(match.id));
-  useEditor.getState().activate(match.id, group?.id);
+  state.activate(match.id, group?.id);
+  if (match.kind === "agent" && state.project && sameProject(useAgents.getState().project ?? "", state.project)) {
+    useAgents.getState().select(match.agent, match.session);
+  }
+}
+
+/** Opens `project` and focuses one of its editor tabs. */
+export async function openSavedProjectTab(project: Project, tab: Tab) {
+  const fast = openSavedProjectSyncIfClean(project.id);
+  if (fast === true) {
+    focusSavedProjectTab(tab);
+    return;
+  }
+  if (fast === false || !(await openSavedProject(project.id))) return;
+  focusSavedProjectTab(tab);
 }
 
 /** Opens a file that belongs to a saved project, switching to that project first. */
 export async function openSavedProjectFile(projectPath: string, path: string, options: FileTarget = {}) {
   const match = useProjects.getState().projects.find((item) => item.localPath && sameProject(item.path, projectPath));
-  if (!match || !(await openSavedProject(match.id))) return;
+  if (!match) return;
+  const fast = openSavedProjectSyncIfClean(match.id);
+  if (fast === true) {
+    useEditor.getState().openFile(path, options);
+    return;
+  }
+  if (fast === false || !(await openSavedProject(match.id))) return;
   useEditor.getState().openFile(path, options);
 }

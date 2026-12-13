@@ -1732,7 +1732,7 @@ fn http_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .user_agent("ce-ade")
         .timeout(Duration::from_secs(30))
-        .connect_timeout(Duration::from_secs(10))
+        .connect_timeout(Duration::from_secs(5))
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
             if attempt.previous().len() >= 5 {
                 return attempt.error(std::io::Error::new(

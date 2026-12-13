@@ -19,6 +19,7 @@ import { useEditor } from "../../lib/stores/editor";
 import { useLayout } from "../../lib/stores/layout";
 import { baseName, messageOf, pathEquals, type RepoTreeFilter } from "../../lib/tree";
 import type { GitUi, Workspace } from "../../lib/use-git-ui";
+import { useOnline } from "../../lib/use-online";
 import { fileOpenMode } from "../../lib/editors";
 import { Button } from "../Button";
 import { ChangedFiles } from "../RepoDetails/ChangedFiles/ChangedFiles";
@@ -49,6 +50,7 @@ function CountPill({ id, count, tone }: { id: string; count: number; tone: "pull
 }
 
 export function SourceControlPanel({ workspace, ui, instance }: SourceControlPanelProps) {
+  const online = useOnline();
   const [reposOpen, setReposOpen] = useState(true);
   const [treeFilter, setTreeFilter] = useState<RepoTreeFilter | null>(null);
   const [dismissedUndo, setDismissedUndo] = useState<string | null>(null);
@@ -118,7 +120,7 @@ export function SourceControlPanel({ workspace, ui, instance }: SourceControlPan
   const ahead = status?.ahead ?? 0;
   const behind = status?.behind ?? 0;
   const untrackedBranch = Boolean(status?.hasCommits) && status?.upstream == null && !status?.detached;
-  const canPush = !busy && (ahead > 0 || untrackedBranch);
+  const canPush = online && !busy && (ahead > 0 || untrackedBranch);
   const githubRepo = status !== null && status.github === true && !status.gist && !status.error;
   const branchPr = workspace.activePrCounts?.currentBranchPr ?? null;
   const openPrs = workspace.activePrCounts?.open ?? 0;
@@ -218,7 +220,7 @@ export function SourceControlPanel({ workspace, ui, instance }: SourceControlPan
                 className="size-6 px-0"
                 onClick={() => void workspace.refreshActive()}
                 disabled={busy || workspace.refreshingActive}
-                title="Refresh and check the remote for new commits"
+                title={online ? "Refresh and check the remote for new commits" : "Refresh local status (offline)"}
                 aria-label="Refresh"
               >
                 {workspace.refreshingActive ? <Loader2 id="scm-refresh-spin" className="size-3.5 animate-spin" /> : <RefreshCw id="scm-refresh-icon" className="size-3.5" />}
@@ -227,7 +229,7 @@ export function SourceControlPanel({ workspace, ui, instance }: SourceControlPan
                 <GitGraphIcon id="scm-graph-icon" className="size-3.5" />
               </Button>
               {githubRepo ? (
-                <Button id="scm-prs" variant="ghost" size="xs" className="relative size-6 px-0" onClick={() => ui.openPullRequests(null)} title="Pull requests" aria-label="Pull requests">
+                <Button id="scm-prs" variant="ghost" size="xs" className="relative size-6 px-0" onClick={() => ui.openPullRequests(null)} disabled={!online} title={online ? "Pull requests" : "Requires an internet connection"} aria-label="Pull requests">
                   <GitPullRequest id="scm-prs-icon" className="size-3.5" />
                   {openPrs > 0 ? (
                     <span id="scm-prs-count" className="absolute -top-0.5 -right-0.5 rounded-full bg-emerald-800 px-1 text-[9px] leading-3 text-emerald-100 tabular-nums">
@@ -266,12 +268,12 @@ export function SourceControlPanel({ workspace, ui, instance }: SourceControlPan
               <div id="scm-actions" className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
               {published ? (
                 <>
-                  <Button id="scm-pull" variant="primary" size="xs" onClick={workspace.requestPullActive} disabled={busy} title={behind > 0 ? `Pull ${behind} commits` : "Pull"}>
+                  <Button id="scm-pull" variant="primary" size="xs" onClick={workspace.requestPullActive} disabled={busy || !online} title={!online ? "Requires an internet connection" : behind > 0 ? `Pull ${behind} commits` : "Pull"}>
                     <ArrowDownToLine id="scm-pull-icon" className="size-3.5" />
                     <span id="scm-pull-label">Pull</span>
                     <CountPill id="scm-pull-count" count={behind} tone="pull" />
                   </Button>
-                  <Button id="scm-push" variant="secondary" size="xs" onClick={workspace.requestPushActive} disabled={!canPush} title={ahead > 0 ? `Push ${ahead} commits` : untrackedBranch ? "Push and set upstream" : "Nothing to push"}>
+                  <Button id="scm-push" variant="secondary" size="xs" onClick={workspace.requestPushActive} disabled={!canPush} title={!online ? "Requires an internet connection" : ahead > 0 ? `Push ${ahead} commits` : untrackedBranch ? "Push and set upstream" : "Nothing to push"}>
                     <ArrowUpToLine id="scm-push-icon" className="size-3.5" />
                     <span id="scm-push-label">Push</span>
                     <CountPill id="scm-push-count" count={ahead} tone="push" />
@@ -285,20 +287,20 @@ export function SourceControlPanel({ workspace, ui, instance }: SourceControlPan
                   size="xs"
                   className="bg-violet-600 hover:bg-violet-500"
                   onClick={() => ui.setPublishOpen(true)}
-                  disabled={busy || !status?.hasCommits}
-                  title={status?.hasCommits ? "Publish to GitHub or as a gist" : "Commit something before publishing"}
+                  disabled={busy || !status?.hasCommits || !online}
+                  title={!online ? "Requires an internet connection" : status?.hasCommits ? "Publish to GitHub or as a gist" : "Commit something before publishing"}
                 >
                   <Upload id="scm-publish-icon" className="size-3.5" />
                   <span id="scm-publish-label">Publish</span>
                 </Button>
               ) : null}
               {githubRepo && branchPr !== null ? (
-                <Button id="scm-branch-pr" variant="secondary" size="xs" className="text-emerald-300" onClick={() => ui.openPullRequests(branchPr)}>
+                <Button id="scm-branch-pr" variant="secondary" size="xs" className="text-emerald-300" disabled={!online} title={online ? undefined : "Requires an internet connection"} onClick={() => ui.openPullRequests(branchPr)}>
                   <GitPullRequest id="scm-branch-pr-icon" className="size-3.5" />
                   <span id="scm-branch-pr-label">PR #{branchPr}</span>
                 </Button>
               ) : githubRepo && ui.activePrs.canCreate ? (
-                <Button id="scm-create-pr" variant="secondary" size="xs" onClick={ui.openCreatePullRequest} disabled={busy} title={ui.activePrs.reason}>
+                <Button id="scm-create-pr" variant="secondary" size="xs" onClick={ui.openCreatePullRequest} disabled={busy || !online} title={online ? ui.activePrs.reason : "Requires an internet connection"}>
                   <GitPullRequestCreate id="scm-create-pr-icon" className="size-3.5" />
                   <span id="scm-create-pr-label">Create PR</span>
                 </Button>
@@ -308,9 +310,9 @@ export function SourceControlPanel({ workspace, ui, instance }: SourceControlPan
                   id="scm-ai-all"
                   variant="ghost"
                   size="xs"
-                  disabled={busy || workspace.generating || workspace.generatingBox}
+                  disabled={busy || workspace.generating || workspace.generatingBox || !online}
                   onClick={() => workspace.startAiForDirty(workspace.selectedPrompt)}
-                  title="Write AI commit messages for every repository with changes"
+                  title={online ? "Write AI commit messages for every repository with changes" : "Requires an internet connection"}
                 >
                   <Sparkles id="scm-ai-all-icon" className="size-3.5" />
                   <span id="scm-ai-all-label">AI commit all</span>
@@ -390,6 +392,7 @@ export function SourceControlPanel({ workspace, ui, instance }: SourceControlPan
             busy={busy}
             generating={workspace.generatingActive}
             openaiReady={workspace.openaiReady}
+            online={online}
             onChange={workspace.setCommitMessage}
             onDescription={workspace.setCommitDescription}
             onPrompt={workspace.setSelectedPrompt}

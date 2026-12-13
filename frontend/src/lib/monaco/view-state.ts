@@ -2,23 +2,29 @@ import type { editor } from "monaco-editor";
 
 const viewStates = new Map<string, editor.ICodeEditorViewState>();
 
-export function readViewState(id: string) {
-  return viewStates.get(id) ?? null;
+function viewKey(project: string | null, id: string) {
+  return `${project ?? ""}\u0000${id}`;
 }
 
-export function writeViewState(id: string, state: editor.ICodeEditorViewState | null) {
-  if (state) viewStates.set(id, state);
-  else viewStates.delete(id);
+export function readViewState(project: string | null, id: string) {
+  return viewStates.get(viewKey(project, id)) ?? null;
+}
+
+export function writeViewState(project: string | null, id: string, state: editor.ICodeEditorViewState | null) {
+  const key = viewKey(project, id);
+  if (state) viewStates.set(key, state);
+  else viewStates.delete(key);
 }
 
 /** Keeps scroll and selection when a tab moves to another group and gets a new id. */
-export function moveViewState(fromId: string, toId: string) {
+export function moveViewState(project: string | null, fromId: string, toId: string) {
   if (fromId === toId) return;
-  const state = viewStates.get(fromId);
-  viewStates.delete(fromId);
-  if (state) viewStates.set(toId, state);
+  const fromKey = viewKey(project, fromId);
+  const state = viewStates.get(fromKey);
+  viewStates.delete(fromKey);
+  if (state) viewStates.set(viewKey(project, toId), state);
 }
 
-export function dropViewState(id: string) {
-  viewStates.delete(id);
+export function dropViewState(project: string | null, id: string) {
+  viewStates.delete(viewKey(project, id));
 }

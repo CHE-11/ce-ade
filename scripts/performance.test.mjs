@@ -417,3 +417,114 @@ test("disable-input-suggestions uses focusin instead of MutationObserver", async
   assert.equal(input.attrs.get("data-1p-ignore"), "true");
   assert.equal(form.autocomplete, "off");
 });
+
+test("finished turns collapse into a run summary and live turns stay open", async () => {
+  const { groupTranscript } = await load("agent-transcript-rows");
+  const user = { kind: "user", id: "u1", turnId: "t1", text: "Do the work", context: [], media: [], at: 0 };
+  const tool = { kind: "tool", id: "tool1", turnId: "t1", title: "Edit", toolKind: "edit", status: "completed", locations: [], content: [], rawInput: null, rawOutput: null };
+  const message = { kind: "message", id: "m1", turnId: "t1", text: "Finished the edit." };
+  const result = { kind: "result", id: "r1", turnId: "t1", result: { status: "done" }, prompt: "Do the work", context: [], media: [], durationMs: 12 };
+  const liveUser = { kind: "user", id: "u2", turnId: "t2", text: "Continue", context: [], media: [], at: 1 };
+  const liveMessage = { kind: "message", id: "m2", turnId: "t2", text: "Working" };
+  const rows = groupTranscript([user, tool, message, result, liveUser, liveMessage]);
+  assert.equal(rows[0].kind, "item");
+  assert.equal(rows[0].item.id, "u1");
+  assert.equal(rows[1].kind, "run");
+  assert.equal(rows[1].hasSummary, true);
+  assert.equal(rows[1].detailCount, 1);
+  assert.equal(rows[2].kind, "item");
+  assert.equal(rows[2].item.id, "u2");
+  assert.equal(rows[3].kind, "item");
+  assert.equal(rows[3].item.id, "m2");
+});
+
+test("the transcript window keeps a small overscan around the visible rows", async () => {
+  const { transcriptWindow, transcriptOffset, findTranscriptRow, TRANSCRIPT_OVERSCAN } = await load("agent-transcript-rows");
+  const heights = Array.from({ length: 20 }, () => 40);
+  const windowed = transcriptWindow(heights, 200, 80, TRANSCRIPT_OVERSCAN, 0);
+  assert.equal(windowed.start, 0);
+  assert.ok(windowed.end > 5);
+  assert.equal(windowed.padTop, 0);
+  assert.ok(windowed.padBottom > 0);
+  const later = transcriptWindow(heights, 400, 80, 2, 0);
+  assert.ok(later.start >= 7);
+  assert.ok(later.start < 12);
+  assert.equal(later.padTop, transcriptOffset(heights, later.start, 0));
+  const items = [
+    { kind: "user", id: "u1", turnId: "t1", text: "alpha", context: [], media: [], at: 0 },
+    { kind: "message", id: "m1", turnId: "t1", text: "Needle in the reply" },
+  ];
+  const rows = items.map((item, index) => ({ kind: "item", key: item.id, item, index, showCompletionNote: true }));
+  assert.equal(findTranscriptRow(items, rows, "needle", false), 1);
+  assert.equal(findTranscriptRow(items, rows, "missing", false), -1);
+});
+
+test("monaco view-state isolates scroll and cursor state per project", async () => {
+  const vs = await load("monaco/view-state");
+  const alphaState = { cursorState: [{ position: { lineNumber: 12, column: 3 } }] };
+  const betaState = { cursorState: [{ position: { lineNumber: 45, column: 8 } }] };
+  vs.writeViewState("alpha", "src/app.ts", alphaState);
+  vs.writeViewState("beta", "src/app.ts", betaState);
+  assert.equal(vs.readViewState("alpha", "src/app.ts"), alphaState);
+  assert.equal(vs.readViewState("beta", "src/app.ts"), betaState);
+  vs.moveViewState("alpha", "src/app.ts", "src/moved.ts");
+  assert.equal(vs.readViewState("alpha", "src/app.ts"), null);
+  assert.equal(vs.readViewState("alpha", "src/moved.ts"), alphaState);
+  assert.equal(vs.readViewState("beta", "src/app.ts"), betaState);
+  vs.dropViewState("alpha", "src/moved.ts");
+  assert.equal(vs.readViewState("alpha", "src/moved.ts"), null);
+  assert.equal(vs.readViewState("beta", "src/app.ts"), betaState);
+});
+
+test("cachedDocsForProject hydrates clean docs and project switches do not clobber entry.doc", async () => {
+  const app = await documentHarness();
+  app.switchProject("alpha");
+  const alphaModel = await app.documents.loadDocument("alpha", "file.ts");
+  assert.ok(alphaModel);
+  app.switchProject("beta");
+  app.switchProject("alpha");
+  const cached = app.documents.cachedDocsForProject("alpha");
+  assert.equal(cached["file.ts"]?.status, "ready");
+  assert.equal(cached["file.ts"]?.dirty, false);
+  // Leaving alpha without re-populating store.docs must preserve cached entry.doc.
+  app.switchProject("beta");
+  assert.equal(alphaModel.isDisposed(), false);
+  const stillCached = app.documents.cachedDocsForProject("alpha");
+  assert.equal(stillCached["file.ts"]?.status, "ready");
+});
+
+test("layout showTool is a no-op when tool is already open and active outside zen", async () => {
+  const sets = [];
+  const create = (initializer) => {
+    let state = {};
+    const set = (patch) => {
+      sets.push(patch);
+      state = { ...state, ...(typeof patch === "function" ? patch(state) : patch) };
+    };
+    const get = () => state;
+    state = initializer(set, get);
+    return { getState: get, setState: set };
+  };
+  const { useLayout } = await load("stores/layout", {}, {
+    zustand: { create },
+    "../workspace-state": {
+      flushWorkspaceState: async () => {},
+      readState: (_key, fallback) => fallback,
+      writeState: () => {},
+    },
+  });
+  useLayout.getState().showTool("scm");
+  const countAfterFirst = sets.length;
+  assert.equal(countAfterFirst, 1);
+  const refAfterFirst = useLayout.getState().left;
+  useLayout.getState().showTool("scm");
+  assert.equal(sets.length, countAfterFirst);
+  assert.equal(useLayout.getState().left, refAfterFirst);
+  useLayout.getState().update({ zen: true });
+  const beforeZenShow = sets.length;
+  useLayout.getState().showTool("scm");
+  assert.equal(sets.length, beforeZenShow + 1);
+  assert.equal(useLayout.getState().zen, false);
+  useLayout.getState().showTool("explorer");
+  assert.equal(useLayout.getState().left.active, "explorer");
+});

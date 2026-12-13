@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { cn } from "@/lib/cn";
 import type { ChatSendKey, ChatSettings as ChatSettingsData } from "../../../../types/git";
 import { ChangedMark, useChangedClass } from "./setting-changed";
@@ -23,7 +24,7 @@ type ChatSettingsProps = {
   onOpenAppearanceChat: () => void;
 };
 
-export function ChatSettings({ busy, value, error, onChange, onOpenAppearanceChat }: ChatSettingsProps) {
+export const ChatSettings = memo(function ChatSettings({ busy, value, error, onChange, onOpenAppearanceChat }: ChatSettingsProps) {
   return (
     <form
       id="settings-panel-chat"
@@ -162,4 +163,4 @@ export function ChatSettings({ busy, value, error, onChange, onOpenAppearanceCha
       ) : null}
     </form>
   );
-}
+});

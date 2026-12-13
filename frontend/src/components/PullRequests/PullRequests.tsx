@@ -5,6 +5,7 @@ import { listPullRequests } from "../../lib/git-client";
 import type { RunPullRequestAction } from "../../lib/pull-requests";
 import { messageOf } from "../../lib/tree";
 import { useResizableWidth } from "../../lib/use-resizable-width";
+import { useOnline } from "../../lib/use-online";
 import { PaneResizer } from "../PaneResizer";
 import { PullRequestDetail } from "./PullRequestDetail";
 import { PullRequestList } from "./PullRequestList";
@@ -48,6 +49,7 @@ export function PullRequests({ path, refreshToken, busy, focusNumber, focusNonce
   const [detailToken, setDetailToken] = useState(0);
   const [loadedPath, setLoadedPath] = useState(path);
   const [seenFocus, setSeenFocus] = useState(focusNonce);
+  const online = useOnline();
 
   if (loadedPath !== path) {
     setLoadedPath(path);
@@ -65,6 +67,11 @@ export function PullRequests({ path, refreshToken, busy, focusNumber, focusNonce
   }
 
   useEffect(() => {
+    if (!online) {
+      setLoading(false);
+      setError("Pull requests require an internet connection.");
+      return;
+    }
     let cancelled = false;
     setLoading(true);
     listPullRequests(path, listState, filter)
@@ -84,7 +91,7 @@ export function PullRequests({ path, refreshToken, busy, focusNumber, focusNonce
     return () => {
       cancelled = true;
     };
-  }, [path, listState, filter, refreshToken, listToken, focusNonce]);
+  }, [path, listState, filter, refreshToken, listToken, focusNonce, online]);
 
   const needle = query.trim().toLowerCase();
   const visible = useMemo(() => {

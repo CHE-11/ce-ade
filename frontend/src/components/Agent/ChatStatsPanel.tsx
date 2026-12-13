@@ -1,5 +1,6 @@
 import { BarChart3, Copy, Eraser, Loader2, MoreHorizontal, Sparkles } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { builtinAgentLabel } from "../../lib/agent-models";
 import { chatLabel } from "../../lib/agent-summary";
 import { formatCost, formatDuration, formatTokens, hasUsage, projectTotals, totalsOf } from "../../lib/chat-stats";
@@ -43,8 +44,15 @@ function Empty({ sid, id, children }: { sid: Sid; id: string; children: string }
 
 export function ChatStatsPanel({ project, visible, instance }: Props) {
   const sid: Sid = (id) => (instance ? `${instance}-${id}` : id);
-  const active = useAgents((state) => state.active);
-  const running = useAgents((state) => state.states[sessionKey(state.active.agent, state.active.name)]?.running ?? null);
+  const active = useAgents(
+    useShallow((state) => ({ agent: state.active.agent, name: state.active.name })),
+  );
+  const running = useAgents(
+    useShallow((state) => {
+      const current = state.states[sessionKey(state.active.agent, state.active.name)]?.running;
+      return current ? { startedAt: current.startedAt, cancelling: current.cancelling } : null;
+    }),
+  );
   const sessions = useAgents((state) => state.sessions);
   const customAgents = useSettings((state) => state.agents.customAgents);
   const chat = useChatStatsFor(active.agent, active.name);

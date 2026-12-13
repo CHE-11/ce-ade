@@ -1,5 +1,5 @@
-import type { ReactNode } from "react";
-import type { EditorAutoSave, EditorCursorStyle, EditorLineNumbers, EditorSettings, EditorWhitespace } from "../../../../types/git";
+import { memo, type ReactNode } from "react";
+import type { EditorAutoSave, EditorCursorStyle, EditorLineNumbers, EditorSettings as EditorSettingsData, EditorWhitespace } from "../../../../types/git";
 import { DEFAULT_EDITOR_FONT } from "../../lib/monaco/options";
 import { NumberInput } from "../NumberInput";
 import { LanguageServersSection } from "./LanguageServersSection";
@@ -7,9 +7,9 @@ import { ChangedMark, useChangedClass } from "./setting-changed";
 
 type EditorSettingsProps = {
   busy: boolean;
-  value: EditorSettings;
+  value: EditorSettingsData;
   error: string | null;
-  onChange: (patch: Partial<EditorSettings>) => void;
+  onChange: (patch: Partial<EditorSettingsData>) => void;
   onReset: () => void;
   onSubmit: () => void;
 };
@@ -124,7 +124,7 @@ function SelectField<T extends string>({
 }
 
 /** Editor preferences. They apply to every open editor as soon as they are saved. */
-export function EditorSettings({ busy, value, error, onChange, onReset, onSubmit }: EditorSettingsProps) {
+export const EditorSettings = memo(function EditorSettings({ busy, value, error, onChange, onReset, onSubmit }: EditorSettingsProps) {
   return (
     <form
       id="settings-panel-editor"
@@ -290,4 +290,4 @@ export function EditorSettings({ busy, value, error, onChange, onReset, onSubmit
       ) : null}
     </form>
   );
-}
+});

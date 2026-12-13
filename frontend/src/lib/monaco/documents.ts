@@ -30,6 +30,18 @@ export function modelUri(project: string, path: string) {
   return monaco.Uri.file(filePath(project, path));
 }
 
+export function cachedDocsForProject(project: string | null): Record<string, DocState> {
+  if (!project) return {};
+  const docs: Record<string, DocState> = {};
+  const prefix = `${project}\u0000`;
+  for (const [id, entry] of entries) {
+    if (!id.startsWith(prefix)) continue;
+    if (entry.model.isDisposed() || entry.doc?.status !== "ready" || entry.doc.dirty) continue;
+    docs[id.slice(prefix.length)] = entry.doc;
+  }
+  return docs;
+}
+
 export function documentModel(project: string, path: string) {
   return entries.get(key(project, path))?.model ?? null;
 }
@@ -230,7 +242,8 @@ export function switchDocumentsProject(project: string | null) {
   const previous = currentProject;
   for (const [id, entry] of entries) {
     if (previous && id.startsWith(`${previous}\u0000`)) {
-      entry.doc = useEditor.getState().docs[id.slice(previous.length + 1)];
+      const liveDoc = useEditor.getState().docs[id.slice(previous.length + 1)];
+      if (liveDoc) entry.doc = liveDoc;
     }
   }
   currentProject = project;

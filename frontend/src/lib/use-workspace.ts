@@ -1,5 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
-import { inputBusy } from "./input-gate";
+import { inputBusy, runWhenIdle } from "./input-gate";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AiCommitDraft, AiPrompts, AiSettings, AppSettings, BatchProgress, BatchStatus, BranchDeletion, BulkStashResult, CreatedPullRequest, CreatePullRequestRequest, DirtyChoice, FileChange, GistPublishOptions, LastCommit, PublishRequest, PullRequestCounts, RepoDiff, RepoStatus, StashEntry, StashKeepSource, TreeNode, UndoSummary } from "../../../types/git";
@@ -71,6 +71,7 @@ import { publishChatMetrics, chatMetricsFromSettings } from "./chat-metrics";
 import { publishStatusBarMetrics, statusBarMetricsFromSettings } from "./status-bar-metrics";
 import { publishTerminalMetrics, terminalMetricsFromSettings } from "./terminal-metrics";
 import { clampZoom, publishBaseFont, publishZoom, readZoom, ZOOM_EVENT } from "./zoom";
+import { checkOnline, isOnline, subscribeOnline } from "./use-online";
 
 type SelectMode = "replace" | "toggle" | "range";
 
@@ -106,6 +107,21 @@ type SavedCommit = { message: string; description: string };
 
 function commitKey(path: string) {
   return normalizePath(path);
+}
+
+function isNetworkFetchError(message: string) {
+  const lower = message.toLowerCase();
+  return (
+    lower.includes("could not resolve host") ||
+    lower.includes("failed to connect") ||
+    lower.includes("unable to access") ||
+    lower.includes("could not read from remote") ||
+    lower.includes("connection timed out") ||
+    lower.includes("timed out") ||
+    lower.includes("network is unreachable") ||
+    lower.includes("temporary failure in name resolution") ||
+    lower.includes("no route to host")
+  );
 }
 
 function batchFailure(results: BatchProgress[]) {
@@ -202,6 +218,30 @@ export interface WorkspaceOptions {
   onAddProject?: (path: string) => void | Promise<void>;
 }
 
+const MAX_WORKSPACE_CACHE = 4;
+type WorkspaceSnapshot = {
+  trees: TreeNode[];
+  statuses: Record<string, RepoStatus>;
+  activePath: string | null;
+  selectedPaths: string[];
+  diff: RepoDiff | null;
+  stashes: StashEntry[];
+  discoveredTrees: TreeNode[];
+  discoveredKey: string;
+};
+const workspaceCache = new Map<string, WorkspaceSnapshot>();
+
+function writeWorkspaceCache(key: string, snapshot: WorkspaceSnapshot) {
+  if (!key) return;
+  if (workspaceCache.has(key)) workspaceCache.delete(key);
+  workspaceCache.set(key, snapshot);
+  while (workspaceCache.size > MAX_WORKSPACE_CACHE) {
+    const oldest = workspaceCache.keys().next().value;
+    if (oldest === undefined) break;
+    workspaceCache.delete(oldest);
+  }
+}
+
 export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOptions) {
   const [rootPaths, setRootPaths] = useState<string[]>([]);
   const [trees, setTrees] = useState<TreeNode[]>([]);
@@ -270,6 +310,11 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
   const restoreLastOpenedRef = useRef(false);
   const scanErrorRef = useRef<string | null>(null);
   const interactionEpoch = useRef(0);
+  const diffRef = useRef(diff);
+  diffRef.current = diff;
+  const stashesRef = useRef(stashes);
+  stashesRef.current = stashes;
+  const diffRepoRef = useRef<string | null>(null);
   const diffRequestRef = useRef(0);
   const stashRepoRef = useRef<string | null>(null);
   const historyRequestRef = useRef(0);
@@ -324,6 +369,9 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
       return;
     }
     lastOpenedRef.current = activePath;
+    if (!sharedRef.current) {
+      return;
+    }
     void patchAppSettings({ lastOpenedRepo: activePath }).catch((caught) => setError(messageOf(caught)));
   }, [activePath]);
 
@@ -333,6 +381,7 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
 
   const loadStatuses = useCallback(async (paths: string[], quiet = false, fetchRemote = false) => {
     const generation = ++statusGeneration.current;
+    const shouldFetch = fetchRemote && isOnline();
     if (paths.length === 0) {
       setStatuses((current) => (Object.keys(current).length === 0 ? current : {}));
       setStatusLoading(false);
@@ -342,11 +391,26 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
       setStatusLoading(true);
     }
     try {
-      const rows = await repoStatuses(paths, fetchRemote);
+      const rawRows = await repoStatuses(paths, shouldFetch);
+      let hitNetworkFetchError = false;
+      const nonNetworkFailed: RepoStatus[] = [];
+      const rows = rawRows.map((row) => {
+        if (shouldFetch && row.error?.startsWith("git fetch failed")) {
+          if (!isOnline() || isNetworkFetchError(row.error)) {
+            hitNetworkFetchError = true;
+            return { ...row, error: null };
+          }
+          nonNetworkFailed.push(row);
+        }
+        return row;
+      });
+      if (hitNetworkFetchError) {
+        void checkOnline();
+      }
       if (generation !== statusGeneration.current) return;
       setStatuses((current) => (sameStatuses(current, rows) ? current : Object.fromEntries(rows.map((row) => [row.path, row]))));
-      if (fetchRemote) {
-        const failed = rows.filter((row) => row.error?.startsWith("git fetch failed"));
+      if (shouldFetch) {
+        const failed = nonNetworkFailed;
         if (failed.length === 1) {
           setError(`${failed[0].name}: ${failed[0].error}`);
         } else if (failed.length > 1) {
@@ -584,28 +648,76 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
     if (samePaths(rootPathsRef.current, roots)) {
       return;
     }
+    const prevKey = rootPathsRef.current.join("\n");
+    if (rootPathsRef.current.length > 0 && prevKey) {
+      writeWorkspaceCache(prevKey, {
+        trees: sourceTreesRef.current,
+        statuses: statusesRef.current,
+        activePath: activePathRef.current,
+        selectedPaths: selectedPathsRef.current,
+        diff: diffRef.current,
+        stashes: stashesRef.current,
+        discoveredTrees: discoveredTreesRef.current,
+        discoveredKey: discoveredKeyRef.current,
+      });
+    }
     const first = rootPathsRef.current.length === 0;
     rootPathsRef.current = roots;
     scanGeneration.current += 1;
     statusGeneration.current += 1;
+    const gen = scanGeneration.current;
     scanRef.current = null;
-    setStatuses({});
-    setStatusLoading(false);
     discoveringRef.current = false;
     setDiscovering(false);
+    setStatusLoading(false);
     setRootPaths(roots);
-    activePathRef.current = null;
-    selectedPathsRef.current = [];
-    setActivePath(null);
-    setSelectedPaths([]);
     if (roots.length === 0) {
+      activePathRef.current = null;
+      selectedPathsRef.current = [];
+      statusesRef.current = {};
       sourceTreesRef.current = [];
+      diffRepoRef.current = null;
+      setActivePath(null);
+      setSelectedPaths([]);
       setTrees([]);
       setStatuses({});
       return;
     }
+    const nextKey = roots.join("\n");
+    const cached = workspaceCache.get(nextKey);
+    if (cached) {
+      workspaceCache.delete(nextKey);
+      workspaceCache.set(nextKey, cached);
+      sourceTreesRef.current = cached.trees;
+      discoveredTreesRef.current = cached.discoveredTrees;
+      discoveredKeyRef.current = cached.discoveredKey;
+      statusesRef.current = cached.statuses;
+      activePathRef.current = cached.activePath;
+      selectedPathsRef.current = cached.selectedPaths;
+      stashRepoRef.current = cached.activePath;
+      diffRepoRef.current = cached.diff ? cached.activePath : null;
+      restoreLastOpenedRef.current = false;
+      setTrees(cached.trees);
+      setStatuses(cached.statuses);
+      setActivePath(cached.activePath);
+      setSelectedPaths(cached.selectedPaths);
+      setDiff(cached.diff);
+      setStashes(cached.stashes);
+      const cancelIdle = runWhenIdle(() => {
+        if (scanGeneration.current !== gen || !samePaths(rootPathsRef.current, roots)) return;
+        void reloadTrees(roots, true, false).catch((caught) => setError(messageOf(caught)));
+      });
+      return () => cancelIdle();
+    }
+    statusesRef.current = {};
+    diffRepoRef.current = null;
+    setStatuses({});
+    activePathRef.current = null;
+    selectedPathsRef.current = [];
+    setActivePath(null);
+    setSelectedPaths([]);
     restoreLastOpenedRef.current = true;
-    void reloadTrees(roots, false, first).catch((caught) => setError(messageOf(caught)));
+    void reloadTrees(roots, false, first && isOnline()).catch((caught) => setError(messageOf(caught)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectRootsKey, reloadTrees]);
 
@@ -727,6 +839,7 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
   useEffect(() => {
     if (!activePath) {
       diffRequestRef.current += 1;
+      diffRepoRef.current = null;
       setDiff(null);
       setDiffLoading(false);
       stashRepoRef.current = null;
@@ -741,7 +854,10 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
       stashRepoRef.current = requested;
       setStashes([]);
     }
-    setDiff(null);
+    if (!diffRepoRef.current || !pathEquals(diffRepoRef.current, requested)) {
+      diffRepoRef.current = null;
+      setDiff(null);
+    }
     setDiffLoading(true);
     void listStashes(requested)
       .then((next) => {
@@ -763,12 +879,14 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
         if (cancelled || diffRequestRef.current !== request || !pathEquals(activePathRef.current ?? "", requested)) {
           return;
         }
+        diffRepoRef.current = requested;
         setDiff(next);
       })
       .catch((caught) => {
         if (cancelled || diffRequestRef.current !== request) {
           return;
         }
+        diffRepoRef.current = null;
         setDiff(null);
         const message = messageOf(caught);
         if (!missingFolderError(message)) setError(message);
@@ -951,9 +1069,11 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
 
   const refresh = async () => {
     if (rootPathsRef.current.length > 0) {
-      await reloadTrees(rootPathsRef.current, false, true);
+      await reloadTrees(rootPathsRef.current, false, isOnline());
       setDetailToken((token) => token + 1);
-      void loadPrCounts(repoPathsRef.current);
+      if (isOnline()) {
+        void loadPrCounts(repoPathsRef.current);
+      }
     }
   };
 
@@ -1270,6 +1390,9 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
 
   /** Open pull request counts for `paths`. Repos without a GitHub origin or sign-in are left out. */
   const loadPrCounts = useCallback(async (paths: readonly string[]) => {
+    if (!isOnline()) {
+      return;
+    }
     if (paths.length === 0) {
       return;
     }
@@ -1291,10 +1414,21 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
     });
   }, []);
 
+  useEffect(() => {
+    return subscribeOnline((online) => {
+      if (online && repoPathsRef.current.length > 0) {
+        void loadStatuses(repoPathsRef.current, true, true);
+        void loadPrCounts(repoPathsRef.current);
+      }
+    });
+  }, [loadStatuses, loadPrCounts]);
+
   const repoPathsKey = repoPaths.join("\u0000");
   useEffect(() => {
     if (repoPathsRef.current.length > 0) {
-      void loadPrCounts(repoPathsRef.current);
+      if (isOnline()) {
+        void loadPrCounts(repoPathsRef.current);
+      }
     }
   }, [repoPathsKey, loadPrCounts]);
 
@@ -1310,7 +1444,10 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
       const message = await work();
       logPullRequest(repo, "ok", message);
       await refreshRepo(repo).catch(() => undefined);
-      void loadPrCounts([repo]);
+      const online = isOnline();
+      if (online) {
+        void loadPrCounts([repo]);
+      }
       return { ok: true, message };
     } catch (caught) {
       const failure = messageOf(caught);
@@ -1339,14 +1476,17 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
     if (!repo) {
       return;
     }
-    void loadPrCounts([repo]);
+    const online = isOnline();
+    if (online) {
+      void loadPrCounts([repo]);
+    }
     setRefreshingPath(repo);
     setError(null);
     interactionEpoch.current += 1;
     const epoch = interactionEpoch.current;
     try {
       const [statusResult, diffResult, stashResult] = await Promise.allSettled([
-        repoStatuses([repo], true),
+        repoStatuses([repo], online),
         repoDiff(repo),
         listStashes(repo),
       ]);
@@ -1354,9 +1494,20 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
         return;
       }
       if (statusResult.status === "fulfilled") {
+        let hitNetworkFetchError = false;
+        const rows = statusResult.value.map((row) => {
+          if (online && row.error?.startsWith("git fetch failed") && (!isOnline() || isNetworkFetchError(row.error))) {
+            hitNetworkFetchError = true;
+            return { ...row, error: null };
+          }
+          return row;
+        });
+        if (hitNetworkFetchError) {
+          void checkOnline();
+        }
         setStatuses((current) => {
           const next = { ...current };
-          for (const row of statusResult.value) {
+          for (const row of rows) {
             next[row.path] = row;
           }
           return next;
@@ -2220,10 +2371,10 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
       );
     },
   };
-  return stabilizeWorkspace(workspaceCache as { current: typeof next | null }, next);
+  return stabilizeWorkspace(workspaceIdentity as { current: typeof next | null }, next);
 }
 
-const workspaceCache: { current: object | null } = { current: null };
+const workspaceIdentity: { current: object | null } = { current: null };
 
 /** Keeps the workspace object identity when only freshly created callbacks changed. */
 function stabilizeWorkspace<T extends object>(cache: { current: T | null }, next: T): T {

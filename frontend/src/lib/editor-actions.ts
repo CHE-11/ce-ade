@@ -1,8 +1,9 @@
 import { create } from "zustand";
 import { disposeDocument, revertDocument, saveDocument, type SaveOutcome } from "./monaco/documents";
-import { useAgents } from "./stores/agents";
+import { sessionKey, useAgents } from "./stores/agents";
 import { activeTabOf, dirtyPaths, useEditor, type Tab } from "./stores/editor";
 import { useLayout } from "./stores/layout";
+import { dismissToast, showToast } from "./stores/toasts";
 import { fileName, sameProject } from "./paths";
 
 export const NEW_FILE_EVENT = "ce-ade:new-file";
@@ -35,7 +36,20 @@ export const usePrompts = create<PromptStore>((set) => ({
   unsaved: null,
   conflict: null,
   notice: null,
-  setNotice: (notice) => set({ notice }),
+  setNotice: (notice) => {
+    set({ notice });
+    if (!notice) {
+      dismissToast("editor-notice");
+      return;
+    }
+    showToast({
+      id: "editor-notice",
+      message: notice,
+      tone: "error",
+      duration: 6000,
+      onClose: () => set({ notice: null }),
+    });
+  },
 }));
 
 export function askUnsaved(paths: string[], action: string) {
@@ -217,7 +231,7 @@ export function closeActiveTab() {
   const group = state.groups.find((item) => item.id === state.activeGroup);
   if (group?.active && !state.tabs[group.active]?.pinned) {
     const tab = state.tabs[group.active];
-    if (tab?.kind === "agent" && state.project && useAgents.getState().states[`${tab.agent}\0${tab.session}`]?.running) {
+    if (tab?.kind === "agent" && state.project && useAgents.getState().states[sessionKey(tab.agent, tab.session)]?.running) {
       window.dispatchEvent(new CustomEvent("ce-ade:close-tab-request", { detail: group.active }));
     } else {
       void closeTabsGuarded([group.active]);
@@ -260,4 +274,8 @@ export function cycleTab(step: 1 | -1) {
   const index = group.active ? group.tabs.indexOf(group.active) : 0;
   const next = group.tabs[(index + step + group.tabs.length) % group.tabs.length];
   state.activate(next, group.id);
+  const nextTab = state.tabs[next];
+  if (nextTab?.kind === "agent" && state.project && sameProject(useAgents.getState().project ?? "", state.project)) {
+    useAgents.getState().select(nextTab.agent, nextTab.session);
+  }
 }

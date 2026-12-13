@@ -23,8 +23,22 @@ export function clearAiChatKey(provider: AiChatProvider) {
   return invoke<void>("clear_ai_chat_key", { provider });
 }
 
-export function aiChatModels() {
-  return invoke<AiChatModel[]>("ai_chat_models");
+export function testAiChatKey(
+  provider: AiChatProvider,
+  key = "",
+  options?: { cloudflareAccountId?: string; requestyRegion?: string; litellmBaseUrl?: string },
+) {
+  return invoke<string>("test_ai_chat_key", {
+    provider,
+    key,
+    cloudflareAccountId: options?.cloudflareAccountId,
+    requestyRegion: options?.requestyRegion,
+    litellmBaseUrl: options?.litellmBaseUrl,
+  });
+}
+
+export function aiChatModels(provider?: AiChatProvider) {
+  return invoke<AiChatModel[]>("ai_chat_models", provider ? { provider } : {});
 }
 
 export function aiChatSend(request: AiChatSend) {

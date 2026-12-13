@@ -2,7 +2,27 @@ import { AGENT_ALERT_EVENTS } from "../../lib/agent-alerts";
 import { SECURITY_RULES } from "../../lib/agent-security";
 import { COLOR_MODE_OPTIONS, THEMES } from "../../lib/appearance";
 
-export type SettingsTabId = "app" | "appearance" | "editor" | "runner" | "chat" | "aichat" | "agents" | "mcp" | "git" | "browser";
+export type SettingsTabId =
+  | "app"
+  | "appearance"
+  | "editor"
+  | "runner"
+  | "chat"
+  | "aichat"
+  | "agent-providers"
+  | "agents"
+  | "notifications"
+  | "mcp"
+  | "git"
+  | "browser";
+
+export type SettingsGroupId = "general" | "workspace" | "ai";
+
+export const SETTINGS_GROUPS: readonly { id: SettingsGroupId; label: string }[] = [
+  { id: "general", label: "General" },
+  { id: "workspace", label: "Workspace & Code" },
+  { id: "ai", label: "AI & Agents" },
+];
 
 /** A row search can show or hide without hiding the whole section. */
 export type SettingsControl = {
@@ -26,7 +46,9 @@ export type SettingsSectionNode = {
 
 export type SettingsCategory = {
   id: SettingsTabId;
+  group: SettingsGroupId;
   label: string;
+  description: string;
   keywords?: string;
   /** Hidden when the query does not match the category itself. */
   preambleIds?: string[];
@@ -47,51 +69,96 @@ export type SettingsFilterResult = {
   hiddenIds: string[];
 };
 
+export type SettingsSearchMatch = {
+  key: string;
+  categoryId: SettingsTabId;
+  categoryLabel: string;
+  categoryGroup: SettingsGroupId;
+  sectionId: string;
+  sectionLabel: string;
+  targetId: string;
+  label: string;
+  keywords?: string;
+  isChanged: boolean;
+};
+
 const metric = (id: string, label: string, keywords?: string): SettingsControl => ({ id: `${id}-block`, label, keywords });
 
 export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
   {
     id: "app",
+    group: "general",
     label: "Application",
-    keywords: "app ce-ade",
+    description: "Settings file location, updates, project tree behavior, indexing exclusions, and shortcuts.",
+    keywords: "app ce-ade updates folder shortcuts",
     preambleIds: ["app-settings-intro"],
     sections: [
       { id: "app-settings-application", label: "Application", keywords: "executable version updates check path install" },
-      { id: "app-settings-location", label: "Settings folder", keywords: "ce-ade.json directory path share home drive" },
-      { id: "app-settings-projects", label: "Projects", keywords: "single project open collapse tree" },
+      { id: "app-settings-location", label: "Settings folder", keywords: "ce-ade.json directory path share home drive open reveal" },
+      {
+        id: "app-settings-projects",
+        label: "Projects",
+        keywords: "single project open collapse tree pinned running all projects chat details",
+        controls: [
+          { id: "app-settings-single-project-label", label: "Keep one project open at a time", keywords: "single project collapse" },
+          { id: "app-settings-all-projects-label", label: "Show All Projects folder", keywords: "all projects tree" },
+          { id: "app-settings-pinned-first-label", label: "Pin favorite projects first", keywords: "pinned sort" },
+          { id: "app-settings-running-first-label", label: "Show running chats first", keywords: "running active sort" },
+          { id: "app-settings-chat-details-label", label: "Wrap long chat titles", keywords: "chat details multiline" },
+        ],
+      },
       { id: "app-settings-indexing", label: "Indexing", keywords: "index ignore file gitignore patterns exclude search" },
+      { id: "app-settings-shortcuts", label: "Keyboard shortcuts", keywords: "keybindings hotkeys remapping shortcuts" },
     ],
   },
   {
     id: "appearance",
+    group: "general",
     label: "Appearance",
-    keywords: "theme look zoom",
+    description: "Color mode, themes, density presets, interface chrome, and per-panel typography.",
+    keywords: "theme look zoom density colors font",
     preambleIds: ["appearance-settings-intro"],
     sections: [
       {
         id: "appearance-settings-theme",
         label: "Theme",
-        keywords: "color mode stylesheet",
+        keywords: "color mode stylesheet ce-ade.css",
         controls: [
           ...COLOR_MODE_OPTIONS.map((option) => ({ id: `app-settings-mode-${option.id}`, label: option.label, keywords: "color mode theme" })),
           ...THEMES.map((theme) => ({ id: `app-settings-theme-${theme.id}`, label: theme.label, keywords: "theme color" })),
         ],
       },
-      { id: "appearance-settings", label: "Text size", keywords: "zoom font scale percent appearance base", controls: [
-        { id: "app-settings-base-font-block", label: "Base font size", keywords: "pixels root default" },
-        { id: "app-settings-zoom-block", label: "Text size", keywords: "zoom percent scale" },
-      ] },
+      {
+        id: "appearance-settings",
+        label: "Scaling & Density",
+        keywords: "zoom font scale percent appearance base compact comfortable preset",
+        controls: [
+          { id: "app-settings-base-font-block", label: "Base font size", keywords: "pixels root default" },
+          { id: "app-settings-zoom-block", label: "Text size", keywords: "zoom percent scale" },
+        ],
+      },
+      {
+        id: "appearance-settings-interface",
+        label: "Interface & Trees",
+        keywords: "toolbar labels folder color indent guides tree style background font",
+        controls: [
+          { id: "appearance-settings-toolbar-labels-label", label: "Show toolbar button labels", keywords: "toolbar text icons labels" },
+          { id: "appearance-settings-folder-indicator-label", label: "Folder indent guides", keywords: "tree indent lines" },
+          { id: "appearance-settings-folder-color-block", label: "Folder color tinting", keywords: "background font color folders" },
+          { id: "appearance-settings-folder-unique-label", label: "Unique color per folder", keywords: "palette rainbow folders" },
+        ],
+      },
       { id: "appearance-settings-editor", label: "Editor", keywords: "font minimap word wrap" },
       {
         id: "appearance-settings-projects-explorer",
-        label: "Projects and File Explorer",
+        label: "Projects & File Explorer",
         keywords: "projects tree list sidebar files explorer context menu",
         controls: [metric("tree-row-height", "Row height"), metric("tree-padding", "Padding"), metric("tree-text-size", "Text size", "font")],
       },
       {
         id: "appearance-settings-search",
-        label: "Search",
-        keywords: "find results",
+        label: "Search & Command Palette",
+        keywords: "find results palette",
         controls: [metric("search-text-size", "Text size", "font"), metric("search-spacing", "Spacing"), metric("search-row-height", "Row height")],
       },
       {
@@ -121,8 +188,10 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
   },
   {
     id: "editor",
+    group: "workspace",
     label: "Editor",
-    keywords: "monaco text",
+    description: "Typography, indentation, viewport guides, auto-save, formatting, and language servers.",
+    keywords: "monaco text code",
     preambleIds: ["editor-settings-intro"],
     sections: [
       {
@@ -179,7 +248,9 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
   },
   {
     id: "runner",
+    group: "workspace",
     label: "Code Runner",
+    description: "Terminal commands executed when running files by language or file extension.",
     keywords: "run execute terminal command",
     preambleIds: ["code-runner-intro"],
     hideWhileSearchingIds: ["code-runner-filter-field"],
@@ -189,8 +260,90 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
     ],
   },
   {
+    id: "git",
+    group: "workspace",
+    label: "Git & GitHub",
+    description: "GitHub accounts, commit identity, repository defaults, and AI commit message prompts.",
+    keywords: "github source control",
+    preambleIds: ["git-settings-intro"],
+    sections: [
+      { id: "git-account-section", label: "Account", keywords: "github sign in credential manager username oauth sign out" },
+      { id: "git-commits-section", label: "Commits", keywords: "name email identity user.name user.email author" },
+      { id: "git-defaults-section", label: "Defaults", keywords: "branch main autocrlf line endings crlf lf" },
+      {
+        id: "git-ai-section",
+        label: "AI commits",
+        keywords: "prompt commit message agent pull request",
+        controls: [
+          { id: "git-ai-verbosity-field", label: "Commit verbosity", keywords: "quick descriptive verbosity commit message" },
+        ],
+      },
+    ],
+  },
+  {
+    id: "agent-providers",
+    group: "ai",
+    label: "AI Providers & Models",
+    description: "Visual studio for agent CLIs, model visibility, default models, and thinking levels.",
+    keywords: "provider model thinking price composer codex claude gemini copilot cursor opencode custom agent cli auth studio",
+    sections: [
+      { id: "agent-providers-overview", label: "Providers & Studio", keywords: "enable reorder cli version auth status default" },
+      { id: "agent-providers-models", label: "Models & Thinking", keywords: "model picker price thinking reasoning custom model" },
+      { id: "agent-providers-custom", label: "Custom ACP Agents", keywords: "acp stdio argv command" },
+    ],
+  },
+  {
+    id: "agents",
+    group: "ai",
+    label: "Agents",
+    description: "acpx runtime setup, default timeouts, security modes, and always-ask rules.",
+    keywords: "acpx ai assistant security",
+    preambleIds: ["agent-settings-intro"],
+    sections: [
+      { id: "agent-settings-runtime", label: "acpx runtime", keywords: "node npx cli runtime version config" },
+      {
+        id: "agent-settings-defaults",
+        label: "Defaults",
+        keywords: "agent timeout",
+        controls: [
+          { id: "agent-settings-default-field", label: "Default agent" },
+          { id: "agent-settings-timeout-field", label: "Turn timeout", keywords: "seconds" },
+        ],
+      },
+      {
+        id: "agent-settings-providers",
+        label: "Providers & models",
+        keywords: "model thinking price composer",
+        controls: [
+          { id: "agent-settings-providers-panes", label: "Models", keywords: "provider thinking price composer default codex claude gemini copilot cursor opencode", outline: true },
+          { id: "agent-settings-custom", label: "Custom agents", keywords: "acp stdio argv command", revealedBy: "custom", outline: true },
+        ],
+      },
+      {
+        id: "agent-settings-security",
+        label: "Security",
+        keywords: "permission policy",
+        controls: [
+          { id: "agent-settings-permission-block", label: "Default permission mode", keywords: "read project ask edit anywhere full access custom policy approve deny" },
+          { id: "agent-settings-computer-use-label", label: "Allow agent computer use", keywords: "desktop screenshot click drag mouse keyboard launch program" },
+          { id: "agent-settings-security-ask", label: "Always ask", keywords: "deny tool command allow retry", revealedBy: "ask", outline: true },
+          ...SECURITY_RULES.map((rule) => ({
+            id: `agent-settings-security-rule-${rule.id}`,
+            label: rule.label,
+            keywords: `${rule.hint} ${rule.tokens.join(" ")} ${rule.group}`,
+            group: "ask",
+          })),
+          { id: "agent-settings-permission-allow", label: "Always allowed", keywords: "permission always allow every project remembered" },
+          { id: "agent-settings-policy-block", label: "Policy JSON", keywords: "autoApprove autoDeny escalate defaultAction custom policy" },
+        ],
+      },
+    ],
+  },
+  {
     id: "chat",
+    group: "ai",
     label: "Chat",
+    description: "Composer submission shortcuts, list auto-formatting, and spell checking.",
     keywords: "composer send enter ctrl submit list bullet numbered spell",
     preambleIds: ["chat-settings-intro"],
     sections: [
@@ -217,92 +370,39 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
   },
   {
     id: "aichat",
+    group: "ai",
     label: "AI Chat",
-    keywords: "gateway vercel openrouter cloudflare requesty litellm key read only",
+    description: "Read-only HTTP gateway providers, API keys, and models shown in AI Chat.",
+    keywords: "gateway vercel openrouter cloudflare requesty litellm key read only models picker",
     preambleIds: ["ai-chat-settings-intro"],
     sections: [
       {
         id: "ai-chat-settings-provider",
         label: "Provider",
-        keywords: "vercel openrouter cloudflare requesty litellm",
+        keywords: "vercel openrouter cloudflare requesty litellm api key token credential manager save test",
         controls: [
-          { id: "ai-chat-settings-provider-vercel", label: "Vercel AI Gateway", keywords: "vercel gateway" },
-          { id: "ai-chat-settings-provider-openrouter", label: "OpenRouter", keywords: "openrouter" },
-          { id: "ai-chat-settings-provider-cloudflare", label: "Cloudflare AI Gateway", keywords: "cloudflare account" },
-          { id: "ai-chat-settings-provider-requesty", label: "Requesty", keywords: "requesty eu" },
-          { id: "ai-chat-settings-provider-litellm", label: "LiteLLM", keywords: "litellm proxy url" },
-        ],
-      },
-      { id: "ai-chat-settings-key-vercel", label: "API keys", keywords: "credential manager token key" },
-      {
-        id: "ai-chat-settings-alerts",
-        label: "Alerts",
-        keywords: "sound notification background",
-        controls: [
-          { id: "ai-chat-settings-alerts-background-label", label: "Only alert in the background", keywords: "notification window" },
-          { id: "ai-chat-settings-alert-done", label: "Done", keywords: "sound notify" },
-          { id: "ai-chat-settings-alert-failure", label: "Failed", keywords: "sound notify" },
-          { id: "ai-chat-settings-alert-cancelled", label: "Cancelled", keywords: "sound notify" },
-        ],
-      },
-    ],
-  },
-  {
-    id: "agents",
-    label: "Agents",
-    keywords: "acpx ai assistant",
-    preambleIds: ["agent-settings-intro"],
-    sections: [
-      { id: "agent-settings-runtime", label: "acpx", keywords: "node npx cli runtime version config" },
-      {
-        id: "agent-settings-alerts",
-        label: "Alerts",
-        keywords: "sound notification windows",
-        controls: [
-          { id: "agent-settings-alerts-background-label", label: "Only in the background", keywords: "notification window chat" },
-          ...AGENT_ALERT_EVENTS.map((event) => ({ id: `agent-settings-alert-${event.id}`, label: event.label, keywords: `${event.hint} sound notify` })),
+          { id: "ai-chat-settings-provider-vercel", label: "Vercel AI Gateway", keywords: "vercel gateway api key token" },
+          { id: "ai-chat-settings-provider-openrouter", label: "OpenRouter", keywords: "openrouter api key token" },
+          { id: "ai-chat-settings-provider-cloudflare", label: "Cloudflare AI Gateway", keywords: "cloudflare account api key token" },
+          { id: "ai-chat-settings-provider-requesty", label: "Requesty", keywords: "requesty eu region api key token" },
+          { id: "ai-chat-settings-provider-litellm", label: "LiteLLM", keywords: "litellm proxy base url api key token" },
         ],
       },
       {
-        id: "agent-settings-defaults",
-        label: "Defaults",
-        keywords: "agent timeout",
+        id: "ai-chat-settings-models",
+        label: "Models",
+        keywords: "visible hidden picker show default model list",
         controls: [
-          { id: "agent-settings-default-field", label: "Default agent" },
-          { id: "agent-settings-timeout-field", label: "Turn timeout", keywords: "seconds" },
-        ],
-      },
-      {
-        id: "agent-settings-providers",
-        label: "Providers and models",
-        keywords: "model thinking price composer",
-        controls: [
-          { id: "agent-settings-providers-panes", label: "Models", keywords: "provider thinking price composer default codex claude gemini copilot cursor opencode", outline: true },
-          { id: "agent-settings-custom", label: "Custom agents", keywords: "acp stdio argv command", revealedBy: "custom", outline: true },
-        ],
-      },
-      {
-        id: "agent-settings-security",
-        label: "Security",
-        keywords: "permission policy",
-        controls: [
-          { id: "agent-settings-permission-block", label: "Default permission mode", keywords: "read project ask edit anywhere full access custom policy approve deny" },
-          { id: "agent-settings-computer-use-label", label: "Allow agent computer use", keywords: "desktop screenshot click drag mouse keyboard launch program" },
-          { id: "agent-settings-security-ask", label: "Always ask", keywords: "deny tool command allow retry", revealedBy: "ask", outline: true },
-          ...SECURITY_RULES.map((rule) => ({
-            id: `agent-settings-security-rule-${rule.id}`,
-            label: rule.label,
-            keywords: `${rule.hint} ${rule.tokens.join(" ")} ${rule.group}`,
-            group: "ask",
-          })),
-          { id: "agent-settings-policy-block", label: "Policy JSON", keywords: "autoApprove autoDeny escalate defaultAction custom policy" },
+          { id: "ai-chat-settings-models-default", label: "Default model", keywords: "selected model picker" },
         ],
       },
     ],
   },
   {
     id: "mcp",
+    group: "ai",
     label: "MCP",
+    description: "Model Context Protocol servers, auto-discovery from other tools, and JSON import.",
     keywords: "model context protocol tools",
     preambleIds: ["mcp-settings-intro"],
     sections: [
@@ -312,20 +412,32 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
     ],
   },
   {
-    id: "git",
-    label: "Git",
-    keywords: "github source control",
-    preambleIds: ["git-settings-intro"],
+    id: "notifications",
+    group: "general",
+    label: "Notifications & Alerts",
+    description: "Unified sound alerts, Windows desktop notifications, and background quiet rules.",
+    keywords: "notifications alerts sound windows background ai chat agents mute test",
     sections: [
-      { id: "git-account-section", label: "Account", keywords: "github sign in credential manager username oauth sign out" },
-      { id: "git-commits-section", label: "Commits", keywords: "name email identity user.name user.email author" },
-      { id: "git-defaults-section", label: "Defaults", keywords: "branch main autocrlf line endings crlf lf" },
-      { id: "git-ai-section", label: "AI commits", keywords: "prompt commit message agent pull request" },
+      {
+        id: "notification-settings-table",
+        label: "Alerts",
+        keywords: "sound notification windows background agents ai chat",
+        controls: [
+          { id: "notifications-agent-background", label: "Agents only in the background", keywords: "notification window chat" },
+          ...AGENT_ALERT_EVENTS.map((event) => ({ id: `notifications-agent-${event.id}`, label: `Agents ${event.label}`, keywords: `${event.hint} sound notify` })),
+          { id: "notifications-ai-chat-background", label: "AI Chat only in the background", keywords: "notification window" },
+          { id: "notifications-ai-chat-done", label: "AI Chat Done", keywords: "sound notify reply finished" },
+          { id: "notifications-ai-chat-failure", label: "AI Chat Failed", keywords: "sound notify error" },
+          { id: "notifications-ai-chat-cancelled", label: "AI Chat Cancelled", keywords: "sound notify stopped" },
+        ],
+      },
     ],
   },
   {
     id: "browser",
+    group: "general",
     label: "Browser",
+    description: "Choose whether links open in an internal editor tab or your system browser.",
     keywords: "links url",
     preambleIds: ["browser-settings-intro"],
     sections: [
@@ -396,6 +508,87 @@ export function filterSettings(input: {
     if (anySection || broad) categories.push({ category, broad });
   }
   return { filtering: true, categories, hiddenIds };
+}
+
+export function searchSettingsControls(input: {
+  query: string;
+  modifiedOnly: boolean;
+  changedIds: ReadonlySet<string>;
+  dirtyTabs: ReadonlySet<SettingsTabId>;
+  dynamic: Readonly<Record<string, readonly SettingsControl[]>>;
+}): SettingsSearchMatch[] {
+  const tokens = input.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const results: SettingsSearchMatch[] = [];
+
+  for (const category of SETTINGS_CATEGORIES) {
+    const categoryHay = hay(category.label, `${category.keywords ?? ""} ${category.description}`);
+    const categoryChanged = input.dirtyTabs.has(category.id) || category.sections.some((section) => input.changedIds.has(section.id));
+
+    for (const section of category.sections) {
+      const controls = [...(section.controls ?? []), ...(input.dynamic[section.id] ?? [])];
+      const sectionHay = `${categoryHay} ${hay(section.label, section.keywords)}`;
+      const sectionChanged = input.changedIds.has(section.id);
+
+      if (controls.length === 0) {
+        const isChanged = sectionChanged || (input.dirtyTabs.has(category.id) && tokens.length === 0);
+        if (input.modifiedOnly && !isChanged) continue;
+        if (tokens.length === 0 || matches(sectionHay, tokens)) {
+          results.push({
+            key: `${category.id}:${section.id}`,
+            categoryId: category.id,
+            categoryLabel: category.label,
+            categoryGroup: category.group,
+            sectionId: section.id,
+            sectionLabel: section.label,
+            targetId: section.id,
+            label: section.label,
+            keywords: section.keywords,
+            isChanged,
+          });
+        }
+        continue;
+      }
+
+      let pushedControl = false;
+      for (const control of controls) {
+        const controlChanged = input.changedIds.has(control.id);
+        if (input.modifiedOnly && !controlChanged) continue;
+        const controlHay = `${sectionHay} ${hay(control.label, control.keywords)}`;
+        if (tokens.length === 0 || matches(controlHay, tokens)) {
+          pushedControl = true;
+          results.push({
+            key: `${category.id}:${section.id}:${control.id}`,
+            categoryId: category.id,
+            categoryLabel: category.label,
+            categoryGroup: category.group,
+            sectionId: section.id,
+            sectionLabel: section.label,
+            targetId: control.id,
+            label: control.label,
+            keywords: control.keywords,
+            isChanged: controlChanged,
+          });
+        }
+      }
+
+      if (!pushedControl && !input.modifiedOnly && tokens.length > 0 && matches(sectionHay, tokens)) {
+        results.push({
+          key: `${category.id}:${section.id}`,
+          categoryId: category.id,
+          categoryLabel: category.label,
+          categoryGroup: category.group,
+          sectionId: section.id,
+          sectionLabel: section.label,
+          targetId: section.id,
+          label: section.label,
+          keywords: section.keywords,
+          isChanged: sectionChanged || categoryChanged,
+        });
+      }
+    }
+  }
+
+  return results;
 }
 
 export function categoryById(id: SettingsTabId) {

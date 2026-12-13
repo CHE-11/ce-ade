@@ -295,6 +295,7 @@ export const useLayout = create<LayoutStore>((set, get) => {
       const side = sideOf(state, tool);
       if (!side) return;
       const slot = state[side];
+
       if (state.zen) {
         update({ zen: false, [side]: { ...slot, open: true, active: tool } });
         return;
@@ -310,6 +311,8 @@ export const useLayout = create<LayoutStore>((set, get) => {
       const side = sideOf(state, tool);
       if (!side) return;
       const slot = state[side];
+
+      if (!state.zen && slot.open && slot.active === tool) return;
       update({ zen: false, [side]: { ...slot, open: true, active: tool } });
     },
     toggleSide: (side) => {

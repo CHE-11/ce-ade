@@ -16,7 +16,7 @@ import { ContextMenu, ContextMenuItem } from "../ContextMenu";
 
 type AgentChats = { name: string; sessions: AgentSession[]; error: string | null };
 
-const GROUP_KEY = "ce-ade.agent-history-group";
+const GROUP_KEY = "ce-ade.agent-history-group-default-flat";
 
 function readGroupedByProvider() {
   try {

@@ -1,5 +1,5 @@
-import { useMemo } from "react";
-import type { AiPrompts } from "../../../../types/git";
+import { memo, useMemo } from "react";
+import type { AiPrompts, CommitVerbosity } from "../../../../types/git";
 import { builtinAgentLabel } from "../../lib/agent-models";
 import { useAgents } from "../../lib/stores/agents";
 import { useSettings } from "../../lib/stores/settings";
@@ -36,9 +36,11 @@ type GitSettingsProps = {
   error: string | null;
   notice: string | null;
   commitAgent: string;
+  commitVerbosity: CommitVerbosity;
   prompts: AiPrompts;
   promptTab: number;
   onCommitAgentChange: (agent: string) => void;
+  onCommitVerbosityChange: (verbosity: CommitVerbosity) => void;
   onPromptTabChange: (index: number) => void;
   onPromptChange: (index: number, value: string) => void;
   onNameChange: (name: string) => void;
@@ -52,7 +54,7 @@ type GitSettingsProps = {
   onSubmit: () => void;
 };
 
-export function GitSettings({
+export const GitSettings = memo(function GitSettings({
   gitAvailable,
   busy,
   credentialManager,
@@ -70,9 +72,11 @@ export function GitSettings({
   error,
   notice,
   commitAgent,
+  commitVerbosity,
   prompts,
   promptTab,
   onCommitAgentChange,
+  onCommitVerbosityChange,
   onPromptTabChange,
   onPromptChange,
   onNameChange,
@@ -311,6 +315,39 @@ export function GitSettings({
             <p id="git-ai-agent-hint" className="mt-1 text-xs text-zinc-500">
               Commit messages and pull request text are written by this agent. Its model and thinking level come from Agent settings.
             </p>
+            <div id="git-ai-verbosity-field" className="mt-4">
+              <p id="git-ai-verbosity-label" className="mb-1 text-xs font-semibold tracking-wide text-zinc-500 uppercase">
+                Commit verbosity
+              </p>
+              <div className="flex overflow-hidden rounded-md border border-zinc-700" role="group" aria-labelledby="git-ai-verbosity-label">
+                {(
+                  [
+                    { id: "quick", label: "Quick (concise summary)" },
+                    { id: "descriptive", label: "Descriptive (subject + details)" },
+                  ] as const
+                ).map((opt) => {
+                  const selected = commitVerbosity === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      id={`git-ai-verbosity-${opt.id}`}
+                      type="button"
+                      aria-pressed={selected}
+                      disabled={busy}
+                      onClick={() => onCommitVerbosityChange(opt.id)}
+                      className={`h-8 flex-1 text-xs transition-colors disabled:opacity-50 ${
+                        selected ? "bg-sky-600 text-white" : "bg-zinc-950 text-zinc-300 hover:bg-zinc-800"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="mt-1 text-xs text-zinc-500">
+                Default verbosity when generating AI commit messages in Source Control.
+              </p>
+            </div>
             {runtime && !runtime.ready ? (
               <p id="git-ai-runtime" className="mt-1 text-xs text-amber-200">
                 {runtime.message ?? "acpx is not ready. Install it from Agent settings."}
@@ -365,7 +402,7 @@ export function GitSettings({
       ) : null}
     </>
   );
-}
+});
 
 function accountStatus(credentialManager: boolean, helperConfigured: boolean, accounts: string[]) {
   if (!credentialManager) {

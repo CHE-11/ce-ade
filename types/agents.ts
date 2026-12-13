@@ -41,6 +41,9 @@ export interface AgentAttachment {
   path: string;
 }
 
+/** How the user answered an agent permission request. */
+export type AgentPermissionDecision = "once" | "deny" | "alwaysProject" | "alwaysAny" | "never";
+
 export interface PromptRequest {
   turnId: string;
   project: string;

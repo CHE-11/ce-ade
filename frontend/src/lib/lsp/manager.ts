@@ -7,7 +7,7 @@ import { useEditor } from "../stores/editor";
 import { editorPathForFile } from "../stores/projects";
 import { lspKey, useLsp, type LspServerStatus } from "../stores/lsp";
 import { useSettings } from "../stores/settings";
-import { lspStart, lspStopProject, onLspExit, onLspLog, onLspMessage } from "../workbench-client";
+import { lspStart, lspStopProject, onLspExit, onLspLog } from "../workbench-client";
 import { LspClient, type ClientHooks } from "./client";
 import { canonicalUri, modelForUri, toMarker } from "./convert";
 import { EXECUTE_COMMAND, registerLanguageProviders } from "./providers";
@@ -98,7 +98,6 @@ function positionOf(selection: IRange | IPosition | undefined) {
 function initialize() {
   if (initialized) return;
   initialized = true;
-  void onLspMessage(({ id, message }) => sessions.get(id)?.client?.receive(message));
   void onLspLog(({ id, line }) => {
     const entry = sessions.get(id);
     if (entry) useLsp.getState().log(entry.key, line);

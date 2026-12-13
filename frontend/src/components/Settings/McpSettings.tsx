@@ -1,5 +1,5 @@
 import { Plus, RefreshCw, Search, Trash2 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import type { DiscoveredMcpServer, McpAvailability, McpPair, McpServer, McpTransport } from "../../../../types/git";
 import { cn } from "../../lib/cn";
 import { discoverMcpServers } from "../../lib/git-client";
@@ -150,7 +150,7 @@ type McpSettingsProps = {
   onSubmit: () => void;
 };
 
-export function McpSettings({ busy, value, error, onChange, onSubmit }: McpSettingsProps) {
+export const McpSettings = memo(function McpSettings({ busy, value, error, onChange, onSubmit }: McpSettingsProps) {
   const [listedStatus, setListedStatus] = useState<Record<string, { availability: McpAvailability; detail: string }>>({});
   const update = (key: string, patch: Partial<McpServerDraft>) => {
     onChange(value.map((server) => (server.key === key ? { ...server, ...patch } : server)));
@@ -346,7 +346,7 @@ export function McpSettings({ busy, value, error, onChange, onSubmit }: McpSetti
       ) : null}
     </form>
   );
-}
+});
 
 function McpDiscover({
   busy,

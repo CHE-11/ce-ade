@@ -2,7 +2,18 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { relativeTo } from "./paths";
 import { workspaceProjects } from "./stores/projects";
-import type { LspDetection, LspExitEvent, LspLogEvent, LspMessageEvent, LspSession } from "../../../types/git";
+import type {
+  LspApplyEditEvent,
+  LspContentChange,
+  LspDetection,
+  LspDiagnosticsEvent,
+  LspExitEvent,
+  LspInitializeInfo,
+  LspLogEvent,
+  LspMessageEvent,
+  LspProgressEvent,
+  LspSession,
+} from "../../../types/git";
 import type {
   BinaryFile,
   FileStat,
@@ -274,6 +285,46 @@ export function lspSend(id: number, message: string) {
   return invoke<void>("lsp_send", { id, message });
 }
 
+export function lspInitialize(id: number, locale: string) {
+  return invoke<LspInitializeInfo>("lsp_initialize", { id, locale });
+}
+
+export function lspRequest(id: number, method: string, params: unknown, cancelId: string | null, timeoutMs: number) {
+  return invoke<unknown>("lsp_request", { id, method, params, cancelId, timeoutMs });
+}
+
+export function lspCancel(id: number, cancelId: string) {
+  return invoke<void>("lsp_cancel", { id, cancelId });
+}
+
+export function lspDocumentOpen(id: number, uri: string, languageId: string, version: number, text: string) {
+  return invoke<void>("lsp_document_open", { id, uri, languageId, version, text });
+}
+
+export function lspDocumentChange(id: number, uri: string, version: number, text: string, changes: LspContentChange[]) {
+  return invoke<void>("lsp_document_change", { id, uri, version, text, changes });
+}
+
+export function lspDocumentSave(id: number, uri: string, text: string) {
+  return invoke<void>("lsp_document_save", { id, uri, text });
+}
+
+export function lspDocumentClose(id: number, uri: string) {
+  return invoke<void>("lsp_document_close", { id, uri });
+}
+
+export function lspFilesChanged(id: number, uris: string[]) {
+  return invoke<void>("lsp_files_changed", { id, uris });
+}
+
+export function lspApplyEditReply(id: number, requestId: string, applied: boolean) {
+  return invoke<void>("lsp_apply_edit_reply", { id, requestId, applied });
+}
+
+export function lspShutdown(id: number) {
+  return invoke<void>("lsp_shutdown", { id });
+}
+
 export function lspStop(id: number) {
   return invoke<void>("lsp_stop", { id });
 }
@@ -296,4 +347,16 @@ export function onLspLog(handler: (event: LspLogEvent) => void) {
 
 export function onLspExit(handler: (event: LspExitEvent) => void) {
   return listen<LspExitEvent>("lsp-exit", (event) => handler(event.payload));
+}
+
+export function onLspDiagnostics(handler: (event: LspDiagnosticsEvent) => void) {
+  return listen<LspDiagnosticsEvent>("lsp-diagnostics", (event) => handler(event.payload));
+}
+
+export function onLspProgress(handler: (event: LspProgressEvent) => void) {
+  return listen<LspProgressEvent>("lsp-progress", (event) => handler(event.payload));
+}
+
+export function onLspApplyEdit(handler: (event: LspApplyEditEvent) => void) {
+  return listen<LspApplyEditEvent>("lsp-apply-edit", (event) => handler(event.payload));
 }

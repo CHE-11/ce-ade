@@ -585,6 +585,34 @@ export interface LspExitEvent {
   code: number | null;
 }
 
+export interface LspInitializeInfo {
+  capabilities: import("./lsp").LspServerCapabilities;
+  serverName: string;
+}
+
+export interface LspContentChange {
+  range?: import("./lsp").LspRange;
+  rangeLength?: number;
+  text: string;
+}
+
+export interface LspDiagnosticsEvent {
+  id: number;
+  uri: string;
+  diagnostics: import("./lsp").LspDiagnostic[];
+}
+
+export interface LspProgressEvent {
+  id: number;
+  text: string | null;
+}
+
+export interface LspApplyEditEvent {
+  id: number;
+  requestId: string;
+  edit: import("./lsp").LspWorkspaceEdit;
+}
+
 export type AgentPermissionMode =
   | "read-project-strict"
   | "read-project-ask"
@@ -708,6 +736,14 @@ export interface AgentSettings {
   mcpServers: McpServer[];
   /** Expose the built-in computer use MCP server (`ce-ade-computer`) to agents. */
   computerUse: boolean;
+  /** Commands and tools the user allowed for every project. Missing from an older settings file. */
+  permissionAllow: AgentPermissionRule[];
+}
+
+/** One remembered agent permission. `key` is the match used on later requests. */
+export interface AgentPermissionRule {
+  key: string;
+  label: string;
 }
 
 /** Where http(s) links from the terminal, markdown, docs, and settings open. */
@@ -742,6 +778,8 @@ export interface AiChatAlerts {
 export interface AiChatSettings {
   provider: AiChatProvider;
   models: Record<string, string>;
+  /** Provider id to model ids hidden from the AI Chat picker. */
+  hiddenModels: Record<string, string[]>;
   cloudflareAccountId: string;
   requestyRegion: AiChatRegion;
   litellmBaseUrl: string;

@@ -6,6 +6,7 @@ import { useSettings } from "../../lib/stores/settings";
 import { orderedProjects, useProjects } from "../../lib/stores/projects";
 import { useEditor } from "../../lib/stores/editor";
 import { useAgents } from "../../lib/stores/agents";
+import { useOnline } from "../../lib/use-online";
 import { dirName, fileName } from "../../lib/paths";
 import { domId } from "../../lib/tree";
 import { AppLogo } from "../AppLogo";
@@ -37,6 +38,7 @@ export function WelcomeView({ project, onOpenProject, onAddProject, onCloneProje
   const recent = useEditor((state) => state.recent);
   const keybindings = useSettings((state) => state.keybindings);
   const runtimeReady = useAgents((state) => state.runtime?.ready ?? false);
+  const online = useOnline();
   const newAgentShortcut = shortcutLabel("agent-new-chat", keybindings);
   const newAgentDisabled = isCommandDisabled("agent-new-chat");
   const newAgentTitle = !project ? "Open a project to start an agent" : !runtimeReady ? "The agent runtime is not ready" : "Start a new agent chat";
@@ -79,7 +81,7 @@ export function WelcomeView({ project, onOpenProject, onAddProject, onCloneProje
                 <FolderPlus id="welcome-add-project-icon" size={15} />
                 Add project folder
               </Button>
-              <Button id="welcome-clone" onClick={onCloneProject}>
+              <Button id="welcome-clone" onClick={onCloneProject} disabled={!online} title={!online ? "Requires an internet connection" : undefined}>
                 <GitBranchPlus id="welcome-clone-icon" size={15} />
                 Clone repository
               </Button>

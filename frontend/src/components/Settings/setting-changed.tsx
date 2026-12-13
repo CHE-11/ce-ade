@@ -1,13 +1,15 @@
 import { createContext, useContext, type ReactNode } from "react";
 import { DEFAULT_COLOR_MODE, DEFAULT_THEME, type ColorMode, type ThemeId } from "../../lib/appearance";
 import { DEFAULT_CHAT_METRICS, type ChatMetrics } from "../../lib/chat-metrics";
-import { DEFAULT_CHAT_SETTINGS, DEFAULT_EDITOR_SETTINGS } from "../../lib/stores/settings";
+import { DEFAULT_AGENT_ALERTS, normalizeAgentAlerts } from "../../lib/agent-alerts";
+import { DEFAULT_AI_CHAT_SETTINGS, DEFAULT_CHAT_SETTINGS, DEFAULT_EDITOR_SETTINGS } from "../../lib/stores/settings";
 import { DEFAULT_TREE_METRICS, type TreeMetrics } from "../../lib/tree-metrics";
 import { DEFAULT_SEARCH_METRICS, type SearchMetrics } from "../../lib/search-metrics";
 import { DEFAULT_STATUS_BAR_METRICS, type StatusBarMetrics } from "../../lib/status-bar-metrics";
 import { DEFAULT_TERMINAL_METRICS, type TerminalMetrics } from "../../lib/terminal-metrics";
 import { DEFAULT_BASE_FONT, DEFAULT_ZOOM } from "../../lib/zoom";
-import type { ChatSettings, EditorSettings } from "../../../../types/git";
+import { folderColorMode, type TreeStyle } from "../../lib/tree-style";
+import type { AgentAlertRule, AgentAlerts, AiChatAlertRule, AiChatAlerts, AiChatSettings, ChatSettings, CommitVerbosity, EditorSettings } from "../../../../types/git";
 
 const ChangedSettingsContext = createContext<ReadonlySet<string>>(new Set());
 
@@ -43,6 +45,12 @@ type ChangedInput = {
   chat: ChatMetrics;
   chatSettings: ChatSettings;
   editor: EditorSettings;
+  toolbarLabels?: boolean;
+  treeStyle?: TreeStyle;
+  commitVerbosity?: CommitVerbosity;
+  agentAlerts?: AgentAlerts;
+  aiChatAlerts?: AiChatAlerts;
+  aiChat?: Pick<AiChatSettings, "provider" | "models" | "hiddenModels" | "cloudflareAccountId" | "requestyRegion" | "litellmBaseUrl">;
 };
 
 /** Ids of settings and sections whose value is not the built-in default. */
@@ -135,5 +143,79 @@ export function changedSettingIds(input: ChangedInput) {
   mark("chat-settings-spell-check-label", input.chatSettings.spellCheck !== DEFAULT_CHAT_SETTINGS.spellCheck);
   section("chat-settings-composer", "chat-settings-auto-lists-label", "chat-settings-spell-check-label");
 
+  if (input.toolbarLabels !== undefined) {
+    mark("appearance-settings-toolbar-labels-label", input.toolbarLabels !== false);
+  }
+  if (input.treeStyle) {
+    const colorMode = folderColorMode(input.treeStyle);
+    mark("appearance-settings-folder-indicator-label", input.treeStyle.folderIndicator);
+    mark("appearance-settings-folder-color-block", colorMode !== null);
+    mark(
+      "appearance-settings-folder-unique-label",
+      input.treeStyle.folderColorBackgroundUnique || input.treeStyle.folderFontColorUnique,
+    );
+  }
+  section(
+    "appearance-settings-interface",
+    "appearance-settings-toolbar-labels-label",
+    "appearance-settings-folder-indicator-label",
+    "appearance-settings-folder-color-block",
+    "appearance-settings-folder-unique-label",
+  );
+
+  if (input.commitVerbosity !== undefined) {
+    mark("git-ai-verbosity-field", input.commitVerbosity !== "quick");
+    section("git-ai-section", "git-ai-verbosity-field");
+  }
+
+  if (input.agentAlerts) {
+    const agentAlerts = normalizeAgentAlerts(input.agentAlerts);
+    mark("notifications-agent-background", agentAlerts.whenBackground !== DEFAULT_AGENT_ALERTS.whenBackground);
+    markAlertRule("notifications-agent-done", agentAlerts.done, DEFAULT_AGENT_ALERTS.done);
+    markAlertRule("notifications-agent-approval", agentAlerts.approval, DEFAULT_AGENT_ALERTS.approval);
+    markAlertRule("notifications-agent-attention", agentAlerts.attention, DEFAULT_AGENT_ALERTS.attention);
+    markAlertRule("notifications-agent-failure", agentAlerts.failure, DEFAULT_AGENT_ALERTS.failure);
+    markAlertRule("notifications-agent-cancelled", agentAlerts.cancelled, DEFAULT_AGENT_ALERTS.cancelled);
+  }
+  if (input.aiChat) {
+    const aiChat = input.aiChat;
+    mark("ai-chat-settings-provider", aiChat.provider !== DEFAULT_AI_CHAT_SETTINGS.provider);
+    mark("ai-chat-settings-cloudflare-account", aiChat.cloudflareAccountId.trim() !== DEFAULT_AI_CHAT_SETTINGS.cloudflareAccountId);
+    mark("ai-chat-settings-requesty-region", aiChat.requestyRegion !== DEFAULT_AI_CHAT_SETTINGS.requestyRegion);
+    mark("ai-chat-settings-litellm-url", (aiChat.litellmBaseUrl.trim() || DEFAULT_AI_CHAT_SETTINGS.litellmBaseUrl) !== DEFAULT_AI_CHAT_SETTINGS.litellmBaseUrl);
+    mark(
+      "ai-chat-settings-models",
+      Object.keys(aiChat.models ?? {}).length > 0 || Object.values(aiChat.hiddenModels ?? {}).some((ids) => ids.length > 0),
+    );
+    mark("ai-chat-settings-models-default", Object.keys(aiChat.models ?? {}).length > 0);
+    section("ai-chat-settings-provider", "ai-chat-settings-cloudflare-account", "ai-chat-settings-requesty-region", "ai-chat-settings-litellm-url");
+  }
+
+  if (input.aiChatAlerts) {
+    const aiChatAlerts = input.aiChatAlerts;
+    const defaultAiChat = DEFAULT_AI_CHAT_SETTINGS.alerts;
+    mark("notifications-ai-chat-background", aiChatAlerts.whenBackground !== defaultAiChat.whenBackground);
+    markAlertRule("notifications-ai-chat-done", aiChatAlerts.done, defaultAiChat.done);
+    markAlertRule("notifications-ai-chat-failure", aiChatAlerts.failure, defaultAiChat.failure);
+    markAlertRule("notifications-ai-chat-cancelled", aiChatAlerts.cancelled, defaultAiChat.cancelled);
+  }
+  section(
+    "notification-settings-table",
+    "notifications-agent-background",
+    "notifications-agent-done",
+    "notifications-agent-approval",
+    "notifications-agent-attention",
+    "notifications-agent-failure",
+    "notifications-agent-cancelled",
+    "notifications-ai-chat-background",
+    "notifications-ai-chat-done",
+    "notifications-ai-chat-failure",
+    "notifications-ai-chat-cancelled",
+  );
+
   return ids;
+
+  function markAlertRule(id: string, rule: AgentAlertRule | AiChatAlertRule | undefined, fallback: AgentAlertRule | AiChatAlertRule) {
+    mark(id, (rule?.sound ?? fallback.sound) !== fallback.sound || (rule?.notify ?? fallback.notify) !== fallback.notify);
+  }
 }

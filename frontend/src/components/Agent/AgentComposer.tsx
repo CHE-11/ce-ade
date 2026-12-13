@@ -1,7 +1,7 @@
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ArrowUp, AtSign, Bot, Brain, Bug, Check, CheckSquare, Film, GripVertical, Library, List, ListOrdered, ListPlus, ListTree, Loader2, MessageCircle, MousePointerClick, Paperclip, Pencil, Shield, Square, Users, X } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import type { AgentModelQuote, AgentPermissionMode, SessionModelCatalog, ThinkingMode } from "../../../../types/git";
+import type { AgentModelGroup, AgentModelQuote, AgentPermissionMode, SessionModelCatalog, ThinkingMode } from "../../../../types/git";
 import type { MentionHit, MentionKind } from "../../../../types/workbench";
 import { clipboardMediaFiles, mediaFromFile, mediaFromPath, mediaInfo, pickMediaPaths } from "../../lib/agent-media";
 import { chatMentionToken, contextMentionToken, displayMentions, formatChatTranscript, localScore, mediaHits, mentionFilter, mentionSpans, openMentionScore, parseMention, rankPaths, suggestFilters, type MentionFilter, type ParsedMention } from "../../lib/agent-mentions";
@@ -13,7 +13,9 @@ import { nextWorkMode, WORK_MODES, type WorkModeId } from "../../lib/agent-work-
 import { backspaceEmptyListMarker, continueListOnEnter, indentListOnTab, toggleListOnLine } from "../../lib/composer-lists";
 import { cn } from "../../lib/cn";
 import { agentAdvertisedModels, listAgentModels } from "../../lib/git-client";
+import { useOnline } from "../../lib/use-online";
 import { fileName, joinPath, projectKey } from "../../lib/paths";
+import { useShallow } from "zustand/react/shallow";
 import { sessionKey, useAgents, type SessionState } from "../../lib/stores/agents";
 import { useLayout } from "../../lib/stores/layout";
 import { useSentSkillCount, useSkills } from "../../lib/stores/skills";
@@ -21,7 +23,8 @@ import { activeTabOf, useEditor, type Tab } from "../../lib/stores/editor";
 import { workspaceProjects } from "../../lib/stores/projects";
 import { indexingLabel, useProjectIndex } from "../../lib/stores/project-index";
 import { usePathDragComposer } from "../../lib/path-drag";
-import { useTabDrag } from "../../lib/tab-drag";
+import { useTabComposerOver } from "../../lib/tab-drag";
+import { useAgentCatalog } from "../../lib/stores/agent-catalog";
 import { useSettings } from "../../lib/stores/settings";
 import { domId } from "../../lib/tree";
 import { mentionSearch, mentionSearchProjects } from "../../lib/workbench-client";
@@ -40,6 +43,65 @@ const WORK_MODE_COLORS: Record<WorkModeId, string> = {
   swarm: "text-red-400",
 };
 
+const MODEL_CACHE_TTL_MS = 60_000;
+let cachedModelGroups: { at: number; groups: AgentModelGroup[] } | null = null;
+let cachedAdvertised: { at: number; sessions: SessionModelCatalog[] } | null = null;
+let inflightModelGroups: Promise<AgentModelGroup[] | null> | null = null;
+let inflightAdvertised: Promise<SessionModelCatalog[] | null> | null = null;
+
+function readModelCatalogCached(agent: string): AgentModelQuote[] | null {
+  const storeCatalog = useAgentCatalog.getState().catalog;
+  if (storeCatalog[agent]) return storeCatalog[agent];
+  if (cachedModelGroups && Date.now() - cachedModelGroups.at < MODEL_CACHE_TTL_MS) {
+    return cachedModelGroups.groups.find((group) => group.agent === agent)?.models ?? [];
+  }
+  return null;
+}
+
+function readAdvertisedCached(): SessionModelCatalog[] | null {
+  const storeAdvertised = useAgentCatalog.getState().advertised;
+  if (storeAdvertised) return storeAdvertised;
+  if (cachedAdvertised && Date.now() - cachedAdvertised.at < MODEL_CACHE_TTL_MS) {
+    return cachedAdvertised.sessions;
+  }
+  return null;
+}
+
+function loadModelGroupsShared() {
+  if (cachedModelGroups && Date.now() - cachedModelGroups.at < MODEL_CACHE_TTL_MS) {
+    return Promise.resolve(cachedModelGroups.groups);
+  }
+  if (!inflightModelGroups) {
+    inflightModelGroups = listAgentModels(false)
+      .then((groups) => {
+        cachedModelGroups = { at: Date.now(), groups };
+        return groups;
+      })
+      .finally(() => {
+        inflightModelGroups = null;
+      });
+  }
+  return inflightModelGroups;
+}
+
+function loadAdvertisedShared() {
+  if (cachedAdvertised && Date.now() - cachedAdvertised.at < MODEL_CACHE_TTL_MS) {
+    return Promise.resolve(cachedAdvertised.sessions);
+  }
+  if (!inflightAdvertised) {
+    inflightAdvertised = agentAdvertisedModels()
+      .then((sessions) => {
+        cachedAdvertised = { at: Date.now(), sessions };
+        return sessions;
+      })
+      .catch(() => null)
+      .finally(() => {
+        inflightAdvertised = null;
+      });
+  }
+  return inflightAdvertised;
+}
+
 const MemoModelCombobox = memo(ModelCombobox);
 
 type Props = {
@@ -47,6 +109,8 @@ type Props = {
   session: SessionState | null;
   disabled: boolean;
   focusNonce: number;
+  visible?: boolean;
+  /** Prefix so a docked chat and an editor chat can be mounted together. */
   /** Prefix so a docked chat and an editor chat can be mounted together. */
   scope?: string;
 };
@@ -167,8 +231,37 @@ function dropRemovedMentionContext(previous: string, next: string) {
   if (changed) useAgents.setState({ context });
 }
 
-export const AgentComposer = memo(function AgentComposer({ project, session, disabled, focusNonce, scope = "" }: Props) {
+export const AgentComposer = memo(function AgentComposer({ project, session: sessionProp, disabled, focusNonce, scope = "", visible = true }: Props) {
   const sid = (id: string) => (scope ? `${scope}-${id}` : id);
+  const sessionView = useAgents(
+    useShallow((state) => {
+      if (!sessionProp) return null;
+      const current = state.states[sessionKey(sessionProp.agent, sessionProp.name)];
+      if (!current) return null;
+      return {
+        key: current.key,
+        agent: current.agent,
+        name: current.name,
+        recordId: current.recordId,
+        running: current.running,
+        queue: current.queue,
+        model: current.model,
+        thinking: current.thinking,
+        workMode: current.workMode,
+      };
+    }),
+  );
+  const session = sessionView
+    ? ({
+        ...(sessionProp as SessionState),
+        ...sessionView,
+        items: sessionProp?.items ?? [],
+        historyLoaded: sessionProp?.historyLoaded ?? false,
+        error: sessionProp?.error ?? null,
+        mode: sessionProp?.mode ?? null,
+        changed: sessionProp?.changed ?? {},
+      } satisfies SessionState)
+    : sessionProp;
   const draftId = project && session ? composerDraftKey(project, session.agent, session.name) : null;
   const [text, setTextState] = useState(() => (draftId ? readDraft(draftId) : ""));
   const textRef = useRef(text);
@@ -194,9 +287,12 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
   const [hits, setHits] = useState<MentionHit[]>([]);
   const [selected, setSelected] = useState(0);
   const [menu, setMenu] = useState<{ kind: "permission" | "work" | "thinking" | "list"; x: number; y: number; right: number } | null>(null);
-  const [quotes, setQuotes] = useState<AgentModelQuote[]>([]);
-  const [advertised, setAdvertised] = useState<SessionModelCatalog[] | null>(null);
-  const [modelsLoading, setModelsLoading] = useState(true);
+  const [quotes, setQuotes] = useState<AgentModelQuote[]>(() => readModelCatalogCached(session?.agent ?? useAgents.getState().active.agent) ?? []);
+  const [advertised, setAdvertised] = useState<SessionModelCatalog[] | null>(() => readAdvertisedCached());
+  const [modelsLoading, setModelsLoading] = useState(() => readModelCatalogCached(session?.agent ?? useAgents.getState().active.agent) === null && readAdvertisedCached() === null);
+  // initialized above
+  // initialized above
+  const online = useOnline();
   const [modelsError, setModelsError] = useState<string | null>(null);
   const inputRef = useRef<ComposerInputHandle>(null);
   const mentionRef = useRef<ParsedMention | null>(null);
@@ -224,10 +320,10 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
   const agentSettings = useSettings((state) => state.agents);
   const chatSettings = useSettings((state) => state.chat);
   const submitHint = chatSettings.sendKey === "ctrl-enter" ? "Ctrl+Enter" : "Enter";
-  const recent = useEditor((state) => state.recent);
-  const editorTabs = useEditor((state) => state.tabs);
-  const editorGroups = useEditor((state) => state.groups);
-  const editorActiveGroup = useEditor((state) => state.activeGroup);
+  // Read editor tab state lazily when mention is open rather than re-rendering on every tab switch.
+
+
+
   const agentSessions = useAgents((state) => state.sessions);
   const agentActiveName = useAgents((state) => state.active.agent);
   const indexStatus = useProjectIndex((state) => state.status);
@@ -262,21 +358,23 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
   const slashQuery = slash?.query ?? null;
   const slashHits = useMemo(() => (slashQuery == null ? [] : filterSlashCommands(allSlashCommands, slashQuery)), [allSlashCommands, slashQuery]);
   const openMentions = useMemo(() => {
-    const focused = activeTabOf({ groups: editorGroups, activeGroup: editorActiveGroup, tabs: editorTabs });
-    return collectOpenMentions(editorTabs, editorGroups, focused, (agentName, sessionName) => {
+    if (!mention) return [];
+    const ed = useEditor.getState();
+    const focused = activeTabOf({ groups: ed.groups, activeGroup: ed.activeGroup, tabs: ed.tabs });
+    return collectOpenMentions(ed.tabs, ed.groups, focused, (agentName, sessionName) => {
       if (agentName === agentActiveName) {
         const listed = agentSessions.find((item) => item.name === sessionName);
         if (listed) return chatLabel(listed);
       }
       return sessionName || "Chat";
     });
-  }, [editorTabs, editorGroups, editorActiveGroup, agentSessions, agentActiveName]);
+  }, [mention, agentSessions, agentActiveName]);
   const searchKind = mention ? mentionSearchKind(mention) : null;
   const mentionItems = useMemo<MentionItem[]>(() => {
     if (!mention) return [];
     const filters: MentionItem[] = mention.filter ? [] : suggestFilters(mention.query).map((filter) => ({ kind: "filter", key: `filter:${filter.id}`, filter }));
     if (mention.filter === "open") return rankOpenMentions(openMentions, mention.query).map(openMentionItem);
-    if (mention.filter === "recent") return rankPaths(recent, mention.query, MENTION_LIMIT).map(pathItem);
+    if (mention.filter === "recent") return rankPaths(useEditor.getState().recent, mention.query, MENTION_LIMIT).map(pathItem);
     if (mention.filter === "skill") {
       const ranked: { command: SlashCommand; score: number }[] = [];
       for (const command of allSlashCommands) {
@@ -299,11 +397,11 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
     const openFilesFirst = openItems.filter((item) => item.kind === "path");
     const chats = openItems.filter((item) => item.kind === "chat");
     return [...openFilesFirst, ...files, ...folders, ...chats, ...filters];
-  }, [mention, hits, openMentions, recent, allSlashCommands]);
+  }, [mention, hits, openMentions, allSlashCommands]);
   const mentionIndexing = Boolean(mention && searchKind && !indexReady);
   const mentionLocal = Boolean(mention && !searchKind);
   const work = WORK_MODES.find((item) => item.id === workMode) ?? WORK_MODES[1];
-  const tabOver = useTabDrag()?.composerId === sid("agent-composer");
+  const tabOver = useTabComposerOver(sid("agent-composer"));
   const pointerOver = usePathDragComposer() === sid("agent-composer");
 
   useLayoutEffect(() => {
@@ -323,10 +421,20 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
 
   useEffect(() => {
     let cancelled = false;
+    const cachedQuotes = readModelCatalogCached(agent);
+    const cachedAdv = readAdvertisedCached();
+    if (cachedQuotes && cachedAdv) {
+      setQuotes(cachedQuotes);
+      setAdvertised(cachedAdv);
+      setModelsLoading(false);
+      setModelsError(null);
+      return;
+    }
     setModelsLoading(true);
     setModelsError(null);
+    const catalogPromise: Promise<AgentModelGroup[] | null> = cachedQuotes ? Promise.resolve(null) : online ? loadModelGroupsShared() : Promise.resolve(null);
     void Promise.all([
-      listAgentModels(false).then(
+      catalogPromise.then(
         (groups) => groups,
         (caught: unknown) => {
           if (!cancelled) {
@@ -336,33 +444,33 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
           return null;
         },
       ),
-      agentAdvertisedModels().then(
-        (sessions) => sessions,
-        () => null,
-      ),
+      cachedAdv ? Promise.resolve(cachedAdv) : loadAdvertisedShared(),
     ]).then(([groups, sessions]) => {
       if (cancelled) return;
-      if (groups) setQuotes(groups.find((group) => group.agent === agent)?.models ?? []);
+      if (cachedQuotes) setQuotes(cachedQuotes);
+      else if (groups) setQuotes(groups.find((group) => group.agent === agent)?.models ?? []);
       setAdvertised(sessions);
       setModelsLoading(false);
     });
     return () => {
       cancelled = true;
     };
-  }, [agent, session?.name, session?.recordId]);
+  }, [agent, session?.name, session?.recordId, online]);
 
   useEffect(() => {
-    if (running) return;
+    if (running || !visible) return;
+    if (cachedAdvertised && Date.now() - cachedAdvertised.at < MODEL_CACHE_TTL_MS) return;
     let cancelled = false;
     void agentAdvertisedModels()
       .then((sessions) => {
+        cachedAdvertised = { at: Date.now(), sessions };
         if (!cancelled) setAdvertised(sessions);
       })
       .catch(() => undefined);
     return () => {
       cancelled = true;
     };
-  }, [running, agent, session?.name]);
+  }, [running, visible, agent, session?.name]);
 
   useEffect(() => {
     if (focusNonce > 0) inputRef.current?.focus();
@@ -378,6 +486,7 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
   }, [composerDraft, session]);
 
   useEffect(() => {
+    if (!visible) return;
     const rootId = sid("agent-composer");
     let unlisten: (() => void) | null = null;
     let cancel = false;
@@ -416,14 +525,14 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
       cancel = true;
       unlisten?.();
     };
-  }, [scope]);
+  }, [scope, visible]);
 
   useEffect(() => {
     if (!mention) return;
-    for (const tab of Object.values(editorTabs)) {
+    for (const tab of Object.values(useEditor.getState().tabs)) {
       if (tab.kind === "agent") useAgents.getState().prepareSession(tab.agent, tab.session);
     }
-  }, [mention, editorTabs]);
+  }, [mention]);
 
   useEffect(() => {
     const kind = mention ? mentionSearchKind(mention) : null;
@@ -434,7 +543,7 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
     const media = mention.filter === "image";
     let cancelled = false;
     const timer = window.setTimeout(() => {
-      void (multiProject ? mentionSearchProjects(project, mention.query, kind, media ? 500 : MENTION_LIMIT) : mentionSearch(project, mention.query, kind, media ? 500 : MENTION_LIMIT, recent.slice(0, 20)))
+      void (multiProject ? mentionSearchProjects(project, mention.query, kind, media ? 500 : MENTION_LIMIT) : mentionSearch(project, mention.query, kind, media ? 500 : MENTION_LIMIT, useEditor.getState().recent.slice(0, 20)))
         .then((result) => {
           if (!cancelled) {
             setHits(media ? mediaHits(result, MENTION_LIMIT) : result);
@@ -449,7 +558,7 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [mention, project, recent, indexReady, multiProject]);
+  }, [mention, project, indexReady, multiProject]);
 
   const updateMention = (value: string, caret: number) => {
     let next = parseMention(value.slice(0, caret));
@@ -1080,6 +1189,7 @@ export const AgentComposer = memo(function AgentComposer({ project, session, dis
   previous.disabled === next.disabled &&
   previous.focusNonce === next.focusNonce &&
   previous.scope === next.scope &&
+  previous.visible === next.visible &&
   previous.session?.agent === next.session?.agent &&
   previous.session?.name === next.session?.name &&
   previous.session?.recordId === next.session?.recordId &&

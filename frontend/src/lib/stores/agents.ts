@@ -1,4 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
+import { useRef } from "react";
 import { create } from "zustand";
 import type {
   AcpContent,
@@ -172,7 +173,7 @@ type AgentStore = {
   clearChanged: (target?: { agent: string; session: string }, path?: string) => void;
   applyEvents: (events: AgentEvent[]) => void;
   applyPermissionRequest: (request: AgentPermissionRequest) => void;
-  respondPermission: (turnId: string, requestId: string, allow: boolean) => Promise<void>;
+  respondPermission: (turnId: string, requestId: string, allow: boolean, decision?: import("../../../../types/agents").AgentPermissionDecision) => Promise<void>;
   applyLogs: (logs: AgentLog[]) => void;
   clearLogs: () => void;
 };
@@ -379,7 +380,8 @@ function migrateProjectWorkMode(project: string, agent: string, name: string) {
 }
 
 export const useAgents = create<AgentStore>((set, get) => {
-  const projectSnapshots = new Map<string, { at: number; states: Record<string, SessionState> }>();
+  const projectSnapshots = new Map<string, { at: number; states: Record<string, SessionState>; sessions: AgentSession[]; agent: string }>();
+  const backgroundRunning = new Map<string, Record<string, SessionState>>();
   const turnOwners = new Map<string, { project: string; agent: string; session: string }>();
   const restoredHistory = new Set<string>();
   let projectGeneration = 0;
@@ -412,7 +414,7 @@ export const useAgents = create<AgentStore>((set, get) => {
       const raw = await agentSessionHistory(project, agent, name, 40);
       if (get().project !== project || generation !== projectGeneration) return;
       const history = historyItems(raw);
-      if (history.length > 0 || restoredCount > 0) patchSession(key, (state) => ({ items: [...history, ...state.items.slice(restoredCount)] }));
+      if (history.length > 0) patchSession(key, (state) => ({ items: [...history, ...state.items.slice(restoredCount)] }));
     } catch {
       // A session with no record yet has no history.
     }
@@ -606,10 +608,13 @@ export const useAgents = create<AgentStore>((set, get) => {
       delete pendingPermissions[result.turnId];
       return { pendingPermissions };
     });
-    projectSnapshots.delete(project);
+    projectSnapshots.delete(projectKey(project));
     const openProject = get().project;
     const watching = Boolean(openProject && sameProject(openProject, project) && get().active.agent === agent && get().active.name === session);
-    const hasQueuedTurns = Boolean(openProject && sameProject(openProject, project) && get().states[key]?.queue.length);
+    const hasQueuedTurns = Boolean(
+      (openProject && sameProject(openProject, project) && get().states[key]?.queue.length) ||
+      backgroundRunning.get(projectKey(project))?.[key]?.queue.length,
+    );
     remember(project, agent, session, outcomeOf(result.status, result.message), result.status === "done" ? watching : true);
     if (result.status !== "done" || !hasQueuedTurns) {
       void alertAgentTurn(useSettings.getState().agents, {
@@ -628,7 +633,23 @@ export const useAgents = create<AgentStore>((set, get) => {
     const current = get().project;
     const turnItems = current && sameProject(current, project) ? (get().states[key]?.items ?? null) : null;
     useChatStats.getState().finishTurn(result, Date.now() - startedAt, turnItems);
-    if (!current || !sameProject(current, project) || !get().states[key]) return;
+    if (!current || !sameProject(current, project) || !get().states[key]) {
+      const bgMap = backgroundRunning.get(projectKey(project));
+      const bgSession = bgMap?.[key];
+      if (bgMap && bgSession) {
+        bgMap[key] = {
+          ...bgSession,
+          running: bgSession.running?.turnId === result.turnId ? null : bgSession.running,
+          recordId: result.recordId ?? bgSession.recordId,
+          items: [
+            ...bgSession.items,
+            { kind: "result" as const, id: newId("result"), turnId: result.turnId, result, prompt: turn.text, context: turn.context, media: turn.media, durationMs: Date.now() - startedAt },
+          ].slice(-ITEM_LIMIT),
+          ...(result.status !== "done" && result.status !== "cancelled" ? { error: result.message ?? `The agent stopped (${result.status}).` } : {}),
+        };
+      }
+      return;
+    }
     patchSession(key, (state) => ({
       running: state.running?.turnId === result.turnId ? null : state.running,
       recordId: result.recordId ?? state.recordId,
@@ -696,12 +717,16 @@ export const useAgents = create<AgentStore>((set, get) => {
       if (project === get().project) return;
       const previous = get();
       if (previous.project) {
+        const prevKey = projectKey(previous.project);
+        const runningEntries = Object.entries(previous.states).filter(([, state]) => state.running || state.queue.length > 0);
+        if (runningEntries.length > 0) backgroundRunning.set(prevKey, Object.fromEntries(runningEntries));
+        else backgroundRunning.delete(prevKey);
         const states = Object.fromEntries(Object.entries(previous.states)
           .filter(([, state]) => !state.running && state.queue.length === 0 && state.historyLoaded && state.items.length <= 200)
           .slice(-4)
           .map(([key, state]) => [key, { ...state, historyLoaded: false }]));
-        projectSnapshots.delete(previous.project);
-        projectSnapshots.set(previous.project, { at: Date.now(), states });
+        projectSnapshots.delete(prevKey);
+        projectSnapshots.set(prevKey, { at: Date.now(), states, sessions: previous.sessions, agent: previous.active.agent });
         while (projectSnapshots.size > 2) projectSnapshots.delete(projectSnapshots.keys().next().value!);
       }
       projectGeneration += 1;
@@ -715,12 +740,37 @@ export const useAgents = create<AgentStore>((set, get) => {
       const active = savedActive(project);
       migrateProjectWorkMode(project, active.agent, active.name);
       for (const item of get().media) releasePreview(item.previewUrl);
-      const cached = projectSnapshots.get(project);
-      const states = cached && Date.now() - cached.at < 30_000 ? cached.states : {};
-      projectSnapshots.delete(project);
-      for (const key of Object.keys(states)) restoredHistory.add(key);
-      set({ project, active, sessions: [], states, context: [], media: [], notice: null, changed: combinedChanged(states), logs: {}, composerDraft: null });
-      ensureState(active.agent, active.name);
+      const nextKey = projectKey(project);
+      const cached = projectSnapshots.get(nextKey);
+      const validCache = cached && Date.now() - cached.at < 30_000 ? cached : null;
+      projectSnapshots.delete(nextKey);
+      const snapshotStates = validCache?.states ?? {};
+      const bgStates = backgroundRunning.get(nextKey) ?? {};
+      backgroundRunning.delete(nextKey);
+      for (const key of Object.keys(snapshotStates)) {
+        if (!bgStates[key]) restoredHistory.add(key);
+      }
+      const states: Record<string, SessionState> = { ...snapshotStates, ...bgStates };
+      const activeKey = sessionKey(active.agent, active.name);
+      if (!states[activeKey]) {
+        const options = savedChatOptions(project, active.agent, active.name);
+        states[activeKey] = emptySession(active.agent, active.name, savedWorkMode(project, active.agent, active.name), options.model, options.thinking, options.changed);
+        saveChatOptions(project, states[activeKey]);
+      }
+      set({
+        project,
+        active,
+        sessions: validCache && validCache.agent === active.agent ? validCache.sessions : [],
+        states,
+        context: [],
+        media: [],
+        notice: null,
+        changed: combinedChanged(states),
+        logs: {},
+        composerDraft: null,
+      });
+      // initialized above
+      // ensured above
       void get().refreshSessions();
       void loadHistory(active.agent, active.name);
     },
@@ -755,20 +805,36 @@ export const useAgents = create<AgentStore>((set, get) => {
       }
     },
     select: (agent, name) => {
-      const project = get().project;
-      const previousAgent = get().active.agent;
-      const key = project ? activityKey(project, agent, name) : "";
-      const record = key ? get().activity[key] : undefined;
-      const activity = record && !record.seen && record.activity.kind === "done" ? { ...get().activity, [key]: { ...record, seen: true } } : get().activity;
-      set({ active: { agent, name }, activity });
-      ensureState(agent, name);
+      const current = get();
+      const project = current.project;
+      const previousAgent = current.active.agent;
+      const sKey = sessionKey(agent, name);
+      const aKey = project ? activityKey(project, agent, name) : "";
+      const record = aKey ? current.activity[aKey] : undefined;
+      const needsSeen = Boolean(record && !record.seen && record.activity.kind === "done");
+      const hasSession = Boolean(current.states[sKey]);
+      if (current.active.agent === agent && current.active.name === name && hasSession && !needsSeen) {
+        return;
+      }
+      const activity = needsSeen && record ? { ...current.activity, [aKey]: { ...record, seen: true } } : current.activity;
+      if (hasSession) {
+        set({ active: { agent, name }, activity });
+      } else {
+        const options = project ? savedChatOptions(project, agent, name) : { model: "", thinking: null, changed: {} };
+        const session = emptySession(agent, name, project ? savedWorkMode(project, agent, name) : "agent", options.model, options.thinking, options.changed);
+        if (project) saveChatOptions(project, session);
+        const states = { ...current.states, [sKey]: session };
+        set({ active: { agent, name }, activity, states, changed: combinedChanged(states) });
+      }
       if (project) writeState(`agent:${project}`, { agent, name });
-      void loadHistory(agent, name);
       if (agent !== previousAgent) void get().refreshSessions();
+      void loadHistory(agent, name);
+
     },
     prepareSession: (agent, name) => {
       ensureState(agent, name);
       void loadHistory(agent, name);
+
     },
     createSession: (agent, name) => {
       const project = get().project;
@@ -1090,8 +1156,10 @@ export const useAgents = create<AgentStore>((set, get) => {
         watching,
       }).catch(() => undefined);
     },
-    respondPermission: async (turnId, requestId, allow) => {
-      await respondAgentPermission(turnId, requestId, allow);
+    respondPermission: async (turnId, requestId, allow, decision) => {
+      const choice = decision ?? (allow ? "once" : "deny");
+      await respondAgentPermission(turnId, requestId, allow, choice);
+      if (choice === "alwaysAny") await useSettings.getState().load();
       set((state) => {
         if (state.pendingPermissions[turnId]?.requestId !== requestId) return state;
         const pendingPermissions = { ...state.pendingPermissions };
@@ -1104,11 +1172,45 @@ export const useAgents = create<AgentStore>((set, get) => {
       const states = { ...get().states };
       const project = get().project;
       let touched = false;
+      let liveUpdated = false;
       const stats = useChatStats.getState();
       const toolTurns = new Map<string, string>();
       for (const event of events) {
         const owner = turnIdFor(states, event.turnId);
-        if (!owner) continue;
+        if (!owner) {
+          const bgOwner = turnOwners.get(event.turnId);
+          if (bgOwner) {
+            const bgMap = backgroundRunning.get(projectKey(bgOwner.project));
+            const bgKey = sessionKey(bgOwner.agent, bgOwner.session);
+            const bgSession = bgMap?.[bgKey];
+            if (bgMap && bgSession) {
+              stats.applyEvent(event);
+              const items = applyUpdate(bgSession.items, event.turnId, event);
+              if (items !== bgSession.items) {
+                let nextSession: SessionState = { ...bgSession, items: items.length > ITEM_LIMIT ? items.slice(-ITEM_LIMIT) : items };
+                const update = event.message.params?.update;
+                if (update && (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update")) {
+                  const toolId = (update as { toolCallId: string }).toolCallId;
+                  const tool = items.find((item): item is ToolItem => item.kind === "tool" && item.id === toolId);
+                  if (tool && tool.status === "completed") {
+                    let toolChanged = false;
+                    for (const path of editedPaths(tool)) {
+                      const relative = relativeTo(bgOwner.project, path) ?? (path.includes(":") || path.startsWith("/") ? null : path.replaceAll("\\", "/"));
+                      if (relative) {
+                        nextSession = { ...nextSession, changed: { ...nextSession.changed, [relative]: Date.now() } };
+                        toolChanged = true;
+                      }
+                    }
+                    if (toolChanged) saveChatOptions(bgOwner.project, nextSession);
+                  }
+                }
+                bgMap[bgKey] = nextSession;
+              }
+            }
+          }
+          continue;
+        }
+        liveUpdated = true;
         stats.applyEvent(event);
         const updateKind = event.message.params?.update?.sessionUpdate;
         if (updateKind === "tool_call" || updateKind === "tool_call_update" || event.message.method === "session/request_permission") toolTurns.set(event.turnId, owner.key);
@@ -1135,7 +1237,7 @@ export const useAgents = create<AgentStore>((set, get) => {
           }
         }
       }
-      set(touched ? { states, changed: combinedChanged(states) } : { states });
+      if (liveUpdated) set(touched ? { states, changed: combinedChanged(states) } : { states });
       for (const [turnId, key] of toolTurns) {
         const items = states[key]?.items;
         if (items) stats.syncTools(turnId, items);
@@ -1156,6 +1258,54 @@ export const useAgents = create<AgentStore>((set, get) => {
 
 export function useActiveSession() {
   return useAgents((state) => state.states[sessionKey(state.active.agent, state.active.name)] ?? null);
+}
+
+function hiddenSessionStamp(session: SessionState | undefined) {
+  if (!session) return "";
+  return [
+    session.key,
+    session.running?.turnId ?? "",
+    session.running?.cancelling ? "1" : "0",
+    String(session.items.length),
+    session.error ?? "",
+    session.recordId ?? "",
+    session.model,
+    session.thinking ?? "",
+    session.workMode,
+    session.queue.map((item) => item.turnId).join(","),
+    Object.keys(session.changed).sort().join(","),
+    session.agent,
+    session.name,
+  ].join("\0");
+}
+
+/** Live transcript state while the chat is visible. Hidden chats ignore streamed item text. */
+export function useAgentSession(agent: string, name: string, visible: boolean) {
+  const key = sessionKey(agent, name);
+  const live = useAgents((state) => (visible ? (state.states[key] ?? null) : null));
+  const stamp = useAgents((state) => (visible ? "" : hiddenSessionStamp(state.states[key])));
+  const held = useRef<{ stamp: string; session: SessionState | null }>({ stamp: "", session: null });
+  if (visible) return live;
+  const current = useAgents.getState().states[key] ?? null;
+  if (held.current.stamp !== stamp || held.current.session?.key !== current?.key) {
+    held.current = { stamp, session: current };
+  }
+  return held.current.session;
+}
+
+export function logsForSession(logs: Record<string, AgentLog[]>, session: SessionState | null) {
+  if (!session) return {};
+  const ids = new Set<string>();
+  for (const item of session.items) {
+    ids.add(item.turnId);
+    if (item.kind === "result") ids.add(item.result.turnId);
+  }
+  if (session.running) ids.add(session.running.turnId);
+  const picked: Record<string, AgentLog[]> = {};
+  for (const id of ids) {
+    if (logs[id]) picked[id] = logs[id];
+  }
+  return picked;
 }
 
 export function isRunning(state: SessionState | null) {

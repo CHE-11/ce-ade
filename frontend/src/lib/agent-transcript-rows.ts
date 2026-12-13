@@ -1,0 +1,160 @@
+import type { TranscriptItem } from "./stores/agents";
+
+export const TRANSCRIPT_VIRTUAL_THRESHOLD = 40;
+export const TRANSCRIPT_OVERSCAN = 6;
+
+export type TranscriptGroup =
+  | { kind: "item"; key: string; item: TranscriptItem; index: number; showCompletionNote: boolean }
+  | {
+      kind: "run";
+      key: string;
+      groupKey: string;
+      userIndex: number;
+      summaryIndex: number;
+      lastIndex: number;
+      endIndex: number;
+      hasResult: boolean;
+      hasSummary: boolean;
+      detailCount: number;
+    };
+
+/** Groups a transcript the same way the chat view does: live turns stay open, finished turns collapse. */
+export function groupTranscript(items: readonly TranscriptItem[]): TranscriptGroup[] {
+  const rows: TranscriptGroup[] = [];
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index];
+    if (item.kind !== "user") {
+      rows.push({ kind: "item", key: item.id, item, index, showCompletionNote: true });
+      continue;
+    }
+    rows.push({ kind: "item", key: item.id, item, index, showCompletionNote: true });
+    let endIndex = index + 1;
+    while (endIndex < items.length && items[endIndex].kind !== "user" && items[endIndex].turnId === item.turnId) endIndex += 1;
+    const lastIndex = endIndex - 1;
+    const result = items[lastIndex];
+    if (lastIndex <= index || !result || (result.kind !== "result" && item.turnId !== "history")) continue;
+    const hasResult = result.kind === "result";
+    let summaryIndex = hasResult ? lastIndex - 1 : lastIndex;
+    while (summaryIndex > index) {
+      const candidate = items[summaryIndex];
+      if (candidate.kind === "message" && candidate.text.trim()) break;
+      summaryIndex -= 1;
+    }
+    const hasSummary = summaryIndex > index && items[summaryIndex]?.kind === "message";
+    const detailCount = lastIndex - index - (hasResult ? 1 : 0) - (hasSummary ? 1 : 0);
+    const groupKey = hasResult ? `run-${result.id}` : `run-${item.id}`;
+    rows.push({
+      kind: "run",
+      key: groupKey,
+      groupKey,
+      userIndex: index,
+      summaryIndex,
+      lastIndex,
+      endIndex,
+      hasResult,
+      hasSummary,
+      detailCount,
+    });
+    index = lastIndex;
+  }
+  return rows;
+}
+
+export function estimateTranscriptHeight(row: TranscriptGroup, expanded: boolean) {
+  if (row.kind === "run") return expanded ? 96 + Math.max(0, row.detailCount) * 56 : 96;
+  switch (row.item.kind) {
+    case "user":
+      return 72;
+    case "message":
+      return 88;
+    case "thought":
+      return 28;
+    case "tool":
+      return 44;
+    case "plan":
+      return 64;
+    case "permission":
+      return 28;
+    case "result":
+      return 36;
+    default:
+      return 48;
+  }
+}
+
+export function transcriptWindow(
+  heights: readonly number[],
+  scrollTop: number,
+  viewport: number,
+  overscan = TRANSCRIPT_OVERSCAN,
+  gap = 0,
+) {
+  if (heights.length === 0) return { start: 0, end: 0, padTop: 0, padBottom: 0 };
+  const stride = (index: number) => heights[index] + (index < heights.length - 1 ? gap : 0);
+  let offset = 0;
+  let start = 0;
+  while (start < heights.length && offset + stride(start) < scrollTop) {
+    offset += stride(start);
+    start += 1;
+  }
+  let end = start;
+  let visible = offset;
+  while (end < heights.length && visible < scrollTop + viewport) {
+    visible += stride(end);
+    end += 1;
+  }
+  start = Math.max(0, start - overscan);
+  end = Math.min(heights.length, end + overscan);
+  let padTop = 0;
+  for (let index = 0; index < start; index += 1) padTop += stride(index);
+  let padBottom = 0;
+  for (let index = end; index < heights.length; index += 1) padBottom += stride(index);
+  return { start, end, padTop, padBottom };
+}
+
+export function transcriptOffset(heights: readonly number[], index: number, gap = 0) {
+  let offset = 0;
+  const end = Math.max(0, Math.min(index, heights.length));
+  for (let row = 0; row < end; row += 1) offset += heights[row] + gap;
+  return offset;
+}
+
+export function transcriptItemText(item: TranscriptItem) {
+  if (item.kind === "user" || item.kind === "message" || item.kind === "thought") return item.text;
+  if (item.kind === "tool") return item.title;
+  if (item.kind === "plan") return item.entries.map((entry) => entry.content).join("\n");
+  if (item.kind === "permission") return item.title;
+  if (item.kind === "result") return item.result.message ?? item.prompt;
+  return "";
+}
+
+function rowText(items: readonly TranscriptItem[], row: TranscriptGroup) {
+  return row.kind === "item"
+    ? transcriptItemText(row.item)
+    : items.slice(row.userIndex, row.endIndex).map(transcriptItemText).join("\n");
+}
+
+/** First display row whose text contains the query. Used to scroll a virtualized transcript to a find match. */
+export function findTranscriptRow(items: readonly TranscriptItem[], rows: readonly TranscriptGroup[], query: string, caseSensitive: boolean) {
+  const needle = caseSensitive ? query : query.toLowerCase();
+  if (!needle) return -1;
+  for (let index = 0; index < rows.length; index += 1) {
+    const text = rowText(items, rows[index]);
+    const haystack = caseSensitive ? text : text.toLowerCase();
+    if (haystack.includes(needle)) return index;
+  }
+  return -1;
+}
+
+/** Display rows whose text contains the query, in transcript order. */
+export function findTranscriptMatches(items: readonly TranscriptItem[], rows: readonly TranscriptGroup[], query: string, caseSensitive: boolean) {
+  const needle = caseSensitive ? query : query.toLowerCase();
+  if (!needle) return [];
+  const matches: number[] = [];
+  for (let index = 0; index < rows.length; index += 1) {
+    const text = rowText(items, rows[index]);
+    const haystack = caseSensitive ? text : text.toLowerCase();
+    if (haystack.includes(needle)) matches.push(index);
+  }
+  return matches;
+}

@@ -4,6 +4,7 @@ import type { SkillInstallReport, SkillMarketGroup, SkillMarketHit, SkillMarketP
 import { messageOf } from "../../lib/tree";
 import { cn } from "../../lib/cn";
 import { useSkills } from "../../lib/stores/skills";
+import { useOnline } from "../../lib/use-online";
 import { installLocalSkills, installMarketSkills, listLocalSkills, previewMarketSkill, searchMarketSkills } from "../../lib/workbench-client";
 import { Button } from "../Button";
 import { Dialog } from "../Dialogs/Dialog";
@@ -68,8 +69,9 @@ export function SkillMarketDialog({
   onClose: () => void;
   onInstalled: (scope: SkillScope, folders: string[]) => void;
 }) {
+  const online = useOnline();
   const [scope, setScope] = useState<SkillScope>(project ? "project" : "always");
-  const [tab, setTab] = useState<"market" | "computer">("market");
+  const [tab, setTab] = useState<"market" | "computer">(() => (online ? "market" : "computer"));
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<SkillMarketHit[]>([]);
   const [preview, setPreview] = useState<SkillMarketPreview | null>(null);
@@ -139,6 +141,15 @@ export function SkillMarketDialog({
       setSearching(false);
       return;
     }
+    if (!online && kind !== "path") {
+      requestRef.current += 1;
+      setHits([]);
+      setPreview(null);
+      setPreviewFor("");
+      setLookupError("Searching the skill marketplace requires an internet connection. You can still install skills from your computer.");
+      setSearching(false);
+      return;
+    }
     const request = ++requestRef.current;
     setSearching(true);
     setLookupError(null);
@@ -168,7 +179,7 @@ export function SkillMarketDialog({
         setSearching(false);
       },
     );
-  }, []);
+  }, [online]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => runQuery(query, "auto"), 300);
@@ -304,6 +315,11 @@ export function SkillMarketDialog({
         ) : null}
         {tab === "market" ? (
           <div id={sid("skills-market-search-pane")} className="flex flex-col gap-3">
+            {!online ? (
+              <p id={sid("skill-market-offline")} role="status" className="rounded border border-amber-900/80 bg-amber-950/50 px-2.5 py-1.5 text-xs text-amber-200">
+                Offline mode — searching skills.sh and GitHub links requires an internet connection. Switch to "On this computer" or paste a local folder path.
+              </p>
+            ) : null}
             <div id={sid("skills-market-search-row")} className="flex items-center gap-2">
               <Search id={sid("skills-market-search-icon")} size={14} className="shrink-0 text-zinc-500" />
               <input

@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { AgentAttachment, AgentProcessStatus, AgentRuntimeStatus, AgentSession, PromptRequest, TurnResult } from "../../../types/agents";
+import type { AgentAttachment, AgentPermissionDecision, AgentProcessStatus, AgentRuntimeStatus, AgentSession, PromptRequest, TurnResult } from "../../../types/agents";
 
 export function agentRuntimeStatus() {
   return invoke<AgentRuntimeStatus>("agent_runtime_status");
@@ -69,8 +69,8 @@ export function cancelAgentTurn(project: string, agent: string, session: string,
   return invoke<void>("agent_cancel", { project, agent, session, turnId });
 }
 
-export function respondAgentPermission(turnId: string, requestId: string, allow: boolean) {
-  return invoke<void>("agent_permission_respond", { turnId, requestId, allow });
+export function respondAgentPermission(turnId: string, requestId: string, allow: boolean, decision: AgentPermissionDecision) {
+  return invoke<void>("agent_permission_respond", { turnId, requestId, allow, decision });
 }
 
 export function setAgentModel(project: string, agent: string, session: string, model: string) {

@@ -1,40 +1,53 @@
 import { open as openFolder } from "@tauri-apps/plugin-dialog";
-import { AlertCircle, Check, Filter, Loader2, PanelLeft, Search, X } from "lucide-react";
-import { useEffect, useRef, useState, type MouseEvent } from "react";
-
+import { AlertCircle, ArrowLeft, Check, Filter, FolderOpen, Loader2, PanelLeft, Search, X } from "lucide-react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 
 import { AgentSettings, agentDraftFrom, agentSettingsFromDraft, type AgentSettingsDraft } from "./AgentSettings";
-import { BrowserSettings } from "./BrowserSettings";
+import { AgentSettingsPanel } from "./AgentSettingsPanel";
 import { AiChatSettings } from "./AiChatSettings";
-import { ChatSettings } from "./ChatSettings";
-import { McpSettings, mcpDraftFrom, mcpSettingsFromDraft, type McpServerDraft } from "./McpSettings";
-import { AppearanceSettings } from "./AppearanceSettings";
 import { AppSettings } from "./AppSettings";
-import { EditorSettings } from "./EditorSettings";
+import { AppearanceSettings } from "./AppearanceSettings";
+import { BrowserSettings } from "./BrowserSettings";
+import { ChatSettings } from "./ChatSettings";
 import { CodeRunnerSettings, codeRunnerRowId } from "./CodeRunnerSettings";
+import { EditorSettings } from "./EditorSettings";
 import { GitSettings } from "./GitSettings";
-import { SettingsOutline } from "./SettingsOutline";
-import { ChangedSettingsProvider, changedSettingIds } from "./setting-changed";
+import { McpSettings, mcpDraftFrom, mcpSettingsFromDraft, type McpServerDraft } from "./McpSettings";
+import { NotificationsSettings } from "./NotificationsSettings";
+import { SettingsCategoryIcon, SettingsOutline } from "./SettingsOutline";
+import { SettingsSearchResults } from "./SettingsSearchResults";
 import { SettingsSkeleton } from "./SettingsSkeleton";
+import { ChangedSettingsProvider, changedSettingIds } from "./setting-changed";
+import {
+  SETTINGS_CATEGORIES,
+  categoryById,
+  searchSettingsControls,
+  type SettingsControl,
+  type SettingsTabId,
+} from "./settings-outline";
 import { SECURITY_RULES } from "../../lib/agent-security";
-import { SETTINGS_CATEGORIES, categoryById, filterSettings, type SettingsControl, type SettingsTabId } from "./settings-outline";
-import { ThemeId, ColorMode, readAppearance, applyAppearance, normalizeTheme, normalizeColorMode } from "@/lib/appearance";
-import { cn } from "@/lib/cn";
-import { defaultCodeRunner, normalizeCodeRunner } from "@/lib/code-runner";
-import { withDefaultPrompts } from "@/lib/commit-prompts";
-import { appExecutable, appVersion, gitCancelSignIn, appSettings, gitSettings, aiSettings, previewAppSettings, saveAppSettings, gitSignIn, gitSignOut, saveGitSettings, saveAiSettings, revealInExplorer } from "@/lib/git-client";
-import { useAgents } from "@/lib/stores/agents";
-import { useEditor } from "@/lib/stores/editor";
-import { useSettings, DEFAULT_CHAT_SETTINGS, DEFAULT_EDITOR_SETTINGS } from "@/lib/stores/settings";
-import { messageOf, pickedFolderPath } from "@/lib/tree";
+import {
+  ColorMode,
+  DEFAULT_COLOR_MODE,
+  DEFAULT_THEME,
+  ThemeId,
+  applyAppearance,
+  normalizeColorMode,
+  normalizeTheme,
+  readAppearance,
+} from "@/lib/appearance";
 import {
   ChatMetrics,
+  DEFAULT_CHAT_METRICS,
   applyChatMetrics,
   chatMetricsFrom,
   chatMetricsFromSettings,
   readChatMetrics,
   sameChatMetrics,
 } from "@/lib/chat-metrics";
+import { cn } from "@/lib/cn";
+import { defaultCodeRunner, normalizeCodeRunner } from "@/lib/code-runner";
+import { withDefaultPrompts } from "@/lib/commit-prompts";
 import {
   ExplorerMetrics,
   applyExplorerMetrics,
@@ -42,20 +55,31 @@ import {
   sameExplorerMetrics,
 } from "@/lib/explorer-metrics";
 import {
+  aiSettings,
+  appExecutable,
+  appSettings,
+  appVersion,
+  gitCancelSignIn,
+  gitSettings,
+  gitSignIn,
+  gitSignOut,
+  patchAppSettings,
+  previewAppSettings,
+  revealInExplorer,
+  saveAiSettings,
+  saveAppSettings,
+  saveGitSettings,
+} from "@/lib/git-client";
+import { normalizeLinkTarget } from "@/lib/link-target";
+import { openAppLink } from "@/lib/open-link";
+import {
   ProjectsMetrics,
   applyProjectsMetrics,
   readProjectsMetrics,
   sameProjectsMetrics,
 } from "@/lib/projects-metrics";
 import {
-  asExplorerMetrics,
-  asProjectsMetrics,
-  sharedTreeMetrics,
-  sharedTreeMetricsFromSettings,
-  unifyTreeMetrics,
-  type TreeMetrics,
-} from "@/lib/tree-metrics";
-import {
+  DEFAULT_SEARCH_METRICS,
   SearchMetrics,
   applySearchMetrics,
   readSearchMetrics,
@@ -64,6 +88,7 @@ import {
   searchMetricsFromSettings,
 } from "@/lib/search-metrics";
 import {
+  DEFAULT_STATUS_BAR_METRICS,
   StatusBarMetrics,
   applyStatusBarMetrics,
   readStatusBarMetrics,
@@ -71,7 +96,11 @@ import {
   statusBarMetricsFrom,
   statusBarMetricsFromSettings,
 } from "@/lib/status-bar-metrics";
+import { useAgents } from "@/lib/stores/agents";
+import { useEditor } from "@/lib/stores/editor";
+import { DEFAULT_CHAT_SETTINGS, DEFAULT_EDITOR_SETTINGS, useSettings } from "@/lib/stores/settings";
 import {
+  DEFAULT_TERMINAL_METRICS,
   TerminalMetrics,
   applyTerminalMetrics,
   readTerminalMetrics,
@@ -79,45 +108,47 @@ import {
   terminalMetricsFrom,
   terminalMetricsFromSettings,
 } from "@/lib/terminal-metrics";
-import { TreeStyle, readTreeStyle, treeStyleFrom } from "@/lib/tree-style";
-import { clampBaseFont, publishBaseFont, readBaseFont, readZoom, ZOOM_STEP, MAX_ZOOM, MIN_ZOOM } from "@/lib/zoom";
-import { normalizeLinkTarget } from "@/lib/link-target";
-import { openAppLink } from "@/lib/open-link";
+import { messageOf, pickedFolderPath } from "@/lib/tree";
 import {
+  DEFAULT_TREE_METRICS,
+  asExplorerMetrics,
+  asProjectsMetrics,
+  sharedTreeMetrics,
+  sharedTreeMetricsFromSettings,
+  unifyTreeMetrics,
+  type TreeMetrics,
+} from "@/lib/tree-metrics";
+import { TreeStyle, publishTreeStyle, readTreeStyle, treeStyleFrom } from "@/lib/tree-style";
+import {
+  DEFAULT_BASE_FONT,
+  DEFAULT_ZOOM,
+  MAX_ZOOM,
+  MIN_ZOOM,
+  ZOOM_STEP,
+  clampBaseFont,
+  publishBaseFont,
+  readBaseFont,
+  readZoom,
+} from "@/lib/zoom";
+import {
+  type AiChatSettings as AiChatSettingsData,
   type AiPrompts,
   type AppSettings as AppSettingsData,
-  type AiChatSettings as AiChatSettingsData,
   type ChatSettings as ChatSettingsData,
   type CodeRunnerSettings as CodeRunnerData,
+  type CommitVerbosity,
   type EditorSettings as EditorData,
   type GitSettings as GitData,
   type LinkTarget,
 } from "../../../../types/git";
-import { readToolbarLabels } from "../Toolbar/toolbar-labels";
+import { publishToolbarLabels, readToolbarLabels } from "../Toolbar/toolbar-labels";
 
 const OUTLINE_OPEN_KEY = "ce-ade.settings-outline-open";
 const AUTOSAVE_DELAY_MS = 400;
 const MIN_SAVE_SPIN_MS = 750;
-/** Share of a wheel notch applied while the pointer is over a range slider. */
-const RANGE_SCROLL_SCALE = 0.4;
-/** Fraction of the remaining distance covered each frame. Lower glides longer. */
-const RANGE_SCROLL_EASE = 0.18;
 const GIT_IDENTITY_ERROR = "Enter the name and email that should appear on commits.";
 
-const SETTINGS_TABS = [
-  { id: "app", label: "App" },
-  { id: "appearance", label: "Appearance" },
-  { id: "editor", label: "Editor" },
-  { id: "runner", label: "Code Runner" },
-  { id: "chat", label: "Chat" },
-  { id: "aichat", label: "AI Chat" },
-  { id: "agents", label: "Agents" },
-  { id: "mcp", label: "MCP" },
-  { id: "git", label: "Git" },
-  { id: "browser", label: "Browser" },
-] as const;
-
-export type SettingsTab = (typeof SETTINGS_TABS)[number]["id"];
+export type SettingsTab = SettingsTabId;
 
 type SettingsSnapshot = {
   folder: string;
@@ -184,13 +215,18 @@ export function SettingsPanel({
   checkingUpdates,
 }: AppSettingsDialogProps) {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
+  const [activeSectionId, setActiveSectionId] = useState<string>(initialTab);
+  const [expandedIds, setExpandedIds] = useState<ReadonlySet<SettingsTabId>>(() => new Set([initialTab]));
   const [query, setQuery] = useState("");
+  const deferredQuery = useDeferredValue(query);
   const [modifiedOnly, setModifiedOnly] = useState(false);
-  const [outlineId, setOutlineId] = useState<string>(initialTab);
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
+  const [searchReturn, setSearchReturn] = useState<{ query: string; modifiedOnly: boolean } | null>(null);
   const [outlineOpen, setOutlineOpen] = useState(readOutlineOpen);
+  const [autosaveTick, setAutosaveTick] = useState(0);
   const ownNavigation = useRef(false);
   const scrollTarget = useRef<string | null>(null);
+  const jumpHighlightTimerRef = useRef<number | null>(null);
+
   const [loading, setLoading] = useState(true);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
   const [pickingFolder, setPickingFolder] = useState(false);
@@ -244,6 +280,7 @@ export function SettingsPanel({
   const folderPreviewRef = useRef(0);
 
   const [commitAgent, setCommitAgent] = useState("");
+  const [commitVerbosity, setCommitVerbosity] = useState<CommitVerbosity>("quick");
   const aiLoadedRef = useRef(false);
   const [prompts, setPrompts] = useState<AiPrompts>(withDefaultPrompts(undefined));
   const [promptTab, setPromptTab] = useState(0);
@@ -257,21 +294,27 @@ export function SettingsPanel({
   const [agentBaseline, setAgentBaseline] = useState(() => JSON.stringify(agentDraftFrom(useSettings.getState().agents)));
   const [agentDraft, setAgentDraft] = useState<AgentSettingsDraft>(() => agentDraftFrom(useSettings.getState().agents));
   const [agentError, setAgentError] = useState<string | null>(null);
+
   const linkTarget = useSettings((state) => state.linkTarget);
   const [browserError, setBrowserError] = useState<string | null>(null);
   const chatSettings = useSettings((state) => state.chat);
   const [chatError, setChatError] = useState<string | null>(null);
   const aiChatSettings = useSettings((state) => state.aiChat);
   const [aiChatError, setAiChatError] = useState<string | null>(null);
+  const keybindings = useSettings((state) => state.keybindings);
+  const keybindingCount = Object.keys(keybindings).length;
+
   const [mcpBaseline, setMcpBaseline] = useState(() => JSON.stringify(mcpDraftFrom(useSettings.getState().agents.mcpServers)));
   const [mcpDraft, setMcpDraft] = useState<McpServerDraft[]>(() => mcpDraftFrom(useSettings.getState().agents.mcpServers));
   const [mcpError, setMcpError] = useState<string | null>(null);
   const singleProjectOpen = useSettings((state) => state.singleProjectOpen);
+
   const baselineRef = useRef<SettingsSnapshot | null>(null);
   const editorBaselineRef = useRef(editorBaseline);
   const editorDraftRef = useRef(editorDraft);
   const agentBaselineRef = useRef(agentBaseline);
   const agentDraftRef = useRef(agentDraft);
+  const savedPermissionAllow = useSettings((state) => state.agents.permissionAllow);
   const agentErrorRef = useRef(agentError);
   const mcpBaselineRef = useRef(mcpBaseline);
   const mcpDraftRef = useRef(mcpDraft);
@@ -289,6 +332,7 @@ export function SettingsPanel({
   const persistRef = useRef<() => Promise<void>>(async () => {});
   const enqueueRef = useRef<() => void>(() => {});
   const bodyRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const statusGenRef = useRef(0);
   const spinStartedRef = useRef<number | null>(null);
   const saveStatusRef = useRef<SaveStatus>("idle");
@@ -314,8 +358,27 @@ export function SettingsPanel({
     prompts,
     selectedPrompt,
   });
+
   editorDraftRef.current = editorDraft;
   agentDraftRef.current = agentDraft;
+  useEffect(() => {
+    const next = Array.isArray(savedPermissionAllow) ? savedPermissionAllow : [];
+    setAgentDraft((current) => {
+      let baseline: AgentSettingsDraft;
+      try {
+        baseline = JSON.parse(agentBaselineRef.current) as AgentSettingsDraft;
+      } catch {
+        return current;
+      }
+      const draftList = JSON.stringify(current.permissionAllow ?? []);
+      const baselineList = JSON.stringify(baseline.permissionAllow ?? []);
+      if (draftList !== baselineList || draftList === JSON.stringify(next)) return current;
+      const updatedBaseline = { ...baseline, permissionAllow: next };
+      agentBaselineRef.current = JSON.stringify(updatedBaseline);
+      setAgentBaseline(agentBaselineRef.current);
+      return { ...current, permissionAllow: next };
+    });
+  }, [savedPermissionAllow]);
   agentErrorRef.current = agentError;
   mcpDraftRef.current = mcpDraft;
   mcpErrorRef.current = mcpError;
@@ -350,29 +413,25 @@ export function SettingsPanel({
     selectedPrompt,
   };
 
+  const scheduleAutosave = useCallback(() => {
+    setAutosaveTick((current) => current + 1);
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     void appExecutable()
       .then((path) => {
-        if (!cancelled) {
-          setExePath(path);
-        }
+        if (!cancelled) setExePath(path);
       })
       .catch((caught) => {
-        if (!cancelled && mountedRef.current) {
-          setAppError(messageOf(caught));
-        }
+        if (!cancelled && mountedRef.current) setAppError(messageOf(caught));
       });
     void appVersion()
       .then((current) => {
-        if (!cancelled) {
-          setVersion(current.trim().replace(/^v/i, ""));
-        }
+        if (!cancelled) setVersion(current.trim().replace(/^v/i, ""));
       })
       .catch(() => {
-        if (!cancelled) {
-          setVersion("");
-        }
+        if (!cancelled) setVersion("");
       });
     return () => {
       cancelled = true;
@@ -383,12 +442,13 @@ export function SettingsPanel({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      if (signingInRef.current) {
-        void gitCancelSignIn();
-      }
+      if (signingInRef.current) void gitCancelSignIn();
       if (timerRef.current !== null) {
         window.clearTimeout(timerRef.current);
         timerRef.current = null;
+      }
+      if (jumpHighlightTimerRef.current !== null) {
+        window.clearTimeout(jumpHighlightTimerRef.current);
       }
       enqueueRef.current();
     };
@@ -402,61 +462,25 @@ export function SettingsPanel({
     }
     setQuery("");
     setModifiedOnly(false);
-    setOutlineId(initialTab);
-    const id = `settings-content-${initialTab}`;
-    scrollTarget.current = id;
-    const body = bodyRef.current;
-    if (body && document.getElementById(id)) {
-      scrollTarget.current = null;
-      requestAnimationFrame(() => scrollWithin(body, id));
-    }
+    setSearchReturn(null);
+    setActiveSectionId(initialTab);
+    setExpandedIds((current) => (current.has(initialTab) ? current : new Set([...current, initialTab])));
+    if (bodyRef.current) bodyRef.current.scrollTop = 0;
   }, [initialTab]);
 
-  useEffect(() => {
-    const body = bodyRef.current;
-    if (!body) return;
-    let goal = body.scrollTop;
-    let frame = 0;
-
-    const stop = () => {
-      if (!frame) return;
-      window.cancelAnimationFrame(frame);
-      frame = 0;
-    };
-
-    const glide = () => {
-      const distance = goal - body.scrollTop;
-      if (Math.abs(distance) < 0.5) {
-        body.scrollTop = goal;
-        frame = 0;
-        return;
-      }
-      body.scrollTop += distance * RANGE_SCROLL_EASE;
-      frame = window.requestAnimationFrame(glide);
-    };
-
-    const onWheel = (event: WheelEvent) => {
-      const target = event.target;
-      if (!(target instanceof Element) || !target.closest("input[type='range']")) {
-        if (frame) {
-          stop();
-          goal = body.scrollTop;
-        }
-        return;
-      }
-      if (!event.cancelable) return;
-      event.preventDefault();
-      const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? body.clientHeight : 1;
-      const max = Math.max(0, body.scrollHeight - body.clientHeight);
-      const base = frame ? goal : body.scrollTop;
-      goal = Math.min(max, Math.max(0, base + event.deltaY * unit * RANGE_SCROLL_SCALE));
-      if (!frame) frame = window.requestAnimationFrame(glide);
-    };
-    body.addEventListener("wheel", onWheel, { passive: false });
-    return () => {
-      stop();
-      body.removeEventListener("wheel", onWheel);
-    };
+  const highlightTarget = useCallback((id: string) => {
+    const node = document.getElementById(id);
+    if (!node) return;
+    node.classList.remove("settings-jump-highlight");
+    void node.offsetWidth;
+    node.classList.add("settings-jump-highlight");
+    if (jumpHighlightTimerRef.current !== null) {
+      window.clearTimeout(jumpHighlightTimerRef.current);
+    }
+    jumpHighlightTimerRef.current = window.setTimeout(() => {
+      node.classList.remove("settings-jump-highlight");
+      jumpHighlightTimerRef.current = null;
+    }, 1500);
   }, []);
 
   useEffect(() => {
@@ -465,8 +489,11 @@ export function SettingsPanel({
     if (!id || !body) return;
     if (!document.getElementById(id)) return;
     scrollTarget.current = null;
-    requestAnimationFrame(() => scrollWithin(body, id));
-  }, [tab, loading]);
+    requestAnimationFrame(() => {
+      scrollWithin(body, id);
+      highlightTarget(id);
+    });
+  }, [tab, loading, query, modifiedOnly, highlightTarget]);
 
   useEffect(() => {
     let cancelled = false;
@@ -477,9 +504,7 @@ export function SettingsPanel({
         gitSettings(),
         aiSettings(),
       ]);
-      if (cancelled) {
-        return;
-      }
+      if (cancelled) return;
 
       if (appResult.status === "fulfilled") {
         const settings = appResult.value;
@@ -500,6 +525,7 @@ export function SettingsPanel({
         setSettledFolder(shownFolder);
         setWarning(settings.warning);
         setPrompts(withDefaultPrompts(settings.prompts));
+        setCommitVerbosity(settings.commitVerbosity === "descriptive" ? "descriptive" : "quick");
         snapshot.folder = shownFolder;
         snapshot.prompts = withDefaultPrompts(settings.prompts);
         const appearance = settings.shared
@@ -655,78 +681,231 @@ export function SettingsPanel({
     }, remaining);
   };
 
-  const toggleOutlineOpen = () => {
+  const toggleOutlineOpen = useCallback(() => {
     setOutlineOpen((current) => {
       const next = !current;
       storeOutlineOpen(next);
       return next;
     });
-  };
+  }, []);
 
-  const showSection = (section: SettingsTab) => {
+  const toggleOutlineExpand = useCallback((categoryId: SettingsTabId) => {
+    setExpandedIds((current) => {
+      const next = new Set(current);
+      if (next.has(categoryId)) next.delete(categoryId);
+      else next.add(categoryId);
+      return next;
+    });
+  }, []);
+
+  const showSection = useCallback((section: SettingsTab) => {
     ownNavigation.current = true;
     setTab(section);
     useEditor.getState().openSettings(section);
-  };
+  }, []);
 
-  const openTarget = (section: SettingsTab, targetId: string) => {
-    setOutlineId(targetId);
-    const scrollId = targetId === section ? `settings-content-${section}` : targetId;
-    scrollTarget.current = scrollId;
-    if (section !== tab) showSection(section);
-    const body = bodyRef.current;
-    if (!body || !document.getElementById(scrollId)) return;
-    scrollTarget.current = null;
-    scrollWithin(body, scrollId);
-  };
+  const openTarget = useCallback(
+    (section: SettingsTab, targetId: string, fromSearch = false) => {
+      if (fromSearch) {
+        setSearchReturn({ query, modifiedOnly });
+        setQuery("");
+        setModifiedOnly(false);
+      } else {
+        setSearchReturn(null);
+      }
+      setActiveSectionId(targetId);
+      setExpandedIds((current) => (current.has(section) ? current : new Set([...current, section])));
+      const scrollId = targetId === section ? null : targetId;
+      scrollTarget.current = scrollId;
+      if (section !== tab) showSection(section);
+      const body = bodyRef.current;
+      if (!body) return;
+      if (!scrollId) {
+        scrollTarget.current = null;
+        body.scrollTo({ top: 0, behavior: "smooth" });
+        return;
+      }
+      if (!fromSearch && document.getElementById(scrollId)) {
+        scrollTarget.current = null;
+        scrollWithin(body, scrollId);
+        highlightTarget(scrollId);
+      }
+    },
+    [tab, query, modifiedOnly, showSection, highlightTarget],
+  );
 
   const busy = pickingFolder || signingIn || signingOut !== null;
 
-  const chooseTheme = (next: ThemeId) => {
-    setTheme(next);
-    applyAppearance(next, colorMode);
-  };
+  const chooseTheme = useCallback(
+    (next: ThemeId) => {
+      setTheme(next);
+      applyAppearance(next, liveRef.current.colorMode);
+      scheduleAutosave();
+    },
+    [scheduleAutosave],
+  );
 
-  const chooseColorMode = (next: ColorMode) => {
-    setColorMode(next);
-    applyAppearance(theme, next);
-  };
+  const chooseColorMode = useCallback(
+    (next: ColorMode) => {
+      setColorMode(next);
+      applyAppearance(liveRef.current.theme, next);
+      scheduleAutosave();
+    },
+    [scheduleAutosave],
+  );
 
-  const chooseTree = (patch: Partial<TreeMetrics>) => {
-    const next = sharedTreeMetrics({ ...projects, ...patch });
-    const nextProjects = asProjectsMetrics(next);
-    const nextExplorer = asExplorerMetrics(next);
-    setProjects(nextProjects);
-    setExplorer(nextExplorer);
-    applyProjectsMetrics(nextProjects);
-    applyExplorerMetrics(nextExplorer);
-  };
+  const chooseToolbarLabels = useCallback(
+    (next: boolean) => {
+      setToolbarLabels(next);
+      publishToolbarLabels(next);
+      scheduleAutosave();
+    },
+    [scheduleAutosave],
+  );
 
-  const chooseSearch = (patch: Partial<SearchMetrics>) => {
-    const next = searchMetricsFrom({ ...search, ...patch });
-    setSearch(next);
-    applySearchMetrics(next);
-  };
+  const chooseTreeStyle = useCallback(
+    (patch: Partial<TreeStyle>) => {
+      setTreeStyle((current) => {
+        const next = treeStyleFrom({ ...current, ...patch });
+        publishTreeStyle(next);
+        return next;
+      });
+      scheduleAutosave();
+    },
+    [scheduleAutosave],
+  );
 
-  const chooseTerminal = (patch: Partial<TerminalMetrics>) => {
-    const next = terminalMetricsFrom({ ...terminal, ...patch });
-    setTerminal(next);
-    applyTerminalMetrics(next);
-  };
+  const chooseTree = useCallback(
+    (patch: Partial<TreeMetrics>) => {
+      const next = sharedTreeMetrics({ ...liveRef.current.projects, ...patch });
+      const nextProjects = asProjectsMetrics(next);
+      const nextExplorer = asExplorerMetrics(next);
+      setProjects(nextProjects);
+      setExplorer(nextExplorer);
+      applyProjectsMetrics(nextProjects);
+      applyExplorerMetrics(nextExplorer);
+      scheduleAutosave();
+    },
+    [scheduleAutosave],
+  );
 
-  const chooseStatusBar = (patch: Partial<StatusBarMetrics>) => {
-    const next = statusBarMetricsFrom({ ...statusBar, ...patch });
-    setStatusBar(next);
-    applyStatusBarMetrics(next);
-  };
+  const chooseSearch = useCallback(
+    (patch: Partial<SearchMetrics>) => {
+      const next = searchMetricsFrom({ ...liveRef.current.search, ...patch });
+      setSearch(next);
+      applySearchMetrics(next);
+      scheduleAutosave();
+    },
+    [scheduleAutosave],
+  );
 
-  const chooseChat = (patch: Partial<ChatMetrics>) => {
-    const next = chatMetricsFrom({ ...chat, ...patch });
-    setChat(next);
-    applyChatMetrics(next);
-  };
+  const chooseTerminal = useCallback(
+    (patch: Partial<TerminalMetrics>) => {
+      const next = terminalMetricsFrom({ ...liveRef.current.terminal, ...patch });
+      setTerminal(next);
+      applyTerminalMetrics(next);
+      scheduleAutosave();
+    },
+    [scheduleAutosave],
+  );
 
-  const chooseLinkTarget = (next: LinkTarget) => {
+  const chooseStatusBar = useCallback(
+    (patch: Partial<StatusBarMetrics>) => {
+      const next = statusBarMetricsFrom({ ...liveRef.current.statusBar, ...patch });
+      setStatusBar(next);
+      applyStatusBarMetrics(next);
+      scheduleAutosave();
+    },
+    [scheduleAutosave],
+  );
+
+  const chooseChat = useCallback(
+    (patch: Partial<ChatMetrics>) => {
+      const next = chatMetricsFrom({ ...liveRef.current.chat, ...patch });
+      setChat(next);
+      applyChatMetrics(next);
+      scheduleAutosave();
+    },
+    [scheduleAutosave],
+  );
+
+  const applyDensityPreset = useCallback(
+    (preset: "compact" | "default" | "comfortable") => {
+      const config =
+        preset === "compact"
+          ? {
+              baseFont: 11,
+              zoom: 90,
+              tree: { rowHeight: 19, padding: 6, textSize: 12 },
+              search: { rowHeight: 19, spacing: 3, textSize: 11 },
+              terminal: { fontSize: 12, lineHeight: 100 },
+              statusBar: { textSize: 10, groupGap: 0 },
+              chat: { textSize: 12, lineHeight: 150, messageGap: 8, width: 720 },
+            }
+          : preset === "comfortable"
+            ? {
+                baseFont: 13,
+                zoom: 110,
+                tree: { rowHeight: 26, padding: 10, textSize: 14 },
+                search: { rowHeight: 26, spacing: 6, textSize: 13 },
+                terminal: { fontSize: 14, lineHeight: 120 },
+                statusBar: { textSize: 12, groupGap: 4 },
+                chat: { textSize: 14, lineHeight: 170, messageGap: 16, width: 840 },
+              }
+            : {
+                baseFont: DEFAULT_BASE_FONT,
+                zoom: DEFAULT_ZOOM,
+                tree: DEFAULT_TREE_METRICS,
+                search: DEFAULT_SEARCH_METRICS,
+                terminal: DEFAULT_TERMINAL_METRICS,
+                statusBar: DEFAULT_STATUS_BAR_METRICS,
+                chat: DEFAULT_CHAT_METRICS,
+              };
+
+      const nextBase = clampBaseFont(config.baseFont);
+      const nextZoom = clampDialogZoom(config.zoom);
+      const nextTree = sharedTreeMetrics(config.tree);
+      const nextProjects = asProjectsMetrics(nextTree);
+      const nextExplorer = asExplorerMetrics(nextTree);
+      const nextSearch = searchMetricsFrom(config.search);
+      const nextTerminal = terminalMetricsFrom(config.terminal);
+      const nextStatusBar = statusBarMetricsFrom(config.statusBar);
+      const nextChat = chatMetricsFrom(config.chat);
+
+      setBaseFont(nextBase);
+      publishBaseFont(nextBase);
+      setZoom(nextZoom);
+      setProjects(nextProjects);
+      setExplorer(nextExplorer);
+      setSearch(nextSearch);
+      setTerminal(nextTerminal);
+      setStatusBar(nextStatusBar);
+      setChat(nextChat);
+
+      applyProjectsMetrics(nextProjects);
+      applyExplorerMetrics(nextExplorer);
+      applySearchMetrics(nextSearch);
+      applyTerminalMetrics(nextTerminal);
+      applyStatusBarMetrics(nextStatusBar);
+      applyChatMetrics(nextChat);
+      scheduleAutosave();
+    },
+    [scheduleAutosave],
+  );
+
+  const resetAppearanceDefaults = useCallback(() => {
+    setTheme(DEFAULT_THEME);
+    setColorMode(DEFAULT_COLOR_MODE);
+    applyAppearance(DEFAULT_THEME, DEFAULT_COLOR_MODE);
+    setToolbarLabels(false);
+    publishToolbarLabels(false);
+    const nextTreeStyle = treeStyleFrom(null);
+    setTreeStyle(nextTreeStyle);
+    publishTreeStyle(nextTreeStyle);
+    applyDensityPreset("default");
+  }, [applyDensityPreset]);
+
+  const chooseLinkTarget = useCallback((next: LinkTarget) => {
     if (next === useSettings.getState().linkTarget) return;
     setBrowserError(null);
     setStatus("saving");
@@ -738,9 +917,10 @@ export function SettingsPanel({
         ifMounted(() => setBrowserError(messageOf(caught)));
         setStatus("error");
       });
-  };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  const updateAiChatSettings = (next: AiChatSettingsData) => {
+  const updateAiChatSettings = useCallback((next: AiChatSettingsData) => {
     setAiChatError(null);
     setStatus("saving");
     void useSettings
@@ -751,9 +931,10 @@ export function SettingsPanel({
         ifMounted(() => setAiChatError(messageOf(caught)));
         setStatus("error");
       });
-  };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  const updateChatSettings = (patch: Partial<ChatSettingsData>) => {
+  const updateChatSettings = useCallback((patch: Partial<ChatSettingsData>) => {
     setChatError(null);
     setStatus("saving");
     void useSettings
@@ -764,21 +945,35 @@ export function SettingsPanel({
         ifMounted(() => setChatError(messageOf(caught)));
         setStatus("error");
       });
-  };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const updateCommitVerbosity = useCallback((next: CommitVerbosity) => {
+    setCommitVerbosity(next);
+    setGitError(null);
+    setStatus("saving");
+    void patchAppSettings({ commitVerbosity: next })
+      .then(() => useSettings.getState().load())
+      .then((saved) => {
+        onSaved(saved);
+        setStatus("saved");
+      })
+      .catch((caught) => {
+        ifMounted(() => setGitError(messageOf(caught)));
+        setStatus("error");
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const applyFolderPreview = async (path: string) => {
     const token = (folderPreviewRef.current += 1);
     const preview = await previewAppSettings(path);
-    if (!mountedRef.current || token !== folderPreviewRef.current) {
-      return;
-    }
+    if (!mountedRef.current || token !== folderPreviewRef.current) return;
     const shown = folderOrBlank(preview.settingsFolder || path, preview.defaultSettingsFolder);
     setFolder(shown);
     setSettledFolder(shown);
     setWarning(preview.warning);
-    if (!preview.shared) {
-      return;
-    }
+    if (!preview.shared) return;
     const appearance = {
       theme: normalizeTheme(preview.theme),
       colorMode: normalizeColorMode(preview.colorMode),
@@ -790,7 +985,10 @@ export function SettingsPanel({
     setBaseFont(nextBase);
     publishBaseFont(nextBase);
     setToolbarLabels(preview.toolbarLabels);
-    setTreeStyle(treeStyleFrom(preview));
+    publishToolbarLabels(preview.toolbarLabels);
+    const nextTreeStyle = treeStyleFrom(preview);
+    setTreeStyle(nextTreeStyle);
+    publishTreeStyle(nextTreeStyle);
     const nextSharedTree = sharedTreeMetricsFromSettings(preview);
     const nextProjects = asProjectsMetrics(nextSharedTree);
     setProjects(nextProjects);
@@ -827,21 +1025,16 @@ export function SettingsPanel({
         defaultPath: folder.trim() || undefined,
       });
       const path = pickedFolderPath(picked);
-      if (!path) {
-        return;
-      }
+      if (!path) return;
       setFolder(path);
       setWarning(null);
       await applyFolderPreview(path);
+      scheduleAutosave();
     } catch (caught) {
-      if (mountedRef.current) {
-        setAppError(messageOf(caught));
-      }
+      if (mountedRef.current) setAppError(messageOf(caught));
     } finally {
       window.setTimeout(() => {
-        if (mountedRef.current) {
-          setPickingFolder(false);
-        }
+        if (mountedRef.current) setPickingFolder(false);
       }, 500);
     }
   };
@@ -853,6 +1046,7 @@ export function SettingsPanel({
         setFolder("");
         setSettledFolder("");
         setWarning(null);
+        scheduleAutosave();
       }
       return;
     }
@@ -860,6 +1054,7 @@ export function SettingsPanel({
     setAppError(null);
     try {
       await applyFolderPreview(path);
+      scheduleAutosave();
     } catch (caught) {
       setAppError(messageOf(caught));
     }
@@ -977,7 +1172,8 @@ export function SettingsPanel({
   const saveEditor = async (): Promise<{ ok: boolean; saved?: boolean; settings?: AppSettingsData }> => {
     const source = editorDraftRef.current;
     if (JSON.stringify(source) === editorBaselineRef.current) return { ok: true };
-    const clamp = (value: number, min: number, max: number, fallback: number) => (Number.isFinite(value) ? Math.min(max, Math.max(min, Math.round(value))) : fallback);
+    const clamp = (value: number, min: number, max: number, fallback: number) =>
+      Number.isFinite(value) ? Math.min(max, Math.max(min, Math.round(value))) : fallback;
     const next: EditorData = {
       ...source,
       fontFamily: source.fontFamily.trim(),
@@ -1071,9 +1267,7 @@ export function SettingsPanel({
   };
 
   const signIn = async () => {
-    if (actionRef.current) {
-      return;
-    }
+    if (actionRef.current) return;
     const requested = gitUsername.trim();
     if (accounts.length > 0 && !requested) {
       setGitError("Enter the GitHub username to add.");
@@ -1089,28 +1283,20 @@ export function SettingsPanel({
     setGitNotice(null);
     try {
       const next = await gitSignIn(requested);
-      if (!mountedRef.current) {
-        return;
-      }
+      if (!mountedRef.current) return;
       applyAccount(next);
       setGitUsername("");
       setGitNotice(signInNotice(before, next.accounts, requested));
     } catch (caught) {
-      if (!mountedRef.current) {
-        return;
-      }
+      if (!mountedRef.current) return;
       const message = messageOf(caught);
       try {
         const latest = await gitSettings();
-        if (mountedRef.current) {
-          applyAccount(latest);
-        }
+        if (mountedRef.current) applyAccount(latest);
       } catch {
         // Keep the sign-in error when settings cannot be reloaded.
       }
-      if (!mountedRef.current) {
-        return;
-      }
+      if (!mountedRef.current) return;
       if (message.toLowerCase().includes("cancelled")) {
         setGitNotice("Sign-in was cancelled.");
       } else {
@@ -1132,29 +1318,21 @@ export function SettingsPanel({
   };
 
   const signOut = async (account: string) => {
-    if (actionRef.current) {
-      return;
-    }
+    if (actionRef.current) return;
     actionRef.current = true;
     setSigningOut(account);
     setGitError(null);
     setGitNotice(null);
     try {
       const next = await gitSignOut(account);
-      if (!mountedRef.current) {
-        return;
-      }
+      if (!mountedRef.current) return;
       applyAccount(next);
       setGitNotice("Signed out.");
     } catch (caught) {
-      if (mountedRef.current) {
-        setGitError(messageOf(caught));
-      }
+      if (mountedRef.current) setGitError(messageOf(caught));
     } finally {
       actionRef.current = false;
-      if (mountedRef.current) {
-        setSigningOut(null);
-      }
+      if (mountedRef.current) setSigningOut(null);
     }
   };
 
@@ -1216,7 +1394,9 @@ export function SettingsPanel({
       app: savedBaseline !== null && tabHasChanges("app", savedBaseline, draft),
       appearance: savedBaseline !== null && tabHasChanges("appearance", savedBaseline, draft),
       editor: JSON.stringify(editorDraftRef.current) !== editorBaselineRef.current,
-      runner: JSON.stringify(normalizeCodeRunner(codeRunnerDraftRef.current)) !== codeRunnerBaselineRef.current || JSON.stringify(codeRunnerDraftRef.current) !== codeRunnerBaselineRef.current,
+      runner:
+        JSON.stringify(normalizeCodeRunner(codeRunnerDraftRef.current)) !== codeRunnerBaselineRef.current ||
+        JSON.stringify(codeRunnerDraftRef.current) !== codeRunnerBaselineRef.current,
       agents: JSON.stringify(agentDraftRef.current) !== agentBaselineRef.current,
       mcp: JSON.stringify(mcpDraftRef.current) !== mcpBaselineRef.current,
       git: savedBaseline !== null && gitAvailableRef.current && tabHasChanges("git", savedBaseline, draft),
@@ -1232,7 +1412,14 @@ export function SettingsPanel({
     if (!initial.mcp && mcpErrorRef.current) mcpErrorRef.current = assignError(mcpErrorRef.current, null, setMcpError);
     if (!initial.git && gitErrorRef.current === GIT_IDENTITY_ERROR) gitErrorRef.current = assignError(gitErrorRef.current, null, setGitError);
     if (!initial.app && !initial.appearance && !initial.editor && !initial.runner && !initial.agents && !initial.mcp && !initial.git) {
-      const blocked = Boolean(appearanceErrorRef.current || editorErrorRef.current || codeRunnerErrorRef.current || agentErrorRef.current || mcpErrorRef.current || gitErrorRef.current === GIT_IDENTITY_ERROR);
+      const blocked = Boolean(
+        appearanceErrorRef.current ||
+          editorErrorRef.current ||
+          codeRunnerErrorRef.current ||
+          agentErrorRef.current ||
+          mcpErrorRef.current ||
+          gitErrorRef.current === GIT_IDENTITY_ERROR,
+      );
       if (!blocked && saveStatusRef.current === "error") setStatus("idle");
       return;
     }
@@ -1311,485 +1498,757 @@ export function SettingsPanel({
 
   persistRef.current = persistDraft;
 
-  const enqueuePersist = () => {
+  const enqueuePersist = useCallback(() => {
     const job = tailRef.current.then(() => persistRef.current());
     tailRef.current = job.then(
       () => undefined,
       () => undefined,
     );
-  };
+  }, []);
   enqueueRef.current = enqueuePersist;
 
-  const flushSave = () => {
+  const flushSave = useCallback(() => {
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current);
       timerRef.current = null;
     }
     enqueuePersist();
-  };
-
-  const autosaveKey = JSON.stringify({
-    settledFolder,
-    zoom,
-    baseFont,
-    theme,
-    colorMode,
-    toolbarLabels,
-    projects,
-    explorer,
-    search,
-    terminal,
-    statusBar,
-    chat,
-    treeStyle,
-    editorDraft,
-    codeRunnerDraft,
-    agentDraft,
-    mcpDraft,
-    name,
-    email,
-    defaultBranch,
-    autocrlf,
-    commitAgent,
-    prompts,
-  });
+  }, [enqueuePersist]);
 
   useEffect(() => {
-    if (loading) return;
+    if (loading || autosaveTick === 0) return;
     const timer = window.setTimeout(() => enqueueRef.current(), AUTOSAVE_DELAY_MS);
     timerRef.current = timer;
     return () => {
       window.clearTimeout(timer);
       if (timerRef.current === timer) timerRef.current = null;
     };
-  }, [loading, autosaveKey]);
+  }, [loading, autosaveTick]);
 
   const revealExe = async () => {
-    if (!exePath) {
-      return;
-    }
+    if (!exePath) return;
     setAppError(null);
     try {
       await revealInExplorer(exePath);
     } catch (caught) {
-      if (mountedRef.current) {
-        setAppError(messageOf(caught));
-      }
+      if (mountedRef.current) setAppError(messageOf(caught));
     }
   };
 
-  const saveStatusLabel = saveStatus === "saving" ? "Saving…" : saveStatus === "error" ? "Couldn't save" : "All changes saved";
-  const savedBaseline = baselineRef.current;
-  const liveDraft = snapshotFrom(liveRef.current);
-  const dirty = new Set<SettingsTabId>();
-  if (savedBaseline && tabHasChanges("app", savedBaseline, liveDraft)) dirty.add("app");
-  if (savedBaseline && tabHasChanges("appearance", savedBaseline, liveDraft)) dirty.add("appearance");
-  if (JSON.stringify(editorDraft) !== editorBaseline) dirty.add("editor");
-  if (JSON.stringify(normalizeCodeRunner(codeRunnerDraft)) !== codeRunnerBaseline) dirty.add("runner");
-  if (JSON.stringify(agentDraft) !== agentBaseline) dirty.add("agents");
-  if (JSON.stringify(mcpDraft) !== mcpBaseline) dirty.add("mcp");
-  if (savedBaseline && gitAvailable && tabHasChanges("git", savedBaseline, liveDraft)) dirty.add("git");
-  const builtinAsk = new Set(SECURITY_RULES.flatMap((rule) => rule.tokens));
-  const dynamic: Record<string, SettingsControl[]> = {
-    "code-runner-languages": Object.entries(codeRunnerDraft.executorMap).map(([key, command]) => ({ id: codeRunnerRowId("code-runner-languages", key), label: key, keywords: command })),
-    "code-runner-extensions": Object.entries(codeRunnerDraft.executorMapByFileExtension).map(([key, command]) => ({ id: codeRunnerRowId("code-runner-extensions", key), label: key, keywords: command })),
-    "editor-settings-lsp": editorDraft.languageServers.map((server) => ({ id: `editor-settings-lsp-${server.id}`, label: server.label, keywords: server.command.join(" ") })),
-    "agent-settings-providers": agentDraft.customAgents.map((agent) => ({
-      id: `agent-settings-custom-${agent.key}`,
-      label: agent.label.trim() || agent.name.trim() || "Custom agent",
-      keywords: `${agent.name} ${agent.command}`,
-      group: "custom",
-    })),
-    "agent-settings-security": agentDraft.alwaysAsk
-      .filter((token) => !builtinAsk.has(token))
-      .map((token) => ({ id: `agent-settings-security-rule-${token}`, label: `Always ask when ${token} is involved`, keywords: token, group: "ask" })),
-    "mcp-settings-servers": mcpDraft.map((server) => ({ id: `mcp-settings-server-${server.key}`, label: server.name.trim() || "MCP server", keywords: `${server.command} ${server.url}` })),
-  };
-  const match = filterSettings({ query, modifiedOnly, dirty, dynamic });
-  const changedIds = changedSettingIds({
-    folder,
-    singleProjectOpen,
-    baseFont,
-    zoom,
-    theme,
-    colorMode,
-    tree: projects,
-    search,
-    terminal,
-    statusBar,
-    chat,
-    chatSettings,
-    editor: editorDraft,
-  });
-  const hiddenIds = new Set(match.hiddenIds);
-  const visibleCategoryIds = new Set(match.categories.map((item) => item.category.id));
-  const runnerBroad = match.categories.find((item) => item.category.id === "runner")?.broad ?? false;
-  const shownTabs = match.filtering ? match.categories.map((item) => item.category.id) : SETTINGS_CATEGORIES.map((category) => category.id);
-  const trimmedQuery = query.trim();
-  const shownKey = shownTabs.join(",");
+  const revealSettingsDir = useCallback(async (targetFolder?: string) => {
+    const dir = (targetFolder ?? folder.trim()) || defaultFolder;
+    if (!dir) return;
+    setAppError(null);
+    try {
+      await revealInExplorer(dir);
+    } catch (caught) {
+      if (mountedRef.current) setAppError(messageOf(caught));
+    }
+  }, [folder, defaultFolder]);
 
-  useEffect(() => {
-    const root = bodyRef.current;
-    if (!root) return;
-    const ids = shownTabs.flatMap((id) => {
-      const category = categoryById(id);
-      const sections = category?.sections.flatMap((section) => [section.id, ...(section.controls ?? []).filter((control) => control.outline).map((control) => control.id)]) ?? [];
-      return [`settings-content-heading-${id}`, ...sections];
-    });
-    const nodes = ids.map((id) => document.getElementById(id)).filter((node): node is HTMLElement => node !== null && root.contains(node));
-    if (nodes.length === 0) return;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        const top = entries.filter((entry) => entry.isIntersecting).sort((left, right) => left.boundingClientRect.top - right.boundingClientRect.top)[0];
-        if (!top) return;
-        const raw = top.target.id;
-        setOutlineId(raw.startsWith("settings-content-heading-") ? raw.slice("settings-content-heading-".length) : raw);
-      },
-      { root, rootMargin: "0px 0px -60% 0px", threshold: 0 },
-    );
-    for (const node of nodes) observer.observe(node);
-    return () => observer.disconnect();
-    // shownKey tracks which categories are on the page. shownTabs is a new array each render.
+  const openFileTab = useCallback((path: string) => {
+    if (!path) return;
+    useEditor.getState().openFile(path);
+  }, []);
+
+  const openShortcutsTab = useCallback(() => {
+    useEditor.getState().openShortcuts();
+  }, []);
+
+  // Memoized per-domain dirty checks so renders stay fast
+  const editorDirty = useMemo(() => JSON.stringify(editorDraft) !== editorBaseline, [editorDraft, editorBaseline]);
+  const codeRunnerDirty = useMemo(
+    () => JSON.stringify(normalizeCodeRunner(codeRunnerDraft)) !== codeRunnerBaseline,
+    [codeRunnerDraft, codeRunnerBaseline],
+  );
+  const agentDirty = useMemo(() => JSON.stringify(agentDraft) !== agentBaseline, [agentDraft, agentBaseline]);
+  const mcpDirty = useMemo(() => JSON.stringify(mcpDraft) !== mcpBaseline, [mcpDraft, mcpBaseline]);
+
+  const dirty = useMemo(() => {
+    const savedBaseline = baselineRef.current;
+    const liveDraft = snapshotFrom(liveRef.current);
+    const set = new Set<SettingsTabId>();
+    if (savedBaseline && tabHasChanges("app", savedBaseline, liveDraft)) set.add("app");
+    if (savedBaseline && tabHasChanges("appearance", savedBaseline, liveDraft)) set.add("appearance");
+    if (editorDirty) set.add("editor");
+    if (codeRunnerDirty) set.add("runner");
+    if (agentDirty) {
+      set.add("agents");
+      set.add("agent-providers");
+    }
+    if (mcpDirty) set.add("mcp");
+    if (savedBaseline && gitAvailable && tabHasChanges("git", savedBaseline, liveDraft)) set.add("git");
+    return set;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loading, shownKey]);
+  }, [
+    autosaveTick,
+    loading,
+    editorDirty,
+    codeRunnerDirty,
+    agentDirty,
+    mcpDirty,
+    gitAvailable,
+  ]);
 
-  useEffect(() => {
-    const outline = document.getElementById("settings-outline");
-    const node = document.getElementById(`settings-outline-${outlineId}`) ?? document.getElementById(`settings-tab-${outlineId}`);
-    if (!outline || !node || !outline.contains(node)) return;
-    const top = node.getBoundingClientRect().top - outline.getBoundingClientRect().top + outline.scrollTop;
-    const bottom = top + node.offsetHeight;
-    if (top < outline.scrollTop) outline.scrollTop = top;
-    else if (bottom > outline.scrollTop + outline.clientHeight) outline.scrollTop = bottom - outline.clientHeight;
-  }, [outlineId, outlineOpen]);
+  const changedIds = useMemo(
+    () =>
+      changedSettingIds({
+        folder,
+        singleProjectOpen,
+        baseFont,
+        zoom,
+        theme,
+        colorMode,
+        tree: projects,
+        search,
+        terminal,
+        statusBar,
+        chat,
+        chatSettings,
+        editor: editorDraft,
+        toolbarLabels,
+        treeStyle,
+        commitVerbosity,
+        agentAlerts: agentDraft.alerts,
+        aiChatAlerts: aiChatSettings.alerts,
+        aiChat: aiChatSettings,
+      }),
+    [
+      folder,
+      singleProjectOpen,
+      baseFont,
+      zoom,
+      theme,
+      colorMode,
+      projects,
+      search,
+      terminal,
+      statusBar,
+      chat,
+      chatSettings,
+      editorDraft,
+      toolbarLabels,
+      treeStyle,
+      commitVerbosity,
+      agentDraft.alerts,
+      aiChatSettings.alerts,
+      aiChatSettings,
+    ],
+  );
+
+  const changedCounts = useMemo(() => {
+    const counts: Partial<Record<SettingsTabId, number>> = {};
+    for (const category of SETTINGS_CATEGORIES) {
+      let count = 0;
+      for (const section of category.sections) {
+        if (section.controls?.length) {
+          for (const control of section.controls) {
+            if (changedIds.has(control.id)) count += 1;
+          }
+        } else if (changedIds.has(section.id)) {
+          count += 1;
+        }
+      }
+      if (count > 0) counts[category.id] = count;
+    }
+    return counts;
+  }, [changedIds]);
+
+  const totalModifiedCount = useMemo(
+    () => Object.values(changedCounts).reduce((sum, n) => sum + (n ?? 0), 0),
+    [changedCounts],
+  );
+
+  const dynamicSearchControls = useMemo<Record<string, SettingsControl[]>>(() => {
+    const builtinAsk = new Set(SECURITY_RULES.flatMap((rule) => rule.tokens));
+    return {
+      "code-runner-languages": Object.entries(codeRunnerDraft.executorMap).map(([key, command]) => ({
+        id: codeRunnerRowId("code-runner-languages", key),
+        label: key,
+        keywords: command,
+      })),
+      "code-runner-extensions": Object.entries(codeRunnerDraft.executorMapByFileExtension).map(([key, command]) => ({
+        id: codeRunnerRowId("code-runner-extensions", key),
+        label: key,
+        keywords: command,
+      })),
+      "editor-settings-lsp": editorDraft.languageServers.map((server) => ({
+        id: `editor-settings-lsp-${server.id}`,
+        label: server.label,
+        keywords: server.command.join(" "),
+      })),
+      "agent-settings-providers": agentDraft.customAgents.map((agent) => ({
+        id: `agent-settings-custom-${agent.key}`,
+        label: agent.label.trim() || agent.name.trim() || "Custom agent",
+        keywords: `${agent.name} ${agent.command}`,
+        group: "custom",
+      })),
+      "agent-providers-custom": agentDraft.customAgents.map((agent) => ({
+        id: `agent-providers-custom-${agent.key}`,
+        label: agent.label.trim() || agent.name.trim() || "Custom agent",
+        keywords: `${agent.name} ${agent.command}`,
+      })),
+      "agent-settings-security": agentDraft.alwaysAsk
+        .filter((token) => !builtinAsk.has(token))
+        .map((token) => ({
+          id: `agent-settings-security-rule-${token}`,
+          label: `Always ask when ${token} is involved`,
+          keywords: token,
+          group: "ask",
+        })),
+      "mcp-settings-servers": mcpDraft.map((server) => ({
+        id: `mcp-settings-server-${server.key}`,
+        label: server.name.trim() || "MCP server",
+        keywords: `${server.command} ${server.url}`,
+      })),
+    };
+  }, [codeRunnerDraft, editorDraft.languageServers, agentDraft.customAgents, agentDraft.alwaysAsk, mcpDraft]);
+
+  const isSearching = deferredQuery.trim().length > 0 || modifiedOnly;
+  const searchMatches = useMemo(() => {
+    if (!isSearching) return [];
+    return searchSettingsControls({
+      query: deferredQuery,
+      modifiedOnly,
+      changedIds,
+      dirtyTabs: dirty,
+      dynamic: dynamicSearchControls,
+    });
+  }, [isSearching, deferredQuery, modifiedOnly, changedIds, dirty, dynamicSearchControls]);
+
+  const activeCategory = categoryById(tab);
+  const saveStatusLabel = saveStatus === "saving" ? "Saving…" : saveStatus === "error" ? "Couldn't save" : "All changes saved";
+  const settingsDirDisplay = folder.trim() || defaultFolder;
 
   return (
     <div
       id="settings-editor"
       data-text-find=""
       className="flex min-h-0 flex-1 flex-col bg-zinc-900"
+      onKeyDown={(event) => {
+        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
+          event.preventDefault();
+          searchInputRef.current?.focus();
+          searchInputRef.current?.select();
+        }
+      }}
       onClick={(event) => openSettingsLink(event, (message) => setBrowserError(message))}
     >
-      <div id="settings-editor-toolbar" className="shrink-0 border-b border-zinc-800 px-3 py-2">
-        <div id="settings-editor-toolbar-inner" className="flex items-center gap-2">
+      {/* Top Toolbar */}
+      <div id="settings-editor-toolbar" className="shrink-0 border-b border-zinc-800 bg-zinc-950/40 px-3 py-2">
+        <div id="settings-editor-toolbar-inner" className="flex flex-wrap items-center gap-2">
           <button
             id="settings-outline-toggle"
             type="button"
-            title={outlineOpen ? "Hide outline" : "Show outline"}
-            aria-label={outlineOpen ? "Hide outline" : "Show outline"}
+            title={outlineOpen ? "Hide navigation" : "Show navigation"}
+            aria-label={outlineOpen ? "Hide navigation" : "Show navigation"}
             aria-pressed={outlineOpen}
             aria-expanded={outlineOpen}
             aria-controls="settings-outline"
-            onClick={() => toggleOutlineOpen()}
-            className={cn("flex size-7 shrink-0 items-center justify-center rounded-md", outlineOpen ? "text-zinc-200 hover:bg-zinc-800" : "text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200")}
+            onClick={toggleOutlineOpen}
+            className={cn(
+              "flex size-7 shrink-0 items-center justify-center rounded-md",
+              outlineOpen ? "text-zinc-200 hover:bg-zinc-800" : "text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200",
+            )}
           >
             <PanelLeft id="settings-outline-toggle-icon" size={15} strokeWidth={1.75} />
           </button>
-          <div id="settings-search-field" className="relative min-w-0 flex-1">
+
+          <div id="settings-search-field" className="relative min-w-44 flex-1">
             <Search id="settings-search-icon" size={14} className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-zinc-500" />
             <input
               id="settings-search"
+              ref={searchInputRef}
               type="text"
               value={query}
               spellCheck={false}
-              placeholder="Search settings"
+              placeholder="Search settings…"
               aria-label="Search settings"
-              onChange={(event) => setQuery(event.target.value)}
+              onChange={(event) => {
+                setQuery(event.target.value);
+                setSearchReturn(null);
+              }}
               onKeyDown={(event) => {
                 if (event.key !== "Escape" || !query) return;
                 event.preventDefault();
                 setQuery("");
               }}
-              className="h-8 w-full rounded-md border border-zinc-700 bg-zinc-950 pr-16 pl-8 text-sm text-zinc-100 outline-none placeholder:text-zinc-600 focus:border-sky-500"
+              className="h-8 w-full rounded-md border border-zinc-700 bg-zinc-950 pr-20 pl-8 text-sm text-zinc-100 outline-none placeholder:text-zinc-600 focus:border-sky-500"
             />
-            <div id="settings-search-actions" className="absolute top-0 right-1 flex h-full items-center">
+            <div id="settings-search-actions" className="absolute top-0 right-1.5 flex h-full items-center gap-1">
               {query ? (
-                <button id="settings-search-clear" type="button" aria-label="Clear search" title="Clear search" onClick={() => setQuery("")} className="flex size-6 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200">
+                <button
+                  id="settings-search-clear"
+                  type="button"
+                  aria-label="Clear search"
+                  title="Clear search"
+                  onClick={() => setQuery("")}
+                  className="flex size-6 items-center justify-center rounded text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                >
                   <X id="settings-search-clear-icon" size={13} />
                 </button>
-              ) : null}
-              <button
-                id="settings-filter-modified"
-                type="button"
-                aria-pressed={modifiedOnly}
-                title="Show only modified settings"
-                onClick={() => setModifiedOnly((current) => !current)}
-                className={cn("flex size-6 items-center justify-center rounded", modifiedOnly ? "bg-sky-500/15 text-sky-300" : "text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200")}
-              >
-                <Filter id="settings-filter-modified-icon" size={13} />
-              </button>
+              ) : (
+                <kbd className="pointer-events-none hidden rounded border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] text-zinc-500 sm:inline">
+                  Ctrl+F
+                </kbd>
+              )}
             </div>
           </div>
-          <div id="settings-save-status" className="flex size-7 shrink-0 items-center justify-center" role="status" aria-live="polite" title={saveStatusLabel}>
-            {saveStatus === "saving" ? (
-              <Loader2 id="settings-save-status-spinner" size={16} className="animate-spin text-zinc-400" aria-hidden="true" />
-            ) : saveStatus === "error" ? (
-              <AlertCircle id="settings-save-status-error" size={16} className="text-red-400" aria-hidden="true" />
-            ) : (
-              <Check id="settings-save-status-check" size={16} className="text-zinc-600" aria-hidden="true" />
+
+          <button
+            id="settings-filter-modified"
+            type="button"
+            aria-pressed={modifiedOnly}
+            title="Show only settings changed from defaults"
+            onClick={() => {
+              setModifiedOnly((current) => !current);
+              setSearchReturn(null);
+            }}
+            className={cn(
+              "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-xs transition-colors",
+              modifiedOnly
+                ? "border-sky-500/50 bg-sky-500/15 text-sky-300"
+                : "border-zinc-700 bg-zinc-950 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200",
             )}
-          </div>
+          >
+            <Filter id="settings-filter-modified-icon" size={12} />
+            <span>Modified</span>
+            {totalModifiedCount > 0 ? (
+              <span className="rounded-full bg-zinc-800 px-1.5 py-0 text-[10px] font-medium text-zinc-300 tabular-nums">
+                {totalModifiedCount}
+              </span>
+            ) : null}
+          </button>
+
+          {settingsDirDisplay ? (
+            <button
+              id="settings-toolbar-reveal-folder"
+              type="button"
+              title={`Reveal settings folder (${settingsDirDisplay})`}
+              aria-label="Reveal settings folder"
+              onClick={() => void revealSettingsDir(settingsDirDisplay)}
+              className="flex size-8 shrink-0 items-center justify-center rounded-md border border-zinc-700 bg-zinc-950 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+            >
+              <FolderOpen size={14} />
+            </button>
+          ) : null}
+
+          <button
+            id="settings-save-status"
+            type="button"
+            title={saveStatus === "error" ? "Click to retry saving" : saveStatusLabel}
+            aria-live="polite"
+            onClick={() => {
+              if (saveStatus === "error") flushSave();
+            }}
+            className={cn(
+              "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-xs transition-colors",
+              saveStatus === "saving"
+                ? "border-zinc-700 bg-zinc-900 text-zinc-300"
+                : saveStatus === "error"
+                  ? "cursor-pointer border-red-800/80 bg-red-950/50 text-red-300 hover:bg-red-950"
+                  : saveStatus === "saved"
+                    ? "border-emerald-900/60 bg-emerald-950/40 text-emerald-300"
+                    : "border-zinc-800 bg-zinc-950/60 text-zinc-500",
+            )}
+          >
+            {saveStatus === "saving" ? (
+              <Loader2 id="settings-save-status-spinner" size={13} className="animate-spin text-sky-400" aria-hidden="true" />
+            ) : saveStatus === "error" ? (
+              <AlertCircle id="settings-save-status-error" size={13} className="text-red-400" aria-hidden="true" />
+            ) : (
+              <Check
+                id="settings-save-status-check"
+                size={13}
+                className={saveStatus === "saved" ? "text-emerald-400" : "text-zinc-500"}
+                aria-hidden="true"
+              />
+            )}
+            <span className="hidden sm:inline">{saveStatus === "error" ? "Retry save" : saveStatus === "saving" ? "Saving…" : saveStatus === "saved" ? "Saved" : "Saved"}</span>
+          </button>
         </div>
         <p id="settings-search-status" className="sr-only" aria-live="polite">
-          {match.filtering ? `${shownTabs.length} ${shownTabs.length === 1 ? "section" : "sections"} match` : ""}
+          {isSearching ? `${searchMatches.length} settings match` : ""}
         </p>
       </div>
+
+      {/* Main Split */}
       <div id="settings-editor-split" className="flex min-h-0 flex-1">
         <ChangedSettingsProvider ids={changedIds}>
-        <SettingsOutline
-          filtering={match.filtering}
-          visibleCategoryIds={visibleCategoryIds}
-          hiddenIds={hiddenIds}
-          activeId={outlineId}
-          collapsed={collapsed}
-          dirty={dirty}
-          changed={changedIds}
-          open={outlineOpen}
-          onToggleOpen={toggleOutlineOpen}
-          onToggle={(id) =>
-            setCollapsed((current) => {
-              const next = new Set(current);
-              if (next.has(id)) next.delete(id);
-              else next.add(id);
-              return next;
-            })
-          }
-          onCollapseAll={(ids, collapse) =>
-            setCollapsed((current) => {
-              const next = new Set(current);
-              for (const id of ids) {
-                if (collapse) next.add(id);
-                else next.delete(id);
-              }
-              return next;
-            })
-          }
-          onOpen={openTarget}
-        />
-        <div id="settings-editor-body" ref={bodyRef} className="settings-editor-body min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain">
-        {/* The tabs hard-code text-sm, which Tailwind 4 resolves through --text-sm. */}
-        <div id="settings-editor-content" className="mx-auto flex w-full max-w-6xl flex-col px-12 py-12 text-sm [--text-sm:0.8125rem]">
-          {shownTabs.length === 0 ? (
-            <p id="settings-search-empty" className="py-8 text-sm text-zinc-500">
-              {modifiedOnly && !trimmedQuery ? "No modified settings." : `No settings match "${trimmedQuery}".`}
-            </p>
-          ) : null}
-          {shownTabs.map((section, index) => (
-            <section id={`settings-content-${section}`} key={section} className={cn("scroll-mt-8", index > 0 && "mt-14 border-t border-zinc-800 pt-14")}>
-              <h2 id={`settings-content-heading-${section}`} className="text-xl font-medium text-zinc-100">
-                {categoryById(section)?.label}
-              </h2>
+          <SettingsOutline
+            activeTab={tab}
+            activeSectionId={activeSectionId}
+            expandedIds={expandedIds}
+            dirty={dirty}
+            changedCounts={changedCounts}
+            changedIds={changedIds}
+            open={outlineOpen}
+            onToggleOpen={toggleOutlineOpen}
+            onToggleExpand={toggleOutlineExpand}
+            onOpen={(categoryId, targetId) => openTarget(categoryId, targetId, false)}
+            onOpenShortcuts={openShortcutsTab}
+          />
 
-          {loading && (section === "app" || section === "appearance" || section === "git") ? <SettingsSkeleton tab={section} /> : null}
+          <div
+            id="settings-editor-body"
+            ref={bodyRef}
+            className="settings-editor-body min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain"
+          >
+            {/* The tabs hard-code text-sm, which Tailwind 4 resolves through --text-sm. */}
+            <div
+              id="settings-editor-content"
+              className="mx-auto flex w-full max-w-5xl flex-col px-6 py-8 text-sm [--text-sm:0.8125rem] sm:px-10"
+            >
+              {isSearching ? (
+                <SettingsSearchResults
+                  query={deferredQuery}
+                  modifiedOnly={modifiedOnly}
+                  matches={searchMatches}
+                  onSelect={(categoryId, targetId) => openTarget(categoryId, targetId, true)}
+                  onClearSearch={() => {
+                    setQuery("");
+                    setModifiedOnly(false);
+                  }}
+                />
+              ) : (
+                <section id={`settings-content-${tab}`} key={tab} className="scroll-mt-8">
+                  {searchReturn ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQuery(searchReturn.query);
+                        setModifiedOnly(searchReturn.modifiedOnly);
+                        setSearchReturn(null);
+                      }}
+                      className="mb-4 inline-flex items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-950/70 px-2.5 py-1 text-xs text-sky-300 hover:bg-zinc-800"
+                    >
+                      <ArrowLeft size={12} />
+                      Back to {searchReturn.query.trim() ? `search "${searchReturn.query.trim()}"` : "modified settings"}
+                    </button>
+                  ) : null}
 
-          {section === "editor" ? (
-            <EditorSettings
-              busy={busy}
-              value={editorDraft}
-              error={editorError}
-              onChange={(patch) => {
-                setEditorDraft((current) => ({ ...current, ...patch }));
-                setEditorError(null);
-              }}
-              onReset={() => setEditorDraft({ ...DEFAULT_EDITOR_SETTINGS })}
-              onSubmit={flushSave}
-            />
-          ) : null}
+                  {/* Category Header & Quick Section Jump Pills */}
+                  {activeCategory ? (
+                    <header className="mb-5 border-b border-zinc-800/80 pb-4">
+                      <div className="flex items-center gap-2.5">
+                        <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 text-sky-400">
+                          <SettingsCategoryIcon id={activeCategory.id} size={17} />
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <h2 id={`settings-content-heading-${tab}`} className="text-xl font-semibold text-zinc-100">
+                            {activeCategory.label}
+                          </h2>
+                          <p className="mt-0.5 text-xs text-zinc-400">{activeCategory.description}</p>
+                        </div>
+                      </div>
 
-          {section === "runner" ? (
-            <CodeRunnerSettings
-              busy={busy}
-              value={codeRunnerDraft}
-              error={codeRunnerError}
-              externalFilter={match.filtering ? (runnerBroad ? "" : trimmedQuery) : undefined}
-              onChange={(next) => {
-                setCodeRunnerDraft(next);
-                setCodeRunnerError(null);
-              }}
-              onReset={() => setCodeRunnerDraft(defaultCodeRunner())}
-              onSubmit={flushSave}
-            />
-          ) : null}
+                      {activeCategory.sections.length > 1 ? (
+                        <div className="mt-3 flex flex-wrap gap-1.5" role="navigation" aria-label={`${activeCategory.label} sections`}>
+                          {activeCategory.sections.map((section) => {
+                            const selected = activeSectionId === section.id;
+                            return (
+                              <button
+                                key={section.id}
+                                type="button"
+                                onClick={() => openTarget(tab, section.id, false)}
+                                className={cn(
+                                  "rounded-full border px-2.5 py-0.5 text-[11px] transition-colors",
+                                  selected
+                                    ? "border-sky-500/50 bg-sky-500/15 font-medium text-sky-300"
+                                    : "border-zinc-800 bg-zinc-950/70 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200",
+                                )}
+                              >
+                                {section.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ) : null}
+                    </header>
+                  ) : null}
 
-          {section === "chat" ? (
-            <ChatSettings
-              busy={busy}
-              value={chatSettings}
-              error={chatError}
-              onChange={updateChatSettings}
-              onOpenAppearanceChat={() => openTarget("appearance", "appearance-settings-chat")}
-            />
-          ) : null}
+                  {loading && (tab === "app" || tab === "appearance" || tab === "git") ? <SettingsSkeleton tab={tab} /> : null}
 
-          {section === "aichat" ? (
-            <AiChatSettings busy={busy} value={aiChatSettings} error={aiChatError} onChange={updateAiChatSettings} />
-          ) : null}
+                  {tab === "editor" ? (
+                    <EditorSettings
+                      busy={busy}
+                      value={editorDraft}
+                      error={editorError}
+                      onChange={(patch) => {
+                        setEditorDraft((current) => ({ ...current, ...patch }));
+                        setEditorError(null);
+                        scheduleAutosave();
+                      }}
+                      onReset={() => {
+                        setEditorDraft({ ...DEFAULT_EDITOR_SETTINGS });
+                        scheduleAutosave();
+                      }}
+                      onSubmit={flushSave}
+                    />
+                  ) : null}
 
-          {section === "agents" ? (
-            <AgentSettings
-              busy={busy}
-              value={agentDraft}
-              error={agentError}
-              onChange={(patch) => {
-                setAgentDraft((current) => ({ ...current, ...patch }));
-                setAgentError(null);
-              }}
-              onSubmit={flushSave}
-            />
-          ) : null}
+                  {tab === "runner" ? (
+                    <CodeRunnerSettings
+                      busy={busy}
+                      value={codeRunnerDraft}
+                      error={codeRunnerError}
+                      onChange={(next) => {
+                        setCodeRunnerDraft(next);
+                        setCodeRunnerError(null);
+                        scheduleAutosave();
+                      }}
+                      onReset={() => {
+                        setCodeRunnerDraft(defaultCodeRunner());
+                        scheduleAutosave();
+                      }}
+                      onSubmit={flushSave}
+                    />
+                  ) : null}
 
-          {section === "mcp" ? (
-            <McpSettings
-              busy={busy}
-              value={mcpDraft}
-              error={mcpError}
-              onChange={(servers) => {
-                setMcpDraft(servers);
-                setMcpError(null);
-              }}
-              onSubmit={flushSave}
-            />
-          ) : null}
+                  {tab === "chat" ? (
+                    <ChatSettings
+                      busy={busy}
+                      value={chatSettings}
+                      error={chatError}
+                      onChange={updateChatSettings}
+                      onOpenAppearanceChat={() => openTarget("appearance", "appearance-settings-chat")}
+                    />
+                  ) : null}
 
-          {!loading && section === "app" ? (
-            <AppSettings
-              busy={busy}
-              folder={folder}
-              defaultFolder={defaultFolder}
-              indexIgnoreFolder={activeSettingsFolder}
-              indexIgnoreDisabled={folder !== folderOrBlank(activeSettingsFolder, defaultFolder)}
-              exePath={exePath}
-              version={version}
-              warning={warning}
-              error={appError}
-              onFolderChange={(value) => {
-                setFolder(value);
-                setWarning(null);
-                setAppError(null);
-              }}
-              onFolderCommit={() => void commitFolder(folder)}
-              onRevealExe={() => void revealExe()}
-              onCheckForUpdates={onCheckForUpdates}
-              checkingUpdates={checkingUpdates}
-              singleProjectOpen={singleProjectOpen}
-              onSingleProjectOpenChange={(next) => {
-                setAppError(null);
-                setStatus("saving");
-                void useSettings
-                  .getState()
-                  .saveSingleProjectOpen(next)
-                  .then(() => setStatus("saved"))
-                  .catch((caught) => {
-                    ifMounted(() => setAppError(messageOf(caught)));
-                    setStatus("error");
-                  });
-              }}
-              onBrowse={() => void browse()}
-              onClearFolder={() => {
-                folderPreviewRef.current += 1;
-                setFolder("");
-                setSettledFolder("");
-                setWarning(null);
-                setAppError(null);
-              }}
-              onSubmit={() => {
-                void commitFolder(folder);
-              }}
-            />
-          ) : null}
+                  {tab === "aichat" ? (
+                    <AiChatSettings busy={busy} value={aiChatSettings} error={aiChatError} onChange={updateAiChatSettings} />
+                  ) : null}
 
-          {!loading && section === "appearance" ? (
-            <AppearanceSettings
-              busy={busy}
-              folder={folder}
-              defaultFolder={defaultFolder}
-              zoom={zoom}
-              baseFont={baseFont}
-              theme={theme}
-              colorMode={colorMode}
-              tree={projects}
-              search={search}
-              terminal={terminal}
-              statusBar={statusBar}
-              chat={chat}
-              error={appearanceError}
-              onZoomChange={(value) => setZoom(clampDialogZoom(value))}
-              onBaseFontChange={(value) => {
-                const next = clampBaseFont(value);
-                setBaseFont(next);
-                publishBaseFont(next);
-              }}
-              onThemeChange={chooseTheme}
-              onColorModeChange={chooseColorMode}
-              onTreeChange={chooseTree}
-              onSearchChange={chooseSearch}
-              onTerminalChange={chooseTerminal}
-              onStatusBarChange={chooseStatusBar}
-              onChatChange={chooseChat}
-              onOpenEditorSettings={() => showSection("editor")}
-              onSubmit={flushSave}
-            />
-          ) : null}
+                  {tab === "agent-providers" ? (
+                    <AgentSettingsPanel
+                      busy={busy}
+                      value={agentDraft}
+                      error={agentError}
+                      onChange={(patch) => {
+                        setAgentDraft((current) => ({ ...current, ...patch }));
+                        setAgentError(null);
+                        scheduleAutosave();
+                      }}
+                      onSubmit={flushSave}
+                      onOpenAgentSecurity={() => openTarget("agents", "agent-settings-security")}
+                    />
+                  ) : null}
 
-          {section === "browser" ? (
-            <BrowserSettings busy={busy} value={linkTarget} error={browserError} onChange={chooseLinkTarget} />
-          ) : null}
+                  {tab === "agents" ? (
+                    <AgentSettings
+                      busy={busy}
+                      value={agentDraft}
+                      error={agentError}
+                      onChange={(patch) => {
+                        setAgentDraft((current) => ({ ...current, ...patch }));
+                        setAgentError(null);
+                        scheduleAutosave();
+                      }}
+                      onSubmit={flushSave}
+                      onOpenProvidersPanel={() => openTarget("agent-providers", "agent-providers")}
+                    />
+                  ) : null}
 
-          {!loading && section === "git" ? (
-            <GitSettings
-              gitAvailable={gitAvailable}
-              busy={busy}
-              credentialManager={credentialManager}
-              helperConfigured={helperConfigured}
-              accounts={accounts}
-              accountsError={accountsError}
-              signingIn={signingIn}
-              cancelling={cancelling}
-              signingOut={signingOut}
-              username={gitUsername}
-              name={name}
-              email={email}
-              defaultBranch={defaultBranch}
-              autocrlf={autocrlf}
-              error={gitError}
-              notice={gitNotice}
-              commitAgent={commitAgent}
-              prompts={prompts}
-              promptTab={promptTab}
-              onCommitAgentChange={setCommitAgent}
-              onPromptTabChange={setPromptTab}
-              onPromptChange={(index, value) => {
-                setPrompts((current) => {
-                  const next: AiPrompts = [...current];
-                  next[index] = value;
-                  return next;
-                });
-              }}
-              onNameChange={setName}
-              onEmailChange={setEmail}
-              onDefaultBranchChange={setDefaultBranch}
-              onAutocrlfChange={setAutocrlf}
-              onUsernameChange={setGitUsername}
-              onSignIn={() => void signIn()}
-              onCancelSignIn={cancelSignIn}
-              onSignOut={(account) => void signOut(account)}
-              onSubmit={flushSave}
-            />
-          ) : null}
-            </section>
-          ))}
+                  {tab === "notifications" ? (
+                    <NotificationsSettings
+                      busy={busy}
+                      agentDraft={agentDraft}
+                      aiChatValue={aiChatSettings}
+                      onAgentAlertsChange={(alerts) => {
+                        setAgentDraft((current) => ({ ...current, alerts }));
+                        setAgentError(null);
+                        scheduleAutosave();
+                      }}
+                      onAiChatChange={updateAiChatSettings}
+                    />
+                  ) : null}
 
-          {browserError && !shownTabs.includes("browser") ? (
-            <p id="settings-link-error" className="mt-3 text-sm text-red-400" role="alert">
-              {browserError}
-            </p>
-          ) : null}
+                  {tab === "mcp" ? (
+                    <McpSettings
+                      busy={busy}
+                      value={mcpDraft}
+                      error={mcpError}
+                      onChange={(servers) => {
+                        setMcpDraft(servers);
+                        setMcpError(null);
+                        scheduleAutosave();
+                      }}
+                      onSubmit={flushSave}
+                    />
+                  ) : null}
 
-        </div>
-        </div>
+                  {!loading && tab === "app" ? (
+                    <AppSettings
+                      busy={busy}
+                      folder={folder}
+                      defaultFolder={defaultFolder}
+                      indexIgnoreFolder={activeSettingsFolder}
+                      indexIgnoreDisabled={folder !== folderOrBlank(activeSettingsFolder, defaultFolder)}
+                      exePath={exePath}
+                      version={version}
+                      warning={warning}
+                      error={appError}
+                      keybindingCount={keybindingCount}
+                      onOpenShortcuts={openShortcutsTab}
+                      onOpenSettingsFile={openFileTab}
+                      onRevealFolder={(dir) => void revealSettingsDir(dir)}
+                      onFolderChange={(value) => {
+                        setFolder(value);
+                        setWarning(null);
+                        setAppError(null);
+                      }}
+                      onFolderCommit={() => void commitFolder(folder)}
+                      onRevealExe={() => void revealExe()}
+                      onCheckForUpdates={onCheckForUpdates}
+                      checkingUpdates={checkingUpdates}
+                      singleProjectOpen={singleProjectOpen}
+                      onSingleProjectOpenChange={(next) => {
+                        setAppError(null);
+                        setStatus("saving");
+                        void useSettings
+                          .getState()
+                          .saveSingleProjectOpen(next)
+                          .then(() => setStatus("saved"))
+                          .catch((caught) => {
+                            ifMounted(() => setAppError(messageOf(caught)));
+                            setStatus("error");
+                          });
+                      }}
+                      onBrowse={() => void browse()}
+                      onClearFolder={() => {
+                        folderPreviewRef.current += 1;
+                        setFolder("");
+                        setSettledFolder("");
+                        setWarning(null);
+                        setAppError(null);
+                        scheduleAutosave();
+                      }}
+                      onSubmit={() => {
+                        void commitFolder(folder);
+                      }}
+                    />
+                  ) : null}
+
+                  {!loading && tab === "appearance" ? (
+                    <AppearanceSettings
+                      busy={busy}
+                      folder={folder}
+                      defaultFolder={defaultFolder}
+                      zoom={zoom}
+                      baseFont={baseFont}
+                      theme={theme}
+                      colorMode={colorMode}
+                      toolbarLabels={toolbarLabels}
+                      treeStyle={treeStyle}
+                      tree={projects}
+                      search={search}
+                      terminal={terminal}
+                      statusBar={statusBar}
+                      chat={chat}
+                      error={appearanceError}
+                      onZoomChange={(value) => {
+                        setZoom(clampDialogZoom(value));
+                        scheduleAutosave();
+                      }}
+                      onBaseFontChange={(value) => {
+                        const next = clampBaseFont(value);
+                        setBaseFont(next);
+                        publishBaseFont(next);
+                        scheduleAutosave();
+                      }}
+                      onThemeChange={chooseTheme}
+                      onColorModeChange={chooseColorMode}
+                      onToolbarLabelsChange={chooseToolbarLabels}
+                      onTreeStyleChange={chooseTreeStyle}
+                      onTreeChange={chooseTree}
+                      onSearchChange={chooseSearch}
+                      onTerminalChange={chooseTerminal}
+                      onStatusBarChange={chooseStatusBar}
+                      onChatChange={chooseChat}
+                      onApplyDensity={applyDensityPreset}
+                      onResetDefaults={resetAppearanceDefaults}
+                      onOpenStylesheet={openFileTab}
+                      onRevealFolder={(dir) => void revealSettingsDir(dir)}
+                      onOpenEditorSettings={() => showSection("editor")}
+                      onSubmit={flushSave}
+                    />
+                  ) : null}
+
+                  {tab === "browser" ? (
+                    <BrowserSettings busy={busy} value={linkTarget} error={browserError} onChange={chooseLinkTarget} />
+                  ) : null}
+
+                  {!loading && tab === "git" ? (
+                    <GitSettings
+                      gitAvailable={gitAvailable}
+                      busy={busy}
+                      credentialManager={credentialManager}
+                      helperConfigured={helperConfigured}
+                      accounts={accounts}
+                      accountsError={accountsError}
+                      signingIn={signingIn}
+                      cancelling={cancelling}
+                      signingOut={signingOut}
+                      username={gitUsername}
+                      name={name}
+                      email={email}
+                      defaultBranch={defaultBranch}
+                      autocrlf={autocrlf}
+                      error={gitError}
+                      notice={gitNotice}
+                      commitAgent={commitAgent}
+                      commitVerbosity={commitVerbosity}
+                      prompts={prompts}
+                      promptTab={promptTab}
+                      onCommitAgentChange={(next) => {
+                        setCommitAgent(next);
+                        scheduleAutosave();
+                      }}
+                      onCommitVerbosityChange={updateCommitVerbosity}
+                      onPromptTabChange={setPromptTab}
+                      onPromptChange={(index, value) => {
+                        setPrompts((current) => {
+                          const next: AiPrompts = [...current];
+                          next[index] = value;
+                          return next;
+                        });
+                        scheduleAutosave();
+                      }}
+                      onNameChange={(next) => {
+                        setName(next);
+                        scheduleAutosave();
+                      }}
+                      onEmailChange={(next) => {
+                        setEmail(next);
+                        scheduleAutosave();
+                      }}
+                      onDefaultBranchChange={(next) => {
+                        setDefaultBranch(next);
+                        scheduleAutosave();
+                      }}
+                      onAutocrlfChange={(next) => {
+                        setAutocrlf(next);
+                        scheduleAutosave();
+                      }}
+                      onUsernameChange={setGitUsername}
+                      onSignIn={() => void signIn()}
+                      onCancelSignIn={cancelSignIn}
+                      onSignOut={(account) => void signOut(account)}
+                      onSubmit={flushSave}
+                    />
+                  ) : null}
+                </section>
+              )}
+
+              {browserError && tab !== "browser" ? (
+                <p id="settings-link-error" className="mt-3 text-sm text-red-400" role="alert">
+                  {browserError}
+                </p>
+              ) : null}
+            </div>
+          </div>
         </ChangedSettingsProvider>
       </div>
-      {match.hiddenIds.length > 0 ? <style id="settings-filter-style">{match.hiddenIds.map((id) => `#${CSS.escape(id)}{display:none !important}`).join("")}</style> : null}
     </div>
   );
 }
@@ -1874,7 +2333,9 @@ function withoutBlankAgents(draft: AgentSettingsDraft): AgentSettingsDraft {
 }
 
 function withoutBlankMcp(draft: McpServerDraft[]) {
-  return draft.filter((server) => server.name.trim() || server.command.trim() || server.url.trim() || server.envText.trim() || server.headersText.trim());
+  return draft.filter(
+    (server) => server.name.trim() || server.command.trim() || server.url.trim() || server.envText.trim() || server.headersText.trim(),
+  );
 }
 
 function tabHasChanges(tab: SettingsTab, saved: SettingsSnapshot, draft: SettingsSnapshot) {
@@ -1923,9 +2384,7 @@ function signInNotice(before: string[], after: string[], requested: string) {
   if (after.length === 0) {
     return "Git Credential Manager closed without a GitHub account.";
   }
-  const added = after.filter(
-    (account) => !before.some((known) => known.toLowerCase() === account.toLowerCase()),
-  );
+  const added = after.filter((account) => !before.some((known) => known.toLowerCase() === account.toLowerCase()));
   if (added.length === 0) {
     return "GitHub reused the account already saved. Enter the other GitHub username and switch to that account in the browser.";
   }
@@ -1941,9 +2400,7 @@ function folderOrBlank(folder: string, defaultFolder: string) {
 }
 
 function clampDialogZoom(value: number) {
-  if (!Number.isFinite(value)) {
-    return readZoom();
-  }
+  if (!Number.isFinite(value)) return readZoom();
   const stepped = Math.round(value / ZOOM_STEP) * ZOOM_STEP;
   return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, stepped));
 }
@@ -1958,8 +2415,8 @@ function scrollWithin(container: HTMLElement, id: string | null) {
     container.scrollTop = 0;
     return;
   }
-  const top = node.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop - 12;
-  container.scrollTo({ top: Math.max(0, top) });
+  const top = node.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop - 16;
+  container.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
 }
 
 function openSettingsLink(event: MouseEvent, onError: (message: string) => void) {

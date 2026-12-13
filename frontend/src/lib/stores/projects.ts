@@ -3,6 +3,7 @@ import type { Project, ProjectGroup } from "../../../../types/git";
 import { patchAppSettings } from "../git-client";
 import { fileName, newId, relativeTo, sameProject } from "../paths";
 import { flushWorkspaceState, readState, writeState } from "../workspace-state";
+import { useSettings } from "./settings";
 
 const ACTIVE_KEY = "activeProject";
 /** Same list as `projectGroups` in ce-ade.json. Restored when that file has none. */
@@ -68,6 +69,7 @@ async function persistProjects() {
   if (!loaded) return;
   rememberGroups(groups);
   await flushWorkspaceState();
+  if (useSettings.getState().settings?.shared === false) return;
   await patchAppSettings({ projects, projectGroups: groups });
 }
 
@@ -76,6 +78,7 @@ async function persistGroups() {
   if (!loaded) return;
   rememberGroups(groups);
   await flushWorkspaceState();
+  if (useSettings.getState().settings?.shared === false) return;
   await patchAppSettings({ projectGroups: groups });
 }
 

@@ -1,22 +1,25 @@
-import { CircleAlert, CircleCheck, CircleX, GripVertical, Loader2, Plus, RefreshCw, Trash2, Volume2 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
-import type { AgentAuthState, AgentCliAuth, AgentCliStatus, AgentModelQuote, AgentSettings, McpServer, SessionModelCatalog, ThinkingMode } from "../../../../types/git";
-import { AGENT_ALERT_EVENTS, AGENT_SOUNDS, allowNotifications, isAgentSound, normalizeAgentAlerts, notificationPermission, playAgentSound, sendAgentNotification, type NotificationPermission } from "../../lib/agent-alerts";
+import { CircleAlert, CircleCheck, CircleX, GripVertical, Loader2, Pencil, Plus, RefreshCw, Sparkles, Trash2 } from "lucide-react";
+import { memo, useEffect, useRef, useState } from "react";
+import type { AgentAuthState, AgentCliAuth, AgentCliStatus, AgentModelQuote, AgentSettings as AgentSettingsData, McpServer, ThinkingMode } from "../../../../types/git";
+import { normalizeAgentAlerts } from "../../lib/agent-alerts";
 import { advertisedModelsFor, BUILTIN_AGENTS, builtinAgentLabel, isThinkingLevel, orderAgents, quotesForAdvertised, selectableAgents, THINKING_LEVELS } from "../../lib/agent-models";
 import { AGENT_PERMISSIONS, SECURITY_RULES, isSecurityToken, normalizeAlwaysAsk, normalizePermissionMode } from "../../lib/agent-security";
 import { cn } from "../../lib/cn";
-import { agentAdvertisedModels, agentCliAuth, agentCliVersions, listAgentModels, openAcpxConfig, probeAgentModels } from "../../lib/git-client";
+import { openAcpxConfig } from "../../lib/git-client";
+import { useOnline } from "../../lib/use-online";
+import { useAgentCatalog } from "../../lib/stores/agent-catalog";
 import { useAgents } from "../../lib/stores/agents";
 import { domId } from "../../lib/tree";
 import { dragHas } from "../../lib/workbench-drag";
 import { AgentBrandIcon, hasAgentBrand } from "../Agent/AgentBrandIcon";
 import { Button } from "../Button";
+import { Dialog } from "../Dialogs/Dialog";
 import { NumberInput } from "../NumberInput";
 import { JsonEditor } from "../Editor/JsonEditor";
 import { ModelPrice } from "./ModelCombobox";
 
 export type CustomAgentDraft = { key: string; name: string; label: string; command: string };
-export type AgentSettingsDraft = Omit<AgentSettings, "customAgents"> & { customAgents: CustomAgentDraft[] };
+export type AgentSettingsDraft = Omit<AgentSettingsData, "customAgents"> & { customAgents: CustomAgentDraft[] };
 
 function normalizeEnabledAgents(enabledAgents: readonly string[] | null | undefined) {
   if (enabledAgents == null) return null;
@@ -41,7 +44,7 @@ function normalizeAgentOrder(order: readonly string[] | null | undefined) {
 }
 
 /** Replaces `previous` with `nextName`, dropping the old name when the new one is blank. */
-function renameAgentOrder(order: readonly string[], previous: string, nextName: string) {
+export function renameAgentOrder(order: readonly string[], previous: string, nextName: string) {
   if (!previous || previous === nextName) return [...order];
   const renamed: string[] = [];
   for (const name of order) {
@@ -52,12 +55,9 @@ function renameAgentOrder(order: readonly string[], previous: string, nextName: 
   return renamed;
 }
 
-const NAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,39}$/;
-const AGENT_ORDER_MIME = "application/x-ce-ade-agent-order";
-const MAX_CUSTOM_AGENTS = 20;
-
-/** Agents already asked for their models since the app started. Opening Settings again does not start them twice. */
-const probedThisRun = new Set<string>();
+export const NAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,39}$/;
+export const AGENT_ORDER_MIME = "application/x-ce-ade-agent-order";
+export const MAX_CUSTOM_AGENTS = 20;
 
 const POLICY_EXAMPLE = `{
   "defaultAction": "escalate",
@@ -99,11 +99,12 @@ export function joinCommand(argv: string[]) {
   return argv.map((part) => (/[\s"']/.test(part) || part === "" ? `"${part.replaceAll('"', "'")}"` : part)).join(" ");
 }
 
-export function agentDraftFrom(settings: AgentSettings): AgentSettingsDraft {
+export function agentDraftFrom(settings: AgentSettingsData): AgentSettingsDraft {
   return {
     ...settings,
     permissionMode: normalizePermissionMode(settings.permissionMode),
     computerUse: settings.computerUse !== false,
+    permissionAllow: Array.isArray(settings.permissionAllow) ? settings.permissionAllow.map((rule) => ({ ...rule })) : [],
     alerts: normalizeAgentAlerts(settings.alerts),
     alwaysAsk: normalizeAlwaysAsk(settings.alwaysAsk),
     models: { ...settings.models },
@@ -117,7 +118,7 @@ export function agentDraftFrom(settings: AgentSettings): AgentSettingsDraft {
 }
 
 /** Checks the draft and turns it back into settings. Returns an error message for the first problem found. */
-export function agentSettingsFromDraft(draft: AgentSettingsDraft, builtins: readonly string[], mcpServers: McpServer[]): { settings: AgentSettings } | { error: string } {
+export function agentSettingsFromDraft(draft: AgentSettingsDraft, builtins: readonly string[], mcpServers: McpServer[]): { settings: AgentSettingsData } | { error: string } {
   const names = new Set<string>();
   const customAgents = [];
   for (const agent of draft.customAgents) {
@@ -172,7 +173,7 @@ export function agentSettingsFromDraft(draft: AgentSettingsDraft, builtins: read
   const agentOrder = normalizeAgentOrder(draft.agentOrder);
   const allowed = enabledAgents === null ? known : new Set(enabledAgents.filter((name) => known.has(name)));
   const defaultAgent = allowed.has(draft.defaultAgent) ? draft.defaultAgent : [...allowed][0] ?? (known.has(draft.defaultAgent) ? draft.defaultAgent : builtins[0] ?? "codex");
-  return { settings: { defaultAgent, permissionMode: normalizePermissionMode(draft.permissionMode), policyJson, alwaysAsk: normalizeAlwaysAsk(draft.alwaysAsk), timeoutSecs, models, thinking, hiddenModels, modelThinking, enabledAgents, agentOrder, customAgents, mcpServers, alerts: normalizeAgentAlerts(draft.alerts), computerUse: draft.computerUse !== false } };
+  return { settings: { defaultAgent, permissionMode: normalizePermissionMode(draft.permissionMode), policyJson, alwaysAsk: normalizeAlwaysAsk(draft.alwaysAsk), timeoutSecs, models, thinking, hiddenModels, modelThinking, enabledAgents, agentOrder, customAgents, mcpServers, alerts: normalizeAgentAlerts(draft.alerts), computerUse: draft.computerUse !== false, permissionAllow: Array.isArray(draft.permissionAllow) ? draft.permissionAllow.filter((rule) => rule && typeof rule.key === "string" && rule.key.trim()) : [] } };
 }
 
 type AgentSettingsProps = {
@@ -181,9 +182,10 @@ type AgentSettingsProps = {
   error: string | null;
   onChange: (patch: Partial<AgentSettingsDraft>) => void;
   onSubmit: () => void;
+  onOpenProvidersPanel?: () => void;
 };
 
-function CliVersion({ id, status }: { id: string; status?: AgentCliStatus }) {
+export function CliVersion({ id, status }: { id: string; status?: AgentCliStatus }) {
   if (!status) return null;
   const title = status.latest ? `${status.installed} is installed. ${status.latest} is available.` : `${status.installed} is installed.`;
   return (
@@ -199,7 +201,7 @@ function CliVersion({ id, status }: { id: string; status?: AgentCliStatus }) {
   );
 }
 
-const AUTH_LABELS: Record<AgentAuthState, string> = {
+export const AUTH_LABELS: Record<AgentAuthState, string> = {
   signedIn: "Signed in",
   signedOut: "Not signed in",
   missing: "CLI not found",
@@ -264,7 +266,7 @@ type ThinkingSelectProps = {
   onChange: (level: string) => void;
 };
 
-function ThinkingSelect({ id, label, value, disabled, defaultLabel, onChange }: ThinkingSelectProps) {
+export function ThinkingSelect({ id, label, value, disabled, defaultLabel, onChange }: ThinkingSelectProps) {
   return (
     <select id={id} aria-label={label} value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)} className={cn(inputClass, "h-7 px-2 text-xs")}>
       <option id={`${id}-default`} value="">
@@ -279,43 +281,40 @@ function ThinkingSelect({ id, label, value, disabled, defaultLabel, onChange }: 
   );
 }
 
-export function AgentSettings({ busy, value, error, onChange, onSubmit }: AgentSettingsProps) {
+export const AgentSettings = memo(function AgentSettings({ busy, value, error, onChange, onSubmit, onOpenProvidersPanel }: AgentSettingsProps) {
   const runtime = useAgents((state) => state.runtime);
-  const [catalog, setCatalog] = useState<Record<string, AgentModelQuote[]>>({});
-  const [advertised, setAdvertised] = useState<SessionModelCatalog[] | null>(null);
-  const [clis, setClis] = useState<Record<string, AgentCliStatus>>({});
-  const [modelsLoading, setModelsLoading] = useState(true);
-  const [modelsError, setModelsError] = useState<string | null>(null);
+  const catalog = useAgentCatalog((state) => state.catalog);
+  const advertised = useAgentCatalog((state) => state.advertised);
+  const clis = useAgentCatalog((state) => state.clis);
+  const modelsLoading = useAgentCatalog((state) => state.modelsLoading);
+  const modelsError = useAgentCatalog((state) => state.modelsError);
+  const auth = useAgentCatalog((state) => state.auth);
+  const authErrors = useAgentCatalog((state) => state.authErrors);
+  const authChecking = useAgentCatalog((state) => state.authChecking);
+  const probing = useAgentCatalog((state) => state.probing);
+  const probeErrors = useAgentCatalog((state) => state.probeErrors);
+  const checkAuth = useAgentCatalog((state) => state.checkAuth);
+  const ensureLoaded = useAgentCatalog((state) => state.ensureLoaded);
+  const refreshAll = useAgentCatalog((state) => state.refreshAll);
+
   const [dragAgent, setDragAgent] = useState<string | null>(null);
   const [dropIndex, setDropIndex] = useState<number | null>(null);
-  const [notifyPermission, setNotifyPermission] = useState<NotificationPermission | null>(null);
-  const [notifyNote, setNotifyNote] = useState<string | null>(null);
-  const [auth, setAuth] = useState<Record<string, AgentCliAuth>>({});
-  const [authErrors, setAuthErrors] = useState<Record<string, string>>({});
-  const [authChecking, setAuthChecking] = useState<string[]>([]);
-  const [probing, setProbing] = useState<string[]>([]);
-  const [probeErrors, setProbeErrors] = useState<Record<string, string>>({});
   const [configError, setConfigError] = useState<string | null>(null);
   const [selectedProvider, setSelectedProvider] = useState(value.defaultAgent);
   const [customModel, setCustomModel] = useState("");
   const [securityPattern, setSecurityPattern] = useState("");
-  const modelsMounted = useRef(true);
-  const alerts = normalizeAgentAlerts(value.alerts);
+  const [customModal, setCustomModal] = useState<CustomAgentDraft | null>(null);
+  const [customModalError, setCustomModalError] = useState<string | null>(null);
+  const customNameRef = useRef<HTMLInputElement>(null);
+  const online = useOnline();
 
-  const checkAuth = (agent: string) => {
-    setAuthChecking((current) => (current.includes(agent) ? current : [...current, agent]));
-    setAuthErrors(({ [agent]: _dropped, ...rest }) => rest);
-    void agentCliAuth(agent)
-      .then((result) => {
-        if (modelsMounted.current) setAuth((current) => ({ ...current, [agent]: result }));
-      })
-      .catch((caught) => {
-        if (modelsMounted.current) setAuthErrors((current) => ({ ...current, [agent]: caught instanceof Error ? caught.message : String(caught) }));
-      })
-      .finally(() => {
-        if (modelsMounted.current) setAuthChecking((current) => current.filter((name) => name !== agent));
-      });
-  };
+  const runtimeLoading = useAgents((state) => state.runtimeLoading);
+  const builtins = runtime?.builtinAgents.length ? runtime.builtinAgents : BUILTIN_AGENTS;
+  const customNames = value.customAgents.map((agent) => agent.name.trim().toLowerCase()).filter(Boolean);
+  const agents = [...new Set([...builtins, ...customNames])];
+
+  const ordered = orderAgents(agents, value.agentOrder);
+  const listed = selectableAgents(agents, value.enabledAgents, value.agentOrder);
 
   useEffect(() => {
     const agent = value.defaultAgent;
@@ -324,90 +323,11 @@ export function AgentSettings({ busy, value, error, onChange, onSubmit }: AgentS
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [value.defaultAgent]);
 
-  const probeModels = (names: readonly string[], showErrors: boolean) => {
-    for (const agent of names) {
-      probedThisRun.add(agent);
-      setProbing((current) => (current.includes(agent) ? current : [...current, agent]));
-      setProbeErrors(({ [agent]: _dropped, ...rest }) => rest);
-      void probeAgentModels(agent)
-        .then((found) => {
-          if (!modelsMounted.current) return;
-          setAdvertised((current) => [
-            found,
-            ...(current ?? []).filter((row) =>
-              found.agent === "cursor"
-                ? row.agent !== found.agent
-                : !(row.agent === found.agent && row.session === found.session),
-            ),
-          ]);
-        })
-        .catch((caught) => {
-          probedThisRun.delete(agent);
-          if (modelsMounted.current && showErrors) setProbeErrors((current) => ({ ...current, [agent]: caught instanceof Error ? caught.message : String(caught) }));
-        })
-        .finally(() => {
-          if (modelsMounted.current) setProbing((current) => current.filter((name) => name !== agent));
-        });
-    }
-  };
-
-  const loadModels = (refresh: boolean) => {
-    setModelsLoading(true);
-    setModelsError(null);
-    void listAgentModels(refresh)
-      .then((groups) => {
-        if (!modelsMounted.current) return;
-        setCatalog(Object.fromEntries(groups.map((group) => [group.agent, group.models])));
-      })
-      .catch((caught) => {
-        if (modelsMounted.current) setModelsError(caught instanceof Error ? caught.message : String(caught));
-      })
-      .finally(() => {
-        if (modelsMounted.current) setModelsLoading(false);
-      });
-    const sessions = agentAdvertisedModels().catch(() => null);
-    const statuses = agentCliVersions(refresh).catch(() => [] as AgentCliStatus[]);
-    void statuses.then((found) => {
-      if (modelsMounted.current) setClis(Object.fromEntries(found.map((status) => [status.agent, status])));
-    });
-    if (refresh) {
-      void sessions.then((rows) => {
-        if (!modelsMounted.current) return;
-        setAdvertised(rows);
-        probeModels(listed, true);
-      });
-      return;
-    }
-    void sessions.then((rows) => {
-      if (modelsMounted.current) setAdvertised(rows);
-    });
-    void Promise.all([sessions, statuses]).then(([rows, found]) => {
-      if (!modelsMounted.current || rows == null) return;
-      const installed = new Set(found.map((status) => status.agent));
-      const missing = listed.filter((agent) => installed.has(agent) && !probedThisRun.has(agent) && (agent === "cursor" || !rows.some((row) => row.agent === agent)));
-      probeModels(missing, false);
-    });
-  };
-
   useEffect(() => {
-    modelsMounted.current = true;
-    loadModels(false);
-    void notificationPermission().then((permission) => {
-      if (modelsMounted.current) setNotifyPermission(permission);
-    });
-    return () => {
-      modelsMounted.current = false;
-    };
-  }, []);
+    ensureLoaded(listed, online);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [online]);
 
-  const setAlert = (patch: Partial<typeof alerts>) => onChange({ alerts: { ...alerts, ...patch } });
-  const runtimeLoading = useAgents((state) => state.runtimeLoading);
-  const builtins = runtime?.builtinAgents.length ? runtime.builtinAgents : BUILTIN_AGENTS;
-  const customNames = value.customAgents.map((agent) => agent.name.trim().toLowerCase()).filter(Boolean);
-  const agents = [...new Set([...builtins, ...customNames])];
-
-  const ordered = orderAgents(agents, value.agentOrder);
-  const listed = selectableAgents(agents, value.enabledAgents, value.agentOrder);
   const defaultOptions = listed.includes(value.defaultAgent) ? listed : [value.defaultAgent, ...listed];
   const agentOn = (name: string) => value.enabledAgents === null || value.enabledAgents.includes(name);
   const labelFor = (name: string) => value.customAgents.find((custom) => custom.name.trim().toLowerCase() === name)?.label.trim() || builtinAgentLabel(name);
@@ -478,6 +398,85 @@ export function AgentSettings({ busy, value, error, onChange, onSubmit }: AgentS
     onChange(patch);
   };
 
+  const customByName = new Map(value.customAgents.filter((agent) => agent.name.trim()).map((agent) => [agent.name.trim().toLowerCase(), agent]));
+
+  const openCustomModal = (agent?: CustomAgentDraft) => {
+    setCustomModalError(null);
+    if (agent) {
+      const name = agent.name.trim().toLowerCase();
+      if (name) setSelectedProvider(name);
+      setCustomModal({ ...agent });
+      return;
+    }
+    if (value.customAgents.length >= MAX_CUSTOM_AGENTS) return;
+    setCustomModal({ key: `custom-${crypto.randomUUID()}`, name: "", label: "", command: "" });
+  };
+
+  const removeCustom = (agent: CustomAgentDraft) => {
+    const name = agent.name.trim().toLowerCase();
+    const customAgents = value.customAgents.filter((item) => item.key !== agent.key);
+    const agentOrder = value.agentOrder.filter((item) => item !== name);
+    if (value.enabledAgents === null) {
+      onChange({ customAgents, agentOrder });
+    } else {
+      const enabledAgents = value.enabledAgents.filter((item) => item !== name);
+      const patch: Partial<AgentSettingsDraft> = { customAgents, enabledAgents, agentOrder };
+      if (name && value.defaultAgent === name) {
+        const fallback = enabledAgents.find((item) => item !== name);
+        if (fallback) patch.defaultAgent = fallback;
+      }
+      onChange(patch);
+    }
+    if (name && selectedProvider === name) {
+      const fallback = ordered.find((item) => item !== name);
+      if (fallback) setSelectedProvider(fallback);
+    }
+    setCustomModal(null);
+    setCustomModalError(null);
+  };
+
+  const saveCustomModal = () => {
+    if (!customModal) return;
+    const name = customModal.name.trim().toLowerCase();
+    const label = customModal.label.trim();
+    const command = customModal.command;
+    if (!NAME_PATTERN.test(name)) {
+      setCustomModalError(`Custom agent names use lowercase letters, numbers, dots, dashes, or underscores. "${customModal.name}" does not.`);
+      return;
+    }
+    if (builtins.includes(name)) {
+      setCustomModalError(`"${name}" is already a built-in agent. Pick another name.`);
+      return;
+    }
+    if (value.customAgents.some((agent) => agent.key !== customModal.key && agent.name.trim().toLowerCase() === name)) {
+      setCustomModalError(`Two custom agents are named "${name}".`);
+      return;
+    }
+    if (splitCommand(command).length === 0) {
+      setCustomModalError(`Enter the command that starts "${name}".`);
+      return;
+    }
+    const existing = value.customAgents.some((agent) => agent.key === customModal.key);
+    const nextAgent = { key: customModal.key, name, label, command };
+    if (!existing) {
+      const patch: Partial<AgentSettingsDraft> = { customAgents: [...value.customAgents, nextAgent] };
+      if (!value.agentOrder.includes(name)) patch.agentOrder = [...value.agentOrder, name];
+      if (value.enabledAgents && !value.enabledAgents.includes(name)) patch.enabledAgents = [...new Set([...value.enabledAgents, name])];
+      onChange(patch);
+    } else {
+      updateCustom(customModal.key, { name, label, command });
+    }
+    setSelectedProvider(name);
+    setCustomModal(null);
+    setCustomModalError(null);
+  };
+
+  useEffect(() => {
+    if (!customModal) return;
+    const frame = requestAnimationFrame(() => customNameRef.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [customModal?.key]);
+
   const updateCustom = (key: string, patch: Partial<CustomAgentDraft>) => {
     const current = value.customAgents.find((agent) => agent.key === key);
     const customAgents = value.customAgents.map((agent) => (agent.key === key ? { ...agent, ...patch } : agent));
@@ -531,7 +530,10 @@ export function AgentSettings({ busy, value, error, onChange, onSubmit }: AgentS
     onChange({ agentOrder: [...next, ...rest] });
   };
 
+  const editingCustom = customModal ? value.customAgents.some((agent) => agent.key === customModal.key) : false;
+
   return (
+    <>
     <form
       id="settings-panel-agents"
       role="tabpanel"
@@ -598,134 +600,6 @@ export function AgentSettings({ busy, value, error, onChange, onSubmit }: AgentS
         </Button>
       </section>
 
-      <section id="agent-settings-alerts" className={sectionClass}>
-        <div id="agent-settings-alerts-header" className="flex items-center justify-between gap-2">
-          <h3 id="agent-settings-alerts-heading" className={headingClass}>
-            Alerts
-          </h3>
-          <Button
-            id="agent-settings-alerts-test"
-            size="xs"
-            type="button"
-            disabled={busy}
-            onClick={() => {
-              setNotifyNote(null);
-              void sendAgentNotification("ce-ade", "Windows notifications are on.")
-                .then((permission) => {
-                  setNotifyPermission(permission);
-                  setNotifyNote(permission === "granted" ? "Sent a test notification." : "Windows blocked notifications. Allow ce-ade under Settings, System, Notifications.");
-                })
-                .catch(() => setNotifyNote("Windows could not show a notification."));
-            }}
-          >
-            Test notification
-          </Button>
-        </div>
-        <p id="agent-settings-alerts-hint" className="mt-1 text-xs text-zinc-500">
-          Choose a sound and Windows notification for approval requests and turn outcomes. Approval alerts fire while the agent is still running.
-        </p>
-        <label id="agent-settings-alerts-background-label" htmlFor="agent-settings-alerts-background" className="mt-3 flex cursor-pointer items-center gap-2 text-xs text-zinc-300">
-          <input
-            id="agent-settings-alerts-background"
-            type="checkbox"
-            checked={alerts.whenBackground}
-            disabled={busy}
-            onChange={(event) => setAlert({ whenBackground: event.target.checked })}
-            className="size-3.5 shrink-0 accent-sky-500"
-          />
-          <span id="agent-settings-alerts-background-text">
-            Only when this window is in the background, or the chat is not on screen
-          </span>
-        </label>
-        <div id="agent-settings-alerts-list" className="mt-3 divide-y divide-zinc-800 rounded-md border border-zinc-800">
-          {AGENT_ALERT_EVENTS.map((event) => {
-            const rule = alerts[event.id];
-            return (
-              <div id={`agent-settings-alert-${event.id}`} key={event.id} className="flex items-center gap-3 px-2.5 py-1.5">
-                <div id={`agent-settings-alert-${event.id}-title`} className="flex min-w-0 flex-1 items-baseline gap-2" title={event.hint}>
-                  <span id={`agent-settings-alert-${event.id}-label`} className="w-28 shrink-0 text-sm text-zinc-100">
-                    {event.label}
-                  </span>
-                  <span id={`agent-settings-alert-${event.id}-hint`} className="truncate text-xs text-zinc-500">
-                    {event.hint}
-                  </span>
-                </div>
-                <div id={`agent-settings-alert-${event.id}-controls`} className="flex shrink-0 items-center gap-1.5">
-                  <label id={`agent-settings-alert-${event.id}-sound-label`} htmlFor={`agent-settings-alert-${event.id}-sound`} className="sr-only">
-                    {event.label} sound
-                  </label>
-                  <select
-                    id={`agent-settings-alert-${event.id}-sound`}
-                    aria-label={`${event.label} sound`}
-                    value={rule.sound}
-                    disabled={busy}
-                    onChange={(change) => {
-                      const sound = change.target.value;
-                      if (!isAgentSound(sound)) return;
-                      const next = { ...alerts };
-                      next[event.id] = { ...rule, sound };
-                      onChange({ alerts: next });
-                    }}
-                    className={cn(inputClass, "h-7 w-28 px-2 text-xs")}
-                  >
-                    {AGENT_SOUNDS.map((sound) => (
-                      <option id={`agent-settings-alert-${event.id}-sound-${sound.id}`} key={sound.id} value={sound.id}>
-                        {sound.label}
-                      </option>
-                    ))}
-                  </select>
-                  <Button
-                    id={`agent-settings-alert-${event.id}-play`}
-                    size="xs"
-                    variant="ghost"
-                    type="button"
-                    disabled={busy || rule.sound === "none"}
-                    title={rule.sound === "none" ? "Pick a sound to preview" : `Play ${rule.sound}`}
-                    aria-label={`Play ${event.label} sound`}
-                    onClick={() => playAgentSound(rule.sound)}
-                    className="size-7 px-0"
-                  >
-                    <Volume2 id={`agent-settings-alert-${event.id}-play-icon`} size={14} />
-                  </Button>
-                  <label
-                    id={`agent-settings-alert-${event.id}-notify-label`}
-                    htmlFor={`agent-settings-alert-${event.id}-notify`}
-                    title="Show a Windows notification"
-                    className="ml-1 flex cursor-pointer items-center gap-1.5 text-xs text-zinc-300"
-                  >
-                    <input
-                      id={`agent-settings-alert-${event.id}-notify`}
-                      type="checkbox"
-                      checked={rule.notify}
-                      disabled={busy}
-                      onChange={(change) => {
-                        const notify = change.target.checked;
-                        const next = { ...alerts };
-                        next[event.id] = { ...rule, notify };
-                        onChange({ alerts: next });
-                        if (notify) {
-                          void allowNotifications().then((permission) => {
-                            setNotifyPermission(permission);
-                            if (permission === "denied") setNotifyNote("Windows blocked notifications. Allow ce-ade under Settings, System, Notifications.");
-                          });
-                        }
-                      }}
-                      className="size-3.5 accent-sky-500"
-                    />
-                    Notify
-                  </label>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-        {notifyPermission === "denied" || notifyNote ? (
-          <p id="agent-settings-alerts-note" className="mt-2 text-xs text-amber-200" role="status">
-            {notifyNote ?? "Windows blocked notifications. Allow ce-ade under Settings, System, Notifications."}
-          </p>
-        ) : null}
-      </section>
-
       <section id="agent-settings-defaults" className={sectionClass}>
         <h3 id="agent-settings-defaults-heading" className={headingClass}>
           Defaults
@@ -769,25 +643,44 @@ export function AgentSettings({ busy, value, error, onChange, onSubmit }: AgentS
       </section>
 
       <section id="agent-settings-providers" className={sectionClass}>
-        <div id="agent-settings-models-title" className="flex items-center justify-between gap-2">
+        <div id="agent-settings-models-title" className="flex flex-wrap items-center justify-between gap-2">
           <h3 id="agent-settings-models-heading" className={headingClass}>
             Providers/Models
           </h3>
-          <Button
-            id="agent-settings-models-refresh"
-            size="xs"
-            type="button"
-            disabled={modelsLoading || probing.length > 0}
-            title="Reload prices and versions, and ask each checked agent which models it can use"
-            onClick={() => loadModels(true)}
-          >
-            {modelsLoading || probing.length > 0 ? <Loader2 id="agent-settings-models-refresh-spinner" size={12} className="animate-spin" /> : <RefreshCw id="agent-settings-models-refresh-icon" size={12} />}
-            Refresh
-          </Button>
+          <div className="flex items-center gap-1.5">
+            {onOpenProvidersPanel ? (
+              <Button
+                id="agent-settings-open-providers-studio"
+                size="xs"
+                variant="outline"
+                type="button"
+                onClick={onOpenProvidersPanel}
+              >
+                <Sparkles id="agent-settings-open-providers-studio-icon" size={12} className="text-sky-400" />
+                Open Providers &amp; Models Studio
+              </Button>
+            ) : null}
+            <Button
+              id="agent-settings-models-refresh"
+              size="xs"
+              type="button"
+              disabled={modelsLoading || probing.length > 0}
+              title="Reload prices and versions, and ask each checked agent which models it can use"
+              onClick={() => refreshAll(listed, online)}
+            >
+              {modelsLoading || probing.length > 0 ? <Loader2 id="agent-settings-models-refresh-spinner" size={12} className="animate-spin" /> : <RefreshCw id="agent-settings-models-refresh-icon" size={12} />}
+              Refresh
+            </Button>
+          </div>
         </div>
         <p id="agent-settings-models-hint" className="mt-1 text-xs text-zinc-500">
           Check a provider to show it in the editor agent menu, and drag it to set its place. Click a provider to choose which of its models the composer offers, its default model, and the default thinking level for each model. Refresh asks each checked provider again for the models it can use. Prices are USD per million tokens, input / output, when models.dev knows the model. Green is cheapest and rose is most expensive.
         </p>
+        {!online ? (
+          <p id="agent-settings-models-offline" className="mt-1 rounded border border-amber-900/80 bg-amber-950/50 px-2.5 py-1.5 text-xs text-amber-200" role="status">
+            Offline mode — installed CLIs are shown locally. Remote version checks and the online model catalog need an internet connection.
+          </p>
+        ) : null}
         {modelsError ? (
           <p id="agent-settings-models-error" className="mt-1 text-xs text-amber-200" role="status">
             {modelsError}
@@ -825,6 +718,7 @@ export function AgentSettings({ busy, value, error, onChange, onSubmit }: AgentS
           >
             {ordered.map((agent, index) => {
               const selected = agent === provider;
+              const customAgent = customByName.get(agent);
               return (
                 <div
                   id={`agent-settings-provider-${agent}`}
@@ -897,9 +791,34 @@ export function AgentSettings({ busy, value, error, onChange, onSubmit }: AgentS
                   {probing.includes(agent) ? (
                     <Loader2 id={`agent-settings-provider-${agent}-probing`} size={12} className="shrink-0 animate-spin text-zinc-500" aria-label={`Asking ${agent} for its models`} />
                   ) : null}
+                  {customAgent ? (
+                    <button
+                      id={`agent-settings-custom-${customAgent.key}`}
+                      type="button"
+                      title={`Edit ${labelFor(agent)}`}
+                      aria-label={`Edit ${labelFor(agent)}`}
+                      disabled={busy}
+                      onClick={() => openCustomModal(customAgent)}
+                      className="flex size-5 shrink-0 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-40"
+                    >
+                      <Pencil id={`agent-settings-custom-${customAgent.key}-icon`} size={12} />
+                    </button>
+                  ) : null}
                 </div>
               );
             })}
+            <div id="agent-settings-custom" className="mt-1 border-t border-zinc-800 pt-1">
+              <button
+                id="agent-settings-custom-add"
+                type="button"
+                disabled={busy || value.customAgents.length >= MAX_CUSTOM_AGENTS}
+                onClick={() => openCustomModal()}
+                className="flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-left text-xs text-zinc-300 hover:bg-zinc-900 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <Plus id="agent-settings-custom-add-icon" size={12} className="shrink-0 text-sky-400" />
+                Add Custom ACP
+              </button>
+            </div>
           </div>
 
           <div id="agent-settings-provider-models" className="flex min-w-0 flex-col rounded-md border border-zinc-800">
@@ -1068,92 +987,6 @@ export function AgentSettings({ busy, value, error, onChange, onSubmit }: AgentS
               </p>
             )}
           </div>
-        </div>
-        <div id="agent-settings-custom" className="mt-4 border-t border-zinc-800 pt-3">
-          <div id="agent-settings-custom-header" className="flex items-center justify-between">
-            <h3 id="agent-settings-custom-heading" className={headingClass}>
-              Custom agents
-            </h3>
-            <Button
-              id="agent-settings-custom-add"
-              size="xs"
-              type="button"
-              disabled={busy || value.customAgents.length >= MAX_CUSTOM_AGENTS}
-              onClick={() => onChange({ customAgents: [...value.customAgents, { key: `custom-${crypto.randomUUID()}`, name: "", label: "", command: "" }] })}
-            >
-              <Plus id="agent-settings-custom-add-icon" size={12} />
-              Add agent
-            </Button>
-          </div>
-          <p id="agent-settings-custom-hint" className="mt-1 text-xs text-zinc-500">
-            Any program that speaks the Agent Client Protocol over stdio. Saving writes it to ~/.acpx/config.json as agents.&lt;name&gt;.argv, keeping your other acpx settings.
-          </p>
-          {value.customAgents.length === 0 ? (
-            <p id="agent-settings-custom-empty" className="mt-3 text-xs text-zinc-600">
-              No custom agents.
-            </p>
-          ) : (
-            <ul id="agent-settings-custom-list" className="mt-3 flex flex-col gap-2">
-              {value.customAgents.map((agent) => (
-                <li id={`agent-settings-custom-${agent.key}`} key={agent.key} className="grid grid-cols-[1fr_1fr_auto] gap-2 rounded-md border border-zinc-800 p-2">
-                  <input
-                    id={`agent-settings-custom-${agent.key}-name`}
-                    aria-label="Name"
-                    value={agent.name}
-                    disabled={busy}
-                    spellCheck={false}
-                    placeholder="name, e.g. my-agent"
-                    onChange={(event) => updateCustom(agent.key, { name: event.target.value })}
-                    className={inputClass}
-                  />
-                  <input
-                    id={`agent-settings-custom-${agent.key}-label`}
-                    aria-label="Label"
-                    value={agent.label}
-                    disabled={busy}
-                    placeholder="Label shown in the picker"
-                    onChange={(event) => updateCustom(agent.key, { label: event.target.value })}
-                    className={inputClass}
-                  />
-                  <button
-                    id={`agent-settings-custom-${agent.key}-remove`}
-                    type="button"
-                    aria-label={`Remove ${agent.name || "agent"}`}
-                    disabled={busy}
-                    onClick={() => {
-                      const name = agent.name.trim().toLowerCase();
-                      const customAgents = value.customAgents.filter((item) => item.key !== agent.key);
-                      const agentOrder = value.agentOrder.filter((item) => item !== name);
-                      if (value.enabledAgents === null) {
-                        onChange({ customAgents, agentOrder });
-                        return;
-                      }
-                      const enabledAgents = value.enabledAgents.filter((item) => item !== name);
-                      const patch: Partial<AgentSettingsDraft> = { customAgents, enabledAgents, agentOrder };
-                      if (name && value.defaultAgent === name) {
-                        const fallback = enabledAgents.find((item) => item !== name);
-                        if (fallback) patch.defaultAgent = fallback;
-                      }
-                      onChange(patch);
-                    }}
-                    className="flex size-8 items-center justify-center rounded-md text-zinc-500 hover:bg-zinc-800 hover:text-red-400"
-                  >
-                    <Trash2 id={`agent-settings-custom-${agent.key}-remove-icon`} size={14} />
-                  </button>
-                  <input
-                    id={`agent-settings-custom-${agent.key}-command`}
-                    aria-label="Command"
-                    value={agent.command}
-                    disabled={busy}
-                    spellCheck={false}
-                    placeholder="Command line, e.g. node C:\agents\my-agent.js --acp"
-                    onChange={(event) => updateCustom(agent.key, { command: event.target.value })}
-                    className={cn(inputClass, "col-span-3 font-mono text-xs")}
-                  />
-                </li>
-              ))}
-            </ul>
-          )}
         </div>
       </section>
 
@@ -1343,6 +1176,39 @@ export function AgentSettings({ busy, value, error, onChange, onSubmit }: AgentS
             </Button>
           </div>
         </div>
+        <div id="agent-settings-permission-allow" className="mt-4">
+          <h4 id="agent-settings-permission-allow-heading" className={headingClass}>
+            Always allowed
+          </h4>
+          <p id="agent-settings-permission-allow-hint" className="mt-1 text-xs text-zinc-500">
+            Commands and tools allowed for every project. Remove one to ask again.
+          </p>
+          {(value.permissionAllow ?? []).length === 0 ? (
+            <p id="agent-settings-permission-allow-empty" className="mt-2 text-xs text-zinc-500">
+              No saved permissions for every project.
+            </p>
+          ) : (
+            <ul id="agent-settings-permission-allow-list" className="mt-2 flex flex-col gap-1">
+              {(value.permissionAllow ?? []).map((rule, index) => (
+                <li id={`agent-settings-permission-allow-${index}`} key={rule.key} className="flex items-center gap-2 rounded-md border border-zinc-800 px-2 py-1.5">
+                  <span id={`agent-settings-permission-allow-${index}-label`} className="min-w-0 flex-1 truncate font-mono text-xs text-zinc-200" title={rule.label || rule.key}>
+                    {rule.label || rule.key}
+                  </span>
+                  <Button
+                    id={`agent-settings-permission-allow-${index}-remove`}
+                    size="xs"
+                    type="button"
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() => onChange({ permissionAllow: (value.permissionAllow ?? []).filter((item) => item.key !== rule.key) })}
+                  >
+                    Remove
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
         <div id="agent-settings-policy-block">
           <label id="agent-settings-policy-label" htmlFor="agent-settings-policy" className={cn(labelClass, "mt-3")}>
             Policy JSON
@@ -1360,5 +1226,116 @@ export function AgentSettings({ busy, value, error, onChange, onSubmit }: AgentS
         </p>
       ) : null}
     </form>
+    <Dialog
+      id="agent-settings-custom-modal"
+      title={editingCustom ? "Edit Custom ACP" : "Add Custom ACP"}
+      open={customModal !== null}
+      onClose={() => {
+        setCustomModal(null);
+        setCustomModalError(null);
+      }}
+      panelClassName="max-w-lg"
+    >
+      {customModal ? (
+        <form
+          id="agent-settings-custom-modal-form"
+          className="flex flex-col gap-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            saveCustomModal();
+          }}
+        >
+          <p id="agent-settings-custom-hint" className="text-xs leading-5 text-zinc-500">
+            Any program that speaks the Agent Client Protocol over stdio. Saving writes it to ~/.acpx/config.json as agents.&lt;name&gt;.argv, keeping your other acpx settings.
+          </p>
+          <label id="agent-settings-custom-modal-name-field" className="flex flex-col gap-1">
+            <span id="agent-settings-custom-modal-name-label" className={labelClass}>Name</span>
+            <input
+              id="agent-settings-custom-modal-name"
+              ref={customNameRef}
+              aria-label="Name"
+              value={customModal.name}
+              disabled={busy}
+              spellCheck={false}
+              placeholder="name, e.g. my-agent"
+              onChange={(event) => {
+                setCustomModalError(null);
+                setCustomModal({ ...customModal, name: event.target.value });
+              }}
+              className={inputClass}
+            />
+          </label>
+          <label id="agent-settings-custom-modal-label-field" className="flex flex-col gap-1">
+            <span id="agent-settings-custom-modal-label-label" className={labelClass}>Label</span>
+            <input
+              id="agent-settings-custom-modal-label"
+              aria-label="Label"
+              value={customModal.label}
+              disabled={busy}
+              placeholder="Label shown in the picker"
+              onChange={(event) => setCustomModal({ ...customModal, label: event.target.value })}
+              className={inputClass}
+            />
+          </label>
+          <label id="agent-settings-custom-modal-command-field" className="flex flex-col gap-1">
+            <span id="agent-settings-custom-modal-command-label" className={labelClass}>Command</span>
+            <input
+              id="agent-settings-custom-modal-command"
+              aria-label="Command"
+              value={customModal.command}
+              disabled={busy}
+              spellCheck={false}
+              placeholder="Command line, e.g. node C:\agents\my-agent.js --acp"
+              onChange={(event) => {
+                setCustomModalError(null);
+                setCustomModal({ ...customModal, command: event.target.value });
+              }}
+              className={cn(inputClass, "font-mono text-xs")}
+            />
+          </label>
+          {customModalError ? (
+            <p id="agent-settings-custom-modal-error" className="text-xs text-red-400" role="alert">
+              {customModalError}
+            </p>
+          ) : null}
+          <div id="agent-settings-custom-modal-actions" className="flex items-center justify-between gap-2 pt-1">
+            {editingCustom ? (
+              <Button
+                id="agent-settings-custom-modal-remove"
+                size="xs"
+                variant="ghost"
+                type="button"
+                disabled={busy}
+                onClick={() => removeCustom(customModal)}
+              >
+                <Trash2 id="agent-settings-custom-modal-remove-icon" size={12} />
+                Remove
+              </Button>
+            ) : (
+              <span id="agent-settings-custom-modal-remove-spacer" />
+            )}
+            <div id="agent-settings-custom-modal-save-row" className="flex items-center gap-2">
+              <Button
+                id="agent-settings-custom-modal-cancel"
+                size="xs"
+                variant="ghost"
+                type="button"
+                onClick={() => {
+                  setCustomModal(null);
+                  setCustomModalError(null);
+                }}
+              >
+                Cancel
+              </Button>
+              <Button id="agent-settings-custom-modal-save" size="xs" variant="primary" type="submit" disabled={busy}>
+                Save
+              </Button>
+            </div>
+          </div>
+        </form>
+      ) : null}
+    </Dialog>
+    </>
   );
-}
+});

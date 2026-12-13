@@ -1,11 +1,11 @@
 import { fileManagerLabel } from "@/lib/changes";
 import { cn } from "@/lib/cn";
-import { FolderSearch, Loader2, RefreshCcw, Trash2 } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { FileJson, FolderOpen, FolderSearch, Keyboard, Loader2, RefreshCcw, Trash2 } from "lucide-react";
+import { memo, useEffect, useState, type ReactNode } from "react";
 import { Button } from "../Button";
 import { indexIgnore, saveIndexIgnore } from "../../lib/workbench-client";
+import { readProjectsTreeView, writeProjectsTreeView, type ProjectsTreeView } from "../Projects/projects-tree-view";
 import { ChangedMark, useChangedClass } from "./setting-changed";
-
 
 type AppSettingsProps = {
   busy: boolean;
@@ -21,16 +21,20 @@ type AppSettingsProps = {
   onBrowse: () => void;
   onClearFolder: () => void;
   onRevealExe: () => void;
+  onOpenSettingsFile: (path: string) => void;
+  onRevealFolder: (folder: string) => void;
   onCheckForUpdates: () => void;
   checkingUpdates: boolean;
   singleProjectOpen: boolean;
   indexIgnoreFolder: string;
   indexIgnoreDisabled: boolean;
+  keybindingCount: number;
+  onOpenShortcuts: () => void;
   onSingleProjectOpenChange: (singleProjectOpen: boolean) => void;
   onSubmit: () => void;
 };
 
-export function AppSettings({
+export const AppSettings = memo(function AppSettings({
   busy,
   exePath,
   version,
@@ -43,17 +47,30 @@ export function AppSettings({
   onBrowse,
   onClearFolder,
   onRevealExe,
+  onOpenSettingsFile,
+  onRevealFolder,
   onCheckForUpdates,
   checkingUpdates,
   singleProjectOpen,
   indexIgnoreFolder,
   indexIgnoreDisabled,
+  keybindingCount,
+  onOpenShortcuts,
   onSingleProjectOpenChange,
   onSubmit,
 }: AppSettingsProps) {
   const activeFolder = folder.trim() || defaultFolder;
   const settingsFile = settingsFilePath(activeFolder);
   const revealLabel = fileManagerLabel();
+  const [treeView, setTreeView] = useState<ProjectsTreeView>(() => readProjectsTreeView());
+
+  const updateTreeView = (patch: Partial<ProjectsTreeView>) => {
+    setTreeView((current) => {
+      const next = { ...current, ...patch };
+      writeProjectsTreeView(next);
+      return next;
+    });
+  };
 
   return (
     <>
@@ -72,7 +89,7 @@ export function AppSettings({
           drive. Git settings stay in Git.
         </p>
 
-        <section id="app-settings-application" className="flex min-w-0 items-center gap-3 rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2">
+        <section id="app-settings-application" className="flex min-w-0 flex-wrap items-center gap-3 rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2">
           <span id="app-settings-exe-label" className="shrink-0 text-[11px] font-semibold tracking-wide text-zinc-500 uppercase">
             Application
           </span>
@@ -132,60 +149,175 @@ export function AppSettings({
             </label>
             <div id="app-settings-folder-row" className="flex items-center gap-2">
               <div id="app-settings-folder-input-wrap" className="relative min-w-0 flex-1">
-              <input
-                id="app-settings-folder-input"
-                value={folder}
-                onChange={(event) => onFolderChange(event.target.value)}
-                onBlur={(event) => {
-                  const next = event.relatedTarget;
-                  if (next instanceof HTMLElement && (next.id === "app-settings-browse" || next.id === "app-settings-clear")) {
-                    return;
-                  }
-                  onFolderCommit();
-                }}
-                autoComplete="off"
-                spellCheck={false}
-                disabled={busy}
-                placeholder={defaultFolder || "~/.ce-ade"}
-                className="h-8 w-full rounded-md border border-zinc-700 bg-zinc-950 pr-20 pl-3 font-mono text-sm text-zinc-100 outline-none focus:border-sky-500 disabled:opacity-50"
-              />
-              <Button
-                id="app-settings-clear"
-                type="button"
-                variant="ghost"
-                size="xs"
-                className="absolute top-1/2 right-1 -translate-y-1/2"
-                onClick={onClearFolder}
-                disabled={busy || folder.trim().length === 0}
-              >
-                <Trash2 id="app-settings-clear-icon" className="size-3.5" aria-hidden="true" />
-                <span id="app-settings-clear-label">Clear</span>
+                <input
+                  id="app-settings-folder-input"
+                  value={folder}
+                  onChange={(event) => onFolderChange(event.target.value)}
+                  onBlur={(event) => {
+                    const next = event.relatedTarget;
+                    if (next instanceof HTMLElement && (next.id === "app-settings-browse" || next.id === "app-settings-clear")) {
+                      return;
+                    }
+                    onFolderCommit();
+                  }}
+                  autoComplete="off"
+                  spellCheck={false}
+                  disabled={busy}
+                  placeholder={defaultFolder || "~/.ce-ade"}
+                  className="h-8 w-full rounded-md border border-zinc-700 bg-zinc-950 pr-20 pl-3 font-mono text-sm text-zinc-100 outline-none focus:border-sky-500 disabled:opacity-50"
+                />
+                <Button
+                  id="app-settings-clear"
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  className="absolute top-1/2 right-1 -translate-y-1/2"
+                  onClick={onClearFolder}
+                  disabled={busy || folder.trim().length === 0}
+                >
+                  <Trash2 id="app-settings-clear-icon" className="size-3.5" aria-hidden="true" />
+                  <span id="app-settings-clear-label">Clear</span>
+                </Button>
+              </div>
+              <Button id="app-settings-browse" type="button" onClick={onBrowse} disabled={busy}>
+                <FolderSearch id="app-settings-browse-icon" className="size-3.5" aria-hidden="true" />
+                <span id="app-settings-browse-label">Browse</span>
               </Button>
             </div>
-            <Button id="app-settings-browse" type="button" onClick={onBrowse} disabled={busy}>
-              <FolderSearch id="app-settings-browse-icon" className="size-3.5" aria-hidden="true" />
-              <span id="app-settings-browse-label">Browse</span>
-            </Button>
-          </div>
-          <p id="app-settings-folder-file" className="mt-2 truncate font-mono text-xs text-zinc-500" title={settingsFile || undefined}>
-            {settingsFile ? `Settings file: ${settingsFile}` : "Settings file: ~/.ce-ade/ce-ade.json"}
-          </p>
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+              <p id="app-settings-folder-file" className="min-w-0 flex-1 truncate font-mono text-xs text-zinc-500" title={settingsFile || undefined}>
+                {settingsFile ? `Settings file: ${settingsFile}` : "Settings file: ~/.ce-ade/ce-ade.json"}
+              </p>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {settingsFile ? (
+                  <Button
+                    id="app-settings-open-json"
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => onOpenSettingsFile(settingsFile)}
+                  >
+                    <FileJson size={12} />
+                    Open ce-ade.json
+                  </Button>
+                ) : null}
+                {activeFolder ? (
+                  <Button
+                    id="app-settings-reveal-folder"
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() => onRevealFolder(activeFolder)}
+                  >
+                    <FolderOpen size={12} />
+                    Reveal folder
+                  </Button>
+                ) : null}
+              </div>
+            </div>
           </div>
         </SettingsSection>
 
         <SettingsSection id="app-settings-projects" title="Projects">
-          <label id="app-settings-single-project-label" htmlFor="app-settings-single-project" className={`flex cursor-pointer items-start gap-2 text-sm text-zinc-200 ${useChangedClass("app-settings-single-project-label")}`}>
-            <ChangedMark id="app-settings-single-project-label" />
-            <input
-              id="app-settings-single-project"
-              type="checkbox"
-              checked={singleProjectOpen}
-              disabled={busy}
-              onChange={(event) => onSingleProjectOpenChange(event.target.checked)}
-              className="mt-0.5 size-4 shrink-0 accent-sky-500"
-            />
-            <span id="app-settings-single-project-text">Keep one project open at a time. Opening a project in the Projects tree collapses the others.</span>
-          </label>
+          <div className="flex flex-col gap-3">
+            <label
+              id="app-settings-single-project-label"
+              htmlFor="app-settings-single-project"
+              className={`flex cursor-pointer items-start gap-2.5 text-sm text-zinc-200 ${useChangedClass("app-settings-single-project-label")}`}
+            >
+              <ChangedMark id="app-settings-single-project-label" />
+              <input
+                id="app-settings-single-project"
+                type="checkbox"
+                checked={singleProjectOpen}
+                disabled={busy}
+                onChange={(event) => onSingleProjectOpenChange(event.target.checked)}
+                className="mt-0.5 size-4 shrink-0 accent-sky-500"
+              />
+              <span id="app-settings-single-project-text">
+                <span className="block text-sm text-zinc-100">Keep one project open at a time</span>
+                <span className="block text-xs text-zinc-500">Opening a project in the Projects tree collapses the others.</span>
+              </span>
+            </label>
+
+            <label
+              id="app-settings-all-projects-label"
+              htmlFor="app-settings-all-projects"
+              className="flex cursor-pointer items-start gap-2.5 text-sm text-zinc-200"
+            >
+              <input
+                id="app-settings-all-projects"
+                type="checkbox"
+                checked={treeView.showAllProjects}
+                disabled={busy}
+                onChange={(event) => updateTreeView({ showAllProjects: event.target.checked })}
+                className="mt-0.5 size-4 shrink-0 accent-sky-500"
+              />
+              <span>
+                <span className="block text-sm text-zinc-100">Show "All Projects" folder</span>
+                <span className="block text-xs text-zinc-500">Include a combined folder at the top when two or more projects are open.</span>
+              </span>
+            </label>
+
+            <label
+              id="app-settings-pinned-first-label"
+              htmlFor="app-settings-pinned-first"
+              className="flex cursor-pointer items-start gap-2.5 text-sm text-zinc-200"
+            >
+              <input
+                id="app-settings-pinned-first"
+                type="checkbox"
+                checked={treeView.pinnedFirst}
+                disabled={busy}
+                onChange={(event) => updateTreeView({ pinnedFirst: event.target.checked })}
+                className="mt-0.5 size-4 shrink-0 accent-sky-500"
+              />
+              <span>
+                <span className="block text-sm text-zinc-100">Pin favorite projects first</span>
+                <span className="block text-xs text-zinc-500">Keep pinned projects at the top of the project sidebar.</span>
+              </span>
+            </label>
+
+            <label
+              id="app-settings-running-first-label"
+              htmlFor="app-settings-running-first"
+              className="flex cursor-pointer items-start gap-2.5 text-sm text-zinc-200"
+            >
+              <input
+                id="app-settings-running-first"
+                type="checkbox"
+                checked={treeView.runningFirst}
+                disabled={busy}
+                onChange={(event) => updateTreeView({ runningFirst: event.target.checked })}
+                className="mt-0.5 size-4 shrink-0 accent-sky-500"
+              />
+              <span>
+                <span className="block text-sm text-zinc-100">Show running chats first</span>
+                <span className="block text-xs text-zinc-500">Sort active agent sessions ahead of idle chats.</span>
+              </span>
+            </label>
+
+            <label
+              id="app-settings-chat-details-label"
+              htmlFor="app-settings-chat-details"
+              className="flex cursor-pointer items-start gap-2.5 text-sm text-zinc-200"
+            >
+              <input
+                id="app-settings-chat-details"
+                type="checkbox"
+                checked={treeView.chatDetails}
+                disabled={busy}
+                onChange={(event) => updateTreeView({ chatDetails: event.target.checked })}
+                className="mt-0.5 size-4 shrink-0 accent-sky-500"
+              />
+              <span>
+                <span className="block text-sm text-zinc-100">Wrap long chat titles</span>
+                <span className="block text-xs text-zinc-500">Display multi-line chat titles instead of truncating in the project tree.</span>
+              </span>
+            </label>
+          </div>
         </SettingsSection>
 
         <SettingsSection
@@ -194,6 +326,24 @@ export function AppSettings({
           hint="These gitignore-style rules exclude files and folders from the index and content search in every project. Use one pattern per line; # starts a comment and ! makes an exception. A project's .ce-ade/.index_ignore can add rules or override these with ! exceptions."
         >
           <IndexIgnoreEditor folder={indexIgnoreFolder} disabled={busy || indexIgnoreDisabled} pendingFolder={indexIgnoreDisabled} />
+        </SettingsSection>
+
+        <SettingsSection
+          id="app-settings-shortcuts"
+          title="Keyboard shortcuts"
+          hint="Customize global and editor keybindings for commands, panels, and navigation."
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-xs text-zinc-400">
+              {keybindingCount === 0
+                ? "All shortcuts are currently using their built-in defaults."
+                : `${keybindingCount} custom shortcut override${keybindingCount === 1 ? "" : "s"} active.`}
+            </p>
+            <Button id="app-settings-open-shortcuts" type="button" size="sm" variant="outline" onClick={onOpenShortcuts}>
+              <Keyboard size={14} />
+              Open Keyboard Shortcuts
+            </Button>
+          </div>
         </SettingsSection>
       </form>
       {warning ? (
@@ -208,7 +358,7 @@ export function AppSettings({
       ) : null}
     </>
   );
-}
+});
 
 function IndexIgnoreEditor({ folder, disabled, pendingFolder }: { folder: string; disabled: boolean; pendingFolder: boolean }) {
   const [text, setText] = useState("");
@@ -275,7 +425,6 @@ function IndexIgnoreEditor({ folder, disabled, pendingFolder }: { folder: string
     </div>
   );
 }
-
 
 function SettingsSection({ id, title, hint, children }: { id: string; title: string; hint?: string; children: ReactNode }) {
   return (

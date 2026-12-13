@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { AiChatAttachment, AiChatConversation, AiChatEvent, AiChatModel, AiChatStatus, AiChatSummary } from "../../../../types/git";
+import type { AiChatAttachment, AiChatConversation, AiChatEvent, AiChatModel, AiChatSettings, AiChatStatus, AiChatSummary } from "../../../../types/git";
 import { alertSuppressed, playAgentSound, sendAgentNotification } from "../agent-alerts";
 import {
   aiChatCancel,
@@ -15,9 +15,21 @@ import {
   listenAiChatChanged,
   listenAiChatEvents,
 } from "../chat-client";
+import { chosenAiChatModel, hiddenAiChatModels } from "../ai-chat-models";
 import { readState, writeState } from "../workspace-state";
 import { useLayout, toolIsShowing } from "./layout";
 import { useSettings } from "./settings";
+import { isOnline, subscribeOnline } from "../use-online";
+
+export function isLocalAiChat(settings: Pick<AiChatSettings, "provider" | "litellmBaseUrl">): boolean {
+  if (settings.provider !== "litellm") return false;
+  try {
+    const url = new URL(settings.litellmBaseUrl);
+    return url.hostname === "127.0.0.1" || url.hostname === "localhost" || url.hostname === "::1" || url.hostname === "[::1]";
+  } catch {
+    return false;
+  }
+}
 
 type AiChatStore = {
   project: string;
@@ -91,8 +103,14 @@ export function startAiChatPump() {
     stopChanged = stop;
   });
   void useAiChat.getState().refresh();
+  const stopOnline = subscribeOnline((online) => {
+    if (online) {
+      void useAiChat.getState().refresh();
+    }
+  });
   return () => {
     started = false;
+    stopOnline();
     stopEvents?.();
     stopChanged?.();
   };
@@ -193,7 +211,7 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
     try {
       const [status, history] = await Promise.all([aiChatStatus(), aiChatList(project)]);
       set({ status, history, error: null });
-      if (status.configured) {
+      if (status.configured && (isOnline() || isLocalAiChat(useSettings.getState().aiChat))) {
         const models = await aiChatModels().catch(() => [] as AiChatModel[]);
         set({ models });
       }
@@ -230,7 +248,7 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
     const text = state.draft.trim();
     if (!text && state.attachments.length === 0) return;
     const settings = useSettings.getState().aiChat;
-    const model = settings.models[settings.provider] || state.models[0]?.id || "";
+    const model = chosenAiChatModel(state.models, hiddenAiChatModels(settings), settings.models[settings.provider] || "");
     set({ error: null, streaming: "" });
     try {
       const turn = await aiChatSend({

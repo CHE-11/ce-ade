@@ -13,7 +13,14 @@ import {
   revealRange,
   visibleRoot,
 } from "../../lib/text-find";
+import { transcriptFindHost } from "../../lib/transcript-find";
 import { FindBar } from "./FindBar";
+
+function revealMatchRow(range: Range | undefined) {
+  const node = range?.startContainer;
+  const element = node instanceof Element ? node : node?.parentElement;
+  element?.closest<HTMLElement>("[data-transcript-row]")?.scrollIntoView({ block: "nearest" });
+}
 
 /** Ctrl+F inside a `[data-text-find]` panel. The editor and terminal handle their own find. */
 export function TextFind() {
@@ -47,6 +54,11 @@ export function TextFind() {
       setIndex(0);
       return;
     }
+    const host = transcriptFindHost(current);
+    if (host && text) {
+      const rows = host.matchRows(text, caseRef.current);
+      if (rows.length > 0) host.revealRow(rows[Math.min(indexRef.current, rows.length - 1)] ?? rows[0]);
+    }
     const ranges = findRanges(current, text, caseRef.current);
     rangesRef.current = ranges;
     const next = ranges.length === 0 ? 0 : keepIndex ? Math.min(indexRef.current, ranges.length - 1) : 0;
@@ -54,6 +66,7 @@ export function TextFind() {
     setCount(ranges.length);
     setIndex(next);
     paintMatches(ranges, ranges.length ? next : -1);
+    if (host && ranges[next]) revealMatchRow(ranges[next]);
     if (reveal && ranges[next]) revealRange(ranges[next]);
   }, []);
 
@@ -91,15 +104,21 @@ export function TextFind() {
   }, []);
 
   const step = useCallback((delta: number) => {
+    const current = rootRef.current;
+    const host = current ? transcriptFindHost(current) : null;
     const ranges = rangesRef.current;
-    if (ranges.length === 0) return;
+    if (ranges.length === 0) {
+      research(true, true);
+      return;
+    }
     const next = (indexRef.current + delta + ranges.length) % ranges.length;
     indexRef.current = next;
     setIndex(next);
     paintMatches(ranges, next);
     const range = ranges[next];
+    if (host && range) revealMatchRow(range);
     if (range) revealRange(range);
-  }, []);
+  }, [research]);
 
   useEffect(() => {
     if (!root) return;

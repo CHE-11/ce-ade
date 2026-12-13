@@ -1,5 +1,5 @@
 import { CircleAlert, CircleCheck, CircleDashed, CircleHelp, CircleSlash, CircleX, Columns2, Copy, FolderSearch, GitCompare, GitGraph, GitPullRequest, Globe, Keyboard, Layers, Loader2, MessageSquarePlus, Pin, PinOff, Play, Settings, Sparkles, SquareTerminal, X, XCircle } from "lucide-react";
-import { memo, useEffect, useState, type MouseEvent } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { TOOL_ICONS } from "../Workbench/tool-icons";
 import { closeTabsGuarded, diffDocumentPath, requestNewFile } from "../../lib/editor-actions";
@@ -9,8 +9,8 @@ import { filePath, sameProject } from "../../lib/paths";
 import { activityKey, chatStatus } from "../../lib/agent-activity";
 import { sessionKey, useAgents } from "../../lib/stores/agents";
 import { MAX_GROUPS, tabTitle, useEditor, type Group, type Tab } from "../../lib/stores/editor";
-import { useRailDrag } from "../../lib/rail-drag";
-import { startTabGesture, useTabDrag } from "../../lib/tab-drag";
+import { useRailStripDropIndex } from "../../lib/rail-drag";
+import { startTabGesture, useTabDraggingId, useTabStripDropIndex } from "../../lib/tab-drag";
 import { domId } from "../../lib/tree";
 import { requestAgentFocus } from "../../lib/agent-context";
 import { AgentBrandIcon, hasAgentBrand } from "../Agent/AgentBrandIcon";
@@ -112,8 +112,157 @@ function addChat(group: Group) {
   requestAnimationFrame(() => show(0));
 }
 
+type TabItemProps = {
+  tab: Tab;
+  groupId: string;
+  active: boolean;
+  project: string;
+  mark: "dirty" | "deleted" | undefined;
+  dropBefore: boolean;
+  dropAfter: boolean;
+  dragging: boolean;
+  onOpenMenu: (tabId: string, x: number, y: number) => void;
+  onRequestClose: (tabIds: string[]) => void;
+};
+
+const EditorTabItem = memo(function EditorTabItem({
+  tab,
+  groupId,
+  active,
+  project,
+  mark,
+  dropBefore,
+  dropAfter,
+  dragging,
+  onOpenMenu,
+  onRequestClose,
+}: TabItemProps) {
+  const path = tabPath(tab, project);
+  const dirty = mark === "dirty";
+  const preview = (tab.kind === "file" || tab.kind === "diff") && tab.preview;
+  const pinned = Boolean(tab.pinned);
+  const title = tabTitle(tab);
+  const byAgent = useAgents((state) => (tab.kind === "file" ? Boolean(state.changed[tab.path]) : false));
+  const agentProject = useAgents((state) => (tab.kind === "agent" ? state.project : null));
+  const agentRecord = useAgents((state) =>
+    tab.kind === "agent" && state.project ? state.activity[activityKey(state.project, tab.agent, tab.session)] : undefined,
+  );
+  const agentRunning = useAgents((state) =>
+    tab.kind === "agent" && state.project ? Boolean(state.states[sessionKey(tab.agent, tab.session)]?.running) : false,
+  );
+  const status = tab.kind === "agent" && agentProject ? chatStatus(agentRecord, undefined, agentRunning) : null;
+
+  return (
+    <div
+      id={domId("editor-tab", tab.id)}
+      role="tab"
+      aria-selected={active}
+      data-tab-id={tab.id}
+      title={tab.kind === "terminal" ? tab.cwd : (path ?? title)}
+      onPointerDown={(event) => {
+        const onButton = event.target instanceof Element && event.target.closest("button");
+        if (event.button === 0 && !onButton) {
+          useEditor.getState().activate(tab.id, groupId);
+          if (tab.kind === "agent") {
+            const agentState = useAgents.getState();
+            if (agentState.project && sameProject(agentState.project, project)) {
+              agentState.select(tab.agent, tab.session);
+            }
+          }
+        }
+        startTabGesture(event, tab.id, title);
+      }}
+      onDragStart={(event) => event.preventDefault()}
+      onMouseDown={(event: MouseEvent) => {
+        if (event.button === 1) {
+          event.preventDefault();
+          if (!pinned) onRequestClose([tab.id]);
+        }
+      }}
+      onDoubleClick={(event) => {
+        if (event.target instanceof Element && event.target.closest("button")) return;
+        useEditor.getState().keepOpen(tab.id);
+      }}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        onOpenMenu(tab.id, event.clientX, event.clientY);
+      }}
+      className={cn(
+        "editor-tab group relative flex max-w-56 min-w-0 shrink-0 cursor-pointer items-center gap-1.5 border-r border-zinc-800/80 pr-1 pl-3 text-xs select-none",
+        active ? "editor-tab-active bg-zinc-900 text-zinc-100" : "text-zinc-400 hover:bg-zinc-900/60 hover:text-zinc-200",
+        dropBefore && "editor-tab-drop-before",
+        dropAfter && "editor-tab-drop-after",
+        dragging && "opacity-40",
+      )}
+    >
+      <TabIcon tab={tab} status={status} />
+      <span
+        id={domId("editor-tab-title", tab.id)}
+        className={cn(
+          "truncate",
+          preview && "italic",
+          (mark === "deleted" || tab.kind === "diff") && "text-amber-200/90",
+          (mark === "deleted" || (tab.kind === "terminal" && tab.exited)) && "line-through",
+          tab.kind === "terminal" && tab.exited && "text-zinc-500",
+        )}
+      >
+        {title}
+      </span>
+      {byAgent ? (
+        <Sparkles id={domId("editor-tab-agent", tab.id)} size={11} className="shrink-0 text-violet-300" aria-label="Changed by the agent" />
+      ) : null}
+      {pinned ? (
+        <button
+          id={domId("editor-tab-unpin", tab.id)}
+          type="button"
+          title="Unpin"
+          aria-label={`Unpin ${title}`}
+          onClick={(event) => {
+            event.stopPropagation();
+            useEditor.getState().pinTab(tab.id, false);
+          }}
+          className="relative ml-0.5 flex size-5 shrink-0 items-center justify-center rounded text-zinc-500 hover:bg-zinc-700/70 hover:text-zinc-200"
+        >
+          {dirty ? (
+            <span id={domId("editor-tab-dirty", tab.id)} className="size-2 rounded-full bg-zinc-300 group-hover:hidden" />
+          ) : null}
+          <Pin id={domId("editor-tab-pin-icon", tab.id)} size={11} className={cn(dirty && "hidden group-hover:block")} />
+        </button>
+      ) : (
+        <button
+          id={domId("editor-tab-close", tab.id)}
+          type="button"
+          aria-label={`Close ${title}`}
+          onClick={(event) => {
+            event.stopPropagation();
+            onRequestClose([tab.id]);
+          }}
+          className={cn(
+            "relative ml-0.5 flex size-5 shrink-0 items-center justify-center rounded hover:bg-zinc-700/70",
+            !active && !dirty && "opacity-0 group-hover:opacity-100",
+          )}
+        >
+          {dirty ? (
+            <span id={domId("editor-tab-dirty", tab.id)} className="size-2 rounded-full bg-zinc-300 group-hover:hidden" />
+          ) : null}
+          <X id={domId("editor-tab-close-icon", tab.id)} size={12} className={cn(dirty && "hidden group-hover:block")} />
+        </button>
+      )}
+    </div>
+  );
+});
+
 export const EditorTabs = memo(function EditorTabs({ group, focused, project, onReveal }: Props) {
-  const tabs = useEditor((state) => state.tabs);
+  const tabs = useEditor(
+    useShallow((state) => {
+      const picked: Record<string, Tab> = {};
+      for (const id of group.tabs) {
+        const item = state.tabs[id];
+        if (item) picked[id] = item;
+      }
+      return picked;
+    }),
+  );
   const docMarks = useEditor(
     useShallow((state) => {
       const marks: Record<string, "dirty" | "deleted"> = {};
@@ -129,27 +278,14 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
     }),
   );
   const groupCount = useEditor((state) => state.groups.length);
-  const agentChanged = useAgents((state) => state.changed);
-  const agentTabs = useAgents(
-    useShallow((state) => {
-      let running = "";
-      for (const id of group.tabs) {
-        const item = tabs[id];
-        if (item?.kind !== "agent") continue;
-        const key = sessionKey(item.agent, item.session);
-        if (state.states[key]?.running) running += `${key}\n`;
-      }
-      return { projectPath: state.project, activity: state.activity, running };
-    }),
-  );
   const unpinned = (ids: string[]) => ids.filter((id) => !tabs[id]?.pinned);
   const [menu, setMenu] = useState<{ tabId: string; x: number; y: number } | null>(null);
   const [pendingClose, setPendingClose] = useState<string | null>(null);
   const [pendingCloseRest, setPendingCloseRest] = useState<string[]>([]);
-  const drag = useTabDrag();
-  const rail = useRailDrag();
-  const railStrip = rail?.editor?.tabGroupId === group.id ? rail.editor.dropIndex : null;
-  const stripDrop = drag?.tabGroupId === group.id ? drag.dropIndex : railStrip;
+  const dragTabId = useTabDraggingId();
+  const tabStripDrop = useTabStripDropIndex(group.id);
+  const railStripDrop = useRailStripDropIndex(group.id);
+  const stripDrop = tabStripDrop ?? railStripDrop;
 
   const menuTab = menu ? tabs[menu.tabId] : null;
   const menuPath = menuTab ? tabPath(menuTab, project) : null;
@@ -160,11 +296,15 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
     closeMenu();
     work();
   };
-  const requestCloseTabs = (tabIds: string[]) => {
-    const states = useAgents.getState().states;
+  const openMenu = useCallback((tabId: string, x: number, y: number) => {
+    setMenu({ tabId, x, y });
+  }, []);
+  const requestCloseTabs = useCallback((tabIds: string[]) => {
+    const agentState = useAgents.getState();
+    const editorTabs = useEditor.getState().tabs;
     const runningId = tabIds.find((id) => {
-      const tab = useEditor.getState().tabs[id];
-      return Boolean(agentTabs.projectPath && tab?.kind === "agent" && states[sessionKey(tab.agent, tab.session)]?.running);
+      const tab = editorTabs[id];
+      return Boolean(agentState.project && tab?.kind === "agent" && agentState.states[sessionKey(tab.agent, tab.session)]?.running);
     });
     if (runningId) {
       setPendingClose(runningId);
@@ -172,15 +312,19 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
       return;
     }
     void closeTabsGuarded(tabIds);
-  };
+  }, []);
+  const requestCloseRef = useRef(requestCloseTabs);
+  requestCloseRef.current = requestCloseTabs;
+
   const closePendingTab = async (stopAgent: boolean) => {
     const tab = pendingClose ? useEditor.getState().tabs[pendingClose] : null;
     const rest = pendingCloseRest;
     setPendingClose(null);
     setPendingCloseRest([]);
     if (!tab) return;
-    if (stopAgent && agentTabs.projectPath && tab.kind === "agent") {
-      await useAgents.getState().stopChat(agentTabs.projectPath, tab.agent, tab.session);
+    const agentProject = useAgents.getState().project;
+    if (stopAgent && agentProject && tab.kind === "agent") {
+      await useAgents.getState().stopChat(agentProject, tab.agent, tab.session);
     }
     await closeTabsGuarded([tab.id]);
     if (rest.length > 0) requestCloseTabs(rest);
@@ -189,11 +333,16 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
   useEffect(() => {
     const onCloseRequest = (event: Event) => {
       const tabId = (event as CustomEvent<string>).detail;
-      if (group.tabs.includes(tabId)) requestCloseTabs([tabId]);
+      const currentGroup = useEditor.getState().groups.find((item) => item.id === group.id);
+      if (currentGroup?.tabs.includes(tabId)) requestCloseRef.current([tabId]);
     };
     window.addEventListener("ce-ade:close-tab-request", onCloseRequest);
     return () => window.removeEventListener("ce-ade:close-tab-request", onCloseRequest);
-  }, [group.tabs, agentTabs.projectPath]);
+  }, [group.id]);
+
+  useLayoutEffect(() => {
+    if (group.active) revealTab(group.id, group.active);
+  }, [group.id, group.active]);
 
   return (
     <div
@@ -206,108 +355,22 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
         {group.tabs.map((tabId, index) => {
           const tab = tabs[tabId];
           if (!tab) return null;
-          const active = group.active === tabId;
           const path = tabPath(tab, project);
           const mark = path ? docMarks[path] : undefined;
-          const dirty = mark === "dirty";
-          const preview = (tab.kind === "file" || tab.kind === "diff") && tab.preview;
-          const pinned = Boolean(tab.pinned);
-          const byAgent = tab.kind === "file" && Boolean(agentChanged[tab.path]);
-          const status = tab.kind === "agent" && agentTabs.projectPath
-            ? chatStatus(agentTabs.activity[activityKey(agentTabs.projectPath, tab.agent, tab.session)], undefined, agentTabs.running.includes(`${sessionKey(tab.agent, tab.session)}\n`))
-            : null;
           return (
-            <div
-              id={domId("editor-tab", tabId)}
+            <EditorTabItem
               key={tabId}
-              role="tab"
-              aria-selected={active}
-              data-tab-id={tabId}
-              title={tab.kind === "terminal" ? tab.cwd : (path ?? tabTitle(tab))}
-              onPointerDown={(event) => {
-                const onButton = event.target instanceof Element && event.target.closest("button");
-                if (event.button === 0 && !onButton) {
-                  if (tab.kind === "agent" && agentTabs.projectPath && sameProject(agentTabs.projectPath, project)) {
-                    useAgents.getState().select(tab.agent, tab.session);
-                  }
-                  useEditor.getState().activate(tabId, group.id);
-                }
-                startTabGesture(event, tabId, tabTitle(tab));
-              }}
-              onDragStart={(event) => event.preventDefault()}
-              onMouseDown={(event: MouseEvent) => {
-                if (event.button === 1) {
-                  event.preventDefault();
-                  if (!pinned) requestCloseTabs([tabId]);
-                }
-              }}
-              onDoubleClick={() => useEditor.getState().keepOpen(tabId)}
-              onContextMenu={(event) => {
-                event.preventDefault();
-                setMenu({ tabId, x: event.clientX, y: event.clientY });
-              }}
-              className={cn(
-                "editor-tab group relative flex max-w-56 min-w-0 shrink-0 cursor-pointer items-center gap-1.5 border-r border-zinc-800/80 pr-1 pl-3 text-xs select-none",
-                active ? "editor-tab-active bg-zinc-900 text-zinc-100" : "text-zinc-400 hover:bg-zinc-900/60 hover:text-zinc-200",
-                stripDrop === index && "editor-tab-drop-before",
-                stripDrop === index + 1 && index === group.tabs.length - 1 && "editor-tab-drop-after",
-                drag?.tabId === tabId && "opacity-40",
-              )}
-            >
-              <TabIcon tab={tab} status={status} />
-              <span
-                id={domId("editor-tab-title", tabId)}
-                className={cn(
-                  "truncate",
-                  preview && "italic",
-                  (mark === "deleted" || tab.kind === "diff") && "text-amber-200/90",
-                  (mark === "deleted" || (tab.kind === "terminal" && tab.exited)) && "line-through",
-                  tab.kind === "terminal" && tab.exited && "text-zinc-500",
-                )}
-              >
-                {tabTitle(tab)}
-              </span>
-              {byAgent ? (
-                <Sparkles id={domId("editor-tab-agent", tabId)} size={11} className="shrink-0 text-violet-300" aria-label="Changed by the agent" />
-              ) : null}
-              {pinned ? (
-                <button
-                  id={domId("editor-tab-unpin", tabId)}
-                  type="button"
-                  title="Unpin"
-                  aria-label={`Unpin ${tabTitle(tab)}`}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    useEditor.getState().pinTab(tabId, false);
-                  }}
-                  className="relative ml-0.5 flex size-5 shrink-0 items-center justify-center rounded text-zinc-500 hover:bg-zinc-700/70 hover:text-zinc-200"
-                >
-                  {dirty ? (
-                    <span id={domId("editor-tab-dirty", tabId)} className="size-2 rounded-full bg-zinc-300 group-hover:hidden" />
-                  ) : null}
-                  <Pin id={domId("editor-tab-pin-icon", tabId)} size={11} className={cn(dirty && "hidden group-hover:block")} />
-                </button>
-              ) : (
-                <button
-                  id={domId("editor-tab-close", tabId)}
-                  type="button"
-                  aria-label={`Close ${tabTitle(tab)}`}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    requestCloseTabs([tabId]);
-                  }}
-                  className={cn(
-                    "relative ml-0.5 flex size-5 shrink-0 items-center justify-center rounded hover:bg-zinc-700/70",
-                    !active && !dirty && "opacity-0 group-hover:opacity-100",
-                  )}
-                >
-                  {dirty ? (
-                    <span id={domId("editor-tab-dirty", tabId)} className="size-2 rounded-full bg-zinc-300 group-hover:hidden" />
-                  ) : null}
-                  <X id={domId("editor-tab-close-icon", tabId)} size={12} className={cn(dirty && "hidden group-hover:block")} />
-                </button>
-              )}
-            </div>
+              tab={tab}
+              groupId={group.id}
+              active={group.active === tabId}
+              project={project}
+              mark={mark}
+              dropBefore={stripDrop === index}
+              dropAfter={stripDrop === index + 1 && index === group.tabs.length - 1}
+              dragging={dragTabId === tabId}
+              onOpenMenu={openMenu}
+              onRequestClose={requestCloseTabs}
+            />
           );
         })}
         <div id={`editor-tabs-filler-${group.id}`} className="min-w-8 flex-1" onDoubleClick={() => requestNewFile()} />

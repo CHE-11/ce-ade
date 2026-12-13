@@ -8,6 +8,7 @@ import { EditorArea, EditorDropOverlay } from "../components/Editor/EditorArea";
 import { EditorPrompts } from "../components/Editor/EditorPrompts";
 import { TextFind } from "../components/Find/TextFind";
 import { InternetDownBar } from "../components/InternetDownBar";
+import { ToastHost } from "../components/Toast";
 import { QuickOpen } from "../components/QuickOpen/QuickOpen";
 import { GitDialogs } from "../components/SourceControl/GitDialogs";
 import { ActivityRail, RailDragGhost } from "../components/Workbench/ActivityRail";
@@ -35,9 +36,9 @@ import {
   saveActive,
   saveAll,
 } from "../lib/editor-actions";
-import { documentsChangedOnDisk, switchDocumentsProject } from "../lib/monaco/documents";
+import { documentsChangedOnDisk } from "../lib/monaco/documents";
 import { watchMonacoTheme } from "../lib/monaco/theme";
-import { isAbsolutePath, joinPath, projectKey, relativeTo, repoForPath, sameProject } from "../lib/paths";
+import { joinPath, projectKey, repoForPath, sameProject } from "../lib/paths";
 import { useRailDragActive } from "../lib/rail-drag";
 import { sessionKey, startAgentEventPump, useAgents } from "../lib/stores/agents";
 import { startAiChatPump } from "../lib/stores/ai-chat";
@@ -48,11 +49,13 @@ import { LAYOUT_LIMITS, useLayout } from "../lib/stores/layout";
 import { useSkills } from "../lib/stores/skills";
 import { useActiveProject, useAllProjectsActive, useProjects } from "../lib/stores/projects";
 import { useSettings } from "../lib/stores/settings";
+import { dismissToast, showToast } from "../lib/stores/toasts";
 import { useTerminals } from "../lib/stores/terminals";
 import { takeCliOpen } from "../lib/git-client";
-import { openCommandFolders, openSavedProject } from "../lib/open-project";
+import { bindProjectState, openCommandFolders, openSavedProject } from "../lib/open-project";
 import { messageOf, missingFolderError } from "../lib/tree";
 import { useAppUpdate } from "../lib/use-app-update";
+import { useOnline } from "../lib/use-online";
 import { useGitUi } from "../lib/use-git-ui";
 import { useWorkspace } from "../lib/use-workspace";
 import { allProjectsWorkspace, projectGroupWorkspace, indexProject } from "../lib/workbench-client";
@@ -129,13 +132,9 @@ export function WorkbenchPage() {
   const bottomHeightStored = useLayout((state) => state.bottomHeight);
   const railDrag = useRailDragActive();
   const editorProject = useEditor((state) => state.project);
-  const activeFileTab = useEditor((state) => {
-    const tab = activeTabOf(state);
-    return tab?.kind === "file" ? tab : null;
-  });
   const idleGroup = useEditor((state) => (projectPath ? "" : state.activeGroup));
   const agentProject = useAgents((state) => state.project);
-  const utilityOpen = useEditor((state) => Object.values(state.tabs).some((tab) => tab.kind === "settings" || tab.kind === "docs" || tab.kind === "shortcuts" || tab.kind === "view"));
+  const utilityOpen = useEditor((state) => !projectPath && Object.values(state.tabs).some((tab) => tab.kind === "settings" || tab.kind === "docs" || tab.kind === "shortcuts" || tab.kind === "view"));
   const agentCommand = useAgents(
     useShallow((state) => {
       const session = state.states[sessionKey(state.active.agent, state.active.name)];
@@ -143,19 +142,11 @@ export function WorkbenchPage() {
     }),
   );
   const runtimeReady = useAgents((state) => state.runtime?.ready ?? false);
+  const online = useOnline();
   const terminalCount = useTerminals((state) => state.terminals.length);
   const [gitToken, setGitToken] = useState("0");
   const [quick, setQuick] = useState<QuickOpenState>({ open: false, initial: "", nonce: 0, picker: null });
   const [explorerReveal, setExplorerReveal] = useState<{ path: string; nonce: number } | null>(null);
-  useEffect(() => {
-    if (!activeFileTab || !projectPath || editorProject !== projectPath) return;
-    const path = multiProject
-      ? activeFileTab.path
-      : isAbsolutePath(activeFileTab.path) ? relativeTo(projectPath, activeFileTab.path) : activeFileTab.path;
-    if (!path) return;
-    useLayout.getState().showTool("explorer");
-    setExplorerReveal((current) => ({ path, nonce: (current?.nonce ?? 0) + 1 }));
-  }, [activeFileTab?.id, activeFileTab?.path, editorProject, projectPath, multiProject]);
   const [searchSeed, setSearchSeed] = useState<{ text: string; nonce: number } | null>(null);
   const [agentFocus, setAgentFocus] = useState(0);
   const [leftWidth, setLeftWidth] = useState(leftPane.width);
@@ -272,19 +263,10 @@ export function WorkbenchPage() {
   }, [boot.ready, projectPath, multiProject]);
 
   useLayoutEffect(() => {
-    if (useEditor.getState().project !== projectPath) {
-      switchDocumentsProject(projectPath);
-      useEditor.getState().setProject(projectPath);
-    }
-    if (useAgents.getState().project !== projectPath) {
-      useAgents.getState().setProject(projectPath);
-    }
+    bindProjectState(projectPath);
   }, [projectPath, editorProject, agentProject]);
 
   useEffect(() => {
-    switchDocumentsProject(projectPath);
-    useEditor.getState().setProject(projectPath);
-    useAgents.getState().setProject(projectPath);
     useProjectIndex.getState().setStatus(null);
     if (!projectPath) return;
     let current = true;
@@ -328,13 +310,13 @@ export function WorkbenchPage() {
     };
   }, [projectPath, multiProject, rootsKey]);
 
+  const listenerTargetRef = useRef({ projectPath, multiProject, roots });
+  listenerTargetRef.current = { projectPath, multiProject, roots };
+  const resetListenersRef = useRef<(() => void) | null>(null);
+
   useEffect(() => {
-    if (!projectPath) return;
     let active = true;
-    const key = projectKey(projectPath);
-    const onIndex = (status: IndexStatus) => {
-      if (status.project === key) useProjectIndex.getState().setStatus(status);
-    };
+    let generation = 0;
     let docTimer = 0;
     let docOverflow = false;
     const docPaths = new Set<string>();
@@ -346,7 +328,35 @@ export function WorkbenchPage() {
     let cancelIdleDocs: (() => void) | null = null;
     let cancelIdleChanges: (() => void) | null = null;
 
-    const scheduleIndex = (root: string) => {
+    const resetPending = () => {
+      generation += 1;
+      window.clearTimeout(docTimer);
+      docTimer = 0;
+      window.clearTimeout(changesTimer);
+      changesTimer = 0;
+      window.clearTimeout(tasksTimer);
+      tasksTimer = 0;
+      for (const timer of indexTimers.values()) window.clearTimeout(timer);
+      indexTimers.clear();
+      indexing.clear();
+      indexDirty.clear();
+      docOverflow = false;
+      docPaths.clear();
+      cancelIdleDocs?.();
+      cancelIdleDocs = null;
+      cancelIdleChanges?.();
+      cancelIdleChanges = null;
+    };
+    resetListenersRef.current = resetPending;
+
+    const onIndex = (status: IndexStatus) => {
+      const targetProject = listenerTargetRef.current.projectPath;
+      if (targetProject && status.project === projectKey(targetProject)) {
+        useProjectIndex.getState().setStatus(status);
+      }
+    };
+
+    const scheduleIndex = (root: string, gen: number) => {
       if (indexing.has(root)) {
         indexDirty.add(root);
         return;
@@ -357,13 +367,13 @@ export function WorkbenchPage() {
         root,
         window.setTimeout(() => {
           indexTimers.delete(root);
-          if (!active) return;
+          if (!active || gen !== generation) return;
           indexing.add(root);
           void indexProject(root)
             .catch((caught) => workspaceRef.current.reportError(messageOf(caught)))
             .finally(() => {
               indexing.delete(root);
-              if (active && indexDirty.delete(root)) scheduleIndex(root);
+              if (active && gen === generation && indexDirty.delete(root)) scheduleIndex(root, gen);
             });
         }, 1500),
       );
@@ -371,24 +381,28 @@ export function WorkbenchPage() {
 
     const flushDocs = () => {
       docTimer = 0;
+      const targetProject = listenerTargetRef.current.projectPath;
+      const gen = generation;
       const overflow = docOverflow;
       const batch = [...docPaths];
       docOverflow = false;
       docPaths.clear();
+      if (!targetProject) return;
       cancelIdleDocs?.();
       cancelIdleDocs = runWhenIdle(() => {
-        if (!active) return;
-        void documentsChangedOnDisk(projectPath, overflow ? null : batch);
+        if (!active || gen !== generation) return;
+        void documentsChangedOnDisk(targetProject, overflow ? null : batch);
       });
     };
 
     const scheduleChanges = () => {
       if (changesTimer) window.clearTimeout(changesTimer);
+      const gen = generation;
       changesTimer = window.setTimeout(() => {
         changesTimer = 0;
         cancelIdleChanges?.();
         cancelIdleChanges = runWhenIdle(() => {
-          if (!active) return;
+          if (!active || gen !== generation) return;
           workspaceRef.current.checkForChanges();
         });
       }, 1200);
@@ -396,10 +410,13 @@ export function WorkbenchPage() {
 
     const scheduleTasksLoad = (delayMs: number) => {
       if (tasksTimer) window.clearTimeout(tasksTimer);
+      const targetProject = listenerTargetRef.current.projectPath;
+      const gen = generation;
+      if (!targetProject) return;
       tasksTimer = window.setTimeout(() => {
         tasksTimer = 0;
-        if (!active) return;
-        void useTasks.getState().load(projectPath).catch((caught) => {
+        if (!active || gen !== generation) return;
+        void useTasks.getState().load(targetProject).catch((caught) => {
           const message = messageOf(caught);
           if (!missingFolderError(message)) workspaceRef.current.reportError(message);
         });
@@ -410,36 +427,42 @@ export function WorkbenchPage() {
       listen<IndexStatus>("index-progress", (event) => onIndex(event.payload)),
       listen<IndexStatus>("index-ready", (event) => onIndex(event.payload)),
       listen("index-ignore-changed", () => {
+        const { projectPath: currentProject, multiProject: currentMulti, roots: currentRoots } = listenerTargetRef.current;
+        if (!currentProject) return;
+        const key = projectKey(currentProject);
+        const gen = generation;
         useProjectIndex.getState().setStatus({ project: key, ready: false, count: 0, truncated: false });
-        void Promise.allSettled(roots.map((root) => indexProject(root))).then((results) => {
-          if (!active) return;
+        void Promise.allSettled(currentRoots.map((root) => indexProject(root))).then((results) => {
+          if (!active || gen !== generation) return;
           const indexed = results.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
           for (const result of results) {
             if (result.status === "rejected") workspaceRef.current.reportError(messageOf(result.reason));
           }
-          if (multiProject) {
-            useProjectIndex.getState().setStatus({ project: key, ready: indexed.length === roots.length && indexed.every((item) => item.ready), count: indexed.reduce((sum, item) => sum + item.count, 0), truncated: indexed.some((item) => item.truncated) });
+          if (currentMulti) {
+            useProjectIndex.getState().setStatus({ project: key, ready: indexed.length === currentRoots.length && indexed.every((item) => item.ready), count: indexed.reduce((sum, item) => sum + item.count, 0), truncated: indexed.some((item) => item.truncated) });
           } else if (indexed[0]) {
             useProjectIndex.getState().setStatus(indexed[0]);
           }
         });
       }),
       listen<FsChanged>("fs-changed", (event) => {
+        const { projectPath: currentProject, multiProject: currentMulti, roots: currentRoots } = listenerTargetRef.current;
+        if (!currentProject) return;
         const payload = event.payload;
-        if (!multiProject && !sameProject(payload.project, projectPath)) return;
-        if (multiProject && !roots.some((root) => sameProject(root, payload.project))) return;
+        if (!currentMulti && !sameProject(payload.project, currentProject)) return;
+        if (currentMulti && !currentRoots.some((root) => sameProject(root, payload.project))) return;
         if (payload.overflow) {
-          scheduleIndex(payload.project);
+          scheduleIndex(payload.project, generation);
           docOverflow = true;
         } else {
-          const paths = multiProject ? payload.paths.map((path) => joinPath(payload.project, path)) : payload.paths;
+          const paths = currentMulti ? payload.paths.map((path) => joinPath(payload.project, path)) : payload.paths;
           for (const path of paths) docPaths.add(path);
         }
         if (docTimer) window.clearTimeout(docTimer);
         docTimer = window.setTimeout(flushDocs, 250);
         scheduleChanges();
         if (payload.git) setGitToken(String(Date.now()));
-        if (!multiProject) {
+        if (!currentMulti) {
           const tasksTouched = payload.paths.some(
             (path) => path === ".ce-ade/tasks.yml" || path === ".ce-ade/tasks.yaml" || path === ".ce-ade/mcp.json",
           );
@@ -450,15 +473,14 @@ export function WorkbenchPage() {
     ];
     return () => {
       active = false;
-      window.clearTimeout(docTimer);
-      window.clearTimeout(changesTimer);
-      window.clearTimeout(tasksTimer);
-      for (const timer of indexTimers.values()) window.clearTimeout(timer);
-      indexTimers.clear();
-      cancelIdleDocs?.();
-      cancelIdleChanges?.();
+      resetListenersRef.current = null;
+      resetPending();
       for (const stop of stops) void stop.then((unlisten) => unlisten());
     };
+  }, []);
+
+  useEffect(() => () => {
+    resetListenersRef.current?.();
   }, [projectPath, multiProject, rootsKey]);
 
   useEffect(() => {
@@ -500,13 +522,22 @@ export function WorkbenchPage() {
   }, []);
 
   const repoPaths = useMemo(() => workspace.repos.map((repo) => repo.path), [workspace.repos]);
+  const projectPathRef = useRef(projectPath);
+  projectPathRef.current = projectPath;
+  const repoPathsRef = useRef(repoPaths);
+  repoPathsRef.current = repoPaths;
+  const uiRef = useRef(ui);
+  uiRef.current = ui;
+  const updatesRef = useRef(updates);
+  updatesRef.current = updates;
+  const commandsRef = useRef<Command[]>([]);
 
   const openQuick = (initial: string, picker: QuickOpenPicker = null) =>
     setQuick((current) => ({ open: true, initial, nonce: current.nonce + 1, picker }));
-  const revealInExplorer = (path: string) => {
+  const revealInExplorer = useCallback((path: string) => {
     useLayout.getState().showTool("explorer");
     setExplorerReveal((current) => ({ path, nonce: (current?.nonce ?? 0) + 1 }));
-  };
+  }, []);
   const searchInFiles = (text?: string) => {
     useLayout.getState().showTool("search");
     let seed = text;
@@ -519,23 +550,37 @@ export function WorkbenchPage() {
     }
     setSearchSeed((current) => ({ text: seed ?? "", nonce: (current?.nonce ?? 0) + 1 }));
   };
-  const openTerminal = (cwd?: string) => {
-    if (!projectPath) return;
-    useTerminals.getState().add(projectPath, cwd);
+  const openTerminal = useCallback((cwd?: string) => {
+    const target = projectPathRef.current;
+    if (!target) return;
+    useTerminals.getState().add(target, cwd);
     const state = useLayout.getState();
     if (!state.bottomOpen || state.bottomTab !== "terminal" || state.bottomCollapsed) {
       state.update({ bottomOpen: true, bottomTab: "terminal", bottomCollapsed: false, zen: false });
     }
-  };
-  const openDiffForAgent = (path: string) => {
-    if (!projectPath) return;
-    const match = repoForPath(repoPaths, projectPath, path);
+  }, []);
+  const openDiffForAgent = useCallback((path: string) => {
+    const target = projectPathRef.current;
+    if (!target) return;
+    const match = repoForPath(repoPathsRef.current, target, path);
     if (match) useEditor.getState().openDiff(match.repo, { path: match.path, status: "modified" });
     else useEditor.getState().openFile(path);
-  };
-  const switchProject = async (id: string) => {
+  }, []);
+  const switchProject = useCallback(async (id: string) => {
     await openSavedProject(id);
-  };
+  }, []);
+  const handleAddProject = useCallback(() => {
+    void workspaceRef.current.chooseFolder();
+  }, []);
+  const handleCheckForUpdates = useCallback(() => {
+    void updatesRef.current.checkForUpdate();
+  }, []);
+  const handleOpenAgentSettings = useCallback(() => {
+    uiRef.current.openSettings("agents");
+  }, []);
+  const handleCloneProject = useCallback(() => {
+    uiRef.current.setCloneRepoOpen(true);
+  }, []);
   const closeProject = async () => {
     if (!(await confirmLeaveProject("close the project"))) return;
     useProjects.getState().close();
@@ -609,10 +654,10 @@ export function WorkbenchPage() {
 
     { id: "select-project", label: "Select a project by name", group: "Project", keywords: "switch open recent workspace folder", disabled: savedProjectCount === 0, run: () => openQuick("", "projects") },
     { id: "add-project", label: "Add project folder", group: "Project", keywords: "open folder", disabled: busy, run: () => void workspace.chooseFolder() },
-    { id: "clone-project", label: "Clone repository", group: "Project", keywords: "git clone", disabled: busy, run: () => ui.setCloneRepoOpen(true) },
-    { id: "clone-gist", label: "Clone gist", group: "Project", disabled: busy, run: () => ui.setCloneGistOpen(true) },
+    { id: "clone-project", label: "Clone repository", group: "Project", keywords: "git clone", disabled: busy || !online, run: () => ui.setCloneRepoOpen(true) },
+    { id: "clone-gist", label: "Clone gist", group: "Project", disabled: busy || !online, run: () => ui.setCloneGistOpen(true) },
     { id: "create-repo", label: "Create repository", group: "Project", keywords: "new repo", disabled: busy, run: () => ui.setCreateRepoOpen(true) },
-    { id: "create-gist", label: "Create gist", group: "Project", disabled: busy, run: () => ui.setCreateGistOpen(true) },
+    { id: "create-gist", label: "Create gist", group: "Project", disabled: busy || !online, run: () => ui.setCreateGistOpen(true) },
     { id: "close-project", label: "Close project", group: "Project", disabled: !hasProject, run: () => void closeProject() },
     { id: "reindex", label: "Rebuild file index", group: "Project", keywords: "quick open refresh", disabled: !hasSingleProject, run: () => {
       if (projectPath) void indexProject(projectPath, true).then((status) => useProjectIndex.getState().setStatus(status)).catch((caught) => workspace.reportError(messageOf(caught)));
@@ -622,10 +667,10 @@ export function WorkbenchPage() {
     } },
 
     { id: "refresh", label: "Refresh repositories", group: "Git", keywords: "scan reload fetch", disabled: busy || !hasSingleProject, run: () => void workspace.refresh() },
-    { id: "pull-active", label: "Pull", group: "Git", disabled: busy || !hasActive, run: () => workspace.requestPullActive() },
-    { id: "push-active", label: "Push", group: "Git", disabled: busy || !hasActive, run: () => workspace.requestPushActive() },
-    { id: "pull-all", label: "Pull all repositories", group: "Git", disabled: busy || !hasRepos, run: () => workspace.requestPullAll() },
-    { id: "push-all", label: "Push all repositories", group: "Git", disabled: busy || !hasRepos || ui.pushCount === 0, run: () => workspace.requestPushAll() },
+    { id: "pull-active", label: "Pull", group: "Git", disabled: busy || !hasActive || !online, run: () => workspace.requestPullActive() },
+    { id: "push-active", label: "Push", group: "Git", disabled: busy || !hasActive || !online, run: () => workspace.requestPushActive() },
+    { id: "pull-all", label: "Pull all repositories", group: "Git", disabled: busy || !hasRepos || !online, run: () => workspace.requestPullAll() },
+    { id: "push-all", label: "Push all repositories", group: "Git", disabled: busy || !hasRepos || ui.pushCount === 0 || !online, run: () => workspace.requestPushAll() },
     { id: "commit", label: "Commit", group: "Git", keywords: "source control", disabled: busy || !hasActive, run: () => {
       useLayout.getState().showTool("scm");
       window.setTimeout(() => document.getElementById("commit-message")?.focus(), 0);
@@ -634,13 +679,13 @@ export function WorkbenchPage() {
       if (workspace.activePath) ui.openBranches(workspace.activePath);
     } },
     { id: "commit-graph", label: "Show commit graph", group: "Git", keywords: "history log older commit", disabled: !hasActive, run: () => ui.openGraph() },
-    { id: "view-prs", label: "View pull requests", group: "Git", keywords: "github review", disabled: !hasActive || !ui.activeOnGithub, run: () => ui.openPullRequests(null) },
-    { id: "create-pr", label: "Create pull request", group: "Git", disabled: busy || !hasActive || !ui.activePrs.canCreate, run: ui.openCreatePullRequest },
+    { id: "view-prs", label: "View pull requests", group: "Git", keywords: "github review", disabled: !hasActive || !ui.activeOnGithub || !online, run: () => ui.openPullRequests(null) },
+    { id: "create-pr", label: "Create pull request", group: "Git", disabled: busy || !hasActive || !ui.activePrs.canCreate || !online, run: ui.openCreatePullRequest },
     { id: "undo-last", label: workspace.undo ? `Undo: ${workspace.undo.label}` : "Undo last git action", group: "Git", disabled: busy || !hasActive || !workspace.undo, run: () => {
       if (workspace.activePath) void workspace.undoLast(workspace.activePath);
     } },
     { id: "undo-commit", label: "Undo last commit", group: "Git", keywords: "uncommit reset soft", disabled: busy || !hasActive || !workspace.headCommit?.canUncommit || workspace.headCommit.pushed, run: () => void workspace.uncommitActive() },
-    { id: "match-remote", label: "Make branch match GitHub", group: "Git", keywords: "reset hard origin", disabled: busy || !hasActive || !workspace.activeStatus?.upstream, run: () => {
+    { id: "match-remote", label: "Make branch match GitHub", group: "Git", keywords: "reset hard origin", disabled: busy || !hasActive || !workspace.activeStatus?.upstream || !online, run: () => {
       if (workspace.activePath) ui.openMatchRemote(workspace.activePath);
     } },
     { id: "restore-hidden", label: "Restore hidden repositories", group: "Git", disabled: busy || workspace.hiddenItems.length === 0, run: () => ui.setRestoreOpen(true) },
@@ -654,7 +699,7 @@ export function WorkbenchPage() {
           label: `AI commit with prompt ${slot}`,
           group: "Git" as const,
           keywords: prompt,
-          disabled: busy || workspace.generating || workspace.generatingBox || !hasRepos || ui.dirtyCount === 0,
+          disabled: busy || workspace.generating || workspace.generatingBox || !hasRepos || ui.dirtyCount === 0 || !online,
           run: () => workspace.startAiForDirty(slot),
         },
       ];
@@ -689,8 +734,10 @@ export function WorkbenchPage() {
     { id: "settings-editor", label: "Editor settings", group: "Settings", keywords: "font tab size minimap word wrap autosave", disabled: busy, run: () => ui.openSettings("editor") },
     { id: "settings-runner", label: "Code Runner settings", group: "Settings", keywords: "run execute code runner command language extension", disabled: busy, run: () => ui.openSettings("runner") },
     { id: "settings-chat", label: "Chat settings", group: "Settings", keywords: "chat enter ctrl submit composer list bullet numbered", disabled: busy, run: () => ui.openSettings("chat") },
-    { id: "settings-ai-chat", label: "AI Chat settings", group: "Settings", keywords: "gateway vercel openrouter cloudflare requesty litellm key", disabled: busy, run: () => ui.openSettings("aichat") },
+    { id: "settings-ai-chat", label: "AI Chat settings", group: "Settings", keywords: "gateway vercel openrouter cloudflare requesty litellm key models", disabled: busy, run: () => ui.openSettings("aichat") },
+    { id: "settings-agent-providers", label: "AI Providers & Models settings", group: "Settings", keywords: "provider model thinking price codex claude gemini copilot cursor opencode", disabled: busy, run: () => ui.openSettings("agent-providers") },
     { id: "settings-agents", label: "Agent settings", group: "Settings", keywords: "acpx codex claude permissions security doppler", disabled: busy, run: () => ui.openSettings("agents") },
+    { id: "settings-notifications", label: "Notifications & Alerts settings", group: "Settings", keywords: "notifications alerts sound windows background", disabled: busy, run: () => ui.openSettings("notifications") },
     { id: "settings-mcp", label: "MCP settings", group: "Settings", keywords: "mcp server tools stdio", disabled: busy, run: () => ui.openSettings("mcp") },
     { id: "settings-git", label: "Git settings", group: "Settings", keywords: "name email sign in agent prompt commit", disabled: busy, run: () => ui.openSettings("git") },
     { id: "settings-browser", label: "Browser settings", group: "Settings", keywords: "links internal default browser url", disabled: busy, run: () => ui.openSettings("browser") },
@@ -701,7 +748,39 @@ export function WorkbenchPage() {
     keybinding: applyShortcut(command.id, command.keybinding, keybindings),
   }));
 
+  commandsRef.current = commands;
   useKeybindings(commands, boot.ready);
+
+  const reportErrorRef = useRef(workspace.reportError);
+  reportErrorRef.current = workspace.reportError;
+
+  useEffect(() => {
+    if (!boot.error) {
+      dismissToast("boot-error");
+      return;
+    }
+    showToast({
+      id: "boot-error",
+      title: "Settings could not be read",
+      message: boot.error,
+      tone: "error",
+      duration: null,
+    });
+  }, [boot.error]);
+
+  useEffect(() => {
+    if (!workspace.error) {
+      dismissToast("workspace-error");
+      return;
+    }
+    showToast({
+      id: "workspace-error",
+      message: workspace.error,
+      tone: "error",
+      duration: null,
+      onClose: () => reportErrorRef.current(""),
+    });
+  }, [workspace.error]);
 
   useDevFeedback({
     rootPaths: workspace.rootPaths,
@@ -748,21 +827,24 @@ export function WorkbenchPage() {
   const editorBound = projectPath !== null && editorProject === projectPath;
   const showEditor = editorBound || (editorProject === null && hasTabs);
 
-  const welcome = (
-    <WelcomeView
-      project={active}
-      onOpenProject={(id) => void switchProject(id)}
-      onAddProject={() => void workspace.chooseFolder()}
-      onCloneProject={() => ui.setCloneRepoOpen(true)}
-      onCommand={(id) => {
-        const command = commands.find((item) => item.id === id);
-        if (command && !command.disabled) command.run();
-      }}
-      isCommandDisabled={(id) => {
-        const command = commands.find((item) => item.id === id);
-        return !command || command.disabled === true;
-      }}
-    />
+  const welcome = useMemo(
+    () => (
+      <WelcomeView
+        project={active}
+        onOpenProject={(id) => void switchProject(id)}
+        onAddProject={handleAddProject}
+        onCloneProject={handleCloneProject}
+        onCommand={(id) => {
+          const command = commandsRef.current.find((item) => item.id === id);
+          if (command && !command.disabled) command.run();
+        }}
+        isCommandDisabled={(id) => {
+          const command = commandsRef.current.find((item) => item.id === id);
+          return !command || command.disabled === true;
+        }}
+      />
+    ),
+    [active, switchProject, handleAddProject, handleCloneProject],
   );
 
   if (!boot.ready) {
@@ -778,21 +860,6 @@ export function WorkbenchPage() {
         onQuickOpen={() => openQuick("")}
         onCommands={() => openQuick(">")}
       />
-      {boot.error ? (
-        <p id="app-boot-error" className="border-b border-red-900 bg-red-950/60 px-3 py-1.5 text-xs text-red-300">
-          Settings could not be read: {boot.error}
-        </p>
-      ) : null}
-      {workspace.error ? (
-        <p id="app-error" className="flex items-center gap-2 border-b border-red-900 bg-red-950/60 px-3 py-1.5 text-xs text-red-300">
-          <span id="app-error-text" className="min-w-0 flex-1 truncate" title={workspace.error}>
-            {workspace.error}
-          </span>
-          <button id="app-error-dismiss" type="button" onClick={() => workspace.reportError("")} className="rounded px-1.5 hover:bg-red-900/60">
-            Dismiss
-          </button>
-        </p>
-      ) : null}
       {!workspace.gitReady ? (
         <p id="git-missing" className="border-b border-amber-900 bg-amber-950/50 px-3 py-1.5 text-xs text-amber-200">
           Install Git and make sure `git` is on your PATH, then restart ce-ade. Editing and agents still work.
@@ -817,8 +884,8 @@ export function WorkbenchPage() {
                 ui={ui}
                 explorerReveal={explorerReveal}
                 searchSeed={searchSeed}
-                onOpenTerminal={(cwd) => openTerminal(cwd)}
-                onAddProject={() => void workspace.chooseFolder()}
+                onOpenTerminal={openTerminal}
+                onAddProject={handleAddProject}
               />
             </div>
             <Splitter
@@ -844,7 +911,6 @@ export function WorkbenchPage() {
         <main id="center-column" className="flex min-h-0 min-w-0 flex-1 flex-col">
           {showEditor && projectPath ? (
             <EditorArea
-              key={active?.id ?? group?.id ?? "all-projects"}
               project={projectPath}
               projectName={projectName}
               workspace={workspace}
@@ -852,15 +918,15 @@ export function WorkbenchPage() {
               repos={repoPaths}
               gitToken={gitToken}
               onReveal={revealInExplorer}
-              onCheckForUpdates={() => void updates.checkForUpdate()}
+              onCheckForUpdates={handleCheckForUpdates}
               checkingUpdates={updates.checking || updates.installing}
               agentFocus={agentFocus}
               onOpenDiff={openDiffForAgent}
-              onOpenAgentSettings={() => ui.openSettings("agents")}
+              onOpenAgentSettings={handleOpenAgentSettings}
               explorerReveal={explorerReveal}
               searchSeed={searchSeed}
-              onOpenTerminal={(cwd) => openTerminal(cwd)}
-              onAddProject={() => void workspace.chooseFolder()}
+              onOpenTerminal={openTerminal}
+              onAddProject={handleAddProject}
               welcome={welcome}
             />
           ) : !projectPath && utilityOpen ? (
@@ -873,15 +939,15 @@ export function WorkbenchPage() {
               repos={repoPaths}
               gitToken={gitToken}
               onReveal={revealInExplorer}
-              onCheckForUpdates={() => void updates.checkForUpdate()}
+              onCheckForUpdates={handleCheckForUpdates}
               checkingUpdates={updates.checking || updates.installing}
               agentFocus={agentFocus}
               onOpenDiff={openDiffForAgent}
-              onOpenAgentSettings={() => ui.openSettings("agents")}
+              onOpenAgentSettings={handleOpenAgentSettings}
               explorerReveal={explorerReveal}
               searchSeed={searchSeed}
-              onOpenTerminal={(cwd) => openTerminal(cwd)}
-              onAddProject={() => void workspace.chooseFolder()}
+              onOpenTerminal={openTerminal}
+              onAddProject={handleAddProject}
               welcome={welcome}
             />
           ) : (
@@ -949,8 +1015,8 @@ export function WorkbenchPage() {
                 ui={ui}
                 explorerReveal={explorerReveal}
                 searchSeed={searchSeed}
-                onOpenTerminal={(cwd) => openTerminal(cwd)}
-                onAddProject={() => void workspace.chooseFolder()}
+                onOpenTerminal={openTerminal}
+                onAddProject={handleAddProject}
               />
             </div>
           </>
@@ -976,6 +1042,7 @@ export function WorkbenchPage() {
         onSelectProject={(id) => void switchProject(id)}
       />
       <RailDragGhost />
+      <ToastHost />
     </div>
   );
 }

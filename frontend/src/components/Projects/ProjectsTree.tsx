@@ -41,7 +41,7 @@ import {
   XCircle,
   type LucideIcon,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent as ReactDragEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent as ReactDragEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import type { AgentProcessStatus, AgentSession } from "../../../../types/agents";
 import type { Project, ProjectGroup, RepoStatus } from "../../../../types/git";
 import { activityKey, chatStatus, pollSessionStatuses, projectChatStatuses, rollupActivity, type AgentActivity, type AgentActivityKind } from "../../lib/agent-activity";
@@ -284,7 +284,9 @@ function groupFromTarget(target: EventTarget | null) {
   return target.closest("[data-group-id]")?.getAttribute("data-group-id") ?? null;
 }
 
-export function ProjectsTree({ visible = true, onAddProject }: Props) {
+export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddProject }: Props) {
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
   const projects = useProjects((state) => state.projects);
   const groups = useProjects((state) => state.groups);
   const activeId = useProjects((state) => state.activeId);
@@ -359,6 +361,7 @@ export function ProjectsTree({ visible = true, onAddProject }: Props) {
   const tabStamp = useEditor((state) => state.groups.map((group) => group.tabs.join("\0")).join("|"));
   const savedRevision = useEditor((state) => state.savedRevision);
   const focusedKey = useEditor((state) => {
+    if (!visible) return "";
     const tab = activeTabOf(state);
     if (!state.project || !tab) return "";
     const root = projectKey(state.project);
@@ -427,11 +430,14 @@ export function ProjectsTree({ visible = true, onAddProject }: Props) {
   }, [runtime, customAgents, enabledAgents, agentOrder]);
   const liveKey = liveProject && chatProjects.some((project) => project.id === activeId && projectKey(liveProject) === projectKey(project.path)) ? `${liveAgent}:${liveSessions.map((item) => `${item.name}:${item.title ?? ""}:${item.requestSummary ?? ""}`).join("|")}` : "";
   const summaryStamp = useAgents((state) => state.summaryStamp);
+  const lastTabsByProjectRef = useRef(new Map<string, ReturnType<typeof listedTabs>>());
   const tabsByProject = useMemo(() => {
+    if (!visible) return lastTabsByProjectRef.current;
     const map = new Map<string, ReturnType<typeof listedTabs>>();
     for (const project of chatProjects) map.set(project.id, listedTabs(project.path));
+    lastTabsByProjectRef.current = map;
     return map;
-  }, [chatProjects, tabStamp, activeId, savedRevision]);
+  }, [visible, chatProjects, tabStamp, activeId, savedRevision]);
 
   const setOpen = (key: string, open: boolean) => {
     setExpanded((current) => {
@@ -639,22 +645,57 @@ export function ProjectsTree({ visible = true, onAddProject }: Props) {
     };
   }, [projects]);
 
+  const staleChatsRef = useRef<Set<string> | "all" | null>(null);
+  const queueStaleChat = (id: string) => {
+    if (staleChatsRef.current === "all") return;
+    if (!staleChatsRef.current) staleChatsRef.current = new Set();
+    staleChatsRef.current.add(id);
+  };
+
   useEffect(() => {
+    if (!visibleRef.current) {
+      staleChatsRef.current = "all";
+      return;
+    }
+    staleChatsRef.current = null;
     for (const project of chatProjects) loadProject(project);
   }, [chatProjects, loadProject]);
 
   useEffect(() => {
     if (!liveKey) return;
     const selected = chatProjects.find((project) => project.id === activeId);
-    if (selected) loadProject(selected);
+    if (!selected) return;
+    if (!visibleRef.current) {
+      queueStaleChat(selected.id);
+      return;
+    }
+    loadProject(selected);
   }, [activeId, chatProjects, liveKey, loadProject]);
 
   useEffect(() => {
     if (!summaryStamp) return;
     const path = summaryStamp.split("\0")[0] ?? "";
     const project = chatProjects.find((item) => projectKey(item.path) === path);
-    if (project) loadProject(project);
+    if (!project) return;
+    if (!visibleRef.current) {
+      queueStaleChat(project.id);
+      return;
+    }
+    loadProject(project);
   }, [summaryStamp, chatProjects, loadProject]);
+
+  useEffect(() => {
+    if (!visible || !staleChatsRef.current) return;
+    const pending = staleChatsRef.current;
+    staleChatsRef.current = null;
+    if (pending === "all") {
+      for (const project of chatProjects) loadProject(project);
+      return;
+    }
+    for (const project of chatProjects) {
+      if (pending.has(project.id)) loadProject(project);
+    }
+  }, [visible, chatProjects, loadProject]);
 
   const targetStamp = useMemo(
     () =>
@@ -2123,12 +2164,15 @@ export function ProjectsTree({ visible = true, onAddProject }: Props) {
                   aria-selected={current}
                   title={absent ? `${project.path} — this folder is not on this computer` : project.path}
                   onClick={(event) => {
+                    if (suppressProjectClick.current) return;
                     const target = event.target;
                     const button = target instanceof Element ? target.closest("button") : null;
                     if (button?.id.startsWith("project-files") || button?.id.startsWith("project-add-agent") || button?.id.startsWith("project-chevron")) return;
                     if (offerRemoveMissing(project)) return;
-                    if (!open) setOpen(key, true);
-                    void openSavedProject(project.id);
+                    if (!current) {
+                      if (!open) setOpen(key, true);
+                      void openSavedProject(project.id);
+                    }
                   }}
                   onContextMenu={(event) => {
                     const group = groups.find((item) => item.id === project.id);
@@ -2163,14 +2207,14 @@ export function ProjectsTree({ visible = true, onAddProject }: Props) {
                     id={domId("project-name", project.id)}
                     onClick={(event) => {
                       event.stopPropagation();
+                      if (suppressProjectClick.current) return;
                       if (offerRemoveMissing(project)) return;
-                      const nextOpen = !open;
-                      if (!nextOpen && !current) leaveClosed.current = key;
-                      setOpen(key, nextOpen);
-                      void (async () => {
-                        const opened = await openSavedProject(project.id);
-                        if (!opened && leaveClosed.current === key) leaveClosed.current = null;
-                      })();
+                      if (current) {
+                        setOpen(key, !open);
+                        return;
+                      }
+                      if (!open) setOpen(key, true);
+                      void openSavedProject(project.id);
                     }}
                     className={cn("min-w-0 flex-1 truncate", absent && "text-red-400")}
                   >
@@ -2581,7 +2625,7 @@ export function ProjectsTree({ visible = true, onAddProject }: Props) {
       />
     </div>
   );
-}
+});
 
 type StatusMarkProps = {
   id: string;

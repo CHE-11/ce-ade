@@ -13,6 +13,7 @@ type CommitBoxProps = {
   busy: boolean;
   generating: boolean;
   openaiReady: boolean | null;
+  online?: boolean;
   onChange: (message: string) => void;
   onDescription: (description: string) => void;
   onPrompt: (slot: number) => void;
@@ -50,6 +51,7 @@ export function CommitBox({
   busy,
   generating,
   openaiReady,
+  online = true,
   onChange,
   onDescription,
   onPrompt,
@@ -293,7 +295,7 @@ export function CommitBox({
               </div>
             ) : null}
 
-            <Button id="generate-commit" onClick={onGenerate} disabled={!dirty || busy || generating}>
+            <Button id="generate-commit" onClick={onGenerate} disabled={!online || !dirty || busy || generating} title={!online ? "Generating commit messages requires an internet connection" : undefined}>
               <Sparkles id="generate-commit-icon" className="size-4" />
               <span id="generate-commit-label">{generating ? "Generating…" : "Generate"}</span>
             </Button>

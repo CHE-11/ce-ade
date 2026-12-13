@@ -1,5 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
-import { ArrowDown, ArrowUp, Braces, CheckCircle2, Database, GitBranch, Loader2, Minus, Plus, Sparkles, TriangleAlert } from "lucide-react";
+import { ArrowDown, ArrowUp, Braces, CheckCircle2, Database, GitBranch, Loader2, Minus, Plus, Sparkles, TriangleAlert, WifiOff } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { IndexStatus } from "../../../../types/workbench";
@@ -15,6 +15,7 @@ import { useSettings } from "../../lib/stores/settings";
 import { useFontZoom } from "../../lib/zoom";
 import type { GitUi, Workspace } from "../../lib/use-git-ui";
 import type { AppUpdates } from "../../lib/use-git-ui";
+import { checkOnline, useOnlineState } from "../../lib/use-online";
 import { indexStatus } from "../../lib/workbench-client";
 import { TaskStatusItems } from "../Tasks/TaskStatusItems";
 
@@ -228,6 +229,7 @@ function IndexStatusItem({ index }: { index: IndexStatus | null }) {
 
 export function WorkbenchStatusBar({ workspace, ui, updates, hasProject, allProjects, onFocusAgent }: Props) {
   const index = useProjectIndex((state) => state.status);
+  const { online, checking } = useOnlineState();
   const zoom = useFontZoom();
   const [version, setVersion] = useState<string | null>(null);
   const tab = useEditor((state) => activeTabOf(state));
@@ -238,7 +240,7 @@ export function WorkbenchStatusBar({ workspace, ui, updates, hasProject, allProj
   const project = useEditor((state) => state.project);
   const editorSettings = useSettings((state) => state.editor);
   const runtime = useAgents((state) => state.runtime);
-  const activeAgent = useAgents((state) => state.active);
+  const activeAgent = useAgents((state) => `${state.active.agent} · ${state.active.name}`);
   const agentRunning = useAgents((state) => Boolean(state.states[sessionKey(state.active.agent, state.active.name)]?.running));
   const status = workspace.activeStatus;
 
@@ -264,6 +266,19 @@ export function WorkbenchStatusBar({ workspace, ui, updates, hasProject, allProj
       className="flex min-h-6 shrink-0 items-stretch justify-between border-t border-zinc-800 bg-zinc-950 leading-none text-zinc-400 select-none"
     >
       <div id="status-left" className="flex min-w-0 items-stretch gap-[var(--status-bar-group-gap)] overflow-hidden">
+        {!online ? (
+          <Group id="status-group-offline">
+            <Item
+              id="status-offline"
+              className="text-amber-300"
+              title={checking ? "Checking connection…" : "Offline mode — click to check connection"}
+              onClick={() => void checkOnline()}
+            >
+              <WifiOff id="status-offline-icon" className="size-[1.1em]" />
+              <span id="status-offline-label">{checking ? "Checking…" : "Offline"}</span>
+            </Item>
+          </Group>
+        ) : null}
         {!allProjects && (status || !workspace.gitReady) ? (
           <Group id="status-group-git">
             {status ? (
@@ -311,7 +326,7 @@ export function WorkbenchStatusBar({ workspace, ui, updates, hasProject, allProj
             >
               <Sparkles id="status-agent-icon" className={agentRunning ? "size-[1em] agent-pulse" : "size-[1em]"} />
               <span id="status-agent-label">
-                {runtime && !runtime.ready ? "acpx not found" : `${activeAgent.agent} · ${activeAgent.name}${agentRunning ? " · working" : ""}`}
+                {runtime && !runtime.ready ? "acpx not found" : `${activeAgent}${agentRunning ? " · working" : ""}`}
               </span>
             </Item>
           </Group>

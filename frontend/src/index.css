@@ -821,6 +821,22 @@ body.resizing-rows .monaco-editor {
   background-color: var(--app-zinc-400);
 }
 
+@keyframes settings-jump-flash {
+  0% {
+    box-shadow: 0 0 0 2px color-mix(in oklch, var(--app-sky-400) 85%, transparent);
+    background-color: color-mix(in oklch, var(--app-sky-400) 14%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+    background-color: transparent;
+  }
+}
+
+.settings-jump-highlight {
+  border-radius: 0.5rem;
+  animation: settings-jump-flash 1.4s ease-out;
+}
+
 .editor-tab-active::after {
   content: "";
   position: absolute;
