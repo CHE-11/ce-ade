@@ -1,5 +1,5 @@
 import { CircleAlert, CircleCheck, CircleDashed, CircleHelp, CircleSlash, CircleX, Columns2, Copy, FolderSearch, GitCompare, GitGraph, GitPullRequest, Globe, Keyboard, Layers, Loader2, MessageSquarePlus, Pin, PinOff, Play, Settings, Sparkles, SquareTerminal, X, XCircle } from "lucide-react";
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { TOOL_ICONS } from "../Workbench/tool-icons";
 import { closeTabsGuarded, diffDocumentPath, requestNewFile } from "../../lib/editor-actions";
@@ -8,7 +8,7 @@ import { cn } from "../../lib/cn";
 import { filePath, sameProject } from "../../lib/paths";
 import { activityKey, chatStatus } from "../../lib/agent-activity";
 import { sessionKey, useAgents } from "../../lib/stores/agents";
-import { MAX_GROUPS, tabTitle, useEditor, type Group, type Tab } from "../../lib/stores/editor";
+import { MAX_GROUPS, tabTitle, useDocumentSlice, useEditor, type Group, type Tab } from "../../lib/stores/editor";
 import { useRailStripDropIndex } from "../../lib/rail-drag";
 import { startTabGesture, useTabDraggingId, useTabStripDropIndex } from "../../lib/tab-drag";
 import { domId } from "../../lib/tree";
@@ -119,7 +119,6 @@ type TabItemProps = {
   groupId: string;
   active: boolean;
   project: string;
-  mark: "dirty" | "deleted" | undefined;
   dropBefore: boolean;
   dropAfter: boolean;
   dragging: boolean;
@@ -132,7 +131,6 @@ const EditorTabItem = memo(function EditorTabItem({
   groupId,
   active,
   project,
-  mark,
   dropBefore,
   dropAfter,
   dragging,
@@ -140,6 +138,7 @@ const EditorTabItem = memo(function EditorTabItem({
   onRequestClose,
 }: TabItemProps) {
   const path = tabPath(tab, project);
+  const mark = useDocumentSlice(path, doc => doc?.deleted ? "deleted" : doc?.dirty ? "dirty" : undefined);
   const dirty = mark === "dirty";
   const preview = (tab.kind === "file" || tab.kind === "diff") && tab.preview;
   const pinned = Boolean(tab.pinned);
@@ -255,30 +254,22 @@ const EditorTabItem = memo(function EditorTabItem({
 });
 
 export const EditorTabs = memo(function EditorTabs({ group, focused, project, onReveal }: Props) {
-  const tabs = useEditor(
-    useShallow((state) => {
+  const pickTabs = useMemo(() => {
+    let source: Record<string, Tab> | undefined;
+    let result: Record<string, Tab> = {};
+    return (state: { tabs: Record<string, Tab> }) => {
+      if (source === state.tabs) return result;
       const picked: Record<string, Tab> = {};
       for (const id of group.tabs) {
         const item = state.tabs[id];
         if (item) picked[id] = item;
       }
-      return picked;
-    }),
-  );
-  const docMarks = useEditor(
-    useShallow((state) => {
-      const marks: Record<string, "dirty" | "deleted"> = {};
-      for (const id of group.tabs) {
-        const item = state.tabs[id];
-        const path = item ? tabPath(item, project) : null;
-        if (!path) continue;
-        const doc = state.docs[path];
-        if (doc?.deleted) marks[path] = "deleted";
-        else if (doc?.dirty) marks[path] = "dirty";
-      }
-      return marks;
-    }),
-  );
+      source = state.tabs;
+      result = picked;
+      return result;
+    };
+  }, [group.tabs]);
+  const tabs = useEditor(useShallow(pickTabs));
   const groupCount = useEditor((state) => state.groups.length);
   const unpinned = (ids: string[]) => ids.filter((id) => !tabs[id]?.pinned);
   const [menu, setMenu] = useState<{ tabId: string; x: number; y: number } | null>(null);
@@ -357,8 +348,6 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
         {group.tabs.map((tabId, index) => {
           const tab = tabs[tabId];
           if (!tab) return null;
-          const path = tabPath(tab, project);
-          const mark = path ? docMarks[path] : undefined;
           return (
             <EditorTabItem
               key={tabId}
@@ -366,7 +355,6 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
               groupId={group.id}
               active={group.active === tabId}
               project={project}
-              mark={mark}
               dropBefore={stripDrop === index}
               dropAfter={stripDrop === index + 1 && index === group.tabs.length - 1}
               dragging={dragTabId === tabId}

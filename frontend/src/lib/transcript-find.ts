@@ -1,4 +1,5 @@
 export type TranscriptFindHost = {
+  virtualRows?: boolean;
   matchRows: (query: string, caseSensitive: boolean) => number[];
   revealRow: (row: number) => void;
 };

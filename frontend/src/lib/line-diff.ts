@@ -43,12 +43,18 @@ function myersDiff(a: string[], b: string[]): Op[] {
 
   const max = n + m;
   const offset = max;
-  const v = new Array<number>(2 * max + 1).fill(0);
-  const trace: number[][] = [];
+  const v = new Int32Array(2 * max + 1);
+  const trace: Int32Array[] = [];
   v[offset + 1] = 0;
 
   for (let d = 0; d <= max; d += 1) {
-    trace.push(v.slice());
+    // Only the previous frontier is read during backtracking. Keep its
+    // reachable diagonals and switch to linear space before 16 MiB.
+    if (d >= 2048) {
+      trace.length = 0;
+      return linearDiff(a, b);
+    }
+    trace.push(v.slice(offset - d, offset + d + 1));
     for (let k = -d; k <= d; k += 2) {
       const index = offset + k;
       let x: number;
@@ -64,19 +70,20 @@ function myersDiff(a: string[], b: string[]): Op[] {
       }
       v[index] = x;
       if (x >= n && y >= m) {
-        return backtrack(trace, a, b, d, offset);
+        return backtrack(trace, a, b, d);
       }
     }
   }
   return [];
 }
 
-function backtrack(trace: number[][], a: string[], b: string[], dEnd: number, offset: number): Op[] {
+function backtrack(trace: Int32Array[], a: string[], b: string[], dEnd: number): Op[] {
   const ops: Op[] = [];
   let x = a.length;
   let y = b.length;
   for (let d = dEnd; d >= 0; d -= 1) {
     const v = trace[d];
+    const offset = d;
     const k = x - y;
     const index = offset + k;
     const prevK = k === -d || (k !== d && v[index - 1] < v[index + 1]) ? k + 1 : k - 1;
@@ -145,7 +152,7 @@ function intraLine(left: string, right: string) {
   };
 }
 
-function align(ops: Op[]): DiffRow[] {
+function align(ops: Op[], highlight: boolean): DiffRow[] {
   const rows: DiffRow[] = [];
   let index = 0;
   while (index < ops.length) {
@@ -189,15 +196,15 @@ function align(ops: Op[]): DiffRow[] {
       if (!left || !right) {
         continue;
       }
-      const spans = intraLine(left.value, right.value);
+      const spans = highlight ? intraLine(left.value, right.value) : null;
       rows.push({
         kind: "changed",
         remote: left.value,
         remoteLine: (left.aIndex ?? 0) + 1,
         stash: right.value,
         stashLine: (right.bIndex ?? 0) + 1,
-        remoteSpans: spans.remoteSpans,
-        stashSpans: spans.stashSpans,
+        remoteSpans: spans?.remoteSpans ?? null,
+        stashSpans: spans?.stashSpans ?? null,
       });
     }
     for (let pair = pairs; pair < removed.length; pair += 1) {
@@ -234,6 +241,66 @@ function align(ops: Op[]): DiffRow[] {
   return rows;
 }
 
-export function diffLines(remote: string, stash: string): DiffRow[] {
-  return align(myersDiff(splitLines(remote), splitLines(stash)));
+export function diffLines(remote: string, stash: string, highlight = true): DiffRow[] {
+  return align(myersDiff(splitLines(remote), splitLines(stash)), highlight);
+}
+
+// Hirschberg reconstruction for high edit distances. Each split uses two
+// rows of LCS scores and releases them before processing the child ranges.
+function linearDiff(a: string[], b: string[]): Op[] {
+  const ops: Op[] = [];
+  function scores(i: number, stop: number, j: number, size: number, step: number) {
+    const row = new Uint32Array(size + 1);
+    for (; i !== stop; i += step) {
+      let diagonal = 0;
+      for (let k = 1; k <= size; k++) {
+        const old = row[k];
+        row[k] = a[i] === b[j + (k - 1) * step] ? diagonal + 1 : Math.max(old, row[k - 1]);
+        diagonal = old;
+      }
+    }
+    return row;
+  }
+  function split(lo: number, mid: number, hi: number, left: number, right: number) {
+    const n = right - left;
+    const front = scores(lo, mid, left, n, 1);
+    const back = scores(hi - 1, mid - 1, right - 1, n, -1);
+    let best = 0;
+    for (let k = 1; k <= n; k++) {
+      if (front[k] + back[n - k] > front[best] + back[n - best]) best = k;
+    }
+    return left + best;
+  }
+  function visit(lo: number, hi: number, left: number, right: number) {
+    while (lo < hi && left < right && a[lo] === b[left]) {
+      ops.push({ type: "equal", value: a[lo], aIndex: lo++, bIndex: left++ });
+    }
+    let tail = 0;
+    while (hi > lo && right > left && a[hi - 1] === b[right - 1]) {
+      hi--; right--; tail++;
+    }
+    if (left === right) {
+      for (let i = lo; i < hi; i++) ops.push({ type: "delete", value: a[i], aIndex: i });
+    } else if (hi - lo <= 1) {
+      let match = left;
+      if (lo < hi) while (match < right && b[match] !== a[lo]) match++;
+      else match = right;
+      const found = match < right;
+      if (lo < hi && !found) ops.push({ type: "delete", value: a[lo], aIndex: lo });
+      for (let j = left; j < right; j++) {
+        if (j === match) ops.push({ type: "equal", value: b[j], aIndex: lo, bIndex: j });
+        else ops.push({ type: "insert", value: b[j], bIndex: j });
+      }
+    } else {
+      const mid = Math.floor((lo + hi) / 2);
+      const pivot = split(lo, mid, hi, left, right);
+      visit(lo, mid, left, pivot);
+      visit(mid, hi, pivot, right);
+    }
+    for (let i = 0; i < tail; i++) {
+      ops.push({ type: "equal", value: a[hi + i], aIndex: hi + i, bIndex: right + i });
+    }
+  }
+  visit(0, a.length, 0, b.length);
+  return ops;
 }

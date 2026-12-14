@@ -85,6 +85,43 @@ test("continuous typing cannot starve work and cancelled work stays cancelled", 
   assert.equal(gate.inputBusy(), false);
 });
 
+test("document changes survive input deferral, coalesce overflow and reset on project switches", async () => {
+  let timer, idle, timers = 0;
+  const { documentChanges } = await load("runtime/document-changes", {
+    window: {
+      setTimeout(fn) { timer = fn; return ++timers; },
+      clearTimeout() { timer = undefined; },
+    },
+  }, {
+    "../input-gate": { runWhenIdle(fn) { idle = fn; return () => { idle = undefined; }; } },
+  });
+  const reads = [];
+  const queue = documentChanges(paths => reads.push(paths && [...paths]));
+  queue.append(["first"]);
+  queue.append(["first", "second"]);
+  timer();
+  queue.append(["third"]);
+  assert.equal(timers, 1);
+  idle();
+  assert.deepEqual(reads, [["first", "second", "third"]]);
+  queue.append(Array.from({ length: 2049 }, (_, i) => String(i)));
+  timer();
+  queue.append(["another"]);
+  idle();
+  assert.equal(reads[1], null);
+  queue.append(["stale"]);
+  queue.reset();
+  assert.equal(timer, undefined);
+  queue.append(null);
+  timer();
+  queue.reset();
+  assert.equal(idle, undefined);
+  queue.append(["current"]);
+  timer();
+  idle();
+  assert.deepEqual(reads[2], ["current"]);
+});
+
 test("watch leases survive rapid release/reacquire in order", async () => {
   const calls = [];
   let finishWatch;
@@ -103,15 +140,61 @@ test("watch leases survive rapid release/reacquire in order", async () => {
   const second = watches.acquireProjectWatch("project");
   finishWatch();
   await second.ready;
-  assert.deepEqual(calls, ["watch", "unwatch", "watch"]);
+  assert.deepEqual(calls, ["watch"]);
   const third = watches.acquireProjectWatch("PROJECT");
   await third.ready;
   second.release();
   await Promise.resolve();
-  assert.deepEqual(calls, ["watch", "unwatch", "watch"]);
+  assert.deepEqual(calls, ["watch"]);
   third.release();
   await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(calls, ["watch", "unwatch", "watch", "unwatch"]);
+  assert.deepEqual(calls, ["watch", "unwatch"]);
+});
+
+test("a new watcher waits for native teardown already in progress", async () => {
+  const calls = [];
+  let finish;
+  const watches = await load("project-watch", {}, {
+    "./paths": { projectKey: path => path },
+    "./workbench-client": {
+      watchProject: async () => { calls.push("watch"); },
+      unwatchProject: () => new Promise(resolve => { calls.push("unwatch"); finish = resolve; }),
+    },
+  });
+  const first = watches.acquireProjectWatch("root");
+  await first.ready;
+  first.release();
+  await new Promise(resolve => setImmediate(resolve));
+  const second = watches.acquireProjectWatch("root");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, ["watch", "unwatch"]);
+  finish();
+  await second.ready;
+  assert.deepEqual(calls, ["watch", "unwatch", "watch"]);
+  second.release();
+  await new Promise(resolve => setImmediate(resolve));
+  finish();
+});
+
+test("index workers keep processing after two failures and stop on workspace change", async () => {
+  const { indexWatchedRoots } = await load("project-watch", {}, { "./paths": {}, "./workbench-client": {} });
+  let active = 0, peak = 0;
+  const results = await indexWatchedRoots(["a", "b", "c", "d"], () => true, async root => {
+    peak = Math.max(peak, ++active);
+    await Promise.resolve();
+    active--;
+    if (root < "c") throw new Error(root);
+    return root;
+  });
+  assert.equal(peak, 2);
+  assert.equal(results.errors.length, 2);
+  assert.deepEqual([...results.indexed].sort(), ["c", "d"]);
+  let current = true;
+  const cancelled = await indexWatchedRoots(["a", "b", "c"], () => current, async root => {
+    current = false;
+    return root;
+  });
+  assert.deepEqual([...cancelled.indexed], ["a"]);
 });
 
 test("watch failure can be released and retried", async () => {
@@ -262,7 +345,7 @@ function terminalHarness() {
   let nextFrame = 0;
   const frames = new Map();
   const globals = {
-    window: {},
+    window: { setTimeout: (fn, ms) => setTimeout(fn, ms).unref(), clearTimeout },
     atob: (value) => Buffer.from(value, "base64").toString("binary"),
     TextEncoder,
     Uint8Array,
@@ -301,6 +384,91 @@ function terminalHarness() {
     },
   };
 }
+
+test("terminal startup retries only failed listeners and shares concurrent opens", async () => {
+  for (const failed of ["terminal-data", "terminal-exit"]) {
+    const h = terminalHarness();
+    const api = h.dependencies["@tauri-apps/api/event"];
+    const register = api.listen;
+    const calls = [];
+    api.listen = async (name, callback) => {
+      const first = !calls.includes(name);
+      calls.push(name);
+      if (name === failed && first) throw new Error("bridge unavailable");
+      return register(name, callback);
+    };
+    const output = await load("terminal-output", h.globals, h.dependencies);
+    const first = output.startTerminalOutput();
+    assert.equal(first, output.startTerminalOutput());
+    await assert.rejects(first, /bridge unavailable/);
+    await Promise.all(Array.from({ length: 30 }, () => output.startTerminalOutput()));
+    assert.deepEqual(calls, ["terminal-data", "terminal-exit", failed]);
+    const events = [];
+    output.subscribeTerminalOutput(8, bytes => events.push(Buffer.from(bytes).toString()));
+    output.subscribeTerminalExit(8, code => events.push(code));
+    h.emit("terminal-data", {id: 8, data: Buffer.from("ok").toString("base64")});
+    h.flushOneFrame();
+    h.emit("terminal-exit", {id: 8, code: 0});
+    assert.deepEqual(events, ["ok", 0]);
+  }
+});
+
+test("split terminals share frame capacity and preserve every byte", async () => {
+  const h = terminalHarness();
+  const output = await load("terminal-output", h.globals, h.dependencies);
+  await output.startTerminalOutput();
+  const received = [[], []];
+  for (const id of [1, 2]) {
+    output.subscribeTerminalOutput(id, bytes => received[id - 1].push(Buffer.from(bytes)));
+    h.emit("terminal-data", { id, data: Buffer.alloc(100000, id).toString("base64") });
+  }
+  h.flushOneFrame();
+  assert.deepEqual(received.map(parts => parts[0].length), [32768, 32768]);
+  while (h.flushOneFrame()) {}
+  for (const id of [1, 2]) assert.deepEqual(Buffer.concat(received[id - 1]), Buffer.alloc(100000, id));
+});
+
+test("tiny terminal writes replay in bounded batches after detaching", async () => {
+  const h = terminalHarness();
+  const output = await load("terminal-output", h.globals, h.dependencies);
+  await output.startTerminalOutput();
+  const detach = output.subscribeTerminalOutput(7, () => assert.fail("stale renderer"));
+  const expected = Buffer.from(Array.from({length: 4097}, (_, i) => i % 251));
+  for (const byte of expected) h.emit("terminal-data", {id: 7, data: Buffer.from([byte]).toString("base64")});
+  detach();
+  assert.equal(h.pendingFrames, 0);
+  const parts = [];
+  output.subscribeTerminalOutput(7, bytes => parts.push(Buffer.from(bytes)));
+  h.flushOneFrame();
+  assert.equal(parts[0].length, 512);
+  while (h.flushOneFrame()) {}
+  assert.deepEqual(Buffer.concat(parts), expected);
+});
+
+test("long selections resume at either budget without dropping or reordering output", async () => {
+  for (const [count, size] of [[4096, 1], [16, 32768]]) {
+    const h = terminalHarness();
+    const output = await load("terminal-output", h.globals, h.dependencies);
+    await output.startTerminalOutput();
+    const received = [], expected = [];
+    output.subscribeTerminalOutput(3, bytes => received.push(Buffer.from(bytes)));
+    const emit = bytes => {
+      expected.push(bytes);
+      h.emit("terminal-data", { id: 3, data: bytes.toString("base64") });
+    };
+    emit(Buffer.from("before"));
+    output.holdTerminalOutput(3, true);
+    for (let i = 0; i < count; i++) {
+      if (i < count - 1) assert.equal(h.pendingFrames, 0);
+      emit(Buffer.alloc(size, i % 251));
+    }
+    assert.equal(h.pendingFrames, 1);
+    emit(Buffer.from("after"));
+    output.holdTerminalOutput(3, false);
+    while (h.flushOneFrame()) {}
+    assert.deepEqual(Buffer.concat(received), Buffer.concat(expected));
+  }
+});
 
 test("terminal output budgets large bursts across frames", async () => {
   const harness = terminalHarness();
@@ -512,6 +680,7 @@ test("cachedDocsForProject hydrates clean docs and project switches do not clobb
   assert.equal(stillCached["file.ts"]?.status, "ready");
 });
 
+
 test("layout showTool is a no-op when tool is already open and active outside zen", async () => {
   const sets = [];
   const create = (initializer) => {
@@ -546,4 +715,48 @@ test("layout showTool is a no-op when tool is already open and active outside ze
   assert.equal(useLayout.getState().zen, false);
   useLayout.getState().showTool("explorer");
   assert.equal(useLayout.getState().left.active, "explorer");
+});
+
+test("terminal selection, suspension and replay preserve order and inspect readiness once", async () => {
+  const h = terminalHarness();
+  const output = await load("terminal-output", h.globals, h.dependencies);
+  await output.startTerminalOutput();
+  const emit = text => h.emit("terminal-data", {id: 9, data: Buffer.from(text).toString("base64")});
+  const writes = [], inspected = [];
+  emit("a");
+  output.subscribeTerminalOutput(9, bytes => writes.push(Buffer.from(bytes).toString()), {
+    onInspect: bytes => inspected.push(Buffer.from(bytes).toString()),
+  });
+  emit("b");
+  output.holdTerminalOutput(9, true);
+  emit("c");
+  while (h.flushOneFrame()) {}
+  assert.deepEqual(writes, []);
+  output.setTerminalVisible(9, false);
+  emit("d");
+  output.setTerminalVisible(9, true);
+  emit("e");
+  while (h.flushOneFrame()) {}
+  assert.equal(writes.join(""), "abcde");
+  assert.equal(inspected.join(""), "abcde");
+  output.clearTerminalQueue(9);
+});
+
+test("inactive Monaco cache keeps recently used models and oversized files do not consume the budget", async () => {
+  const app = await documentHarness(async (_, path) => ({
+    text: path === "huge" ? "h".repeat(4000001) : "x", eol: "lf", encoding: "utf8", mtimeMs: 1,
+  }));
+  app.switchProject("alpha");
+  for (let i = 0; i < 40; i++) await app.documents.loadDocument("alpha", String(i));
+  const first = app.documents.documentModel("alpha", "0");
+  const huge = await app.documents.loadDocument("alpha", "huge");
+  assert.equal(huge.isDisposed(), false);
+  app.switchProject("beta");
+  const retained = app.documents.cachedDocsForProject("alpha");
+  assert.equal(Object.keys(retained).length, 32);
+  assert.equal(huge.isDisposed(), true);
+  assert.equal(first.isDisposed(), false);
+  assert.equal(retained["1"], undefined);
+  app.switchProject("alpha");
+  assert.equal(await app.documents.loadDocument("alpha","0"), first);
 });

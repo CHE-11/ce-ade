@@ -33,6 +33,7 @@ export function TextFind() {
   const queryRef = useRef("");
   const caseRef = useRef(false);
   const indexRef = useRef(0);
+  const matchedRows = useRef<number[]>([]);
   const rangesRef = useRef<Range[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
   const lastRoot = useRef<HTMLElement | null>(null);
@@ -46,6 +47,7 @@ export function TextFind() {
     const current = rootRef.current;
     if (!current) return;
     const text = queryRef.current;
+    matchedRows.current = [];
     if (!text) {
       rangesRef.current = [];
       clearMatches();
@@ -57,6 +59,20 @@ export function TextFind() {
     const host = transcriptFindHost(current);
     if (host && text) {
       const rows = host.matchRows(text, caseRef.current);
+      if (host.virtualRows) {
+        matchedRows.current = rows;
+        const next = keepIndex && rows.length ? Math.min(indexRef.current, rows.length - 1) : 0;
+        indexRef.current = next;
+        setCount(rows.length);
+        setIndex(next);
+        if (reveal && rows.length) host.revealRow(rows[next]);
+        const ranges = findRanges(current, text, caseRef.current);
+        rangesRef.current = ranges;
+        const selected = ranges.findIndex(range =>
+          range.startContainer.parentElement?.closest<HTMLElement>("[data-transcript-row]")?.dataset.transcriptRow === String(rows[next]));
+        paintMatches(ranges, selected);
+        return;
+      }
       if (rows.length > 0) host.revealRow(rows[Math.min(indexRef.current, rows.length - 1)] ?? rows[0]);
     }
     const ranges = findRanges(current, text, caseRef.current);
@@ -106,6 +122,12 @@ export function TextFind() {
   const step = useCallback((delta: number) => {
     const current = rootRef.current;
     const host = current ? transcriptFindHost(current) : null;
+    if (host?.virtualRows && matchedRows.current.length) {
+      const length = matchedRows.current.length;
+      indexRef.current = (indexRef.current + delta + length) % length;
+      research(true, true);
+      return;
+    }
     const ranges = rangesRef.current;
     if (ranges.length === 0) {
       research(true, true);
@@ -119,6 +141,14 @@ export function TextFind() {
     if (host && range) revealMatchRow(range);
     if (range) revealRange(range);
   }, [research]);
+
+  // DOM find needs all panel rows until the find bar closes.
+  useEffect(() => {
+    if (!root) return;
+    const notify = () => { root.dispatchEvent(new Event("ce-ade-panel-find")); };
+    notify();
+    return notify;
+  }, [root]);
 
   useEffect(() => {
     if (!root) return;

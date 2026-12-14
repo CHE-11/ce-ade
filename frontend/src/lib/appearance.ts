@@ -171,8 +171,11 @@ export function readAppearance(): Appearance {
 
 function writeAttributes(theme: ThemeId, colorMode: ColorMode) {
   const root = document.documentElement;
+  const mode = resolveMode(colorMode);
+  if (root.dataset.theme === theme && root.dataset.mode === mode) return;
   root.dataset.theme = theme;
-  root.dataset.mode = resolveMode(colorMode);
+  root.dataset.mode = mode;
+  window.dispatchEvent(new Event("ce-ade-palette-change"));
 }
 
 function ensureSystemListener() {
@@ -208,13 +211,17 @@ export function applyUserThemeCss(css: string) {
   const text = css.trim();
   const existing = document.getElementById(USER_THEME_STYLE_ID);
   if (!text) {
-    existing?.remove();
+    if (!existing) return;
+    existing.remove();
+    window.dispatchEvent(new Event("ce-ade-palette-change"));
     return;
   }
+  if (existing instanceof HTMLStyleElement && existing.textContent === text) return;
   const style = existing instanceof HTMLStyleElement ? existing : document.createElement("style");
   style.id = USER_THEME_STYLE_ID;
   style.textContent = text;
   document.head.appendChild(style);
+  window.dispatchEvent(new Event("ce-ade-palette-change"));
 }
 
 export function publishAppearance(theme: string, colorMode: string) {

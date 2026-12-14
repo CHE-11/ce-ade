@@ -1,0 +1,687 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+import vm from "node:vm";
+import ts from "../../../node_modules/typescript/lib/typescript.js";
+
+async function load(file, globals = {}, imports = {}) {
+  const source = await readFile(new URL("../" + file + ".ts", import.meta.url), "utf8");
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  });
+  const exports = {};
+  vm.runInNewContext(outputText, { exports, require: key => imports[key], ...globals });
+  return exports;
+}
+
+async function panelRows(react) {
+  const source = await readFile(new URL("../../components/PanelRows.tsx", import.meta.url), "utf8");
+  const { outputText } = ts.transpileModule(source, {
+    fileName: "PanelRows.tsx",
+    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  });
+  const imports = {
+    react, "react/jsx-runtime": await import("react/jsx-runtime"),
+    "../lib/transcript-layout": await load("transcript-layout"),
+    "../lib/observe-resize": { observeResize: react.observeResize },
+  };
+  const exports = {};
+  vm.runInNewContext(outputText, { exports, require: key => imports[key] });
+  return exports;
+}
+
+test("panel scroll position survives suspension and resets across projects", async () => {
+  let ref;
+  const { usePanelScroll } = await panelRows({
+    useRef: value => ref ??= { current: value }, useCallback: fn => fn,
+  });
+  const target = new EventTarget();
+  const detach = usePanelScroll("one")(target);
+  target.scrollTop = 1234;
+  target.dispatchEvent(new Event("scroll"));
+  detach();
+  target.scrollTop = 0;
+  target.dispatchEvent(new Event("scroll"));
+  const resume = usePanelScroll("one")(target);
+  assert.equal(target.scrollTop, 1234);
+  resume();
+  const close = usePanelScroll("two")(target);
+  assert.equal(target.scrollTop, 0);
+  close();
+});
+
+test("history and compound task windows reserve the full scroll height", async () => {
+  const react = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { PanelRows: Rows } = await panelRows(react);
+  const render = (count, units) => renderToStaticMarkup(react.createElement(Rows, {
+    items: Array.from({ length: count }, (_, i) => i), height: "22px", units,
+    children: i => react.createElement("button", { key: i }, i),
+  }));
+  const history = render(10000);
+  assert.equal(history.match(/<button>/g).length, 42);
+  assert.match(history, /calc\(9958 \* 22px\)/);
+  const tasks = render(10000, () => 2);
+  assert.equal(tasks.match(/<button>/g).length, 26);
+  assert.match(tasks, /calc\(19948 \* 22px\)/);
+  assert.equal(render(80).match(/<button>/g).length, 80);
+});
+
+test("a distant rename or drag target stays mounted without expanding the intervening rows", async () => {
+  const react = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { PanelRows } = await panelRows(react);
+  const items = Array.from({ length: 10000 }, (_, i) => i);
+  const render = pinned => renderToStaticMarkup(react.createElement(PanelRows, {
+    items, pinned, height: "var(--projects-row-height)",
+    children: i => react.createElement("button", { key: i }, i),
+  }));
+  const html = render(9000);
+  assert.equal(html.match(/<button>/g).length, 43);
+  assert.ok(html.includes("<button>9000</button>"));
+  assert.ok(!html.includes("<button>8999</button>"));
+  assert.ok(html.includes("calc(8958 * var(--projects-row-height))"));
+  assert.ok(html.includes("calc(999 * var(--projects-row-height))"));
+  assert.equal(render(7).match(/<button>/g).length, 42);
+  assert.equal(render(10000).match(/<button>/g).length, 42);
+});
+
+test("panel scroll, resize and DOM find restore rows and release observers", async () => {
+  let finding = false, view, effect, observed = 0, offset = 0;
+  const listeners = new Map();
+  const scroller = {
+    scrollTop: 0, clientHeight: 220,
+    getBoundingClientRect: () => ({ top: 0 }),
+    addEventListener: (name, fn) => listeners.set(name, fn),
+    removeEventListener: name => listeners.delete(name),
+    querySelector: () => finding,
+  };
+  const section = { closest: () => scroller, getBoundingClientRect: () => ({ top: offset - scroller.scrollTop }) };
+  const refs = [section, { getBoundingClientRect: () => ({ height: 22 }) }];
+  let cursor = 0, findOpen = false;
+  const { PanelRows: Rows } = await panelRows({
+    useRef: () => ({ current: refs[cursor++ % 2] }),
+    useMemo: fn => fn(),
+    useLayoutEffect: fn => { effect = fn; },
+    useState: initial => typeof initial === "boolean" ? [findOpen, flag => { findOpen = flag; }]
+      : [view ?? initial, update => { view = update(view ?? initial); }],
+    observeResize: (_, fn) => { observed++; listeners.set("resize", fn); return () => { observed--; listeners.delete("resize"); }; },
+  });
+  const element = Rows({ items: Array.from({ length: 1000 }, (_, i) => i), children: i => i, height: "22px" });
+  const render = () => element.type(element.props).props.children[2];
+  render();
+  const dispose = effect();
+  scroller.scrollTop = 11000;
+  listeners.get("scroll")();
+  assert.ok(render().includes(500));
+  assert.ok(!render().includes(0));
+  const pinned = element.type({ ...element.props, pinned: 0 }).props.children[2];
+  assert.equal(pinned[0], 0);
+  assert.equal(pinned[1].props.style.height, "calc(489 * 22px)");
+  assert.ok(pinned.includes(500));
+  finding = true;
+  listeners.get("ce-ade-panel-find")();
+  assert.equal(render().length, 1000);
+  finding = false;
+  listeners.get("ce-ade-panel-find")();
+  offset = 12000;
+  listeners.get("resize")();
+  assert.equal(render().length, 0);
+  dispose();
+  assert.equal(observed, 0);
+  assert.equal(listeners.size, 0);
+});
+
+test("compact React search results mount only the initial window of matching lines", async () => {
+  const react = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const source = await readFile(new URL("../../components/Search/SearchPanel.tsx", import.meta.url), "utf8");
+  const { outputText } = ts.transpileModule(source + "\nexport { SearchResults };", {
+    fileName: "SearchPanel.tsx",
+    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  });
+  const imports = {
+    react, "react/jsx-runtime": await import("react/jsx-runtime"),
+    "lucide-react": await import("lucide-react"),
+    "../../lib/search-window": await load("search-window"),
+    "../../lib/tree": { domId: (prefix, key) => prefix + "-" + key },
+    "../../lib/paths": { dirName: () => "", fileName: name => name },
+    "../../lib/cn": { cn: () => "" }, "../Editor/FileIcon": { FileIcon: () => null },
+  };
+  const exports = {};
+  vm.runInNewContext(outputText, { exports, require: key => imports[key] });
+  const hits = Array.from({ length: 10000 }, (_, i) => ({ line: i + 1, column: 1, preview: "test", ranges: [[0, 4]] }));
+  const file = { key: "file", path: "file", hits };
+  const sections = [{ project: "", name: "", nodes: [{ kind: "file", file }] }];
+  const render = collapsed => renderToStaticMarkup(react.createElement(exports.SearchResults, { sections, collapsed }));
+  const html = render({});
+  assert.equal(html.match(/aria-level="2"/g)?.length, 37);
+  assert.ok(html.includes('title="file:37:1"'));
+  assert.ok(!html.includes('title="file:38:1"'));
+  assert.ok(!render({ file: true }).includes('aria-level="2"'));
+});
+
+test("compact search keeps a bounded range even within one large file", async () => {
+  const { searchIndex, searchWindow } = await load("search-window");
+  const file = { kind: "file", file: { key: "large", hits: new Array(100000) } };
+  const folder = { kind: "folder", key: "src", children: [file] };
+  const sections = [{ name: "project", nodes: [folder] }];
+  const index = searchIndex(sections, {});
+  assert.equal(index.count, 100003);
+  assert.equal(index.blocks.length, 3);
+  for (const row of [14, 22, 32.5]) {
+    const view = searchWindow(index, row * 50000, row * 20, row);
+    assert.equal(view.start, 49990);
+    assert.equal(view.end, 50030);
+    assert.equal(view.blocks.length, 1);
+    assert.equal(view.blocks[0].node, file);
+  }
+  assert.equal(searchWindow(index, 5000, 440, 0).end, index.count);
+  assert.equal(searchIndex(sections, { src: true }).count, 2);
+  assert.equal(searchIndex(sections, { large: true }).count, 3);
+});
+
+test("compact search matches linear slicing across files and clamps stale scroll", async () => {
+  const { searchIndex, searchWindow } = await load("search-window");
+  const nodes = Array.from({ length: 1000 }, (_, i) =>
+    ({ kind: "file", file: { key: String(i), hits: new Array(i % 7) } }));
+  const index = searchIndex([{ name: "", nodes }], { 10: true });
+  for (const top of [0, 5, 1000, 55555, 2000000]) {
+    const view = searchWindow(index, top, 440, 22);
+    assert.ok(view.end - view.start <= 41);
+    assert.ok(view.end - view.start >= 20);
+    assert.deepEqual(view.blocks, index.blocks.filter(b => b.start < view.end && b.end > view.start));
+  }
+});
+
+test("stall reports correlate late samples and ignore unrelated slow frames", async () => {
+  const { stallReport } = await load("performance/benchmarks");
+  const frame = at => ({ kind: "frame", at, ms: 60 });
+  const samples = [frame(100), frame(5100), frame(6200), frame(10300)];
+  for (const at of [10320, 90, 5100]) samples.push({ kind: "agent.batch", at, ms: 25 });
+  samples.push({ kind: "before", at: 80, ms: 20 }, { kind: "after", at: 160, ms: 5 });
+  const report = stallReport(samples);
+  assert.deepEqual({ ...report.recurring }, { frame: 3, "agent.batch": 3 });
+  assert.deepEqual([...report.stalls[0].operations], ["agent.batch"]);
+  assert.equal(report.stalls[2].operations.length, 0);
+  assert.equal(stallReport(samples, 50, 5000, 10).recurring.frame, undefined);
+  assert.equal(stallReport(Array.from({ length: 150 }, (_, i) => frame(i * 100))).stalls.length, 120);
+  assert.throws(() => stallReport(samples, 0));
+});
+
+test("Monaco style updates cannot feed back into theme registration", async () => {
+  let calls = 0, color = "", frame;
+  const events = new Map();
+  const theme = await load("monaco/theme", {
+    document: { documentElement: { dataset: {} }, createElement: () => ({
+      getContext: () => ({ clearRect() {}, fillRect() {}, getImageData: () => ({ data: [12, 34, 56] }) }),
+    }) },
+    getComputedStyle: () => ({ getPropertyValue: () => color }),
+    window: {
+      addEventListener: (key, fn) => events.set(key, fn),
+      removeEventListener: key => events.delete(key),
+    },
+    requestAnimationFrame: fn => { frame = fn; return 1; },
+    cancelAnimationFrame() {},
+  }, { "monaco-editor": { editor: { defineTheme() { calls++; }, setTheme() {} } } });
+  theme.applyMonacoTheme();
+  const dispose = theme.watchMonacoTheme();
+  frame();
+  for (let i = 0; i < 50; i++) {
+    events.get("ce-ade-palette-change")();
+    frame();
+  }
+  assert.equal(calls, 1);
+  color = "#0c2238";
+  events.get("ce-ade-palette-change")();
+  frame();
+  assert.equal(calls, 2);
+  dispose();
+  assert.equal(events.size, 0);
+});
+
+test("active turn indexing preserves finished rows and handles replacement and truncation", async () => {
+  const { indexTranscript, groupTranscript, findTranscriptMatches, transcriptWindow } = await load("agent-transcript-rows");
+  const history = Array.from({ length: 600 }, (_, i) => [
+    { id: "q" + i, turnId: String(i), kind: "user", text: "question" },
+    { id: "a" + i, turnId: String(i), kind: "message", text: "reply " + i },
+    { id: "r" + i, turnId: String(i), kind: "result", result: {}, prompt: "" },
+  ]).flat();
+  let first = indexTranscript(history);
+  let live = [...history, { kind: "user", turnId: "live", id: "live", text: "hello" }];
+  for (const items of [live, [...live, { kind: "message", id: "m", turnId: "live", text: "stream" }],
+    history.slice(3), history.slice(0, 30), []]) {
+    const next = indexTranscript(items, first);
+    assert.deepEqual(next.rows, groupTranscript(items));
+    if (items === live) assert.equal(first.rows[0], next.rows[0]);
+    first = next;
+  }
+  const rows = groupTranscript(history);
+  const matches = findTranscriptMatches(history, rows, "reply 599", false);
+  assert.equal(matches[0], rows.length - 1);
+  const range = transcriptWindow(rows.map(() => 100), matches[0] * 100, 600);
+  assert.ok(range.start <= matches[0] && range.end > matches[0]);
+  assert.ok(range.end - range.start < 20);
+});
+
+test("overdue idle work shares one timer and yields between callbacks", async () => {
+  let now = 1000, tick;
+  let count = 0;
+  const events = {};
+  const gate = await load("input-gate", {
+    performance: { now: () => now },
+    window: {
+      addEventListener: (key, fn) => { events[key] = fn; },
+      setInterval: fn => { assert.equal(tick, undefined); tick = fn; return 1; },
+      clearInterval: () => { tick = undefined; },
+    },
+  });
+  gate.installInputGate();
+  for (let i = 0; i < 3; i++) gate.runWhenIdle(() => { count++; now += 3; });
+  now += 1200;
+  events.input();
+  tick();
+  assert.equal(count, 1);
+  now += 200;
+  tick();
+  assert.equal(count, 2);
+  tick();
+  assert.equal(count, 3);
+  assert.equal(tick, undefined);
+});
+
+test("reconciliation does not overlap and removes all wakeups on disposal", async () => {
+  let now = 0, wake, finish, visibility;
+  const idle = new Set();
+  const document = {
+    hidden: false,
+    addEventListener: (_, fn) => { visibility = fn; },
+    removeEventListener: () => { visibility = undefined; },
+  };
+  const jobs = await load("runtime/background-jobs", {
+    performance: { now: () => now }, document,
+    window: {
+      addEventListener() {}, removeEventListener() {},
+      setTimeout: fn => { wake = fn; return 1; },
+      clearTimeout: () => { wake = undefined; },
+    },
+  }, {
+    "../performance/profiler": { profiling: false },
+    "../input-gate": { runWhenIdle(fn) { idle.add(fn); return () => idle.delete(fn); } },
+  });
+  const stop = jobs.reconcile(() => new Promise(resolve => { finish = resolve; }), 100);
+  now = 150;
+  wake();
+  assert.equal(wake, undefined);
+  assert.equal(idle.size, 1);
+  for (const task of idle) task();
+  idle.clear();
+  await Promise.resolve();
+  now = 500;
+  visibility({ type: "visibilitychange" });
+  assert.equal(wake, undefined);
+  finish();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(typeof wake, "function");
+  now = 800;
+  wake();
+  stop();
+  assert.equal(idle.size, 0);
+  assert.equal(wake, undefined);
+  assert.equal(visibility, undefined);
+});
+
+test("resume coalesces focus and visibility and starts only one check per idle turn", async () => {
+  let wake, idle, now = 0;
+  const events = {};
+  const listeners = {
+    addEventListener(key, fn) { events[key] = fn; },
+    removeEventListener(key) { delete events[key]; },
+  };
+  const document = { ...listeners, hidden: false };
+  const jobs = await load("runtime/background-jobs", {
+    performance: { now: () => now }, document,
+    window: {
+      ...listeners,
+      setTimeout(fn) { wake = fn; return 1; },
+      clearTimeout() { wake = undefined; },
+    },
+  }, {
+    "../performance/profiler": { profiling: false },
+    "../input-gate": { runWhenIdle(fn) {
+      assert.equal(idle, undefined);
+      idle = fn;
+      return () => { idle = undefined; };
+    } },
+  });
+  const calls = [];
+  const stopA = jobs.reconcile(() => calls.push("A"), 100, "focus");
+  const stopB = jobs.reconcile(() => calls.push("B"), 100, "visible");
+  const stopC = jobs.reconcile(() => calls.push("C"), 100);
+  const emit = type => events[type]({ type });
+  const dispatch = () => {
+    const fn = idle;
+    idle = undefined;
+    fn();
+  };
+  emit("focus");
+  wake();
+  document.hidden = true;
+  emit("visibilitychange");
+  assert.equal(idle, undefined);
+  assert.equal(wake, undefined);
+  now = 500;
+  document.hidden = false;
+  emit("visibilitychange");
+  emit("focus");
+  wake();
+  emit("focus");
+  dispatch();
+  assert.deepEqual(calls, ["A"]);
+  await Promise.resolve();
+  wake();
+  stopB();
+  dispatch();
+  assert.deepEqual(calls, ["A", "C"]);
+  stopA();
+  stopC();
+  await Promise.resolve();
+  assert.deepEqual(events, {});
+  assert.equal(wake, undefined);
+});
+
+test("IPC profiling preserves native results and errors and records only command names", async () => {
+  const samples = [];
+  const error = new Error("private error");
+  const payload = { path: "private path" };
+  const invoke = async (command, args) => {
+    assert.equal(args, payload);
+    if (command === "fail") throw error;
+    return args;
+  };
+  const deps = {
+    "@tauri-apps/api/core": { invoke },
+    "./profiler": { profiling: false, sample: (...args) => samples.push(args) },
+  };
+  assert.equal((await load("performance/ipc", {}, deps)).invoke, invoke);
+  deps["./profiler"].profiling = true;
+  const ipc = await load("performance/ipc", { performance: { now: () => 42 } }, deps);
+  assert.equal(await ipc.invoke("read", payload), payload);
+  await assert.rejects(ipc.invoke("fail", payload), caught => caught === error);
+  assert.deepEqual(samples, [["ipc.read", 42], ["ipc.fail", 42]]);
+});
+
+test("view counts release once and disappear after the last unmount", async () => {
+  const { acquire, resourceSnapshot } = await load("performance/resource-tracker", {}, {
+    react: {}, "./profiler": { profiling: true },
+  });
+  const first = acquire("agent.mounted");
+  const second = acquire("agent.mounted");
+  assert.equal(resourceSnapshot()["agent.mounted"], 2);
+  first();
+  first();
+  assert.equal(resourceSnapshot()["agent.mounted"], 1);
+  second();
+  assert.equal(Object.keys(resourceSnapshot()).length, 0);
+});
+
+test("profile summaries account for display rate and bound retained samples", async () => {
+  const benchmarks = await load("performance/benchmarks");
+  const { sample, profileSnapshot } = await load("performance/profiler", {
+    window: {}, localStorage: { getItem: () => "1" },
+  }, { "./benchmarks": benchmarks });
+  for (let i = 0; i < 17000; i++) sample("frame", i, 1000 / 60);
+  const snapshot = profileSnapshot();
+  assert.equal(snapshot.length, 16384);
+  assert.equal(snapshot[0].at, 616);
+  assert.equal(benchmarks.summarize(snapshot, 60).missedFrames, 0);
+  assert.equal(benchmarks.summarize(snapshot, 120).missedFrames, 16384);
+  const events = Array.from({length: 100}, (_, i) => ({ kind: "input.afterFrame", at: i, ms: 100 - i }));
+  const result = benchmarks.summarize([...events, { kind: "longtask.self", at: 100, ms: 51 }], 144);
+  assert.equal(result.longTasks, 1);
+  assert.equal(result.timings["input.afterFrame"].p95, 95);
+  assert.equal(result.timings["input.afterFrame"].p99, 99);
+  assert.throws(() => benchmarks.summarize(events, 0));
+});
+
+test("one resize observer batches targets, respects disposal and releases the last frame", async () => {
+  let notify, frame, disconnected = 0, created = 0;
+  const targets = new Set();
+  const { observeResize } = await load("observe-resize", {
+    ResizeObserver: class {
+      constructor(fn) { notify = fn; created++; }
+      observe(el) { targets.add(el); }
+      unobserve(el) { targets.delete(el); }
+      disconnect() { disconnected++; }
+    },
+    requestAnimationFrame(fn) { assert.equal(frame, undefined); frame = fn; return 1; },
+    cancelAnimationFrame() { frame = undefined; },
+  });
+  const a = {}, b = {}, calls = [];
+  const stopA = observeResize(a, () => calls.push("a"));
+  const stopB = observeResize(b, () => calls.push("b"));
+  const stopOther = observeResize(a, () => calls.push("other"));
+  notify([{target:a}, {target:b}]);
+  notify([{target:b}]);
+  stopOther();
+  assert.equal(targets.size, 2);
+  const run = frame;
+  frame = undefined;
+  run();
+  assert.deepEqual(calls, ["a", "b"]);
+  notify([{target:a}]);
+  stopA();
+  stopA();
+  stopB();
+  assert.equal(frame, undefined);
+  assert.equal(created, 1);
+  assert.equal(targets.size, 0);
+  assert.equal(disconnected, 1);
+});
+
+test("browser layout serializes native calls, skips duplicates and closes only after release", async () => {
+  const calls = [];
+  let finish;
+  const client = await load("browser-client", {queueMicrotask}, {
+    "./performance/ipc": {invoke: async (op, args) => {
+      calls.push([op, args.visible]);
+      if (op === "browser_layout" && args.visible) await new Promise(resolve => { finish = resolve; });
+    }},
+  });
+  const bounds = { x: 0, y: 0, width: 400, height: 200 };
+  client.retainBrowser("a");
+  await client.browserOpen("a", "https://example.org", bounds);
+  await client.browserLayout("a", bounds, true);
+  const first = client.browserLayout("a", {...bounds, x:1}, true);
+  await Promise.resolve();
+  client.browserLayout("a", {...bounds, x:2}, true);
+  client.browserLayout("a", bounds, false);
+  assert.equal(calls.length, 2);
+  finish();
+  await first;
+  client.releaseBrowser("a");
+  client.retainBrowser("a");
+  await client.browserOpen("a", "https://example.org", bounds);
+  assert.deepEqual(calls, [["browser_open", undefined], ["browser_layout", true], ["browser_layout", false]]);
+  client.releaseBrowser("a");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.at(-1)[0], "browser_close");
+});
+
+test("split task panels share one fallback and ignore changes after final disposal", async () => {
+  let check, stopped = 0, loads = 0, reads = 0, time = 1;
+  const {watchTaskConfig, taskConfigChanged} = await load("runtime/task-config", {
+    document: {hidden:false},
+  }, {
+    "../paths": { projectKey: key => key.toLowerCase() },
+    "../workbench-client": {statPath: async () => { reads++; return {exists:true,mtimeMs:time}; }},
+    "./background-jobs": {reconcile: fn => { assert.equal(check, undefined); check = fn; return () => stopped++; }},
+  });
+  assert.ok(taskConfigChanged([".ce-ade\\tasks.yml"]));
+  assert.ok(taskConfigChanged([".CE-ADE/mcp.json"]));
+  assert.equal(taskConfigChanged(["src/tasks.yml"]), false);
+  const reload = async () => {loads++;};
+  const stopA = watchTaskConfig("Project",reload,() => assert.fail());
+  const stopB = watchTaskConfig("project",reload,() => assert.fail());
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads,4);
+  await check();
+  assert.equal(loads,1);
+  stopA();
+  time++;
+  await check();
+  assert.equal(loads,2);
+  time++;
+  const inFlight = check();
+  stopB();
+  await inFlight;
+  assert.equal(stopped,1);
+  assert.equal(loads,2);
+});
+
+test("diff pool cancels stale jobs, recovers from worker errors and expires idle workers", async () => {
+  const workers = [], timers = new Set(), results = [];
+  class FakeWorker {
+    constructor() { workers.push(this); }
+    postMessage(request) { this.request = request; }
+    terminate() { this.stopped = true; }
+  }
+  const {requestDiff} = await load("diff-jobs", {
+    window: {
+      setTimeout(fn) { timers.add(fn); return fn; },
+      clearTimeout(fn) { timers.delete(fn); },
+    },
+  }, {
+    "../workers/diff.worker?worker": {__esModule:true, default:FakeWorker},
+    "./performance/profiler": {profiling:false},
+  });
+  const submit = x => requestDiff("card", x, "", result => results.push(result), () => results.push("failure"));
+  const cancel = submit("obsolete");
+  submit("active");
+  const queued = submit("unmounted");
+  submit("next");
+  assert.equal(workers.length,2);
+  queued();
+  const late = workers[0].onmessage;
+  cancel();
+  late({data:"stale"});
+  assert.equal(workers[0].stopped,true);
+  assert.equal(workers[2].request.left,"next");
+  workers[1].onerror();
+  workers[2].onmessage({data:"correct"});
+  assert.deepEqual(results,["failure","correct"]);
+  for (const fn of timers) fn();
+  assert.ok(workers.every(worker => worker.stopped));
+});
+
+test("project refreshes collapse concurrent requests and retain one trailing change", async () => {
+  const { coalesceRefresh } = await load("runtime/task-config");
+  const refresh = coalesceRefresh();
+  let reads = 0, release;
+  const read = async () => {
+    reads++;
+    if (reads === 1) await new Promise(resolve => { release = resolve; });
+  };
+  const first = refresh("a",read);
+  assert.equal(refresh("a",read),first);
+  await Promise.resolve();
+  for (let i=0;i<100;i++) assert.equal(refresh("a",read),first);
+  await refresh("b",async () => {});
+  assert.equal(reads,1);
+  release();
+  await first;
+  assert.equal(reads,2);
+  await assert.rejects(refresh("a",async () => { throw new Error("failed"); }));
+  await refresh("a",read);
+  assert.equal(reads,3);
+});
+
+test("search batches preserve untouched files, count matches and discard stale work", async () => {
+  let frame;
+  const {searchResults} = await load("search-results", {
+    requestAnimationFrame(fn) { assert.equal(frame, undefined); frame = fn; return 1; },
+    cancelAnimationFrame() { frame = undefined; },
+  });
+  const snapshots = [];
+  const stream = searchResults(files => snapshots.push(files));
+  const hit = {path:"a", ranges:[[0,1],[3,4]]};
+  stream.append([hit, {...hit,path:"b"}],"project");
+  stream.append([hit],"project");
+  frame();
+  assert.equal(snapshots[0][0].matches,4);
+  stream.append([{...hit,ranges:[]}],"project");
+  stream.flush();
+  assert.equal(snapshots[1][0].matches,5);
+  assert.equal(snapshots[0][0].hits.length,2);
+  assert.equal(snapshots[1][1],snapshots[0][1]);
+  stream.append([hit],"project");
+  stream.reset();
+  assert.equal(frame,undefined);
+  stream.append([{...hit,project:"A"},{...hit,project:"B"}],null);
+  frame();
+  assert.equal(snapshots[2].length,2);
+  assert.equal(snapshots[2][0].matches,2);
+});
+
+test("completed Markdown cache reuses GFM parsing within its source and entry limits", async () => {
+  const {remarkCompleted} = await load("agent/markdown-cache");
+  const parser = { parser: source => ({source}) };
+  remarkCompleted.call(parser);
+  const first = parser.parser("first");
+  assert.equal(parser.parser("first"), first);
+  for (let i=0;i<128;i++) parser.parser(String(i));
+  assert.notEqual(parser.parser("first"), first);
+  const big = "x".repeat(65537);
+  assert.notEqual(parser.parser(big), parser.parser(big));
+  const second = parser.parser("second");
+  for (let i=0;i<5;i++) parser.parser(String(i).repeat(60000));
+  assert.notEqual(parser.parser("second"),second);
+});
+
+test("LSP sends the negotiated payload, orders edits before requests, and releases timers", async () => {
+  for (const sync of [2, {change:1,save:{includeText:true}}, {change:2,openClose:false}]) {
+    const events = [], timers = new Set();
+    let edit, reads = 0, disposed = 0, version = 1;
+    const record = kind => async (...args) => { events.push([kind,...args]); };
+    const listen = async () => () => {};
+    const {LspClient} = await load("lsp/client", {
+      window: { setTimeout(fn) {timers.add(fn);return fn;}, clearTimeout(fn) {timers.delete(fn);} },
+    }, {
+      "../workbench-client": {
+        onLspDiagnostics:listen,onLspProgress:listen,onLspApplyEdit:listen,
+        lspDocumentOpen:record("open"),lspDocumentChange:record("change"),
+        lspDocumentSave:record("save"),lspRequest:record("request"),
+      },
+      "./convert":{toLspRange:range=>range,lspLanguageId:()=>"ts"},
+    });
+    const model = {
+      uri:"file",getVersionId:()=>version,getValue(){reads++;return "text"+version;},
+      onDidChangeContent(fn){edit=fn;return {dispose(){disposed++;}};},
+    };
+    const client = new LspClient("key","project",{label:"test"},{id:1},{log:assert.fail});
+    client.capabilities = {textDocumentSync:sync};
+    client.open(model);
+    for (const text of ["a","b"]) {
+      version++;
+      edit({changes:[{text,range:{},rangeLength:0}]});
+    }
+    await client.request("hover",{}, {onCancellationRequested:()=>({dispose(){disposed++;}})});
+    assert.equal(events[0].at(-1),"text1");
+    assert.equal(events.at(-1)[0],"request");
+    if (sync === 2) {
+      assert.equal(events[1][4],"");
+      assert.equal(events[1][5].map(c=>c.text).join(""),"ab");
+      assert.equal(reads,1);
+    } else if (sync.change === 1) {
+      assert.equal(events[1][4],"text3");
+      assert.equal(events[1][5].length,0);
+    } else assert.equal(events.length,2);
+    client.saved(model);
+    await assert.rejects(client.request("hover",{}, {isCancellationRequested:true}), error=>error.quiet);
+    assert.equal(events.at(-1).at(-1), sync.change === 1 ? "text3" : "");
+    edit({changes:[{text:"c"}]});
+    client.lost();
+    assert.equal(timers.size,0);
+    assert.equal(disposed,2);
+  }
+});

@@ -1,5 +1,5 @@
 import { Columns2, FileText, GitCompare, Rows2 } from "lucide-react";
-import { memo, useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { AgentChat } from "../Agent/AgentChat";
 import { DocsPanel } from "../Docs/DocsPanel";
@@ -15,16 +15,12 @@ import { isPdfPath } from "../../lib/paths";
 import { loadDocument } from "../../lib/monaco/documents";
 import {
   useEditor,
-  type AgentEditorTab,
+  useDocumentSlice,
   type BrowserEditorTab,
-  type DocsEditorTab,
   type Group,
-  type SettingsEditorTab,
-  type ShortcutsEditorTab,
   type SplitNode,
   type Tab,
   type TerminalEditorTab,
-  type ViewEditorTab,
 } from "../../lib/stores/editor";
 import { useSettings } from "../../lib/stores/settings";
 import { domId } from "../../lib/tree";
@@ -123,8 +119,6 @@ function TabDragGhost() {
   );
 }
 
-const KEPT_AGENTS = 3;
-
 const EditorGroup = memo(function EditorGroup({
   group,
   focused,
@@ -152,11 +146,26 @@ const EditorGroup = memo(function EditorGroup({
     finishInteraction("tab");
   }, [group.active]);
   const diffPdfPath = tab?.kind === "diff" && isPdfPath(tab.path) && tab.status !== "deleted" ? diffDocumentPath(tab, project) : null;
-  const diffPdfMtime = useEditor((state) => (diffPdfPath ? (state.docs[diffPdfPath]?.mtimeMs ?? 0) : 0));
-  const doc = useEditor((state) => (tab?.kind === "file" ? state.docs[tab.path] : undefined));
-  const groupTabs = useEditor(
-    useShallow((state) => group.tabs.map((id) => state.tabs[id]).filter((item): item is Tab => Boolean(item))),
-  );
+  const diffPdfMtime = useDocumentSlice(diffPdfPath ?? null, doc => doc?.mtimeMs ?? 0);
+  const doc = useDocumentSlice(tab?.kind === "file" ? tab.path : null, doc => doc);
+  // Document edits leave the tab map intact. Avoid walking every open
+  // tab or allocating a new selection on those store notifications.
+  const selectHosts = useMemo(() => {
+    let previous: Record<string, Tab> | undefined;
+    let hosts: (BrowserEditorTab | TerminalEditorTab)[] = [];
+    return (state: { tabs: Record<string, Tab> }) => {
+      if (previous !== state.tabs) {
+        previous = state.tabs;
+        hosts = [];
+        for (const id of group.tabs) {
+          const item = state.tabs[id];
+          if (item?.kind === "browser" || item?.kind === "terminal") hosts.push(item);
+        }
+      }
+      return hosts;
+    };
+  }, [group.tabs]);
+  const hosts = useEditor(useShallow(selectHosts));
   const activeFile = tab?.kind === "file" ? tab : null;
   const activeFileStatus = doc?.status ?? "";
   const activeFileReady = activeFile !== null && activeFileStatus === "ready";
@@ -173,36 +182,12 @@ const EditorGroup = memo(function EditorGroup({
     void loadDocument(project, diffPdfPath);
   }, [project, diffPdfPath]);
 
-  const keptAgents = useRef<string[]>([]);
-  const prevProjectRef = useRef(project);
-  if (prevProjectRef.current !== project) {
-    prevProjectRef.current = project;
-    keptAgents.current = [];
-  } else {
-    const validIds = new Set(group.tabs);
-    keptAgents.current = keptAgents.current.filter((id) => validIds.has(id));
-  }
-  if (tab?.kind === "agent") {
-    keptAgents.current = [tab.id, ...keptAgents.current.filter((id) => id !== tab.id)].slice(0, KEPT_AGENTS);
-  }
-
-  let settingsTab: SettingsEditorTab | null = null;
-  let docsTab: DocsEditorTab | null = null;
-  let shortcutsTab: ShortcutsEditorTab | null = null;
-  const browserTabs: BrowserEditorTab[] = [];
-  const terminalTabs: TerminalEditorTab[] = [];
-  const viewTabs: ViewEditorTab[] = [];
-  const agentTabs: AgentEditorTab[] = [];
-  for (const item of groupTabs) {
-    if (!settingsTab && item.kind === "settings") settingsTab = item;
-    if (!docsTab && item.kind === "docs") docsTab = item;
-    if (!shortcutsTab && item.kind === "shortcuts") shortcutsTab = item;
-    if (item.kind === "browser") browserTabs.push(item);
-    if (item.kind === "terminal") terminalTabs.push(item);
-    if (item.kind === "view") viewTabs.push(item);
-    if (item.kind === "agent") agentTabs.push(item);
-  }
-  const mountedAgents = agentTabs.filter((item) => item.id === tab?.id || keptAgents.current.includes(item.id));
+  const settingsTab = tab?.kind === "settings" ? tab : null;
+  const docsTab = tab?.kind === "docs" ? tab : null;
+  const shortcutsTab = tab?.kind === "shortcuts" ? tab : null;
+  const browserTabs = hosts.filter((item): item is BrowserEditorTab => item.kind === "browser");
+  const terminalTabs = hosts.filter((item): item is TerminalEditorTab => item.kind === "terminal");
+  const agentTab = tab?.kind === "agent" ? tab : null;
 
   let body: ReactNode = null;
   if (!tab) {
@@ -281,7 +266,7 @@ const EditorGroup = memo(function EditorGroup({
       <EditorTabs group={group} focused={focused} project={project} onReveal={onReveal} />
       <div id={`editor-group-body-${group.id}`} data-editor-body={group.id} className="relative flex min-h-0 flex-1 flex-col">
         {settingsTab ? (
-          <div id={`settings-tab-host-${group.id}`} className={tab?.id === settingsTab.id ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
+          <div id={`settings-tab-host-${group.id}`} className="flex min-h-0 min-w-0 flex-1 flex-col">
             <SettingsPanel
               initialTab={settingsTab.section}
               selectedPrompt={workspace.selectedPrompt}
@@ -297,24 +282,23 @@ const EditorGroup = memo(function EditorGroup({
           </div>
         ) : null}
         {docsTab ? (
-          <div id={`docs-tab-host-${group.id}`} className={tab?.id === docsTab.id ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
+          <div id={`docs-tab-host-${group.id}`} className="flex min-h-0 min-w-0 flex-1 flex-col">
             <DocsPanel initialTab={docsTab.section} />
           </div>
         ) : null}
         {shortcutsTab ? (
-          <div id={`shortcuts-tab-host-${group.id}`} className={tab?.id === shortcutsTab.id ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
-            <ShortcutsPanel active={tab?.id === shortcutsTab.id} />
+          <div id={`shortcuts-tab-host-${group.id}`} className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <ShortcutsPanel active />
           </div>
         ) : null}
         {browserTabs.map((item) => (
-          <div id={`browser-tab-host-${item.key}`} key={item.key} className={tab?.id === item.id ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
-            <BrowserTab tab={item} active={tab?.id === item.id} />
-          </div>
+          <BrowserTab key={item.key} tab={item} active={tab?.id === item.id} />
         ))}
         {terminalTabs.map((item) => (
           <div id={`terminal-tab-host-${item.key}`} key={item.key} className={tab?.id === item.id ? "flex min-h-0 min-w-0 flex-1 flex-col bg-chrome" : "hidden"}>
             <TerminalView
               terminalKey={item.key}
+              editorTabId={item.id}
               cwd={item.cwd}
               shell={item.program || null}
               visible={tab?.id === item.id}
@@ -326,23 +310,23 @@ const EditorGroup = memo(function EditorGroup({
             />
           </div>
         ))}
-        {viewTabs.map((item) => (
-          <div id={domId("editor-view-host", item.id)} key={item.id} className={tab?.id === item.id ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
+        {tab?.kind === "view" ? (
+          <div id={domId("editor-view-host", tab.id)} key={tab.id} className="flex min-h-0 min-w-0 flex-1 flex-col">
             <ViewTab
-              id={domId("editor-view", item.id)}
-              tool={item.tool}
+              id={domId("editor-view", tab.id)}
+              tool={tab.tool}
               project={project || null}
               projectName={projectName}
               workspace={workspace}
               ui={ui}
               explorerReveal={explorerReveal}
               searchSeed={searchSeed}
-              active={tab?.id === item.id}
+              active
               onOpenTerminal={onOpenTerminal}
               onAddProject={onAddProject}
             />
           </div>
-        ))}
+        ) : null}
         {activeFile ? (
           <div id={domId("editor-file-chrome", group.id)} className={activeFileReady ? "flex shrink-0 flex-col" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
             <Breadcrumbs
@@ -380,37 +364,35 @@ const EditorGroup = memo(function EditorGroup({
             {activeFileStatus === "loading" || activeFileStatus === "" ? <DocumentLoading id={domId("document-loading", activeFile.id)} /> : null}
           </div>
         ) : null}
-        <div id={domId("editor-code-host", group.id)} className={activeFileReady ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
-          <CodeEditor
-            project={project}
-            groupId={group.id}
-            tab={activeFile}
-            ready={activeFileReady}
-            focused={focused && activeFileReady}
-            visible={activeFileReady}
-            repos={repos}
-            gitToken={gitToken}
-          />
-        </div>
-        {mountedAgents.map((item) => {
-          const active = tab?.id === item.id;
-          return (
-            <div id={domId("editor-agent-host", item.id)} key={`${project}\0${item.id}`} className={active ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
-              <AgentChat
-                scope={domId("editor-agent", item.id)}
-                project={project || null}
-                agent={item.agent}
-                sessionName={item.session}
-                focusNonce={focused && active ? agentFocus : 0}
-                groupId={group.id}
-                tabId={item.id}
-                visible={active}
-                onOpenDiff={onOpenDiff}
-                onOpenSettings={onOpenAgentSettings}
-              />
-            </div>
-          );
-        })}
+        {activeFileReady ? (
+          <div id={domId("editor-code-host", group.id)} className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <CodeEditor
+              project={project}
+              groupId={group.id}
+              tab={activeFile}
+              ready={activeFileReady}
+              focused={focused && activeFileReady}
+              visible={activeFileReady}
+              repos={repos}
+              gitToken={gitToken}
+            />
+          </div>
+        ) : null}
+        {agentTab ? (
+          <div id={domId("editor-agent-host", agentTab.id)} key={`${project}\0${agentTab.id}`} className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <AgentChat
+              scope={domId("editor-agent", agentTab.id)}
+              project={project || null}
+              agent={agentTab.agent}
+              sessionName={agentTab.session}
+              focusNonce={focused ? agentFocus : 0}
+              groupId={group.id}
+              tabId={agentTab.id}
+              onOpenDiff={onOpenDiff}
+              onOpenSettings={onOpenAgentSettings}
+            />
+          </div>
+        ) : null}
         {tab?.kind === "settings" || tab?.kind === "docs" || tab?.kind === "shortcuts" || tab?.kind === "browser" || tab?.kind === "terminal" || tab?.kind === "view" || tab?.kind === "file" || tab?.kind === "agent" ? null : body}
         <EditorDropOverlay groupId={group.id} />
       </div>

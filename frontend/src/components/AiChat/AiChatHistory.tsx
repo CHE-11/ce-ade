@@ -4,6 +4,9 @@ import { cn } from "@/lib/cn";
 import { useAiChat } from "@/lib/stores/ai-chat";
 import type { ResizableWidth } from "@/lib/use-resizable-width";
 import { PaneResizer } from "../PaneResizer";
+import { PanelRows } from "../PanelRows";
+
+const rowHeight = "max(24px, 1.75rem)";
 
 type Props = {
   sid: (id: string) => string;
@@ -65,7 +68,7 @@ export function AiChatHistory({ sid, width, resizable, onCollapse }: Props) {
           <PanelLeftClose id={sid("ai-chat-history-collapse-icon")} size={14} />
         </button>
       </div>
-      <div id={sid("ai-chat-history-list")} className="min-h-0 flex-1 overflow-y-auto px-1 pb-2">
+      <div id={sid("ai-chat-history-list")} data-panel-scroll="" className="min-h-0 flex-1 overflow-y-auto px-1 pb-2">
         {historyLoading ? (
           <div id={sid("ai-chat-history-loading")} className="flex items-center gap-2 px-2 py-3 text-[11px] text-zinc-500" role="status">
             <Loader2 id={sid("ai-chat-history-loading-icon")} size={12} className="animate-spin" />
@@ -75,8 +78,8 @@ export function AiChatHistory({ sid, width, resizable, onCollapse }: Props) {
         {!historyLoading && shown.length === 0 ? (
           <p id={sid("ai-chat-history-empty")} className="px-2 py-3 text-[11px] text-zinc-500">{query.trim() ? "No chats match that search." : "No saved chats yet."}</p>
         ) : null}
-        {shown.map((item) => (
-          <div id={sid(`ai-chat-history-${item.id}`)} key={item.id} className={cn("group flex items-center gap-1 rounded px-1.5 py-1", active === item.id ? "bg-zinc-800" : "hover:bg-zinc-900")}>
+        <PanelRows items={shown} height={rowHeight} pinned={editing === null ? -1 : shown.findIndex(item => item.id === editing)}>{item => (
+          <div id={sid(`ai-chat-history-${item.id}`)} key={item.id} style={{ height: rowHeight }} className={cn("group flex items-center gap-1 rounded px-1.5", active === item.id ? "bg-zinc-800" : "hover:bg-zinc-900")}>
             {openingId === item.id || generatingId === item.id ? (
               <Loader2 id={sid(`ai-chat-history-${item.id}-busy`)} size={11} className="shrink-0 animate-spin text-sky-300" />
             ) : null}
@@ -125,7 +128,7 @@ export function AiChatHistory({ sid, width, resizable, onCollapse }: Props) {
               <Trash2 id={sid(`ai-chat-history-${item.id}-delete-icon`)} size={12} />
             </button>
           </div>
-        ))}
+        )}</PanelRows>
       </div>
       <PaneResizer id={sid("ai-chat-history-resizer")} label="Resize chat history" resizable={resizable} />
     </aside>

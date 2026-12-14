@@ -1,13 +1,16 @@
+import { watchTaskConfig } from "../../lib/runtime/task-config";
+import { useShallow } from "zustand/react/shallow";
+import { PanelRows, usePanelScroll } from "../PanelRows";
 import { ChevronDown, ChevronRight, FilePen, Play, RefreshCw, Square } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import type { FileStat, ProjectMcp, ProjectTask } from "../../../../types/workbench";
+import type { ProjectMcp, ProjectTask } from "../../../../types/workbench";
 import { cn } from "../../lib/cn";
 import { useEditor } from "../../lib/stores/editor";
 import { taskRunKey, useTasks, type TaskRunState } from "../../lib/stores/tasks";
 import { useTerminals } from "../../lib/stores/terminals";
 import { messageOf } from "../../lib/tree";
 import { projectKey } from "../../lib/paths";
-import { statPath, writeTextFile } from "../../lib/workbench-client";
+import { writeTextFile } from "../../lib/workbench-client";
 
 const TASKS_TEMPLATE = `# Each task is a name, a shell command, and a color.
 # Keys follow VS Code tasks.json: dependsOn, dependsOrder, group, detail, hide,
@@ -23,19 +26,6 @@ const TASKS_TEMPLATE = `# Each task is a name, a shell command, and a color.
 `;
 
 const NO_TASKS: ProjectTask[] = [];
-const TASKS_REFRESH_MS = 10_000;
-const TASKS_WATCH_PATHS = [".ce-ade", ".ce-ade/tasks.yml", ".ce-ade/tasks.yaml", ".ce-ade/mcp.json"] as const;
-const MISSING_STAT: FileStat = { exists: false, folder: false, mtimeMs: 0, size: 0 };
-
-function stampOf(stat: FileStat) {
-  return `${stat.exists ? 1 : 0}:${stat.folder ? 1 : 0}:${stat.mtimeMs}:${stat.size}`;
-}
-
-async function tasksStamp(project: string) {
-  const stats = await Promise.all(TASKS_WATCH_PATHS.map((path) => statPath(project, path).catch(() => MISSING_STAT)));
-  return stats.map(stampOf).join("|");
-}
-
 type Props = {
   project: string;
   /** False while another tool on this side is showing. */
@@ -103,15 +93,22 @@ type TaskRowProps = {
   project: string;
   task: ProjectTask;
   slug: string;
-  runs: Record<string, TaskRunState>;
-  activeTerminal: string | undefined;
   byName: Map<string, ProjectTask>;
   slugByName: Map<string, string>;
   onRunOrStop: (name: string, run: TaskRunState | undefined) => void;
 };
 
-function TaskRow({ project, task, slug, runs, activeTerminal, byName, slugByName, onRunOrStop }: TaskRowProps) {
-  const run = runs[taskRunKey(project, task.name)];
+const taskUnits = (task: ProjectTask) => 1 + task.dependsOn.length;
+
+function TaskRow({ project, task, slug, byName, slugByName, onRunOrStop }: TaskRowProps) {
+  const keys = useMemo(() => [task.name, ...task.dependsOn].map(name => taskRunKey(project, name)), [project, task]);
+  const runs = useTasks(useShallow(state => keys.map(key => state.runs[key])));
+  const run = runs[0];
+  const key = projectKey(project);
+  const activeTerminal = useTerminals(state => {
+    const active = state.active[key];
+    return active && runs.some(item => item?.terminalKey === active) ? active : undefined;
+  });
   const running = Boolean(run?.running);
   const active = Boolean(run?.terminalKey) && run?.terminalKey === activeTerminal;
   const failure = runFailure(run);
@@ -127,7 +124,7 @@ function TaskRow({ project, task, slug, runs, activeTerminal, byName, slugByName
         id={`task-row-${slug}`}
         title={title}
         onClick={() => useTasks.getState().show(project, task.name)}
-        className={cn("flex w-full cursor-pointer items-center gap-2 px-3 py-0.5 text-left text-xs", active ? "bg-zinc-900 text-zinc-100" : "text-zinc-300 hover:bg-zinc-900/70")}
+        className={cn("flex h-6 w-full cursor-pointer items-center gap-2 px-3 py-0.5 text-left text-xs", active ? "bg-zinc-900 text-zinc-100" : "text-zinc-300 hover:bg-zinc-900/70")}
       >
         <span id={`task-color-${slug}`} className={cn("size-2 shrink-0 rounded-full", running && "agent-pulse")} style={{ backgroundColor: task.color }} />
         <span id={`task-text-${slug}`} className="flex min-w-0 flex-1 flex-col">
@@ -186,7 +183,7 @@ function TaskRow({ project, task, slug, runs, activeTerminal, byName, slugByName
           {task.dependsOn.map((name, index) => {
             const dependency = byName.get(name);
             const depSlug = `${slug}-${slugByName.get(name) ?? "task"}`;
-            const depRun = runs[taskRunKey(project, name)];
+            const depRun = runs[index + 1];
             const depRunning = Boolean(depRun?.running);
             const depActive = Boolean(depRun?.terminalKey) && depRun?.terminalKey === activeTerminal;
             const depFailure = runFailure(depRun);
@@ -198,7 +195,7 @@ function TaskRow({ project, task, slug, runs, activeTerminal, byName, slugByName
                 title={dependency?.command || name}
                 onClick={() => useTasks.getState().show(project, name)}
                 className={cn(
-                  "flex cursor-pointer items-center gap-1.5 py-0.5 pr-3 pl-2 text-[0.6875rem]",
+                  "flex h-6 cursor-pointer items-center gap-1.5 py-0.5 pr-3 pl-2 text-[0.6875rem]",
                   depActive ? "bg-zinc-900 text-zinc-100" : "text-zinc-400 hover:bg-zinc-900/70 hover:text-zinc-200",
                 )}
               >
@@ -330,8 +327,6 @@ function HeaderButton({ id, label, onClick, children }: { id: string; label: str
 export function TasksPanel({ project, visible = true }: Props) {
   const key = projectKey(project);
   const ade = useTasks((state) => state.loaded[key]);
-  const runs = useTasks((state) => state.runs);
-  const activeTerminal = useTerminals((state) => state.active[key]);
   const [error, setError] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const tasks = ade?.tasks ?? NO_TASKS;
@@ -358,44 +353,8 @@ export function TasksPanel({ project, visible = true }: Props) {
   };
 
   useEffect(() => {
-    let cancelled = false;
-    let stamp: string | null = null;
-    let busy = false;
-
-    const check = async () => {
-      if (cancelled || busy || document.hidden || !visible) return;
-      busy = true;
-      try {
-        const next = await tasksStamp(project);
-        if (cancelled) return;
-        if (stamp === null) {
-          stamp = next;
-          return;
-        }
-        if (next === stamp) return;
-        setError(null);
-        await useTasks.getState().load(project);
-        if (!cancelled) stamp = next;
-      } catch (caught) {
-        if (!cancelled) setError(messageOf(caught));
-      } finally {
-        busy = false;
-      }
-    };
-
-    void check();
-    const timer = window.setInterval(() => void check(), TASKS_REFRESH_MS);
-    const onVisible = () => {
-      if (!document.hidden) void check();
-    };
-    document.addEventListener("visibilitychange", onVisible);
-    window.addEventListener("focus", onVisible);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisible);
-      window.removeEventListener("focus", onVisible);
-    };
+    if (!visible) return;
+    return watchTaskConfig(project, () => useTasks.getState().load(project), caught => setError(messageOf(caught)));
   }, [project, visible]);
 
   const openAdeFile = async (path: string, text: string, exists: boolean) => {
@@ -417,6 +376,8 @@ export function TasksPanel({ project, visible = true }: Props) {
     void action.catch((caught) => setError(messageOf(caught)));
   };
 
+  const scrollRef = usePanelScroll(project);
+  if (!visible) return null;
   if (!ade) {
     return (
       <div id="tasks-panel" data-text-find="" className="flex min-h-0 flex-1 flex-col">
@@ -516,7 +477,7 @@ export function TasksPanel({ project, visible = true }: Props) {
           </button>
         </div>
       ) : (
-          <div id="tasks-list" className="min-h-0 flex-1 overflow-y-auto py-1">
+          <div id="tasks-list" ref={scrollRef} data-panel-scroll="" className="min-h-0 flex-1 overflow-y-auto py-1">
             {tasks.length === 0 && ade?.tasksFile ? (
               <p id="tasks-none" className="px-3 py-2 text-xs text-zinc-500">
                 No tasks in .ce-ade/tasks.yml.
@@ -545,19 +506,17 @@ export function TasksPanel({ project, visible = true }: Props) {
                     </button>
                   ) : null}
                   {open
-                    ? section.tasks.map((task) => (
+                    ? <PanelRows items={section.tasks} height="1.5rem" units={taskUnits}>{task => (
                         <TaskRow
                           key={task.name}
                           project={project}
                           task={task}
                           slug={slugByName.get(task.name) ?? "task"}
-                          runs={runs}
-                          activeTerminal={activeTerminal}
                           byName={byName}
                           slugByName={slugByName}
                           onRunOrStop={runOrStop}
                         />
-                      ))
+                      )}</PanelRows>
                     : null}
                 </section>
               );

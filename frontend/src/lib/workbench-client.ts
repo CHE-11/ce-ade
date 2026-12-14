@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./performance/ipc";
 import { listen } from "@tauri-apps/api/event";
 import { relativeTo } from "./paths";
 import { workspaceProjects } from "./stores/projects";

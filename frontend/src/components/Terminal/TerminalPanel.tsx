@@ -129,6 +129,7 @@ export function TerminalPanel({ project, visible, onError }: Props) {
             <TerminalView
               key={terminal.sessionKey ?? terminal.key}
               terminalKey={terminal.key}
+              panelSessionKey={terminal.sessionKey ?? terminal.key}
               cwd={terminal.cwd}
               command={terminal.command}
               longRunning={terminal.longRunning}

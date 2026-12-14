@@ -1,5 +1,7 @@
-import { invoke } from "@tauri-apps/api/core";
-import { StrictMode } from "react";
+import { resourceSnapshot } from "./lib/performance/resource-tracker";
+import { installProfiler, profiling, sample } from "./lib/performance/profiler";
+import { invoke } from "./lib/performance/ipc";
+import { Profiler, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { installAgentAlertAudio } from "./lib/agent-alerts";
 import { applyAppearance, readAppearance } from "./lib/appearance";
@@ -18,6 +20,7 @@ import "./index.css";
 
 installDisableInputSuggestions();
 installInputGate();
+installProfiler(resourceSnapshot);
 installAgentAlertAudio();
 
 if (import.meta.env.DEV) {
@@ -51,6 +54,10 @@ if (!root) {
 
 createRoot(root).render(
   <StrictMode>
-    <WorkbenchPage />
+    {profiling ? (
+      <Profiler id="workbench" onRender={(_, phase, duration, __, start) => sample("react." + phase, start, duration)}>
+        <WorkbenchPage />
+      </Profiler>
+    ) : <WorkbenchPage />}
   </StrictMode>,
 );

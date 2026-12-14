@@ -9,6 +9,38 @@ ce-ade does not talk to model providers itself. It runs [acpx](https://acpx.sh),
 
 Setting up an agent takes three steps: install acpx once, install and sign in to the agent's CLI, then turn the agent on in **Settings → Agents**.
 
+## AI Usage
+
+Choose **Show AI Usage** from the command palette or select the gauge on the right rail. The panel follows the enabled providers and order in **Settings → Agents**. You can open it without a project.
+
+Choose **Used** or **Remaining** to change the meters. Colors reflect consumption. Hover over a reset countdown for the local date and time. Refresh one card or the whole list with the circular arrows. While visible, the panel checks account data every five minutes and after agent turns. Failed refreshes can leave a previous reading on screen with its timestamp.
+
+| Provider | Account data |
+| --- | --- |
+| Codex | Usage windows and credit balance reported by the signed-in Codex app server. API key sessions do not expose subscription limits. |
+| GitHub Copilot | Request quotas from CLI versions supporting the quota RPC. |
+| OpenClaw | Usage windows reported by the CLI for its configured providers. These may overlap other cards. |
+| Claude Code | Sign-in and plan from the CLI. Usage windows require the optional status line setup below. |
+| Gemini CLI, Cursor, OpenCode, Pi, Antigravity, Grok Build and custom providers | Local statistics when reported. Use the provider dashboard or CLI for account limits. |
+
+Expand **Local ce-ade usage** to see tokens and costs across projects for today, the last seven calendar days or the current month. Periods use the local start time of each turn. Counts cover retained Chat Stats records, up to 200 turns per session. Missing metrics stay blank and mixed currencies have no combined cost. Local totals can be incomplete and never determine the subscription meters.
+
+### Optional Claude Code usage
+
+If you use a [Claude Code status line](https://code.claude.com/docs/en/statusline), have your existing command save a small JSON object with the signed-in email and current `rate_limits`. Keep it in a private location outside your repositories. The following example shows the file format.
+
+```json
+{
+  "email": "you@example.com",
+  "rate_limits": {
+    "five_hour": { "used_percentage": 32, "resets_at": 1800000000 },
+    "seven_day": { "used_percentage": 64, "resets_at": 1800200000 }
+  }
+}
+```
+
+Set `CE_ADE_CLAUDE_USAGE_FILE` to its absolute path in the environment that launches ce-ade, then restart the app. ce-ade checks that the email matches the CLI and accepts files updated within 15 minutes and at most 64 KiB in size. Save only those fields. The app leaves your status line configuration unchanged.
+
 ## Install acpx
 
 acpx needs Node.js 22.13 or later, with `node`, `npm`, and `npx` on your PATH. [Prerequisites](prerequisites.mdx) lists everything else ce-ade looks up. Install acpx globally:

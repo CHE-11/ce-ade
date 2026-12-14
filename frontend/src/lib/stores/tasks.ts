@@ -1,3 +1,4 @@
+import { coalesceRefresh } from "../runtime/task-config";
 import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import type { ProjectAde, ProjectTask, TaskStatusEvent } from "../../../../types/workbench";
@@ -307,24 +308,27 @@ export async function promptRestart(project: string, name: string) {
   });
 }
 
+const refreshTasks = coalesceRefresh();
+
 export const useTasks = create<TasksStore>((set, get) => ({
   loaded: {},
   runs: {},
   logs: {},
   selected: {},
-  load: async (project) => {
+  load: (project) => refreshTasks(projectKey(project), async () => {
+    const previousRuns = get().runs;
     const ade = await projectAde(project);
     const key = projectKey(project);
     const prefix = `${key}\n`;
     set((state) => {
       const runs = { ...state.runs };
       for (const name of Object.keys(runs)) {
-        if (!name.startsWith(prefix) || runs[name]?.terminalKey || runs[name]?.local) continue;
+        if (previousRuns[name] !== state.runs[name] || !name.startsWith(prefix) || runs[name]?.terminalKey || runs[name]?.local) continue;
         delete runs[name];
       }
       for (const run of ade.runs) {
         const id = `${prefix}${run.name}`;
-        if (runs[id]?.terminalKey || runs[id]?.local) continue;
+        if (previousRuns[id] !== state.runs[id] || runs[id]?.terminalKey || runs[id]?.local) continue;
         runs[id] = runState({ running: run.running, exitCode: run.exitCode, error: run.error });
       }
       return {
@@ -332,7 +336,7 @@ export const useTasks = create<TasksStore>((set, get) => ({
         runs,
       };
     });
-  },
+  }),
   run: async (project, name) => {
     const key = taskRunKey(project, name);
     const current = get().runs[key];
@@ -487,11 +491,9 @@ export function startTaskPump() {
   const unlistenStatus = listen<TaskStatusEvent>("task-status", (event) => {
     useTasks.getState().applyStatus(event.payload);
   });
-  const unlistenRunning = listen<[string, string]>("task-already-running", ({ payload: [project, name] }) => {
-    void promptRestart(project, name).catch((error) => toastError(String(error)));
-  });
   const unlistenReveal = listen<[string, string]>("task-reveal", ({ payload: [project, name] }) => {
-    const tab = useTerminals.getState().terminals.find((item) => item.project === projectKey(project) && item.task === name);
+    const owner = projectKey(project);
+    const tab = useTerminals.getState().terminals.find((item) => item.project === owner && item.task === name && !item.exited);
     if (tab) revealTerminal(project, tab.key);
   });
   const unlistenRequest = listen<TaskTerminalRequest>("task-terminal-request", (event) => {
@@ -521,7 +523,6 @@ export function startTaskPump() {
   return () => {
     pumped = false;
     void unlistenStatus.then((unlisten) => unlisten());
-    void unlistenRunning.then((unlisten) => unlisten());
     void unlistenReveal.then((unlisten) => unlisten());
     void unlistenRequest.then((unlisten) => unlisten());
   };

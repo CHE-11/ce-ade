@@ -7,8 +7,34 @@ type Inspector = (bytes: Uint8Array) => void;
 type RawChunk = string | Uint8Array;
 
 const MAX_FRAME_BYTES = 64 * 1024;
+const MAX_FRAME_CHUNKS = 512;
 const HIDDEN_BYTE_LIMIT = 512 * 1024;
+const SELECTION_BYTE_LIMIT = 512 * 1024;
+const SELECTION_CHUNK_LIMIT = 4096;
 const EARLY_CHUNK_LIMIT = 200;
+
+// Removing the first element of a large array for every PTY read makes
+// replay quadratic. Release consumed buffers immediately and compact in bulk.
+class Chunks {
+  private items: RawChunk[] = [];
+  private head = 0;
+  get length() { return this.items.length - this.head; }
+  get first() { return this.items[this.head]; }
+  set first(chunk: RawChunk) { this.items[this.head] = chunk; }
+  push(chunk: RawChunk) { this.items.push(chunk); }
+  shift() {
+    const chunk = this.first;
+    this.items[this.head++] = "";
+    if (this.head >= 256 && this.head >= this.length) {
+      this.items = this.items.slice(this.head);
+      this.head = 0;
+    }
+    return chunk;
+  }
+  *[Symbol.iterator]() {
+    for (let i = this.head; i < this.items.length; i++) yield this.items[i];
+  }
+}
 
 const listeners = new Map<number, Listener>();
 const exitListeners = new Map<number, ExitListener>();
@@ -32,15 +58,16 @@ function cancelExpiry(id: number) {
   if (timer !== undefined) window.clearTimeout(timer);
   earlyTimers.delete(id);
 }
-const held = new Set<number>();
-const heldChunks = new Map<number, string[]>();
-const hiddenChunks = new Map<number, RawChunk[]>();
+const selections = new Map<number, { chunks: Chunks; addedBytes: number }>();
+const hiddenChunks = new Map<number, Chunks>();
 const hiddenBytes = new Map<number, number>();
 const trimmedNoticePending = new Set<number>();
 const visibleIds = new Set<number>();
-const frameChunks = new Map<number, RawChunk[]>();
+const frameChunks = new Map<number, Chunks>();
 let frame = 0;
 let started: Promise<void> | null = null;
+let dataReady: Promise<void> | undefined;
+let exitReady: Promise<void> | undefined;
 let trimmedNotice: Uint8Array | null = null;
 
 function getTrimmedNotice() {
@@ -78,17 +105,35 @@ function scheduleFlush() {
   }
 }
 
-function appendHidden(id: number, chunks: RawChunk[]) {
+function removePending(id: number) {
+  frameChunks.delete(id);
+  if (!frameChunks.size && frame) {
+    cancelAnimationFrame(frame);
+    frame = 0;
+  }
+}
+
+function appendHidden(id: number, chunks: Chunks | RawChunk[]) {
   if (chunks.length === 0) return;
-  const list = hiddenChunks.get(id) ?? [];
+  let list = hiddenChunks.get(id) ?? new Chunks();
   let total = hiddenBytes.get(id) ?? 0;
   for (const chunk of chunks) {
-    list.push(chunk);
-    total += estimatedBytes(chunk);
+    const size = estimatedBytes(chunk);
+    if (!size) continue;
+    if (size > HIDDEN_BYTE_LIMIT) {
+      const bytes = typeof chunk === "string" ? decodeChunk(chunk) : chunk;
+      if (list.length || bytes.length > HIDDEN_BYTE_LIMIT) trimmedNoticePending.add(id);
+      list = new Chunks();
+      const tail = bytes.slice(-HIDDEN_BYTE_LIMIT);
+      list.push(tail);
+      total = tail.length;
+    } else {
+      list.push(chunk);
+      total += size;
+    }
   }
   while (total > HIDDEN_BYTE_LIMIT && list.length > 1) {
-    const dropped = list.shift();
-    if (dropped !== undefined) total = Math.max(0, total - estimatedBytes(dropped));
+    total -= estimatedBytes(list.shift());
     trimmedNoticePending.add(id);
   }
   hiddenChunks.set(id, list);
@@ -102,7 +147,9 @@ function deliver(id: number, bytes: Uint8Array) {
 function flushFrame() {
   frame = 0;
   let budget = MAX_FRAME_BYTES;
+  let remaining = MAX_FRAME_CHUNKS;
   const activeIds = [...frameChunks.keys()];
+  let waiting = activeIds.length;
   for (const id of activeIds) {
     const chunks = frameChunks.get(id);
     if (!chunks || chunks.length === 0) {
@@ -114,27 +161,29 @@ function flushFrame() {
       appendHidden(id, chunks);
       continue;
     }
-    if (budget <= 0) break;
+    if (budget <= 0 || remaining <= 0) break;
+    // Reserve a share for each other pane. Unused capacity passes forward.
+    let allowance = Math.ceil(budget / waiting);
+    let reads = Math.ceil(remaining / waiting);
+    waiting--;
 
-    let used = 0;
     const parts: Uint8Array[] = [];
     if (trimmedNoticePending.delete(id)) {
       parts.push(getTrimmedNotice());
     }
-    while (chunks.length > 0 && budget > 0) {
-      const next = chunks[0];
+    while (chunks.length > 0 && allowance > 0 && reads-- > 0) {
+      remaining--;
+      const next = chunks.first;
       const bytes = typeof next === "string" ? decodeChunk(next) : next;
-      if (bytes.length <= budget || (used === 0 && bytes.length <= MAX_FRAME_BYTES)) {
+      const take = Math.min(bytes.length, allowance);
+      budget -= take;
+      allowance -= take;
+      if (bytes.length === take) {
         chunks.shift();
         parts.push(bytes);
-        used += bytes.length;
-        budget -= bytes.length;
       } else {
-        const take = Math.max(1024, budget);
         parts.push(bytes.subarray(0, take));
-        chunks[0] = bytes.subarray(take);
-        used += take;
-        budget = 0;
+        chunks.first = bytes.subarray(take);
       }
     }
     frameChunks.delete(id);
@@ -159,45 +208,60 @@ function enqueue(id: number, data: string) {
     return;
   }
   const inspector = inspectors.get(id);
-  if (inspector && (!visibleIds.has(id) || held.has(id))) {
-    inspector(decodeChunk(data));
-  }
-  if (held.has(id)) {
-    const list = heldChunks.get(id) ?? [];
-    list.push(data);
-    heldChunks.set(id, list);
+  // Readiness belongs to the process, even if the screen is detached or
+  // paused for selection. Never inspect replayed output a second time.
+  const chunk = inspector ? decodeChunk(data) : data;
+  if (typeof chunk !== "string") inspector?.(chunk);
+  const selection = selections.get(id);
+  if (selection) {
+    selection.chunks.push(chunk);
+    selection.addedBytes += estimatedBytes(chunk);
+    if (selection.addedBytes >= SELECTION_BYTE_LIMIT || selection.chunks.length >= SELECTION_CHUNK_LIMIT) {
+      holdTerminalOutput(id, false);
+    }
     return;
   }
   if (!visibleIds.has(id)) {
-    appendHidden(id, [data]);
+    appendHidden(id, [chunk]);
     return;
   }
-  const list = frameChunks.get(id) ?? [];
-  list.push(data);
+  const list = frameChunks.get(id) ?? new Chunks();
+  list.push(chunk);
   frameChunks.set(id, list);
   scheduleFlush();
 }
 
 export function startTerminalOutput() {
   if (typeof window === "undefined") return Promise.resolve();
-  started ??= Promise.all([
-    listen<TerminalChunk>("terminal-data", (event) => {
-      enqueue(event.payload.id, event.payload.data);
-    }),
-    listen<TerminalExit>("terminal-exit", (event) => {
-      const listener = exitListeners.get(event.payload.id);
-      if (listener) listener(event.payload.code ?? null);
-      else {
-        expireUnclaimed(event.payload.id);
-        earlyExits.set(event.payload.id, event.payload.code ?? null);
-      }
-    }),
-  ]).then(() => undefined);
+  if (started) return started;
+  // A partially successful startup must not duplicate the working listener
+  // or permanently reject every subsequent PTY open.
+  dataReady ??= listen<TerminalChunk>("terminal-data", (event) => {
+    enqueue(event.payload.id, event.payload.data);
+  }).then(() => undefined, error => {
+    dataReady = undefined;
+    throw error;
+  });
+  exitReady ??= listen<TerminalExit>("terminal-exit", (event) => {
+    const listener = exitListeners.get(event.payload.id);
+    if (listener) listener(event.payload.code ?? null);
+    else {
+      expireUnclaimed(event.payload.id);
+      earlyExits.set(event.payload.id, event.payload.code ?? null);
+    }
+  }).then(() => undefined, error => {
+    exitReady = undefined;
+    throw error;
+  });
+  started = Promise.all([dataReady, exitReady]).then(() => undefined, error => {
+    started = null;
+    throw error;
+  });
   return started;
 }
 
 function ensure() {
-  void startTerminalOutput();
+  if (!started) void startTerminalOutput().catch(error => console.error("Terminal listener startup failed", error));
 }
 
 /** One shared `terminal-data` listener. Output for an unknown id waits until that terminal subscribes. */
@@ -211,26 +275,18 @@ export function subscribeTerminalOutput(
   if (exitListeners.has(id)) cancelExpiry(id);
   if (options?.onInspect) inspectors.set(id, options.onInspect);
   const isVisible = options?.visible ?? true;
-  if (isVisible) visibleIds.add(id);
-  else visibleIds.delete(id);
+  setTerminalVisible(id, isVisible);
 
   const queued = early.get(id);
   if (queued) {
     early.delete(id);
-    if (options?.onInspect && !isVisible) {
-      for (const chunk of queued) options.onInspect(decodeChunk(chunk));
-    }
-    if (isVisible) {
-      const list = frameChunks.get(id) ?? [];
-      list.push(...queued);
-      frameChunks.set(id, list);
-      scheduleFlush();
-    } else {
-      appendHidden(id, queued);
-    }
+    for (const data of queued) enqueue(id, data);
   }
   return () => {
-    if (listeners.get(id) === onBytes) listeners.delete(id);
+    if (listeners.get(id) === onBytes) {
+      setTerminalVisible(id, false);
+      listeners.delete(id);
+    }
     if (options?.onInspect && inspectors.get(id) === options.onInspect) inspectors.delete(id);
   };
 }
@@ -245,21 +301,20 @@ export function setTerminalVisible(id: number, visible: boolean) {
   if (id <= 0) return;
   if (visible) {
     visibleIds.add(id);
-    if (held.has(id)) return;
+    if (selections.has(id)) return;
     const backlog = hiddenChunks.get(id);
     if (backlog && backlog.length > 0) {
       hiddenChunks.delete(id);
       hiddenBytes.delete(id);
-      const list = frameChunks.get(id) ?? [];
-      list.push(...backlog);
-      frameChunks.set(id, list);
+      frameChunks.set(id, backlog);
       scheduleFlush();
     }
   } else {
     visibleIds.delete(id);
+    holdTerminalOutput(id, false);
     const pending = frameChunks.get(id);
     if (pending && pending.length > 0) {
-      frameChunks.delete(id);
+      removePending(id);
       appendHidden(id, pending);
     }
   }
@@ -287,33 +342,35 @@ export function clearTerminalQueue(id: number) {
   inspectors.delete(id);
   early.delete(id);
   earlyExits.delete(id);
-  held.delete(id);
-  heldChunks.delete(id);
+  selections.delete(id);
   hiddenChunks.delete(id);
   hiddenBytes.delete(id);
   trimmedNoticePending.delete(id);
-  frameChunks.delete(id);
+  removePending(id);
   visibleIds.delete(id);
 }
 
 /**
- * Queues output for one terminal while the pointer is selecting text, then writes it on release.
- * Bytes are kept, not dropped.
+ * Pause writes during selection. Resume on release or when the pause budget
+ * fills, preserving any earlier frame backlog ahead of the new bytes.
  */
 export function holdTerminalOutput(id: number, hold: boolean) {
   if (id <= 0) return;
   if (hold) {
-    held.add(id);
+    if (!visibleIds.has(id) || selections.has(id)) return;
+    const pending = frameChunks.get(id);
+    if (pending && pending.length >= SELECTION_CHUNK_LIMIT) return;
+    if (pending) removePending(id);
+    selections.set(id, { chunks: pending ?? new Chunks(), addedBytes: 0 });
     return;
   }
-  if (!held.delete(id)) return;
-  const chunks = heldChunks.get(id);
-  heldChunks.delete(id);
-  if (!chunks || chunks.length === 0) return;
+  const selection = selections.get(id);
+  if (!selection) return;
+  selections.delete(id);
+  const { chunks } = selection;
+  if (!chunks.length) return;
   if (visibleIds.has(id)) {
-    const list = frameChunks.get(id) ?? [];
-    list.push(...chunks);
-    frameChunks.set(id, list);
+    frameChunks.set(id, chunks);
     scheduleFlush();
   } else {
     appendHidden(id, chunks);

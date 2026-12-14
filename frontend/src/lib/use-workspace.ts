@@ -1,5 +1,6 @@
+import { reconcile } from "./runtime/background-jobs";
 import { listen } from "@tauri-apps/api/event";
-import { inputBusy, runWhenIdle } from "./input-gate";
+import { pointerDown, runWhenIdle } from "./input-gate";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AiCommitDraft, AiPrompts, AiSettings, AppSettings, BatchProgress, BatchStatus, BranchDeletion, BulkStashResult, CreatedPullRequest, CreatePullRequestRequest, DirtyChoice, FileChange, GistPublishOptions, LastCommit, PublishRequest, PullRequestCounts, RepoDiff, RepoStatus, StashEntry, StashKeepSource, TreeNode, UndoSummary } from "../../../types/git";
@@ -77,7 +78,9 @@ type SelectMode = "replace" | "toggle" | "range";
 
 const VERBOSITY_KEY = "ce-ade.commit-verbosity";
 const PROMPT_KEY = "ce-ade.commit-prompt";
-const CHECK_INTERVAL_MS = 10_000;
+// Workbench schedules active-project checks from fs-changed. Reconcile
+// external Git changes and repositories outside that watch less frequently.
+const CHECK_INTERVAL_MS = 30_000;
 
 function readPromptSlot(): number {
   try {
@@ -318,7 +321,6 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
   const diffRequestRef = useRef(0);
   const stashRepoRef = useRef<string | null>(null);
   const historyRequestRef = useRef(0);
-  const pointerDownRef = useRef(0);
   const savedCommitsRef = useRef<Record<string, SavedCommit>>({});
   const commitDraftRef = useRef<{ path: string | null; message: string; description: string }>({
     path: null,
@@ -1080,7 +1082,7 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
   const checkForChanges = useCallback(async () => {
     if (
       document.hidden ||
-      pointerDownRef.current > 0 ||
+      pointerDown() ||
       !gitReadyRef.current ||
       busyRef.current ||
       discoveringRef.current ||
@@ -1148,7 +1150,7 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
     function pollStillCurrent(startedAt: number, startedPaths: readonly string[]) {
       return (
         interactionEpoch.current === startedAt &&
-        pointerDownRef.current === 0 &&
+        !pointerDown() &&
         !busyRef.current &&
         !discoveringRef.current &&
         !scanRef.current &&
@@ -1160,31 +1162,7 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
   const checkRef = useRef(checkForChanges);
   checkRef.current = checkForChanges;
 
-  useEffect(() => {
-    const down = () => {
-      pointerDownRef.current += 1;
-    };
-    const up = () => {
-      pointerDownRef.current = Math.max(0, pointerDownRef.current - 1);
-    };
-    const tick = () => {
-      if (!document.hidden && pointerDownRef.current === 0 && !inputBusy()) {
-        void checkRef.current();
-      }
-    };
-    const timer = window.setInterval(tick, CHECK_INTERVAL_MS);
-    document.addEventListener("visibilitychange", tick);
-    window.addEventListener("pointerdown", down);
-    window.addEventListener("pointerup", up);
-    window.addEventListener("pointercancel", up);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", tick);
-      window.removeEventListener("pointerdown", down);
-      window.removeEventListener("pointerup", up);
-      window.removeEventListener("pointercancel", up);
-    };
-  }, []);
+  useEffect(() => reconcile(() => checkRef.current(), CHECK_INTERVAL_MS, "visible"), []);
 
   const selectRepo = (path: string, mode: SelectMode) => {
     interactionEpoch.current += 1;

@@ -1,3 +1,5 @@
+import { sessionSummary } from "../../lib/agent/session-summary";
+import { reconcile } from "../../lib/runtime/background-jobs";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open as openFolder } from "@tauri-apps/plugin-dialog";
 import {
@@ -66,6 +68,7 @@ import { ContextMenu, ContextMenuItem, ContextMenuSeparator, contextMenuPanelCla
 import { ActionConfirmDialog } from "../Dialogs/ActionConfirmDialog";
 import { FileIcon } from "../Editor/FileIcon";
 import { ProjectsTreeSettings } from "./ProjectsTreeSettings";
+import { PanelRows, usePanelScroll } from "../PanelRows";
 import { requestAgentFocus } from "../../lib/agent-context";
 import { inputBusy } from "../../lib/input-gate";
 import { readProjectsTreeView, writeProjectsTreeView, type ProjectsTreeView } from "./projects-tree-view";
@@ -305,13 +308,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
   const liveSessions = useAgents((state) => state.sessions);
   const liveProject = useAgents((state) => state.project);
   const activity = useAgents((state) => state.activity);
-  const liveRunningKey = useAgents((state) =>
-    Object.values(state.states)
-      .filter((item) => item.running)
-      .map((item) => `${item.agent}\0${item.name}`)
-      .sort()
-      .join("\n"),
-  );
+  const liveRunningKey = useAgents(state => sessionSummary(state.states).runningNames);
   const liveRunning = useMemo(() => new Set(liveRunningKey ? liveRunningKey.split("\n") : []), [liveRunningKey]);
   const [processStatus, setProcessStatus] = useState<Record<string, AgentProcessStatus>>({});
   const customAgents = useSettings((state) => state.agents.customAgents);
@@ -340,6 +337,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
   const [gitStatuses, setGitStatuses] = useState<Record<string, RepoStatus>>({});
   const [missingPrompt, setMissingPrompt] = useState<Project | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
+  const scrollRef = usePanelScroll(null);
   const projectDragApi = useRef({
     hit: (_x: number, _y: number, _kind: "project" | "group", _id: string): string | null => null,
     drop: (_kind: "project" | "group", _id: string, _target: string | null) => undefined as void,
@@ -407,7 +405,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
         return;
       }
       refreshing = true;
-      void repoStatuses([...paths]).then((statuses) => {
+      return repoStatuses([...paths]).then((statuses) => {
         if (cancelled) return;
         const updates = Object.fromEntries(statuses.map((status) => [projectKey(status.path), status]));
         setGitStatuses((current) => {
@@ -416,14 +414,14 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
         });
       }).catch(() => undefined).finally(() => { refreshing = false; });
     };
-    refresh(true);
-    const timer = window.setInterval(() => {
+    void refresh(true);
+    const stopPolling = reconcile(() => {
       if (document.hidden || inputBusy()) return;
-      refresh();
+      return refresh();
     }, 30_000);
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      stopPolling();
     };
   }, [visible, projectPathStamp]);
   const projectRows = useMemo(() => {
@@ -549,6 +547,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
     [ordered, gitStatuses, view.editedProjectsOnly],
   );
   const projectNeedle = searchOpen ? projectQuery.trim().toLowerCase() : "";
+  const visibleById = useMemo(() => new Map(visibleProjects.map(project => [project.id, project])), [visibleProjects]);
 
   useEffect(() => {
     if (!searchOpen) return;
@@ -809,14 +808,14 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
       }
     };
     const initial = window.setTimeout(() => void poll(), 1000);
-    const timer = window.setInterval(() => {
+    const stopPolling = reconcile(() => {
       if (document.hidden || inputBusy()) return;
-      void poll();
+      return poll();
     }, 30_000);
     return () => {
       cancel = true;
       window.clearTimeout(initial);
-      window.clearInterval(timer);
+      stopPolling();
     };
   }, [visible, runtime?.ready, hasChats]);
 
@@ -2109,7 +2108,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
           </label>
         </div>
       ) : null}
-      <div id="projects-list" role="tree" aria-label="Projects" className={cn("min-h-0 min-w-0 flex-1 overflow-auto pb-4", dropTarget === "root" && "bg-amber-500/10")}>
+      {visible && <div id="projects-list" ref={scrollRef} data-panel-scroll="" role="tree" aria-label="Projects" className={cn("min-h-0 min-w-0 flex-1 overflow-auto pb-4", dropTarget === "root" && "bg-amber-500/10")}>
         {ordered.length === 0 && groups.length === 0 ? (
           <p id="projects-empty" className="px-3 py-2 text-xs text-zinc-600">
             Add a folder, or drop one here. Groups organize those folders in the list and are not folders on disk.
@@ -2426,12 +2425,14 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                         </div>
                         {tabsOpen ? (
                           <div id={domId("project-tabs-list", project.id)} role="group">
-                            {tabs.map((tab) => tabRow(tab, depth + 2))}
+                            <PanelRows items={tabs} height="var(--projects-row-height)">{tab => tabRow(tab, depth + 2)}</PanelRows>
                           </div>
                         ) : null}
                       </div>
                     ) : null}
-                    {!view.agentsOnly && view.tabs === "flat" ? tabs.map((tab) => tabRow(tab, depth + 1)) : null}
+                    {!view.agentsOnly && view.tabs === "flat" ? (
+                      <PanelRows items={tabs} height="var(--projects-row-height)">{tab => tabRow(tab, depth + 1)}</PanelRows>
+                    ) : null}
                     {cache?.error && !absent ? (
                       <p id={domId("project-chats-error", project.id)} className="py-1 text-red-300" style={projectsNoteStyle(depth)}>
                         {cache.error}
@@ -2500,7 +2501,12 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                                   {agent.error}
                                 </p>
                               ) : null}
-                              {agent.sessions.map((session) => chatRow(agent.name, session, depth + 2))}
+                              {view.chatDetails ? agent.sessions.map(session => chatRow(agent.name, session, depth + 2)) : (
+                                <PanelRows items={agent.sessions} height="var(--projects-row-height)"
+                                  pinned={renaming ? agent.sessions.findIndex(session => renaming.key === `${agentKey}:${session.name}`) : -1}>
+                                  {session => chatRow(agent.name, session, depth + 2)}
+                                </PanelRows>
+                              )}
                             </div>
                           ) : null}
                         </div>
@@ -2519,13 +2525,40 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                               {agent.error}
                             </p>
                           ))}
-                        {flatChats.map((row) => chatRow(row.agentName, row.session, depth + 1))}
+                        {view.chatDetails ? flatChats.map(row => chatRow(row.agentName, row.session, depth + 1)) : (
+                          <PanelRows items={flatChats} height="var(--projects-row-height)"
+                            pinned={renaming ? flatChats.findIndex(row => renaming.key === `${project.id}:${row.agentName}:${row.session.name}`) : -1}>
+                            {row => chatRow(row.agentName, row.session, depth + 1)}
+                          </PanelRows>
+                        )}
                       </>
                     )}
                   </div>
                 ) : null}
               </div>
             );
+            };
+            // Expanded projects can contain wrapped text and arbitrary child
+            // heights. Window only the fixed-height runs on either side.
+            const renderProjects = (list: Project[], depth: number) => {
+              if (list.length <= 80) return list.map(project => renderProject(project, depth));
+              const rows: ReactNode[] = [];
+              let start = 0;
+              for (let i = 0; i <= list.length; i++) {
+                if (i < list.length && !expanded[projectKey(list[i].path)]) continue;
+                if (i > start) {
+                  const run = list.slice(start, i);
+                  rows.push(
+                    <PanelRows key={`collapsed:${run[0].id}`} items={run} height="var(--projects-row-height)"
+                      pinned={projectDrag?.kind === "project" ? run.findIndex(item => item.id === projectDrag.id) : -1}>
+                      {project => renderProject(project, depth)}
+                    </PanelRows>,
+                  );
+                }
+                if (i < list.length) rows.push(renderProject(list[i], depth));
+                start = i + 1;
+              }
+              return rows;
             };
             const taken = new Set(groups.flatMap((group) => group.projectIds));
             const all = projectRows.find((project) => project.id === ALL_PROJECTS_ID) ?? null;
@@ -2534,7 +2567,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
             const visibleGroups = groups.flatMap((group) => {
               if (focusedGroupId && group.id !== focusedGroupId) return [];
               const members = group.projectIds
-                .map((id) => visibleProjects.find((project) => project.id === id))
+                .map(id => visibleById.get(id))
                 .filter((project): project is Project => Boolean(project))
                 .sort(compareProjects);
               if (!projectNeedle) {
@@ -2669,14 +2702,14 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                               Drop a project here.
                             </p>
                           ) : (
-                            members.map((project) => renderProject(project, 1))
+                            renderProjects(members, 1)
                           )}
                         </div>
                       ) : null}
                     </div>
                   );
                 })}
-                {ungrouped.map((project) => renderProject(project, 0))}
+                {renderProjects(ungrouped, 0)}
                 {projectDrag?.kind === "project" && groupIdOf(groups, projectDrag.id) ? (
                   <div
                     id="projects-root-drop"
@@ -2693,7 +2726,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
             );
           })()
         )}
-      </div>
+      </div>}
       {settingsMenu ? (
         <ProjectsTreeSettings
           anchor={settingsMenu}

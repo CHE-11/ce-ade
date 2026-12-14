@@ -17,7 +17,7 @@ import { agentAdvertisedModels, listAgentModels } from "../../lib/git-client";
 import { useOnline } from "../../lib/use-online";
 import { fileName, joinPath, projectKey } from "../../lib/paths";
 import { useShallow } from "zustand/react/shallow";
-import { sessionKey, useAgents, type SessionState } from "../../lib/stores/agents";
+import { sessionKey, useAgents, useSessionSlice, type SessionState } from "../../lib/stores/agents";
 import { useLayout } from "../../lib/stores/layout";
 import { useSentSkillCount, useSkills } from "../../lib/stores/skills";
 import { activeTabOf, useEditor, type Tab } from "../../lib/stores/editor";
@@ -112,7 +112,7 @@ const MemoModelCombobox = memo(ModelCombobox);
 
 type Props = {
   project: string | null;
-  session: SessionState | null;
+  sessionId: string | null;
   disabled: boolean;
   focusNonce: number;
   visible?: boolean;
@@ -234,12 +234,11 @@ function dropRemovedMentionContext(previous: string, next: string, target?: { ag
   }
 }
 
-export const AgentComposer = memo(function AgentComposer({ project, session: sessionProp, disabled, focusNonce, scope = "", visible = true }: Props) {
+export const AgentComposer = memo(function AgentComposer({ project, sessionId, disabled, focusNonce, scope = "", visible = true }: Props) {
   const sid = (id: string) => (scope ? `${scope}-${id}` : id);
-  const sessionView = useAgents(
-    useShallow((state) => {
-      if (!sessionProp) return null;
-      const current = state.states[sessionKey(sessionProp.agent, sessionProp.name)];
+  const session = useSessionSlice(
+    sessionId,
+    useShallow((current) => {
       if (!current) return null;
       return {
         key: current.key,
@@ -255,17 +254,6 @@ export const AgentComposer = memo(function AgentComposer({ project, session: ses
       };
     }),
   );
-  const session = sessionView
-    ? ({
-        ...(sessionProp as SessionState),
-        ...sessionView,
-        items: sessionProp?.items ?? [],
-        historyLoaded: sessionProp?.historyLoaded ?? false,
-        error: sessionProp?.error ?? null,
-        mode: sessionProp?.mode ?? null,
-        changed: sessionProp?.changed ?? {},
-      } satisfies SessionState)
-    : sessionProp;
   const draftId = project && session ? composerDraftKey(project, session.agent, session.name) : null;
   const [text, setTextState] = useState(() => (draftId ? readDraft(draftId) : ""));
   const textRef = useRef(text);
@@ -277,7 +265,8 @@ export const AgentComposer = memo(function AgentComposer({ project, session: ses
       window.clearTimeout(draftSaveTimer.current);
       draftSaveTimer.current = null;
     }
-    if (draftIdRef.current) writeState(draftIdRef.current, textRef.current);
+    const key = draftIdRef.current;
+    if (key && readDraft(key) !== textRef.current) writeState(key, textRef.current);
   };
   const setDraftText = (value: string) => {
     textRef.current = value;
@@ -321,6 +310,7 @@ export const AgentComposer = memo(function AgentComposer({ project, session: ses
   const agent = session?.agent ?? activeAgent;
   const setModel = useCallback((next: string) => {
     void useAgents.getState().setModel(next, target);
+    requestAnimationFrame(() => inputRef.current?.focusAtEnd());
   }, [target]);
   const agentSettings = useSettings((state) => state.agents);
   const chatSettings = useSettings((state) => state.chat);
@@ -1244,21 +1234,7 @@ export const AgentComposer = memo(function AgentComposer({ project, session: ses
       ) : null}
     </div>
   );
-}, (previous, next) =>
-  previous.project === next.project &&
-  previous.disabled === next.disabled &&
-  previous.focusNonce === next.focusNonce &&
-  previous.scope === next.scope &&
-  previous.visible === next.visible &&
-  previous.session?.agent === next.session?.agent &&
-  previous.session?.name === next.session?.name &&
-  previous.session?.recordId === next.session?.recordId &&
-  previous.session?.running === next.session?.running &&
-  previous.session?.queue === next.session?.queue &&
-  previous.session?.model === next.session?.model &&
-  previous.session?.thinking === next.session?.thinking &&
-  previous.session?.workMode === next.session?.workMode,
-);
+});
 
 const EMPTY_FILTER_LABEL: Partial<Record<MentionFilter["id"], string>> = {
   open: "No open chats or files match",

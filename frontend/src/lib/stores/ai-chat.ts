@@ -333,7 +333,9 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
     void get().refresh();
   },
   setVisible: (panelId, shown) => {
-    const visibleIds = { ...get().visibleIds, [panelId]: shown };
+    const visibleIds = { ...get().visibleIds };
+    if (shown) visibleIds[panelId] = true;
+    else delete visibleIds[panelId];
     const visible = Object.values(visibleIds).some(Boolean);
     set({ visibleIds, visible });
     const id = get().conversation?.id;

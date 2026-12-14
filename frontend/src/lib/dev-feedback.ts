@@ -1,4 +1,5 @@
-import { invoke } from "@tauri-apps/api/core";
+import { themeMetrics } from "./monaco/theme";
+import { invoke } from "./performance/ipc";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef } from "react";
 import { inputBusy } from "./input-gate";
@@ -452,17 +453,24 @@ function workspaceSection(input: DevWorkspaceInput) {
     })),
     dialogs: input.dialogs,
     workbench: input.workbench ?? null,
-    performance: { nowMs: Math.round(performance.now()), interactions: interactionMetrics(), frameType, slowFrames },
+    performance: { nowMs: Math.round(performance.now()), theme: themeMetrics(), interactions: interactionMetrics(), frameType, slowFrames },
   };
 }
 
 function collectUi() {
   const nodes: { id: string; tag: string; role: string | null; text: string; disabled: boolean }[] = [];
-  for (const el of document.querySelectorAll<HTMLElement>("[id]")) {
-    if (nodes.length >= UI_LIMIT) {
-      break;
-    }
-    if (el.id !== "root" && el.closest("[hidden], .hidden, .xterm-rows, .monaco-editor")) continue;
+  // Stop traversal at the snapshot cap. Skip entire hidden and high-volume
+  // subtrees instead of materializing every ID and walking its ancestors.
+  const walker = document.createTreeWalker(document.documentElement, NodeFilter.SHOW_ELEMENT, {
+    acceptNode(node) {
+      const el = node as Element;
+      if (el.matches("head, [hidden], .hidden, .xterm-rows, .monaco-editor")) return NodeFilter.FILTER_REJECT;
+      return el.id ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+    },
+  });
+  while (nodes.length < UI_LIMIT) {
+    const el = walker.nextNode() as HTMLElement | null;
+    if (!el) break;
     if (!isVisible(el)) {
       continue;
     }

@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./performance/ipc";
 import { useEffect, useSyncExternalStore } from "react";
 import { clearInteractionMetrics, interactionMetrics, type InteractionKind, type InteractionMetric } from "./interaction-metrics";
 

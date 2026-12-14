@@ -1,3 +1,4 @@
+import { onSecond } from "../../lib/runtime/shared-clock";
 import { Check, Copy, History, Loader2, MessageSquarePlus, PanelLeftClose, PanelLeftOpen, Square } from "lucide-react";
 import { useEffect, useState } from "react";
 import { cn } from "@/lib/cn";
@@ -35,32 +36,30 @@ export function AiChatPanel({ project, visible, instance, onOpenSettings }: Prop
   const refresh = useAiChat((state) => state.refresh);
   const conversation = useAiChat((state) => state.conversation);
   const phase = useAiChat((state) => state.phase);
-  const streaming = useAiChat((state) => state.streaming);
-  const reasoning = useAiChat((state) => state.reasoning);
+  const statusLabel = useAiChat(state => visible ? phaseText(state.phase, state.streaming, state.reasoning) : "");
+  const hasLiveText = useAiChat(state => visible && Boolean(state.streaming) &&
+    (state.conversation?.id ?? "") === (state.turnConversationId ?? ""));
   const startedAt = useAiChat((state) => state.startedAt);
-  const turnConversationId = useAiChat((state) => state.turnConversationId);
   const stop = useAiChat((state) => state.stop);
   const statusLoading = useAiChat((state) => state.status === null);
   const [copied, setCopied] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const online = useOnline();
   const busy = phase !== "idle";
-  const statusLabel = phaseText(phase, streaming, reasoning);
 
   useEffect(() => {
-    if (!startedAt || phase === "idle") {
+    if (!visible || !startedAt || phase === "idle") {
       setElapsed(0);
       return;
     }
     const tick = () => setElapsed(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
     tick();
-    const timer = window.setInterval(tick, 500);
-    return () => window.clearInterval(timer);
-  }, [startedAt, phase]);
+    return onSecond(tick);
+  }, [visible, startedAt, phase]);
 
   const copyConversation = () => {
     const messages = conversation?.messages ?? [];
-    const live = busy && (conversation?.id ?? "") === (turnConversationId ?? "") ? streaming.trim() : "";
+    const live = busy && hasLiveText ? useAiChat.getState().streaming.trim() : "";
     if (messages.length === 0 && !live) return;
     const lines = messages.map((message) => `${message.role === "user" ? "You" : message.role === "error" ? "Error" : "AI Chat"}: ${message.text}`);
     if (live) lines.push(`AI Chat: ${live}`);
@@ -86,9 +85,12 @@ export function AiChatPanel({ project, visible, instance, onOpenSettings }: Prop
   }, [project, setProject]);
 
   useEffect(() => {
-    setVisible(instance ?? "side", visible);
-    if (visible) void refresh();
-  }, [visible, refresh, setVisible]);
+    if (!visible) return;
+    const id = instance ?? "side";
+    setVisible(id, true);
+    void refresh();
+    return () => setVisible(id, false);
+  }, [instance, visible, refresh, setVisible]);
 
   return (
     <section id={sid("ai-chat-panel")} className="flex min-h-0 min-w-0 flex-1 flex-col" data-text-find="">
@@ -124,7 +126,7 @@ export function AiChatPanel({ project, visible, instance, onOpenSettings }: Prop
           type="button"
           title={copied ? "Copied" : "Copy conversation"}
           aria-label="Copy conversation"
-          disabled={!conversation?.messages.length && !(busy && streaming.trim())}
+          disabled={!conversation?.messages.length && !(busy && hasLiveText)}
           onClick={copyConversation}
           className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-40"
         >
@@ -191,7 +193,7 @@ export function AiChatPanel({ project, visible, instance, onOpenSettings }: Prop
             </div>
           )}
           <div id={sid("ai-chat-main")} className="flex min-h-0 min-w-0 flex-1 flex-col">
-            <AiChatTranscript sid={sid} project={project} />
+            <AiChatTranscript sid={sid} project={project} visible={visible} />
             {offlineBlocked ? (
               <p id={sid("ai-chat-offline")} role="status" className="mx-2 mb-1.5 rounded border border-amber-900/80 bg-amber-950/50 px-2.5 py-1.5 text-xs text-amber-200">
                 Offline — past conversations stay readable. Connect to the internet to send messages.

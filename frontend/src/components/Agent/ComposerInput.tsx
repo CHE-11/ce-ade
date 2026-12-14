@@ -7,6 +7,7 @@ import { MentionChipFace, mentionChipClass } from "./MentionChip";
 
 export type ComposerInputHandle = {
   focus: () => void;
+  focusAtEnd: () => void;
   caret: () => number;
   placeCaret: (offset: number) => void;
   insertText: (text: string) => void;
@@ -465,6 +466,16 @@ export const ComposerInput = forwardRef<ComposerInputHandle, Props>(function Com
   useImperativeHandle(ref, () => ({
     focus() {
       rootRef.current?.focus({ preventScroll: true });
+    },
+    focusAtEnd() {
+      const root = rootRef.current;
+      if (!root) return;
+      root.focus({ preventScroll: true });
+      const end = valueRef.current.length;
+      queuedCaret.current = end;
+      pendingPlace.current = end;
+      caretRef.current = end;
+      placeCaretNow(root, end);
     },
     caret() {
       const root = rootRef.current;

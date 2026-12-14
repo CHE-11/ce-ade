@@ -1,3 +1,4 @@
+import { sessionSummary } from "../../lib/agent/session-summary";
 import { AppWindow, ArrowLeftRight, Baseline, CircleHelp, Keyboard, Settings } from "lucide-react";
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { cn } from "../../lib/cn";
@@ -116,13 +117,7 @@ export function ActivityRail({ side, changedFiles, onOpenSettings, onOpenDocs }:
   const sentSkills = useSentSkillCount();
   const aiChatRunning = useAiChat((state) => (state.turnId ? 1 : 0));
   const aiChatUnread = useAiChat((state) => state.history.filter((item) => item.unread).length);
-  const runningChats = useAgents((state) => {
-    let count = 0;
-    for (const item of Object.values(state.states)) {
-      if (item.running) count += 1;
-    }
-    return count;
-  });
+  const runningChats = useAgents(state => sessionSummary(state.states).runningCount);
   const order = useLayout((state) => state[side].order);
   const topCount = useLayout((state) => state[side].topCount);
   const active = useLayout((state) => state[side].active);

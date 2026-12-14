@@ -279,6 +279,8 @@ fn route(raw: &str, app: &AppHandle, token: &str) -> (u16, String) {
                         let run = runs.iter().find(|run| run.name == task.name);
                         json!({
                             "name": task.name,
+                            "terminalId": run.and_then(|run| run.terminal_id),
+                            "sourceTask": run.and_then(|run| run.source.as_deref()),
                             "runId": run.map(|run| run.run_id),
                             "state": run.map_or("unknown", |run| run.state),
                             "stopped": run.is_some_and(|run| run.stopped),
@@ -329,21 +331,33 @@ fn action(app: &AppHandle, project: &str, posted: &Option<Value>, run: bool) -> 
         let command = posted.as_ref().and_then(|body| body.get("command")).and_then(Value::as_str);
         let reveal = posted.as_ref().and_then(|body| body.get("reveal")).and_then(Value::as_bool).unwrap_or(false);
         let restart = posted.as_ref().and_then(|body| body.get("restartRunId")).and_then(Value::as_u64);
-        crate::tasks::run_agent(app, project, name, command, reveal, restart).map(|()| {
-            crate::tasks::wait_for_agent(project, name, std::time::Duration::from_secs(20));
-        })
+        let parallel = posted.as_ref().and_then(|body| body.get("parallel")).and_then(Value::as_bool).unwrap_or(false);
+        if parallel && (command.is_some() || restart.is_some()) {
+            return (400, json!({"error": "Use parallel without command or restartRunId."}).to_string());
+        }
+        if parallel {
+            crate::tasks::run_parallel(app, project, name, reveal)
+        } else {
+            crate::tasks::run_agent(app, project, name, command, reveal, restart).map(|()| name.to_owned())
+        }
     } else {
-        crate::tasks::stop(project, name)
+        crate::tasks::stop(project, name).map(|()| name.to_owned())
     };
     match result {
-        Ok(()) => {
+        Ok(name) => {
+            let name = name.as_str();
+            if run {
+                crate::tasks::wait_for_agent(project, name, Duration::from_secs(20));
+            }
             let snapshot = crate::tasks::snapshots(project)
                 .into_iter()
-                .find(|run| run.name.eq_ignore_ascii_case(name));
+                .find(|run| run.name == name);
             (
                 200,
                 json!({
                     "name": name,
+                    "terminalId": snapshot.as_ref().and_then(|run| run.terminal_id),
+                    "sourceTask": snapshot.as_ref().and_then(|run| run.source.as_deref()),
                     "runId": snapshot.as_ref().map(|run| run.run_id),
                     "state": snapshot.as_ref().map_or("unknown", |run| run.state),
                     "running": snapshot.as_ref().is_some_and(|run| run.running),

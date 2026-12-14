@@ -1,3 +1,5 @@
+import { profiling, sample } from "../../lib/performance/profiler";
+import { useViewMetrics } from "../../lib/performance/resource-tracker";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { editor } from "monaco-editor";
 import { attachToAgent } from "../../lib/agent-context";
@@ -19,6 +21,8 @@ import { headFile } from "../../lib/workbench-client";
 let lastFocused: editor.ICodeEditor | null = null;
 
 const HEAD_CACHE_LIMIT = 100;
+const HEAD_TEXT_BYTES = 8 * 1024 * 1024;
+let headBytes = 0;
 const headCache = new Map<string, string | null>();
 
 function readHeadCache(key: string) {
@@ -30,9 +34,17 @@ function readHeadCache(key: string) {
 }
 
 function writeHeadCache(key: string, value: string | null) {
+  headBytes -= (headCache.get(key)?.length ?? 0) * 2;
   headCache.delete(key);
+  const bytes = (value?.length ?? 0) * 2;
+  if (bytes > HEAD_TEXT_BYTES) return;
   headCache.set(key, value);
-  while (headCache.size > HEAD_CACHE_LIMIT) headCache.delete(headCache.keys().next().value!);
+  headBytes += bytes;
+  while (headCache.size > HEAD_CACHE_LIMIT || headBytes > HEAD_TEXT_BYTES) {
+    const oldest = headCache.keys().next().value!;
+    headBytes -= (headCache.get(oldest)?.length ?? 0) * 2;
+    headCache.delete(oldest);
+  }
 }
 
 type Props = {
@@ -49,6 +61,7 @@ type Props = {
 
 /** One persistent Monaco editor per editor group. Switching file tabs swaps models in place for instant transitions. */
 export function CodeEditor({ project, groupId, tab, ready, focused, visible, repos, gitToken }: Props) {
+  useViewMetrics("code", visible && ready);
   const hostRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null);
   const gutterRef = useRef<GitGutter | null>(null);
@@ -67,7 +80,7 @@ export function CodeEditor({ project, groupId, tab, ready, focused, visible, rep
   focusedRef.current = focused;
   visibleRef.current = visible;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setupMonaco();
     const host = hostRef.current;
     if (!host) return;
@@ -221,9 +234,7 @@ export function CodeEditor({ project, groupId, tab, ready, focused, visible, rep
     const instance = editorRef.current;
     const host = hostRef.current;
     if (!instance || !host || !visible) return;
-    if (host.clientWidth > 0 && host.clientHeight > 0) {
-      instance.layout({ width: host.clientWidth, height: host.clientHeight });
-    }
+    // watchEditorSize performs the initial layout synchronously.
     return watchEditorSize(instance, host);
   }, [visible, groupId]);
 
@@ -252,6 +263,7 @@ export function CodeEditor({ project, groupId, tab, ready, focused, visible, rep
         setModelPath(tab.path);
         return;
       }
+      const start = profiling ? performance.now() : 0;
       instance.setModel(model);
       if (model) {
         attachedRef.current = { project, tabId: tab.id };
@@ -259,6 +271,7 @@ export function CodeEditor({ project, groupId, tab, ready, focused, visible, rep
         if (state) instance.restoreViewState(state);
         if (focusedRef.current && visibleRef.current) instance.focus();
       }
+      if (profiling) sample("monaco.attach", start);
       setModelPath(model ? tab.path : null);
     };
 
@@ -277,12 +290,13 @@ export function CodeEditor({ project, groupId, tab, ready, focused, visible, rep
 
     return () => {
       cancelled = true;
+      if (editorRef.current !== instance) return;
       const currentModel = instance.getModel();
       if (currentModel && !currentModel.isDisposed() && attachedRef.current) {
         writeViewState(attachedRef.current.project, attachedRef.current.tabId, instance.saveViewState());
       }
     };
-  }, [project, tab?.id, tab?.path, ready]);
+  }, [groupId, project, tab?.id, tab?.path, ready]);
 
   useEffect(() => {
     if (focused && visible && modelPath) editorRef.current?.focus();

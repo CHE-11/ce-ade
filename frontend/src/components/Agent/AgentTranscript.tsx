@@ -1,13 +1,13 @@
-import { Brain, ChevronDown, ChevronRight, CircleCheck, CircleDashed, Clock, Film, Loader2, MessageCircle, Pencil, RotateCcw, ShieldAlert, TriangleAlert, Undo2 } from "lucide-react";
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { buildLayout, layoutBlock, rowOffset, visibleRange, type TranscriptLayout } from "../../lib/transcript-layout";
+import { profiling, sample } from "../../lib/performance/profiler";
+import { Brain, ChevronDown, ChevronRight, CircleCheck, CircleDashed, Clock, Copy, Film, Loader2, MessageCircle, Pencil, RotateCcw, ShieldAlert, TriangleAlert, Undo2 } from "lucide-react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction, type ReactNode } from "react";
 import {
   TRANSCRIPT_VIRTUAL_THRESHOLD,
   estimateTranscriptHeight,
   findTranscriptMatches,
-  findTranscriptRow,
+  indexTranscript,
   groupTranscript,
-  transcriptOffset,
-  transcriptWindow,
   type TranscriptGroup,
 } from "../../lib/agent-transcript-rows";
 import { observeResize } from "../../lib/observe-resize";
@@ -16,6 +16,7 @@ import type { AcpPlanEntry, AgentAttachment } from "../../../../types/agents";
 import { contextMentionToken, mentionSpans } from "../../lib/agent-mentions";
 import { cn } from "../../lib/cn";
 import { completionNote } from "../../lib/agent-completion";
+import { messageOf } from "../../lib/tree";
 import { fileName } from "../../lib/paths";
 import { TURN_LABELS, useAgents, type SessionState, type TranscriptItem } from "../../lib/stores/agents";
 import { useEditor } from "../../lib/stores/editor";
@@ -27,13 +28,49 @@ import { ToolCallCard } from "./ToolCallCard";
 type Props = {
   session: SessionState;
   project: string | null;
-  logs: Record<string, { stream: string; line: string }[]>;
   onRetry: (text: string, policyOverride: string | null, context: Extract<TranscriptItem, { kind: "user" }>["context"], media: AgentAttachment[]) => void;
   onOpenDiff: (path: string) => void;
   /** Prefix so a docked chat and an editor chat can be mounted together. */
   scope?: string;
   visible?: boolean;
 };
+
+function TurnError({ id, item, showLogs, onRetry, setExpandedLogs }: {
+  id: string;
+  item: Extract<TranscriptItem, { kind: "result" }>;
+  showLogs: boolean;
+  onRetry: Props["onRetry"];
+  setExpandedLogs: Dispatch<SetStateAction<Record<string, boolean>>>;
+}) {
+  const { result } = item;
+  const turnLogs = useAgents(state => showLogs ? state.logs[result.turnId] : undefined) ?? [];
+  const hasLogs = useAgents(state => Boolean(state.logs[result.turnId]?.length));
+  return (
+    <div id={`${id}-error`} className="rounded-md border border-amber-500/30 bg-amber-500/5 px-2.5 py-2 text-xs text-amber-100">
+      <p id={`${id}-message`} className="whitespace-pre-wrap">
+        {result.message ?? "The agent stopped with an error."}
+      </p>
+      <div id={`${id}-actions`} className="mt-2 flex flex-wrap gap-1.5">
+        <Button id={`${id}-retry`} size="xs" onClick={() => onRetry(item.prompt, null, item.context, item.media)}>
+          <RotateCcw id={`${id}-retry-icon`} size={12} />
+          Retry
+        </Button>
+        {result.stderr || hasLogs ? (
+          <Button id={`${id}-logs`} size="xs" variant="ghost" onClick={() => setExpandedLogs((current) => ({ ...current, [item.id]: !current[item.id] }))}>
+            {showLogs ? "Hide details" : "Show details"}
+          </Button>
+        ) : null}
+      </div>
+      {showLogs ? (
+        <pre id={`${id}-stderr`} className="mt-2 max-h-48 overflow-auto rounded bg-zinc-950 px-2 py-1.5 font-mono text-[10.5px] whitespace-pre-wrap text-zinc-400">
+          {[result.argv.length > 0 ? `$ ${result.argv.join(" ")}` : "", result.stderr, ...turnLogs.map((log) => `[${log.stream}] ${log.line}`)]
+            .filter(Boolean)
+            .join("\n")}
+        </pre>
+      ) : null}
+    </div>
+  );
+}
 
 function formatDuration(ms: number) {
   if (ms < 1000) return `${ms} ms`;
@@ -115,23 +152,36 @@ function Plan({ id, entries }: { id: string; entries: AcpPlanEntry[] }) {
   );
 }
 
+type ViewState = {
+  top: number; stick: boolean; runs: Record<string, boolean>; logs: Record<string, boolean>;
+  heights: Record<string, number>;
+};
+const views = new Map<string, ViewState>();
+
 /** The conversation for one session. Follows new output while the user is scrolled to the bottom. */
-export const AgentTranscript = memo(function AgentTranscript({ session, project, logs, onRetry, onOpenDiff, scope = "", visible = true }: Props) {
+export const AgentTranscript = memo(function AgentTranscript({ session, project, onRetry, onOpenDiff, scope = "", visible = true }: Props) {
   const sid = (id: string) => (scope ? `${scope}-${id}` : id);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const stickRef = useRef(true);
+  const viewKey = JSON.stringify([project, scope, session.key]);
+  const [saved] = useState(() => views.get(viewKey));
+  const stickRef = useRef(saved?.stick ?? true);
   const scrollSession = useRef(session.key);
-  const [expandedLogs, setExpandedLogs] = useState<Record<string, boolean>>({});
-  const [expandedRuns, setExpandedRuns] = useState<Record<string, boolean>>({});
-  const [findOpen, setFindOpen] = useState(false);
-  const [scrollTop, setScrollTop] = useState(0);
+  const [expandedLogs, setExpandedLogs] = useState<Record<string, boolean>>(saved?.logs ?? {});
+  const [expandedRuns, setExpandedRuns] = useState<Record<string, boolean>>(saved?.runs ?? {});
+  const [scrollTop, setScrollTop] = useState(saved?.top ?? 0);
   const [viewport, setViewport] = useState(480);
   const [gap, setGap] = useState(8);
-  const heightsRef = useRef<Record<string, number>>({});
+  const heightsRef = useRef<Record<string, number>>(saved?.heights ?? {});
   const [heightTick, setHeightTick] = useState(0);
   const windowStartRef = useRef(0);
-  const savedScrollTopRef = useRef(0);
-  const prevVisibleRef = useRef(visible);
+  const savedScrollTopRef = useRef(saved?.top ?? 0);
+  const prevVisibleRef = useRef(false);
+  useLayoutEffect(() => () => {
+    views.delete(viewKey);
+    views.set(viewKey, { top: savedScrollTopRef.current, stick: stickRef.current,
+      runs: expandedRuns, logs: expandedLogs, heights: heightsRef.current });
+    if (views.size > 48) views.delete(views.keys().next().value!);
+  }, [viewKey, expandedRuns, expandedLogs]);
   const runningTurn = session.running?.turnId ?? null;
 
   useEffect(() => {
@@ -139,6 +189,8 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
       scrollSession.current = session.key;
       stickRef.current = true;
       heightsRef.current = {};
+      cachedLayout.current = undefined;
+      setHeightTick(tick => tick + 1);
       savedScrollTopRef.current = 0;
       setScrollTop(0);
     }
@@ -154,49 +206,58 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
   }, [session.key, visible]);
 
   const items = session.items;
-  const rows = useMemo(() => groupTranscript(items), [items]);
-
-  useEffect(() => {
-    const root = scrollRef.current?.closest("[data-text-find]");
-    if (!root) return;
-    const update = () => setFindOpen(Boolean(root.querySelector("[data-find-bar]")));
-    update();
-    const observer = new MutationObserver(update);
-    observer.observe(root, { childList: true, subtree: true });
-    return () => observer.disconnect();
-  }, [session.key]);
+  const previous = useRef<ReturnType<typeof indexTranscript> | undefined>(undefined);
+  const index = useMemo(() => {
+    const start = profiling ? performance.now() : 0;
+    const result = indexTranscript(items, previous.current);
+    if (profiling) sample("agent.index", start);
+    return result;
+  }, [items]);
+  useLayoutEffect(() => { previous.current = index; }, [index]);
+  const rows = index.rows;
+  const virtual = rows.length > TRANSCRIPT_VIRTUAL_THRESHOLD;
+  const dirty = useRef(new Set<number>());
+  const cachedLayout = useRef<{ layout: TranscriptLayout; runs: typeof expandedRuns; rows: TranscriptGroup[] } | undefined>(undefined);
+  const layout = useMemo(() => {
+    const cache = cachedLayout.current;
+    const reused = cache?.runs !== expandedRuns ? 0
+      : cache.rows === rows ? rows.length : index.reused;
+    const start = profiling ? performance.now() : 0;
+    const next = buildLayout(rows.length, i => {
+      const row = rows[i];
+      return heightsRef.current[row.key] ?? estimateTranscriptHeight(row, row.kind === "run" && Boolean(expandedRuns[row.groupKey]));
+    }, gap, cache?.layout, reused, dirty.current);
+    if (profiling) sample("agent.layout", start);
+    return next;
+  }, [rows, index, gap, expandedRuns, heightTick]);
+  useLayoutEffect(() => {
+    cachedLayout.current = { layout, runs: expandedRuns, rows };
+    dirty.current.clear();
+  }, [layout, expandedRuns, rows]);
 
   useEffect(() => {
     const root = scrollRef.current?.closest<HTMLElement>("[data-text-find]");
     if (!root) return;
     return registerTranscriptFind(root, {
-      matchRows: (query, caseSensitive) => findTranscriptMatches(session.items, groupTranscript(session.items), query, caseSensitive),
+      virtualRows: true,
+      matchRows: (query, caseSensitive) => findTranscriptMatches(items, rows, query, caseSensitive),
       revealRow: (row) => {
         const scroller = scrollRef.current;
         if (!scroller) return;
-        const grouped = groupTranscript(session.items);
-        const heights = grouped.map((entry) => heightsRef.current[entry.key] ?? estimateTranscriptHeight(entry, entry.kind === "run" && Boolean(expandedRuns[entry.groupKey])));
+        const target = rows[row];
+        if (!target) return;
+        if (target.kind === "run" && target.detailCount && !expandedRuns[target.groupKey]) {
+          setExpandedRuns(current => ({ ...current, [target.groupKey]: true }));
+        }
         stickRef.current = false;
-        scroller.scrollTop = Math.max(0, transcriptOffset(heights, row, gap) - 24);
+        scroller.scrollTop = Math.max(0, rowOffset(layout, row) - 24);
         savedScrollTopRef.current = scroller.scrollTop;
         setScrollTop(scroller.scrollTop);
         const node = scroller.querySelector(`[data-transcript-row="${row}"]`);
         if (node instanceof HTMLElement) node.scrollIntoView({ block: "nearest" });
       },
     });
-  }, [session.items, expandedRuns, gap]);
-
-  useEffect(() => {
-    if (!findOpen) return;
-    const root = scrollRef.current?.closest("[data-text-find]");
-    const input = root?.querySelector("[data-find-bar] input");
-    const query = input instanceof HTMLInputElement ? input.value : "";
-    if (!query) return;
-    const match = findTranscriptRow(items, rows, query, false);
-    if (match < 0) return;
-    const node = scrollRef.current?.querySelector(`[data-transcript-row="${match}"]`);
-    if (node instanceof HTMLElement) node.scrollIntoView({ block: "nearest" });
-  }, [findOpen, items, rows]);
+  }, [items, rows, expandedRuns, layout]);
 
   const renderItem = (item: TranscriptItem, index: number, showCompletionNote = true) => {
     const id = `agent-item-${item.id.replace(/[^\w-]/g, "_")}`;
@@ -208,6 +269,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
           return token == null || !mentioned.has(token);
         });
         const rewind = (mode: "edit" | "keep") => void useAgents.getState().rewindChat(item.id, mode, { agent: session.agent, session: session.name });
+          const copyMessage = () => void navigator.clipboard.writeText(item.text).catch((caught: unknown) => useAgents.getState().showNotice(messageOf(caught)));
         return (
           <div id={id} key={item.id} data-chat-user={item.id} className="group relative ml-auto flex w-fit min-w-0 max-w-[90%] flex-col items-end gap-1">
             {item.media.length > 0 ? (
@@ -277,6 +339,17 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
             ) : null}
             <div id={`${id}-actions`} className="pointer-events-none absolute top-full right-0 z-10 flex justify-end gap-1 pt-0.5 opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100">
               <button
+                  id={`${id}-copy`}
+                  type="button"
+                  title="Copy message"
+                  aria-label="Copy message"
+                  onClick={copyMessage}
+                  className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
+                >
+                  <Copy id={`${id}-copy-icon`} size={11} />
+                  <span id={`${id}-copy-label`}>Copy</span>
+                </button>
+                <button
                 id={`${id}-edit`}
                 type="button"
                 title="Edit this message and continue from here"
@@ -307,7 +380,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
       case "message": {
         return (
           <div id={id} key={item.id} className="flex flex-col items-start gap-1.5">
-            <AgentMarkdown id={`${id}-body`} source={item.text} project={project} />
+            <AgentMarkdown id={`${id}-body`} source={item.text} project={project} streaming={item.turnId === runningTurn} />
           </div>
         );
       }
@@ -329,7 +402,6 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
         const note = showCompletionNote ? completionNote(items, index) : null;
         const ok = result.status === "done";
         const showLogs = expandedLogs[item.id];
-        const turnLogs = logs[result.turnId] ?? [];
         return (
           <div id={id} key={item.id} className="flex flex-col gap-1.5">
             {note ? (
@@ -354,29 +426,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
               <span id={`${id}-rule-right`} className="h-px flex-1 bg-zinc-800" />
             </div>
             {!ok && result.status !== "cancelled" ? (
-              <div id={`${id}-error`} className="rounded-md border border-amber-500/30 bg-amber-500/5 px-2.5 py-2 text-xs text-amber-100">
-                <p id={`${id}-message`} className="whitespace-pre-wrap">
-                  {result.message ?? "The agent stopped with an error."}
-                </p>
-                <div id={`${id}-actions`} className="mt-2 flex flex-wrap gap-1.5">
-                  <Button id={`${id}-retry`} size="xs" onClick={() => onRetry(item.prompt, null, item.context, item.media)}>
-                    <RotateCcw id={`${id}-retry-icon`} size={12} />
-                    Retry
-                  </Button>
-                  {result.stderr || turnLogs.length > 0 ? (
-                    <Button id={`${id}-logs`} size="xs" variant="ghost" onClick={() => setExpandedLogs((current) => ({ ...current, [item.id]: !current[item.id] }))}>
-                      {showLogs ? "Hide details" : "Show details"}
-                    </Button>
-                  ) : null}
-                </div>
-                {showLogs ? (
-                  <pre id={`${id}-stderr`} className="mt-2 max-h-48 overflow-auto rounded bg-zinc-950 px-2 py-1.5 font-mono text-[10.5px] whitespace-pre-wrap text-zinc-400">
-                    {[result.argv.length > 0 ? `$ ${result.argv.join(" ")}` : "", result.stderr, ...turnLogs.map((log) => `[${log.stream}] ${log.line}`)]
-                      .filter(Boolean)
-                      .join("\n")}
-                  </pre>
-                ) : null}
-              </div>
+              <TurnError id={id} item={item} showLogs={showLogs} onRetry={onRetry} setExpandedLogs={setExpandedLogs} />
             ) : null}
           </div>
         );
@@ -441,17 +491,13 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
     );
   };
 
-  const virtual = !findOpen && rows.length > TRANSCRIPT_VIRTUAL_THRESHOLD;
-  const heights = useMemo(() => virtual
-    ? rows.map(row => heightsRef.current[row.key] ?? estimateTranscriptHeight(row, row.kind === "run" && Boolean(expandedRuns[row.groupKey])))
-    : [], [virtual, rows, expandedRuns, heightTick]);
   // Start at the tail when following output. Mounting the first page and then
   // jumping to the last page would parse two sets of Markdown before paint.
   const offset = virtual && stickRef.current
-    ? Math.max(0, transcriptOffset(heights, heights.length, gap) - gap - viewport)
+    ? Math.max(0, rowOffset(layout, rows.length) - viewport)
     : scrollTop;
   const overscan = stickRef.current ? 2 : undefined;
-  const windowRange = virtual ? transcriptWindow(heights, offset, viewport, overscan, gap) : { start: 0, end: rows.length, padTop: 0, padBottom: 0 };
+  const windowRange = virtual ? visibleRange(layout, offset, viewport, overscan) : { start: 0, end: rows.length, padTop: 0, padBottom: 0 };
   windowStartRef.current = windowRange.start;
   const rowDeps = (row: TranscriptGroup): unknown[] => {
     const base = [row.kind, project, session.key, onOpenDiff];
@@ -459,14 +505,15 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
     if (row.kind === "item") {
       const item = row.item;
       const deps = [...base, item, row.showCompletionNote];
+      if (item.kind === "message") deps.push(item.turnId === runningTurn);
       if (item.kind === "thought") deps.push(item.turnId === runningTurn && row.index === items.length - 1);
       if (item.kind === "user") deps.push(Boolean(session.running));
-      if (item.kind === "result") return [...deps, expandedLogs[item.id], logs[item.result.turnId], onRetry];
+      if (item.kind === "result") return [...deps, expandedLogs[item.id], onRetry];
       return deps;
     }
     const open = Boolean(expandedRuns[row.groupKey]);
     return [...base, open, row.detailCount, row.hasSummary, row.hasResult, items[row.summaryIndex],
-      items[row.lastIndex], expandedLogs, logs, onRetry, runningTurn,
+      items[row.lastIndex], expandedLogs, onRetry, runningTurn,
       ...(open ? items.slice(row.userIndex, row.endIndex) : [])];
   };
   const renderedItems = rows.slice(windowRange.start, windowRange.end).map((row, offset) => {
@@ -500,6 +547,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
       if (height > 0 && Math.abs((previous ?? 0) - height) > 1) {
         if (previous != null && index < windowStartRef.current) aboveDelta += height - previous;
         heightsRef.current[row.key] = height;
+        dirty.current.add(layoutBlock(index));
         changed = true;
       }
     });
@@ -513,7 +561,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
     if (virtual) setScrollTop(scroller.scrollTop);
     if (scroller.clientHeight > 0) setViewport(scroller.clientHeight);
     if (changed) setHeightTick((tick) => tick + 1);
-  }, [visible, session.items, runningTurn, heightTick, expandedRuns, expandedLogs, virtual, rows, gap, session.key]);
+  }, [visible, session.items, runningTurn, heightTick, expandedRuns, expandedLogs, virtual, rows, gap, session.key, windowRange.start, windowRange.end]);
 
   return (
     <div

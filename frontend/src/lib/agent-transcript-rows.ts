@@ -69,6 +69,24 @@ export function groupTranscript(items: readonly TranscriptItem[], start = 0, end
   return rows;
 }
 
+// A result can collapse the entire live turn. Reuse only the immutable
+// prefix before its user row, even for history replacements and truncation.
+export function indexTranscript(items: readonly TranscriptItem[], previous?: {
+  items: readonly TranscriptItem[]; rows: TranscriptGroup[];
+}) {
+  if (previous) {
+    let same = 0;
+    const limit = Math.min(items.length, previous.items.length);
+    while (same < limit && items[same] === previous.items[same]) same++;
+    for (let i = previous.rows.length - 1; i >= 0; i--) {
+      const row = previous.rows[i];
+      if (row.kind !== "item" || row.item.kind !== "user" || row.index >= same) continue;
+      return { items, reused: i, rows: previous.rows.slice(0, i).concat(groupTranscript(items, row.index)) };
+    }
+  }
+  return { items, reused: 0, rows: groupTranscript(items) };
+}
+
 export function estimateTranscriptHeight(row: TranscriptGroup, expanded: boolean) {
   if (row.kind === "run") return expanded ? 96 + Math.max(0, row.detailCount) * 56 : 96;
   if (row.kind === "activity") return row.items.length === 1 ? 44 : 30;
@@ -151,12 +169,25 @@ export function transcriptItemText(item: TranscriptItem) {
   return "";
 }
 
+const searchText = new WeakMap<TranscriptGroup, { raw: string; lower: string }>();
+
+function searchable(items: readonly TranscriptItem[], row: TranscriptGroup, sensitive: boolean) {
+  let text = searchText.get(row);
+  if (!text) {
+    const raw = rowText(items, row);
+    text = { raw, lower: raw.toLowerCase() };
+    // Avoid duplicating very large tool output in the cache.
+    if (raw.length <= 16384) searchText.set(row, text);
+  }
+  return sensitive ? text.raw : text.lower;
+}
+
 function rowText(items: readonly TranscriptItem[], row: TranscriptGroup) {
   return row.kind === "item"
     ? transcriptItemText(row.item)
     : row.kind === "activity"
       ? row.items.map(transcriptItemText).join("\n")
-      : items.slice(row.userIndex, row.endIndex).map(transcriptItemText).join("\n");
+      : items.slice(row.userIndex + 1, row.endIndex).map(transcriptItemText).join("\n");
 }
 
 /** First display row whose text contains the query. Used to scroll a virtualized transcript to a find match. */
@@ -164,8 +195,7 @@ export function findTranscriptRow(items: readonly TranscriptItem[], rows: readon
   const needle = caseSensitive ? query : query.toLowerCase();
   if (!needle) return -1;
   for (let index = 0; index < rows.length; index += 1) {
-    const text = rowText(items, rows[index]);
-    const haystack = caseSensitive ? text : text.toLowerCase();
+    const haystack = searchable(items, rows[index], caseSensitive);
     if (haystack.includes(needle)) return index;
   }
   return -1;
@@ -177,8 +207,7 @@ export function findTranscriptMatches(items: readonly TranscriptItem[], rows: re
   if (!needle) return [];
   const matches: number[] = [];
   for (let index = 0; index < rows.length; index += 1) {
-    const text = rowText(items, rows[index]);
-    const haystack = caseSensitive ? text : text.toLowerCase();
+    const haystack = searchable(items, rows[index], caseSensitive);
     if (haystack.includes(needle)) matches.push(index);
   }
   return matches;

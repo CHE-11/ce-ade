@@ -1,3 +1,4 @@
+import { onSecond } from "../../lib/runtime/shared-clock";
 import { BarChart3, Copy, Eraser, Loader2, MoreHorizontal, Sparkles } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
@@ -27,8 +28,7 @@ function useNow(active: boolean) {
   useEffect(() => {
     if (!active) return;
     setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
+    return onSecond(() => setNow(Date.now()));
   }, [active]);
   return now;
 }

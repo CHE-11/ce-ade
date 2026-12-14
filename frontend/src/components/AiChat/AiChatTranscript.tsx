@@ -12,6 +12,7 @@ import { AgentMarkdown } from "../Agent/AgentMarkdown";
 import { FileIcon } from "../Editor/FileIcon";
 
 type Props = {
+  visible: boolean;
   sid: (id: string) => string;
   project: string | null;
 };
@@ -270,10 +271,10 @@ function estimateMessageHeight(message: AiChatMessage) {
   return 28 + lines * 18 + (shown > 0 ? 22 : 0);
 }
 
-export function AiChatTranscript({ sid, project }: Props) {
+export function AiChatTranscript({ sid, project, visible }: Props) {
   const conversation = useAiChat((state) => state.conversation);
-  const streaming = useAiChat((state) => state.streaming);
-  const reasoning = useAiChat((state) => state.reasoning);
+  const streaming = useAiChat(state => visible && (state.conversation?.id ?? "") === (state.turnConversationId ?? "") ? state.streaming : "");
+  const reasoning = useAiChat(state => visible && (state.conversation?.id ?? "") === (state.turnConversationId ?? "") ? state.reasoning : "");
   const phase = useAiChat((state) => state.phase);
   const turnId = useAiChat((state) => state.turnId);
   const turnConversationId = useAiChat((state) => state.turnConversationId);

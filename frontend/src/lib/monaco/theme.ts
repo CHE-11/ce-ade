@@ -211,7 +211,13 @@ function tokenRules(s: Syntax): editor.ITokenThemeRule[] {
   ];
 }
 
+let lastPalette = "";
+let applications = 0;
+let requests = 0;
+export function themeMetrics() { return { requests, applications }; }
+
 export function applyMonacoTheme() {
+  requests++;
   const light = document.documentElement.dataset.mode === "light";
   const page = cssColor("--app-zinc-950", light ? "#ffffff" : "#09090b");
   const panel = cssColor("--app-zinc-900", light ? "#f4f4f5" : "#18181b");
@@ -226,6 +232,8 @@ export function applyMonacoTheme() {
   const red = cssColor("--app-red-400", "#f87171");
   const syntax = syntaxPalette(light);
 
+  const palette = JSON.stringify([light, page, panel, border, subtle, muted, faint, text, accent, emerald, amber, red, syntax]);
+  if (palette === lastPalette) return;
   monaco.editor.defineTheme(MONACO_THEME, {
     base: light ? "vs" : "vs-dark",
     inherit: true,
@@ -343,6 +351,8 @@ export function applyMonacoTheme() {
     },
   });
   monaco.editor.setTheme(MONACO_THEME);
+  applications++;
+  lastPalette = palette;
 }
 
 /** Re-applies the theme whenever the app theme or color mode attributes change. */
@@ -352,12 +362,12 @@ export function watchMonacoTheme() {
     cancelAnimationFrame(frame);
     frame = requestAnimationFrame(() => applyMonacoTheme());
   };
-  const observer = new MutationObserver(schedule);
-  observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-mode"] });
-  // The settings folder's ce-ade.css is injected as a <style> element and can override the palette.
-  observer.observe(document.head, { childList: true, subtree: true, characterData: true });
+  // Monaco writes styles into head itself. Observing those writes redefines the
+  // theme over and over and retokenizes every attached editor.
+  window.addEventListener("ce-ade-palette-change", schedule);
+  schedule();
   return () => {
+    window.removeEventListener("ce-ade-palette-change", schedule);
     cancelAnimationFrame(frame);
-    observer.disconnect();
   };
 }

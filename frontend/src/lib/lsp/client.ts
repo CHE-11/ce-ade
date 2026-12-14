@@ -67,6 +67,7 @@ export class LspClient {
   ready = false;
   private nextCancel = 1;
   private documents = new Map<string, OpenDocument>();
+  private dirty = new Set<string>();
   private queue: Promise<void> = Promise.resolve();
   private closed = false;
   private unlisten: Array<() => void> = [];
@@ -112,19 +113,22 @@ export class LspClient {
     return this.queue;
   }
 
-  request<T>(method: string, params: unknown, token?: CancellationToken, timeoutMs = REQUEST_TIMEOUT_MS): Promise<T> {
+  async request<T>(method: string, params: unknown, token?: CancellationToken, timeoutMs = REQUEST_TIMEOUT_MS): Promise<T> {
     if (this.closed) return Promise.reject(new LspRequestError("The language server is not running.", -32099));
     this.flushChanges();
+    await this.queue;
+    if (this.closed || token?.isCancellationRequested) throw new LspRequestError("Request cancelled.", -32800);
     const cancelId = `${this.session.id}:${this.nextCancel++}`;
-    token?.onCancellationRequested(() => {
-      void lspCancel(this.session.id, cancelId);
+    const cancellation = token?.onCancellationRequested(() => {
+      void lspCancel(this.session.id, cancelId).catch(() => undefined);
     });
-    return lspRequest(this.session.id, method, params ?? null, cancelId, timeoutMs).then(
-      (value) => value as T,
-      (error) => {
-        throw requestError(error);
-      },
-    );
+    try {
+      return await lspRequest(this.session.id, method, params ?? null, cancelId, timeoutMs) as T;
+    } catch (error) {
+      throw requestError(error);
+    } finally {
+      cancellation?.dispose();
+    }
   }
 
   async initialize() {
@@ -146,34 +150,46 @@ export class LspClient {
   }
 
   private flushChanges() {
-    for (const uri of this.documents.keys()) this.flushDocument(uri);
+    for (const uri of this.dirty) this.flushDocument(uri);
   }
 
   private flushDocument(uri: string) {
     const document = this.documents.get(uri);
-    if (!document?.pending || document.pending.length === 0) return;
+    this.dirty.delete(uri);
+    if (!document?.pending) return;
     window.clearTimeout(document.timer);
     document.timer = 0;
     const changes = document.pending;
     document.pending = null;
     const version = document.model.getVersionId();
-    const text = document.model.getValue();
+    const text = changes.length ? "" : document.model.getValue();
     void this.enqueue(() => lspDocumentChange(this.session.id, uri, version, text, changes));
   }
 
   open(model: editor.ITextModel) {
     const uri = model.uri.toString();
     if (this.closed || this.documents.has(uri)) return;
+    const sync = this.capabilities.textDocumentSync;
+    const kind = typeof sync === "number" ? sync : sync?.openClose === false ? 0 : sync?.change ?? 0;
     const listener = model.onDidChangeContent((event) => {
       const document = this.documents.get(uri);
-      if (!document) return;
-      const changes = event.changes.map((change) => ({ range: toLspRange(change.range), rangeLength: change.rangeLength, text: change.text }));
-      document.pending = document.pending ? document.pending.concat(changes) : changes;
+      if (!document || !kind || !event.changes.length) return;
+      // Rust uses ranges for incremental sync and text for full sync.
+      document.pending ??= [];
+      if (kind === 2) {
+        for (const change of event.changes) {
+          document.pending.push({ range: toLspRange(change.range), rangeLength: change.rangeLength, text: change.text });
+        }
+      }
+      this.dirty.add(uri);
       window.clearTimeout(document.timer);
       document.timer = window.setTimeout(() => this.flushDocument(uri), 80);
     });
     this.documents.set(uri, { model, listener, pending: null, timer: 0 });
-    void this.enqueue(() => lspDocumentOpen(this.session.id, uri, lspLanguageId(model), model.getVersionId(), model.getValue()));
+    const language = lspLanguageId(model);
+    const version = model.getVersionId();
+    const text = model.getValue();
+    void this.enqueue(() => lspDocumentOpen(this.session.id, uri, language, version, text));
   }
 
   close(model: editor.ITextModel) {
@@ -190,7 +206,11 @@ export class LspClient {
   saved(model: editor.ITextModel) {
     const uri = model.uri.toString();
     if (!this.documents.has(uri)) return;
-    void this.enqueue(() => lspDocumentSave(this.session.id, uri, model.getValue()));
+    this.flushDocument(uri);
+    const sync = this.capabilities.textDocumentSync;
+    const save = typeof sync === "object" ? sync?.save : undefined;
+    const text = typeof save === "object" && save?.includeText ? model.getValue() : "";
+    void this.enqueue(() => lspDocumentSave(this.session.id, uri, text));
   }
 
   filesChanged(uris: string[]) {
@@ -201,7 +221,11 @@ export class LspClient {
   private teardown() {
     this.closed = true;
     this.ready = false;
-    for (const document of this.documents.values()) document.listener.dispose();
+    for (const document of this.documents.values()) {
+      window.clearTimeout(document.timer);
+      document.listener.dispose();
+    }
+    this.dirty.clear();
     this.documents.clear();
     for (const stop of this.unlisten) stop();
     this.unlisten = [];

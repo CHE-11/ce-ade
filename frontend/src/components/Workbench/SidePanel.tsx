@@ -43,6 +43,7 @@ export const SidePanel = memo(function SidePanel({ side, project, projectName, a
 
   return (
     <aside id={side === "left" ? "side-panel" : "side-panel-right"} className="flex min-h-0 min-w-0 flex-1 flex-col bg-chrome">
+
       {order.includes("usage") ? (
         <div id={`side-view-usage-${side}`} className={cn("min-h-0 min-w-0 flex-1 flex-col", view === "usage" ? "flex" : "hidden")}>
           <UsagePanel visible={usageVisible} instance={side} />
@@ -66,7 +67,7 @@ export const SidePanel = memo(function SidePanel({ side, project, projectName, a
       ) : null}
       {order.includes("search") ? (
         <div id={side === "left" ? "side-view-search" : "side-view-search-right"} className={cn("min-h-0 flex-1 flex-col", view === "search" ? "flex" : "hidden")}>
-          <SearchPanel project={allProjects ? null : project} projects={visibleProjects} seed={searchSeed} active={view === "search"} />
+          <SearchPanel project={allProjects ? null : project} projects={visibleProjects} seed={searchSeed} active={sideVisible && view === "search"} />
         </div>
       ) : null}
       {project && order.includes("scm") ? (
@@ -76,7 +77,7 @@ export const SidePanel = memo(function SidePanel({ side, project, projectName, a
       ) : null}
       {project && order.includes("tasks") ? (
         <div id={side === "left" ? "side-view-tasks" : "side-view-tasks-right"} className={cn("min-h-0 flex-1 flex-col", view === "tasks" ? "flex" : "hidden")}>
-          {allProjects ? <ProjectRequired feature="Tasks" /> : <TasksPanel project={project} visible={view === "tasks"} />}
+          {allProjects ? <ProjectRequired feature="Tasks" /> : <TasksPanel project={project} visible={sideVisible && view === "tasks"} />}
         </div>
       ) : null}
       {order.includes("skills") ? (
@@ -86,12 +87,12 @@ export const SidePanel = memo(function SidePanel({ side, project, projectName, a
       ) : null}
       {order.includes("aichat") ? (
         <div id={side === "left" ? "side-view-aichat" : "side-view-aichat-right"} className={cn("min-h-0 flex-1 flex-col", view === "aichat" ? "flex" : "hidden")}>
-          <AiChatPanel project={allProjects ? null : project} visible={view === "aichat"} instance={side} onOpenSettings={() => ui.openSettings("aichat")} />
+          <AiChatPanel project={allProjects ? null : project} visible={sideVisible && view === "aichat"} instance={side} onOpenSettings={() => ui.openSettings("aichat")} />
         </div>
       ) : null}
       {order.includes("history") ? (
         <div id={side === "left" ? "side-view-history" : "side-view-history-right"} className={cn("min-h-0 flex-1 flex-col", view === "history" ? "flex" : "hidden")}>
-          <AgentHistoryPanel project={project} active={view === "history"} />
+          <AgentHistoryPanel project={project} active={sideVisible && view === "history"} />
         </div>
       ) : null}
       {order.includes("chatstats") ? (

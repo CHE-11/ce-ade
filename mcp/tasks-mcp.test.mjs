@@ -25,7 +25,9 @@ test("task MCP forwards bounded waits and exposes delayed failure output", async
     queries.push(url);
     const task = { name: "Check", runId: 7, state: done ? "failed" : "running", running: !done, exitCode: done ? 2 : null };
     response.setHeader("content-type", "application/json");
-    response.end(JSON.stringify(url.pathname === "/tasks/log" ? { lines: ["TS2322"] } : url.pathname === "/tasks/run" ? task : { tasks: [task] }));
+    const copy = { ...task, name: "Check #8", runId: 9, terminalId: 11, sourceTask: "Check" };
+    const run = posts.at(-1)?.parallel ? copy : task;
+    response.end(JSON.stringify(url.pathname === "/tasks/log" ? { lines: ["TS2322"] } : url.pathname === "/tasks/run" ? run : { tasks: [task, copy] }));
   });
   let child;
   try {
@@ -56,6 +58,15 @@ test("task MCP forwards bounded waits and exposes delayed failure output", async
     assert.equal((await call("run_task", { name: "Check" })).state, "running");
     await call("run_task", { name: "Check", restartRunId: 7, reveal: true });
     assert.deepEqual(posts.at(-1), { project: dirname(directory), name: "Check", restartRunId: 7, reveal: true });
+    const copy = await call("run_task", { name: "Check", parallel: true });
+    assert.deepEqual(posts.at(-1), { project: dirname(directory), name: "Check", parallel: true, reveal: false });
+    assert.equal(copy.sourceTask, "Check");
+    assert.equal(copy.terminalId, 11);
+    assert.deepEqual(await call("task_status", { name: copy.name, runId: copy.runId }), copy);
+    await call("task_log", { name: copy.name });
+    assert.equal(queries.at(-1).searchParams.get("name"), "Check #8");
+    await call("stop_task", { name: copy.name });
+    assert.equal(posts.at(-1).name, "Check #8");
     await call("run_task", { name: "Preview", command: "echo preview" });
     assert.deepEqual(posts.at(-1), { project: dirname(directory), name: "Preview", command: "echo preview", reveal: false });
     done = true;

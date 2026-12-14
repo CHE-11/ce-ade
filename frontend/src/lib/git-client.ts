@@ -1,5 +1,5 @@
 import { getVersion } from "@tauri-apps/api/app";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./performance/ipc";
 import type {
   AgentCliAuth,
   AgentCliStatus,

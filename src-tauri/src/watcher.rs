@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -12,7 +11,6 @@ use tauri::{AppHandle, Emitter};
 
 const DEBOUNCE: Duration = Duration::from_millis(180);
 const MAX_DEBOUNCE_WINDOW: Duration = Duration::from_millis(500);
-const MAX_WATCHED: usize = 8;
 const MAX_PATHS_PER_EVENT: usize = 2000;
 const NOISY_DIRS: &[&str] = &[
     "node_modules",
@@ -38,23 +36,47 @@ const GIT_SIGNALS: &[&str] = &[
     "packed-refs",
 ];
 
-struct ProjectWatcher {
-    _watcher: RecommendedWatcher,
-    stop: Arc<AtomicBool>,
-}
-
-impl ProjectWatcher {
-    fn stop_nonblocking(self) {
-        self.stop.store(true, Ordering::Relaxed);
-        drop(self._watcher);
-    }
-}
-
-struct RawBatch {
-    paths: Vec<(String, bool)>,
+#[derive(Default)]
+struct Pending {
+    paths: BTreeMap<String, bool>,
     git: bool,
     overflow: bool,
 }
+
+impl Pending {
+    fn record(&mut self, path: String, structural: bool) {
+        if self.overflow {
+            return;
+        }
+        self.paths
+            .entry(path)
+            .and_modify(|old| *old |= structural)
+            .or_insert(structural);
+        if self.paths.len() > MAX_PATHS_PER_EVENT {
+            self.paths.clear();
+            self.overflow = true;
+        }
+    }
+
+    fn changed(&self) -> bool {
+        self.git || self.overflow || !self.paths.is_empty()
+    }
+}
+
+struct Root {
+    path: PathBuf,
+    label: String,
+    pending: Pending,
+}
+
+type Roots = Arc<Mutex<HashMap<String, Root>>>;
+
+struct ProjectWatcher {
+    watcher: RecommendedWatcher,
+    roots: Roots,
+}
+
+static WATCHER: Mutex<Option<ProjectWatcher>> = Mutex::new(None);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -67,17 +89,6 @@ pub struct FsChanged {
     pub overflow: bool,
     /// Something under `.git` that changes status, such as HEAD or the index, was touched.
     pub git: bool,
-}
-
-fn watchers() -> &'static Mutex<HashMap<String, ProjectWatcher>> {
-    static WATCHERS: OnceLock<Mutex<HashMap<String, ProjectWatcher>>> = OnceLock::new();
-    WATCHERS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-fn lock() -> std::sync::MutexGuard<'static, HashMap<String, ProjectWatcher>> {
-    watchers()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 fn is_index_rule_file(path: &str) -> bool {
@@ -153,146 +164,183 @@ fn handle(
     );
 }
 
-fn drain_batches(
-    app: AppHandle,
-    project: String,
-    root: PathBuf,
-    rx: mpsc::Receiver<RawBatch>,
-    stop: Arc<AtomicBool>,
-) {
-    while !stop.load(Ordering::Relaxed) {
-        let first = match rx.recv_timeout(Duration::from_millis(250)) {
-            Ok(batch) => batch,
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-        };
-        let mut pending = BTreeMap::new();
-        let mut git = first.git;
-        let mut overflow = first.overflow;
-        for (path, structural) in first.paths {
-            pending
-                .entry(path)
-                .and_modify(|existing: &mut bool| *existing |= structural)
-                .or_insert(structural);
-        }
+// A single wake-up represents all pending changes. The callback never
+// blocks on the indexer, and only the worker performs filesystem/index work.
+fn drain_batches(app: AppHandle, roots: Roots, rx: mpsc::Receiver<()>) {
+    while rx.recv().is_ok() {
         let started = Instant::now();
-        while !stop.load(Ordering::Relaxed) {
-            let elapsed = started.elapsed();
-            if elapsed >= MAX_DEBOUNCE_WINDOW {
-                break;
-            }
-            let wait = DEBOUNCE.min(MAX_DEBOUNCE_WINDOW - elapsed);
-            match rx.recv_timeout(wait) {
-                Ok(more) => {
-                    git |= more.git;
-                    overflow |= more.overflow;
-                    for (path, structural) in more.paths {
-                        pending
-                            .entry(path)
-                            .and_modify(|existing: &mut bool| *existing |= structural)
-                            .or_insert(structural);
-                    }
-                }
-                Err(mpsc::RecvTimeoutError::Timeout)
-                | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        while started.elapsed() < MAX_DEBOUNCE_WINDOW {
+            let remaining = MAX_DEBOUNCE_WINDOW.saturating_sub(started.elapsed());
+            match rx.recv_timeout(DEBOUNCE.min(remaining)) {
+                Ok(()) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => break,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
             }
         }
-        if stop.load(Ordering::Relaxed) {
-            break;
+        let batches: Vec<_> = {
+            let mut map = roots.lock().unwrap_or_else(|e| e.into_inner());
+            map.values_mut()
+                .filter(|root| root.pending.changed())
+                .map(|root| (root.label.clone(), root.path.clone(), std::mem::take(&mut root.pending)))
+                .collect()
+        };
+        for (label, path, batch) in batches {
+            handle(&app, &label, &path, batch.paths, batch.git, batch.overflow);
         }
-        handle(&app, &project, &root, pending, git, overflow);
     }
 }
 
-pub fn watch_project(app: AppHandle, project: &str) -> Result<(), String> {
-    let root: PathBuf = PathBuf::from(project);
-    if !root.is_dir() {
-        return Err(format!("Project folder does not exist: {project}"));
+fn collect(roots: &mut HashMap<String, Root>, event: &Event) -> bool {
+    if matches!(event.kind, EventKind::Access(_)) {
+        return false;
     }
-    let key = crate::index::project_key(&root);
-    let mut map = lock();
-    if map.contains_key(&key) {
-        return Ok(());
+    if event.need_rescan() {
+        for root in roots.values_mut() {
+            root.pending.overflow = true;
+            root.pending.git = true;
+        }
+        return true;
     }
-    crate::index::invalidate_project(&root);
-    if map.len() >= MAX_WATCHED {
-        let oldest = map.keys().next().cloned();
-        if let Some(oldest) = oldest {
-            if let Some(watcher) = map.remove(&oldest) {
-                watcher.stop_nonblocking();
+    let structural = matches!(
+        event.kind,
+        EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_))
+    );
+    let mut changed = false;
+    for path in &event.paths {
+        changed |= collect_path(roots, path, structural);
+    }
+    changed
+}
+
+fn collect_path(roots: &mut HashMap<String, Root>, path: &Path, structural: bool) -> bool {
+    // Normalize once per event path. Classify each matching ancestor against
+    // the original path to retain case and project-specific Git signals.
+    let normalized = crate::index::project_key(path);
+    let mut prefix = normalized.as_str();
+    let mut changed = false;
+    for ancestor in path.ancestors().skip(1) {
+        let Some((parent, _)) = prefix.rsplit_once('/') else { break };
+        prefix = parent;
+        let Some(root) = roots.get_mut(parent) else { continue };
+        if let Some((relative, signal)) = classify(ancestor, path) {
+            root.pending.git |= signal;
+            if !relative.is_empty() {
+                root.pending.record(relative, structural);
             }
+            changed = true;
         }
     }
-    let label = project.to_string();
-    let event_root = root.clone();
-    let cb_root = root.clone();
-    let (tx, rx) = mpsc::channel::<RawBatch>();
-    let stop = Arc::new(AtomicBool::new(false));
-    let worker_stop = Arc::clone(&stop);
+    changed
+}
+
+fn start(app: AppHandle) -> Result<ProjectWatcher, String> {
+    let roots = Roots::default();
+    let incoming = Arc::clone(&roots);
+    let (tx, rx) = mpsc::sync_channel(1);
+    let watcher = notify::recommended_watcher(move |result: notify::Result<Event>| {
+        let Ok(event) = result else { return };
+        let mut map = incoming.lock().unwrap_or_else(|e| e.into_inner());
+        if collect(&mut map, &event) {
+            let _ = tx.try_send(());
+        }
+    }).map_err(|error| format!("Could not create project watcher: {error}"))?;
+    let worker = Arc::clone(&roots);
     thread::Builder::new()
         .name("ce-ade-watcher".into())
-        .spawn(move || drain_batches(app, label, event_root, rx, worker_stop))
-        .map_err(|error| format!("Could not start watcher for {project}: {error}"))?;
+        .spawn(move || drain_batches(app, worker, rx))
+        .map_err(|error| format!("Could not start project watcher: {error}"))?;
+    Ok(ProjectWatcher { watcher, roots })
+}
 
-    let mut watcher = notify::recommended_watcher(move |result: notify::Result<Event>| {
-        let Ok(event) = result else {
-            return;
-        };
-        if matches!(event.kind, EventKind::Access(_)) {
-            return;
+pub fn watch_project(app: AppHandle, project: &str) -> Result<(), String> {
+    let path = PathBuf::from(project);
+    if !path.is_dir() {
+        return Err(format!("Project folder does not exist: {project}"));
+    }
+    let key = crate::index::project_key(&path);
+    let mut service = WATCHER.lock().unwrap_or_else(|e| e.into_inner());
+    if service.is_none() {
+        *service = Some(start(app)?);
+    }
+    let Some(shared) = service.as_mut() else { unreachable!() };
+    {
+        let mut roots = shared.roots.lock().unwrap_or_else(|e| e.into_inner());
+        if roots.contains_key(&key) {
+            return Ok(());
         }
-        let overflow = event.need_rescan();
-        let structural = matches!(
-            event.kind,
-            EventKind::Create(_)
-                | EventKind::Remove(_)
-                | EventKind::Modify(ModifyKind::Name(_))
-        );
-        let mut paths = Vec::new();
-        let mut git = false;
-        for path in &event.paths {
-            if let Some((relative, signal)) = classify(&cb_root, path) {
-                git |= signal;
-                if !relative.is_empty() {
-                    paths.push((relative, structural));
-                }
-            }
-        }
-        if paths.is_empty() && !git && !overflow {
-            return;
-        }
-        let _ = tx.send(RawBatch {
-            paths,
-            git,
-            overflow,
+        roots.insert(key.clone(), Root {
+            path: path.clone(),
+            label: project.to_string(),
+            pending: Pending::default(),
         });
-    })
-    .map_err(|error| format!("Could not watch {project}: {error}"))?;
-    watcher
-        .watch(&root, RecursiveMode::Recursive)
-        .map_err(|error| format!("Could not watch {project}: {error}"))?;
-    map.insert(
-        key,
-        ProjectWatcher {
-            _watcher: watcher,
-            stop,
-        },
-    );
+    }
+    if let Err(error) = shared.watcher.watch(&path, RecursiveMode::Recursive) {
+        let empty = {
+            let mut roots = shared.roots.lock().unwrap_or_else(|e| e.into_inner());
+            roots.remove(&key);
+            roots.is_empty()
+        };
+        if empty {
+            *service = None;
+        }
+        return Err(format!("Could not watch {project}: {error}"));
+    }
+    drop(service);
+    crate::index::invalidate_project(&path);
     Ok(())
 }
 
 pub fn unwatch_project(project: &str) {
-    crate::index::invalidate_project(Path::new(project));
     let key = crate::index::project_key(Path::new(project));
-    if let Some(watcher) = lock().remove(&key) {
-        watcher.stop_nonblocking();
+    let mut service = WATCHER.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(shared) = service.as_mut() else { return };
+    let (removed, empty) = {
+        let mut roots = shared.roots.lock().unwrap_or_else(|e| e.into_inner());
+        (roots.remove(&key), roots.is_empty())
+    };
+    if let Some(root) = removed {
+        let _ = shared.watcher.unwatch(&root.path);
     }
+    if empty {
+        *service = None;
+    }
+    drop(service);
+    crate::index::invalidate_project(Path::new(project));
 }
 
 #[cfg(test)]
 mod tests {
-    use super::classify;
-    use std::path::Path;
+    use super::*;
+
+    #[test]
+    fn bounded_batches_keep_structural_changes_and_signal_overflow() {
+        let mut pending = Pending::default();
+        pending.record("file".into(), true);
+        pending.record("file".into(), false);
+        assert_eq!(pending.paths.get("file"), Some(&true));
+        for i in 0..MAX_PATHS_PER_EVENT {
+            pending.record(i.to_string(), false);
+        }
+        assert!(pending.overflow);
+        assert!(pending.paths.is_empty());
+    }
+
+    #[test]
+    fn nested_roots_receive_relative_events_in_a_large_workspace() {
+        let mut roots = HashMap::new();
+        for label in (0..30).map(|i| format!("/p{i}")).chain(["/p0/sub".to_string()]) {
+            let path = PathBuf::from(&label);
+            roots.insert(crate::index::project_key(&path), Root {
+                path, label, pending: Pending::default(),
+            });
+        }
+        assert!(collect_path(&mut roots, Path::new("/p0/sub/code.rs"), false));
+        assert!(collect_path(&mut roots, Path::new("/p0/sub/.git/index"), true));
+        assert!(roots["/p0"].pending.paths.contains_key("sub/code.rs"));
+        assert!(roots["/p0/sub"].pending.paths.contains_key("code.rs"));
+        assert!(roots["/p0/sub"].pending.git);
+        assert_eq!(roots.values().filter(|r| r.pending.changed()).count(), 2);
+    }
 
     #[test]
     fn git_internals_only_signal_status_changes() {

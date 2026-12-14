@@ -75,6 +75,7 @@ const tools = [
       type: "object",
       properties: {
         name: { type: "string", description: "Saved or temporary task name." },
+        parallel: { type: "boolean", description: "Start a saved task in a separate terminal without stopping existing runs. Check task_status first for conflicts. Use the returned name for status, logs, restart and stop. Incompatible with command and restartRunId." },
         restartRunId: { type: "integer", minimum: 1, description: "Only to intentionally stop and replace a stuck or active run. Pass its current runId. Omit after exit." },
         reveal: { type: "boolean", description: "Show the Terminal panel when the user should see output." },
         command: { type: "string", minLength: 1, description: "New temporary task only. Runs in the project root. Prefer existing tasks." },
@@ -93,7 +94,7 @@ const tools = [
   },
   {
     name: "task_status",
-    description: "Task state, runId, exit code, and error. With name and waitSeconds, wait for completion or background readiness. Pass runId to detect replacement; a different returned runId belongs to another run. Continue waiting while running or starting, then read task_log.",
+    description: "Omit name to inspect project task terminals, including terminalId, sourceTask for parallel copies, state, runId, exit code and error. With name and waitSeconds, wait for completion or background readiness. Pass runId to detect replacement. Continue waiting while running or starting, then read task_log.",
     inputSchema: {
       type: "object",
       properties: {
@@ -166,7 +167,7 @@ async function runTool(name, args) {
     return listed;
   }
   if (name === "run_task") {
-    return call("/tasks/run", { name: task, reveal: args?.reveal === true, command: args?.command, restartRunId: args?.restartRunId });
+    return call("/tasks/run", { name: task, reveal: args?.reveal === true, parallel: args?.parallel, command: args?.command, restartRunId: args?.restartRunId });
   }
   if (name === "stop_task") {
     return call("/tasks/stop", { name: task });

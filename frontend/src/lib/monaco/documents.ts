@@ -10,6 +10,7 @@ import { monaco, setupMonaco } from "./setup";
 type Entry = {
   model: MonacoEditor.ITextModel;
   savedVersion: number;
+  lastUsed: number;
   listener: { dispose(): void };
   doc?: DocState;
 };
@@ -18,7 +19,11 @@ const entries = new Map<string, Entry>();
 const loading = new Map<string, Promise<MonacoEditor.ITextModel | null>>();
 let currentProject: string | null = null;
 let projectGeneration = 0;
-const recentProjects: string[] = [];
+let access = 0;
+// Limit only clean models from the last project. Active files and their
+// undo stacks remain owned by the editor until the user closes them.
+const CACHE_MODELS = 32;
+const CACHE_TEXT_BYTES = 8_000_000;
 
 export type SaveOutcome = "saved" | "conflict" | "failed" | "skipped";
 
@@ -43,7 +48,9 @@ export function cachedDocsForProject(project: string | null): Record<string, Doc
 }
 
 export function documentModel(project: string, path: string) {
-  return entries.get(key(project, path))?.model ?? null;
+  const entry = entries.get(key(project, path));
+  if (entry) entry.lastUsed = ++access;
+  return entry?.model ?? null;
 }
 
 function markSaved(project: string, path: string) {
@@ -63,6 +70,7 @@ export function loadDocument(project: string, path: string): Promise<MonacoEdito
   const id = key(project, path);
   const existing = entries.get(id);
   if (existing) {
+    existing.lastUsed = ++access;
     attachModel(project, existing.model);
     if (currentProject === project && existing.doc && !useEditor.getState().docs[path]) {
       useEditor.getState().setDoc(path, existing.doc);
@@ -107,6 +115,7 @@ export function loadDocument(project: string, path: string): Promise<MonacoEdito
       const entry: Entry = {
         model,
         savedVersion: model.getAlternativeVersionId(),
+        lastUsed: ++access,
         listener: model.onDidChangeContent(() => {
           if (currentProject !== project) return;
           const dirty = model.getAlternativeVersionId() !== entry.savedVersion;
@@ -236,7 +245,7 @@ export function disposeDocument(project: string, path: string) {
   useEditor.getState().dropDoc(path);
 }
 
-/** Drops every model that belongs to another project. */
+/** Keep the most recently used clean models from the project being left. */
 export function switchDocumentsProject(project: string | null) {
   if (currentProject === project) return;
   const previous = currentProject;
@@ -251,20 +260,19 @@ export function switchDocumentsProject(project: string | null) {
   loading.clear();
   for (const timer of autoSaveTimers.values()) window.clearTimeout(timer);
   autoSaveTimers.clear();
-  if (project) {
-    const index = recentProjects.indexOf(project);
-    if (index >= 0) recentProjects.splice(index, 1);
-    recentProjects.unshift(project);
-  }
-  recentProjects.splice(2);
   switchProject(project);
-  let retainedCharacters = 0;
-  for (const [id, entry] of entries) {
-    if (project && id.startsWith(`${project}\u0000`)) continue;
-    retainedCharacters += entry.model.getValueLength();
-    const keep = project && recentProjects.some((root) => id.startsWith(`${root}\u0000`)) &&
-      entry.doc?.status === "ready" && !entry.doc.dirty && retainedCharacters <= 4_000_000;
-    if (!keep) {
+  let remaining = CACHE_TEXT_BYTES;
+  let slots = CACHE_MODELS;
+  const byRecency = [...entries].sort((a, b) => b[1].lastUsed - a[1].lastUsed);
+  for (const [id, entry] of byRecency) {
+    if (project && id.startsWith(project + "\0")) continue;
+    const eligible = project && previous && id.startsWith(previous + "\0") &&
+      entry.doc?.status === "ready" && !entry.doc.dirty && !entry.model.isDisposed();
+    const bytes = eligible ? entry.model.getValueLength() * 2 : Infinity;
+    if (slots > 0 && bytes <= remaining) {
+      remaining -= bytes;
+      slots--;
+    } else {
       entry.listener.dispose();
       entry.model.dispose();
       entries.delete(id);
@@ -293,10 +301,11 @@ export function renameDocument(project: string, from: string, to: string) {
 
 /** Handles watcher paths: clean models reload, edited ones get a "changed on disk" notice. */
 export async function documentsChangedOnDisk(project: string, paths: string[] | null) {
+  const affected = paths && new Set(paths);
   const targets = [...entries.keys()]
     .filter((id) => id.startsWith(`${project}\u0000`))
     .map((id) => id.slice(project.length + 1))
-    .filter((path) => paths === null || paths.includes(path));
+    .filter((path) => !affected || affected.has(path));
   if (paths) filesChanged(project, paths);
   for (const path of targets) {
     if (currentProject !== project) return;

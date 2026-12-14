@@ -1,5 +1,5 @@
 export type InteractionKind = "typing" | "tab" | "project";
-export type InteractionMetric = { count: number; p95Ms: number; maxMs: number };
+export type InteractionMetric = { count: number; p95Ms: number; p99Ms: number; maxMs: number };
 
 const pending = new Map<InteractionKind, number>();
 const samples = new Map<InteractionKind, number[]>();
@@ -24,7 +24,7 @@ export function finishInteraction(kind: InteractionKind) {
 export function interactionMetrics(): Partial<Record<InteractionKind, InteractionMetric>> {
   return Object.fromEntries([...samples].map(([kind, values]) => {
     const sorted = [...values].sort((left, right) => left - right);
-    return [kind, { count: sorted.length, p95Ms: sorted[Math.ceil(sorted.length * 0.95) - 1], maxMs: sorted[sorted.length - 1] }];
+    return [kind, { count: sorted.length, p95Ms: sorted[Math.ceil(sorted.length * 0.95) - 1], p99Ms: sorted[Math.ceil(sorted.length * 0.99) - 1], maxMs: sorted[sorted.length - 1] }];
   }));
 }
 

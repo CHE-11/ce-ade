@@ -72,6 +72,7 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
   { id: "show-history", label: "Show Agent History", group: "View", binding: "" },
   { id: "show-acpx-test", label: "Show ACPX Test", group: "View", binding: "" },
   { id: "show-usage", label: "Show Usage", group: "View", binding: "" },
+  { id: "show-ai-usage", label: "Show AI Usage", group: "View", binding: "" },
   { id: "settings-shortcuts", label: "Keyboard shortcuts", group: "View", binding: "" },
   { id: "show-activity", label: "Show activity log", group: "View", binding: "" },
   { id: "reveal-active", label: "Reveal active file in Explorer", group: "View", binding: "" },

@@ -1,3 +1,4 @@
+import { onSecond } from "../../lib/runtime/shared-clock";
 import { listen } from "@tauri-apps/api/event";
 import { ArrowDown, ArrowUp, Braces, CheckCircle2, Database, GitBranch, Loader2, Minus, Plus, Sparkles, TriangleAlert, WifiOff } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -146,8 +147,7 @@ function IndexStatusItem({ index }: { index: IndexStatus | null }) {
 
   useEffect(() => {
     if (!anchor || ready) return;
-    const interval = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(interval);
+    return onSecond(() => setNow(Date.now()));
   }, [anchor, ready]);
 
   const projectName = currentProject?.name ?? index?.project.split("/").filter(Boolean).pop() ?? "Project";

@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronRight, GitPullRequest } from "lucide-react";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "../../lib/performance/ipc";
 import type { CSSProperties, MouseEvent, ReactNode } from "react";
 import type { PullRequestCounts, RepoStatus, TreeNode } from "../../../../types/git";
 import { domId, repoMatchesFilter, type RepoTreeFilter } from "../../lib/tree";

@@ -1,4 +1,6 @@
 import { create } from "zustand";
+import { useCallback, useSyncExternalStore } from "react";
+import { resourceSubscriptions } from "../runtime/resource-subscriptions";
 import { beginInteraction } from "../interaction-metrics";
 import type { LineEnding, TextEncoding } from "../../../../types/workbench";
 import { BROWSER_TAB_LIMIT, browserAddress, newBrowserKey } from "../browser-address";
@@ -685,6 +687,10 @@ function unboundAgents(tabs: Record<string, Tab>) {
   return kept;
 }
 
+// Single-document writes can notify their exact path. Bulk replacements
+// (workspace switches and directory renames) compare all subscribed paths.
+const documentWrites = new WeakMap<Record<string, DocState>, string>();
+
 export const useEditor = create<EditorStore>((set, get) => {
   const commit = (patch: Partial<EditorStore>) => {
     set(patch);
@@ -1210,13 +1216,17 @@ export const useEditor = create<EditorStore>((set, get) => {
       else set({ tree });
     },
     setDoc: (path, patch) => {
-      const current = get().docs[path] ?? emptyDoc(path);
-      set({ docs: { ...get().docs, [path]: { ...current, ...patch } } });
+      const current = get().docs[path];
+      if (current && (Object.keys(patch) as (keyof DocState)[]).every(key => Object.is(current[key], patch[key]))) return;
+      const docs = { ...get().docs, [path]: { ...(current ?? emptyDoc(path)), ...patch } };
+      documentWrites.set(docs, path);
+      set({ docs });
     },
     dropDoc: (path) => {
       if (!get().docs[path]) return;
       const docs = { ...get().docs };
       delete docs[path];
+      documentWrites.set(docs, path);
       set({ docs });
     },
     renamePath: (from, to) => {
@@ -1285,6 +1295,19 @@ export function activeTabOf(state: Pick<EditorStore, "groups" | "activeGroup" | 
 
 export function useActiveTab() {
   return useEditor((state) => activeTabOf(state));
+}
+
+const subscribeDocument = resourceSubscriptions<DocState>(changed =>
+  useEditor.subscribe((next, previous) => {
+    if (next.docs !== previous.docs) changed(next.docs, previous.docs, documentWrites.get(next.docs));
+  }),
+);
+
+export function useDocumentSlice<T>(path: string | null, select: (document: DocState | undefined) => T) {
+  const subscribe = useCallback((notify: () => void) =>
+    path === null ? () => {} : subscribeDocument(path, notify), [path]);
+  return useSyncExternalStore(subscribe, () =>
+    select(path === null ? undefined : useEditor.getState().docs[path]));
 }
 
 /** Paths of files with unsaved edits. */

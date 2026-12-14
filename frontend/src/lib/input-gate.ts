@@ -3,9 +3,11 @@ let wheelAt = 0;
 let keyboardAt = -Infinity;
 let installed = false;
 
-/** True while a pointer button is down or the wheel moved in the last moment. */
+export function pointerDown() {
+  return pointers > 0;
+}
 export function inputBusy() {
-  return pointers > 0 || performance.now() - wheelAt < 120 || performance.now() - keyboardAt < 120;
+  return pointerDown() || performance.now() - wheelAt < 120 || performance.now() - keyboardAt < 120;
 }
 
 export function installInputGate() {
@@ -28,17 +30,38 @@ export function installInputGate() {
   }, { capture: true, passive: true });
 }
 
-/** Runs `work` now, or once the pointer and wheel have settled. */
-export function runWhenIdle(work: () => void) {
-  if (!inputBusy()) {
-    work();
-    return () => {};
+// FIFO with one shared wake-up. An expired job gets one turn under
+// continuous input, never a burst of all overdue work.
+const queue = new Set<{ work: () => void; deadline: number }>();
+let timer = 0;
+
+function disarmIfEmpty() {
+  if (queue.size || !timer) return;
+  window.clearInterval(timer);
+  timer = 0;
+}
+
+function drain() {
+  const start = performance.now();
+  const busy = inputBusy();
+  try {
+    for (const job of queue) {
+      if (busy && job.deadline > start) break;
+      queue.delete(job);
+      job.work();
+      if (busy || performance.now() - start >= 2) break;
+    }
+  } finally {
+    disarmIfEmpty();
   }
-  const deadline = performance.now() + 1000;
-  const timer = window.setInterval(() => {
-    if (inputBusy() && performance.now() < deadline) return;
-    window.clearInterval(timer);
-    work();
-  }, 40);
-  return () => window.clearInterval(timer);
+}
+
+export function runWhenIdle(work: () => void) {
+  const job = { work, deadline: performance.now() + 1000 };
+  queue.add(job);
+  if (!timer) timer = window.setInterval(drain, 20);
+  return () => {
+    queue.delete(job);
+    disarmIfEmpty();
+  };
 }

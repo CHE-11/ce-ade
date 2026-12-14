@@ -1,7 +1,8 @@
-import { useMemo, useRef, useState, type UIEvent } from "react";
+import { useRef, useState, type UIEvent } from "react";
 import type { StashFileView, StashKeepSource } from "../../../../../types/git";
 import { cn } from "../../../lib/cn";
-import { diffLines, type DiffRow } from "../../../lib/line-diff";
+import { useDiff } from "../../../lib/use-diff";
+import type { DiffRow } from "../../../lib/line-diff";
 import { ActionConfirmDialog } from "../../Dialogs/ActionConfirmDialog";
 import { Button } from "../../Button";
 
@@ -155,10 +156,7 @@ export function StashFileCompare({ path, view, loading, busy, locked, onKeep }: 
   const stashPane = useRef<HTMLPreElement | null>(null);
   const scrolling = useRef<"remote" | "stash" | null>(null);
   const comparable = Boolean(view && !view.remoteMissing && !view.stashMissing && !view.remoteBinary && !view.stashBinary);
-  const rows = useMemo(
-    () => (comparable && view ? diffLines(view.remoteText, view.stashText) : null),
-    [comparable, view],
-  );
+  const { result: rows, failed } = useDiff("stash", view?.remoteText ?? "", view?.stashText ?? "", comparable && !loading);
 
   function syncScroll(source: "remote" | "stash", event: UIEvent<HTMLPreElement>) {
     const echo = source === "remote" ? "stash" : "remote";
@@ -223,7 +221,8 @@ export function StashFileCompare({ path, view, loading, busy, locked, onKeep }: 
           <span id="stash-compare-keep-stash-label">Keep stash</span>
         </Button>
       </div>
-      {loading || !view ? (
+      {failed && <p role="status">Diff unavailable. Showing original files.</p>}
+      {loading || !view || (comparable && !rows && !failed) ? (
         <p id="stash-compare-loading" className="px-3 py-6 text-sm text-zinc-500">
           {path ? "Loading file…" : "Loading stash…"}
         </p>

@@ -471,7 +471,7 @@ dependencies = [
 
 [[package]]
 name = "ce-ade"
-version = "1.0.25"
+version = "1.0.27"
 dependencies = [
  "base64 0.22.1",
  "drag",

@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./performance/ipc";
 import type { AgentAttachment, AgentPermissionDecision, AgentProcessStatus, AgentRuntimeStatus, AgentSession, PromptRequest, TurnResult } from "../../../types/agents";
 
 export function agentRuntimeStatus() {

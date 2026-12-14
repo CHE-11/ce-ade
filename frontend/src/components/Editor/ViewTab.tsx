@@ -13,7 +13,7 @@ import { SearchPanel } from "../Search/SearchPanel";
 import { SkillsPanel } from "../Skills/SkillsPanel";
 import { SourceControlPanel } from "../SourceControl/SourceControlPanel";
 import { TasksPanel } from "../Tasks/TasksPanel";
-import { UsagePanel } from "../Workbench/UsagePanel";
+import { UsagePanel } from "../Workbench/UsagePanel"
 
 type Props = {
   id: string;

@@ -1002,7 +1002,7 @@ fn run_cli(program: &Path, args: &[&str], timeout: Duration) -> Option<CliOutput
 }
 
 /// `args` must be fixed words. `.cmd` and `.bat` shims run through cmd.exe.
-fn cli_command(program: &Path, args: &[&str]) -> Command {
+pub(crate) fn cli_command(program: &Path, args: &[&str]) -> Command {
     let script = program
         .extension()
         .and_then(|ext| ext.to_str())
@@ -1021,7 +1021,7 @@ fn cli_command(program: &Path, args: &[&str]) -> Command {
     }
 }
 
-fn hide_window(command: &mut Command) {
+pub(crate) fn hide_window(command: &mut Command) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -1031,7 +1031,7 @@ fn hide_window(command: &mut Command) {
     let _ = command;
 }
 
-fn stop_tree(child: &mut Child) {
+pub(crate) fn stop_tree(child: &mut Child) {
     #[cfg(windows)]
     {
         let mut command = Command::new("taskkill");
@@ -1182,6 +1182,35 @@ fn missing_command(spec: &Spec) -> &'static str {
     } else {
         spec.programs.first().copied().unwrap_or(spec.agent)
     }
+}
+
+pub(crate) fn usage_program(name: &str) -> Option<PathBuf> {
+    // Background polling must never resolve commands from the working directory
+    // or a project-local package manager shim.
+    let spec = SPECS.iter().find(|spec| spec.agent == name)?;
+    let mut dirs = extra_cli_dirs();
+    dirs.extend(search_dirs());
+    for dir in dirs {
+        if !dir.is_absolute() || dir.components().any(|part| {
+            part.as_os_str().eq_ignore_ascii_case("node_modules")
+                || part.as_os_str().eq_ignore_ascii_case(".venv")
+        }) {
+            continue;
+        }
+        for name in spec.programs {
+            for candidate in candidate_names(&dir, name) {
+                if candidate.is_file() && runnable_program(&candidate) {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn usage_json(program: &Path, args: &[&str]) -> Option<serde_json::Value> {
+    let output = run_cli(program, args, AUTH_TIMEOUT)?;
+    json_object(&output.stdout).map(serde_json::Value::Object)
 }
 
 fn check_auth(agent: &str) -> AgentCliAuth {

@@ -1,0 +1,123 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { readFile } from "node:fs/promises";
+import vm from "node:vm";
+import ts from "../../../node_modules/typescript/lib/typescript.js";
+
+// Exercise EditorGroup's JSX decisions without creating native WebViews or Monaco.
+test("each pane emits only its selected chat, utility or ready code host", async () => {
+  const source = await readFile(new URL("../../components/Editor/EditorArea.tsx", import.meta.url), "utf8");
+  const { outputText } = ts.transpileModule(source + "\nexport { EditorGroup };", {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+  });
+  const tabs = Object.fromEntries(Array.from({length: 30}, (_, i) => [i, {kind:"agent", id:String(i), session:String(i)}]));
+  for (const kind of ["file", "docs", "settings", "shortcuts", "view"]) tabs[kind] = {kind, id:kind, path:"sample"};
+  const state = { tabs, docs: { sample: { status: "ready" } } };
+  const exports = {};
+  const hosts = [];
+  function jsx(type, props) {
+    if (["AgentChat","CodeEditor","DocsPanel","SettingsPanel","ShortcutsPanel","ViewTab"].includes(type)) hosts.push(type);
+    return props;
+  }
+  const imports = {
+    memo: fn => fn, useEffect() {}, useMemo: fn => fn(), useShallow: fn => fn,
+    useDocumentSlice: (path, select) => select(path === null ? undefined : state.docs[path]),
+    useEditor: select => select(state), cn: () => "", domId: id => id, jsx, jsxs: jsx,
+  };
+  vm.runInNewContext(outputText, { exports, require: () => new Proxy(imports, {
+    get: (target, key) => target[key] ?? key,
+  }) });
+  function pane(active) {
+    exports.EditorGroup({group: {id: active, active, tabs: Object.keys(tabs)}, workspace: {}});
+  }
+  pane("0");
+  pane("file");
+  assert.deepEqual(hosts.splice(0), ["AgentChat","CodeEditor"]);
+  for (const id of ["29","docs","settings","shortcuts","view"]) pane(id);
+  assert.deepEqual(hosts.splice(0), ["AgentChat","DocsPanel","SettingsPanel","ShortcutsPanel","ViewTab"]);
+  state.docs.sample.status = "loading";
+  pane("file");
+  assert.deepEqual(hosts, []);
+});
+
+test("editor and standalone PTYs open independently, stale panel tasks cannot start", async () => {
+  const source = await readFile(new URL("../../components/Terminal/TerminalView.tsx", import.meta.url), "utf8");
+  const {outputText} = ts.transpileModule(source, {
+    compilerOptions: {module:ts.ModuleKind.CommonJS, target:ts.ScriptTarget.ES2022, jsx:ts.JsxEmit.ReactJSX},
+  });
+  const opened = [], closed = [], effects = [];
+  let screens = 0, attached = 0, listeners = 0, emulators = 0, elements = 0;
+  let inspect, exit;
+  const noop = () => {};
+  const events = {addEventListener(){ listeners++; }, removeEventListener(){ listeners--; }};
+  const disposable = {dispose:noop};
+  const imports = {
+    jsx: (_, props) => { if (props.ref) props.ref.current = {...events, appendChild(){ attached++; }}; },
+    jsxs:noop, memo:fn => fn, useEffect:fn => effects.push(fn), useViewMetrics:noop,
+    useRef:current => ({current}), useState:x => [x, noop], useSyncExternalStore:(_,read) => read(),
+    cn:noop, cssColor:noop, scaleByZoom:x=>x, currentTerminalMetrics:()=>({fontSize:12,lineHeight:100}),
+    Terminal:class {
+      constructor(){ emulators++; }
+      options = {};
+      open(){ screens++; }
+      loadAddon(){}
+      onData(){return disposable;}
+      registerLinkProvider(){return disposable;}
+      attachCustomKeyEventHandler(){}
+      dispose(){}
+    },
+    FitAddon:class {}, SearchAddon:class {onDidChangeResults(){return disposable;}},
+    useEditor:{getState:()=>({tabs:{editor:{kind:"terminal",key:"tab"}}})},
+    useTerminals:{getState:()=>({terminals:[{key:"task",sessionKey:"new"}]})},
+    startTerminalOutput:async()=>{}, openTerminal:async()=>({id:1,shell:"pwsh"}),
+    closeTerminal:id=>closed.push(id),
+    subscribeTerminalOutput:(_id, _write, options)=>{ inspect = options.onInspect; return noop; },
+    subscribeTerminalExit:(_id, notify)=>{ exit = notify; return noop; },
+    setTerminalInspector:noop, terminalExitNote:()=> "done",
+    clearTerminalQueue:noop, holdTerminalOutput:noop, observeResize:()=>noop,
+    messageOf:String,
+  };
+  const exports = {};
+  vm.runInNewContext(outputText,{exports,require:()=>imports,TextDecoder,
+    window:{...events,clearTimeout},document:{hidden:false,createElement:()=>{ elements++; return {remove(){attached--;}}; }}});
+  async function mount(props) {
+    effects.length = 0;
+    const host = exports.TerminalView({...props,visible:false,onOpened:key=>opened.push(key),onError:assert.fail});
+    assert.equal(host, null);
+    const dispose = effects[0]();
+    await new Promise(resolve => setImmediate(resolve));
+    return dispose;
+  }
+  const stop = await mount({terminalKey:"tab",editorTabId:"editor"});
+  assert.equal(screens,0);
+  stop();
+  (await mount({terminalKey:"standalone"}))();
+  (await mount({terminalKey:"task",panelSessionKey:"old"}))();
+  const eventsSeen = [];
+  const stopTask = await mount({terminalKey:"task",panelSessionKey:"new",readyPattern:"Finished dev profile",
+    onReady:key=>eventsSeen.push(key),onExit:(_key,code)=>eventsSeen.push(code)});
+  inspect(Buffer.from("Finished de"));
+  inspect(Buffer.from("v profile"));
+  inspect(Buffer.from("Finished dev profile"));
+  exit(0);
+  assert.deepEqual(eventsSeen, ["task", 0]);
+  stopTask();
+  assert.equal(emulators,0);
+  assert.equal(elements,0);
+  assert.deepEqual(opened,["tab","standalone","task"]);
+  assert.equal(closed.length,3);
+  effects.length = 0;
+  exports.TerminalView({terminalKey:"tab",editorTabId:"editor",visible:true,onOpened:noop,onError:assert.fail});
+  const dispose = effects[0]();
+  for (let i=0; i<30; i++) {
+    const detach = effects[1]();
+    assert.equal(attached,1);
+    detach();
+    assert.equal(attached,0);
+    assert.equal(listeners,0);
+  }
+  assert.equal(screens,1);
+  assert.equal(emulators,1);
+  assert.equal(elements,1);
+  dispose();
+});

@@ -23,6 +23,7 @@ type Entry = {
   server: LanguageServerConfig;
   client: LspClient | null;
   starting: Promise<LspClient | null> | null;
+  restartTimer?: number;
   restarts: number;
   startedAt: number;
   /** Not found or refused to start. Cleared by a restart or a settings change. */
@@ -191,14 +192,15 @@ function start(entry: Entry): Promise<LspClient | null> {
     status(entry, { state: "starting", message: null, progress: null });
     try {
       await cleanup(entry.project);
+      if (entry.stopped) return null;
       const session = await lspStart(entry.project, entry.server.id);
       const client = new LspClient(entry.key, entry.project, entry.server, session, hooks);
-      sessions.set(session.id, entry);
-      entry.client = client;
       if (entry.stopped) {
         await client.shutdown();
         return null;
       }
+      sessions.set(session.id, entry);
+      entry.client = client;
       await client.initialize();
       if (entry.stopped || entry.client !== client) {
         await client.shutdown();
@@ -218,7 +220,11 @@ function start(entry: Entry): Promise<LspClient | null> {
       entry.failed = true;
       const client = entry.client;
       entry.client = null;
-      if (client) await client.shutdown().catch(() => undefined);
+      if (client) {
+        sessions.delete(client.id);
+        await client.shutdown().catch(() => undefined);
+      }
+      if (entry.stopped) return null;
       status(entry, { state: notFound ? "notFound" : "error", message });
       return null;
     } finally {
@@ -249,7 +255,7 @@ function lost(id: number, code: number | null) {
   }
   entry.restarts += 1;
   status(entry, { state: "crashed", message: `${message} Restarting...`, progress: null });
-  window.setTimeout(() => void start(entry), 1000 * 2 ** (entry.restarts - 1));
+  entry.restartTimer = window.setTimeout(() => void start(entry), 1000 * 2 ** (entry.restarts - 1));
 }
 
 /** The configured server for a Monaco language. */
@@ -327,6 +333,7 @@ export function filesChanged(project: string, paths: string[]) {
 
 async function stopEntry(entry: Entry) {
   entry.stopped = true;
+  window.clearTimeout(entry.restartTimer);
   entries.delete(entry.key);
   clearMarkers(entry);
   const client = entry.client;
@@ -336,7 +343,7 @@ async function stopEntry(entry: Entry) {
     await client.shutdown();
   }
   syncBuiltinTypescript();
-  status(entry, { state: "stopped", progress: null });
+  if (!entries.has(entry.key) && entry.project === activeProject) status(entry, { state: "stopped", progress: null });
 }
 
 /** Stops every server that belongs to another project. */

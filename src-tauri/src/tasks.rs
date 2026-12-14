@@ -26,6 +26,7 @@ static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 struct Log {
     temporary: Option<ProjectTask>,
+    source: Option<String>,
     name: String,
     generation: u64,
     lines: Vec<String>,
@@ -46,6 +47,8 @@ struct Log {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskSnapshot {
+    pub terminal_id: Option<u64>,
+    pub source: Option<String>,
     pub state: &'static str,
     pub ready: bool,
     pub name: String,
@@ -129,6 +132,7 @@ pub fn attach_terminal(project: &str, name: &str, id: u64, run_id: Option<u64>) 
     let generation = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
     logs.insert(key, Log {
         temporary: None,
+        source: None,
         name: name.to_string(), generation, lines: Vec::new(), running: true,
         stopped: false, exit_code: None, error: None,
         terminal_id: Some(id),
@@ -254,6 +258,8 @@ pub fn snapshots(project: &str) -> Vec<TaskSnapshot> {
         .iter()
         .filter(|(key, _)| key.starts_with(&prefix))
         .map(|(_, log)| TaskSnapshot {
+            terminal_id: log.terminal_id,
+            source: log.source.clone(),
             state: phase(log),
             ready: log.ready,
             name: log.name.clone(),
@@ -280,7 +286,7 @@ pub fn run(app: AppHandle, project: &str, name: &str) -> Result<(), String> {
         return Err(format!("Folder does not exist: {project}"));
     }
     let tasks = project_ade::all_tasks(project)?;
-    start(&app, project, name, &tasks, false).map(|_| ())
+    start(&app, project, name, &tasks, false, None).map(|_| ())
 }
 
 pub fn append_temporary(project: &str, tasks: &mut Vec<ProjectTask>) {
@@ -294,38 +300,68 @@ pub fn append_temporary(project: &str, tasks: &mut Vec<ProjectTask>) {
     }
 }
 
-fn notify_running(app: &AppHandle, project: &str, name: &str) {
-    let _ = app.emit("task-already-running", (project, name));
+/// Give the copy its own task key so logs, terminal events and stops stay independent.
+pub fn run_parallel(app: &AppHandle, project: &str, source: &str, reveal: bool) -> Result<String, String> {
+    let mut tasks = project_ade::all_tasks(project)?;
+    let mut copy = tasks.iter().find(|task| task.name == source).cloned()
+        .ok_or_else(|| "Parallel runs require a saved task.".to_string())?;
+    let name = loop {
+        let id = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
+        let candidate = format!("{source} #{id}");
+        if !tasks.iter().any(|task| task.name.eq_ignore_ascii_case(&candidate))
+            && find_log(&lock(), project, &candidate).is_none() {
+            break candidate;
+        }
+    };
+    copy.name = name.clone();
+    copy.presentation.focus = reveal;
+    tasks.push(copy);
+    if !start(app, project, &name, &tasks, true, Some(source))? {
+        return Err("Another task took the terminal name. Try again.".into());
+    }
+    Ok(name)
 }
 
 pub fn run_agent(app: &AppHandle, project: &str, name: &str, command: Option<&str>, reveal: bool, restart: Option<u64>) -> Result<(), String> {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
     let mut tasks = project_ade::all_tasks(project)?;
     let temporary = !tasks.iter().any(|task| task.name.eq_ignore_ascii_case(name));
+    let source = if temporary && command.is_none() {
+        lock().get(&run_key(project, name)).and_then(|log| log.source.clone())
+    } else {
+        None
+    };
     if let Some(command) = command {
         if !temporary || name.trim().is_empty() || name.len() > 100 || name.chars().any(char::is_control)
             || command.trim().is_empty() || command.contains('\0') {
             return Err("Provide a new task name and a non-empty command.".into());
         }
         if is_active(project, name) {
-            notify_running(app, project, name);
             return Err(format!("{name} is active. Use task_status or choose another name."));
         }
         tasks.push(ProjectTask {
             name: name.into(), command: command.into(), cwd: project.into(),
             detail: "Temporary agent task".into(), ..Default::default()
         });
+    } else if let Some(source) = &source {
+        // Resolve the saved definition again in case the project changed since the copy ran.
+        let mut copy = tasks.iter().find(|task| &task.name == source).cloned()
+            .ok_or_else(|| format!("No saved task named {source}"))?;
+        copy.name = name.into();
+        tasks.push(copy);
     } else if temporary {
         append_temporary(project, &mut tasks);
     }
     let task = tasks.iter_mut().find(|task| task.name == name)
         .ok_or_else(|| format!("No task named {name}"))?;
-    if restart.is_none() && temporary && is_active(project, name) {
-        notify_running(app, project, name);
-        let _ = app.emit("task-reveal", (project, name));
+    if restart.is_none() && is_active(project, name) {
+        if reveal {
+            let _ = app.emit("task-reveal", (project, name));
+        }
         return Ok(());
     }
-    if temporary {
+    let custom = temporary && source.is_none();
+    if custom {
         let prompt = format!("Run this agent command in the built-in terminal?\n\nFolder: {project}\n\n{}", task.command);
         if !app.dialog().message(prompt).title("Agent terminal task")
             .buttons(MessageDialogButtons::OkCancel).blocking_show() {
@@ -335,13 +371,10 @@ pub fn run_agent(app: &AppHandle, project: &str, name: &str, command: Option<&st
     if let Some(expected) = restart {
         stop_run(project, name, Some(expected))?;
     }
-    task.presentation.focus = temporary || reveal;
-    let started = start(app, project, name, &tasks, temporary)?;
-    if !started {
-        notify_running(app, project, name);
-        if reveal {
-            let _ = app.emit("task-reveal", (project, name));
-        }
+    task.presentation.focus = custom || reveal;
+    let started = start(app, project, name, &tasks, temporary, source.as_deref())?;
+    if !started && reveal {
+        let _ = app.emit("task-reveal", (project, name));
     }
     Ok(())
 }
@@ -353,6 +386,7 @@ fn start(
     name: &str,
     tasks: &[ProjectTask],
     temporary: bool,
+    source: Option<&str>,
 ) -> Result<bool, String> {
     let task = tasks
         .iter()
@@ -380,6 +414,7 @@ fn start(
             key.clone(),
             Log {
                 temporary: temporary.then(|| task.clone()),
+                source: source.map(str::to_owned),
                 name: task.name.clone(),
                 generation,
                 lines: Vec::new(),
@@ -508,7 +543,7 @@ fn run_dependencies(
             return Err("Stopped.".into());
         }
         push_line(key, generation, format!("> {dependency}"));
-        let started = start(app, project, dependency, tasks, false)
+        let started = start(app, project, dependency, tasks, false, None)
             .map_err(|error| format!("Could not start \"{dependency}\": {error}"))?;
         {
             let mut logs = lock();

@@ -31,8 +31,10 @@ type Draft = {
   files: TreeFile[];
 };
 
+const names = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
+
 function byName(left: string, right: string) {
-  return left.localeCompare(right, undefined, { sensitivity: "base", numeric: true });
+  return names.compare(left, right);
 }
 
 /** Folders first, then files. A chain of single-child folders becomes one row. */
@@ -57,10 +59,8 @@ export function buildSearchTree<T extends TreeFile>(files: readonly T[], scope: 
 }
 
 function seal<T extends TreeFile>(folder: Draft, scope: string): SearchTreeNode<T>[] {
-  const folders = [...folder.folders.values()].sort((left, right) => byName(left.name, right.name));
-  const files = [...folder.files].sort((left, right) => byName(fileName(left.path), fileName(right.path)));
   const nodes: SearchTreeNode<T>[] = [];
-  for (const child of folders) {
+  for (const child of folder.folders.values()) {
     let current = child;
     const names = [current.name];
     while (current.files.length === 0 && current.folders.size === 1) {
@@ -79,7 +79,7 @@ function seal<T extends TreeFile>(folder: Draft, scope: string): SearchTreeNode<
       children,
     });
   }
-  for (const file of files) {
+  for (const file of folder.files) {
     nodes.push({ kind: "file", file: file as T, count: file.hits.length });
   }
   nodes.sort((left, right) => {

@@ -1,3 +1,5 @@
+import { useViewMetrics } from "../../lib/performance/resource-tracker";
+import { profiling, sample } from "../../lib/performance/profiler";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon, type ISearchOptions } from "@xterm/addon-search";
 import { WebglAddon } from "@xterm/addon-webgl";
@@ -13,21 +15,22 @@ import {
   subscribeTerminalExit,
   subscribeTerminalOutput,
 } from "../../lib/terminal-output";
-import { memo, useEffect, useRef, useState, type CSSProperties } from "react";
+import { memo, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { FindBar } from "../Find/FindBar";
 import { CLOSE_TERMINAL_FIND, CLOSE_TEXT_FIND } from "../../lib/text-find";
 import type { TaskEnvVar } from "../../../../types/workbench";
 import { cn } from "../../lib/cn";
 import { cssColor } from "../../lib/monaco/theme";
 import { terminalKeyAction } from "../../lib/terminal-keys";
-import { TERMINAL_METRICS_EVENT, currentTerminalMetrics, type TerminalMetrics } from "../../lib/terminal-metrics";
+import { TERMINAL_METRICS_EVENT, currentTerminalMetrics } from "../../lib/terminal-metrics";
 import { scaleByZoom } from "../../lib/zoom";
 import { messageOf } from "../../lib/tree";
 import { openAppLink } from "../../lib/open-link";
-import { filePath, isAbsolutePath, relativeTo } from "../../lib/paths";
+import { fileName, filePath, isAbsolutePath, projectKey, relativeTo } from "../../lib/paths";
 import { useEditor } from "../../lib/stores/editor";
+import { editorPathForFile, workspaceProjects } from "../../lib/stores/projects";
 import { promptRestart } from "../../lib/stores/tasks";
-import { closeTerminal, openTerminal, resizeTerminal, writeTerminal } from "../../lib/workbench-client";
+import { closeTerminal, indexProject, indexStatus, openTerminal, quickOpen, resizeTerminal, statPath, writeTerminal } from "../../lib/workbench-client";
 import { useTerminals } from "../../lib/stores/terminals";
 import { observeResize } from "../../lib/observe-resize";
 
@@ -60,8 +63,56 @@ function terminalFileReference(text: string, cwd: string) {
   const project = useEditor.getState().project;
   if (!project) return null;
   const absolute = isAbsolutePath(path) ? path : filePath(cwd, path);
-  const relative = relativeTo(project, absolute);
-  return relative ? { path: relative, line, column } : null;
+  return { project, absolute, line, column };
+}
+
+function matchingPathSuffix(reference: string[], candidate: string[]) {
+  let count = 0;
+  while (count < Math.min(reference.length, candidate.length) && reference.at(-1 - count) === candidate.at(-1 - count)) {
+    count += 1;
+  }
+  return count;
+}
+
+async function findTerminalFile(root: string, absolute: string) {
+  const relative = relativeTo(root, absolute);
+  const exists = async (path: string) => {
+    const stat = await statPath(root, path).catch(() => null);
+    return stat?.exists && !stat.folder;
+  };
+  if (relative && await exists(relative)) return filePath(root, relative);
+
+  const name = fileName(absolute);
+  if (!(await indexStatus(root)).ready) await indexProject(root);
+  const referenceParts = projectKey(relative ?? absolute).split("/");
+  const hits = await quickOpen(root, name, 500, []);
+  const candidates = hits
+    .filter(({ path }) => projectKey(fileName(path)) === projectKey(name))
+    .map(({ path }) => {
+      const parts = projectKey(path).split("/");
+      return { path, depth: parts.length, suffix: matchingPathSuffix(referenceParts, parts) };
+    })
+    .sort((a, b) => b.suffix - a.suffix || a.depth - b.depth || a.path.localeCompare(b.path));
+  for (const { path } of candidates) {
+    if (path !== relative && await exists(path)) return filePath(root, path);
+  }
+  return null;
+}
+
+async function openTerminalFileReference(text: string, cwd: string) {
+  const reference = terminalFileReference(text, cwd);
+  if (!reference) return;
+  const { project, absolute, line, column } = reference;
+  const roots = workspaceProjects(project);
+  const root = roots
+    ? (roots.find(({ path }) => relativeTo(path, absolute)) ?? roots.find(({ path }) => relativeTo(path, cwd) !== null))?.path
+    : project;
+  const target = root && await findTerminalFile(root, absolute);
+  const editor = useEditor.getState();
+  if (editor.project !== project) return;
+  const path = target && editorPathForFile(project, target);
+  if (!path) throw new Error(`Could not find ${fileName(absolute)} in the project. Terminal path: ${absolute}`);
+  editor.openFile(path, { line, column });
 }
 
 function terminalSearchOptions(caseSensitive: boolean): ISearchOptions {
@@ -97,6 +148,8 @@ function readyMatcher(pattern: string | undefined) {
 
 type Props = {
   terminalKey: string;
+  panelSessionKey?: string;
+  editorTabId?: string;
   cwd: string;
   /** Profile id or program to start. Empty uses the platform shell. */
   shell?: string | null;
@@ -125,16 +178,23 @@ type Props = {
   onError: (message: string) => void;
 };
 
-/** One shell session. It stays mounted while hidden so the process and scrollback survive tab switches. */
+function watchVisibility(notify: () => void) {
+  document.addEventListener("visibilitychange", notify);
+  return () => document.removeEventListener("visibilitychange", notify);
+}
+const skipVisibility = () => () => {};
+
 export const TerminalView = memo(function TerminalView({
   terminalKey,
+  panelSessionKey,
+  editorTabId,
   cwd,
   shell,
   command,
   longRunning = false,
   env,
   readyPattern,
-  visible,
+  visible: selected,
   focusNonce,
   clearNonce,
   style,
@@ -146,9 +206,11 @@ export const TerminalView = memo(function TerminalView({
   onReady,
   onError,
 }: Props) {
+  const visible = useSyncExternalStore(selected ? watchVisibility : skipVisibility, () => selected && !document.hidden);
+  useViewMetrics("terminal", visible);
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
-  const fitRef = useRef<FitAddon | null>(null);
+  const attachView = useRef<(() => () => void) | null>(null);
   const searchRef = useRef<SearchAddon | null>(null);
   const webglRef = useRef<WebglAddon | null>(null);
   const idRef = useRef(0);
@@ -175,61 +237,10 @@ export const TerminalView = memo(function TerminalView({
   finiteTask.current = Boolean(command?.trim()) && !longRunning;
 
   useEffect(() => {
-    const host = hostRef.current;
-    if (!host) return;
-    const metrics = currentTerminalMetrics();
-    const term = new Terminal({
-      cursorBlink: visibleRef.current,
-      fontFamily: "'Cascadia Mono', 'Cascadia Code', Consolas, 'SF Mono', Menlo, monospace",
-      fontSize: scaleByZoom(metrics.fontSize),
-      lineHeight: metrics.lineHeight / 100,
-      scrollback: 10000,
-      allowProposedApi: true,
-      theme: terminalTheme(),
-      linkHandler: {
-        activate(_event, text) {
-          void openAppLink(text).catch((caught: unknown) => callbacks.current.onError(messageOf(caught)));
-        },
-      },
-    });
-    const fit = new FitAddon();
-    const search = new SearchAddon();
-    term.loadAddon(fit);
-    term.loadAddon(search);
     let disposed = false;
-    const searchResults = search.onDidChangeResults((event) => {
-      if (disposed) return;
-      setFindCount(event.resultCount);
-      setFindIndex(event.resultIndex);
-    });
-    term.open(host);
-    const fileLinks = term.registerLinkProvider({
-      provideLinks(bufferLineNumber, callback) {
-        const line = term.buffer.active.getLine(bufferLineNumber - 1)?.translateToString() ?? "";
-        const links: NonNullable<Parameters<typeof callback>[0]> = [];
-        for (const match of line.matchAll(FILE_REFERENCE)) {
-          const text = match[0];
-          const start = match.index ?? 0;
-          if (/https?:\/\/\S*$/i.test(line.slice(0, start))) continue;
-          if (!terminalFileReference(text, cwd)) continue;
-          links.push({
-            range: {
-              start: { x: start + 1, y: bufferLineNumber },
-              end: { x: start + text.length, y: bufferLineNumber },
-            },
-            text,
-            activate() {
-              const reference = terminalFileReference(text, cwd);
-              if (reference) useEditor.getState().openFile(reference.path, { line: reference.line, column: reference.column });
-            },
-          });
-        }
-        callback(links);
-      },
-    });
-    termRef.current = term;
-    fitRef.current = fit;
-    searchRef.current = search;
+    let attached = false;
+    let windowsBuild: number | null = null;
+    idRef.current = 0;
     let opened = false;
     const pendingInput: string[] = [];
     const matcher = readyMatcher(readyPattern);
@@ -246,11 +257,14 @@ export const TerminalView = memo(function TerminalView({
     /** Closing the process can clear the screen after the exit event, so the note follows the last bytes. */
     const showExit = () => {
       exitTimer = 0;
-      if (!disposed && exitNote) term.write(exitNote);
+      if (!disposed && attached && termRef.current && exitNote) {
+        termRef.current.write(exitNote);
+        exitNote = "";
+      }
     };
     const queueExit = () => {
       window.clearTimeout(exitTimer);
-      exitTimer = window.setTimeout(showExit, 80);
+      if (attached) exitTimer = window.setTimeout(showExit, 80);
     };
 
     const checkReady = (bytes: Uint8Array) => {
@@ -265,126 +279,255 @@ export const TerminalView = memo(function TerminalView({
     };
 
     const write = (bytes: Uint8Array) => {
-      term.write(bytes);
+      const term = termRef.current;
+      if (!term) return;
+      if (profiling) {
+        const at = performance.now();
+        term.write(bytes, () => sample("terminal.write", at));
+      } else term.write(bytes);
       if (exitNote) queueExit();
-      checkReady(bytes);
     };
 
     const attachOutput = (id: number) => {
       releaseOutput?.();
       releaseOutput = subscribeTerminalOutput(id, write, {
-        visible: visibleRef.current,
+        visible: attached,
         onInspect: matcher && !ready ? checkReady : undefined,
       });
     };
 
-    const paste = () => {
-      void readText()
-        .then((text) => {
-          if (!disposed && text) term.paste(text);
-        })
-        .catch((caught: unknown) => callbacks.current.onError(messageOf(caught)));
-    };
-    const copySelection = (text: string) => {
-      if (!text) return;
-      void writeText(text).catch((caught: unknown) => callbacks.current.onError(messageOf(caught)));
-    };
-    term.attachCustomKeyEventHandler((event) => {
-      if (event.type !== "keydown") return true;
-      const action = terminalKeyAction({
-        ctrl: event.ctrlKey,
-        alt: event.altKey,
-        meta: event.metaKey,
-        shift: event.shiftKey,
-        code: event.code,
-        hasSelection: term.hasSelection(),
+    // The PTY may start and even finish without ever needing an emulator.
+    // After first display, preserve its parsed screen and selection across switches.
+    const createView = () => {
+      const metrics = currentTerminalMetrics();
+      const term = new Terminal({
+        cursorBlink: visibleRef.current,
+        fontFamily: "'Cascadia Mono', 'Cascadia Code', Consolas, 'SF Mono', Menlo, monospace",
+        fontSize: scaleByZoom(metrics.fontSize),
+        lineHeight: metrics.lineHeight / 100,
+        scrollback: 10000,
+        allowProposedApi: true,
+        theme: terminalTheme(),
+        linkHandler: {
+          activate(_event, text) {
+            void openAppLink(text).catch((caught: unknown) => callbacks.current.onError(messageOf(caught)));
+          },
+        },
       });
-      if (action === "copy") {
+      const fit = new FitAddon();
+      const search = new SearchAddon();
+      term.loadAddon(fit);
+      term.loadAddon(search);
+      const searchResults = search.onDidChangeResults((event) => {
+        if (disposed) return;
+        setFindCount(event.resultCount);
+        setFindIndex(event.resultIndex);
+      });
+      const screen = document.createElement("div");
+      screen.className = "h-full w-full";
+      let initialized = false;
+      const fileLinks = term.registerLinkProvider({
+        provideLinks(bufferLineNumber, callback) {
+          const line = term.buffer.active.getLine(bufferLineNumber - 1)?.translateToString() ?? "";
+          const links: NonNullable<Parameters<typeof callback>[0]> = [];
+          for (const match of line.matchAll(FILE_REFERENCE)) {
+            const text = match[0];
+            const start = match.index ?? 0;
+            if (/https?:\/\/\S*$/i.test(line.slice(0, start))) continue;
+            if (!terminalFileReference(text, cwd)) continue;
+            links.push({
+              range: {
+                start: { x: start + 1, y: bufferLineNumber },
+                end: { x: start + text.length, y: bufferLineNumber },
+              },
+              text,
+              activate() {
+                void openTerminalFileReference(text, cwd).catch((caught: unknown) => callbacks.current.onError(messageOf(caught)));
+              },
+            });
+          }
+          callback(links);
+        },
+      });
+      termRef.current = term;
+      searchRef.current = search;
+      const setWindowsBuild = (buildNumber: number) => {
+        term.options.windowsPty = { backend: "conpty", buildNumber };
+      };
+      if (windowsBuild != null) setWindowsBuild(windowsBuild);
+      const paste = () => {
+        void readText()
+          .then((text) => {
+            if (!disposed && text) term.paste(text);
+          })
+          .catch((caught: unknown) => callbacks.current.onError(messageOf(caught)));
+      };
+      const copySelection = (text: string) => {
+        if (!text) return;
+        void writeText(text).catch((caught: unknown) => callbacks.current.onError(messageOf(caught)));
+      };
+      term.attachCustomKeyEventHandler((event) => {
+        if (event.type !== "keydown") return true;
+        const action = terminalKeyAction({
+          ctrl: event.ctrlKey,
+          alt: event.altKey,
+          meta: event.metaKey,
+          shift: event.shiftKey,
+          code: event.code,
+          hasSelection: term.hasSelection(),
+        });
+        if (action === "copy") {
+          event.preventDefault();
+          copySelection(term.getSelection());
+          return false;
+        }
+        if (action === "paste") {
+          event.preventDefault();
+          paste();
+          return false;
+        }
+        if (action === "find") {
+          event.preventDefault();
+          event.stopPropagation();
+          openFindRef.current();
+          return false;
+        }
+        if (action === "find-next" || action === "find-previous") {
+          event.preventDefault();
+          event.stopPropagation();
+          if (!findOpenRef.current) openFindRef.current();
+          else if (action === "find-previous") findPreviousRef.current();
+          else findNextRef.current();
+          return false;
+        }
+        return true;
+      });
+      const onContextMenu = (event: MouseEvent) => {
         event.preventDefault();
-        copySelection(term.getSelection());
-        return false;
-      }
-      if (action === "paste") {
-        event.preventDefault();
-        paste();
-        return false;
-      }
-      if (action === "find") {
-        event.preventDefault();
-        event.stopPropagation();
-        openFindRef.current();
-        return false;
-      }
-      if (action === "find-next" || action === "find-previous") {
-        event.preventDefault();
-        event.stopPropagation();
-        if (!findOpenRef.current) openFindRef.current();
-        else if (action === "find-previous") findPreviousRef.current();
-        else findNextRef.current();
-        return false;
-      }
-      return true;
-    });
-    const onContextMenu = (event: MouseEvent) => {
-      event.preventDefault();
-      if (term.hasSelection()) copySelection(term.getSelection());
-      else {
-        paste();
-      }
-    };
-    host.addEventListener("contextmenu", onContextMenu);
-    const input = term.onData((data) => {
-      if (!opened) {
-        pendingInput.push(data);
-        return;
-      }
-      void writeTerminal(idRef.current, data).catch(() => undefined);
-    });
-    const resize = () => {
-      if (selecting || !host.offsetParent) return;
-      const proposed = measuredGrid(fit.proposeDimensions());
-      if (!proposed || (proposed.rows === term.rows && proposed.cols === term.cols)) return;
-      fit.fit();
-      const size = measuredGrid(fit.proposeDimensions());
-      if (!size || (size.rows === fitted.rows && size.cols === fitted.cols)) return;
-      fitted = size;
-      window.clearTimeout(resizeTimer);
-      resizeTimer = window.setTimeout(() => {
-        if (opened && idRef.current) void resizeTerminal(idRef.current, size.rows, size.cols).catch(() => undefined);
-      }, 60);
-    };
-    const stopResize = observeResize(host.parentElement ?? host, resize);
-    const onPointerDown = (event: PointerEvent) => {
-      if (event.button !== 0 || !idRef.current) return;
-      selecting = true;
-      holdTerminalOutput(idRef.current, true);
-    };
-    const onPointerUp = () => {
-      if (!selecting) return;
-      selecting = false;
-      holdTerminalOutput(idRef.current, false);
-      resize();
-    };
-    host.addEventListener("pointerdown", onPointerDown);
-    window.addEventListener("pointerup", onPointerUp);
-    window.addEventListener("pointercancel", onPointerUp);
-    const themeObserver = new MutationObserver(() => {
-      term.options.theme = terminalTheme();
-    });
-    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-theme", "data-mode"] });
+        if (term.hasSelection()) copySelection(term.getSelection());
+        else {
+          paste();
+        }
+      };
 
-    if (host.offsetParent) resize();
-    const session = useTerminals.getState().terminals.find((tab) => tab.key === terminalKey)?.sessionKey;
-    const currentSession = () => !disposed && useTerminals.getState().terminals.some(
-      (tab) => tab.key === terminalKey && tab.sessionKey === session,
-    );
+      const input = term.onData((data) => {
+        if (!opened) {
+          pendingInput.push(data);
+          return;
+        }
+        void writeTerminal(idRef.current, data).catch(() => undefined);
+      });
+      const resize = () => {
+        if (!attached || selecting || !hostRef.current?.offsetParent) return;
+        const proposed = measuredGrid(fit.proposeDimensions());
+        if (!proposed) return;
+        if (proposed.rows !== term.rows || proposed.cols !== term.cols) fit.fit();
+        const size = { rows: term.rows, cols: term.cols };
+        window.clearTimeout(resizeTimer);
+        if (!opened || (size.rows === fitted.rows && size.cols === fitted.cols)) return;
+        resizeTimer = window.setTimeout(() => {
+          if (!attached || !idRef.current) return;
+          fitted = size;
+          void resizeTerminal(idRef.current, size.rows, size.cols).catch(() => undefined);
+        }, 60);
+      };
+
+      const onPointerDown = (event: PointerEvent) => {
+        if (event.button !== 0 || !idRef.current) return;
+        selecting = true;
+        holdTerminalOutput(idRef.current, true);
+      };
+      const onPointerUp = () => {
+        if (!selecting) return;
+        selecting = false;
+        holdTerminalOutput(idRef.current, false);
+        resize();
+      };
+      const attach = (host: HTMLDivElement) => {
+        host.appendChild(screen);
+        if (!initialized) {
+          term.open(screen);
+          initialized = true;
+        }
+        attached = true;
+        const applyMetrics = () => {
+          const metrics = currentTerminalMetrics();
+          term.options.fontSize = scaleByZoom(metrics.fontSize);
+          term.options.lineHeight = metrics.lineHeight / 100;
+          resize();
+        };
+        applyMetrics();
+        if (exitNote) queueExit();
+        const stopResize = observeResize(host, resize);
+        window.addEventListener(TERMINAL_METRICS_EVENT, applyMetrics);
+        host.addEventListener("contextmenu", onContextMenu);
+        host.addEventListener("pointerdown", onPointerDown);
+        window.addEventListener("pointerup", onPointerUp);
+        window.addEventListener("pointercancel", onPointerUp);
+        window.addEventListener("blur", onPointerUp);
+        return () => {
+          attached = false;
+          window.clearTimeout(resizeTimer);
+          window.clearTimeout(exitTimer);
+          if (!disposed && idRef.current) setTerminalVisible(idRef.current, false);
+          stopResize();
+          window.removeEventListener(TERMINAL_METRICS_EVENT, applyMetrics);
+          host.removeEventListener("contextmenu", onContextMenu);
+          host.removeEventListener("pointerdown", onPointerDown);
+          window.removeEventListener("pointerup", onPointerUp);
+          window.removeEventListener("pointercancel", onPointerUp);
+          window.removeEventListener("blur", onPointerUp);
+          selecting = false;
+          screen.remove();
+        };
+      };
+      const destroy = () => {
+        fileLinks.dispose();
+        input.dispose();
+        if (webglRef.current) {
+          const addon = webglRef.current;
+          webglRef.current = null;
+          try {
+            addon.dispose();
+          } catch {
+            // Ignore disposal errors during teardown.
+          }
+        }
+        searchResults.dispose();
+        searchRef.current = null;
+        term.dispose();
+        termRef.current = null;
+      };
+      return { attach, resize, setWindowsBuild, destroy, grid: () => measuredGrid(fit.proposeDimensions()) };
+    };
+    let view: ReturnType<typeof createView> | undefined;
+    attachView.current = () => {
+      const host = hostRef.current;
+      if (!host) return () => {};
+      view ??= createView();
+      return view.attach(host);
+    };
+
+    // Only panel tasks are registered in useTerminals. Editor tabs and
+    // standalone tools own their PTYs independently.
+    const panelTab = () => panelSessionKey === undefined ? undefined :
+      useTerminals.getState().terminals.find(tab =>
+        tab.key === terminalKey && (tab.sessionKey ?? tab.key) === panelSessionKey);
+    const currentSession = () => {
+      if (disposed) return false;
+      if (panelSessionKey !== undefined) return Boolean(panelTab());
+      if (editorTabId === undefined) return true;
+      const tab = useEditor.getState().tabs[editorTabId];
+      return tab?.kind === "terminal" && tab.key === terminalKey;
+    };
     void startTerminalOutput()
       .then(() => {
         if (!currentSession()) return null;
-        const size = measuredGrid(fit.proposeDimensions());
-        const tab = useTerminals.getState().terminals.find((tab) => tab.key === terminalKey);
+        const size = attached ? view?.grid() : null;
+        fitted = size ?? { rows: 24, cols: 100 };
+        const tab = panelTab();
         const task = tab?.task ? { project: tab.project, name: tab.task, runId: tab.taskRunId ?? null } : null;
-        return openTerminal(cwd, size?.rows ?? 24, size?.cols ?? 100, shell || null, command || null, env ?? null, task);
+        return openTerminal(cwd, fitted.rows, fitted.cols, shell || null, command || null, env ?? null, task);
       })
       .then((info) => {
         if (!info) return;
@@ -393,7 +536,8 @@ export const TerminalView = memo(function TerminalView({
           void closeTerminal(info.id);
           return;
         }
-        if (info.windowsBuild != null) term.options.windowsPty = { backend: "conpty", buildNumber: info.windowsBuild };
+        windowsBuild = info.windowsBuild ?? null;
+        if (windowsBuild != null && view) view.setWindowsBuild(windowsBuild);
         idRef.current = info.id;
         opened = true;
         attachOutput(info.id);
@@ -409,17 +553,18 @@ export const TerminalView = memo(function TerminalView({
         const queued = pendingInput.join("");
         pendingInput.length = 0;
         if (queued) void writeTerminal(info.id, queued);
-        resize();
+        view?.resize();
       })
       .catch((caught) => {
         if (currentSession()) {
-          const tab = useTerminals.getState().terminals.find((item) => item.key === terminalKey);
+          const tab = panelTab();
           if (tab?.task && messageOf(caught) === "TASK_ALREADY_RUNNING") {
             callbacks.current.onExit(terminalKey, null);
             void promptRestart(tab.project, tab.task).catch((error) => callbacks.current.onError(messageOf(error)));
             return;
           }
-          term.write(`\x1b[31m${messageOf(caught)}\x1b[0m\r\n`);
+          exitNote = `\x1b[31m${messageOf(caught)}\x1b[0m\r\n`;
+          queueExit();
           callbacks.current.onError(messageOf(caught));
           callbacks.current.onExit(terminalKey, null);
         }
@@ -427,73 +572,34 @@ export const TerminalView = memo(function TerminalView({
 
     return () => {
       disposed = true;
-      fileLinks.dispose();
       window.clearTimeout(resizeTimer);
       window.clearTimeout(exitTimer);
       releaseOutput?.();
       releaseExit?.();
-      if (idRef.current) {
-        holdTerminalOutput(idRef.current, false);
+      if (idRef.current > 0) {
         clearTerminalQueue(idRef.current);
+        void closeTerminal(idRef.current);
       }
-      stopResize();
-      themeObserver.disconnect();
-      host.removeEventListener("contextmenu", onContextMenu);
-      host.removeEventListener("pointerdown", onPointerDown);
-      window.removeEventListener("pointerup", onPointerUp);
-      window.removeEventListener("pointercancel", onPointerUp);
-      input.dispose();
-      if (idRef.current > 0) void closeTerminal(idRef.current);
-      if (webglRef.current) {
-        const addon = webglRef.current;
-        webglRef.current = null;
-        try {
-          addon.dispose();
-        } catch {
-          // Ignore disposal errors during teardown.
-        }
-      }
-      searchResults.dispose();
-      searchRef.current = null;
-      term.dispose();
-      termRef.current = null;
+      attachView.current = null;
+      view?.destroy();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [terminalKey]);
+  }, [terminalKey, panelSessionKey, editorTabId]);
 
   useEffect(() => {
-    const apply = (metrics: TerminalMetrics) => {
-      const term = termRef.current;
-      const fit = fitRef.current;
-      const host = hostRef.current;
-      if (!term || !fit) return;
-      term.options.fontSize = scaleByZoom(metrics.fontSize);
-      term.options.lineHeight = metrics.lineHeight / 100;
-      if (!host?.offsetParent) return;
-      const proposed = measuredGrid(fit.proposeDimensions());
-      if (!proposed || (proposed.rows === term.rows && proposed.cols === term.cols)) return;
-      fit.fit();
-      const size = measuredGrid(fit.proposeDimensions());
-      if (idRef.current && size) {
-        void resizeTerminal(idRef.current, size.rows, size.cols).catch(() => undefined);
-      }
-    };
-    const onChange = (event: Event) => {
-      const detail = (event as CustomEvent<TerminalMetrics>).detail;
-      apply(detail ?? currentTerminalMetrics());
-    };
-    apply(currentTerminalMetrics());
-    window.addEventListener(TERMINAL_METRICS_EVENT, onChange);
-    return () => window.removeEventListener(TERMINAL_METRICS_EVENT, onChange);
-  }, []);
+    if (visible) return attachView.current?.();
+  }, [visible, terminalKey, panelSessionKey, editorTabId]);
 
   useEffect(() => {
-    if (idRef.current > 0) {
-      setTerminalVisible(idRef.current, visible);
-    }
+    if (visible && idRef.current > 0) setTerminalVisible(idRef.current, true);
     const term = termRef.current;
     if (!term) return;
     term.options.cursorBlink = visible;
+    const refreshPalette = () => { term.options.theme = terminalTheme(); };
+    if (visible) {
+      refreshPalette();
+      window.addEventListener("ce-ade-palette-change", refreshPalette);
+    }
     if (visible) {
       if (!webglRef.current) {
         let addon: WebglAddon | null = null;
@@ -527,23 +633,10 @@ export const TerminalView = memo(function TerminalView({
         // Ignore disposal errors when hiding.
       }
     }
-  }, [visible, terminalKey]);
+    return () => window.removeEventListener("ce-ade-palette-change", refreshPalette);
+  }, [visible, terminalKey, panelSessionKey, editorTabId]);
 
-  useEffect(() => {
-    if (!visible) return;
-    const frame = window.requestAnimationFrame(() => {
-      const term = termRef.current;
-      const fit = fitRef.current;
-      const host = hostRef.current;
-      if (!term || !fit || !host?.offsetParent) return;
-      const proposed = measuredGrid(fit.proposeDimensions());
-      if (!proposed || (proposed.rows === term.rows && proposed.cols === term.cols)) return;
-      fit.fit();
-      const size = measuredGrid(fit.proposeDimensions());
-      if (idRef.current && size) void resizeTerminal(idRef.current, size.rows, size.cols).catch(() => undefined);
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [visible]);
+
 
   useEffect(() => {
     if (visible && focusNonce > 0) termRef.current?.focus();
@@ -579,14 +672,15 @@ export const TerminalView = memo(function TerminalView({
   };
 
   useEffect(() => {
+    if (!visible) return;
     const onClose = () => setFindOpen(false);
     window.addEventListener(CLOSE_TERMINAL_FIND, onClose);
     return () => window.removeEventListener(CLOSE_TERMINAL_FIND, onClose);
-  }, []);
+  }, [visible]);
 
   useEffect(() => {
     const search = searchRef.current;
-    if (!search) return;
+    if (!visible || !search) return;
     if (!findOpen || !findQuery) {
       search.clearDecorations();
       setFindCount(0);
@@ -594,8 +688,9 @@ export const TerminalView = memo(function TerminalView({
       return;
     }
     search.findNext(findQuery, { ...terminalSearchOptions(findCase), incremental: true });
-  }, [findOpen, findQuery, findCase]);
+  }, [visible, findOpen, findQuery, findCase]);
 
+  if (!visible) return null;
   return (
     <div
       id={`terminal-host-${terminalKey}`}
@@ -603,10 +698,10 @@ export const TerminalView = memo(function TerminalView({
         onActivate?.();
         if (event.target === event.currentTarget) termRef.current?.focus();
       }}
-      style={visible ? style : undefined}
-      className={visible ? cn("relative flex min-h-0 min-w-0 flex-1 overflow-hidden py-1 pl-2", highlighted && "terminal-pane-active", dropHighlight && "ring-1 ring-sky-500 ring-inset") : "hidden"}
+      style={style}
+      className={cn("relative flex min-h-0 min-w-0 flex-1 overflow-hidden py-1 pl-2", highlighted && "terminal-pane-active", dropHighlight && "ring-1 ring-sky-500 ring-inset")}
     >
-      {visible && findOpen ? (
+      {findOpen ? (
         <FindBar
           id={`terminal-find-${terminalKey}`}
           query={findQuery}

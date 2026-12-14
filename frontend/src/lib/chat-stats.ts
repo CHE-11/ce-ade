@@ -1,3 +1,4 @@
+import { editedPaths } from "./agent-edits";
 import type {
   AcpMessage,
   AcpToolLocation,
@@ -136,18 +137,6 @@ export function usageFromMessage(message: AcpMessage): UsageSignal | null {
   const usage = usageOf(result.usage) ?? usageOf(meta?.usage) ?? usageOf(outerMeta?.usage) ?? usageOf(meta);
   const turnCost = costIn(result, record(result.usage), meta, record(meta?.usage), outerMeta);
   return usage || turnCost ? { usage, context: null, sessionCost: null, turnCost } : null;
-}
-
-/** Paths a tool call wrote, from diff content and edit-kind locations. */
-export function editedPaths(item: ToolItem) {
-  const paths = new Set<string>();
-  for (const content of item.content) {
-    if (content.type === "diff" && content.path) paths.add(content.path);
-  }
-  if (item.toolKind === "edit" || item.toolKind === "delete" || item.toolKind === "move") {
-    for (const location of item.locations) paths.add(location.path);
-  }
-  return [...paths];
 }
 
 function shownPath(project: string | null, path: string) {

@@ -1,3 +1,4 @@
+import { remarkCompleted } from "../../lib/agent/markdown-cache";
 import { memo } from "react";
 import Markdown, { type Components } from "react-markdown";
 import rehypeSanitize from "rehype-sanitize";
@@ -23,6 +24,7 @@ function openReference(text: string, project: string | null) {
 
 function buildComponents(id: string, project: string | null): Components {
   return {
+    img: ({ node: _node, ...props }) => <img {...props} loading="lazy" decoding="async" />,
     span: ({ node, children, ...props }) => {
       const token = node?.properties.dataChatMention;
       const index = node?.properties.dataChatMentionIndex;
@@ -105,9 +107,9 @@ function rehypeChatMentions() {
   };
 }
 
-type Props = { id: string; source: string; project: string | null; user?: boolean };
+type Props = { id: string; source: string; project: string | null; user?: boolean; streaming?: boolean };
 
-export const AgentMarkdown = memo(function AgentMarkdown({ id, source, project, user = false }: Props) {
+export const AgentMarkdown = memo(function AgentMarkdown({ id, source, project, user = false, streaming = false }: Props) {
   return (
     <div
       id={id}
@@ -117,7 +119,7 @@ export const AgentMarkdown = memo(function AgentMarkdown({ id, source, project, 
       )}
       style={{ fontSize: "var(--chat-text-size)", lineHeight: "var(--chat-line-height)" }}
     >
-      <Markdown remarkPlugins={[remarkGfm]} rehypePlugins={user ? [rehypeSanitize, rehypeChatMentions] : [rehypeSanitize]} components={buildComponents(id, project)}>
+      <Markdown remarkPlugins={streaming ? [remarkGfm] : [remarkGfm, remarkCompleted]} rehypePlugins={user ? [rehypeSanitize, rehypeChatMentions] : [rehypeSanitize]} components={buildComponents(id, project)}>
         {source}
       </Markdown>
     </div>

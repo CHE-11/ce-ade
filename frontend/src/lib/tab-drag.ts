@@ -59,8 +59,10 @@ export function useTabDrag() {
   return useSyncExternalStore(subscribe, getTabDrag);
 }
 
-export function useTabDragging() {
-  return useSyncExternalStore(subscribe, () => drag !== null);
+const skipDrag = () => () => {};
+
+export function useTabDragging(active = true) {
+  return useSyncExternalStore(active ? subscribe : skipDrag, () => active && drag !== null);
 }
 
 export function useTabDraggingId() {

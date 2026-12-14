@@ -1,3 +1,4 @@
+import { useViewMetrics } from "../../lib/performance/resource-tracker";
 import { ArrowLeft, ArrowRight, Bug, Crosshair, ExternalLink, RotateCw, Send, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { browserAddress, browserLabel, consumeBrowserLocation } from "../../lib/browser-address";
@@ -15,9 +16,10 @@ type Props = {
   active: boolean;
 };
 
-function useBrowserCovered(dragging: boolean) {
+function useBrowserCovered(dragging: boolean, active: boolean) {
   const [covered, setCovered] = useState(false);
   useEffect(() => {
+    if (!active) return;
     const update = () => {
       const overlay = document.querySelector("[data-covers-browser]") !== null;
       const next = dragging || overlay || document.hidden;
@@ -37,7 +39,7 @@ function useBrowserCovered(dragging: boolean) {
       observer.disconnect();
       document.removeEventListener("visibilitychange", update);
     };
-  }, [dragging]);
+  }, [dragging, active]);
   return covered;
 }
 
@@ -61,8 +63,9 @@ function openAgentTarget() {
 }
 
 export function BrowserTab({ tab, active }: Props) {
-  const dragging = useTabDragging();
-  const covered = useBrowserCovered(dragging);
+  useViewMetrics("browser", active);
+  const dragging = useTabDragging(active);
+  const covered = useBrowserCovered(dragging, active);
   const surfaceRef = useRef<HTMLDivElement>(null);
   const opened = useRef(false);
   const opening = useRef(false);
@@ -159,9 +162,9 @@ export function BrowserTab({ tab, active }: Props) {
 
   useLayoutEffect(() => {
     const node = surfaceRef.current;
-    if (!node) return;
+    if (!node || !visible) return;
     const place = () => {
-      const bounds = visible ? boundsOf(node) : null;
+      const bounds = boundsOf(node);
       if (bounds) setHasFrame(true);
       if (!opened.current) return;
       if (!bounds) {
@@ -179,6 +182,8 @@ export function BrowserTab({ tab, active }: Props) {
       void browserLayout(label, HIDDEN, false);
     };
   }, [label, visible]);
+
+  if (!active) return null;
 
   const go = (value: string, record: boolean) => {
     const address = browserAddress(value);

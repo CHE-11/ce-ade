@@ -1,6 +1,9 @@
+import { observeResize } from "../../lib/observe-resize";
+import { searchIndex, searchWindow, type SearchSection } from "../../lib/search-window";
+import { searchResults, type FileHits } from "../../lib/search-results";
 import { listen } from "@tauri-apps/api/event";
 import { CaseSensitive, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Ellipsis, List, ListTree, Loader2, Regex, Replace, ReplaceAll, TextSearch, WholeWord, X } from "lucide-react";
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from "react";
 import type { Project } from "../../../../types/git";
 import type { SearchBatch, SearchHit, SearchOptions, SearchSummary } from "../../../../types/workbench";
 import { cn } from "../../lib/cn";
@@ -30,17 +33,6 @@ type Props = {
 
 function fieldId(instance: string | undefined, id: string) {
   return instance ? `${instance}-${id}` : id;
-}
-
-type FileHits = {
-  key: string;
-  project: string;
-  path: string;
-  hits: SearchHit[];
-};
-
-function fileKey(hit: SearchHit) {
-  return hit.project ? `${hit.project}\0${hit.path}` : hit.path;
 }
 
 type Saved = {
@@ -147,7 +139,9 @@ export function SearchPanel({ project, projects, seed, active, instance }: Props
   const [showDetails, setShowDetails] = useState(saved?.showDetails ?? false);
   const [showContext, setShowContext] = useState(saved?.showContext ?? false);
   const [asTree, setAsTree] = useState(saved?.asTree ?? true);
-  const [hits, setHits] = useState<SearchHit[]>([]);
+  const [results, setResults] = useState<FileHits[]>([]);
+  const [stream] = useState(() => searchResults(setResults));
+  const debounce = useRef<number | undefined>(undefined);
   const [summary, setSummary] = useState<SearchSummary | null>(null);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -162,29 +156,36 @@ export function SearchPanel({ project, projects, seed, active, instance }: Props
   }, [query, replacement, options, showReplace, showDetails, showContext, asTree]);
 
   useEffect(() => {
+    if (!active) return;
+    let listening = true;
     const stop = listen<SearchBatch>("search-hit", (event) => {
-      if (event.payload.token !== tokenRef.current) return;
-      setHits((current) => [...current, ...event.payload.hits]);
+      if (!listening || !tokenRef.current || event.payload.token !== tokenRef.current) return;
+      stream.append(event.payload.hits, project);
     });
     return () => {
+      listening = false;
       void stop.then((unlisten) => unlisten());
     };
-  }, []);
+  }, [active, project, stream]);
 
   useEffect(() => {
     if (!seed) return;
     if (seed.text) setQuery(seed.text);
-    window.setTimeout(() => {
+    const timer = window.setTimeout(() => {
       inputRef.current?.focus();
       inputRef.current?.select();
     }, 0);
+    return () => window.clearTimeout(timer);
   }, [seed]);
 
   const run = () => {
+    if (!active) return;
+    window.clearTimeout(debounce.current);
     const previous = tokenRef.current;
     if (previous) void cancelSearch(previous).catch(() => undefined);
     const text = query;
-    setHits([]);
+    stream.reset();
+    setResults([]);
     setSummary(null);
     setError(null);
     setDismissed({});
@@ -222,45 +223,40 @@ export function SearchPanel({ project, projects, seed, active, instance }: Props
         if (tokenRef.current === token) setError(messageOf(caught));
       })
       .finally(() => {
-        if (tokenRef.current === token) setRunning(false);
+        if (tokenRef.current === token) {
+          stream.flush();
+          setRunning(false);
+        }
       });
   };
 
   useEffect(() => {
-    if (!project && !active) return;
-    const timer = window.setTimeout(run, 280);
-    return () => window.clearTimeout(timer);
+    setResults([]);
+    if (!active) return;
+    setRunning(Boolean(query.trim()));
+    debounce.current = window.setTimeout(run, 280);
+    return () => {
+      window.clearTimeout(debounce.current);
+      const token = tokenRef.current;
+      tokenRef.current = 0;
+      stream.reset();
+      if (token) void cancelSearch(token).catch(() => undefined);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [query, options, scope, active, project]);
+  }, [query, options, scope, active, project, stream]);
 
-  useEffect(
-    () => () => {
-      if (tokenRef.current) void cancelSearch(tokenRef.current).catch(() => undefined);
-    },
-    [],
-  );
-
-  const files = useMemo(() => {
-    const map = new Map<string, FileHits>();
-    for (const hit of hits) {
-      const root = hit.project ?? project ?? "";
-      const key = fileKey(hit);
-      if (dismissed[key]) continue;
-      const existing = map.get(key);
-      if (existing) existing.hits.push(hit);
-      else map.set(key, { key, project: root, path: hit.path, hits: [hit] });
-    }
-    return [...map.values()];
-  }, [hits, dismissed, project]);
+  const files = useMemo(() => results.filter(file => !dismissed[file.key]), [results, dismissed]);
 
   const projectGroups = useMemo(() => {
     if (project) return null;
     const map = new Map<string, { project: string; name: string; files: FileHits[] }>();
     for (const file of files) {
-      const name = projects.find((item) => sameProject(item.path, file.project))?.name ?? fileName(file.project);
       const group = map.get(file.project);
       if (group) group.files.push(file);
-      else map.set(file.project, { project: file.project, name, files: [file] });
+      else {
+        const name = projects.find((item) => sameProject(item.path, file.project))?.name ?? fileName(file.project);
+        map.set(file.project, { project: file.project, name, files: [file] });
+      }
     }
     return [...map.values()];
   }, [files, project, projects]);
@@ -276,17 +272,21 @@ export function SearchPanel({ project, projects, seed, active, instance }: Props
     }));
   }, [asTree, files, project, projectGroups]);
 
-  const matchCount = files.reduce((total, file) => total + file.hits.reduce((sum, hit) => sum + Math.max(1, hit.ranges.length), 0), 0);
-  const treeFolders = sections.flatMap((section) => folderKeys(section.nodes));
-  const allCollapsed = files.every((file) => collapsed[file.key]) && treeFolders.every((key) => collapsed[key]);
+  const matchCount = useMemo(() => files.reduce((total, file) => total + file.matches, 0), [files]);
+  const treeFolders = useMemo(() => sections.flatMap(section => folderKeys(section.nodes)), [sections]);
+  const allCollapsed = useMemo(() => files.every(file => collapsed[file.key]) && treeFolders.every(key => collapsed[key]),
+    [files, collapsed, treeFolders]);
   const summaryText = () => {
     if (running && files.length === 0) return "Searching…";
     if (files.length === 0) return project || projects.length > 0 ? "No results." : "Add a project to search.";
     return `${matchCount.toLocaleString()} result${matchCount === 1 ? "" : "s"} in ${files.length.toLocaleString()} file${files.length === 1 ? "" : "s"}${summary?.truncated ? ". Showing the first results only." : ""}`;
   };
 
+  const rerun = useRef(run);
+  rerun.current = run;
   const replacePaths = async (targets: { project: string; path: string }[]) => {
-    if (targets.length === 0 || !query) return;
+    const searchToken = tokenRef.current;
+    if (!searchToken || targets.length === 0 || !query) return;
     const editorProject = useEditor.getState().project;
     const workspaceRoots = editorProject ? workspaceProjects(editorProject) : null;
     const docs = useEditor.getState().docs;
@@ -324,7 +324,7 @@ export function SearchPanel({ project, projects, seed, active, instance }: Props
       const skipped = dirty.length > 0 ? ` Skipped ${dirty.length} file${dirty.length === 1 ? "" : "s"} with unsaved edits.` : "";
       const failedText = failed.length > 0 ? ` Could not write ${failed.join(", ")}.` : "";
       setNotice(`Replaced ${replacements} match${replacements === 1 ? "" : "es"} in ${replacedFiles} file${replacedFiles === 1 ? "" : "s"}.${skipped}${failedText}`);
-      run();
+      if (tokenRef.current === searchToken) rerun.current();
     } catch (caught) {
       setError(messageOf(caught));
     }
@@ -361,6 +361,7 @@ export function SearchPanel({ project, projects, seed, active, instance }: Props
   const openResult = useCallback((file: FileHits, hit: SearchHit, preview: boolean) => openHitRef.current(file, hit, preview), []);
   const replaceResults = useCallback((targets: { project: string; path: string }[]) => void replaceRef.current(targets), []);
 
+  if (!active) return null;
   const toggle = (key: "regex" | "caseSensitive" | "wholeWord") => setOptions((current) => ({ ...current, [key]: !current[key] }));
 
   return (
@@ -434,8 +435,8 @@ export function SearchPanel({ project, projects, seed, active, instance }: Props
                 id="search-replace-all"
                 label="Replace all"
                 active={false}
-                disabled={files.filter((file) => file.hits.length > 0).length === 0}
-                onClick={() => void replacePaths(files.filter((file) => file.hits.length > 0).map((file) => ({ project: file.project, path: file.path })))}
+                disabled={!files.length}
+                onClick={() => void replacePaths(files.map((file) => ({ project: file.project, path: file.path })))}
               >
                 <ReplaceAll id="search-replace-all-icon" size={12} />
               </OptionButton>
@@ -516,7 +517,7 @@ export function SearchPanel({ project, projects, seed, active, instance }: Props
               {asTree ? <List id="search-view-mode-icon" size={12} /> : <ListTree id="search-view-mode-icon" size={12} />}
             </button>
           ) : null}
-          {files.some((file) => file.hits.length > 0) ? (
+          {files.length > 0 ? (
             <button
               id="search-collapse-all"
               type="button"
@@ -569,7 +570,7 @@ const SearchResults = memo(function SearchResults({
   onReplaceFiles,
   onOpen,
 }: {
-  sections: { project: string; name: string; nodes: SearchTreeNode<FileHits>[] }[];
+  sections: SearchSection[];
   asTree: boolean;
   collapsed: Record<string, boolean>;
   showReplace: boolean;
@@ -581,137 +582,76 @@ const SearchResults = memo(function SearchResults({
   onReplaceFiles: (targets: { project: string; path: string }[]) => void;
   onOpen: (file: FileHits, hit: SearchHit, preview: boolean) => void;
 }) {
+  const root = useRef<HTMLDivElement>(null);
+  const probe = useRef<HTMLDivElement>(null);
+  const [viewport, setViewport] = useState({ top: 0, height: 600, row: 22 });
+  const index = useMemo(() => searchIndex(sections, collapsed), [sections, collapsed]);
+  const virtual = !detailed && index.count > 100;
+  useLayoutEffect(() => {
+    const el = root.current;
+    const ruler = probe.current;
+    if (!virtual || !el || !ruler) return;
+    const measure = () => {
+      const row = ruler.getBoundingClientRect().height;
+      if (row && el.clientHeight) setViewport({ row, height: el.clientHeight, top: el.scrollTop });
+    };
+    measure();
+    const stopRoot = observeResize(el, measure);
+    const stopProbe = observeResize(ruler, measure);
+    return () => { stopRoot(); stopProbe(); };
+  }, [virtual]);
+  const { start, end, blocks } = searchWindow(index, viewport.top, viewport.height, detailed ? 0 : viewport.row);
   return (
-    <div id="search-results" role="tree" aria-label="Search results" className="min-h-0 flex-1 overflow-auto pb-4">
-      {sections.map((section) => (
-        <div id={section.name ? domId("search-project", section.project) : "search-results-root"} key={section.project || "root"} role="group">
-          {section.name ? (
+    <div id="search-results" ref={root} role="tree" aria-label="Search results"
+      className="relative min-h-0 flex-1 overflow-auto pb-4"
+      style={{ overflowAnchor: "none" }}
+      onScroll={virtual ? event => {
+        const top = event.currentTarget.scrollTop;
+        setViewport(prev => Math.floor(prev.top / prev.row) === Math.floor(top / prev.row) ? prev : { ...prev, top });
+      } : undefined}>
+      {virtual && <div ref={probe} aria-hidden className="invisible absolute top-0 w-px" style={{ height: "var(--search-row-height)" }} />}
+      {start > 0 && <div aria-hidden style={{ height: start * viewport.row }} />}
+      {blocks.map(({ section, node, depth, start: offset }) => {
+        if (!node) return (
+          <div key={section.project} id={domId("search-project", section.project)} role="presentation">
             <div id={domId("search-project-row", section.project)} className="flex text-zinc-300" style={searchRowStyle(SEARCH_PAD)}>
               <span id={domId("search-project-name", section.project)} className="min-w-0 flex-1 truncate font-medium">
                 {section.name}
               </span>
               <CountBadge id={domId("search-project-count", section.project)} count={section.nodes.reduce((total, node) => total + node.count, 0)} />
             </div>
-          ) : null}
-          <SearchBranch
-            nodes={section.nodes}
-            depth={0}
-            base={section.name ? SEARCH_FILE_INDENT : SEARCH_PAD}
-            showPath={!asTree}
-            collapsed={collapsed}
-            showReplace={showReplace}
-            replacement={replacement}
-            detailed={detailed}
-            onToggleFile={onToggle}
-            onToggleFolder={onToggle}
-            onDismissFile={onDismissFile}
-            onDismissFiles={onDismissFiles}
-            onReplaceFiles={onReplaceFiles}
-            onOpen={onOpen}
-          />
-        </div>
-      ))}
+          </div>
+        );
+        const indent = levelIndent(section.name ? SEARCH_FILE_INDENT : SEARCH_PAD, depth);
+        if (node.kind === "folder") return (
+          <SearchFolder key={node.key} node={node} depth={depth} indent={indent} collapsed={collapsed}
+            showReplace={showReplace} onToggleFolder={onToggle} onDismissFiles={onDismissFiles} onReplaceFiles={onReplaceFiles} />
+        );
+        const file = node.file;
+        return (
+          <SearchFile key={file.key} file={file} collapsed={Boolean(collapsed[file.key])}
+            depth={depth} header={offset >= start} first={Math.max(0, start - offset - 1)} last={end - offset - 1}
+            showReplace={showReplace} replacement={replacement} detailed={detailed} indent={indent} showPath={!asTree}
+            onToggle={() => onToggle(file.key)} onDismiss={() => onDismissFile(file.key)}
+            onReplace={() => onReplaceFiles([{ project: file.project, path: file.path }])} onOpen={onOpen} />
+        );
+      })}
+      {end < index.count && <div aria-hidden style={{ height: (index.count - end) * viewport.row }} />}
     </div>
   );
 });
 
-function SearchBranch({
-  nodes,
-  depth,
-  base,
-  showPath,
-  collapsed,
-  showReplace,
-  replacement,
-  detailed,
-  onToggleFile,
-  onToggleFolder,
-  onDismissFile,
-  onDismissFiles,
-  onReplaceFiles,
-  onOpen,
-}: {
-  nodes: SearchTreeNode<FileHits>[];
-  depth: number;
-  base: string;
-  showPath: boolean;
-  collapsed: Record<string, boolean>;
-  showReplace: boolean;
-  replacement: string;
-  detailed: boolean;
-  onToggleFile: (key: string) => void;
-  onToggleFolder: (key: string) => void;
-  onDismissFile: (key: string) => void;
-  onDismissFiles: (keys: string[]) => void;
-  onReplaceFiles: (targets: { project: string; path: string }[]) => void;
-  onOpen: (file: FileHits, hit: SearchHit, preview: boolean) => void;
-}) {
-  const indent = levelIndent(base, depth);
-  return nodes.map((node) =>
-    node.kind === "file" ? (
-      <SearchFile
-        key={node.file.key}
-        file={node.file}
-        collapsed={Boolean(collapsed[node.file.key])}
-        showReplace={showReplace}
-        replacement={replacement}
-        detailed={detailed}
-        indent={indent}
-        showPath={showPath}
-        onToggle={() => onToggleFile(node.file.key)}
-        onDismiss={() => onDismissFile(node.file.key)}
-        onReplace={() => onReplaceFiles([{ project: node.file.project, path: node.file.path }])}
-        onOpen={onOpen}
-      />
-    ) : (
-      <SearchFolder
-        key={node.key}
-        node={node}
-        depth={depth}
-        base={base}
-        collapsed={collapsed}
-        showReplace={showReplace}
-        replacement={replacement}
-        detailed={detailed}
-        onToggleFile={onToggleFile}
-        onToggleFolder={onToggleFolder}
-        onDismissFile={onDismissFile}
-        onDismissFiles={onDismissFiles}
-        onReplaceFiles={onReplaceFiles}
-        onOpen={onOpen}
-      />
-    ),
-  );
-}
-
 function SearchFolder({
-  node,
-  depth,
-  base,
-  collapsed,
-  showReplace,
-  replacement,
-  detailed,
-  onToggleFile,
-  onToggleFolder,
-  onDismissFile,
-  onDismissFiles,
-  onReplaceFiles,
-  onOpen,
+  node, depth, indent, collapsed, showReplace, onToggleFolder, onDismissFiles, onReplaceFiles,
 }: {
   node: Extract<SearchTreeNode<FileHits>, { kind: "folder" }>;
   depth: number;
-  base: string;
+  indent: string;
   collapsed: Record<string, boolean>;
   showReplace: boolean;
-  replacement: string;
-  detailed: boolean;
-  onToggleFile: (key: string) => void;
   onToggleFolder: (key: string) => void;
-  onDismissFile: (key: string) => void;
   onDismissFiles: (keys: string[]) => void;
   onReplaceFiles: (targets: { project: string; path: string }[]) => void;
-  onOpen: (file: FileHits, hit: SearchHit, preview: boolean) => void;
 }) {
   const open = !collapsed[node.key];
   const targets = () => filesInNode(node).map((file) => ({ project: file.project, path: file.path }));
@@ -723,7 +663,7 @@ function SearchFolder({
     writePathDrag(event.dataTransfer, node.path, true, filesInNode(node)[0]?.project);
   };
   return (
-    <div id={domId("search-folder", node.key)} role="treeitem" aria-expanded={open}>
+    <div id={domId("search-folder", node.key)} role="treeitem" aria-level={depth + 1} aria-expanded={open}>
       <div
         id={domId("search-folder-row", node.key)}
         draggable
@@ -731,7 +671,7 @@ function SearchFolder({
         onDragEnd={() => endPathDrag()}
         onClick={() => onToggleFolder(node.key)}
         className="group flex cursor-pointer select-none hover:bg-zinc-800/60"
-        style={searchRowStyle(levelIndent(base, depth))}
+        style={searchRowStyle(indent)}
       >
         {open ? (
           <ChevronDown id={domId("search-folder-chevron", node.key)} size={12} className="shrink-0 text-zinc-500" style={searchIconStyle} />
@@ -772,29 +712,12 @@ function SearchFolder({
         </button>
         <CountBadge id={domId("search-folder-count", node.key)} count={node.count} />
       </div>
-      {open ? (
-        <SearchBranch
-          nodes={node.children}
-          depth={depth + 1}
-          base={base}
-          showPath={false}
-          collapsed={collapsed}
-          showReplace={showReplace}
-          replacement={replacement}
-          detailed={detailed}
-          onToggleFile={onToggleFile}
-          onToggleFolder={onToggleFolder}
-          onDismissFile={onDismissFile}
-          onDismissFiles={onDismissFiles}
-          onReplaceFiles={onReplaceFiles}
-          onOpen={onOpen}
-        />
-      ) : null}
     </div>
   );
 }
 
 function SearchFile({
+  depth, header, first, last,
   file,
   collapsed,
   showReplace,
@@ -807,6 +730,10 @@ function SearchFile({
   onReplace,
   onOpen,
 }: {
+  depth: number;
+  header: boolean;
+  first: number;
+  last: number;
   file: FileHits;
   collapsed: boolean;
   showReplace: boolean;
@@ -836,8 +763,8 @@ function SearchFile({
     writePathDrag(event.dataTransfer, directory, true, file.project);
   };
   return (
-    <div id={domId("search-file", file.key)} role="treeitem" aria-expanded={!collapsed}>
-      <div
+    <div id={domId("search-file", file.key)} role="treeitem" aria-level={depth + 1} aria-expanded={!collapsed}>
+      {header && <div
         id={domId("search-file-row", file.key)}
         draggable
         onDragStart={dragFileRow}
@@ -898,9 +825,10 @@ function SearchFile({
           <X id={domId("search-file-dismiss-icon", file.key)} size={12} className="shrink-0" style={searchIconStyle} />
         </button>
         <CountBadge id={domId("search-file-count", file.key)} count={file.hits.length} />
-      </div>
+      </div>}
       {!collapsed
-        ? file.hits.map((hit, index) => {
+        ? file.hits.slice(first, last).map((hit, localIndex) => {
+            const index = first + localIndex;
             const id = domId("search-hit", `${file.key}:${hit.line}:${hit.column}:${index}`);
             const shown = shownHit(hit, detailed);
             return (
@@ -909,6 +837,7 @@ function SearchFile({
                 key={`${hit.line}:${hit.column}:${index}`}
                 type="button"
                 role="treeitem"
+                aria-level={depth + 2}
                 draggable
                 onDragStart={dragFile}
                 onDragEnd={() => endPathDrag()}

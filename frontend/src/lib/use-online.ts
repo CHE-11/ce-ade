@@ -1,3 +1,4 @@
+import { reconcile } from "./runtime/background-jobs";
 import { useSyncExternalStore } from "react";
 
 const PROBE_URL = "https://connectivitycheck.gstatic.com/generate_204";
@@ -75,14 +76,9 @@ function ensureStarted() {
   }
   started = true;
   void checkOnline();
-  window.setInterval(() => {
-    void checkOnline();
-  }, PROBE_MS);
+  reconcile(() => checkOnline(), PROBE_MS, "focus");
   window.addEventListener("offline", markOffline);
   window.addEventListener("online", () => {
-    void checkOnline();
-  });
-  window.addEventListener("focus", () => {
     void checkOnline();
   });
 }

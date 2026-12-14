@@ -1,3 +1,4 @@
+import { taskConfigChanged } from "../lib/runtime/task-config";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -59,7 +60,8 @@ import { useOnline } from "../lib/use-online";
 import { useGitUi } from "../lib/use-git-ui";
 import { useWorkspace } from "../lib/use-workspace";
 import { allProjectsWorkspace, projectGroupWorkspace, indexProject } from "../lib/workbench-client";
-import { acquireProjectWatch } from "../lib/project-watch";
+import { acquireProjectWatch, indexWatchedRoots } from "../lib/project-watch";
+import { documentChanges } from "../lib/runtime/document-changes";
 import { finishInteraction } from "../lib/interaction-metrics";
 import { flushWorkspaceState, loadWorkspaceState } from "../lib/workspace-state";
 
@@ -270,7 +272,7 @@ export function WorkbenchPage() {
     useProjectIndex.getState().setStatus(null);
     if (!projectPath) return;
     let current = true;
-    const watched = multiProject ? roots : [projectPath];
+    const watched = [...new Map((multiProject ? roots : [projectPath]).map(root => [projectKey(root), root])).values()];
     const leases = new Map(watched.map((root) => [root, acquireProjectWatch(root)]));
     const ensureIndex = async (root: string) => {
       await leases.get(root)?.ready;
@@ -280,19 +282,10 @@ export function WorkbenchPage() {
       return indexProject(root);
     };
     if (multiProject) {
-      const pending = [...watched];
-      const indexed: IndexStatus[] = [];
-      const worker = async () => {
-        while (current && pending.length) {
-          const root = pending.shift();
-          if (root) indexed.push(await ensureIndex(root));
-        }
-      };
-      void Promise.allSettled([worker(), worker()]).then((results) => {
+      void indexWatchedRoots(watched, () => current, ensureIndex).then(({ indexed, errors }) => {
         if (!current) return;
-        const failed = results.find((result) => result.status === "rejected");
-        if (failed?.status === "rejected") workspaceRef.current.reportError(messageOf(failed.reason));
-        useProjectIndex.getState().setStatus({ project: projectKey(projectPath), ready: !failed && indexed.every((item) => item.ready), count: indexed.reduce((sum, item) => sum + item.count, 0), truncated: indexed.some((item) => item.truncated) });
+        if (errors.length) workspaceRef.current.reportError(messageOf(errors[0]));
+        useProjectIndex.getState().setStatus({ project: projectKey(projectPath), ready: !errors.length && indexed.every((item) => item.ready), count: indexed.reduce((sum, item) => sum + item.count, 0), truncated: indexed.some((item) => item.truncated) });
       });
     } else {
       void ensureIndex(projectPath)
@@ -317,21 +310,21 @@ export function WorkbenchPage() {
   useEffect(() => {
     let active = true;
     let generation = 0;
-    let docTimer = 0;
-    let docOverflow = false;
-    const docPaths = new Set<string>();
+    let ignoreRevision = 0;
+    const documents = documentChanges(paths => {
+      const target = listenerTargetRef.current.projectPath;
+      if (active && target) void documentsChangedOnDisk(target, paths);
+    });
     const indexTimers = new Map<string, number>();
     const indexing = new Set<string>();
     const indexDirty = new Set<string>();
     let changesTimer = 0;
     let tasksTimer = 0;
-    let cancelIdleDocs: (() => void) | null = null;
     let cancelIdleChanges: (() => void) | null = null;
 
     const resetPending = () => {
       generation += 1;
-      window.clearTimeout(docTimer);
-      docTimer = 0;
+      documents.reset();
       window.clearTimeout(changesTimer);
       changesTimer = 0;
       window.clearTimeout(tasksTimer);
@@ -340,10 +333,6 @@ export function WorkbenchPage() {
       indexTimers.clear();
       indexing.clear();
       indexDirty.clear();
-      docOverflow = false;
-      docPaths.clear();
-      cancelIdleDocs?.();
-      cancelIdleDocs = null;
       cancelIdleChanges?.();
       cancelIdleChanges = null;
     };
@@ -379,29 +368,13 @@ export function WorkbenchPage() {
       );
     };
 
-    const flushDocs = () => {
-      docTimer = 0;
-      const targetProject = listenerTargetRef.current.projectPath;
-      const gen = generation;
-      const overflow = docOverflow;
-      const batch = [...docPaths];
-      docOverflow = false;
-      docPaths.clear();
-      if (!targetProject) return;
-      cancelIdleDocs?.();
-      cancelIdleDocs = runWhenIdle(() => {
-        if (!active || gen !== generation) return;
-        void documentsChangedOnDisk(targetProject, overflow ? null : batch);
-      });
-    };
-
     const scheduleChanges = () => {
-      if (changesTimer) window.clearTimeout(changesTimer);
+      if (changesTimer || cancelIdleChanges) return;
       const gen = generation;
       changesTimer = window.setTimeout(() => {
         changesTimer = 0;
-        cancelIdleChanges?.();
         cancelIdleChanges = runWhenIdle(() => {
+          cancelIdleChanges = null;
           if (!active || gen !== generation) return;
           workspaceRef.current.checkForChanges();
         });
@@ -432,12 +405,11 @@ export function WorkbenchPage() {
         const key = projectKey(currentProject);
         const gen = generation;
         useProjectIndex.getState().setStatus({ project: key, ready: false, count: 0, truncated: false });
-        void Promise.allSettled(currentRoots.map((root) => indexProject(root))).then((results) => {
-          if (!active || gen !== generation) return;
-          const indexed = results.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
-          for (const result of results) {
-            if (result.status === "rejected") workspaceRef.current.reportError(messageOf(result.reason));
-          }
+        const revision = ++ignoreRevision;
+        const current = () => active && gen === generation && revision === ignoreRevision;
+        void indexWatchedRoots(currentRoots, current, root => indexProject(root)).then(({ indexed, errors }) => {
+          if (!current()) return;
+          if (errors.length) workspaceRef.current.reportError(messageOf(errors[0]));
           if (currentMulti) {
             useProjectIndex.getState().setStatus({ project: key, ready: indexed.length === currentRoots.length && indexed.every((item) => item.ready), count: indexed.reduce((sum, item) => sum + item.count, 0), truncated: indexed.some((item) => item.truncated) });
           } else if (indexed[0]) {
@@ -453,19 +425,15 @@ export function WorkbenchPage() {
         if (currentMulti && !currentRoots.some((root) => sameProject(root, payload.project))) return;
         if (payload.overflow) {
           scheduleIndex(payload.project, generation);
-          docOverflow = true;
+          documents.append(null);
         } else {
           const paths = currentMulti ? payload.paths.map((path) => joinPath(payload.project, path)) : payload.paths;
-          for (const path of paths) docPaths.add(path);
+          documents.append(paths);
         }
-        if (docTimer) window.clearTimeout(docTimer);
-        docTimer = window.setTimeout(flushDocs, 250);
         scheduleChanges();
         if (payload.git) setGitToken(String(Date.now()));
         if (!currentMulti) {
-          const tasksTouched = payload.paths.some(
-            (path) => path === ".ce-ade/tasks.yml" || path === ".ce-ade/tasks.yaml" || path === ".ce-ade/mcp.json",
-          );
+          const tasksTouched = taskConfigChanged(payload.paths);
           if (tasksTouched) scheduleTasksLoad(150);
           else if (payload.overflow) scheduleTasksLoad(1500);
         }
@@ -819,7 +787,7 @@ export function WorkbenchPage() {
     },
   });
 
-  const showsWithoutProject = (tool: typeof leftPane.active) => tool === "projects" || tool === "search" || tool === "skills" || tool === "aichat" || tool === "history" || tool === "chatstats" || tool === "acpx" || tool === "usage";
+  const showsWithoutProject = (tool: typeof leftPane.active) => tool === "projects" || tool === "search" || tool === "skills" || tool === "aichat" || tool === "history" || tool === "chatstats" || tool === "acpx" || tool === "usage" ;
   const showLeft = leftPane.open && !zen && leftPane.count > 0 && (hasProject || showsWithoutProject(leftPane.active));
   const showRight = rightPane.open && rightPane.count > 0 && !zen && (hasProject || showsWithoutProject(rightPane.active));
   const showBottom = bottomOpen && !zen;

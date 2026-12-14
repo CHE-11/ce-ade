@@ -34,6 +34,11 @@ export function readState<T>(key: string, fallback: T): T {
   return value === undefined ? fallback : (value as T);
 }
 
+/** Enumerate saved projects without reading the workspace file again. */
+export function stateEntries(prefix: string): [string, unknown][] {
+  return Object.entries(state).filter(([key]) => key.startsWith(prefix));
+}
+
 function flush() {
   timer = null;
   const snapshot = { ...state };
@@ -42,6 +47,9 @@ function flush() {
 
 /** Updates one key and saves shortly after. Unknown keys written by newer builds are kept. */
 export function writeState(key: string, value: unknown) {
+  // Composer blur, suspension and the save timer can all submit the same
+  // draft. Objects may be mutable, so only skip equal primitive values.
+  if (Object.hasOwn(state, key) && (value === null || typeof value !== "object") && Object.is(state[key], value)) return;
   state = { ...state, [key]: value };
   if (timer !== null) {
     window.clearTimeout(timer);

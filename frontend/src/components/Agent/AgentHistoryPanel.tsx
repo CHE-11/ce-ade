@@ -1,3 +1,5 @@
+import { sessionSummary } from "../../lib/agent/session-summary";
+import { PanelRows, usePanelScroll } from "../PanelRows";
 import { ChevronDown, ChevronRight, List, ListTree, Loader2, MessageSquare, MessageSquarePlus, RefreshCw, Search, Sparkles, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AgentSession } from "../../../../types/agents";
@@ -225,21 +227,18 @@ export function AgentHistoryPanel({ project, active }: Props) {
   const ticket = useRef(0);
   const seenProject = useRef(project);
 
-  const listStamp = useAgents((state) => {
-    const parts = [state.project ?? "", state.active.agent, state.summaryStamp];
-    for (const session of state.sessions) parts.push(`${session.name}:${session.title ?? ""}:${session.requestSummary ?? ""}:${session.lastUsedAt ?? ""}`);
-    for (const item of Object.values(state.states)) {
-      if (item.recordId) parts.push(`${item.key}:${item.recordId}`);
-    }
+  const listedSessions = useAgents(state => state.sessions);
+  const listProject = useAgents(state => state.project);
+  const listAgent = useAgents(state => state.active.agent);
+  const summaryStamp = useAgents(state => state.summaryStamp);
+  const records = useAgents(state => active ? sessionSummary(state.states).records : "");
+  const listStamp = useMemo(() => {
+    const parts = [listProject ?? "", listAgent, summaryStamp];
+    for (const session of listedSessions) parts.push(`${session.name}:${session.title ?? ""}:${session.requestSummary ?? ""}:${session.lastUsedAt ?? ""}`);
+    if (records) parts.push(records);
     return parts.join("|");
-  });
-  const runningStamp = useAgents((state) =>
-    Object.values(state.states)
-      .filter((item) => item.running)
-      .map((item) => item.key)
-      .sort()
-      .join("|"),
-  );
+  }, [listProject, listAgent, summaryStamp, listedSessions, records]);
+  const runningStamp = useAgents(state => active ? sessionSummary(state.states).runningKeys : "");
   const selectedKey = useAgents((state) =>
     project && state.project && sameProject(state.project, project) ? `${state.active.agent}:${state.active.name}` : "",
   );
@@ -290,25 +289,48 @@ export function AgentHistoryPanel({ project, active }: Props) {
   }, [project]);
 
   useEffect(() => {
-    if (!active) return;
+    if (!active) {
+      setMenu(null);
+      return;
+    }
     load();
+    return () => { ticket.current++; };
   }, [active, load, listStamp]);
 
   const displayed = useMemo(() => {
+    if (!active) return [];
     const store = useAgents.getState();
-    const running = new Set(Object.values(store.states).filter((item) => item.running).map((item) => `${item.agent}:${item.name}`));
+    const running = new Set<string>();
+    const extras = new Map<string, SessionState[]>();
+    for (const item of Object.values(store.states)) {
+      if (item.running) running.add(`${item.agent}:${item.name}`);
+      const list = extras.get(item.agent);
+      if (list) list.push(item);
+      else extras.set(item.agent, [item]);
+    }
     return agents.map((agent) => {
-      const extra = Object.values(store.states).filter((item) => item.agent === agent.name);
+      const extra = extras.get(agent.name) ?? [];
       const sessions = mergeSessions(agent.sessions, extra).sort(byRecent(agent.name, running));
       return { ...agent, sessions };
     });
-  }, [agents, listStamp, runningStamp]);
+  }, [active, agents, listStamp, runningStamp]);
 
-  const groups = displayed.filter((agent) => agent.sessions.length > 0);
+  const groups = useMemo(() => displayed.filter(agent => agent.sessions.length > 0), [displayed]);
   const labelOf = (name: string) => customAgents.find((agent) => agent.name === name)?.label || name;
-  const flat = useMemo(() => {
+  const filteredGroups = useMemo(() => {
+    const needle = query.trim().toLocaleLowerCase();
+    if (!needle) return groups;
+    return groups.map(agent => {
+      const provider = labelOf(agent.name);
+      const sessions = agent.sessions.filter(session =>
+        [provider, chatLabel(session), session.name, session.requestSummary ?? ""].join(" ").toLocaleLowerCase().includes(needle));
+      return { ...agent, sessions };
+    }).filter(agent => agent.sessions.length > 0);
+  }, [groups, query, customAgents]);
+  const timeBuckets = useMemo(() => {
+    if (grouped) return [];
     const running = new Set(runningStamp ? runningStamp.split("|").filter(Boolean) : []);
-    return displayed
+    const filteredFlat = filteredGroups
       .flatMap((agent) => agent.sessions.map((session) => ({ agent: agent.name, session })))
       .sort((left, right) => {
         const leftRunning = running.has(`${left.agent}:${left.session.name}`) ? 0 : 1;
@@ -318,25 +340,11 @@ export function AgentHistoryPanel({ project, active }: Props) {
         const rightStamp = right.session.lastUsedAt ?? "\uffff";
         return rightStamp.localeCompare(leftStamp);
       });
-  }, [displayed, runningStamp]);
-  const filteredFlat = useMemo(() => {
-    const needle = query.trim().toLocaleLowerCase();
-    return needle
-      ? flat.filter(({ agent, session }) => [labelOf(agent), chatLabel(session), session.name, session.requestSummary ?? ""].join(" ").toLocaleLowerCase().includes(needle))
-      : flat;
-  }, [flat, query, customAgents]);
-  const filteredGroups = groups
-    .map((agent) => ({
-      ...agent,
-      sessions: agent.sessions.filter((session) => filteredFlat.some((row) => row.agent === agent.name && row.session.name === session.name)),
-    }))
-    .filter((agent) => agent.sessions.length > 0);
-  const timeBuckets = useMemo(() => {
     const buckets = new Map<TimeGroup, typeof filteredFlat>();
     for (const label of TIME_GROUPS) buckets.set(label, []);
     for (const row of filteredFlat) buckets.get(timeGroup(row.session.lastUsedAt))?.push(row);
     return TIME_GROUPS.map((label) => ({ label, rows: buckets.get(label) ?? [] })).filter((bucket) => bucket.rows.length > 0);
-  }, [filteredFlat]);
+  }, [filteredGroups, grouped, runningStamp]);
   const failed = displayed.filter((agent) => agent.error && agent.sessions.length === 0);
   const allFailed = displayed.length > 0 && groups.length === 0 && failed.length === displayed.length;
   const canStart = Boolean(project && runtime?.ready && agentNames.length > 0);
@@ -389,6 +397,8 @@ export function AgentHistoryPanel({ project, active }: Props) {
     });
   };
 
+  const scrollRef = usePanelScroll(project);
+  if (!active) return null;
   const current = useAgents.getState();
 
   return (
@@ -494,7 +504,7 @@ export function AgentHistoryPanel({ project, active }: Props) {
         </p>
       ) : null}
 
-      <div id="agent-history-list" className="min-h-0 flex-1 overflow-y-auto pb-2">
+      <div id="agent-history-list" ref={scrollRef} data-panel-scroll="" className="min-h-0 flex-1 overflow-y-auto pb-2">
         {grouped
           ? filteredGroups.map((agent) => {
               const open = !collapsed[agent.name];
@@ -527,7 +537,7 @@ export function AgentHistoryPanel({ project, active }: Props) {
                   </button>
                   {open ? (
                     <div id={`${agentId}-chats`}>
-                      {agent.sessions.map((session) => (
+                      <PanelRows items={agent.sessions} height="22px">{session => (
                         <ChatRow
                           key={session.name}
                           agent={agent.name}
@@ -539,7 +549,7 @@ export function AgentHistoryPanel({ project, active }: Props) {
                           onOpen={() => void openChat(agent.name, session)}
                           onMenu={(x, y) => setMenu({ agent: agent.name, name: session.name, x, y })}
                         />
-                      ))}
+                      )}</PanelRows>
                     </div>
                   ) : null}
                 </section>
@@ -567,7 +577,7 @@ export function AgentHistoryPanel({ project, active }: Props) {
                   </button>
                   {open ? (
                     <div id={`${sectionId}-chats`}>
-                      {bucket.rows.map((row) => (
+                      <PanelRows items={bucket.rows} height="22px">{row => (
                         <ChatRow
                           key={`${row.agent}:${row.session.name}`}
                           agent={row.agent}
@@ -579,13 +589,13 @@ export function AgentHistoryPanel({ project, active }: Props) {
                           onOpen={() => void openChat(row.agent, row.session)}
                           onMenu={(x, y) => setMenu({ agent: row.agent, name: row.session.name, x, y })}
                         />
-                      ))}
+                      )}</PanelRows>
                     </div>
                   ) : null}
                 </section>
               );
             })}
-        {query.trim() && filteredFlat.length === 0 ? <p className="px-3 py-2 text-xs text-zinc-500">No matching chats.</p> : null}
+        {query.trim() && filteredGroups.length === 0 ? <p className="px-3 py-2 text-xs text-zinc-500">No matching chats.</p> : null}
         {!allFailed
           ? failed.map((agent) => {
               const agentId = domId("agent-history-agent-error", agent.name);

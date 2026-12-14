@@ -1,13 +1,62 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./performance/ipc";
 
 export type BrowserBounds = { x: number; y: number; width: number; height: number };
 
+type Placement = BrowserBounds & { visible: boolean };
+type Page = {
+  opened?: Promise<void>;
+  applied?: Placement;
+  pending?: Placement;
+  moving?: Promise<void>;
+};
+const pages = new Map<string, Page>();
+
 export function browserOpen(label: string, url: string, bounds: BrowserBounds) {
-  return invoke<void>("browser_open", { label, url, ...bounds });
+  const page: Page = pages.get(label) ?? {};
+  if (page.opened) return page.opened;
+  pages.set(label, page);
+  page.opened = invoke<void>("browser_open", { label, url, ...bounds }).then(() => {
+    page.applied = { ...bounds, visible: true };
+  }, error => {
+    page.opened = undefined;
+    throw error;
+  });
+  return page.opened;
 }
 
+// Native layout runs on a blocking thread pool. Serialize changes per page
+// and replace superseded positions while an earlier request is in flight.
 export function browserLayout(label: string, bounds: BrowserBounds, visible: boolean) {
-  return invoke<void>("browser_layout", { label, ...bounds, visible });
+  const page = pages.get(label);
+  if (!page?.opened) return Promise.resolve();
+  page.pending = { ...bounds, visible };
+  if (!page.moving) {
+    page.moving = page.opened.then(async () => {
+      while (page.pending) {
+        const next: Placement = page.pending;
+        page.pending = undefined;
+        const last = page.applied;
+        if (last?.visible === next.visible && (!visibleAtDifferentBounds(last, next))) continue;
+        try {
+          await invoke<void>("browser_layout", { label, ...next });
+          page.applied = next;
+        } catch (error) {
+          page.applied = undefined;
+          console.error(error);
+        }
+      }
+    }).catch(() => { page.pending = undefined; }).finally(() => {
+      page.moving = undefined;
+      const pending = page.pending;
+      if (pending) void browserLayout(label, pending, pending.visible);
+    });
+  }
+  return page.moving;
+}
+
+function visibleAtDifferentBounds(last: Placement, next: Placement) {
+  return next.visible && (last.x !== next.x || last.y !== next.y ||
+    last.width !== next.width || last.height !== next.height);
 }
 
 export function browserNavigate(label: string, url: string) {
@@ -72,6 +121,12 @@ export function releaseBrowser(label: string) {
   queueMicrotask(() => {
     if (!closing.has(label) || (owners.get(label) ?? 0) > 0) return;
     closing.delete(label);
-    void browserClose(label);
+    const page = pages.get(label);
+    if (!page) return;
+    void Promise.allSettled([page.opened, page.moving]).then(() => {
+      if (owners.has(label) || pages.get(label) !== page) return;
+      pages.delete(label);
+      return browserClose(label);
+    }).catch(console.error);
   });
 }

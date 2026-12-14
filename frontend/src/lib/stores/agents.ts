@@ -1,5 +1,9 @@
+import { reuseStreamSummary } from "../agent/session-summary";
+import { streamScheduler } from "../agent/stream-scheduler";
+import { profiling, sample } from "../performance/profiler";
 import { listen } from "@tauri-apps/api/event";
-import { useRef } from "react";
+import { useCallback, useSyncExternalStore } from "react";
+import { resourceSubscriptions } from "../runtime/resource-subscriptions";
 import { create } from "zustand";
 import type {
   AcpContent,
@@ -45,7 +49,9 @@ import { newId, projectKey, relativeTo, sameProject } from "../paths";
 import { alertAgentApproval, alertAgentTurn } from "../agent-alerts";
 import { activityKey, outcomeOf, type AgentActivity, type TurnRecord } from "../agent-activity";
 import { requestSummary } from "../agent-summary";
-import { editedPaths } from "../chat-stats";
+import { editedPaths, mergeToolEdits, reviewPath } from "../agent-edits";
+import { statPath } from "../workbench-client";
+import type { FsChanged } from "../../../../types/workbench";
 import { useChatStats } from "./chat-stats";
 import { messageOf } from "../tree";
 import { readState, writeState } from "../workspace-state";
@@ -87,7 +93,7 @@ const EMPTY_ATTACHMENTS: ComposerAttachments = { context: [], media: [] };
 
 type Queued = { turnId: string; text: string; context: AgentContext[]; media: AgentAttachment[]; policyOverride: string | null; workMode: WorkModeId; buildPlan?: boolean };
 
-let flushAgentEvents: (() => void) | undefined;
+let flushAgentEvents: ((turnId: string) => void) | undefined;
 
 function attachmentOf(media: AgentMedia): AgentAttachment {
   return { name: media.name, mime: media.mime, kind: media.kind, path: media.path };
@@ -181,6 +187,7 @@ type AgentStore = {
   setMode: (mode: string) => Promise<void>;
   setThinking: (level: ThinkingMode | null, target?: { agent: string; session: string }) => void;
   clearChanged: (target?: { agent: string; session: string }, path?: string) => void;
+  trackFileChanges: (event: FsChanged) => Promise<void>;
   applyEvents: (events: AgentEvent[]) => void;
   applyPermissionRequest: (request: AgentPermissionRequest) => void;
   respondPermission: (turnId: string, requestId: string, allow: boolean, decision?: import("../../../../types/agents").AgentPermissionDecision) => Promise<void>;
@@ -215,7 +222,7 @@ function turnIdFor(states: Record<string, SessionState>, turnId: string) {
 }
 
 /** Folds one ACP update into a transcript. Consecutive chunks of the same kind join into one item. */
-function applyUpdate(items: TranscriptItem[], turnId: string, event: AgentEvent): TranscriptItem[] {
+function applyUpdate(items: TranscriptItem[], turnId: string, event: AgentEvent, owned: WeakSet<TranscriptItem[]>): TranscriptItem[] {
   if (event.message.method === "session/request_permission") {
     const call = (event.message.params?.toolCall ?? {}) as { toolCallId?: string; title?: string; kind?: string };
     const title = call.title ?? items.find((item): item is ToolItem => item.kind === "tool" && item.turnId === turnId && item.id === call.toolCallId)?.title ?? "A tool";
@@ -229,10 +236,16 @@ function applyUpdate(items: TranscriptItem[], turnId: string, event: AgentEvent)
     if (!text) return items;
     const itemKind = kind === "agent_message_chunk" ? "message" : "thought";
     const last = items[items.length - 1];
+    // Copy at most once per session per batch. Earlier store snapshots
+    // and completed rows retain their identities and contents.
+    const next = owned.has(items) ? items : items.slice();
+    owned.add(next);
     if (last && last.kind === itemKind && last.turnId === turnId) {
-      return [...items.slice(0, -1), { ...last, text: last.text + text }];
+      next[next.length - 1] = { ...last, text: last.text + text };
+    } else {
+      next.push({ kind: itemKind, id: newId(itemKind), turnId, text });
     }
-    return [...items, { kind: itemKind, id: newId(itemKind), turnId, text }];
+    return next;
   }
   if (kind === "tool_call" || kind === "tool_call_update") {
     const tool = update as Extract<typeof update, { toolCallId: string }>;
@@ -250,6 +263,7 @@ function applyUpdate(items: TranscriptItem[], turnId: string, event: AgentEvent)
       rawInput: tool.rawInput ?? previous?.rawInput,
       rawOutput: tool.rawOutput ?? previous?.rawOutput,
     };
+    mergeToolEdits(previous, next);
     if (index >= 0) {
       const copy = [...items];
       copy[index] = next;
@@ -579,6 +593,7 @@ export const useAgents = create<AgentStore>((set, get) => {
     const [next, ...rest] = state.queue;
     const settings = useSettings.getState().agents;
     const startedAt = Date.now();
+    get().clearChanged({ agent: agentName, session: sessionName });
     patchSession(key, (current) => ({
       queue: rest,
       error: null,
@@ -674,7 +689,7 @@ export const useAgents = create<AgentStore>((set, get) => {
 
   const finish = (project: string, agent: string, session: string, key: string, result: TurnResult, turn: Queued, startedAt: number) => {
     // Final tool updates and text can still be waiting for the next frame.
-    flushAgentEvents?.();
+    flushAgentEvents?.(result.turnId);
     const planUpdate = (state: SessionState) => {
       if (result.status !== "done") return {};
       if (turn.buildPlan) return { plan: undefined };
@@ -715,6 +730,7 @@ export const useAgents = create<AgentStore>((set, get) => {
     const current = get().project;
     const turnItems = sessionsFor(project)?.[key]?.items ?? null;
     useChatStats.getState().finishTurn(result, Date.now() - startedAt, turnItems);
+    window.dispatchEvent(new CustomEvent("ce-ade:usage-changed", { detail: agent }));
     if (!current || !sameProject(current, project) || !get().states[key]) {
       const bgMap = backgroundRunning.get(projectKey(project));
       const bgSession = bgMap?.[key];
@@ -1275,6 +1291,36 @@ export const useAgents = create<AgentStore>((set, get) => {
         patchSession(key, () => ({ error: messageOf(caught) }));
       }
     },
+    trackFileChanges: async ({ project, paths }) => {
+      if (!paths.length) return;
+      // Shell commands may have no ACP edit metadata. Watcher events have no chat ID.
+      const running = Object.values(sessionsFor(project) ?? {}).filter((state) => state.running);
+      if (running.length !== 1) return;
+      const { key, running: turn } = running[0];
+      if (!turn) return;
+      const files = await Promise.all(paths.map(async (path) => {
+        const stat = await statPath(project, path).catch(() => null);
+        return stat && !stat.folder && (!stat.exists || stat.mtimeMs >= turn.startedAt) ? path : null;
+      }));
+      const sessions = sessionsFor(project);
+      const current = sessions?.[key];
+      if (!sessions || !current || current.items.at(-1)?.turnId !== turn.turnId) return;
+      const changed = { ...current.changed };
+      const at = Date.now();
+      let added = false;
+      for (const path of files) {
+        if (!path || Object.hasOwn(changed, path)) continue;
+        changed[path] = at;
+        added = true;
+      }
+      if (!added) return;
+      const updated = { ...current, changed };
+      saveChatOptions(project, updated);
+      if (sessions === get().states) {
+        const states = { ...sessions, [key]: updated };
+        set({ states, changed: combinedChanged(states) });
+      } else sessions[key] = updated;
+    },
     clearChanged: (target, path) => {
       const key = sessionKey(target?.agent ?? get().active.agent, target?.session ?? get().active.name);
       const state = get().states[key];
@@ -1314,14 +1360,18 @@ export const useAgents = create<AgentStore>((set, get) => {
     },
     applyEvents: (events) => {
       if (events.length === 0) return;
-      const states = { ...get().states };
+      const before = get().states;
+      const states = { ...before };
       const project = get().project;
       let touched = false;
       let liveUpdated = false;
       const stats = useChatStats.getState();
       const toolTurns = new Map<string, string>();
+      const owned = new WeakSet<TranscriptItem[]>();
       for (const event of events) {
-        const owner = turnIdFor(states, event.turnId);
+        const target = turnOwners.get(event.turnId);
+        const known = target && states[sessionKey(target.agent, target.session)];
+        const owner = known?.running?.turnId === event.turnId ? known : target && target.project !== project ? null : turnIdFor(states, event.turnId);
         if (!owner) {
           const bgOwner = turnOwners.get(event.turnId);
           if (bgOwner) {
@@ -1330,8 +1380,8 @@ export const useAgents = create<AgentStore>((set, get) => {
             const bgSession = bgMap?.[bgKey];
             if (bgMap && bgSession) {
               stats.applyEvent(event);
-              const items = applyUpdate(bgSession.items, event.turnId, event);
-              if (items !== bgSession.items) {
+              const items = applyUpdate(bgSession.items, event.turnId, event, owned);
+              if (items !== bgSession.items || items.length > ITEM_LIMIT) {
                 let nextSession: SessionState = { ...bgSession, items: items.length > ITEM_LIMIT ? items.slice(-ITEM_LIMIT) : items };
                 const update = event.message.params?.update;
                 if (update && (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update")) {
@@ -1340,7 +1390,7 @@ export const useAgents = create<AgentStore>((set, get) => {
                   if (tool && tool.status === "completed") {
                     let toolChanged = false;
                     for (const path of editedPaths(tool)) {
-                      const relative = relativeTo(bgOwner.project, path) ?? (path.includes(":") || path.startsWith("/") ? null : path.replaceAll("\\", "/"));
+                      const relative = reviewPath(relativeTo(bgOwner.project, path) ?? path);
                       if (relative) {
                         nextSession = { ...nextSession, changed: { ...nextSession.changed, [relative]: Date.now() } };
                         toolChanged = true;
@@ -1355,12 +1405,12 @@ export const useAgents = create<AgentStore>((set, get) => {
           }
           continue;
         }
-        liveUpdated = true;
         stats.applyEvent(event);
         const updateKind = event.message.params?.update?.sessionUpdate;
         if (updateKind === "tool_call" || updateKind === "tool_call_update" || event.message.method === "session/request_permission") toolTurns.set(event.turnId, owner.key);
-        const items = applyUpdate(owner.items, event.turnId, event);
-        if (items !== owner.items) {
+        const items = applyUpdate(owner.items, event.turnId, event, owned);
+        if (items !== owner.items || items.length > ITEM_LIMIT) {
+          liveUpdated = true;
           states[owner.key] = { ...owner, items: items.length > ITEM_LIMIT ? items.slice(-ITEM_LIMIT) : items };
           const update = event.message.params?.update;
           if (project && update && (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update")) {
@@ -1369,7 +1419,7 @@ export const useAgents = create<AgentStore>((set, get) => {
             if (tool && tool.status === "completed") {
               let toolChanged = false;
               for (const path of editedPaths(tool)) {
-                const relative = relativeTo(project, path) ?? (path.includes(":") || path.startsWith("/") ? null : path.replaceAll("\\", "/"));
+                const relative = reviewPath(relativeTo(project, path) ?? path);
                 if (relative) {
                   const current = states[owner.key];
                   states[owner.key] = { ...current, changed: { ...current.changed, [relative]: Date.now() } };
@@ -1382,7 +1432,10 @@ export const useAgents = create<AgentStore>((set, get) => {
           }
         }
       }
-      if (liveUpdated) set(touched ? { states, changed: combinedChanged(states) } : { states });
+      if (liveUpdated) {
+        reuseStreamSummary(before, states);
+        set(touched ? { states, changed: combinedChanged(states) } : { states });
+      }
       for (const [turnId, key] of toolTurns) {
         const items = states[key]?.items;
         if (items) stats.syncTools(turnId, items);
@@ -1391,10 +1444,15 @@ export const useAgents = create<AgentStore>((set, get) => {
     applyLogs: (logs) => {
       if (logs.length === 0) return;
       const next = { ...get().logs };
+      const touched = new Set<string>();
       for (const log of logs) {
-        const list = next[log.turnId] ?? [];
-        next[log.turnId] = [...list, log].slice(-LOG_LIMIT);
+        if (!touched.has(log.turnId)) {
+          next[log.turnId] = [...(next[log.turnId] ?? [])];
+          touched.add(log.turnId);
+        }
+        next[log.turnId].push(log);
       }
+      for (const id of touched) if (next[id].length > LOG_LIMIT) next[id] = next[id].slice(-LOG_LIMIT);
       for (const id of Object.keys(next).slice(0, -LOG_TURN_LIMIT)) delete next[id];
       set({ logs: next });
     },
@@ -1406,37 +1464,15 @@ export function useActiveSession() {
   return useAgents((state) => state.states[sessionKey(state.active.agent, state.active.name)] ?? null);
 }
 
-function hiddenSessionStamp(session: SessionState | undefined) {
-  if (!session) return "";
-  return [
-    session.key,
-    session.running?.turnId ?? "",
-    session.running?.cancelling ? "1" : "0",
-    String(session.items.length),
-    session.error ?? "",
-    session.recordId ?? "",
-    session.model,
-    session.thinking ?? "",
-    session.workMode,
-    session.queue.map((item) => item.turnId).join(","),
-    Object.keys(session.changed).sort().join(","),
-    session.agent,
-    session.name,
-  ].join("\0");
-}
+const subscribeSession = resourceSubscriptions<SessionState>(changed =>
+  useAgents.subscribe((next, previous) => changed(next.states, previous.states)),
+);
 
-/** Live transcript state while the chat is visible. Hidden chats ignore streamed item text. */
-export function useAgentSession(agent: string, name: string, visible: boolean) {
-  const key = sessionKey(agent, name);
-  const live = useAgents((state) => (visible ? (state.states[key] ?? null) : null));
-  const stamp = useAgents((state) => (visible ? "" : hiddenSessionStamp(state.states[key])));
-  const held = useRef<{ stamp: string; session: SessionState | null }>({ stamp: "", session: null });
-  if (visible) return live;
-  const current = useAgents.getState().states[key] ?? null;
-  if (held.current.stamp !== stamp || held.current.session?.key !== current?.key) {
-    held.current = { stamp, session: current };
-  }
-  return held.current.session;
+export function useSessionSlice<T>(key: string | null, select: (session: SessionState | null) => T) {
+  const subscribe = useCallback((notify: () => void) =>
+    key === null ? () => {} : subscribeSession(key, notify), [key]);
+  return useSyncExternalStore(subscribe, () =>
+    select(key === null ? null : useAgents.getState().states[key] ?? null));
 }
 
 export function logsForSession(logs: Record<string, AgentLog[]>, session: SessionState | null) {
@@ -1470,40 +1506,30 @@ export const TURN_LABELS: Record<TurnStatus, string> = {
 
 /** Listens to acpx events once and applies them in animation-frame batches. */
 export function startAgentEventPump() {
-  let events: AgentEvent[] = [];
-  let logs: AgentLog[] = [];
-  let frame = 0;
-  const flush = () => {
-    frame = 0;
-    const nextEvents = events;
-    const nextLogs = logs;
-    events = [];
-    logs = [];
+  const streams = streamScheduler((nextEvents, nextLogs) => {
+    const start = profiling ? performance.now() : 0;
     useAgents.getState().applyEvents(nextEvents);
     useAgents.getState().applyLogs(nextLogs);
-  };
-  flushAgentEvents = () => {
-    if (!frame) return;
-    window.cancelAnimationFrame(frame);
-    flush();
-  };
-  const schedule = () => {
-    if (!frame) frame = window.requestAnimationFrame(flush);
-  };
+    if (profiling) sample("agent.batch", start);
+  });
+  flushAgentEvents = streams.flush;
+  const unlistenFiles = listen<FsChanged>("fs-changed", (event) => {
+    void useAgents.getState().trackFileChanges(event.payload);
+  });
   const unlistenEvent = listen<AgentEvent>("agent-event", (event) => {
-    events.push(event.payload);
-    schedule();
+    streams.push(event.payload);
   });
   const unlistenLog = listen<AgentLog>("agent-log", (event) => {
-    logs.push(event.payload);
-    schedule();
+    streams.push(event.payload);
   });
   const unlistenPermission = listen<AgentPermissionRequest>("agent-permission-request", (event) => {
+    streams.flush(event.payload.turnId);
     useAgents.getState().applyPermissionRequest(event.payload);
   });
   return () => {
-    flushAgentEvents = undefined;
-    if (frame) window.cancelAnimationFrame(frame);
+    if (flushAgentEvents === streams.flush) flushAgentEvents = undefined;
+    streams.dispose();
+    void unlistenFiles.then((stop) => stop());
     void unlistenEvent.then((stop) => stop());
     void unlistenLog.then((stop) => stop());
     void unlistenPermission.then((stop) => stop());
