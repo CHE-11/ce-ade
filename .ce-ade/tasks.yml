@@ -14,14 +14,9 @@
   color: "#cef413"
   isBackground: true
   readyPattern: "Finished .*dev.* profile"
-"Typescript Check":
+"TS Check":
   command: "pnpm ts:check"
   color: "#16c498"
-"Dev + Check":
-  dependsOn: ["Run Dev", "Typescript Check"]
-  detail: ""
-  color: "#cef413"
-  showInStatusBar: false
 "Bump":
   command: |
     node scripts/bump-version.mjs

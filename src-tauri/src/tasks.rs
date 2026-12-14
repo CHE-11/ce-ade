@@ -4,6 +4,7 @@
 //! sequence. A dependency counts as done when it exits cleanly, or when a
 //! background task prints a line that matches its ready pattern.
 
+use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -24,24 +25,34 @@ const POLL: Duration = Duration::from_millis(150);
 
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
+#[derive(Default)]
 struct Log {
+    app: Option<AppHandle>,
+    project: String,
+    restarting: bool,
+    draining: bool,
+    command_done: bool,
+    graph: u64,
+    group: String,
+    focus: bool,
     temporary: Option<ProjectTask>,
     source: Option<String>,
     name: String,
     generation: u64,
-    lines: Vec<String>,
+    lines: VecDeque<String>,
     running: bool,
     stopped: bool,
     exit_code: Option<i32>,
     error: Option<String>,
     terminal_id: Option<u64>,
+    process_started: bool,
     background: bool,
     ready_pattern: Option<Regex>,
     /// A background task matched its ready pattern, or a compound task finished its dependencies.
     ready: bool,
     compound: bool,
     /// Dependencies of this run, and whether this run started them (stop leaves the others alone).
-    children: Vec<(String, bool)>,
+    children: Vec<Dependency>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -62,6 +73,11 @@ pub struct TaskSnapshot {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct TaskStatus {
+    terminal_id: Option<u64>,
+    state: &'static str,
+    stopped: bool,
+    ready: bool,
+    run_id: u64,
     project: String,
     name: String,
     running: bool,
@@ -91,7 +107,7 @@ fn find_log<'a>(
 /// Running, ready, and the last error for a task, if this session has a record of it.
 pub fn run_state(project: &str, name: &str) -> Option<(bool, bool, Option<String>)> {
     let logs = lock();
-    find_log(&logs, project, name).map(|log| (log.running, log.ready, log.error.clone()))
+    find_log(&logs, project, name).map(|log| (log.running || log.restarting || log.draining, log.ready, log.error.clone()))
 }
 
 pub fn is_active(project: &str, name: &str) -> bool {
@@ -106,42 +122,16 @@ struct TaskTerminalRequest {
     run_id: u64,
 }
 
-pub fn attach_terminal(project: &str, name: &str, id: u64, run_id: Option<u64>) -> Result<u64, String> {
+pub fn attach_terminal(project: &str, name: &str, id: u64, run_id: u64) -> Result<(), String> {
     let mut logs = lock();
     let key = run_key(project, name);
-    if let Some(run_id) = run_id {
-        let log = logs.get_mut(&key).ok_or_else(|| format!("{name} is no longer running"))?;
-        if log.generation != run_id || !log.running || log.stopped || log.terminal_id.is_some() {
-            return Err(format!("{name} is no longer waiting for a terminal"));
-        }
-        log.terminal_id = Some(id);
-        if log.background && log.ready_pattern.is_none() {
-            log.ready = true;
-        }
-        return Ok(run_id);
+    let log = logs.get_mut(&key).ok_or_else(|| format!("{name} is no longer running"))?;
+    if log.generation != run_id || !log.running || log.stopped || log.command_done || log.terminal_id.is_some() {
+        return Err(format!("{name} is no longer waiting for a terminal"));
     }
-    drop(logs);
-    let task = project_ade::all_tasks(project)?
-        .into_iter().find(|task| task.name == name)
-        .ok_or_else(|| format!("No task named {name}"))?;
-    let mut logs = lock();
-    if logs.get(&key).is_some_and(|log| log.running) {
-        // A backend launch won the race with a local terminal opening.
-        return Err("TASK_ALREADY_RUNNING".into());
-    }
-    let generation = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
-    logs.insert(key, Log {
-        temporary: None,
-        source: None,
-        name: name.to_string(), generation, lines: Vec::new(), running: true,
-        stopped: false, exit_code: None, error: None,
-        terminal_id: Some(id),
-        background: task.is_background,
-        ready_pattern: Regex::new(&task.ready_pattern).ok().filter(|_| !task.ready_pattern.is_empty()),
-        ready: task.is_background && task.ready_pattern.is_empty(),
-        compound: false, children: Vec::new(),
-    });
-    Ok(generation)
+    log.terminal_id = Some(id);
+    publish(log);
+    Ok(())
 }
 
 pub fn terminal_line(project: &str, name: &str, generation: u64, line: &str) {
@@ -149,18 +139,36 @@ pub fn terminal_line(project: &str, name: &str, generation: u64, line: &str) {
     push_line(&run_key(project, name), generation, cleaned);
 }
 
-pub fn terminal_is_active(project: &str, name: &str, generation: u64) -> bool {
-    find_log(&lock(), project, name).is_some_and(|log| log.generation == generation && log.running)
+// Reserving a terminal ID precedes PTY creation and can still fail.
+pub fn terminal_started(project: &str, name: &str, generation: u64, id: u64) -> bool {
+    let mut logs = lock();
+    let Some(log) = logs.get_mut(&run_key(project, name)) else { return false };
+    if log.generation != generation || log.terminal_id != Some(id) || !log.running || log.stopped {
+        return false;
+    }
+    log.process_started = true;
+    if log.app.is_some() {
+        if log.lines.len() == MAX_LOG_LINES { log.lines.pop_front(); }
+        log.lines.push_back(format!("Started terminal {id} for run {generation}"));
+    }
+    if log.background && log.ready_pattern.is_none() {
+        log.ready = true;
+    }
+    publish(log);
+    true
 }
 
 pub fn terminal_finished(app: &AppHandle, project: &str, name: &str, generation: u64, code: Option<i32>) {
     let key = run_key(project, name);
     {
-        let mut logs = lock();
-        let Some(log) = logs.get_mut(&key).filter(|log| log.generation == generation) else { return; };
-        log.stopped |= code.is_none();
+        let logs = lock();
+        if !logs.get(&key).is_some_and(|log| log.generation == generation && log.running) { return; }
     }
-    let error = code.filter(|code| *code != 0).map(|code| format!("Exited with code {code}"));
+    let error = match code {
+        Some(0) => None,
+        Some(code) => Some(format!("Exited with code {code}")),
+        None => Some("Terminal closed without reporting an exit code".into()),
+    };
     finish(app, project, name, &key, generation, code, error);
 }
 
@@ -172,6 +180,7 @@ pub fn terminal_closed(id: u64) {
             log.running = false;
             log.ready = false;
             log.terminal_id = None;
+            publish(log);
         }
     }
 }
@@ -182,9 +191,13 @@ pub fn terminal_failed(app: &AppHandle, project: &str, name: &str, generation: u
 
 fn phase(log: &Log) -> &'static str {
     match log {
+        log if log.restarting => "restarting",
+        log if log.draining || (log.running && log.stopped) => "stopping",
+        log if log.running && log.error.is_some() => "partial",
+        log if log.running && !log.compound && !log.process_started => "starting",
         log if log.running && log.ready && (log.background || log.compound) => "ready",
         log if log.running => "running",
-        log if log.stopped => "cancelled",
+        log if log.stopped => "stopped",
         log if log.error.is_some() => "failed",
         log if log.exit_code == Some(0) || log.compound => "completed",
         _ => "unknown",
@@ -265,7 +278,7 @@ pub fn snapshots(project: &str) -> Vec<TaskSnapshot> {
             name: log.name.clone(),
             run_id: log.generation,
             stopped: log.stopped,
-            running: log.running,
+            running: log.running || log.restarting || log.draining,
             exit_code: log.exit_code,
             error: log.error.clone(),
         })
@@ -277,7 +290,7 @@ pub fn snapshots(project: &str) -> Vec<TaskSnapshot> {
 pub fn log_lines(project: &str, name: &str) -> Vec<String> {
     lock()
         .get(&run_key(project, name))
-        .map(|log| log.lines.clone())
+        .map(|log| log.lines.iter().cloned().collect())
         .unwrap_or_default()
 }
 
@@ -286,7 +299,7 @@ pub fn run(app: AppHandle, project: &str, name: &str) -> Result<(), String> {
         return Err(format!("Folder does not exist: {project}"));
     }
     let tasks = project_ade::all_tasks(project)?;
-    start(&app, project, name, &tasks, false, None).map(|_| ())
+    start(&app, project, name, &tasks, false, None, None, None).map(|_| ())
 }
 
 pub fn append_temporary(project: &str, tasks: &mut Vec<ProjectTask>) {
@@ -316,10 +329,22 @@ pub fn run_parallel(app: &AppHandle, project: &str, source: &str, reveal: bool) 
     copy.name = name.clone();
     copy.presentation.focus = reveal;
     tasks.push(copy);
-    if !start(app, project, &name, &tasks, true, Some(source))? {
+    if !start(app, project, &name, &tasks, true, Some(source), None, None)? {
         return Err("Another task took the terminal name. Try again.".into());
     }
     Ok(name)
+}
+
+/// The UI replaces a running task. MCP callers retain their attach-by-default contract.
+pub fn run_ui(app: &AppHandle, project: &str, name: &str, expected: Option<u64>) -> Result<(), String> {
+    let current = snapshots(project).into_iter().find(|r| r.name == name && r.running);
+    if current.as_ref().is_some_and(|r| matches!(r.state, "stopping" | "restarting")) {
+        return Ok(());
+    }
+    let restart = expected.or_else(|| current.map(|r| r.run_id));
+    let reveal = project_ade::all_tasks(project)?.iter().find(|t| t.name == name)
+        .is_none_or(|t| t.presentation.focus || t.presentation.reveal == "always");
+    run_agent(app, project, name, None, reveal, restart)
 }
 
 pub fn run_agent(app: &AppHandle, project: &str, name: &str, command: Option<&str>, reveal: bool, restart: Option<u64>) -> Result<(), String> {
@@ -368,11 +393,35 @@ pub fn run_agent(app: &AppHandle, project: &str, name: &str, command: Option<&st
             return Err("Terminal command declined.".into());
         }
     }
+    task.presentation.focus |= custom || reveal;
     if let Some(expected) = restart {
         stop_run(project, name, Some(expected))?;
+        if !temporary {
+            match project_ade::all_tasks(project) {
+                Ok(latest) => {
+                    tasks = latest;
+                    if let Some(task) = tasks.iter_mut().find(|t| t.name == name) {
+                        task.presentation.focus |= reveal;
+                    }
+                }
+                Err(reason) => {
+                    if let Some(old) = lock().get_mut(&run_key(project, name)).filter(|l| l.generation == expected) {
+                        old.restarting = false;
+                        publish(old);
+                    }
+                    return Err(reason);
+                }
+            }
+        }
     }
-    task.presentation.focus = custom || reveal;
-    let started = start(app, project, name, &tasks, temporary, source.as_deref())?;
+    let started = start(app, project, name, &tasks, temporary, source.as_deref(), None, restart)
+        .inspect_err(|_| {
+            if let Some(old) = lock().get_mut(&run_key(project, name))
+                .filter(|l| Some(l.generation) == restart && l.restarting) {
+                old.restarting = false;
+                publish(old);
+            }
+        })?;
     if !started && reveal {
         let _ = app.emit("task-reveal", (project, name));
     }
@@ -387,8 +436,10 @@ fn start(
     tasks: &[ProjectTask],
     temporary: bool,
     source: Option<&str>,
+    parent: Option<(&str, u64)>,
+    replacement: Option<u64>,
 ) -> Result<bool, String> {
-    let task = tasks
+    let mut task = tasks
         .iter()
         .find(|task| task.name == name)
         .cloned()
@@ -398,8 +449,31 @@ fn start(
     let compound = !task.depends_on.is_empty();
     {
         let mut logs = lock();
-        if logs.get(&key).is_some_and(|log| log.running) {
-            return Ok(false);
+        let mut graph = generation;
+        if let Some((owner, id)) = parent {
+            let Some(root) = logs.get(owner).filter(|p| p.generation == id && p.running && !p.stopped) else {
+                return Err("Stopped.".into());
+            };
+            graph = root.graph;
+            if task.presentation.group.is_empty() {
+                task.presentation.group = root.group.clone();
+            }
+            task.presentation.focus |= root.focus && task.presentation.reveal == "always";
+        }
+        if let Some(old) = logs.get(&key) {
+            if let Some(id) = replacement {
+                if old.generation != id || !old.restarting || old.running {
+                    return Err("Restart cancelled.".into());
+                }
+            } else if old.running || old.draining || old.restarting || old.graph == graph {
+                let existing = old.generation;
+                if let Some((owner, _)) = parent {
+                    logs.get_mut(owner).unwrap().children.push(Dependency {
+                        key: key.clone(), generation: existing, owned: false,
+                    });
+                }
+                return Ok(false);
+            }
         }
         if !compound {
             let running = logs
@@ -410,19 +484,42 @@ fn start(
                 return Err("Too many tasks are running. Stop one first.".into());
             }
         }
+        if let Some((owner, _)) = parent {
+            logs.get_mut(owner).unwrap().children.push(Dependency {
+                key: key.clone(), generation, owned: true,
+            });
+        } else {
+            // A child restarted from its own row stays in its active group.
+            for consumer in logs.values_mut().filter(|p| p.running && !p.stopped) {
+                for child in consumer.children.iter_mut().filter(|c| c.key == key) {
+                    child.generation = generation;
+                    if task.presentation.group.is_empty() {
+                        task.presentation.group = consumer.group.clone();
+                    }
+                }
+            }
+        }
+        let group = if task.presentation.group.is_empty() && compound && task.depends_order != "sequence" {
+            format!("compound:{}", task.name)
+        } else {
+            task.presentation.group.clone()
+        };
         logs.insert(
             key.clone(),
             Log {
+                app: Some(app.clone()), project: project.into(), restarting: false, draining: false, command_done: false,
+                graph, group, focus: task.presentation.focus,
                 temporary: temporary.then(|| task.clone()),
                 source: source.map(str::to_owned),
                 name: task.name.clone(),
                 generation,
-                lines: Vec::new(),
+                lines: VecDeque::new(),
                 running: true,
                 stopped: false,
                 exit_code: None,
                 error: None,
                 terminal_id: None,
+                process_started: false,
                 background: task.is_background,
                 ready_pattern: (!task.ready_pattern.is_empty())
                     .then(|| Regex::new(&task.ready_pattern).ok())
@@ -433,7 +530,7 @@ fn start(
             },
         );
     }
-    emit_status(app, project, &task.name, true, None, None);
+    if let Some(log) = lock().get(&key) { publish(log); }
 
     if !compound {
         spawn_process(app, project, &task, &key, generation)?;
@@ -473,6 +570,8 @@ fn start(
 }
 
 /// Runs a compound task's dependencies, then its own command if it has one.
+/// All children are registered under the same lock as their generation.
+/// A failed sibling must not end the supervisor while another is still alive.
 fn coordinate(
     app: &AppHandle,
     project: &str,
@@ -481,114 +580,102 @@ fn coordinate(
     key: &str,
     generation: u64,
 ) {
-    if let Err(error) = run_dependencies(app, project, task, tasks, key, generation) {
-        let error = (!is_stopped(key, generation)).then_some(error);
-        finish(app, project, &task.name, key, generation, None, error);
-        return;
-    }
-    if !task.command.is_empty() {
-        let _ = spawn_process(app, project, task, key, generation);
-        return;
-    }
-    {
-        let mut logs = lock();
-        match logs.get_mut(key) {
-            Some(log) if log.generation == generation => log.ready = true,
-            _ => return,
-        }
-    }
-    push_line(key, generation, "Dependencies are ready.".into());
-
-    let children: Vec<String> = loop {
-        thread::sleep(POLL);
-        let logs = lock();
-        let Some(log) = logs.get(key).filter(|log| log.generation == generation) else {
-            return;
-        };
-        if log.stopped {
-            break Vec::new();
-        }
-        let names: Vec<String> = log.children.iter().map(|(name, _)| name.clone()).collect();
-        let busy = names.iter().any(|name| {
-            logs.get(&run_key(project, name))
-                .is_some_and(|child| child.running)
-        });
-        if !busy {
-            break names;
-        }
-    };
-    let error = {
-        let logs = lock();
-        children.iter().find_map(|name| {
-            logs.get(&run_key(project, name))
-                .and_then(|child| child.error.as_ref())
-                .map(|error| format!("\"{name}\" failed: {error}"))
-        })
-    };
-    finish(app, project, &task.name, key, generation, None, error);
-}
-
-fn run_dependencies(
-    app: &AppHandle,
-    project: &str,
-    task: &ProjectTask,
-    tasks: &[ProjectTask],
-    key: &str,
-    generation: u64,
-) -> Result<(), String> {
     let sequence = task.depends_order == "sequence";
-    let mut waiting = Vec::new();
-    for dependency in &task.depends_on {
-        if is_stopped(key, generation) {
-            return Err("Stopped.".into());
+    let mut next = 0;
+    let mut launch_error = None;
+    let mut own_started = false;
+    loop {
+        if is_stopped(key, generation) { return; }
+        let (busy, satisfied, failure) = {
+            let logs = lock();
+            let Some(parent) = logs.get(key).filter(|p| p.generation == generation && !p.stopped) else { return };
+            dependency_state(&logs, &parent.children)
+        };
+        let error = launch_error.clone().or(failure);
+        if next < task.depends_on.len() && can_launch(sequence, satisfied, error.is_some()) {
+            let name = &task.depends_on[next];
+            next += 1;
+            push_line(key, generation, format!("> {name}"));
+            if let Err(reason) = start(app, project, name, tasks, false, None, Some((key, generation)), None) {
+                // A registered run reports its own failure and can be restarted independently.
+                if !lock().get(key).is_some_and(|p| p.children.iter().any(|c| c.key == run_key(project, name))) {
+                    launch_error = Some(format!("Could not start {name}: {reason}"));
+                }
+            }
+            continue;
         }
-        push_line(key, generation, format!("> {dependency}"));
-        let started = start(app, project, dependency, tasks, false, None)
-            .map_err(|error| format!("Could not start \"{dependency}\": {error}"))?;
+
+        let ready = satisfied && error.is_none() && next == task.depends_on.len();
+        if ready && !task.command.is_empty() && !own_started {
+            own_started = true;
+            let _ = spawn_process(app, project, task, key, generation);
+        }
         {
             let mut logs = lock();
-            if let Some(log) = logs.get_mut(key).filter(|log| log.generation == generation) {
-                log.children.push((dependency.clone(), started));
+            let Some(parent) = logs.get_mut(key).filter(|p| p.generation == generation && p.running && !p.stopped) else { return };
+            if parent.command_done {
+                if !busy {
+                    parent.running = false;
+                    parent.ready = false;
+                    parent.error = parent.error.take().or(error);
+                    publish(parent);
+                    return;
+                }
+                if parent.error.is_none() && error.is_some() {
+                    parent.error = error;
+                    parent.ready = false;
+                    publish(parent);
+                }
+                drop(logs);
+                thread::sleep(POLL);
+                continue;
+            }
+            let new_ready = if own_started { parent.ready && error.is_none() } else { ready };
+            if parent.ready != new_ready || parent.error != error {
+                parent.ready = new_ready;
+                parent.error = error.clone();
+                publish(parent);
             }
         }
-        if sequence {
-            wait_for(project, dependency, key, generation)?;
-        } else {
-            waiting.push(dependency);
-        }
-    }
-    for dependency in waiting {
-        wait_for(project, dependency, key, generation)?;
-    }
-    Ok(())
-}
-
-/// Waits until a dependency exits cleanly or reports ready.
-fn wait_for(project: &str, name: &str, parent: &str, generation: u64) -> Result<(), String> {
-    let key = run_key(project, name);
-    loop {
-        {
-            let logs = lock();
-            match logs.get(parent) {
-                Some(log) if log.generation == generation && !log.stopped => {}
-                _ => return Err("Stopped.".into()),
-            }
-            let Some(log) = logs.get(&key) else {
-                return Err(format!("\"{name}\" did not start."));
-            };
-            if log.ready {
-                return Ok(());
-            }
-            if !log.running {
-                return match &log.error {
-                    Some(error) => Err(format!("\"{name}\" failed: {error}")),
-                    None if log.stopped => Err(format!("\"{name}\" was stopped.")),
-                    None => Ok(()),
-                };
-            }
+        if !busy && !own_started && (ready || error.is_some()) {
+            finish(app, project, &task.name, key, generation, None, error);
+            return;
         }
         thread::sleep(POLL);
     }
+}
+
+fn can_launch(sequence: bool, satisfied: bool, failed: bool) -> bool {
+    !sequence || (satisfied && !failed)
+}
+
+#[derive(Clone)]
+struct Dependency {
+    key: String,
+    generation: u64,
+    owned: bool,
+}
+
+fn dependency_state(logs: &std::collections::HashMap<String, Log>, children: &[Dependency]) -> (bool, bool, Option<String>) {
+    let mut busy = false;
+    let mut satisfied = true;
+    let mut failure = None;
+    for child in children {
+        let Some(log) = logs.get(&child.key).filter(|l| l.generation == child.generation) else {
+            failure.get_or_insert_with(|| format!("{} was replaced", child.key));
+            continue;
+        };
+        busy |= log.running || log.restarting || log.draining;
+        satisfied &= !log.restarting && (!log.running || log.ready);
+        if !log.restarting {
+            if let Some(reason) = &log.error {
+                failure.get_or_insert_with(|| format!("{} failed: {reason}", log.name));
+            } else if log.stopped {
+                failure.get_or_insert_with(|| format!("{} was stopped", log.name));
+            }
+        }
+    }
+    (busy, satisfied, failure)
 }
 
 fn is_stopped(key: &str, generation: u64) -> bool {
@@ -604,7 +691,9 @@ fn spawn_process(
     key: &str,
     generation: u64,
 ) -> Result<(), String> {
+    if is_stopped(key, generation) { return Err("Stopped.".into()); }
     let cwd = Path::new(&task.cwd);
+    push_line(key, generation, format!("{} [{generation}] cwd: {}", task.name, task.cwd));
     if !cwd.is_dir() {
         let message = format!("Folder does not exist: {}", task.cwd);
         finish(
@@ -636,7 +725,7 @@ fn spawn_process(
             thread::sleep(POLL);
             let state = lock();
             match state.get(&key_wait) {
-                Some(log) if log.generation == generation && log.running && log.terminal_id.is_some() => return,
+                Some(log) if log.generation == generation && (log.command_done || log.stopped || log.terminal_id.is_some()) => return,
                 Some(log) if log.generation == generation && log.running => {}
                 _ => return,
             }
@@ -650,16 +739,18 @@ fn spawn_process(
             }
         }
         if !lock().get(&key_wait).is_some_and(|log| {
-            log.generation == generation && log.running && log.terminal_id.is_none()
+            log.generation == generation && log.running && !log.command_done && !log.stopped && log.terminal_id.is_none()
         }) {
             return;
         }
         let owner = crate::terminal::TaskOwner {
             project: project_wait.clone(),
             name: task_wait.name.clone(),
-            run_id: Some(generation),
+            run_id: generation,
         };
-        if let Err(error) = crate::terminal::open_session(
+        // open_session records failures once it claims the run. A rejected
+        // claim means another session won or this request became stale.
+        let _ = crate::terminal::open_session(
             app_wait.clone(),
             Path::new(&task_wait.cwd),
             24,
@@ -668,17 +759,7 @@ fn spawn_process(
             Some(&task_wait.command),
             &task_wait.env,
             Some(owner),
-        ) {
-            finish(
-                &app_wait,
-                &project_wait,
-                &task_wait.name,
-                &key_wait,
-                generation,
-                None,
-                Some(format!("Could not open a terminal for this task: {error}")),
-            );
-        }
+        );
     });
     Ok(())
 }
@@ -689,37 +770,76 @@ pub fn stop(project: &str, name: &str) -> Result<(), String> {
 
 fn stop_run(project: &str, name: &str, expected: Option<u64>) -> Result<(), String> {
     let key = run_key(project, name);
-    let (terminal_id, children) = {
+    let mut sessions = Vec::new();
+    let mut targets = Vec::new();
+    {
         let mut logs = lock();
-        if expected.is_some() && logs.get(&key).map(|log| log.generation) != expected {
+        let Some(root) = logs.get_mut(&key) else {
+            return if expected.is_some() { Err("Task no longer exists".into()) } else { Ok(()) };
+        };
+        if expected.is_some_and(|id| id != root.generation) {
             return Err("Task run changed. Check task_status before restarting.".into());
         }
-        let Some(log) = logs.get_mut(&key) else {
-            return Ok(());
-        };
-        if !log.running {
-            return Ok(());
+        if expected.is_some() && (root.draining || root.restarting || (root.running && root.stopped)) {
+            return Err("Task is already stopping or restarting.".into());
         }
-        log.stopped = true;
-        if log.terminal_id.is_none() {
-            log.running = false;
+        root.restarting = expected.is_some();
+        root.draining = true;
+        let mut stack = vec![(key.clone(), root.generation)];
+        while let Some((target, id)) = stack.pop() {
+            let Some(log) = logs.get_mut(&target).filter(|l| l.generation == id) else { continue };
+            if target != key { log.restarting = false; }
+            log.stopped = true;
             log.ready = false;
+            log.error = None;
+            if let Some(session) = log.terminal_id {
+                sessions.push(session);
+            } else {
+                log.running = false;
+            }
+            publish(log);
+            let children = log.children.clone();
+            targets.push((target, id));
+            for child in children.into_iter().filter(|c| c.owned) {
+                // Transfer ownership to a surviving consumer of this exact execution.
+                if let Some(shared) = logs.values_mut().filter(|l| l.running && !l.stopped)
+                    .flat_map(|l| &mut l.children)
+                    .find(|other| other.key == child.key && other.generation == child.generation) {
+                    shared.owned = true;
+                } else {
+                    stack.push((child.key, child.generation));
+                }
+            }
         }
-        let children: Vec<String> = log
-            .children
-            .iter()
-            .filter(|(_, started)| *started)
-            .map(|(name, _)| name.clone())
-            .collect();
-        (log.terminal_id, children)
-    };
-    if let Some(id) = terminal_id {
-        crate::terminal::close_session(id);
     }
-    for child in children {
-        stop(project, &child)?;
+    for session in sessions {
+        thread::spawn(move || crate::terminal::close_session(session));
     }
-    Ok(())
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        {
+            let mut logs = lock();
+            if targets.iter().all(|(key, id)| !logs.get(key).is_some_and(|l| l.generation == *id && l.running)) {
+                if let Some(root) = logs.get_mut(&key).filter(|l| l.generation == targets[0].1) {
+                    root.draining = false;
+                    publish(root);
+                }
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                let error = format!("Timed out waiting for {name} to shut down. Replacement blocked.");
+                if let Some(root) = logs.get_mut(&key).filter(|l| l.generation == targets[0].1) {
+                    root.restarting = false;
+                    root.draining = false;
+                    root.stopped = false;
+                    root.error = Some(error.clone());
+                    publish(root);
+                }
+                return Err(error);
+            }
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
 }
 
 pub fn stop_all() {
@@ -731,9 +851,9 @@ pub fn stop_all() {
 
 /// Records the end of a run, unless a newer run of the same task has replaced it.
 fn finish(
-    app: &AppHandle,
-    project: &str,
-    name: &str,
+    _app: &AppHandle,
+    _project: &str,
+    _name: &str,
     key: &str,
     generation: u64,
     code: Option<i32>,
@@ -741,39 +861,50 @@ fn finish(
 ) {
     {
         let mut logs = lock();
+        let supervising = logs.get(key).is_some_and(|l| {
+            l.compound && !l.stopped && dependency_state(&logs, &l.children).0
+        });
         let Some(log) = logs.get_mut(key) else {
             return;
         };
         if log.generation != generation || !log.running {
             return;
         }
-        log.running = false;
+        if log.lines.len() == MAX_LOG_LINES { log.lines.pop_front(); }
+        log.lines.push_back(match (&error, code) {
+            (Some(reason), _) => reason.clone(),
+            (_, Some(exit)) => format!("Process exited with code {exit}"),
+            _ if log.stopped => "Stopped".to_string(),
+            _ => "Dependencies finished".to_string(),
+        });
+        let missing_ready = log.background && log.ready_pattern.is_some() && !log.ready;
+        log.running = supervising;
+        log.command_done = supervising;
         log.ready = false;
         log.terminal_id = None;
-        log.exit_code = code;
-        log.error = error.clone();
+        log.exit_code = if log.stopped { None } else { code };
+        log.error = if log.stopped { None } else {
+            error.or_else(|| missing_ready.then(|| "Exited before the readiness pattern matched".to_string()))
+        };
+        log.ready = supervising && log.error.is_none();
+        publish(log);
     }
-    emit_status(app, project, name, false, code, error);
 }
 
-fn emit_status(
-    app: &AppHandle,
-    project: &str,
-    name: &str,
-    running: bool,
-    exit_code: Option<i32>,
-    error: Option<String>,
-) {
-    let _ = app.emit(
-        "task-status",
-        TaskStatus {
-            project: project.to_string(),
-            name: name.to_string(),
-            running,
-            exit_code,
-            error,
-        },
-    );
+fn publish(log: &Log) {
+    let Some(app) = &log.app else { return };
+    let _ = app.emit("task-status", TaskStatus {
+        run_id: log.generation,
+        project: log.project.clone(),
+        name: log.name.clone(),
+        state: phase(log),
+        stopped: log.stopped,
+        terminal_id: log.terminal_id,
+        ready: log.ready,
+        running: log.running || log.restarting || log.draining,
+        exit_code: log.exit_code,
+        error: log.error.clone(),
+    });
 }
 
 fn push_line(key: &str, generation: u64, line: String) {
@@ -781,22 +912,22 @@ fn push_line(key: &str, generation: u64, line: String) {
     let Some(log) = logs.get_mut(key) else {
         return;
     };
-    if log.generation != generation {
+    if log.generation != generation || !log.running || log.stopped {
         return;
     }
-    if log.running && !log.ready
+    if log.process_started && !log.ready
         && log
             .ready_pattern
             .as_ref()
             .is_some_and(|pattern| pattern.is_match(&line))
     {
         log.ready = true;
+        publish(log);
     }
-    log.lines.push(line);
-    if log.lines.len() > MAX_LOG_LINES {
-        let extra = log.lines.len() - MAX_LOG_LINES;
-        log.lines.drain(0..extra);
+    if log.lines.len() == MAX_LOG_LINES {
+        log.lines.pop_front();
     }
+    log.lines.push_back(line);
 }
 
 /// Drops terminal color and cursor sequences so a ready pattern matches the visible text.
@@ -822,7 +953,137 @@ fn strip_ansi(line: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::strip_ansi;
+    use super::*;
+
+    #[test]
+    fn task_output_is_ordered_and_generation_scoped_without_a_renderer() {
+        let project = "test-task-output";
+        let name = "background";
+        let key = run_key(project, name);
+        lock().insert(key.clone(), Log {
+            app: None, project: project.into(), restarting: false, draining: false, command_done: false, graph: 0, group: String::new(), focus: false,
+            temporary: None, source: None, name: name.into(), generation: 12,
+            lines: VecDeque::new(), running: true, stopped: false, exit_code: None,
+            error: None, terminal_id: None, process_started: false, background: true,
+            ready_pattern: Some(Regex::new("Finished .*dev.* profile").unwrap()),
+            ready: false, compound: false, children: Vec::new(),
+        });
+        attach_terminal(project, name, u64::MAX, 12).unwrap();
+        assert_eq!(snapshots(project)[0].state, "starting");
+        assert!(!terminal_started(project, name, 11, u64::MAX));
+        assert!(terminal_started(project, name, 12, u64::MAX));
+        assert_eq!(snapshots(project)[0].state, "running");
+        terminal_line(project, name, 11, "Finished dev profile");
+        assert!(!run_state(project, name).unwrap().1);
+        assert!(log_lines(project, name).is_empty());
+        for i in 0..MAX_LOG_LINES {
+            terminal_line(project, name, 12, &i.to_string());
+        }
+        terminal_line(project, name, 12, "\x1b[32mFinished\x1b[0m dev profile");
+        assert!(run_state(project, name).unwrap().1);
+        terminal_closed(u64::MAX);
+        let lines = log_lines(project, name);
+        assert_eq!(lines.len(), MAX_LOG_LINES);
+        assert_eq!(lines[0], "1");
+        assert_eq!(lines.last().unwrap(), "Finished dev profile");
+        assert!(!is_active(project, name));
+        lock().remove(&key);
+    }
+
+    #[test]
+    fn restart_waits_for_terminal_shutdown_and_stop_cancels_replacement() {
+        let project = "test-shutdown";
+        let key = run_key(project, "server");
+        let session = u64::MAX - 2;
+        lock().insert(key.clone(), Log {
+            generation: 23, running: true, process_started: true,
+            terminal_id: Some(session), ..Default::default()
+        });
+        let restart = thread::spawn(move || stop_run(project, "server", Some(23)));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !lock()[&key].restarting {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!restart.is_finished());
+        assert!(!terminal_started(project, "server", 23, session));
+        terminal_closed(session);
+        restart.join().unwrap().unwrap();
+        assert_eq!(phase(&lock()[&key]), "restarting");
+        stop(project, "server").unwrap();
+        assert_eq!(phase(&lock()[&key]), "stopped");
+        lock().remove(&key);
+    }
+
+    #[test]
+    fn finished_compound_command_cannot_be_claimed_by_a_late_fallback() {
+        let project = "test-late-fallback";
+        let key = run_key(project, "group");
+        lock().insert(key.clone(), Log {
+            generation: 17, compound: true, running: true, command_done: true,
+            ..Default::default()
+        });
+        assert!(attach_terminal(project, "group", 91, 17).is_err());
+        assert!(lock().remove(&key).unwrap().terminal_id.is_none());
+    }
+
+    #[test]
+    fn parallel_and_sequence_gates() {
+        assert!(can_launch(false, false, true));
+        assert!(can_launch(false, false, false));
+        assert!(!can_launch(true, false, false));
+        assert!(!can_launch(true, true, true));
+        assert!(can_launch(true, true, false));
+    }
+
+    #[test]
+    fn partial_failure_clears_after_child_replacement() {
+        let mut logs: std::collections::HashMap<String, Log> = std::collections::HashMap::new();
+        let mut children = Vec::new();
+        for key in ["backend", "frontend"] {
+            children.push(Dependency { key: key.into(), owned: true, generation: 1 });
+            logs.insert(key.into(), Log {
+                name: key.into(), generation: 1, running: true, ready: true, ..Default::default()
+            });
+        }
+        assert_eq!(dependency_state(&logs, &children), (true, true, None));
+        let backend = logs.get_mut("backend").unwrap();
+        backend.running = false;
+        backend.error = Some("Exit 1".into());
+        let (busy, _, error) = dependency_state(&logs, &children);
+        assert!(busy);
+        assert_eq!(error.as_deref(), Some("backend failed: Exit 1"));
+        logs.insert("backend".into(), Log { generation: 2, running: true, ..Default::default() });
+        assert!(dependency_state(&logs, &children).2.is_some());
+        children[0].generation = 2;
+        assert_eq!(dependency_state(&logs, &children), (true, false, None));
+    }
+
+    #[test]
+    fn stopping_a_nested_group_preserves_shared_and_independent_runs() {
+        let project = "test-nested-stop";
+        let key = |name| run_key(project, name);
+        let edge = |name, owned| Dependency { key: key(name), generation: 5, owned };
+        for (name, children) in [
+            ("root", vec![edge("nested", true), edge("independent", false)]),
+            ("nested", vec![edge("shared", true)]),
+            ("other", vec![edge("shared", false)]),
+            ("shared", vec![]), ("independent", vec![]),
+        ] {
+            lock().insert(key(name), Log { name: name.into(), generation: 5, running: true, children, ..Default::default() });
+        }
+        assert!(stop_run(project, "root", Some(4)).is_err());
+        stop_run(project, "root", Some(5)).unwrap();
+        assert_eq!(phase(&lock()[&key("root")]), "restarting");
+        stop(project, "root").unwrap();
+        assert_eq!(phase(&lock()[&key("root")]), "stopped");
+        assert!(!is_active(project, "nested"));
+        assert!(is_active(project, "shared"));
+        assert!(is_active(project, "independent"));
+        stop(project, "other").unwrap();
+        assert!(!is_active(project, "shared"));
+        lock().retain(|k, _| !k.starts_with(project));
+    }
 
     #[test]
     fn ansi_codes_are_stripped_for_ready_patterns() {

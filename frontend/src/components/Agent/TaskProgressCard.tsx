@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import type { TaskProgress } from "../../../../types/workbench";
 import { taskSnapshot } from "../../lib/workbench-client";
 
+const pending = (task: TaskProgress) => ["running", "starting", "stopping", "restarting", "partial"].includes(task.state);
+
 export function TaskProgressCard({ id, project, initial }: { id: string; project: string; initial: TaskProgress }) {
   const [task, setTask] = useState(initial);
   const [elapsed, setElapsed] = useState(0);
@@ -11,7 +13,7 @@ export function TaskProgressCard({ id, project, initial }: { id: string; project
     setTask(initial);
     setNotice("");
     setElapsed(0);
-    if (initial.state !== "running" && initial.state !== "starting") return;
+    if (!pending(initial)) return;
     let disposed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let runId = initial.runId;
@@ -30,7 +32,7 @@ export function TaskProgressCard({ id, project, initial }: { id: string; project
         setElapsed(Math.floor((Date.now() - started) / 1000));
         setNotice("");
         failures = 0;
-        if (next.state !== "starting" && next.state !== "running") return;
+        if (!pending(next)) return;
       } catch {
         if (disposed) return;
         failures += 1;
@@ -45,10 +47,10 @@ export function TaskProgressCard({ id, project, initial }: { id: string; project
     return () => { disposed = true; clearTimeout(timer); };
   }, [project, initial]);
 
-  const waiting = !notice && (task.state === "running" || task.state === "starting");
+  const waiting = !notice && pending(task);
   return (
     <div id={id} className="border-t border-zinc-800 px-2 py-1.5" role="status">
-      <p id={`${id}-state`} className={task.state === "failed" || notice ? "text-amber-300" : "text-zinc-400"}>
+      <p id={`${id}-state`} className={task.state === "failed" || task.state === "partial" || notice ? "text-amber-300" : "text-zinc-400"}>
         Task {task.name}: {notice || task.state}
         {waiting ? ` · waiting ${elapsed}s` : task.exitCode !== null ? ` · exit ${task.exitCode}` : ""}
       </p>

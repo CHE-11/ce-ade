@@ -1079,17 +1079,17 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
     }
   };
 
-  const checkForChanges = useCallback(async () => {
+  const checkForChanges = useCallback(async (): Promise<"retry" | undefined> => {
+    // Visibility changes already trigger reconciliation.
+    if (document.hidden || !gitReadyRef.current) return;
     if (
-      document.hidden ||
       pointerDown() ||
-      !gitReadyRef.current ||
       busyRef.current ||
       discoveringRef.current ||
       scanRef.current ||
       statusPollRef.current
     ) {
-      return;
+      return "retry";
     }
     const paths = repoPathsRef.current;
     if (paths.length === 0) {
@@ -1099,6 +1099,7 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
     const activeAtStart = activePathRef.current;
     const diffRequestAtStart = diffRequestRef.current;
 
+    let interrupted = false;
     const run = (async () => {
       let rows: RepoStatus[];
       try {
@@ -1107,6 +1108,7 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
         return;
       }
       if (!pollStillCurrent(epoch, paths)) {
+        interrupted = true;
         return;
       }
       setStatuses((current) => (sameStatuses(current, rows) ? current : Object.fromEntries(rows.map((row) => [row.path, row]))));
@@ -1123,6 +1125,7 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
           !activePathRef.current ||
           !pathEquals(activePathRef.current, active)
         ) {
+          interrupted = true;
           return;
         }
         if (diffResult.status === "fulfilled") {
@@ -1141,6 +1144,7 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
     statusPollRef.current = run;
     try {
       await run;
+      if (interrupted) return "retry";
     } finally {
       if (statusPollRef.current === run) {
         statusPollRef.current = null;
@@ -2252,7 +2256,7 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
     refresh,
     refreshActive,
     /** Re-reads statuses and the active diff without fetching. Skipped while the user is busy. */
-    checkForChanges: () => void checkRef.current(),
+    checkForChanges,
     checkoutBranch,
     createBranch,
     deleteBranch,

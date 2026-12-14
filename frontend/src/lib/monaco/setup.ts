@@ -12,6 +12,19 @@ import { applyMonacoTheme } from "./theme";
 
 let ready = false;
 
+// Mode configuration is read when Monaco registers providers. Update the
+// running diagnostics adapter too when a language server starts or stops.
+export function configureDiagnostics(language: "typescript" | "javascript", serverReady: boolean) {
+  const defaults = language === "typescript" ? monaco.typescript.typescriptDefaults : monaco.typescript.javascriptDefaults;
+  defaults.setDiagnosticsOptions({
+    noSemanticValidation: serverReady,
+    noSyntaxValidation: serverReady,
+    noSuggestionDiagnostics: serverReady,
+    // Loaded files only, so skip missing module and JSX runtime declarations.
+    diagnosticCodesToIgnore: [2307, 2792, 2875, 7016],
+  });
+}
+
 /** Workers are bundled by Vite, so the editor never loads code from a CDN. */
 export function setupMonaco() {
   if (ready) {
@@ -27,16 +40,15 @@ export function setupMonaco() {
       return new EditorWorker();
     },
   };
-  // Project files import modules the in-browser TypeScript service cannot see, so semantic errors would be noise.
-  const diagnostics = { noSemanticValidation: true, noSyntaxValidation: false };
-  monaco.typescript.typescriptDefaults.setDiagnosticsOptions(diagnostics);
-  monaco.typescript.javascriptDefaults.setDiagnosticsOptions(diagnostics);
+  configureDiagnostics("typescript", false);
+  configureDiagnostics("javascript", false);
   const compiler = {
     target: monaco.typescript.ScriptTarget.ESNext,
     module: monaco.typescript.ModuleKind.ESNext,
     moduleResolution: monaco.typescript.ModuleResolutionKind.NodeJs,
     jsx: monaco.typescript.JsxEmit.ReactJSX,
     allowJs: true,
+    checkJs: true,
     allowNonTsExtensions: true,
     esModuleInterop: true,
   };

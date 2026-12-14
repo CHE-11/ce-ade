@@ -186,8 +186,22 @@ pub fn browser_open_external(url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn browser_devtools(app: AppHandle, label: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || open_devtools(&app, &label))
+pub async fn browser_devtools(
+    app: AppHandle,
+    label: String,
+    panel: Option<String>,
+    selector: Option<String>,
+) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(panel) = panel else {
+            open_devtools(&app, &label)?;
+            return Ok(Value::Null);
+        };
+        let options = json!({ "panel": panel, "selector": selector });
+        let inspector = include_str!("browser_inspector.js");
+        let script = format!("({inspector})({options})");
+        eval_page(&app, &label, &script, Duration::from_secs(3))
+    })
         .await
         .map_err(|error| error.to_string())?
 }

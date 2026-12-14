@@ -1,4 +1,7 @@
 import { sessionSummary } from "../../lib/agent/session-summary";
+import { createPortal } from "react-dom";
+import { beginComposerDrag } from "../../lib/composer-drag";
+import { PROJECT_DROP_EVENT, type ProjectDrop } from "../../lib/agent-context";
 import { PanelRows, usePanelScroll } from "../PanelRows";
 import { ChevronDown, ChevronRight, List, ListTree, Loader2, MessageSquare, MessageSquarePlus, RefreshCw, Search, Sparkles, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -140,6 +143,7 @@ function HeaderButton({
 }
 
 function ChatRow({
+  project,
   agent,
   session,
   provider,
@@ -149,6 +153,7 @@ function ChatRow({
   onOpen,
   onMenu,
 }: {
+  project: string | null;
   agent: string;
   session: AgentSession;
   provider: string | null;
@@ -161,13 +166,42 @@ function ChatRow({
   const chatId = domId("agent-history-chat", `${agent}:${session.name}`);
   const when = session.lastUsedAt ? relativeTime(session.lastUsedAt) : "";
   const label = chatLabel(session);
+  const [drag, setDrag] = useState<{ x: number; y: number } | null>(null);
+  const cancel = useRef<(() => void) | null>(null);
+  const dragged = useRef(false);
+  useEffect(() => () => cancel.current?.(), [project, agent, session.name]);
   const tip = [provider, label, session.closed ? "Closed — select to reopen" : "", session.lastUsedAt ? absoluteTime(session.lastUsedAt) : ""].filter(Boolean).join(" · ");
   return (
     <button
       id={chatId}
       type="button"
-      title={tip}
-      onClick={onOpen}
+      title={`${tip} · Drag to attach to an agent chat`}
+      onPointerDown={(event) => {
+        if (!project || event.button !== 0 || cancel.current) return;
+        dragged.current = false;
+        cancel.current = beginComposerDrag(event, event.currentTarget, {
+          move(pointer) {
+            dragged.current = true;
+            setDrag({ x: pointer.clientX, y: pointer.clientY });
+          },
+          stop() {
+            cancel.current = null;
+            setDrag(null);
+          },
+          drop(_, composer) {
+            composer?.dispatchEvent(new CustomEvent<ProjectDrop>(PROJECT_DROP_EVENT, {
+              detail: {
+                kind: "chat",
+                chat: { project, agent, session: session.name, recordId: session.recordId, title: label },
+                closed: session.closed,
+              },
+            }));
+          },
+        });
+      }}
+      onClick={(event) => {
+        if (!dragged.current || event.detail === 0) onOpen();
+      }}
       onContextMenu={(event) => {
         event.preventDefault();
         if (!session.closed) onMenu(event.clientX, event.clientY);
@@ -178,6 +212,12 @@ function ChatRow({
         selected ? "row-selected text-zinc-100" : session.closed ? "text-zinc-500 hover:bg-zinc-800/60 hover:text-zinc-200" : "text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-200",
       )}
     >
+      {drag && createPortal(
+        <div aria-hidden="true" className="pointer-events-none fixed z-50 max-w-56 truncate rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs text-zinc-100 shadow-lg"
+          style={{ left: drag.x + 12, top: drag.y + 12 }}>
+          {label}
+        </div>, document.body,
+      )}
       {grouped ? (
         running ? (
           <Loader2 id={`${chatId}-icon`} size={12} className="shrink-0 animate-spin text-violet-300" />
@@ -540,6 +580,7 @@ export function AgentHistoryPanel({ project, active }: Props) {
                       <PanelRows items={agent.sessions} height="22px">{session => (
                         <ChatRow
                           key={session.name}
+                          project={project}
                           agent={agent.name}
                           session={session}
                           provider={null}
@@ -580,6 +621,7 @@ export function AgentHistoryPanel({ project, active }: Props) {
                       <PanelRows items={bucket.rows} height="22px">{row => (
                         <ChatRow
                           key={`${row.agent}:${row.session.name}`}
+                          project={project}
                           agent={row.agent}
                           session={row.session}
                           provider={labelOf(row.agent)}

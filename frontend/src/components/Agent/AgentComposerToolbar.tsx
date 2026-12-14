@@ -1,0 +1,285 @@
+import { ArrowUp, Bot, Brain, Bug, Check, CheckSquare, Library, List, ListOrdered, ListPlus, ListTree, MessageCircle, Paperclip, Shield, Square, Users } from "lucide-react";
+import { memo, useCallback, useState, type ReactNode, type RefObject } from "react";
+import type { AgentPermissionMode, ThinkingMode } from "../../../../types/git";
+import { defaultThinking, THINKING_LEVELS } from "../../lib/agent-models";
+import { AGENT_PERMISSIONS } from "../../lib/agent-security";
+import { WORK_MODES, type WorkModeId } from "../../lib/agent-work-modes";
+import { cn } from "../../lib/cn";
+import { useAgents, type SessionState } from "../../lib/stores/agents";
+import { useLayout } from "../../lib/stores/layout";
+import { useSettings } from "../../lib/stores/settings";
+import { useSentSkillCount } from "../../lib/stores/skills";
+import { ContextMenu, ContextMenuItem } from "../ContextMenu";
+import { ModelCombobox } from "../Settings/ModelCombobox";
+import type { ComposerInputHandle } from "./ComposerInput";
+import { useAgentComposerModels } from "./useAgentComposerModels";
+
+const WORK_MODE_COLORS: Record<WorkModeId, string> = {
+  plan: "text-yellow-400",
+  ask: "text-green-400",
+  agent: "text-purple-400",
+  debug: "text-orange-400",
+  swarm: "text-red-400",
+};
+
+const MemoModelCombobox = memo(ModelCombobox);
+
+export function AgentComposerToolbar({
+  sid, project, session, target, inputRef, agent, workMode, visible, running, sendDisabled, submitHint, send, pickMedia, toggleList,
+}: {
+  sid: (id: string) => string;
+  project: string | null;
+  session: Pick<SessionState, "name" | "recordId" | "model" | "thinking"> | null;
+  target?: { agent: string; session: string };
+  inputRef: RefObject<ComposerInputHandle | null>;
+  agent: string;
+  workMode: WorkModeId;
+  visible: boolean;
+  running: boolean;
+  sendDisabled: boolean;
+  submitHint: string;
+  send: () => void;
+  pickMedia: () => void;
+  toggleList: (kind: "bullet" | "number" | "checklist") => void;
+}) {
+  const [menu, setMenu] = useState<{ kind: "permission" | "work" | "thinking" | "list"; x: number; y: number; right: number } | null>(null);
+  const setModel = useCallback((next: string) => {
+    void useAgents.getState().setModel(next, target);
+    requestAnimationFrame(() => inputRef.current?.focusAtEnd());
+  }, [target, inputRef]);
+  const agentSettings = useSettings((state) => state.agents);
+  const permission = AGENT_PERMISSIONS.find((item) => item.mode === agentSettings.permissionMode) ?? AGENT_PERMISSIONS[1];
+  const model = session?.model ?? agentSettings.models[agent] ?? "";
+  const { accessible, catalog, modelsLoading, modelsError, modelUnavailable } = useAgentComposerModels({
+    agent, project, session, model, hiddenModels: agentSettings.hiddenModels?.[agent], running, visible,
+  });
+  const savedThinking = defaultThinking(agentSettings, agent, model);
+  const savedThinkingLevel = savedThinking ? THINKING_LEVELS.find((level) => level.id === savedThinking) : undefined;
+  const thinkingOverride = session?.thinking ?? null;
+  const thinkingValue = thinkingOverride ?? savedThinking;
+  const thinking = thinkingValue ? THINKING_LEVELS.find((level) => level.id === thinkingValue) : undefined;
+  const sentSkills = useSentSkillCount();
+  const work = WORK_MODES.find((item) => item.id === workMode) ?? WORK_MODES[1];
+
+  const setPermission = (mode: AgentPermissionMode) => {
+    void useSettings.getState().saveAgents({ ...useSettings.getState().agents, permissionMode: mode });
+    setMenu(null);
+  };
+
+  const setThinking = (level: ThinkingMode | null) => {
+    useAgents.getState().setThinking(level, target);
+    setMenu(null);
+  };
+
+  const chooseList = (kind: "bullet" | "number" | "checklist") => {
+    toggleList(kind);
+    setMenu(null);
+    inputRef.current?.focus();
+  };
+
+  return (
+    <>
+      <div id={sid("agent-toolbar")} className="flex items-center gap-0.5 px-1.5 pb-1.5">
+        <button
+          id={sid("agent-work-mode")}
+          type="button"
+          title={`${work.hint} Shift+Tab cycles modes.`}
+          onClick={(event) => {
+            const rect = event.currentTarget.getBoundingClientRect();
+            setMenu({ kind: "work", x: rect.left, y: rect.top, right: rect.right });
+          }}
+          className={cn("flex h-6 max-w-28 items-center gap-1 rounded px-1.5 text-[11px] hover:bg-zinc-800", WORK_MODE_COLORS[work.id])}
+        >
+          <WorkModeIcon id={sid("agent-work-mode-icon")} mode={work.id} />
+          <span id={sid("agent-work-mode-label")} className="truncate">
+            {work.label}
+          </span>
+        </button>
+        <MemoModelCombobox
+          id={sid("agent-model")}
+          value={model}
+          models={catalog}
+          loading={modelsLoading}
+          disabled={false}
+          compact
+          allowCustom={accessible == null}
+          title={modelsError ?? (modelUnavailable ? `${model} is not available for ${agent}` : accessible ? "Models this agent can use" : "Model for this agent")}
+          onChange={setModel}
+        />
+        <button
+          id={sid("agent-thinking")}
+          type="button"
+          title={
+            thinkingOverride
+              ? `${thinking?.label} thinking for this chat. Changing the model resets it.`
+              : thinking
+                ? `${thinking.label} thinking, the saved default for this model`
+                : `Thinking is left to ${agent}`
+          }
+          onClick={(event) => {
+            const rect = event.currentTarget.getBoundingClientRect();
+            setMenu({ kind: "thinking", x: rect.left, y: rect.top, right: rect.right });
+          }}
+          className="flex h-6 max-w-28 items-center gap-1 rounded px-1.5 text-[11px] text-zinc-400 hover:bg-zinc-800"
+        >
+          <Brain id={sid("agent-thinking-icon")} size={12} />
+          <span id={sid("agent-thinking-label")} className="truncate">
+            {thinking?.label ?? "Default"}
+          </span>
+        </button>
+        <button
+          id={sid("agent-permission")}
+          type="button"
+          title={`${permission.label}. ${permission.hint}`}
+          aria-label={permission.label}
+          onClick={(event) => {
+            const rect = event.currentTarget.getBoundingClientRect();
+            setMenu({ kind: "permission", x: rect.left, y: rect.top, right: rect.right });
+          }}
+          className={cn("flex size-6 items-center justify-center rounded hover:bg-zinc-800", permission.color)}
+        >
+          <Shield id={sid("agent-permission-icon")} size={13} />
+        </button>
+        <div id={sid("agent-toolbar-spacer")} className="flex-1" />
+        <button
+          id={sid("agent-skills")}
+          type="button"
+          title={sentSkills > 0 ? `${sentSkills} ${sentSkills === 1 ? "skill is" : "skills are"} sent with each message` : "Skills and information for the agent"}
+          aria-label="Skills"
+          onClick={() => useLayout.getState().showTool("skills")}
+          className="flex h-6 items-center gap-1 rounded px-1 text-[11px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+        >
+          <Library id={sid("agent-skills-icon")} size={13} />
+          {sentSkills > 0 ? (
+            <span id={sid("agent-skills-count")} className="tabular-nums">
+              {sentSkills}
+            </span>
+          ) : null}
+        </button>
+        {running ? (
+          <button
+            id={sid("agent-stop")}
+            type="button"
+            title="Stop (Esc)"
+            aria-label="Stop the agent"
+            onClick={() => void useAgents.getState().cancel(target)}
+            className="flex size-7 items-center justify-center rounded-md bg-zinc-700 text-zinc-100 hover:bg-zinc-600"
+          >
+            <Square id={sid("agent-stop-icon")} size={11} fill="currentColor" />
+          </button>
+        ) : null}
+        <button
+          id={sid("agent-list-menu-btn")}
+          type="button"
+          title="Insert or toggle a list"
+          aria-label="Lists"
+          onClick={(event) => {
+            const rect = event.currentTarget.getBoundingClientRect();
+            setMenu({ kind: "list", x: rect.left, y: rect.top, right: rect.right });
+          }}
+          className="flex size-6 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
+        >
+          <List id={sid("agent-list-menu-icon")} size={13} />
+        </button>
+        <ToolbarButton id={sid("agent-attach-media")} label="Upload a file, image, or video" onClick={pickMedia}>
+          <Paperclip size={13} />
+        </ToolbarButton>
+        <button
+          id={sid("agent-send")}
+          type="button"
+          title={running ? `Queue (${submitHint})` : `Send (${submitHint})`}
+          aria-label="Send"
+          disabled={sendDisabled}
+          onClick={send}
+          className="flex size-7 items-center justify-center rounded-md bg-sky-600 text-white hover:bg-sky-500 disabled:bg-zinc-800 disabled:text-zinc-600"
+        >
+          {running ? <ListPlus id={sid("agent-send-icon")} size={14} /> : <ArrowUp id={sid("agent-send-icon")} size={14} />}
+        </button>
+      </div>
+        {menu?.kind === "permission" ? (
+          <ContextMenu id={sid("agent-permission-menu")} label="Permission mode" x={menu.x} y={menu.y} anchorRight={menu.right} above className="max-w-md" onClose={() => setMenu(null)}>
+            {AGENT_PERMISSIONS.map((item) => {
+              const selected = item.mode === permission.mode;
+              const locked = item.mode === "policy" && !agentSettings.policyJson.trim();
+              return (
+                <ContextMenuItem
+                  id={sid(`agent-permission-${item.mode}`)}
+                  key={item.mode}
+                  icon={<Shield id={sid(`agent-permission-${item.mode}-icon`)} size={14} className={item.color} />}
+                  label={item.label}
+                  title={`${item.label}. ${item.hint}`}
+                  disabled={locked}
+                  labelClassName={item.color}
+                  trailing={selected ? <Check id={sid(`agent-permission-${item.mode}-check`)} className="size-3.5 text-zinc-300" /> : null}
+                  onClick={() => setPermission(item.mode)}
+                />
+              );
+            })}
+          </ContextMenu>
+        ) : null}
+        {menu?.kind === "thinking" ? (
+          <ContextMenu id={sid("agent-thinking-menu")} label="Thinking" x={menu.x} y={menu.y} anchorRight={menu.right} above onClose={() => setMenu(null)}>
+            <ContextMenuItem
+              id={sid("agent-thinking-default")}
+              icon={<Brain className={thinkingOverride ? undefined : "text-sky-400"} />}
+              label={savedThinkingLevel ? `Default (${savedThinkingLevel.label})` : "Default"}
+              title={savedThinkingLevel ? `Use ${savedThinkingLevel.label}, the saved default for this model.` : "Leave the thinking level to the agent."}
+              onClick={() => setThinking(null)}
+            />
+            {THINKING_LEVELS.map((level) => (
+              <ContextMenuItem
+                id={sid(`agent-thinking-${level.id}`)}
+                key={level.id}
+                icon={<Brain id={sid(`agent-thinking-${level.id}-glyph`)} className={level.id === thinkingOverride ? "text-sky-400" : undefined} />}
+                label={level.label}
+                onClick={() => setThinking(level.id)}
+              />
+            ))}
+          </ContextMenu>
+        ) : null}
+        {menu?.kind === "list" ? (
+          <ContextMenu id={sid("agent-list-menu")} label="Lists" x={menu.x} y={menu.y} anchorRight={menu.right} above onClose={() => setMenu(null)}>
+            <ContextMenuItem id={sid("agent-list-bullet")} icon={<List size={14} />} label="Bullet list" title="Start or toggle a bullet list (- )" onClick={() => chooseList("bullet")} />
+            <ContextMenuItem id={sid("agent-list-number")} icon={<ListOrdered size={14} />} label="Numbered list" title="Start or toggle a numbered list (1. )" onClick={() => chooseList("number")} />
+            <ContextMenuItem id={sid("agent-list-checklist")} icon={<CheckSquare size={14} />} label="Checklist" title="Start or toggle a checklist (- [ ] )" onClick={() => chooseList("checklist")} />
+          </ContextMenu>
+        ) : null}
+        {menu?.kind === "work" ? (
+          <ContextMenu id={sid("agent-work-mode-menu")} label="Work mode" x={menu.x} y={menu.y} anchorRight={menu.right} above onClose={() => setMenu(null)}>
+            {WORK_MODES.map((item) => (
+              <ContextMenuItem
+                id={sid(`agent-work-mode-${item.id}`)}
+                key={item.id}
+                icon={<WorkModeIcon id={sid(`agent-work-mode-${item.id}-glyph`)} mode={item.id} className={WORK_MODE_COLORS[item.id]} />}
+                label={item.label}
+                title={item.hint}
+                labelClassName={WORK_MODE_COLORS[item.id]}
+                trailing={item.id === work.id ? <Check id={sid(`agent-work-mode-${item.id}-check`)} className="size-3.5 text-zinc-300" /> : null}
+                onClick={() => {
+                  useAgents.getState().setWorkMode(item.id, target);
+                  setMenu(null);
+                }}
+              />
+            ))}
+          </ContextMenu>
+        ) : null}
+    </>
+  );
+}
+
+function WorkModeIcon({ id, mode, className }: { id: string; mode: WorkModeId; className?: string }) {
+  const props = { id, size: 12, className };
+  if (mode === "plan") return <ListTree {...props} />;
+  if (mode === "ask") return <MessageCircle {...props} />;
+  if (mode === "debug") return <Bug {...props} />;
+  if (mode === "swarm") return <Users {...props} />;
+  return <Bot {...props} />;
+}
+
+function ToolbarButton({ id, label, onClick, children }: { id: string; label: string; onClick: () => void; children: ReactNode }) {
+  return (
+    <button id={id} type="button" title={label} aria-label={label} onClick={onClick} className="flex size-6 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200">
+      {children}
+    </button>
+  );
+}

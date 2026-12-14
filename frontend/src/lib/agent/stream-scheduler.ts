@@ -32,7 +32,8 @@ export function streamScheduler(publish: (events: AgentEvent[], logs: AgentLog[]
       const queue = queues.get(id);
       if (!queue) break;
       queues.delete(id);
-      const count = Math.min(queue.length, limit, turnId === undefined ? 64 : Infinity);
+      // With no peer to rotate to, take the remaining frame budget once.
+      const count = Math.min(queue.length, limit, turnId === undefined && queues.size ? 64 : Infinity);
       for (let i = 0; i < count; i++) {
         const item = queue[i];
         if ("message" in item) events.push(item);

@@ -379,7 +379,9 @@ export function registerLanguageProviders(languageId: string, sample: LspClient,
             (client) => client.capabilities.codeActionProvider,
             (client) => {
               owner = client;
-              const diagnostics = context.diagnosticsFor(client, model).filter((item) => rangesTouch(item.range, wanted));
+              const all = context.diagnosticsFor(client, model);
+              const diagnostics = actionContext.only?.startsWith("source.addMissingImports")
+                ? all : all.filter((item) => rangesTouch(item.range, wanted));
               return client.request<(LspCodeAction | LspCommand)[] | null>(
                 "textDocument/codeAction",
                 {

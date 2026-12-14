@@ -2328,7 +2328,7 @@ fn wrap_security_scope(mode: &str, project: &str, prompt: &str) -> String {
                 "Security mode: Read this project only (strict). Project root: {project}. You may only read and search files inside {project}. Do NOT read, list, or access files outside {project}. Do NOT edit files, run mutating commands, or ask the user for permission to perform actions outside reading {project}."
             )),
             "read-project-ask" | "approve-reads" => Some(format!(
-                "Security mode: Read this project, allow asking for others. Project root: {project}. You may freely read and search inside {project}. Ask permission before editing files, running commands, or accessing paths outside {project}."
+                "Security mode: Read this project, allow asking for others. Project root: {project}. You may freely read and search inside {project}. Request tool approval before editing files, running mutating commands, or accessing paths outside {project}."
             )),
             "edit-project-ask" => Some(format!(
                 "Security mode: Read and edit this project, allow asking for others. Project root: {project}. You may freely read, search, and edit files inside {project}. Do NOT read or edit files outside {project}, or run commands that touch outside {project}, without asking first."
@@ -2349,7 +2349,7 @@ fn wrap_security_scope(mode: &str, project: &str, prompt: &str) -> String {
                 "Security mode: Read this project only (strict). Allowed project roots: {scope}. You may only read and search files inside these roots. Do NOT read, list, or access files outside these roots. Do NOT edit files or run mutating commands."
             )),
             "read-project-ask" | "approve-reads" => Some(format!(
-                "Security mode: Read this project, allow asking for others. Allowed project roots: {scope}. You may freely read and search inside these roots. Ask permission before editing files, running commands, or accessing paths outside these roots."
+                "Security mode: Read this project, allow asking for others. Allowed project roots: {scope}. You may freely read and search inside these roots. Request tool approval before editing files, running mutating commands, or accessing paths outside these roots."
             )),
             "edit-project-ask" => Some(format!(
                 "Security mode: Read and edit this project, allow asking for others. Allowed project roots: {scope}. You may freely read, search, and edit files inside these roots. Do NOT read or edit files outside these roots, or run commands that touch outside these roots, without asking first."
@@ -2365,7 +2365,7 @@ fn wrap_security_scope(mode: &str, project: &str, prompt: &str) -> String {
     };
     let approval = match mode {
         "edit-project-ask" | "read-project-ask" | "approve-reads" =>
-            " For actions that need consent, request interactive approval through the tool before execution. Include the exact command or absolute file/folder path and a short reason. Wait for the decision and continue this turn. If denied, skip that action. If the tool cannot pause for approval, ask in chat before proceeding.",
+            " Run in-project read-only searches directly with the tool, including rg with explicit relative paths. For actions that need consent, request interactive approval through the tool with the exact command or path and a short reason. The app pauses the tool and displays approval buttons. Wait for the result and continue this turn, skipping denied actions. Do not end the turn with a chat question asking for permission.",
         _ => "",
     };
     format!("{SECURITY_LEAD}{instruction}{approval}{SECURITY_END}{prompt}")
@@ -2439,6 +2439,15 @@ fn strip_one_skill_group(text: &str) -> Option<&str> {
 }
 
 fn strip_one_directive(text: &str) -> Option<&str> {
+    if let Some(plan) = text.strip_prefix("<!-- ce-ade-plan -->\n") {
+        let (_, body) = plan.split_once("\n<!-- /ce-ade-plan -->\n\n")?;
+        return Some(body);
+    }
+    // Earlier builds sent the live checklist without a directive wrapper.
+    if text.starts_with("Preserve user edits and prior progress.") {
+        let (_, body) = text.split_once("\n\nEnd of current plan.\n\n")?;
+        return Some(body);
+    }
     let directive = DIRECTIVES
         .iter()
         .find(|directive| text.starts_with(**directive))?;
@@ -4102,15 +4111,62 @@ fn push_utf8(pending: &mut Vec<u8>, chunk: &[u8], finished: bool) -> String {
     }
 }
 
-// The CLI's approve-reads flag cannot distinguish workspace files from external ones.
-// Only fast-track a single unambiguous, existing project path.
+// Accept only a single direct search. Never infer permission from display text.
+fn project_rg(request: &PromptRequest, call: &Value) -> bool {
+    let Some(input) = call.get("rawInput").and_then(Value::as_object) else { return false };
+    if input.keys().any(|key| !matches!(key.as_str(),
+        "command" | "cmd" | "cwd" | "workdir" | "workingDirectory" | "working_directory" |
+        "description" | "timeout" | "timeout_ms" | "max_output_tokens" | "yield_time_ms"))
+    {
+        return false;
+    }
+    let command = match (input.get("command"), input.get("cmd")) {
+        (Some(Value::String(s)), None) | (None, Some(Value::String(s))) => s,
+        _ => return false,
+    };
+    let Ok(root) = Path::new(&request.project).canonicalize() else { return false };
+    let mut cwd = root.clone();
+    let mut directories = ["cwd", "workdir", "workingDirectory", "working_directory"]
+        .into_iter().filter_map(|key| input.get(key));
+    if let Some(dir) = directories.next() {
+        let Some(dir) = dir.as_str() else { return false };
+        let Ok(path) = Path::new(&request.project).join(dir).canonicalize() else { return false };
+        if directories.next().is_some() || !path.starts_with(&root) || !path.is_dir() { return false; }
+        cwd = path;
+    }
+    // No shell expansion, pipelines, option arguments, preprocessors or symlink following.
+    static SEARCH: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r#"^rg +(?:-[niwFHl]+ +)*"#,
+            r#"(?<pattern>"[a-zA-Z0-9_ .*/:+-]+"|'[a-zA-Z0-9_ .*/:+-]+'|[a-zA-Z0-9_./]+) +"#,
+            r#"(?<paths>[a-zA-Z0-9_./][a-zA-Z0-9_./ -]*)$"#,
+        )).unwrap()
+    });
+    let Some(found) = SEARCH.captures(command) else { return false };
+    if found["pattern"].trim_matches(['"', '\'']).starts_with('-') { return false; }
+    let paths = &found["paths"];
+    paths.split_ascii_whitespace().all(|path| {
+        !path.starts_with(['-', '/']) && !path.split('/').any(|part| part == "..")
+            && cwd.join(path).canonicalize().is_ok_and(|target| target.starts_with(&root))
+    })
+}
+
 fn project_file_request(request: &PromptRequest, call: &Value) -> bool {
-    if request.policy_override.is_some() || !request.always_ask.is_empty()
+    let kind = call.get("kind").and_then(Value::as_str);
+    let shell = matches!(kind, Some("execute" | "search" | "read"))
+        && (call.pointer("/rawInput/command").is_some() || call.pointer("/rawInput/cmd").is_some());
+    let title = call["title"].as_str().and_then(|s| s.split_whitespace().next());
+    if request.policy_override.is_some() || request.always_ask.iter().any(|token| {
+        [kind, title, call["name"].as_str(), call["rawInput"]["toolName"].as_str()]
+            .into_iter().flatten().any(|name| name.eq_ignore_ascii_case(token))
+            || (shell && matches!(token.as_str(), "execute" | "bash" | "shell" | "rg" | "exec_command"))
+    })
         || !matches!(request.permission_mode.as_str(), "edit-project-ask" | "read-project-ask" | "approve-reads")
     {
         return false;
     }
-    match call.get("kind").and_then(Value::as_str) {
+    if shell { return project_rg(request, call); }
+    match kind {
         Some("read" | "search") => {}
         Some("edit" | "write") if request.permission_mode == "edit-project-ask" => {}
         _ => return false,
@@ -5617,11 +5673,42 @@ mod tests {
     }
 
     #[test]
+    fn plan_instructions_do_not_appear_in_chat_history() {
+        let prompt = "<!-- ce-ade-plan -->\nInstructions\n\n# Plan: Test\n- [ ] Verify\n<!-- /ce-ade-plan -->\n\nBuild plan: Test";
+        assert_eq!(super::strip_standing(prompt), "Build plan: Test");
+    }
+
+    #[test]
+    fn project_search_uses_tool_approval_only_when_needed() {
+        let mut req = request();
+        req.project = std::env::current_dir().unwrap().to_string_lossy().into_owned();
+        req.always_ask = crate::app_settings::default_always_ask();
+        let search = |command: &str| json!({"kind":"execute", "rawInput":{"command":command}});
+        let local = search(r#"rg -n ".*" Cargo.toml src/agents.rs src/tasks.rs"#);
+        for mode in ["read-project-ask", "edit-project-ask"] {
+            req.permission_mode = mode.into();
+            assert!(super::project_file_request(&req, &local));
+            let prompt = super::wrap_security_scope(mode, &req.project, "plan");
+            assert!(prompt.contains("approval buttons"));
+            assert!(!prompt.contains("ask in chat"));
+        }
+        for cmd in ["rg x ../package.json", "rg x src; echo bad", "rg --pre cat src",
+                    "rg '-f' Cargo.toml", "rg x src --follow", "rg x src > out"] {
+            assert!(!super::project_file_request(&req, &search(cmd)), "{cmd}");
+        }
+        for token in ["execute", "rg"] {
+            req.always_ask = vec![token.into()];
+            assert!(!super::project_file_request(&req, &local));
+        }
+    }
+
+    #[test]
     fn file_approval_checks_the_project_and_access_mode() {
         let mut req = request();
         let root = std::env::current_dir().unwrap();
         req.project = root.to_string_lossy().into_owned();
         let file = root.join("Cargo.toml");
+        req.always_ask = crate::app_settings::default_always_ask();
         let call = |kind: &str, path: &std::path::Path| json!({"kind": kind, "rawInput": {"path": path}});
         assert!(super::project_file_request(&req, &call("read", &file)));
         assert!(!super::project_file_request(&req, &call("edit", &file)));

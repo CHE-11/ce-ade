@@ -8,6 +8,7 @@ import { cn } from "../../lib/cn";
 import { filePath, sameProject } from "../../lib/paths";
 import { activityKey, chatStatus } from "../../lib/agent-activity";
 import { sessionKey, useAgents } from "../../lib/stores/agents";
+import { useFileErrors } from "../../lib/monaco/errors";
 import { MAX_GROUPS, tabTitle, useDocumentSlice, useEditor, type Group, type Tab } from "../../lib/stores/editor";
 import { useRailStripDropIndex } from "../../lib/rail-drag";
 import { startTabGesture, useTabDraggingId, useTabStripDropIndex } from "../../lib/tab-drag";
@@ -138,6 +139,7 @@ const EditorTabItem = memo(function EditorTabItem({
   onRequestClose,
 }: TabItemProps) {
   const path = tabPath(tab, project);
+  const errorCount = useFileErrors(files => tab.kind === "file" ? files[project + "\0" + tab.path]?.errors.length : 0);
   const mark = useDocumentSlice(path, doc => doc?.deleted ? "deleted" : doc?.dirty ? "dirty" : undefined);
   const dirty = mark === "dirty";
   const preview = (tab.kind === "file" || tab.kind === "diff") && tab.preview;
@@ -209,6 +211,11 @@ const EditorTabItem = memo(function EditorTabItem({
       >
         {title}
       </span>
+      {errorCount ? (
+        <span id={domId("editor-tab-errors", tab.id)} aria-label={`${errorCount} errors`} className="shrink-0 rounded-full bg-red-500/20 px-1.5 text-[10px] text-red-400">
+          {errorCount}
+        </span>
+      ) : null}
       {byAgent ? (
         <Sparkles id={domId("editor-tab-agent", tab.id)} size={11} className="shrink-0 text-violet-300" aria-label="Changed by the agent" />
       ) : null}
@@ -281,6 +288,16 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
   const stripDrop = tabStripDrop ?? railStripDrop;
 
   const menuTab = menu ? tabs[menu.tabId] : null;
+  const agentTabIds: string[] = [];
+  const nonAgentTabIds: string[] = [];
+  if (menuTab) {
+    for (const id of group.tabs) {
+      const tab = tabs[id];
+      if (!tab || tab.pinned) continue;
+      if (tab.kind === "agent") agentTabIds.push(id);
+      else nonAgentTabIds.push(id);
+    }
+  }
   const menuPath = menuTab ? tabPath(menuTab, project) : null;
   const activeTab = group.active ? tabs[group.active] : null;
   const canRun = Boolean(project && activeTab?.kind === "file");
@@ -460,6 +477,20 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
                 }),
               );
             })}
+          />
+          <ContextMenuItem
+            id="editor-tab-menu-close-non-agent"
+            icon={<XCircle />}
+            label="Close non-agent tabs"
+            disabled={nonAgentTabIds.length === 0}
+            onClick={run(() => requestCloseTabs(nonAgentTabIds))}
+          />
+          <ContextMenuItem
+            id="editor-tab-menu-close-agent"
+            icon={<XCircle />}
+            label="Close agent tabs"
+            disabled={agentTabIds.length === 0}
+            onClick={run(() => requestCloseTabs(agentTabIds))}
           />
           <ContextMenuItem id="editor-tab-menu-close-all" icon={<XCircle />} label="Close all" onClick={run(() => requestCloseTabs(unpinned(group.tabs)))} />
           <ContextMenuSeparator id="editor-tab-menu-separator-1" />

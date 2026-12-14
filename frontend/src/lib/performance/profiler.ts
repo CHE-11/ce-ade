@@ -4,14 +4,18 @@ import { stallReport, summarize } from "./benchmarks";
 type Sample = { kind: string; at: number; ms: number };
 const samples: Sample[] = [];
 let cursor = 0;
+let overwritten = 0;
+let capacity = 16384;
+let startedAt = 0;
 export const profiling = typeof window !== "undefined" && (() => {
   try { return localStorage.getItem("ce-ade.profile") === "1"; } catch { return false; }
 })();
 
 export function sample(kind: string, at: number, ms = performance.now() - at) {
-  if (!profiling) return;
+  if (!profiling || at < startedAt) return;
+  if (samples.length === capacity) overwritten++;
   samples[cursor] = { kind, at, ms };
-  cursor = (cursor + 1) % 16384;
+  cursor = (cursor + 1) % capacity;
 }
 
 export function profileSnapshot() {
@@ -20,13 +24,20 @@ export function profileSnapshot() {
 
 export function installProfiler(resources: () => Record<string, number>) {
   if (!profiling) return;
+  let last = 0;
   Object.assign(window, {
     ceAdeProfile: profileSnapshot,
     ceAdeStalls: (threshold?: number, period?: number, tolerance?: number) =>
       stallReport(profileSnapshot(), threshold, period, tolerance),
-    ceAdeSummary: (hz: number) => ({ ...summarize(profileSnapshot(), hz), resources: resources() }),
+    ceAdeReset: (limit = 16384) => {
+      if (!Number.isInteger(limit) || limit < 1 || limit > 262144) throw new RangeError("Expected 1 to 262144 samples");
+      startedAt = performance.now();
+      capacity = limit;
+      samples.length = cursor = overwritten = 0;
+      last = 0;
+    },
+    ceAdeSummary: (hz: number) => ({ ...summarize(profileSnapshot(), hz), capacity, overwritten, resources: resources() }),
   });
-  let last = 0;
   const frame = (now: number) => {
     if (last && !document.hidden) sample("frame", last, now - last);
     last = now;

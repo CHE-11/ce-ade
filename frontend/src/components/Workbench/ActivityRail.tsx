@@ -30,11 +30,12 @@ const BINDING_IDS: Partial<Record<ToolId, string>> = {
   aichat: "show-ai-chat",
   history: "show-history",
   chatstats: "show-chat-stats",
+  commands: "show-commands",
   acpx: "show-acpx-test",
   usage: "show-usage",
 };
 
-const railCaption = "line-clamp-2 w-full min-w-0 px-0.5 text-center text-[9px] leading-[1.15]";
+const railCaption = "line-clamp-2 w-full min-w-0 px-1 py-0.5 text-center text-[8px] leading-[1.15] [overflow-wrap:anywhere]";
 
 function railButtonClass(labels: boolean) {
   return cn(

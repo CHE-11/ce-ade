@@ -58,8 +58,8 @@ pub struct ProjectTask {
     pub group: String,
     pub is_default: bool,
     pub detail: String,
-    /// Hidden from the Tasks panel. It can still run as a dependency.
-    pub hide: bool,
+    /// Shown in the Tasks panel unless explicitly disabled. Can still run as a dependency.
+    pub show_in_panel: bool,
     /// Absolute working directory.
     pub cwd: String,
     pub env: Vec<McpPair>,
@@ -449,6 +449,8 @@ fn parse_task(
             .any(|item| item.eq_ignore_ascii_case(&dependency))
         {
             depends_on.push(dependency);
+        } else {
+            warnings.push(format!("{name} lists {dependency} more than once. Running it once."));
         }
     }
     let depends_order = match lookup("dependsOrder").and_then(value_text) {
@@ -498,7 +500,7 @@ fn parse_task(
             .and_then(value_text)
             .map(|text| text.trim().chars().take(200).collect())
             .unwrap_or_default(),
-        hide: value_flag(lookup("hide")).unwrap_or(false),
+        show_in_panel: value_flag(lookup("showInPanel")).unwrap_or(true),
         cwd,
         env,
         depends_on,
@@ -1105,7 +1107,7 @@ mod tests {
         assert_eq!(task.depends_order, "parallel");
         assert_eq!(task.presentation, TaskPresentation::default());
         assert_eq!(task.cwd, root().display().to_string());
-        assert!(!task.hide);
+        assert!(task.show_in_panel);
         assert!(!task.is_background);
         assert!(task.mcp_server.is_empty());
     }
@@ -1214,7 +1216,7 @@ mod tests {
   problemMatcher:
     background: { endsPattern: "ready in \\d+" }
   show_in_taskbar: false
-  hide: true
+  showInPanel: false
   group: test
 "##,
         );
@@ -1239,8 +1241,41 @@ mod tests {
         assert!(dev.is_background);
         assert_eq!(dev.ready_pattern, "ready in \\d+");
         assert!(!dev.status_bar);
-        assert!(dev.hide);
+        assert!(!dev.show_in_panel);
         assert_eq!(dev.group, "test");
+    }
+
+    #[test]
+    fn parallel_services_keep_independent_working_directories() {
+        let parsed = parse(r#"
+Start Backend:
+  command: doppler run -- pnpm run start
+  isBackground: true
+  showInTaskbar: false
+  options:
+    cwd: "${workspaceFolder}/backend"
+Start Frontend:
+  command: doppler run -- pnpm run dev
+  isBackground: true
+  showInTaskbar: false
+  options:
+    cwd: "${workspaceFolder}/frontend"
+Run:
+  dependsOn: ["Start Backend", "Start Frontend", "start backend"]
+  showInTaskbar: true
+"#);
+        let tasks = parsed.tasks;
+        assert_eq!(tasks.len(), 3);
+        for (i, folder) in ["backend", "frontend"].into_iter().enumerate() {
+            assert_eq!(std::path::Path::new(&tasks[i].cwd), root().join(folder));
+            assert!(tasks[i].is_background && !tasks[i].status_bar);
+        }
+        assert_eq!(tasks[0].command, "doppler run -- pnpm run start");
+        assert_eq!(tasks[1].command, "doppler run -- pnpm run dev");
+        assert_eq!(tasks[2].depends_order, "parallel");
+        assert_eq!(tasks[2].depends_on, vec!["Start Backend", "Start Frontend"]);
+        assert!(tasks[2].status_bar);
+        assert!(parsed.warnings.iter().any(|w| w.contains("more than once")));
     }
 
     #[test]

@@ -1,4 +1,7 @@
 import { useMemo } from "react";
+import { Square } from "lucide-react";
+import { toastError } from "../../lib/stores/toasts";
+import { messageOf } from "../../lib/tree";
 import type { ProjectTask } from "../../../../types/workbench";
 import { cn } from "../../lib/cn";
 import { projectKey } from "../../lib/paths";
@@ -23,33 +26,46 @@ export function TaskStatusItems() {
         const slug = task.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "task";
         const run = runs[taskRunKey(path, task.name)];
         const running = Boolean(run?.running);
-        const failed = Boolean(run && !running && run.error);
+        const failed = Boolean(run?.error);
+        const busy = run?.state === "restarting" || run?.state === "stopping" || run?.state === "starting";
+        const primary = busy ? `${task.name} is ${run.state}` : `${running ? "Restart" : "Run"} ${task.name}`;
+        const stop = `${run?.state === "restarting" ? "Cancel restart of" : "Stop"} ${task.name}`;
+        const report = (error: unknown) => toastError(messageOf(error), task.name);
         return (
-          <button
-            id={`status-task-${slug}`}
-            key={task.name}
-            type="button"
-            title={
-              running
-                ? `${task.name} — click to stop`
-                : failed
-                  ? `${task.name} — ${run?.error}`
-                  : `${task.name} — click to run\n${task.command || `Runs ${task.dependsOn.join(", ")}`}`
-            }
-            onClick={() => {
-              const action = running ? useTasks.getState().stop(path, task.name) : useTasks.getState().run(path, task.name);
-              void action.catch(() => undefined);
-            }}
-            className="flex h-full shrink-0 cursor-pointer items-center px-1.5 whitespace-nowrap hover:bg-zinc-800"
-          >
-            <span
-              id={`status-task-name-${slug}`}
-              className={cn("max-w-28 truncate", failed ? "text-red-300" : running && "agent-pulse")}
-              style={failed ? undefined : { color: task.color }}
+          <div key={task.name} className="flex h-full shrink-0 items-center">
+            <button
+              id={`status-task-${slug}`}
+              type="button"
+              title={`${primary}\n${run?.error || task.command || task.dependsOn.join(", ")}`}
+              aria-label={primary}
+              disabled={busy}
+              onClick={() => {
+                void useTasks.getState().run(path, task.name).catch(report);
+              }}
+              className="flex h-full shrink-0 cursor-pointer items-center px-1.5 whitespace-nowrap hover:bg-zinc-800"
             >
-              {task.name}
-            </span>
-          </button>
+              <span
+                id={`status-task-name-${slug}`}
+                className={cn("max-w-28 truncate", failed ? "text-red-300" : running && "agent-pulse")}
+                style={failed ? undefined : { color: task.color }}
+              >
+                {task.name}
+              </span>
+            </button>
+            {running && (
+              <button
+                id={`status-task-stop-${slug}`}
+                type="button"
+                aria-label={stop}
+                title={stop}
+                disabled={run?.state === "stopping"}
+                onClick={() => void useTasks.getState().stop(path, task.name).catch(report)}
+                className="flex h-full items-center px-1 hover:bg-zinc-800 disabled:opacity-50"
+              >
+                <Square size={10} />
+              </button>
+            )}
+          </div>
         );
       })}
     </div>

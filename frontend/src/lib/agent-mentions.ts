@@ -138,18 +138,30 @@ function editDistanceAtMost(left: string, right: string, max: number) {
 
 /** Higher is better. Null when `text` does not match `query`. */
 export function localScore(text: string, query: string): number | null {
+  return query.trim() ? scoreLabel(indexLabel(text), indexQuery(query)) : 0;
+}
+
+function indexQuery(query: string) {
   const needle = query.trim().toLowerCase();
-  if (!needle) return 0;
+  return { needle, compactQuery: compactText(needle), queryTokens: splitTokens(query.trim()) };
+}
+
+function indexLabel(text: string) {
   const haystack = text.toLowerCase();
   const name = fileName(text);
   const nameLower = name.toLowerCase();
   const stem = nameLower.replace(/\.[^.]+$/, "") || nameLower;
-  const compactQuery = compactText(needle);
   const compactName = compactText(name);
   const compactStem = compactText(stem);
   const compactPath = compactText(text);
   const nameTokens = splitTokens(name);
-  const queryTokens = splitTokens(query.trim());
+  const pathTokens = name === text ? nameTokens : splitTokens(text);
+  return { haystack, name, nameLower, stem, compactName, compactStem, compactPath, nameTokens, pathTokens };
+}
+
+function scoreLabel(label: ReturnType<typeof indexLabel>, query: ReturnType<typeof indexQuery>) {
+  const { haystack, name, nameLower, stem, compactName, compactStem, compactPath, nameTokens, pathTokens } = label;
+  const { needle, compactQuery, queryTokens } = query;
 
   if (needle.startsWith(".") && compactQuery) {
     const ext = nameLower.includes(".") ? nameLower.slice(nameLower.lastIndexOf(".") + 1) : "";
@@ -174,7 +186,7 @@ export function localScore(text: string, query: string): number | null {
   if (inName >= 0) return 7200 - inName;
   if (compactStem.includes(compactQuery)) return 7000 - name.length;
   if (compactName.includes(compactQuery)) return 6800 - name.length;
-  if (tokensAlign(queryTokens, splitTokens(text))) return 6400 - name.length;
+  if (tokensAlign(queryTokens, pathTokens)) return 6400 - name.length;
   const inPath = haystack.indexOf(needle);
   if (inPath >= 0) return 6000 - inPath;
   if (compactPath.includes(compactQuery)) return 5600 - name.length;
@@ -215,27 +227,44 @@ export function parseChatMention(token: string): { agent: string; session: strin
 
 /** User and assistant text from a chat, clipped to the latest part when it is long. */
 export function formatChatTranscript(items: readonly { kind: string; text?: string }[]) {
+  const limit = 16000;
   const lines: string[] = [];
-  for (const item of items) {
+  let length = 0;
+  for (let i = items.length - 1; i >= 0 && length < limit; i--) {
+    const item = items[i];
+    if (item.kind !== "user" && item.kind !== "message") continue;
     const text = item.text?.trim() ?? "";
     if (!text) continue;
-    if (item.kind === "user") lines.push(`User:\n${text}`);
-    else if (item.kind === "message") lines.push(`Assistant:\n${text}`);
+    const label = item.kind === "user" ? "User" : "Assistant";
+    const line = `${label}:\n${text.slice(-limit)}`;
+    length += line.length + (lines.length ? 2 : 0);
+    lines.push(line);
   }
-  const joined = lines.join("\n\n");
-  const limit = 16000;
-  return joined.length <= limit ? joined : joined.slice(joined.length - limit);
+  return lines.reverse().join("\n\n").slice(-limit);
 }
 
-/** Best local score across the labels of one open chat or file. Null when none match. */
-export function openMentionScore(labels: string[], query: string): number | null {
-  if (!query.trim()) return 0;
-  let best: number | null = null;
-  for (const label of labels) {
-    const score = localScore(label, query);
-    if (score != null && (best == null || score > best)) best = score;
-  }
-  return best;
+/** Shared labels (e.g. the agent name) are indexed once for the open menu. */
+export function indexMentionLabels<T>(items: T[], labelsOf: (item: T) => string[]) {
+  const labels = new Map<string, ReturnType<typeof indexLabel>>();
+  const rows = items.map(item => Array.from(new Set(labelsOf(item)), text => {
+    const existing = labels.get(text);
+    if (existing) return existing;
+    const label = indexLabel(text);
+    labels.set(text, label);
+    return label;
+  }));
+  return (query: string) => {
+    const parsed = indexQuery(query);
+    return rows.map(row => {
+      if (!parsed.needle) return 0;
+      let best: number | null = null;
+      for (const label of row) {
+        const score = scoreLabel(label, parsed);
+        if (score != null && (best == null || score > best)) best = score;
+      }
+      return best;
+    });
+  };
 }
 
 /** Ranks `paths` against `query`, keeping their order for ties. */
@@ -346,14 +375,14 @@ export function displayMentions(text: string) {
 /** Whole-file context that a composer `@token` stands for, or null for selections and browser elements. */
 export function contextMentionToken(item: {
   page?: unknown;
-  chat?: { agent: string; session: string };
+  chat?: { agent: string; session: string; project?: string };
   text: string | null;
   startLine: number | null;
   endLine: number | null;
   path: string;
   folder?: boolean;
 }) {
-  if (item.chat) return chatMentionToken(item.chat.agent, item.chat.session);
+  if (item.chat) return item.chat.project ? null : chatMentionToken(item.chat.agent, item.chat.session);
   if (item.page || item.text != null || item.startLine != null || item.endLine != null) return null;
   const path = item.path.replace(/[\\/]+$/, "");
   return item.folder ? `${path}/` : path;

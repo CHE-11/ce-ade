@@ -1,3 +1,4 @@
+import { CommandsPanel } from "../Agent/CommandsPanel";
 import { memo, useMemo } from "react";
 import { cn } from "../../lib/cn";
 import { useLayout, type SideId } from "../../lib/stores/layout";
@@ -98,6 +99,11 @@ export const SidePanel = memo(function SidePanel({ side, project, projectName, a
       {order.includes("chatstats") ? (
         <div id={side === "left" ? "side-view-chatstats" : "side-view-chatstats-right"} className={cn("min-h-0 flex-1 flex-col", view === "chatstats" ? "flex" : "hidden")}>
           <ChatStatsPanel project={project} visible={view === "chatstats"} instance={side === "left" ? undefined : "right"} />
+        </div>
+      ) : null}
+      {order.includes("commands") ? (
+        <div id={side === "left" ? "side-view-commands" : "side-view-commands-right"} className={cn("min-h-0 flex-1 flex-col", view === "commands" ? "flex" : "hidden")}>
+          <CommandsPanel visible={view === "commands"} instance={side === "left" ? undefined : "right"} />
         </div>
       ) : null}
       {order.includes("acpx") ? (

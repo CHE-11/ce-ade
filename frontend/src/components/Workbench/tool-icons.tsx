@@ -1,4 +1,4 @@
-import { Activity, Bug, ChartNoAxesColumn, Files, Folders, GitBranch, History, Library, ListTodo, MessageSquare, Search, type LucideIcon } from "lucide-react";
+import { Activity, SquareTerminal, Bug, ChartNoAxesColumn, Files, Folders, GitBranch, History, Library, ListTodo, MessageSquare, Search, type LucideIcon } from "lucide-react";
 import type { ToolId } from "../../lib/stores/layout";
 
 export const TOOL_ICONS: Record<ToolId, LucideIcon> = {
@@ -11,6 +11,7 @@ export const TOOL_ICONS: Record<ToolId, LucideIcon> = {
   aichat: MessageSquare,
   history: History,
   chatstats: ChartNoAxesColumn,
+  commands: SquareTerminal,
   acpx: Bug,
   usage: Activity,
 };

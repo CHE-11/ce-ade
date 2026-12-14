@@ -6,6 +6,7 @@ import { messageOf } from "../tree";
 import { readTextFile, statPath, writeTextFile } from "../workbench-client";
 import { attachModel, filesChanged, modelSaved, switchProject } from "../lsp/manager";
 import { monaco, setupMonaco } from "./setup";
+import { trackErrors } from "./errors";
 
 type Entry = {
   model: MonacoEditor.ITextModel;
@@ -139,6 +140,7 @@ export function loadDocument(project: string, path: string): Promise<MonacoEdito
         conflict: false,
         language: model.getLanguageId(),
       });
+      trackErrors(project, path, model);
       attachModel(project, model);
       return model;
     })

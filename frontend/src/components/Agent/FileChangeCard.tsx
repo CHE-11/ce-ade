@@ -76,7 +76,7 @@ export function FileChangeCard({ id, path, oldText, newText, missing = false, on
         <div id={`${id}-body`} className="border-t border-zinc-800">
           {missing ? (
             <p id={`${id}-missing`} className="px-2 py-1.5 text-[11px] text-zinc-500">
-              The diff is no longer in the chat.
+              This chat has no diff for this file. Open Review to check the working tree.
             </p>
           ) : !view ? (
             <p className="px-2 py-1.5 text-[11px] text-zinc-500">{failed ? "Unable to compare this file." : "Comparing file?"}</p>

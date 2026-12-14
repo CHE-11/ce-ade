@@ -8,6 +8,8 @@ export const MAX_SPLIT_PANES = 4;
 export type TerminalTab = {
   key: string;
   sessionKey?: string;
+  /** Shared only by successive sessions in this tab. Never replay control sequences. */
+  history?: { text: string };
   /** `projectKey` of the project that owns the terminal. */
   project: string;
   cwd: string;
@@ -37,6 +39,7 @@ export type TerminalTab = {
 };
 
 type TerminalOptions = {
+  clear?: boolean;
   title?: string;
   /** Profile id or program name. Empty uses the platform shell. */
   shell?: string;
@@ -144,13 +147,15 @@ export const useTerminals = create<TerminalStore>((set, get) => ({
     const previous = options?.task
       ? get().terminals.find((tab) => tab.project === owner && tab.task === options.task)
       : undefined;
+    if (previous && options?.taskRunId != null && (previous.taskRunId ?? 0) >= options.taskRunId) return previous.key;
     const key = previous?.key ?? newId("term");
     const count = get().terminals.filter((terminal) => terminal.project === owner).length;
     const directory = cwd ?? project;
     const wanted = options?.group ? namedGroup(owner, options.group) : "";
-    const group = previous?.group ?? (wanted && groupSize(get().terminals, wanted) < MAX_SPLIT_PANES ? wanted : key);
+    const group = (previous && (!wanted || previous.group === wanted || previous.group !== key) ? previous.group : undefined) ?? (wanted && groupSize(get().terminals, wanted) < MAX_SPLIT_PANES ? wanted : key);
     const terminal: TerminalTab = {
       key,
+      history: options?.task ? (!options.clear && previous?.history || { text: "" }) : undefined,
       sessionKey: previous ? newId("session") : key,
       project: owner,
       cwd: directory,

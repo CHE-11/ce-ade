@@ -29,3 +29,27 @@ test("normalizes project paths and rejects outside paths", () => {
     assert.equal(reviewPath(path), null);
   }
 });
+
+test("wrapped patch edits stay with their tool even when completion replaces its input", () => {
+  const patch = "*** Begin Patch\n*** Update File: src/AgentChat.tsx\n@@\n-old\n+new\n*** End Patch";
+  for (const argument of [JSON.stringify(patch), "`" + patch + "`"]) {
+    const code = "text(await tools.apply_patch(" + argument + "))";
+    const start = { ...tool, toolKind: "other", rawInput: { code } };
+    const end = { ...tool, toolKind: "other", rawInput: {}, status: "completed" };
+    mergeToolEdits(start, end);
+    assert.deepEqual(editedPaths(end), ["src/AgentChat.tsx"]);
+    assert.deepEqual(editedPaths({ ...start, toolKind: "read" }), []);
+    assert.deepEqual(editedPaths({ ...start, rawInput: { code: "print(" + argument + ")" } }), []);
+  }
+});
+
+test("structured change maps include both sides of moves and skip unknown entries", () => {
+  const changes = { a: { type: "update", move_path: "b" }, c: { type: "delete" }, d: { type: "add" }, e: {} };
+  assert.deepEqual(editedPaths({ ...tool, rawInput: { changes } }), ["a", "b", "c", "d"]);
+});
+
+test("successful dynamic patch output supplies paths without treating shell output as edits", () => {
+  const rawOutput = "Success. Updated the following files:\nM src/a file.ts\nA b\nD c";
+  assert.deepEqual(editedPaths({ ...tool, title: "apply_patch", rawOutput }), ["src/a file.ts", "b", "c"]);
+  assert.deepEqual(editedPaths({ ...tool, title: "Read log", rawOutput }), []);
+});

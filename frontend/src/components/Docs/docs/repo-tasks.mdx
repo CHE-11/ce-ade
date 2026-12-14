@@ -40,7 +40,7 @@ The other keys use the names from VS Code `tasks.json`, so you can copy a task a
 | `dependsOrder` | `parallel` (the default) starts every dependency at once. `sequence` runs them one after another. |
 | `group` | A kind such as `build` or `test`, or `{ kind: build, isDefault: true }`. The panel lists tasks under one heading per kind. |
 | `detail` | A short description shown under the name. |
-| `hide` | `true` keeps the task out of the Tasks panel. It can still run as a dependency. |
+| `showInPanel` | `false` keeps the task out of the Tasks panel. It can still run as a dependency. `true` or an omitted value shows it. |
 | `isBackground` | The task keeps running, like a dev server. A dependent task waits until it is ready instead of until it exits. |
 | `readyPattern` | A regex. A background task is ready once a line of output matches it. It is also read from `problemMatcher.background.endsPattern`. |
 | `mcpServer` | The MCP server name this task starts. `mcp` is an alias. `startsMcp: true` marks the task as the one that starts the project's local MCP. |
@@ -71,7 +71,7 @@ The other keys use the names from VS Code `tasks.json`, so you can copy a task a
   command: "pnpm exec tsc --noEmit --watch"
   options:
     cwd: "${workspaceFolder}/frontend"
-  hide: true
+  showInPanel: false
 
 "Release":
   dependsOn: ["Check", "Build"]

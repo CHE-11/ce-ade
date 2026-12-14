@@ -1,5 +1,5 @@
 // node frontend/src/lib/performance/transcript.bench.mjs
-import { groupTranscript, indexTranscript } from "../agent-transcript-rows.ts";
+import { copyForTextBatch, groupTranscript, indexTranscript } from "../agent-transcript-rows.ts";
 import assert from "node:assert/strict";
 
 const history = Array.from({ length: 600 }, (_, turnId) =>
@@ -13,10 +13,10 @@ let index = indexTranscript(items);
 const full = () => groupTranscript(items);
 const incremental = () => { index = indexTranscript(items, index); };
 
-function run(fn) {
+function run(fn, copy = items => items.slice()) {
   const start = performance.now();
   for (let i = 0; i < 3000; i++) {
-    items = items.slice();
+    items = copy(items);
     items[items.length - 1] = { ...items.at(-1), text: "chunk" + i };
     fn();
   }
@@ -25,8 +25,9 @@ function run(fn) {
 
 run(full);
 run(incremental);
+run(incremental, copyForTextBatch);
 for (let i = 0; i < 5; i++) {
-  console.log({ fullMs: run(full), incrementalMs: run(incremental) });
+  console.log({ fullMs: run(full), incrementalMs: run(incremental), textBatchMs: run(incremental, copyForTextBatch) });
   assert.deepEqual(index.rows, full());
 }
 

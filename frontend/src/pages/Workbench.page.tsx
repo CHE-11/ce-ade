@@ -1,3 +1,4 @@
+import { CommandViewer } from "../components/Agent/CommandViewer";
 import { taskConfigChanged } from "../lib/runtime/task-config";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -24,7 +25,7 @@ import { startBrowserAgent } from "../lib/browser-agent";
 import { useKeybindings, type Command } from "../lib/commands";
 import { applyShortcut } from "../lib/shortcuts";
 import { useDevFeedback } from "../lib/dev-feedback";
-import { runWhenIdle } from "../lib/input-gate";
+import { gitChanges } from "../lib/runtime/git-changes";
 import { runEditorFile } from "../lib/run-file";
 import {
   closeActiveTab,
@@ -318,23 +319,19 @@ export function WorkbenchPage() {
     const indexTimers = new Map<string, number>();
     const indexing = new Set<string>();
     const indexDirty = new Set<string>();
-    let changesTimer = 0;
+    const changes = gitChanges(() => workspaceRef.current.checkForChanges());
     let tasksTimer = 0;
-    let cancelIdleChanges: (() => void) | null = null;
 
     const resetPending = () => {
       generation += 1;
       documents.reset();
-      window.clearTimeout(changesTimer);
-      changesTimer = 0;
+      changes.reset();
       window.clearTimeout(tasksTimer);
       tasksTimer = 0;
       for (const timer of indexTimers.values()) window.clearTimeout(timer);
       indexTimers.clear();
       indexing.clear();
       indexDirty.clear();
-      cancelIdleChanges?.();
-      cancelIdleChanges = null;
     };
     resetListenersRef.current = resetPending;
 
@@ -366,19 +363,6 @@ export function WorkbenchPage() {
             });
         }, 1500),
       );
-    };
-
-    const scheduleChanges = () => {
-      if (changesTimer || cancelIdleChanges) return;
-      const gen = generation;
-      changesTimer = window.setTimeout(() => {
-        changesTimer = 0;
-        cancelIdleChanges = runWhenIdle(() => {
-          cancelIdleChanges = null;
-          if (!active || gen !== generation) return;
-          workspaceRef.current.checkForChanges();
-        });
-      }, 1200);
     };
 
     const scheduleTasksLoad = (delayMs: number) => {
@@ -430,7 +414,7 @@ export function WorkbenchPage() {
           const paths = currentMulti ? payload.paths.map((path) => joinPath(payload.project, path)) : payload.paths;
           documents.append(paths);
         }
-        scheduleChanges();
+        changes.schedule();
         if (payload.git) setGitToken(String(Date.now()));
         if (!currentMulti) {
           const tasksTouched = taskConfigChanged(payload.paths);
@@ -610,6 +594,7 @@ export function WorkbenchPage() {
     { id: "show-skills", label: "Show Skills", group: "View", keywords: "agent instructions knowledge context", run: () => useLayout.getState().toggleTool("skills") },
     { id: "show-ai-chat", label: "Show AI Chat", group: "View", keywords: "chat gateway read only conversation", run: () => useLayout.getState().toggleTool("aichat") },
     { id: "show-history", label: "Show Agent History", group: "View", keywords: "chats sessions conversations", run: () => useLayout.getState().toggleTool("history") },
+    { id: "show-commands", label: "Show Commands", group: "View", keywords: "running agent shell terminal output", run: () => useLayout.getState().toggleTool("commands") },
     { id: "show-chat-stats", label: "Show Chat Stats", group: "View", keywords: "tokens usage cost context sources agent chat statistics", run: () => useLayout.getState().toggleTool("chatstats") },
     { id: "show-acpx-test", label: "Show ACPX Test", group: "View", keywords: "acpx terminal command error debug agent cli", run: () => useLayout.getState().toggleTool("acpx") },
     { id: "show-usage", label: "Show Usage", group: "View", keywords: "cpu gpu memory performance lag diagnostics resources", run: () => useLayout.getState().toggleTool("usage") },
@@ -997,6 +982,7 @@ export function WorkbenchPage() {
       {!zen ? <WorkbenchStatusBar workspace={workspace} ui={ui} updates={updates} hasProject={hasProject} allProjects={multiProject} onFocusAgent={focusAgent} /> : null}
 
       <EditorPrompts />
+      <CommandViewer />
       <GitDialogs workspace={workspace} ui={ui} updates={updates} defaultParent={projectPath ?? ""} />
       <QuickOpen
         open={quick.open}

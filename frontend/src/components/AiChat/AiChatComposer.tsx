@@ -1,16 +1,15 @@
+import { MENTION_LIMIT, useMentionSearch, type OpenMention } from "../../lib/use-mention-search";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ArrowUp, AtSign, Brain, CheckSquare, Library, List, ListOrdered, Loader2, MessageCircle, Paperclip, RefreshCw, Square, X } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
 import type { AgentModelQuote } from "../../../../types/git";
-import type { MentionHit, MentionKind } from "../../../../types/workbench";
+import type { MentionHit } from "../../../../types/workbench";
 import { clipboardMediaFiles, mediaFromFile, mediaInfo } from "@/lib/agent-media";
 import {
   chatMentionToken,
   localScore,
-  mediaHits,
   mentionFilter,
-  openMentionScore,
   parseMention,
   rankPaths,
   suggestFilters,
@@ -19,24 +18,21 @@ import {
 } from "@/lib/agent-mentions";
 import { THINKING_LEVELS } from "@/lib/agent-models";
 import { filterSlashCommands, slashCommands, type SlashCommand } from "@/lib/agent-slash";
-import { chatLabel } from "@/lib/agent-summary";
 import { chosenAiChatModel, hiddenAiChatModels, shownAiChatModels } from "@/lib/ai-chat-models";
 import { cn } from "@/lib/cn";
 import { backspaceEmptyListMarker, continueListOnEnter, indentListOnTab, toggleListOnLine } from "@/lib/composer-lists";
-import { fileName, isAbsolutePath, joinPath, projectKey, relativeTo, sameProject } from "@/lib/paths";
+import { fileName, isAbsolutePath, joinPath, relativeTo, sameProject } from "@/lib/paths";
 import { usePathDragComposer } from "@/lib/path-drag";
 import { useAgents } from "@/lib/stores/agents";
 import { useAiChat } from "@/lib/stores/ai-chat";
-import { activeTabOf, useEditor, type Tab } from "@/lib/stores/editor";
+import { useEditor } from "@/lib/stores/editor";
 import { useLayout } from "@/lib/stores/layout";
-import { indexingLabel, useProjectIndex } from "@/lib/stores/project-index";
-import { workspaceProjects } from "@/lib/stores/projects";
+import { indexingLabel } from "@/lib/stores/project-index";
 import { useSettings } from "@/lib/stores/settings";
 import { useSentSkillCount, useSkills } from "@/lib/stores/skills";
 import { useTabComposerOver } from "@/lib/tab-drag";
 import { domId } from "@/lib/tree";
 import { dragHas, isPathDrag, readPathDrag } from "@/lib/workbench-drag";
-import { mentionSearch, mentionSearchProjects } from "@/lib/workbench-client";
 import { ComposerInput, type ComposerInputHandle } from "../Agent/ComposerInput";
 import { ContextMenu, ContextMenuItem } from "../ContextMenu";
 import { FileIcon } from "../Editor/FileIcon";
@@ -65,63 +61,6 @@ type MentionItem =
   | { kind: "skill"; key: string; command: SlashCommand }
   | { kind: "chat"; key: string; agent: string; session: string; title: string; detail: string };
 
-type OpenMention =
-  | { kind: "file"; key: string; path: string; focused: boolean }
-  | { kind: "chat"; key: string; agent: string; session: string; title: string; detail: string; focused: boolean };
-
-const MENTION_LIMIT = 12;
-
-function openTabKey(tab: Tab) {
-  if (tab.kind === "file" || tab.kind === "diff") return `file:${tab.path}`;
-  if (tab.kind === "skill") return `skill:${tab.root}\0${tab.path}`;
-  if (tab.kind === "agent") return `chat:${tab.agent}\0${tab.session}`;
-  return null;
-}
-
-function collectOpenMentions(
-  tabs: Record<string, Tab>,
-  groups: { tabs: string[]; active: string | null }[],
-  focused: Tab | null,
-  titleOf: (agent: string, session: string) => string,
-): OpenMention[] {
-  const focusedKey = focused ? openTabKey(focused) : null;
-  const seen = new Set<string>();
-  const items: OpenMention[] = [];
-  for (const group of groups) {
-    for (const id of group.tabs) {
-      const tab = tabs[id];
-      if (!tab) continue;
-      const key = openTabKey(tab);
-      if (!key || seen.has(key)) continue;
-      seen.add(key);
-      const isFocused = key === focusedKey;
-      if (tab.kind === "file" || tab.kind === "diff" || tab.kind === "skill") {
-        items.push({ kind: "file", key, path: tab.path, focused: isFocused });
-      } else if (tab.kind === "agent") {
-        const title = titleOf(tab.agent, tab.session);
-        items.push({ kind: "chat", key, agent: tab.agent, session: tab.session, title, detail: tab.agent, focused: isFocused });
-      }
-    }
-  }
-  return items;
-}
-
-function rankOpenMentions(items: OpenMention[], query: string) {
-  const ranked: { item: OpenMention; score: number; order: number }[] = [];
-  items.forEach((item, order) => {
-    const labels = item.kind === "file" ? [item.path, fileName(item.path)] : [item.title, item.session, item.agent];
-    const score = openMentionScore(labels, query);
-    if (score == null) return;
-    ranked.push({ item, score, order });
-  });
-  if (!query.trim()) {
-    ranked.sort((left, right) => Number(right.item.focused) - Number(left.item.focused) || left.order - right.order);
-  } else {
-    ranked.sort((left, right) => right.score - left.score || Number(right.item.focused) - Number(left.item.focused) || left.order - right.order);
-  }
-  return ranked.map(({ item }) => item);
-}
-
 function pathItem(hit: MentionHit): MentionItem {
   return { kind: "path", key: `${hit.folder ? "folder" : "file"}:${hit.path}`, hit };
 }
@@ -129,17 +68,6 @@ function pathItem(hit: MentionHit): MentionItem {
 function openMentionItem(item: OpenMention): MentionItem {
   if (item.kind === "chat") return { kind: "chat", key: item.key, agent: item.agent, session: item.session, title: item.title, detail: item.detail };
   return pathItem({ path: item.path, score: 0, indices: [], folder: false });
-}
-
-function mentionSearchKind(mention: ParsedMention): MentionKind | null {
-  if (!mention.filter) return "all";
-  if (mention.filter === "image") return "files";
-  return mentionFilter(mention.filter).kind ?? null;
-}
-
-function sameHits(left: MentionHit[], right: MentionHit[]) {
-  if (left.length !== right.length) return false;
-  return left.every((item, index) => item.path === right[index]?.path && item.folder === right[index]?.folder);
 }
 
 function filePathOf(file: File) {
@@ -307,7 +235,6 @@ export function AiChatComposer({ sid, project, disabled, visible }: Props) {
   const [mention, setMention] = useState<ParsedMention | null>(null);
   const [slash, setSlash] = useState<Slash | null>(null);
   const slashRef = useRef<Slash | null>(null);
-  const [hits, setHits] = useState<MentionHit[]>([]);
   const [selected, setSelected] = useState(0);
   const [over, setOver] = useState(false);
   const [menu, setMenu] = useState<{ kind: "thinking" | "list"; x: number; y: number; right: number } | null>(null);
@@ -333,29 +260,12 @@ export function AiChatComposer({ sid, project, disabled, visible }: Props) {
   const allSlashCommands = useMemo(() => slashCommands(skills).filter((command) => command.kind === "skill"), [skills]);
   const slashQuery = slash?.query ?? null;
   const slashHits = useMemo(() => (slashQuery == null ? [] : filterSlashCommands(allSlashCommands, slashQuery)), [allSlashCommands, slashQuery]);
-  const agentSessions = useAgents((state) => state.sessions);
-  const agentActiveName = useAgents((state) => state.active.agent);
-  const indexStatus = useProjectIndex((state) => state.status);
-  const multiProject = Boolean(project && workspaceProjects(project));
-  const indexForProject = project && indexStatus?.project === projectKey(project) ? indexStatus : null;
-  const indexReady = Boolean(indexForProject?.ready);
-  const openMentions = useMemo(() => {
-    if (!mention) return [];
-    const ed = useEditor.getState();
-    const focused = activeTabOf({ groups: ed.groups, activeGroup: ed.activeGroup, tabs: ed.tabs });
-    return collectOpenMentions(ed.tabs, ed.groups, focused, (agentName, sessionName) => {
-      if (agentName === agentActiveName) {
-        const listed = agentSessions.find((item) => item.name === sessionName);
-        if (listed) return chatLabel(listed);
-      }
-      return sessionName || "Chat";
-    });
-  }, [mention, agentSessions, agentActiveName]);
-  const searchKind = mention ? mentionSearchKind(mention) : null;
+  const { openMentions, openFiles, hits, searchKind, indexReady, indexForProject } = useMentionSearch(project, mention, visible);
+  useEffect(() => { setSelected(0); }, [hits]);
   const mentionItems = useMemo<MentionItem[]>(() => {
     if (!mention) return [];
     const filters: MentionItem[] = mention.filter ? [] : suggestFilters(mention.query).map((filter) => ({ kind: "filter", key: `filter:${filter.id}`, filter }));
-    if (mention.filter === "open") return rankOpenMentions(openMentions, mention.query).map(openMentionItem);
+    if (mention.filter === "open") return openMentions.map(openMentionItem);
     if (mention.filter === "recent") return rankPaths(useEditor.getState().recent, mention.query, MENTION_LIMIT).map(pathItem);
     if (mention.filter === "skill") {
       const ranked: { command: SlashCommand; score: number }[] = [];
@@ -371,14 +281,13 @@ export function AiChatComposer({ sid, project, disabled, visible }: Props) {
       const folders = hits.filter((hit) => hit.folder).map(pathItem);
       return [...files, ...folders, ...filters];
     }
-    const openItems = rankOpenMentions(openMentions, mention.query).map(openMentionItem);
-    const openFiles = new Set(openMentions.flatMap((item) => (item.kind === "file" ? [item.path] : [])));
+    const openItems = openMentions.map(openMentionItem);
     const files = hits.filter((hit) => !hit.folder && !openFiles.has(hit.path)).map(pathItem);
     const folders = hits.filter((hit) => hit.folder).map(pathItem);
     const openFilesFirst = openItems.filter((item) => item.kind === "path");
     const chats = openItems.filter((item) => item.kind === "chat");
     return [...openFilesFirst, ...files, ...folders, ...chats, ...filters];
-  }, [mention, hits, openMentions, allSlashCommands]);
+  }, [mention, hits, openMentions, openFiles, allSlashCommands]);
   const mentionIndexing = Boolean(mention && searchKind && project && !indexReady);
   const mentionLocal = Boolean(mention && !searchKind);
   const pathOver = usePathDragComposer() === composerId;
@@ -471,41 +380,6 @@ export function AiChatComposer({ sid, project, disabled, visible }: Props) {
   const attachPaths = (paths: string[]) => {
     for (const path of paths) attachDiskPath(path, false);
   };
-
-  const mentionActive = mention != null;
-  useEffect(() => {
-    if (!mentionActive) return;
-    for (const tab of Object.values(useEditor.getState().tabs)) {
-      if (tab.kind === "agent") useAgents.getState().prepareSession(tab.agent, tab.session);
-    }
-  }, [mentionActive]);
-
-  useEffect(() => {
-    const kind = mention ? mentionSearchKind(mention) : null;
-    if (!mention || !kind || !project || !indexReady) {
-      setHits((current) => (current.length === 0 ? current : []));
-      return;
-    }
-    const media = mention.filter === "image";
-    let cancelled = false;
-    const timer = window.setTimeout(() => {
-      const recent = useEditor.getState().recent.slice(0, 20);
-      void (multiProject ? mentionSearchProjects(project, mention.query, kind, media ? 500 : MENTION_LIMIT) : mentionSearch(project, mention.query, kind, media ? 500 : MENTION_LIMIT, recent))
-        .then((result) => {
-          if (cancelled) return;
-          const next = media ? mediaHits(result, MENTION_LIMIT) : result;
-          setHits((current) => (sameHits(current, next) ? current : next));
-          setSelected(0);
-        })
-        .catch(() => {
-          if (!cancelled) setHits((current) => (current.length === 0 ? current : []));
-        });
-    }, mention.query ? 40 : 0);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [mention, project, indexReady, multiProject]);
 
   const attachIncomingRef = useRef(attachIncoming);
   attachIncomingRef.current = attachIncoming;
@@ -633,7 +507,7 @@ export function AiChatComposer({ sid, project, disabled, visible }: Props) {
       fieldRef.current?.setText(next, mention.start + token.length + 2);
       mentionRef.current = null;
       setMention(null);
-      useAgents.getState().prepareSession(item.agent, item.session);
+      void useAgents.getState().prepareSession(item.agent, item.session);
       return;
     }
     const hit = item.hit;

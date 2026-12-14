@@ -69,12 +69,36 @@ export function groupTranscript(items: readonly TranscriptItem[], start = 0, end
   return rows;
 }
 
+// A text batch can only replace the last message/thought or append more.
+// Keep a weak link so a retained transcript never pins earlier snapshots.
+const textParents = new WeakMap<readonly TranscriptItem[], WeakRef<readonly TranscriptItem[]>>();
+
+export function copyForTextBatch(items: TranscriptItem[]) {
+  const next = items.slice();
+  textParents.set(next, new WeakRef(items));
+  return next;
+}
+
 // A result can collapse the entire live turn. Reuse only the immutable
 // prefix before its user row, even for history replacements and truncation.
 export function indexTranscript(items: readonly TranscriptItem[], previous?: {
   items: readonly TranscriptItem[]; rows: TranscriptGroup[];
 }) {
   if (previous) {
+    const last = previous.rows.at(-1);
+    if (last?.kind === "item" && last.index === previous.items.length - 1 &&
+        last.item.turnId !== "history" && textParents.get(items)?.deref() === previous.items) {
+      // Live text never changes grouping before the last item. A new
+      // message after a user row can also leave that row intact.
+      const unchanged = items[last.index] === last.item;
+      const reused = previous.rows.length - (unchanged ? 0 : 1);
+      const rows = previous.rows.slice();
+      for (let i = last.index + (unchanged ? 1 : 0), row = reused; i < items.length; i++, row++) {
+        const item = items[i];
+        rows[row] = { kind: "item", key: item.id, item, index: i, showCompletionNote: true };
+      }
+      return { items, reused, rows };
+    }
     let same = 0;
     const limit = Math.min(items.length, previous.items.length);
     while (same < limit && items[same] === previous.items[same]) same++;
@@ -206,9 +230,43 @@ export function findTranscriptMatches(items: readonly TranscriptItem[], rows: re
   const needle = caseSensitive ? query : query.toLowerCase();
   if (!needle) return [];
   const matches: number[] = [];
-  for (let index = 0; index < rows.length; index += 1) {
+  appendMatches(items, rows, needle, caseSensitive, 0, matches);
+  return matches;
+}
+
+function appendMatches(items: readonly TranscriptItem[], rows: readonly TranscriptGroup[], needle: string,
+  caseSensitive: boolean, start: number, matches: number[]) {
+  for (let index = start; index < rows.length; index += 1) {
     const haystack = searchable(items, rows[index], caseSensitive);
     if (haystack.includes(needle)) matches.push(index);
   }
-  return matches;
+}
+
+/** One query per mounted transcript. Carry the shortest unchanged prefix
+ * across commits, including frames skipped by the find overlay. */
+export function createTranscriptSearch() {
+  let last: ReturnType<typeof indexTranscript> | undefined;
+  let prefix = 0;
+  let cached: { needle: string; sensitive: boolean; matches: number[] } | undefined;
+  return {
+    commit(index: ReturnType<typeof indexTranscript>, previous?: ReturnType<typeof indexTranscript>) {
+      if (last === index) return;
+      prefix = last === previous ? Math.min(prefix, index.reused) : 0;
+      last = index;
+    },
+    match(index: ReturnType<typeof indexTranscript>, query: string, sensitive: boolean) {
+      if (index !== last) return findTranscriptMatches(index.items, index.rows, query, sensitive);
+      const needle = sensitive ? query : query.toLowerCase();
+      if (!needle) return [];
+      const same = cached && cached.needle === needle && cached.sensitive === sensitive ? cached : undefined;
+      const start = same ? prefix : 0;
+      if (same && start === index.rows.length && (same.matches.at(-1) ?? -1) < start) return same.matches;
+      const matches = same ? same.matches.slice() : [];
+      while (matches.length && matches[matches.length - 1] >= start) matches.pop();
+      appendMatches(index.items, index.rows, needle, sensitive, start, matches);
+      prefix = index.rows.length;
+      cached = { needle, sensitive, matches };
+      return matches;
+    },
+  };
 }

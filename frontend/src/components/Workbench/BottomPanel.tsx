@@ -1,5 +1,7 @@
 import { ChevronDown, ChevronUp, X } from "lucide-react";
 import { memo } from "react";
+import { useFileErrors } from "../../lib/monaco/errors";
+import { useEditor } from "../../lib/stores/editor";
 import type { BatchProgress } from "../../../../types/git";
 import { cn } from "../../lib/cn";
 import { useLayout, type BottomTab } from "../../lib/stores/layout";
@@ -17,6 +19,7 @@ type Props = {
 
 const TABS: { tab: BottomTab; label: string }[] = [
   { tab: "terminal", label: "Terminal" },
+  { tab: "errors", label: "Errors" },
   { tab: "agent", label: "Agent log" },
   { tab: "activity", label: "Activity" },
 ];
@@ -26,6 +29,8 @@ export const BottomPanel = memo(function BottomPanel({ project, visible, logs, o
   const collapsed = useLayout((state) => state.bottomCollapsed);
   const failed = logs.filter((entry) => entry.status === "failed" || entry.status === "conflict").length;
   const bodyVisible = visible && !collapsed;
+  const files = Object.values(useFileErrors()).filter(file => file.project === project);
+  const count = files.reduce((sum, file) => sum + file.errors.length, 0);
 
   return (
     <section id="bottom-panel" className={cn("min-h-0 flex-1 flex-col bg-chrome", visible ? "flex" : "hidden")}>
@@ -44,6 +49,9 @@ export const BottomPanel = memo(function BottomPanel({ project, visible, logs, o
             )}
           >
             {item.label}
+            {item.tab === "errors" && count > 0 && (
+              <span id="bottom-tab-error-count" className="rounded-full bg-red-500/20 px-1.5 text-[10px] text-red-400">{count}</span>
+            )}
             {item.tab === "activity" && failed > 0 ? (
               <span id="bottom-tab-activity-failed" className="rounded-full bg-red-500/20 px-1.5 text-[10px] text-red-300">
                 {failed}
@@ -85,6 +93,28 @@ export const BottomPanel = memo(function BottomPanel({ project, visible, logs, o
         <div id="bottom-panel-activity" className={tab === "activity" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
           <ActivityLog logs={logs} onClear={onClearLogs} embedded />
         </div>
+        {bodyVisible && tab === "errors" && (
+          <div id="bottom-panel-errors" className="min-h-0 flex-1 overflow-auto py-1 text-xs">
+            {!count && <p className="px-4 py-2 text-zinc-400">No errors reported in loaded files.</p>}
+            {files.map(({ path, errors }) => (
+              <section key={path}>
+                <h3 className="px-3 py-1 font-medium text-zinc-300">{path} ({errors.length})</h3>
+                {errors.map((marker, index) => (
+                  <button key={index} type="button"
+                    className="flex w-full items-baseline gap-2 px-5 py-1 text-left hover:bg-zinc-800"
+                    onClick={() => useEditor.getState().openFile(path, {
+                      line: marker.startLineNumber, column: marker.startColumn,
+                      endColumn: marker.startLineNumber === marker.endLineNumber ? marker.endColumn : undefined,
+                    })}>
+                    <span className="shrink-0 text-red-400">{marker.startLineNumber}:{marker.startColumn}</span>
+                    <span className="whitespace-pre-wrap text-zinc-200">{marker.message}</span>
+                    <span className="text-zinc-500">{marker.source} {typeof marker.code === "object" ? marker.code.value : marker.code}</span>
+                  </button>
+                ))}
+              </section>
+            ))}
+          </div>
+        )}
       </div>
     </section>
   );

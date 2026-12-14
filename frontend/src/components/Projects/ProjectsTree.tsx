@@ -69,9 +69,12 @@ import { ActionConfirmDialog } from "../Dialogs/ActionConfirmDialog";
 import { FileIcon } from "../Editor/FileIcon";
 import { ProjectsTreeSettings } from "./ProjectsTreeSettings";
 import { PanelRows, usePanelScroll } from "../PanelRows";
-import { requestAgentFocus } from "../../lib/agent-context";
+import { beginComposerDrag } from "../../lib/composer-drag";
+import { PROJECT_DROP_EVENT, projectFolders, projectTabDrop, requestAgentFocus, type ProjectDrop } from "../../lib/agent-context";
 import { inputBusy } from "../../lib/input-gate";
 import { readProjectsTreeView, writeProjectsTreeView, type ProjectsTreeView } from "./projects-tree-view";
+
+type DragKind = "project" | "group" | "chat" | "tab" | "all";
 
 type Props = {
   visible?: boolean;
@@ -330,7 +333,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
   const [renamingGroup, setRenamingGroup] = useState<{ id: string; value: string } | null>(null);
   const [moveMenu, setMoveMenu] = useState(false);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
-  const [projectDrag, setProjectDrag] = useState<{ kind: "project" | "group"; id: string; label: string; x: number; y: number } | null>(null);
+  const [projectDrag, setProjectDrag] = useState<{ kind: DragKind; id: string; label: string; x: number; y: number } | null>(null);
   const [stopping, setStopping] = useState<Record<string, boolean>>({});
   /** projectKey -> the folder exists on this computer. Unchecked keys stay out of the map. */
   const [onDisk, setOnDisk] = useState<Record<string, boolean>>({});
@@ -1027,76 +1030,44 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
     void useProjects.getState().moveToGroup(projectId, groupId).catch((caught) => notice(messageOf(caught)));
   };
 
-  const beginPointerDrag = (event: ReactPointerEvent, kind: "project" | "group", id: string, label: string) => {
+  const beginPointerDrag = (event: ReactPointerEvent, kind: DragKind, id: string, label: string, payload: () => ProjectDrop) => {
     if (event.button !== 0 || stopProjectDrag.current) return;
     const target = event.target;
     if (target instanceof Element && target.closest("button, input, textarea")) return;
     if (!(event.currentTarget instanceof HTMLElement)) return;
-    const handle = event.currentTarget;
-    const pointerId = event.pointerId;
-    const originX = event.clientX;
-    const originY = event.clientY;
-    let moved = false;
-    let dropAt: string | null = null;
-
-    const stop = () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onUp);
-      window.removeEventListener("keydown", onKey, true);
-      stopProjectDrag.current = null;
-      setProjectDrag(null);
-      setDropTarget(null);
-    };
-
-    const onMove = (pointer: PointerEvent) => {
-      if (pointer.pointerId !== pointerId) return;
-      if (!moved) {
-        if (Math.hypot(pointer.clientX - originX, pointer.clientY - originY) < 5) return;
-        moved = true;
-        try {
-          handle.setPointerCapture(pointerId);
-        } catch {
-          // The row can unmount if the tree refreshes mid-drag.
+    stopProjectDrag.current = beginComposerDrag(event, event.currentTarget, {
+      move(pointer, overComposer) {
+        const list = rootRef.current?.querySelector<HTMLElement>("#projects-list");
+        if (list && !overComposer) {
+          const rect = list.getBoundingClientRect();
+          if (pointer.clientY < rect.top + 18) list.scrollTop -= 8;
+          else if (pointer.clientY > rect.bottom - 18) list.scrollTop += 8;
         }
-      }
-      pointer.preventDefault();
-      const list = rootRef.current?.querySelector<HTMLElement>("#projects-list");
-      if (list) {
-        const rect = list.getBoundingClientRect();
-        if (pointer.clientY < rect.top + 18) list.scrollTop -= 8;
-        else if (pointer.clientY > rect.bottom - 18) list.scrollTop += 8;
-      }
-      dropAt = projectDragApi.current.hit(pointer.clientX, pointer.clientY, kind, id);
-      setDropTarget((current) => (current === dropAt ? current : dropAt));
-      setProjectDrag({ kind, id, label, x: pointer.clientX, y: pointer.clientY });
-    };
-
-    const onUp = (pointer: PointerEvent) => {
-      if (pointer.pointerId !== pointerId) return;
-      const targetAt = dropAt;
-      const didMove = moved;
-      stop();
-      if (!didMove) return;
-      suppressProjectClick.current = true;
-      window.setTimeout(() => {
-        suppressProjectClick.current = false;
-      }, 0);
-      if (pointer.type !== "pointercancel") projectDragApi.current.drop(kind, id, targetAt);
-    };
-
-    const onKey = (keyboard: KeyboardEvent) => {
-      if (keyboard.key !== "Escape") return;
-      keyboard.preventDefault();
-      keyboard.stopPropagation();
-      stop();
-    };
-
-    stopProjectDrag.current = stop;
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onUp);
-    window.addEventListener("keydown", onKey, true);
+        const dropAt = !overComposer && (kind === "project" || kind === "group")
+          ? projectDragApi.current.hit(pointer.clientX, pointer.clientY, kind, id) : null;
+        setDropTarget(dropAt);
+        setProjectDrag({ kind, id, label, x: pointer.clientX, y: pointer.clientY });
+      },
+      stop() {
+        stopProjectDrag.current = null;
+        setProjectDrag(null);
+        setDropTarget(null);
+      },
+      drop(pointer, destination) {
+        suppressProjectClick.current = true;
+        window.setTimeout(() => { suppressProjectClick.current = false; }, 0);
+        if (destination) {
+          const detail = payload();
+          if (detail.kind === "folders" && !detail.paths.length) {
+            notice("No local project folders to attach.");
+            return;
+          }
+          destination.dispatchEvent(new CustomEvent<ProjectDrop>(PROJECT_DROP_EVENT, { detail }));
+        } else if (kind === "project" || kind === "group") {
+          projectDragApi.current.drop(kind, id, projectDragApi.current.hit(pointer.clientX, pointer.clientY, kind, id));
+        }
+      },
+    });
   };
 
   useEffect(() => () => stopProjectDrag.current?.(), []);
@@ -2141,6 +2112,8 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                   aria-selected={focused}
                   tabIndex={0}
                   title={tab.kind === "terminal" ? tab.cwd : tabTitle(tab)}
+                  onPointerDown={(event) => beginPointerDrag(event, "tab", tabKey, tabTitle(tab),
+                    () => projectTabDrop(tab, tabLocations(project.path, tab).reveal, tabTitle(tab)))}
                   onClick={() => void openSavedProjectTab(project, tab)}
                   onContextMenu={(event) => showMenu(event, { kind: "tab", project, tab, x: event.clientX, y: event.clientY })}
                   onKeyDown={(event) => {
@@ -2184,6 +2157,12 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                   aria-selected={focused}
                   tabIndex={editing ? -1 : 0}
                   title={editing ? undefined : chatLabel(session)}
+                  onPointerDown={(event) => {
+                    if (!editing) beginPointerDrag(event, "chat", chatKey, chatLabel(session), () => ({
+                      kind: "chat",
+                      chat: { project: project.path, agent: agentName, session: session.name, recordId: session.recordId, title: chatLabel(session) },
+                    }));
+                  }}
                   onClick={() => {
                     if (!editing) void openChat(project, agentName, session.name);
                   }}
@@ -2289,8 +2268,10 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                     showMenu(event, group ? { kind: "group", group, x: event.clientX, y: event.clientY } : { kind: "project", project, x: event.clientX, y: event.clientY });
                   }}
                   onPointerDown={(event) => {
-                    if (project.id === ALL_PROJECTS_ID || isGroupProject(project)) return;
-                    beginPointerDrag(event, "project", project.id, project.name || fileName(project.path));
+                    if (isGroupProject(project)) return;
+                    const all = project.id === ALL_PROJECTS_ID;
+                    beginPointerDrag(event, all ? "all" : "project", project.id, project.name || fileName(project.path),
+                      () => projectFolders(all ? projects : [project]));
                   }}
                   className={cn(
                     "group flex cursor-pointer items-center gap-1",
@@ -2606,7 +2587,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                         title="Group. This organizes projects in the list and is not a folder."
                         onPointerDown={(event) => {
                           if (editing) return;
-                          beginPointerDrag(event, "group", group.id, group.name);
+                          beginPointerDrag(event, "group", group.id, group.name, () => projectFolders(projects, group.projectIds));
                         }}
                         onClick={(event) => {
                           const target = event.target;

@@ -1569,7 +1569,7 @@ async fn skill_market_install_local(
 
 #[tauri::command]
 async fn task_run(app: tauri::AppHandle, project: String, name: String, restart_run_id: Option<u64>) -> Result<(), String> {
-    blocking(move || tasks::run_agent(&app, &project, &name, None, true, restart_run_id)).await
+    blocking(move || tasks::run_ui(&app, &project, &name, restart_run_id)).await
 }
 
 #[tauri::command]

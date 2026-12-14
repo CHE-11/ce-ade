@@ -70,7 +70,7 @@ export function PlanEditor({ tab, focused }: { tab: PlanEditorTab; focused: bool
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex items-center justify-between border-b border-zinc-800 px-3 py-1.5 text-xs text-zinc-400">
-        <span>{busy ? "Read-only while the agent is working" : "Temporary plan · Changes sync to chat"}</span>
+        <span>{busy ? "Read-only while the agent is working" : "Saved with this chat · Changes sync automatically"}</span>
         <button type="button" className="text-sky-400 hover:underline" onClick={() => useEditor.getState().openAgent(tab.agent, tab.session)}>
           Back to chat
         </button>

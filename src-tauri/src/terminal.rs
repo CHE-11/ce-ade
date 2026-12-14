@@ -17,6 +17,7 @@ const MAX_SESSIONS: usize = 32;
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 struct Session {
+    app: AppHandle,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
     child: Arc<Mutex<Box<dyn Child + Send + Sync>>>,
@@ -815,18 +816,29 @@ fn login_bash(shell: &str) -> bool {
     lower.contains("\\git\\") || lower.contains("\\msys") || lower.contains("\\cygwin")
 }
 
-fn shutdown(session: Session) {
+fn shutdown(session: &Session) -> bool {
     session.alive.store(false, Ordering::SeqCst);
     let mut child = session_lock(&session.child);
     if matches!(child.try_wait(), Ok(None)) {
         if let Some(pid) = child.process_id() {
+            // Unix PTYs own a process group. Give it a chance to clean up before SIGKILL.
+            // On Windows keep the shell alive until taskkill has enumerated descendants.
+            #[cfg(not(windows))]
+            {
+                let _ = std::process::Command::new("kill")
+                    .args(["-TERM", "--", &format!("-{pid}")]).status();
+                thread::sleep(std::time::Duration::from_millis(250));
+            }
             kill_tree(pid);
         }
         let _ = child.kill();
     }
-    drop(child);
-    drop(session.writer);
-    drop(session.master);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !matches!(child.try_wait(), Ok(Some(_))) {
+        if std::time::Instant::now() >= deadline { return false; }
+        thread::sleep(std::time::Duration::from_millis(25));
+    }
+    true
 }
 
 pub(crate) fn kill_tree(pid: u32) {
@@ -844,7 +856,7 @@ pub(crate) fn kill_tree(pid: u32) {
     #[cfg(not(windows))]
     {
         let _ = std::process::Command::new("kill")
-            .args(["-KILL", &format!("-{pid}")])
+            .args(["-KILL", "--", &format!("-{pid}")])
             .status();
     }
 }
@@ -859,18 +871,17 @@ fn report_exit(
     if reported.swap(true, Ordering::SeqCst) {
         return;
     }
+    // Only the thread that removed this session may announce its exit.
+    // During a forced shutdown the reader can observe EOF before taskkill returns.
+    let Some(session) = lock().remove(&id) else { return };
+    if code.is_none() && !shutdown(&session) {
+        lock().insert(id, session);
+        return;
+    }
     if let Some((owner, generation)) = task {
         crate::tasks::terminal_finished(app, &owner.project, &owner.name, *generation, code);
     }
     let _ = app.emit("terminal-exit", TerminalExit { id, code });
-    // Scrollback belongs to the view. Release the PTY even if the tab stays open.
-    // Drop handles outside the registry lock, since closing ConPTY can block.
-    let session = lock().remove(&id);
-    if let Some(session) = session {
-        if code.is_none() {
-            shutdown(session);
-        }
-    }
 }
 
 fn drain_task_lines(pending: &mut Vec<u8>, mut on_line: impl FnMut(&str)) {
@@ -1070,10 +1081,11 @@ fn exit_code(id: u64) -> Option<i32> {
 
 /// Opens a shell in `cwd`. `shell` is a program on PATH or a full path; empty uses the platform shell.
 #[derive(Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TaskOwner {
     pub project: String,
     pub name: String,
-    pub run_id: Option<u64>,
+    pub run_id: u64,
 }
 
 pub fn open_session(
@@ -1086,30 +1098,33 @@ pub fn open_session(
     env: &[McpPair],
     task: Option<TaskOwner>,
 ) -> Result<TerminalInfo, String> {
-    let cwd = normalize_directory(cwd)?;
-    if lock().len() >= MAX_SESSIONS {
-        return Err("Too many terminals are open. Close one first.".into());
-    }
-    let requested = shell.map(str::trim).filter(|value| !value.is_empty());
-    let (shell, prefix) = match requested {
-        Some(value) => resolve_shell(value)?,
-        None => (default_shell(), Vec::new()),
-    };
-    let mut command = shell_command(&cwd, &shell, &prefix, run)?;
-    for pair in env {
-        let name = pair.name.trim();
-        if name.is_empty() || name.contains(['=', '\0']) || pair.value.contains('\0') {
-            return Err(format!("The environment variable \"{name}\" is not valid."));
-        }
-        command.env(name, &pair.value);
-    }
+    // Claim the run before validation so all startup failures reach the same
+    // task and a delayed fallback cannot start another copy.
     let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
     let alive = Arc::new(AtomicBool::new(true));
     let task = if let Some(owner) = task {
-        let generation = crate::tasks::attach_terminal(&owner.project, &owner.name, id, owner.run_id)?;
+        let generation = owner.run_id;
+        crate::tasks::attach_terminal(&owner.project, &owner.name, id, generation)?;
         Some((owner, generation))
     } else { None };
     let opened = (|| {
+        let cwd = normalize_directory(cwd)?;
+        if lock().len() >= MAX_SESSIONS {
+            return Err("Too many terminals are open. Close one first.".into());
+        }
+        let requested = shell.map(str::trim).filter(|value| !value.is_empty());
+        let (shell, prefix) = match requested {
+            Some(value) => resolve_shell(value)?,
+            None => (default_shell(), Vec::new()),
+        };
+        let mut command = shell_command(&cwd, &shell, &prefix, run)?;
+        for pair in env {
+            let name = pair.name.trim();
+            if name.is_empty() || name.contains(['=', '\0']) || pair.value.contains('\0') {
+                return Err(format!("The environment variable \"{name}\" is not valid."));
+            }
+            command.env(name, &pair.value);
+        }
         let pair = native_pty_system().openpty(pty_size(rows, cols))
             .map_err(|error| format!("Could not open a terminal: {error}"))?;
         let reader = pair.master.try_clone_reader()
@@ -1118,9 +1133,9 @@ pub fn open_session(
             .map_err(|error| format!("Could not open a terminal: {error}"))?;
         let child = pair.slave.spawn_command(command)
             .map_err(|error| format!("Could not start {shell}: {error}"))?;
-        Ok::<_, String>((pair, reader, writer, child))
+        Ok::<_, String>((cwd, shell, pair, reader, writer, child))
     })();
-    let (pair, reader, writer, child) = match opened {
+    let (cwd, shell, pair, reader, writer, child) = match opened {
         Ok(opened) => opened,
         Err(error) => {
             if let Some((owner, generation)) = &task {
@@ -1138,6 +1153,7 @@ pub fn open_session(
     lock().insert(
         id,
         Session {
+            app: app.clone(),
             writer: Arc::new(Mutex::new(writer)),
             master: Arc::new(Mutex::new(pair.master)),
             child: Arc::new(Mutex::new(child)),
@@ -1145,7 +1161,7 @@ pub fn open_session(
         },
     );
     if let Some((owner, generation)) = &task {
-        if !crate::tasks::terminal_is_active(&owner.project, &owner.name, *generation) {
+        if !crate::tasks::terminal_started(&owner.project, &owner.name, *generation, id) {
             close_session(id);
         }
     }
@@ -1181,17 +1197,22 @@ pub fn resize_session(id: u64, rows: u16, cols: u16) -> Result<(), String> {
 }
 
 pub fn close_session(id: u64) {
-    crate::tasks::terminal_closed(id);
     let session = lock().remove(&id);
     if let Some(session) = session {
-        shutdown(session);
+        let app = session.app.clone();
+        if shutdown(&session) {
+            crate::tasks::terminal_closed(id);
+            let _ = app.emit("terminal-exit", TerminalExit { id, code: None });
+        } else {
+            lock().insert(id, session);
+        }
     }
 }
 
 pub fn close_all() {
     let drained: Vec<Session> = lock().drain().map(|(_, session)| session).collect();
     for session in drained {
-        shutdown(session);
+        shutdown(&session);
     }
 }
 

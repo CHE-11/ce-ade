@@ -1,3 +1,4 @@
+import { BrowserInspector } from "./BrowserInspector";
 import { useViewMetrics } from "../../lib/performance/resource-tracker";
 import { ArrowLeft, ArrowRight, Bug, Crosshair, ExternalLink, RotateCw, Send, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -75,6 +76,7 @@ export function BrowserTab({ tab, active }: Props) {
   const [focused, setFocused] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
+  const [inspector, setInspector] = useState<{ selector?: string; revision: number } | null>(null);
   const [picked, setPicked] = useState<BrowserElement | null>(null);
   const pickGen = useRef(0);
   const [history, setHistory] = useState<{ pages: string[]; index: number }>(() => ({ pages: tab.url ? [tab.url] : [], index: 0 }));
@@ -219,7 +221,10 @@ export function BrowserTab({ tab, active }: Props) {
       .then((result) => {
         if (pickGen.current !== gen) return;
         setPicking(false);
-        if (result?.selector) setPicked(result);
+        if (result?.selector) {
+          setPicked(result);
+          setInspector(current => current && { selector: result.selector, revision: gen });
+        }
       })
       .catch((caught) => {
         if (pickGen.current !== gen) return;
@@ -291,29 +296,6 @@ export function BrowserTab({ tab, active }: Props) {
         >
           <RotateCw id={`browser-reload-icon-${tab.key}`} size={14} />
         </button>
-        <button
-          id={`browser-devtools-${tab.key}`}
-          type="button"
-          title="Developer tools"
-          aria-label="Developer tools"
-          disabled={!tab.url}
-          onClick={() => void browserDevtools(label).catch((caught) => setProblem(messageOf(caught)))}
-          className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30"
-        >
-          <Bug id={`browser-devtools-icon-${tab.key}`} size={14} />
-        </button>
-        <button
-          id={`browser-select-${tab.key}`}
-          type="button"
-          title="Select an element to send to the agent"
-          aria-label="Select an element"
-          aria-pressed={picking}
-          disabled={!tab.url}
-          onClick={() => (picking ? stopPick() : startPick())}
-          className={picking ? "rounded bg-sky-900 p-1 text-sky-200" : "rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30"}
-        >
-          <Crosshair id={`browser-select-icon-${tab.key}`} size={14} />
-        </button>
         <input
           id={`browser-url-${tab.key}`}
           value={draft}
@@ -334,6 +316,30 @@ export function BrowserTab({ tab, active }: Props) {
           className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30"
         >
           <ExternalLink id={`browser-external-icon-${tab.key}`} size={14} />
+        </button>
+        <button
+          id={`browser-devtools-${tab.key}`}
+          type="button"
+          title="Developer tools"
+          aria-label="Developer tools"
+          disabled={!tab.url}
+          aria-pressed={Boolean(inspector)}
+          onClick={() => setInspector(current => current ? null : { revision: 0 })}
+          className="aria-pressed:bg-sky-900 aria-pressed:text-sky-200 rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30"
+        >
+          <Bug id={`browser-devtools-icon-${tab.key}`} size={14} />
+        </button>
+        <button
+          id={`browser-select-${tab.key}`}
+          type="button"
+          title="Select an element to send to the agent"
+          aria-label="Select an element"
+          aria-pressed={picking}
+          disabled={!tab.url}
+          onClick={() => (picking ? stopPick() : startPick())}
+          className={picking ? "rounded bg-sky-900 p-1 text-sky-200" : "rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30"}
+        >
+          <Crosshair id={`browser-select-icon-${tab.key}`} size={14} />
         </button>
       </form>
       {picking || picked ? (
@@ -379,6 +385,17 @@ export function BrowserTab({ tab, active }: Props) {
           </p>
         )}
       </div>
+      {tab.url && inspector && (
+        <BrowserInspector
+          key={JSON.stringify([tab.url, inspector.revision])}
+          label={label}
+          initialSelector={inspector.selector}
+          close={() => setInspector(null)}
+          float={() => void browserDevtools(label)
+            .then(() => setInspector(null))
+            .catch(caught => setProblem(messageOf(caught)))}
+        />
+      )}
     </div>
   );
 }

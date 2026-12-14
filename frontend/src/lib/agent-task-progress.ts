@@ -1,6 +1,6 @@
 import type { TaskProgress } from "../../../types/workbench";
 
-const states = new Set(["starting", "running", "ready", "completed", "failed", "cancelled", "unknown"]);
+const states = new Set(["starting", "running", "ready", "completed", "failed", "cancelled", "unknown", "stopped", "partial", "restarting", "stopping", "idle"]);
 
 export function taskProgressFrom(value: unknown, depth = 0): TaskProgress | null {
   if (depth > 5 || value == null) return null;

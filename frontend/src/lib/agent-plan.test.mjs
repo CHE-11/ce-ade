@@ -1,9 +1,51 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { planMarkdown } from "./agent-plan.ts";
+import { planDetails, planDirective, planMarkdown, planProgress, planReply } from "./agent-plan.ts";
 
 const message = (text) => ({ kind: "message", turnId: "current", text });
 const parse = (...texts) => planMarkdown(texts.map(message), "current");
+
+const update = (body, end = "/plan-update", mode = "agent") =>
+  planProgress([message(`Summary\n<!-- plan-update -->\n${body}\n<!-- ${end} -->`)], "current", mode);
+
+test("carries the latest checklist across modes without duplicating it", () => {
+  const markdown = "# Plan: Fix\n- [x] Edit\n- ~~Old step~~\n- [ ] Verify";
+  const progress = update(markdown);
+  assert.deepEqual(progress, { markdown, complete: false });
+  for (const mode of ["plan", "ask", "agent", "debug", "swarm"]) {
+    assert.equal(planDirective("rules", mode, progress.markdown).split(markdown).length, 2);
+    assert.equal(planDirective("rules", mode), "rules");
+  }
+});
+
+test("requires explicit completion with no outstanding work", () => {
+  assert.equal(update("Done", "plan-complete").complete, false);
+  assert.equal(update("- [x] Done").complete, false);
+  assert.equal(update("- [x] Done", "plan-complete").complete, true);
+  assert.equal(update("- [x] Done", "plan-complete", "ask").complete, false);
+  assert.equal(update("- [x] Done\n  1. [ ] Verify", "plan-complete").complete, false);
+  assert.equal(update(" ", "plan-complete"), undefined);
+  for (const text of ["Done", "<!-- plan-update -->\nPartial", "<!-- plan-complete -->"]) {
+    assert.equal(planProgress([message(text)], "current", "agent"), undefined);
+  }
+});
+
+test("tracks named plans and resumes from the first open step", () => {
+  const md = "# Plan: Task groups\n- [X] Read\n- ~~Dropped~~\n  2. [ ] Wire events\n- [ ] Verify";
+  assert.deepEqual(planDetails(md), { name: "Task groups", total: 3, done: 1, next: "Wire events" });
+  const build = planDirective("", "agent", md, true);
+  assert.match(build, /Implement the remaining checklist/);
+  assert.equal(build.split(md).length, 2);
+  assert.doesNotMatch(planDirective("", "ask", md), /Implement the remaining checklist/);
+});
+
+test("keeps the visible summary and preserves interrupted updates for recovery", () => {
+  const draft = "Added tests.\n<!-- plan-update -->\n# Plan: Tests\n- [x] Done";
+  assert.equal(planReply(draft, true), "Added tests.");
+  assert.equal(planReply(draft), draft);
+  assert.equal(planReply(draft + "\n<!-- plan-complete -->"), "Added tests.");
+  assert.equal(planReply(draft + "\n<!-- /plan-update -->"), "Added tests.");
+});
 
 test("keeps the complete plan across messages and skips progress", () => {
   assert.equal(parse("Reading files", "# Plan: Fix previews", "## Goal\nShow drafts"),

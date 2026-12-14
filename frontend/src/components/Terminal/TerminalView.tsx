@@ -29,7 +29,6 @@ import { openAppLink } from "../../lib/open-link";
 import { fileName, filePath, isAbsolutePath, projectKey, relativeTo } from "../../lib/paths";
 import { useEditor } from "../../lib/stores/editor";
 import { editorPathForFile, workspaceProjects } from "../../lib/stores/projects";
-import { promptRestart } from "../../lib/stores/tasks";
 import { closeTerminal, indexProject, indexStatus, openTerminal, quickOpen, resizeTerminal, statPath, writeTerminal } from "../../lib/workbench-client";
 import { useTerminals } from "../../lib/stores/terminals";
 import { observeResize } from "../../lib/observe-resize";
@@ -52,6 +51,7 @@ export function terminalTheme(): ITheme {
 
 const ANSI_PATTERN = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g;
 const FILE_REFERENCE = /(?<![\w@./\\-])(?:[A-Za-z]:[\\/]|\/)?(?:[\w@.-]+[\\/])*[\w@.-]+\.[A-Za-z0-9]{1,12}(?:(?::\d+(?::\d+)?)|(?:\(\d+(?:,\d+)?\)))?/g;
+const WEB_URL = /\bhttps?:\/\/[^\s<>"'`]+/gi;
 /** Output kept for matching a ready pattern that spans chunks. */
 const READY_WINDOW = 4096;
 
@@ -238,6 +238,7 @@ export const TerminalView = memo(function TerminalView({
 
   useEffect(() => {
     let disposed = false;
+    const history = useTerminals.getState().terminals.find(t => t.key === terminalKey && t.sessionKey === panelSessionKey)?.history;
     let attached = false;
     let windowsBuild: number | null = null;
     idRef.current = 0;
@@ -300,6 +301,10 @@ export const TerminalView = memo(function TerminalView({
     // After first display, preserve its parsed screen and selection across switches.
     const createView = () => {
       const metrics = currentTerminalMetrics();
+      const openWebLink = (event: MouseEvent, url: string) => {
+        const target = event.ctrlKey ? (event.shiftKey ? "default" : "internal") : undefined;
+        void openAppLink(url, target).catch((caught: unknown) => callbacks.current.onError(messageOf(caught)));
+      };
       const term = new Terminal({
         cursorBlink: visibleRef.current,
         fontFamily: "'Cascadia Mono', 'Cascadia Code', Consolas, 'SF Mono', Menlo, monospace",
@@ -308,11 +313,7 @@ export const TerminalView = memo(function TerminalView({
         scrollback: 10000,
         allowProposedApi: true,
         theme: terminalTheme(),
-        linkHandler: {
-          activate(_event, text) {
-            void openAppLink(text).catch((caught: unknown) => callbacks.current.onError(messageOf(caught)));
-          },
-        },
+        linkHandler: { activate: openWebLink },
       });
       const fit = new FitAddon();
       const search = new SearchAddon();
@@ -326,20 +327,39 @@ export const TerminalView = memo(function TerminalView({
       const screen = document.createElement("div");
       screen.className = "h-full w-full";
       let initialized = false;
-      const fileLinks = term.registerLinkProvider({
+      const textLinks = term.registerLinkProvider({
         provideLinks(bufferLineNumber, callback) {
-          const line = term.buffer.active.getLine(bufferLineNumber - 1)?.translateToString() ?? "";
+          const bufferLine = term.buffer.active.getLine(bufferLineNumber - 1);
+          if (!bufferLine) return callback(undefined);
+          const line = bufferLine.translateToString(true);
+          // Match indices count UTF-16 units, while xterm link ranges count screen cells.
+          const columns: { start: number; end: number }[] = [];
+          const cell = bufferLine.getCell(0);
+          for (let col = 0; cell && columns.length < line.length && bufferLine.getCell(col, cell); col += 1) {
+            const width = cell.getWidth();
+            if (!width) continue;
+            const chars = cell.getChars() || " ";
+            for (let index = 0; index < chars.length; index += 1) {
+              columns.push({ start: col + 1, end: col + width });
+            }
+          }
+          const rangeFor = (start: number, length: number) => ({
+            start: { x: columns[start]?.start ?? start + 1, y: bufferLineNumber },
+            end: { x: columns[start + length - 1]?.end ?? start + length, y: bufferLineNumber },
+          });
           const links: NonNullable<Parameters<typeof callback>[0]> = [];
+          for (const match of line.matchAll(WEB_URL)) {
+            const text = match[0];
+            if (!URL.canParse(text)) continue;
+            links.push({ range: rangeFor(match.index, text.length), text, activate: openWebLink });
+          }
           for (const match of line.matchAll(FILE_REFERENCE)) {
             const text = match[0];
             const start = match.index ?? 0;
             if (/https?:\/\/\S*$/i.test(line.slice(0, start))) continue;
             if (!terminalFileReference(text, cwd)) continue;
             links.push({
-              range: {
-                start: { x: start + 1, y: bufferLineNumber },
-                end: { x: start + text.length, y: bufferLineNumber },
-              },
+              range: rangeFor(start, text.length),
               text,
               activate() {
                 void openTerminalFileReference(text, cwd).catch((caught: unknown) => callbacks.current.onError(messageOf(caught)));
@@ -350,6 +370,7 @@ export const TerminalView = memo(function TerminalView({
         },
       });
       termRef.current = term;
+      if (history?.text) term.write(history.text + "\r\n──── Restart ────\r\n");
       searchRef.current = search;
       const setWindowsBuild = (buildNumber: number) => {
         term.options.windowsPty = { backend: "conpty", buildNumber };
@@ -482,7 +503,7 @@ export const TerminalView = memo(function TerminalView({
         };
       };
       const destroy = () => {
-        fileLinks.dispose();
+        textLinks.dispose();
         input.dispose();
         if (webglRef.current) {
           const addon = webglRef.current;
@@ -495,6 +516,18 @@ export const TerminalView = memo(function TerminalView({
         }
         searchResults.dispose();
         searchRef.current = null;
+        if (history) {
+          const buffer = term.buffer.normal;
+          const lines: string[] = [];
+          let size = 0;
+          for (let i = buffer.length - 1; i >= 0 && size < 256 * 1024; i--) {
+            const line = buffer.getLine(i)?.translateToString(true) ?? "";
+            if (!line && !lines.length) continue;
+            lines.push(line);
+            size += line.length + 2;
+          }
+          history.text = lines.reverse().join("\r\n");
+        }
         term.dispose();
         termRef.current = null;
       };
@@ -526,7 +559,8 @@ export const TerminalView = memo(function TerminalView({
         const size = attached ? view?.grid() : null;
         fitted = size ?? { rows: 24, cols: 100 };
         const tab = panelTab();
-        const task = tab?.task ? { project: tab.project, name: tab.task, runId: tab.taskRunId ?? null } : null;
+        if (tab?.task && tab.taskRunId == null) throw new Error(`Missing run ID for ${tab.task}`);
+        const task = tab?.task && tab.taskRunId != null ? { project: tab.project, name: tab.task, runId: tab.taskRunId } : null;
         return openTerminal(cwd, fitted.rows, fitted.cols, shell || null, command || null, env ?? null, task);
       })
       .then((info) => {
@@ -557,12 +591,6 @@ export const TerminalView = memo(function TerminalView({
       })
       .catch((caught) => {
         if (currentSession()) {
-          const tab = panelTab();
-          if (tab?.task && messageOf(caught) === "TASK_ALREADY_RUNNING") {
-            callbacks.current.onExit(terminalKey, null);
-            void promptRestart(tab.project, tab.task).catch((error) => callbacks.current.onError(messageOf(error)));
-            return;
-          }
           exitNote = `\x1b[31m${messageOf(caught)}\x1b[0m\r\n`;
           queueExit();
           callbacks.current.onError(messageOf(caught));

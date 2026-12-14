@@ -1,11 +1,11 @@
 import { buildLayout, layoutBlock, rowOffset, visibleRange, type TranscriptLayout } from "../../lib/transcript-layout";
 import { profiling, sample } from "../../lib/performance/profiler";
-import { Brain, ChevronDown, ChevronRight, CircleCheck, CircleDashed, Clock, Copy, Film, Loader2, MessageCircle, Pencil, RotateCcw, ShieldAlert, TriangleAlert, Undo2 } from "lucide-react";
+import { Brain, ChevronDown, ChevronRight, CircleCheck, CircleDashed, Clock, Film, Loader2, MessageCircle, RotateCcw, ShieldAlert, TriangleAlert } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction, type ReactNode } from "react";
 import {
   TRANSCRIPT_VIRTUAL_THRESHOLD,
   estimateTranscriptHeight,
-  findTranscriptMatches,
+  createTranscriptSearch,
   indexTranscript,
   groupTranscript,
   type TranscriptGroup,
@@ -16,9 +16,9 @@ import type { AcpPlanEntry, AgentAttachment } from "../../../../types/agents";
 import { contextMentionToken, mentionSpans } from "../../lib/agent-mentions";
 import { cn } from "../../lib/cn";
 import { completionNote } from "../../lib/agent-completion";
-import { messageOf } from "../../lib/tree";
 import { fileName } from "../../lib/paths";
-import { TURN_LABELS, useAgents, type SessionState, type TranscriptItem } from "../../lib/stores/agents";
+import { planDetails, planReply } from "../../lib/agent-plan";
+import { savedPlans, TURN_LABELS, useAgents, type SessionState, type TranscriptItem } from "../../lib/stores/agents";
 import { useEditor } from "../../lib/stores/editor";
 import { Button } from "../Button";
 import { AgentMarkdown } from "./AgentMarkdown";
@@ -213,7 +213,11 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
     if (profiling) sample("agent.index", start);
     return result;
   }, [items]);
-  useLayoutEffect(() => { previous.current = index; }, [index]);
+  const [search] = useState(createTranscriptSearch);
+  useLayoutEffect(() => {
+    search.commit(index, previous.current);
+    previous.current = index;
+  }, [index, search]);
   const rows = index.rows;
   const virtual = rows.length > TRANSCRIPT_VIRTUAL_THRESHOLD;
   const dirty = useRef(new Set<number>());
@@ -240,7 +244,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
     if (!root) return;
     return registerTranscriptFind(root, {
       virtualRows: true,
-      matchRows: (query, caseSensitive) => findTranscriptMatches(items, rows, query, caseSensitive),
+      matchRows: (query, caseSensitive) => search.match(index, query, caseSensitive),
       revealRow: (row) => {
         const scroller = scrollRef.current;
         if (!scroller) return;
@@ -257,21 +261,36 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
         if (node instanceof HTMLElement) node.scrollIntoView({ block: "nearest" });
       },
     });
-  }, [items, rows, expandedRuns, layout]);
+  }, [index, rows, expandedRuns, layout, search]);
 
   const renderItem = (item: TranscriptItem, index: number, showCompletionNote = true) => {
     const id = `agent-item-${item.id.replace(/[^\w-]/g, "_")}`;
     switch (item.kind) {
       case "user": {
+        if (item.planId && project) {
+          const planId = item.planId;
+          const active = session.plan?.turnId === planId;
+          const plan = active ? session.plan : savedPlans(project, session.agent, session.name).completed?.find(p => p.turnId === planId);
+          const name = plan ? planDetails(plan.markdown).name : item.text.replace(/^Build plan: /, "");
+          const blocked = !plan || (!active && Boolean(session.plan));
+          const busy = Boolean(session.running || session.queue.length);
+          const run = (build: boolean) => useAgents.getState().usePlan(session.key, planId, build);
+          return (
+            <div id={id} key={item.id} data-chat-user={item.id} className="ml-auto flex min-w-0 max-w-full items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs">
+              <span className="shrink-0 text-sky-400">{plan && !active ? "Completed" : "Plan"}</span>
+              <span className="truncate font-medium text-zinc-100" title={name}>{name}</span>
+              <Button id={id + "-edit"} size="xs" disabled={blocked || (!active && busy)} onClick={() => run(false)}>Edit</Button>
+              <Button id={id + "-build"} size="xs" variant="primary" disabled={blocked || busy || !plan?.markdown.trim()} onClick={() => run(true)}>Build</Button>
+            </div>
+          );
+        }
         const mentioned = new Set(mentionSpans(item.text).map((span) => span.token));
         const attached = item.context.filter((entry) => {
           const token = contextMentionToken(entry);
           return token == null || !mentioned.has(token);
         });
-        const rewind = (mode: "edit" | "keep") => void useAgents.getState().rewindChat(item.id, mode, { agent: session.agent, session: session.name });
-          const copyMessage = () => void navigator.clipboard.writeText(item.text).catch((caught: unknown) => useAgents.getState().showNotice(messageOf(caught)));
         return (
-          <div id={id} key={item.id} data-chat-user={item.id} className="group relative ml-auto flex w-fit min-w-0 max-w-[90%] flex-col items-end gap-1">
+          <div id={id} key={item.id} data-chat-user={item.id} className="ml-auto flex w-fit min-w-0 max-w-[90%] flex-col items-end gap-1">
             {item.media.length > 0 ? (
               <div id={`${id}-media`} className="flex flex-wrap justify-end gap-1">
                 {item.media.map((file, mediaIndex) => (
@@ -337,50 +356,13 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
             {item.text ? (
               <AgentMarkdown id={`${id}-text`} source={item.text} project={project} user />
             ) : null}
-            <div id={`${id}-actions`} className="pointer-events-none absolute top-full right-0 z-10 flex justify-end gap-1 pt-0.5 opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100">
-              <button
-                  id={`${id}-copy`}
-                  type="button"
-                  title="Copy message"
-                  aria-label="Copy message"
-                  onClick={copyMessage}
-                  className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
-                >
-                  <Copy id={`${id}-copy-icon`} size={11} />
-                  <span id={`${id}-copy-label`}>Copy</span>
-                </button>
-                <button
-                id={`${id}-edit`}
-                type="button"
-                title="Edit this message and continue from here"
-                aria-label="Edit this message"
-                disabled={Boolean(session.running)}
-                onClick={() => rewind("edit")}
-                className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-30"
-              >
-                <Pencil id={`${id}-edit-icon`} size={11} />
-                <span id={`${id}-edit-label`}>Edit</span>
-              </button>
-              <button
-                id={`${id}-revert`}
-                type="button"
-                title="Drop the reply and everything after this message"
-                aria-label="Revert to this message"
-                disabled={Boolean(session.running)}
-                onClick={() => rewind("keep")}
-                className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-30"
-              >
-                <Undo2 id={`${id}-revert-icon`} size={11} />
-                <span id={`${id}-revert-label`}>Revert</span>
-              </button>
-            </div>
           </div>
         );
       }
       case "message": {
         return (
           <div id={id} key={item.id} className="flex flex-col items-start gap-1.5">
-            <AgentMarkdown id={`${id}-body`} source={item.text} project={project} streaming={item.turnId === runningTurn} />
+            <AgentMarkdown id={`${id}-body`} source={planReply(item.text, item.turnId === runningTurn) || (item.turnId === runningTurn ? "Updating plan…" : "Plan update")} project={project} streaming={item.turnId === runningTurn} />
           </div>
         );
       }
@@ -504,10 +486,10 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
     if (row.kind === "activity") return [...base, ...row.items];
     if (row.kind === "item") {
       const item = row.item;
-      const deps = [...base, item, row.showCompletionNote];
+      const deps: unknown[] = [...base, item, row.showCompletionNote];
+      if (item.kind === "user" && item.planId) deps.push(session.plan, runningTurn, session.queue.length);
       if (item.kind === "message") deps.push(item.turnId === runningTurn);
       if (item.kind === "thought") deps.push(item.turnId === runningTurn && row.index === items.length - 1);
-      if (item.kind === "user") deps.push(Boolean(session.running));
       if (item.kind === "result") return [...deps, expandedLogs[item.id], onRetry];
       return deps;
     }

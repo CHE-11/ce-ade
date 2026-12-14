@@ -1,3 +1,4 @@
+import { CommandsPanel } from "../Agent/CommandsPanel";
 import { useMemo } from "react";
 import { TOOL_LABELS, type ToolId } from "../../lib/stores/layout";
 import { useAllProjectsActive, useProjects } from "../../lib/stores/projects";
@@ -82,6 +83,9 @@ export function ViewTab({ id, tool, project, projectName, workspace, ui, explore
       break;
     case "history":
       body = <AgentHistoryPanel project={root} active={active} />;
+      break;
+    case "commands":
+      body = <CommandsPanel visible={active} instance={id} />;
       break;
     case "chatstats":
       body = <ChatStatsPanel project={root} visible={active} instance={id} />;

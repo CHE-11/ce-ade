@@ -8,9 +8,9 @@ export function currentLinkTarget(): LinkTarget {
   return normalizeLinkTarget(useSettings.getState().linkTarget);
 }
 
-/** Opens an http(s) page with the Browser setting. */
-export async function openAppLink(url: string) {
-  if (currentLinkTarget() === "default") {
+/** Opens an http(s) page, using the Browser setting unless a target is supplied. */
+export async function openAppLink(url: string, target = currentLinkTarget()) {
+  if (target === "default") {
     await browserOpenExternal(url);
     return;
   }

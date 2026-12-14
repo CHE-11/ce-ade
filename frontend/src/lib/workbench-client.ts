@@ -198,7 +198,7 @@ export function listTerminalShells() {
   return shellPending;
 }
 
-export function openTerminal(cwd: string, rows: number, cols: number, shell: string | null = null, command: string | null = null, env: TaskEnvVar[] | null = null, task: { project: string; name: string; runId?: number | null } | null = null) {
+export function openTerminal(cwd: string, rows: number, cols: number, shell: string | null = null, command: string | null = null, env: TaskEnvVar[] | null = null, task: { project: string; name: string; runId: number } | null = null) {
   return invoke<TerminalInfo>("terminal_open", { cwd, rows: terminalCells(rows, 24), cols: terminalCells(cols, 100), shell, command, env: env?.length ? env : null, task });
 }
 

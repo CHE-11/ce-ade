@@ -33,8 +33,10 @@ export async function attachmentsForChatSend(text: string, project: string, exis
     if (/^skill:/i.test(token)) continue;
     const chat = parseChatMention(token);
     if (chat) {
-      useAgents.getState().prepareSession(chat.agent, chat.session);
-      const items = useAgents.getState().states[sessionKey(chat.agent, chat.session)]?.items ?? [];
+      const agents = useAgents.getState();
+      if (agents.project === project) await agents.prepareSession(chat.agent, chat.session);
+      const current = useAgents.getState();
+      const items = current.project === project ? current.states[sessionKey(chat.agent, chat.session)]?.items ?? [] : [];
       add({ path: token, folder: false, selection: formatChatTranscript(items) || `${chat.agent} · ${chat.session}` });
       continue;
     }

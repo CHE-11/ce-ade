@@ -186,8 +186,8 @@ export interface ProjectTask {
   group: string;
   isDefault: boolean;
   detail: string;
-  /** Hidden from the Tasks panel. It can still run as a dependency. */
-  hide: boolean;
+  /** Shown in the Tasks panel unless explicitly disabled. */
+  showInPanel: boolean;
   /** Absolute working directory. */
   cwd: string;
   env: TaskEnvVar[];
@@ -208,7 +208,14 @@ export interface ProjectMcp {
   enabled: boolean;
 }
 
+export type TaskPhase = "idle" | "starting" | "running" | "ready" | "stopping" | "restarting" | "completed" | "failed" | "stopped" | "partial";
+
 export interface TaskRun {
+  state: TaskPhase;
+  terminalId: number | null;
+  runId: number;
+  ready: boolean;
+  stopped: boolean;
   name: string;
   running: boolean;
   exitCode: number | null;
@@ -327,16 +334,12 @@ export interface TaskOutputEvent {
 export interface TaskProgress {
   name: string;
   runId: number | null;
-  state: "starting" | "running" | "ready" | "completed" | "failed" | "cancelled" | "unknown";
+  state: TaskPhase | "cancelled" | "unknown";
   exitCode: number | null;
   error: string | null;
   log: string[];
 }
 
-export interface TaskStatusEvent {
+export interface TaskStatusEvent extends TaskRun {
   project: string;
-  name: string;
-  running: boolean;
-  exitCode: number | null;
-  error: string | null;
 }

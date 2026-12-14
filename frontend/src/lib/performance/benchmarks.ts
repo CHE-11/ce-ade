@@ -41,7 +41,11 @@ export function summarize(samples: readonly Timing[], hz: number) {
   const groups = new Map<string, number[]>();
   let missedFrames = 0;
   let longTasks = 0;
-  for (const { kind, ms } of samples) {
+  let first = Infinity;
+  let last = -Infinity;
+  for (const { kind, at, ms } of samples) {
+    first = Math.min(first, at);
+    last = Math.max(last, at + ms);
     const values = groups.get(kind) ?? [];
     values.push(ms);
     groups.set(kind, values);
@@ -51,7 +55,7 @@ export function summarize(samples: readonly Timing[], hz: number) {
   const timings = Object.fromEntries(Array.from(groups, ([kind, values]) => {
     values.sort((a, b) => a - b);
     const percentile = (p: number) => values[Math.ceil(values.length * p) - 1];
-    return [kind, { count: values.length, p95: percentile(.95), p99: percentile(.99), max: percentile(1) }];
+    return [kind, { count: values.length, p50: percentile(.5), p95: percentile(.95), p99: percentile(.99), max: percentile(1) }];
   }));
-  return { hz, missedFrames, longTasks, timings };
+  return { hz, spanMs: samples.length ? last - first : 0, missedFrames, longTasks, timings };
 }

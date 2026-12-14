@@ -1,6 +1,7 @@
 import { ChevronDown, ChevronRight, FileText, Play, X } from "lucide-react";
 import { useState } from "react";
 import { useAgents, type SessionState } from "../../lib/stores/agents";
+import { planDetails } from "../../lib/agent-plan";
 import { AgentMarkdown } from "./AgentMarkdown";
 
 type Props = {
@@ -21,17 +22,15 @@ const action = "rounded px-2 py-1 text-zinc-300 hover:bg-zinc-700 disabled:opaci
 export function AgentPlan({ id, project, markdown, busy, building, disabled, filename, onEdit, onDiscard, onBuild }: Props) {
   const [open, setOpen] = useState(true);
   const [discard, setDiscard] = useState<Pick<SessionState, "key" | "plan">[] | null>(null);
-  if (building) {
-    return <div id={id} role="status" className="mb-2 px-2 py-1.5 text-xs text-zinc-300">Building plan</div>;
-  }
+  const { name, done, total, next } = planDetails(markdown);
   const Chevron = open ? ChevronDown : ChevronRight;
   return (
     <section id={id} className="mb-2 min-w-0 overflow-hidden rounded-lg border border-zinc-700 bg-zinc-900 text-xs">
       <div className="flex flex-wrap items-center gap-1 p-1.5">
         <button id={`${id}-toggle`} type="button" aria-expanded={open} onClick={() => setOpen(!open)}
-          title="Temporary Markdown draft in this chat" className="flex min-w-0 flex-1 items-center gap-1.5 text-zinc-200">
+          title="Expand or collapse the current plan" className="flex min-w-0 flex-1 items-center gap-1.5 text-zinc-200">
           <Chevron size={13} /><FileText size={14} className="text-yellow-400" />
-          <span className="truncate" title={filename}>{filename}</span>
+          <span className="truncate" title={name + " · " + filename}>{name}</span>
         </button>
         {discard ? (
           <>
@@ -54,7 +53,7 @@ export function AgentPlan({ id, project, markdown, busy, building, disabled, fil
               title="Send this draft in Agent mode using your configured permissions"
               className="flex items-center gap-1 rounded bg-sky-600 px-2 py-1 font-medium text-white hover:bg-sky-500 disabled:opacity-40"
               onClick={onBuild}>
-              <Play size={12} /> Build
+              <Play size={12} /> {building ? "Building…" : done && next ? "Resume" : "Build"}
             </button>
             <button type="button" className={action} aria-label="Discard plan" title="Discard plan or clean up idle drafts" disabled={busy}
               onClick={() => setDiscard(Object.values(useAgents.getState().states)
@@ -63,6 +62,13 @@ export function AgentPlan({ id, project, markdown, busy, building, disabled, fil
           </>
         )}
       </div>
+      {total > 0 && (
+        <div className="flex items-center gap-2 px-3 pb-2 text-[11px] text-zinc-400" role="status">
+          <progress aria-label="Plan steps completed" className="h-1.5 w-16 shrink-0 accent-sky-400" value={done} max={total} />
+          <span className="shrink-0 tabular-nums">{done}/{total}</span>
+          <span className="truncate" title={next}>{next ? "Next · " + next : "Awaiting final verification"}</span>
+        </div>
+      )}
       {open && (
         <div className="max-h-[32vh] overflow-auto border-t border-zinc-700 p-3">
           <AgentMarkdown id={`${id}-preview`} source={markdown} project={project} />

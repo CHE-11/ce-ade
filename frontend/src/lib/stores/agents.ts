@@ -1,3 +1,5 @@
+import { commandKey, isCommand, mergeCommandDetails, type CommandOwner } from "../agent-commands";
+import { useCommands } from "./commands";
 import { reuseStreamSummary } from "../agent/session-summary";
 import { streamScheduler } from "../agent/stream-scheduler";
 import { profiling, sample } from "../performance/profiler";
@@ -41,10 +43,12 @@ import {
 } from "../agent-client";
 import { agentEnabled, defaultThinking, isThinkingLevel } from "../agent-models";
 import { slashEffects } from "../agent-slash";
-import { planMarkdown } from "../agent-plan";
+import { planDetails, planDirective, planMarkdown, planProgress } from "../agent-plan";
 import { useEditor } from "./editor";
 import { workModeOf, type WorkModeId } from "../agent-work-modes";
 import { invokedSkillsPrompt, skillsCatalog, skillsCatalogPrompt, skillsForPrompt } from "./skills";
+import { formatChatTranscript } from "../agent-mentions";
+import { copyForTextBatch } from "../agent-transcript-rows";
 import { newId, projectKey, relativeTo, sameProject } from "../paths";
 import { alertAgentApproval, alertAgentTurn } from "../agent-alerts";
 import { activityKey, outcomeOf, type AgentActivity, type TurnRecord } from "../agent-activity";
@@ -66,6 +70,8 @@ export type ToolItem = {
   toolKind: string;
   status: string;
   locations: AcpToolLocation[];
+  /** Edit targets retained when a tool update replaces its input. */
+  editPaths?: string[];
   content: AcpToolContent[];
   rawInput: unknown;
   rawOutput: unknown;
@@ -79,7 +85,7 @@ export type AgentPermissionRequest = {
 };
 
 export type TranscriptItem =
-  | { kind: "user"; id: string; turnId: string; text: string; context: AgentContext[]; media: AgentAttachment[]; at: number }
+  | { kind: "user"; planId?: string; id: string; turnId: string; text: string; context: AgentContext[]; media: AgentAttachment[]; at: number }
   | { kind: "message"; id: string; turnId: string; text: string }
   | { kind: "thought"; id: string; turnId: string; text: string }
   | ToolItem
@@ -109,6 +115,7 @@ export type SessionState = {
   queue: Queued[];
   historyLoaded: boolean;
   error: string | null;
+  rewind?: { notice: string | null };
   mode: string | null;
   /** Thinking level picked in the composer for this chat. `null` uses the model's saved default. */
   thinking: ThinkingMode | null;
@@ -149,7 +156,7 @@ type AgentStore = {
   refreshSessions: () => Promise<void>;
   select: (agent: string, name: string, recordId?: string) => void;
   /** Loads a session's transcript without changing the chat the dock is showing. */
-  prepareSession: (agent: string, name: string) => void;
+  prepareSession: (agent: string, name: string) => Promise<void>;
   /** Allocates a chat immediately. The acpx session is created in the background. */
   createSession: (agent: string, name?: string) => string | null;
   closeSession: (agent: string, name: string) => Promise<void>;
@@ -164,7 +171,9 @@ type AgentStore = {
   rewindChat: (itemId: string, mode: "edit" | "keep", target?: { agent: string; session: string }) => Promise<void>;
   /** A message moved into the composer by `rewindChat`. */
   composerDraft: { key: string; text: string; nonce: number } | null;
+  clearRewind: (key: string) => void;
   send: (text: string, options?: { policyOverride?: string | null; context?: AgentContext[]; media?: AgentAttachment[]; agent?: string; session?: string; workMode?: WorkModeId; buildPlan?: boolean }) => void;
+  usePlan: (key: string, id: string, build: boolean) => void;
   editPlan: (key: string, markdown: string | null) => void;
   setWorkMode: (mode: WorkModeId, target?: { agent: string; session: string }) => void;
   cancel: (target?: { agent: string; session: string }) => Promise<void>;
@@ -205,8 +214,24 @@ export function sessionKey(agent: string, name: string) {
   return `${agent}:${name}`;
 }
 
-function emptySession(agent: string, name: string, workMode: WorkModeId, model: string, thinking: ThinkingMode | null, changed: Record<string, number>): SessionState {
-  return { key: sessionKey(agent, name), agent, name, recordId: null, items: [], running: null, queue: [], historyLoaded: false, error: null, mode: null, thinking, model, changed, workMode };
+type ChatPlan = NonNullable<SessionState["plan"]>;
+
+function planKey(project: string, agent: string, name: string) {
+  return "agent-plan:" + workModeKey(project, agent, name);
+}
+
+export function savedPlans(project: string, agent: string, name: string) {
+  return readState<{ active?: ChatPlan; completed?: ChatPlan[] } | null>(planKey(project, agent, name), null) ?? {};
+}
+
+function savePlan(project: string, agent: string, name: string, active?: ChatPlan, finished?: ChatPlan) {
+  const previous = savedPlans(project, agent, name).completed ?? [];
+  const completed = finished ? [finished, ...previous.filter(p => p.turnId !== finished.turnId)].slice(0, 10) : previous;
+  writeState(planKey(project, agent, name), { active, completed });
+}
+
+function emptySession(project: string | null, agent: string, name: string, workMode: WorkModeId, model: string, thinking: ThinkingMode | null, changed: Record<string, number>): SessionState {
+  return { key: sessionKey(agent, name), agent, name, plan: project ? savedPlans(project, agent, name).active : undefined, recordId: null, items: [], running: null, queue: [], historyLoaded: false, error: null, mode: null, thinking, model, changed, workMode };
 }
 
 function textOf(content: AcpContent | undefined) {
@@ -222,7 +247,7 @@ function turnIdFor(states: Record<string, SessionState>, turnId: string) {
 }
 
 /** Folds one ACP update into a transcript. Consecutive chunks of the same kind join into one item. */
-function applyUpdate(items: TranscriptItem[], turnId: string, event: AgentEvent, owned: WeakSet<TranscriptItem[]>): TranscriptItem[] {
+function applyUpdate(items: TranscriptItem[], turnId: string, event: AgentEvent, owned: WeakSet<TranscriptItem[]>, owner?: CommandOwner): TranscriptItem[] {
   if (event.message.method === "session/request_permission") {
     const call = (event.message.params?.toolCall ?? {}) as { toolCallId?: string; title?: string; kind?: string };
     const title = call.title ?? items.find((item): item is ToolItem => item.kind === "tool" && item.turnId === turnId && item.id === call.toolCallId)?.title ?? "A tool";
@@ -238,7 +263,7 @@ function applyUpdate(items: TranscriptItem[], turnId: string, event: AgentEvent,
     const last = items[items.length - 1];
     // Copy at most once per session per batch. Earlier store snapshots
     // and completed rows retain their identities and contents.
-    const next = owned.has(items) ? items : items.slice();
+    const next = owned.has(items) ? items : copyForTextBatch(items);
     owned.add(next);
     if (last && last.kind === itemKind && last.turnId === turnId) {
       next[next.length - 1] = { ...last, text: last.text + text };
@@ -250,7 +275,11 @@ function applyUpdate(items: TranscriptItem[], turnId: string, event: AgentEvent,
   if (kind === "tool_call" || kind === "tool_call_update") {
     const tool = update as Extract<typeof update, { toolCallId: string }>;
     const index = items.findIndex((item) => item.kind === "tool" && item.turnId === turnId && item.id === tool.toolCallId);
-    const previous = index >= 0 ? (items[index] as ToolItem) : null;
+    const key = owner && commandKey(owner, turnId, tool.toolCallId);
+    const commands = useCommands.getState();
+    // A long-running command can outlive its original transcript row.
+    const tracked = key ? commands.running[key] ?? (commands.selected?.key === key ? commands.selected : null) : null;
+    const previous = index >= 0 ? (items[index] as ToolItem) : tracked?.tool;
     const next: ToolItem = {
       kind: "tool",
       id: tool.toolCallId,
@@ -263,7 +292,10 @@ function applyUpdate(items: TranscriptItem[], turnId: string, event: AgentEvent,
       rawInput: tool.rawInput ?? previous?.rawInput,
       rawOutput: tool.rawOutput ?? previous?.rawOutput,
     };
-    mergeToolEdits(previous, next);
+    mergeToolEdits(previous ?? null, next);
+    if (owner && key && (tracked || isCommand(next))) {
+      commands.update(key, owner, tracked ? mergeCommandDetails(tracked.tool, next) : next);
+    }
     if (index >= 0) {
       const copy = [...items];
       copy[index] = next;
@@ -309,9 +341,10 @@ function historyItems(raw: unknown): TranscriptItem[] {
     const id = typeof record.id === "string" && record.id ? record.id : newId(kind || "history");
     const text = typeof record.text === "string" ? record.text : typeof record.textPreview === "string" ? record.textPreview : "";
     if (kind === "user" || (!kind && String(record.role ?? "").toLowerCase() === "user")) {
-      const shown = text.trim();
+      const build = text.trim().match(/^Build plan: (.+)\r?\n<!-- ce-ade-build:([\w-]+) -->$/);
+      const shown = build ? "Build plan: " + build[1] : text.trim();
       if (!shown) continue;
-      items.push({ kind: "user", id, turnId: "history", text: shown, context: [], media: [], at: 0 });
+      items.push({ kind: "user", id, planId: build?.[2], turnId: "history", text: shown, context: [], media: [], at: 0 });
       continue;
     }
     if (kind === "thought") {
@@ -355,7 +388,8 @@ export function composePrompt(text: string, context: AgentContext[], directive =
             }
             if (item.chat) {
               const title = item.chat.title.trim() || item.chat.session;
-              return `Chat ${title} (${item.chat.agent})\n\`\`\`\n${item.text ?? title}\n\`\`\``;
+              const source = [item.chat.agent, item.chat.project].filter(Boolean).join(" · ");
+              return `Chat ${title} (${source})\n\`\`\`\n${item.text ?? title}\n\`\`\``;
             }
             const range = item.startLine ? `:${item.startLine}${item.endLine && item.endLine !== item.startLine ? `-${item.endLine}` : ""}` : "";
             const path = item.folder ? `${item.path.replace(/\/+$/, "")}/` : item.path;
@@ -433,7 +467,7 @@ export const useAgents = create<AgentStore>((set, get) => {
     const state = get();
     return state.project && sameProject(state.project, project) ? state.states : backgroundRunning.get(projectKey(project));
   };
-  const turnOwners = new Map<string, { project: string; agent: string; session: string }>();
+  const turnOwners = new Map<string, CommandOwner>();
   const restoredHistory = new Set<string>();
   let projectGeneration = 0;
   const patchSession = (key: string, patch: (state: SessionState) => Partial<SessionState>) => {
@@ -464,19 +498,31 @@ export const useAgents = create<AgentStore>((set, get) => {
     const project = get().project;
     if (!get().states[key]) {
       const options = project ? savedChatOptions(project, agent, name) : { model: "", thinking: null, changed: {} };
-      const states = { ...get().states, [key]: emptySession(agent, name, project ? savedWorkMode(project, agent, name) : "agent", options.model, options.thinking, options.changed) };
+      const states = { ...get().states, [key]: emptySession(project, agent, name, project ? savedWorkMode(project, agent, name) : "agent", options.model, options.thinking, options.changed) };
       if (project) saveChatOptions(project, states[key]);
       set({ states, changed: combinedChanged(states) });
     }
     return key;
   };
 
-  const loadHistory = async (agent: string, name: string) => {
+  // historyLoaded is also set during a read. A send following a mention
+  // selection must be able to join that read until the items are installed.
+  const pendingHistory = new Map<string, Promise<void>>();
+  const loadHistory = (agent: string, name: string): Promise<void> => {
     const project = get().project;
     const key = ensureState(agent, name);
-    if (!project || get().states[key]?.historyLoaded) return;
     const generation = projectGeneration;
     const recordId = get().states[key].recordId;
+    const id = JSON.stringify([generation, key, recordId]);
+    const pending = pendingHistory.get(id);
+    if (pending) return pending;
+    if (!project || get().states[key].historyLoaded) return Promise.resolve();
+    const request = readHistory(project, agent, name, key, generation, recordId).finally(() => pendingHistory.delete(id));
+    pendingHistory.set(id, request);
+    return request;
+  };
+
+  const readHistory = async (project: string, agent: string, name: string, key: string, generation: number, recordId: SessionState["recordId"]) => {
     const restoredCount = restoredHistory.has(key) ? get().states[key].items.length : 0;
     patchSession(key, () => ({ historyLoaded: true }));
     try {
@@ -598,7 +644,7 @@ export const useAgents = create<AgentStore>((set, get) => {
       queue: rest,
       error: null,
       running: { turnId: next.turnId, startedAt, prompt: next.text, context: next.context, cancelling: false, buildPlan: next.buildPlan },
-      items: [...current.items, { kind: "user" as const, id: newId("user"), turnId: next.turnId, text: next.text, context: next.context, media: next.media, at: startedAt }].slice(-ITEM_LIMIT),
+      items: [...current.items, { kind: "user" as const, planId: next.buildPlan ? current.plan?.turnId : undefined, id: newId("user"), turnId: next.turnId, text: next.text, context: next.context, media: next.media, at: startedAt }].slice(-ITEM_LIMIT),
     }));
     remember(project, agentName, sessionName, { kind: "running", label: "Running", detail: null }, true);
     const turnModel = state.model.trim() || null;
@@ -614,8 +660,23 @@ export const useAgents = create<AgentStore>((set, get) => {
     });
     void (async () => {
       const kept: AgentContext[] = [];
+      let resolvedChat = false;
       let dropped: string | null = null;
       for (const item of next.context) {
+        if (item.chat && item.text == null) {
+          const { agent, session, project: source, recordId } = item.chat;
+          let items: TranscriptItem[];
+          if (source) {
+            items = historyItems(await agentSessionHistory(source, agent, session, 40, recordId || null));
+          } else {
+            if (get().project === project) await loadHistory(agent, session);
+            items = sessionsFor(project)?.[sessionKey(agent, session)]?.items ?? [];
+          }
+          const text = formatChatTranscript(items);
+          if (text) resolvedChat = true;
+          kept.push(text ? { ...item, text } : item);
+          continue;
+        }
         if (item.page || item.chat) {
           kept.push(item);
           continue;
@@ -633,7 +694,7 @@ export const useAgents = create<AgentStore>((set, get) => {
         else keptMedia.push(item);
       }
       if (dropped && get().project === project) set({ notice: dropped });
-      if (kept.length !== next.context.length || keptMedia.length !== next.media.length) {
+      if (resolvedChat || kept.length !== next.context.length || keptMedia.length !== next.media.length) {
         patchOwnedSession(project, key, (current) => {
           const running = current.running;
           return {
@@ -648,9 +709,11 @@ export const useAgents = create<AgentStore>((set, get) => {
       const invoked = new Set(slash.skills.map((skill) => skill.id));
       const standing = skillsForPrompt().filter((skill) => !invoked.has(skill.id));
       const skills = [skillsCatalogPrompt(standing), await invokedSkillsPrompt(project, slash.skills)].filter(Boolean).join("\n\n");
-      const draft = modeForTurn.id === "plan" ? state.plan?.markdown : undefined;
-      const directive = draft ? `${modeForTurn.directive}\n\nCurrent editable draft for reference:\n${draft}` : modeForTurn.directive;
-      const prompt = composePrompt(next.text, kept, directive, skills);
+      const directive = planDirective(modeForTurn.directive, modeForTurn.id, state.plan?.markdown, next.buildPlan);
+      const instruction = state.plan || modeForTurn.id === "plan"
+        ? "<!-- ce-ade-plan -->\n" + directive + "\n<!-- /ce-ade-plan -->" : directive;
+      const body = next.buildPlan && state.plan ? next.text + "\n<!-- ce-ade-build:" + state.plan.turnId + " -->" : next.text;
+      const prompt = composePrompt(body, kept, instruction, skills);
       useChatStats.getState().noteInputs(next.turnId, kept, keptMedia, [...standing, ...slash.skills].map((skill) => skill.name));
       const creating = pendingSession.get(activityKey(project, agentName, sessionName));
       if (creating) await creating;
@@ -662,7 +725,11 @@ export const useAgents = create<AgentStore>((set, get) => {
         }, next, startedAt);
         return;
       }
-      turnOwners.set(next.turnId, { project, agent: agentName, session: sessionName });
+      const current = get();
+      const chat = current.project === project ? current : projectSnapshots.get(projectKey(project));
+      const title = chat && ("active" in chat ? chat.active.agent : chat.agent) === agentName
+        ? chat.sessions.find(item => item.name === sessionName)?.title : null;
+      turnOwners.set(next.turnId, { project, agent: agentName, session: sessionName, title });
       const result = await sendAgentPrompt({
         turnId: next.turnId,
         project,
@@ -690,16 +757,28 @@ export const useAgents = create<AgentStore>((set, get) => {
   const finish = (project: string, agent: string, session: string, key: string, result: TurnResult, turn: Queued, startedAt: number) => {
     // Final tool updates and text can still be waiting for the next frame.
     flushAgentEvents?.(result.turnId);
-    const planUpdate = (state: SessionState) => {
-      if (result.status !== "done") return {};
-      if (turn.buildPlan) return { plan: undefined };
-      if (turn.workMode !== "plan") return {};
-      const markdown = planMarkdown(state.items, result.turnId);
-      return markdown ? { plan: { turnId: result.turnId, markdown } } : {};
-    };
+    useCommands.getState().finishTurn(result.turnId);
     turnOwners.delete(result.turnId);
-    if (sessionsFor(project)?.[key]?.running?.turnId !== result.turnId) return;
-    if (turn.buildPlan && result.status === "done") closePlanTab(project, key);
+    const turnSession = sessionsFor(project)?.[key];
+    if (turnSession?.running?.turnId !== result.turnId) return;
+    const planUpdate: Pick<SessionState, "plan"> = {};
+    let finished: ChatPlan | undefined;
+    if (result.status === "done") {
+      if (turn.workMode === "plan") {
+        const markdown = planMarkdown(turnSession.items, result.turnId);
+        if (markdown) planUpdate.plan = { turnId: turnSession.plan?.turnId ?? result.turnId, markdown };
+      } else if (turnSession.plan) {
+        const progress = planProgress(turnSession.items, result.turnId, turn.workMode);
+        if (progress?.complete) {
+          finished = { ...turnSession.plan, markdown: progress.markdown };
+          planUpdate.plan = undefined;
+          closePlanTab(project, key);
+        } else if (progress) {
+          planUpdate.plan = { ...turnSession.plan, markdown: progress.markdown };
+        }
+      }
+    }
+    if ("plan" in planUpdate) savePlan(project, agent, session, planUpdate.plan, finished);
     set((state) => {
       const pendingPermissions = { ...state.pendingPermissions };
       delete pendingPermissions[result.turnId];
@@ -737,7 +816,7 @@ export const useAgents = create<AgentStore>((set, get) => {
       if (bgMap && bgSession) {
         bgMap[key] = {
           ...bgSession,
-          ...planUpdate(bgSession),
+          ...planUpdate,
           running: bgSession.running?.turnId === result.turnId ? null : bgSession.running,
           recordId: result.recordId ?? bgSession.recordId,
           items: [
@@ -751,7 +830,7 @@ export const useAgents = create<AgentStore>((set, get) => {
       return;
     }
     patchSession(key, (state) => ({
-      ...planUpdate(state),
+      ...planUpdate,
       running: state.running?.turnId === result.turnId ? null : state.running,
       recordId: result.recordId ?? state.recordId,
       items: [
@@ -786,6 +865,7 @@ export const useAgents = create<AgentStore>((set, get) => {
     for (const name of names) {
       const turnId = sessionsFor(project)?.[sessionKey(agent, name)]?.running?.turnId;
       if (turnId) {
+        useCommands.getState().finishTurn(turnId);
         turnOwners.delete(turnId);
         delete pendingPermissions[turnId];
       }
@@ -794,6 +874,7 @@ export const useAgents = create<AgentStore>((set, get) => {
       pendingSummaries.delete(id);
       summaryRecords.delete(id);
       summaryWanted.delete(id);
+      writeState(planKey(project, agent, name), null);
       writeState(workModeKey(project, agent, name), null);
       writeState(chatOptionsKey(project, agent, name), null);
     }
@@ -879,7 +960,7 @@ export const useAgents = create<AgentStore>((set, get) => {
       const activeKey = sessionKey(active.agent, active.name);
       if (!states[activeKey]) {
         const options = savedChatOptions(project, active.agent, active.name);
-        states[activeKey] = emptySession(active.agent, active.name, savedWorkMode(project, active.agent, active.name), options.model, options.thinking, options.changed);
+        states[activeKey] = emptySession(project, active.agent, active.name, savedWorkMode(project, active.agent, active.name), options.model, options.thinking, options.changed);
         saveChatOptions(project, states[activeKey]);
       }
       set({
@@ -952,7 +1033,7 @@ export const useAgents = create<AgentStore>((set, get) => {
         set({ active: { agent, name }, activity });
       } else {
         const options = project ? savedChatOptions(project, agent, name) : { model: "", thinking: null, changed: {} };
-        const session = emptySession(agent, name, project ? savedWorkMode(project, agent, name) : "agent", options.model, options.thinking, options.changed);
+        const session = emptySession(project, agent, name, project ? savedWorkMode(project, agent, name) : "agent", options.model, options.thinking, options.changed);
         if (project) saveChatOptions(project, session);
         const states = { ...current.states, [sKey]: session };
         set({ active: { agent, name }, activity, states, changed: combinedChanged(states) });
@@ -962,16 +1043,12 @@ export const useAgents = create<AgentStore>((set, get) => {
       void loadHistory(agent, name);
 
     },
-    prepareSession: (agent, name) => {
-      ensureState(agent, name);
-      void loadHistory(agent, name);
-
-    },
+    prepareSession: loadHistory,
     createSession: (agent, name) => {
       const project = get().project;
       if (!project) return null;
       const requested = name?.trim() ?? "";
-      const sessionName = requested || `chat-${new Date().toISOString().slice(5, 16).replace(/[-:T]/g, "")}`;
+      const sessionName = requested || newId("chat");
       const key = ensureState(agent, sessionName);
       if (!requested) patchSession(key, () => ({ historyLoaded: true }));
       get().select(agent, sessionName);
@@ -1018,6 +1095,10 @@ export const useAgents = create<AgentStore>((set, get) => {
         set({ sessions: get().sessions.map((item) => (item.name === name ? { ...item, title: next || null } : item)) });
       }
     },
+    clearRewind: (key) => {
+      if (get().composerDraft?.key === key) set({ composerDraft: null });
+      if (get().states[key]?.rewind) patchSession(key, () => ({ rewind: undefined }));
+    },
     rewindChat: async (itemId, mode, target) => {
       const project = get().project;
       const agent = target?.agent ?? get().active.agent;
@@ -1026,7 +1107,7 @@ export const useAgents = create<AgentStore>((set, get) => {
       const state = get().states[key];
       if (!state) return;
       if (state.running) {
-        get().showNotice("Wait until this chat finishes, then try again.");
+        patchSession(key, () => ({ rewind: { notice: "Wait until this chat finishes, then try again." } }));
         return;
       }
       const index = state.items.findIndex((item) => item.kind === "user" && item.id === itemId);
@@ -1036,7 +1117,9 @@ export const useAgents = create<AgentStore>((set, get) => {
       const userIndex = users.findIndex((item) => item.id === itemId);
       if (userIndex < 0) return;
       const kept = mode === "edit" ? state.items.slice(0, index) : state.items.slice(0, index + 1);
-      patchSession(key, () => ({ items: kept, queue: [], error: null, plan: undefined }));
+      if (project) savePlan(project, state.agent, state.name);
+      const rewind = { notice: null };
+      patchSession(key, () => ({ items: kept, queue: [], error: null, plan: undefined, rewind }));
       const last = [...kept].reverse().find((item) => item.kind === "user");
       if (project && last?.kind === "user") noteRequestSummary(project, agent, name, requestSummary(last.text, last.media));
       if (mode === "edit") {
@@ -1056,13 +1139,36 @@ export const useAgents = create<AgentStore>((set, get) => {
       try {
         await truncateAgentSession(project, agent, name, recordId, userIndex, users.length, message.text, mode === "keep");
       } catch (caught) {
-        get().showNotice(messageOf(caught));
+        // A send, cleared draft or newer rewind invalidates this request.
+        if (get().states[key]?.rewind === rewind) {
+          patchSession(key, () => ({ rewind: { notice: messageOf(caught) } }));
+        }
       }
+    },
+    usePlan: (key, id, build) => {
+      const { project, states } = get();
+      const chat = states[key];
+      if (!project || !chat || (chat.plan && chat.plan.turnId !== id)) return;
+      const { agent, name: session } = chat;
+      const plan = chat.plan ?? savedPlans(project, agent, session).completed?.find(p => p.turnId === id);
+      if (!plan || ((build || !chat.plan) && (chat.running || chat.queue.length))) return;
+      if (!chat.plan) {
+        patchSession(key, () => ({ plan }));
+        savePlan(project, agent, session, plan);
+      }
+      if (!build) return useEditor.getState().openPlan(agent, session);
+      if (!plan.markdown.trim() || !get().runtime?.ready) return;
+      const target = { agent, session };
+      get().setWorkMode("agent", target);
+      get().send("Build plan: " + planDetails(plan.markdown).name, {
+        ...target, workMode: "agent", buildPlan: true, context: [], media: [],
+      });
     },
     editPlan: (key, markdown) => {
       const { project, states } = get();
       if (!project || !states[key]?.plan || states[key].running || states[key].queue.length) return;
       if (markdown === null) closePlanTab(project, key);
+      savePlan(project, states[key].agent, states[key].name, markdown === null ? undefined : { ...states[key].plan!, markdown });
       patchSession(key, (state) => ({ plan: state.plan && markdown !== null ? { ...state.plan, markdown } : undefined }));
     },
     send: (text, options = {}) => {
@@ -1075,6 +1181,7 @@ export const useAgents = create<AgentStore>((set, get) => {
       const draft = attachmentsFor(key);
       const media = options.media ?? draft.media.map(attachmentOf);
       if (!trimmed && media.length === 0) return;
+      get().clearRewind(key);
       const summary = requestSummary(trimmed, media);
       if (summary) noteRequestSummary(project, agent, name, summary);
       const context = options.context ?? draft.context;
@@ -1174,6 +1281,8 @@ export const useAgents = create<AgentStore>((set, get) => {
         const duplicate = draft.context.some(
           (item) =>
             item.path === context.path &&
+            item.chat?.project === context.chat?.project &&
+            item.chat?.recordId === context.chat?.recordId &&
             Boolean(item.folder) === Boolean(context.folder) &&
             item.startLine === context.startLine &&
             item.endLine === context.endLine &&
@@ -1361,10 +1470,10 @@ export const useAgents = create<AgentStore>((set, get) => {
     applyEvents: (events) => {
       if (events.length === 0) return;
       const before = get().states;
-      const states = { ...before };
+      // Background projects and stats-only events need no foreground snapshot.
+      let states = before;
       const project = get().project;
       let touched = false;
-      let liveUpdated = false;
       const stats = useChatStats.getState();
       const toolTurns = new Map<string, string>();
       const owned = new WeakSet<TranscriptItem[]>();
@@ -1380,7 +1489,7 @@ export const useAgents = create<AgentStore>((set, get) => {
             const bgSession = bgMap?.[bgKey];
             if (bgMap && bgSession) {
               stats.applyEvent(event);
-              const items = applyUpdate(bgSession.items, event.turnId, event, owned);
+              const items = applyUpdate(bgSession.items, event.turnId, event, owned, bgOwner);
               if (items !== bgSession.items || items.length > ITEM_LIMIT) {
                 let nextSession: SessionState = { ...bgSession, items: items.length > ITEM_LIMIT ? items.slice(-ITEM_LIMIT) : items };
                 const update = event.message.params?.update;
@@ -1408,9 +1517,9 @@ export const useAgents = create<AgentStore>((set, get) => {
         stats.applyEvent(event);
         const updateKind = event.message.params?.update?.sessionUpdate;
         if (updateKind === "tool_call" || updateKind === "tool_call_update" || event.message.method === "session/request_permission") toolTurns.set(event.turnId, owner.key);
-        const items = applyUpdate(owner.items, event.turnId, event, owned);
+        const items = applyUpdate(owner.items, event.turnId, event, owned, target);
         if (items !== owner.items || items.length > ITEM_LIMIT) {
-          liveUpdated = true;
+          if (states === before) states = { ...before };
           states[owner.key] = { ...owner, items: items.length > ITEM_LIMIT ? items.slice(-ITEM_LIMIT) : items };
           const update = event.message.params?.update;
           if (project && update && (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update")) {
@@ -1432,7 +1541,7 @@ export const useAgents = create<AgentStore>((set, get) => {
           }
         }
       }
-      if (liveUpdated) {
+      if (states !== before) {
         reuseStreamSummary(before, states);
         set(touched ? { states, changed: combinedChanged(states) } : { states });
       }

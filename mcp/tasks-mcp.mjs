@@ -21,7 +21,7 @@ args: list of extra arguments added after command. Arguments with spaces are quo
 color: hex dot color, #rgb, #rrggbb or #rrggbbaa. Default #8fbce1.
 detail: short description shown under the name.
 group: kind such as build or test, or { kind: build, isDefault: true }. The panel lists tasks under one heading per kind.
-hide: true keeps it out of the Tasks panel. It can still run as a dependency.
+showInPanel: false keeps it out of the Tasks panel. It can still run as a dependency; true or omitted shows it.
 showInStatusBar: false keeps it off the status bar (aliases: show_in_taskbar, showInTaskbar, statusBar, options.statusbar.hide).
 dependsOn: task name or list of names that run first.
 dependsOrder: parallel (default, start all at once) or sequence (one after another; a failure stops the chain).
@@ -53,7 +53,7 @@ Example:
   command: "pnpm exec tsc --noEmit --watch"
   options:
     cwd: "\${workspaceFolder}/frontend"
-  hide: true`;
+  showInPanel: false`;
 
 const tools = [
   {

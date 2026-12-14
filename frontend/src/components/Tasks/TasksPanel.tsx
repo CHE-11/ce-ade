@@ -1,7 +1,7 @@
 import { watchTaskConfig } from "../../lib/runtime/task-config";
 import { useShallow } from "zustand/react/shallow";
 import { PanelRows, usePanelScroll } from "../PanelRows";
-import { ChevronDown, ChevronRight, FilePen, Play, RefreshCw, Square } from "lucide-react";
+import { BookOpen, ChevronDown, ChevronRight, FilePen, Play, RefreshCw, Square } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { ProjectMcp, ProjectTask } from "../../../../types/workbench";
 import { cn } from "../../lib/cn";
@@ -13,7 +13,7 @@ import { projectKey } from "../../lib/paths";
 import { writeTextFile } from "../../lib/workbench-client";
 
 const TASKS_TEMPLATE = `# Each task is a name, a shell command, and a color.
-# Keys follow VS Code tasks.json: dependsOn, dependsOrder, group, detail, hide,
+# Keys follow VS Code tasks.json: dependsOn, dependsOrder, group, detail,
 # isBackground, readyPattern, mcpServer, options (cwd, env), and presentation (group, reveal, close).
 # Tasks with the same presentation.group open side by side in one split terminal.
 # Set showInStatusBar: false to keep a task off the status bar.
@@ -63,7 +63,7 @@ const KIND_ORDER = ["build", "test"];
 function taskSections(tasks: ProjectTask[]): TaskSection[] {
   const byKind = new Map<string, ProjectTask[]>();
   for (const task of tasks) {
-    if (task.hide) continue;
+    if (!task.showInPanel) continue;
     const list = byKind.get(task.group) ?? [];
     list.push(task);
     byKind.set(task.group, list);
@@ -84,7 +84,7 @@ function sectionTitle(kind: string) {
 }
 
 function runFailure(run: TaskRunState | undefined) {
-  if (!run || run.running || run.stopped) return null;
+  if (!run || run.stopped) return null;
   if (run.exitCode != null && run.exitCode !== 0) return String(run.exitCode);
   return run.error ? "!" : null;
 }
@@ -95,12 +95,37 @@ type TaskRowProps = {
   slug: string;
   byName: Map<string, ProjectTask>;
   slugByName: Map<string, string>;
-  onRunOrStop: (name: string, run: TaskRunState | undefined) => void;
+  onAction: (name: string, action: "run" | "restart" | "stop") => void;
 };
+
+function TaskControls({ name, slug, run, onAction, child = false }: {
+  name: string; slug: string; run?: TaskRunState; onAction: TaskRowProps["onAction"]; child?: boolean;
+}) {
+  const prefix = child ? "task-dep" : "task";
+  const busy = run?.state === "stopping" || run?.state === "restarting" || run?.state === "starting";
+  const active = !!run?.running;
+  const action = active ? "restart" : "run";
+  const primary = active ? "Restart" : run ? "Run again" : "Run";
+  const stop = run?.state === "restarting" ? "Cancel restart" : "Stop";
+  const style = "flex size-5 shrink-0 items-center justify-center rounded text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-50";
+  return <>
+    {busy && <span className="text-[10px] capitalize text-zinc-400">{run?.state}</span>}
+    <button type="button" id={`${prefix}-${active ? "rerun" : "run"}-${slug}`}
+      title={`${primary} ${name}`} aria-label={`${primary} ${name}`} disabled={busy}
+      className={style} onClick={event => { event.stopPropagation(); onAction(name, action); }}>
+      {active ? <RefreshCw size={11} className={busy ? "animate-spin" : ""} /> : <Play id={`${prefix}-play-icon-${slug}`} size={12} />}
+    </button>
+    {active && <button type="button" id={`${prefix}-run-${slug}`} title={`${stop} ${name}`}
+      aria-label={`${stop} ${name}`} disabled={run?.state === "stopping"} className={style}
+      onClick={event => { event.stopPropagation(); onAction(name, "stop"); }}>
+      <Square id={`${prefix}-stop-icon-${slug}`} size={11} />
+    </button>}
+  </>;
+}
 
 const taskUnits = (task: ProjectTask) => 1 + task.dependsOn.length;
 
-function TaskRow({ project, task, slug, byName, slugByName, onRunOrStop }: TaskRowProps) {
+function TaskRow({ project, task, slug, byName, slugByName, onAction }: TaskRowProps) {
   const keys = useMemo(() => [task.name, ...task.dependsOn].map(name => taskRunKey(project, name)), [project, task]);
   const runs = useTasks(useShallow(state => keys.map(key => state.runs[key])));
   const run = runs[0];
@@ -112,7 +137,7 @@ function TaskRow({ project, task, slug, byName, slugByName, onRunOrStop }: TaskR
   const running = Boolean(run?.running);
   const active = Boolean(run?.terminalKey) && run?.terminalKey === activeTerminal;
   const failure = runFailure(run);
-  const completed = Boolean(run?.terminalKey && !running && !run?.stopped && !run?.error && (run?.exitCode === 0 || run?.exitCode == null));
+  const completed = run?.state === "completed";
   const compound = task.dependsOn.length > 0;
   const summary = compound
     ? `Runs ${task.dependsOn.length} ${task.dependsOn.length === 1 ? "task" : "tasks"}${task.dependsOn.length > 1 ? ` in ${task.dependsOrder}` : ""}${task.command ? ", then its command" : ""}`
@@ -149,34 +174,10 @@ function TaskRow({ project, task, slug, byName, slugByName, onRunOrStop }: TaskR
             Complete
           </span>
         ) : null}
-        {running && (
-          <button
-            id={`task-rerun-${slug}`}
-            type="button"
-            title={`Rerun ${task.name}`}
-            aria-label={`Rerun ${task.name}`}
-            onClick={(event) => {
-              event.stopPropagation();
-              onRunOrStop(task.name, undefined);
-            }}
-            className="flex size-5 shrink-0 items-center justify-center rounded text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-          >
-            <RefreshCw size={11} />
-          </button>
-        )}
-        <button
-          id={`task-run-${slug}`}
-          type="button"
-          title={running ? "Stop" : compound ? "Run with its dependencies" : "Run in terminal"}
-          aria-label={running ? `Stop ${task.name}` : `Run ${task.name}`}
-          onClick={(event) => {
-            event.stopPropagation();
-            onRunOrStop(task.name, run);
-          }}
-          className="flex size-5 shrink-0 items-center justify-center rounded text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-        >
-          {running ? <Square id={`task-stop-icon-${slug}`} size={11} /> : <Play id={`task-play-icon-${slug}`} size={12} />}
-        </button>
+        {compound && run && <span className="shrink-0 text-[10px] text-zinc-400">
+          {runs.slice(1).filter(item => item?.running).length}/{task.dependsOn.length} running
+        </span>}
+        <TaskControls name={task.name} slug={slug} run={run} onAction={onAction} />
       </div>
       {compound ? (
         <ul id={`task-deps-${slug}`} className="ml-5 border-l border-zinc-800">
@@ -187,12 +188,11 @@ function TaskRow({ project, task, slug, byName, slugByName, onRunOrStop }: TaskR
             const depRunning = Boolean(depRun?.running);
             const depActive = Boolean(depRun?.terminalKey) && depRun?.terminalKey === activeTerminal;
             const depFailure = runFailure(depRun);
-            const depCompound = (dependency?.dependsOn.length ?? 0) > 0;
             return (
               <li
                 id={`task-dep-${depSlug}`}
                 key={name}
-                title={dependency?.command || name}
+                title={depRun?.error || dependency?.command || name}
                 onClick={() => useTasks.getState().show(project, name)}
                 className={cn(
                   "flex h-6 cursor-pointer items-center gap-1.5 py-0.5 pr-3 pl-2 text-[0.6875rem]",
@@ -217,19 +217,9 @@ function TaskRow({ project, task, slug, byName, slugByName, onRunOrStop }: TaskR
                     {depFailure}
                   </span>
                 ) : null}
-                <button
-                  id={`task-dep-run-${depSlug}`}
-                  type="button"
-                  title={depRunning ? "Stop" : depCompound ? "Run with its dependencies" : "Run in terminal"}
-                  aria-label={depRunning ? `Stop ${name}` : `Run ${name}`}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onRunOrStop(name, depRun);
-                  }}
-                  className="flex size-5 shrink-0 items-center justify-center rounded text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-                >
-                  {depRunning ? <Square id={`task-dep-stop-icon-${depSlug}`} size={11} /> : <Play id={`task-dep-play-icon-${depSlug}`} size={11} />}
-                </button>
+                {depRun && !depFailure && ["running", "ready", "completed", "stopped"].includes(depRun.state) &&
+                  <span className="text-[10px] capitalize">{depRun.state}</span>}
+                <TaskControls child name={name} slug={depSlug} run={depRun} onAction={onAction} />
               </li>
             );
           })}
@@ -370,9 +360,10 @@ export function TasksPanel({ project, visible = true }: Props) {
     }
   };
 
-  const runOrStop = (name: string, run: TaskRunState | undefined) => {
+  const onAction: TaskRowProps["onAction"] = (name, kind) => {
     setError(null);
-    const action = run?.running ? useTasks.getState().stop(project, name) : useTasks.getState().run(project, name);
+    const store = useTasks.getState();
+    const action = store[kind === "restart" ? "rerun" : kind](project, name);
     void action.catch((caught) => setError(messageOf(caught)));
   };
 
@@ -432,6 +423,9 @@ export function TasksPanel({ project, visible = true }: Props) {
         <span id="tasks-title" className="min-w-0 flex-1 truncate text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">
           Tasks
         </span>
+        <HeaderButton id="tasks-docs" label="Tasks documentation" onClick={() => useEditor.getState().openDocs("home")}>
+          <BookOpen id="tasks-docs-icon" size={14} />
+        </HeaderButton>
         <HeaderButton id="tasks-edit" label="Edit .ce-ade/tasks.yml" onClick={() => void openAdeFile(".ce-ade/tasks.yml", TASKS_TEMPLATE, Boolean(ade?.tasksFile))}>
           <FilePen id="tasks-edit-icon" size={14} />
         </HeaderButton>
@@ -514,7 +508,7 @@ export function TasksPanel({ project, visible = true }: Props) {
                           slug={slugByName.get(task.name) ?? "task"}
                           byName={byName}
                           slugByName={slugByName}
-                          onRunOrStop={runOrStop}
+                          onAction={onAction}
                         />
                       )}</PanelRows>
                     : null}

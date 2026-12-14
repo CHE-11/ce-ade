@@ -899,6 +899,22 @@ body.resizing-rows .monaco-editor {
 }
 
 /* Editor pop-ups: rounded, lifted off the text, and in the app's UI font where they show prose. */
+/* Monaco can mount menus outside the themed editor, above its text layers. */
+.context-view.monaco-menu-container,
+.context-view:has(.action-widget) {
+  z-index: 10000 !important;
+  --vscode-menu-background: var(--app-zinc-900);
+  --vscode-menu-foreground: var(--app-zinc-100);
+  --vscode-menu-selectionBackground: var(--app-zinc-700);
+  --vscode-menu-selectionForeground: var(--app-zinc-50);
+  --vscode-menu-separatorBackground: var(--app-zinc-700);
+  --vscode-editorWidget-background: var(--app-zinc-900);
+  --vscode-foreground: var(--app-zinc-100);
+  color: var(--app-zinc-100);
+  background: var(--app-zinc-900);
+  box-shadow: 0 4px 18px #0005;
+}
+
 .monaco-editor .suggest-widget,
 .monaco-editor .monaco-hover,
 .monaco-editor .parameter-hints-widget,

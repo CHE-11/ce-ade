@@ -171,7 +171,50 @@ export function CodeEditor({ project, groupId, tab, ready, focused, visible, rep
     };
     host.addEventListener("pointerdown", onPointerDown);
 
+    const missingHere = instance.createContextKey<boolean>("ceMissingImport", false);
+    const multiple = instance.createContextKey<boolean>("ceMultipleMissingImports", false);
+    let missing: editor.IMarker[] = [];
+    const updateImportAtCursor = () => {
+      const position = instance.getPosition();
+      missingHere.set(!!position && missing.some(marker => monaco.Range.containsPosition(marker, position)));
+    };
+    const updateImports = () => {
+      const model = instance.getModel();
+      const names = new Set<string>();
+      missing = [];
+      if (model && ["typescript", "javascript"].includes(model.getLanguageId())) {
+        for (const marker of monaco.editor.getModelMarkers({ resource: model.uri })) {
+          const code = typeof marker.code === "object" ? marker.code.value : marker.code;
+          if (!code || !["2304", "2552", "2686", "18004", "2833"].includes(code)) continue;
+          names.add(model.getValueInRange(marker));
+          missing.push(marker);
+        }
+      }
+      updateImportAtCursor();
+      multiple.set(names.size > 1 && missing.some(marker => marker.owner.startsWith("lsp:")));
+    };
     const disposables = [
+      instance.onDidChangeModel(updateImports),
+      instance.onDidChangeCursorPosition(updateImportAtCursor),
+      monaco.editor.onDidChangeMarkers(resources => {
+        if (resources.some(uri => uri.toString() === instance.getModel()?.uri.toString())) updateImports();
+      }),
+      instance.addAction({
+        id: "ce-ade.addImport",
+        label: "Add Import…",
+        precondition: "ceMissingImport && !editorReadonly",
+        contextMenuGroupId: "navigation",
+        contextMenuOrder: 1,
+        run: current => current.trigger("ce-ade", "editor.action.codeAction", { kind: "quickfix", apply: "never" }),
+      }),
+      instance.addAction({
+        id: "ce-ade.addMissingImports",
+        label: "Add All Missing Imports",
+        precondition: "ceMultipleMissingImports && !editorReadonly",
+        contextMenuGroupId: "navigation",
+        contextMenuOrder: 2,
+        run: current => current.trigger("ce-ade", "editor.action.codeAction", { kind: "source.addMissingImports.ts", apply: "ifSingle" }),
+      }),
       instance.onDidChangeCursorSelection(reportCursor),
       instance.onDidFocusEditorText(() => {
         lastFocused = instance;

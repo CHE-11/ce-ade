@@ -1,11 +1,11 @@
 import { create } from "zustand";
 import { flushWorkspaceState, readState, writeState } from "../workspace-state";
 
-export type ToolId = "projects" | "explorer" | "search" | "scm" | "tasks" | "skills" | "history" | "chatstats" | "acpx" | "aichat" | "usage";
+export type ToolId = "projects" | "explorer" | "search" | "scm" | "tasks" | "skills" | "history" | "chatstats" | "commands" | "acpx" | "aichat" | "usage";
 export type SideId = "left" | "right";
 /** Where an activity-rail icon sits on its side. */
 export type RailBand = "top" | "bottom";
-export type BottomTab = "terminal" | "agent" | "activity";
+export type BottomTab = "terminal" | "errors" | "agent" | "activity";
 
 export type SideState = {
   open: boolean;
@@ -33,10 +33,10 @@ export type LayoutState = {
 const KEY = "layout";
 /** Activity-rail captions. Stored beside the shared layout. */
 const RAIL_LABELS_KEY = "railLabels";
-const TOOLS: ToolId[] = ["projects", "explorer", "search", "scm", "tasks", "skills", "aichat", "history", "chatstats", "acpx", "usage"];
+const TOOLS: ToolId[] = ["projects", "explorer", "search", "scm", "tasks", "skills", "aichat", "history", "chatstats", "commands", "acpx", "usage"];
 const LEFT_DEFAULT: ToolId[] = ["projects", "explorer", "search", "scm", "tasks"];
-const RIGHT_DEFAULT: ToolId[] = ["aichat", "skills", "history", "chatstats", "acpx", "usage"];
-const BOTTOM_TABS: BottomTab[] = ["terminal", "agent", "activity"];
+const RIGHT_DEFAULT: ToolId[] = ["aichat", "skills", "history", "chatstats", "commands", "acpx", "usage"];
+const BOTTOM_TABS: BottomTab[] = ["terminal", "errors", "agent", "activity"];
 
 export const TOOL_LABELS: Record<ToolId, string> = {
   projects: "Projects",
@@ -48,6 +48,7 @@ export const TOOL_LABELS: Record<ToolId, string> = {
   aichat: "AI Chat",
   history: "Agent History",
   chatstats: "Chat Stats",
+  commands: "Commands",
   acpx: "ACPX Test",
   usage: "Usage",
 };

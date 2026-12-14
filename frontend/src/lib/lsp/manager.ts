@@ -1,7 +1,7 @@
 import type { editor, IDisposable, IPosition, IRange } from "monaco-editor";
 import type { LanguageServerConfig } from "../../../../types/git";
 import type { LspDiagnostic } from "../../../../types/lsp";
-import { monaco } from "../monaco/setup";
+import { configureDiagnostics, monaco } from "../monaco/setup";
 import { filePath } from "../paths";
 import { useEditor } from "../stores/editor";
 import { editorPathForFile } from "../stores/projects";
@@ -153,10 +153,12 @@ function syncBuiltinTypescript() {
   const javascript = covers("javascript");
   if (typescript !== builtinTypescriptOff) {
     builtinTypescriptOff = typescript;
+    configureDiagnostics("typescript", typescript);
     monaco.typescript.typescriptDefaults.setModeConfiguration(typescript ? BUILTIN_OFF : BUILTIN_ON);
   }
   if (javascript !== builtinJavascriptOff) {
     builtinJavascriptOff = javascript;
+    configureDiagnostics("javascript", javascript);
     monaco.typescript.javascriptDefaults.setModeConfiguration(javascript ? BUILTIN_OFF : BUILTIN_ON);
   }
 }

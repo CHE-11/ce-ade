@@ -12,7 +12,7 @@ import { agentTabFor, useEditor } from "../../lib/stores/editor";
 import { useLayout } from "../../lib/stores/layout";
 import { useSettings } from "../../lib/stores/settings";
 import { useOnline } from "../../lib/use-online";
-import { relativeTo } from "../../lib/paths";
+import { relativeTo, sameProject } from "../../lib/paths";
 import { domId, messageOf, normalizePath } from "../../lib/tree";
 import { cancelAgentFileChange } from "../../lib/agent-file-change";
 import { reviewPath } from "../../lib/agent-edits";
@@ -21,6 +21,7 @@ import { Button } from "../Button";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "../ContextMenu";
 import { AgentComposer } from "./AgentComposer";
 import { AgentTranscript } from "./AgentTranscript";
+import { selectedMarkdown } from "../../lib/agent/selected-markdown";
 import { FileChangeCard } from "./FileChangeCard";
 
 
@@ -247,13 +248,20 @@ export const AgentChat = memo(function AgentChat({ project, agent, sessionName, 
     renameRef.current?.select();
   }, [rename]);
 
+  const selectPanel = () => {
+    const agents = useAgents.getState();
+    if (visible && project && agents.project && sameProject(agents.project, project)) {
+      agents.select(agent, sessionName);
+    }
+  };
+
   const openChatMenu = (event: ReactMouseEvent) => {
     if (event.target instanceof Element && event.target.closest("[role='menu']")) return;
     event.preventDefault();
     const edit = captureEdit(event.target);
     savedEdit.current = edit;
     const selection = window.getSelection();
-    const selectedText = edit ? "" : selection && !selection.isCollapsed ? selection.toString() : "";
+    const selectedText = edit ? "" : selectedMarkdown(selection, event.currentTarget) ?? selection?.toString() ?? "";
     const userId = event.target instanceof Element ? event.target.closest("[data-chat-user]")?.getAttribute("data-chat-user") ?? null : null;
     setMenu(null);
     setChatMenu({ x: event.clientX, y: event.clientY, field: edit != null, selectedText, userId });
@@ -322,7 +330,24 @@ export const AgentChat = memo(function AgentChat({ project, agent, sessionName, 
   };
 
   return (
-    <section id={sid("agent-panel")} data-text-find="" className="flex min-h-0 min-w-0 flex-1 flex-col bg-zinc-900" onContextMenu={openChatMenu}>
+    <section
+      id={sid("agent-panel")}
+      data-text-find=""
+      className="flex min-h-0 min-w-0 flex-1 flex-col bg-zinc-900"
+      onContextMenu={openChatMenu}
+      onPointerDownCapture={(event) => {
+        // The transcript and panel background don't necessarily take DOM focus.
+        if (event.button === 0) selectPanel();
+      }}
+      onFocusCapture={selectPanel}
+      onCopy={(event) => {
+        if (event.defaultPrevented || fieldOf(event.target)) return;
+        const markdown = selectedMarkdown(window.getSelection(), event.currentTarget);
+        if (!markdown) return;
+        event.clipboardData.setData("text/plain", markdown);
+        event.preventDefault();
+      }}
+    >
       <header id={sid("agent-header")} className="flex h-9 shrink-0 items-center gap-1 border-b border-zinc-800 px-2">
         {hasAgentBrand(agent) ? (
           <AgentBrandIcon id={sid("agent-header-icon")} agent={agent} className={cn(header.running && "agent-pulse")} />
@@ -719,7 +744,7 @@ const ChatBody = memo(function ChatBody({
                 <ChevronRight id={sid("agent-changes-chevron")} size={12} className="shrink-0 text-zinc-500" />
               )}
               <span id={sid("agent-changes-label")} className="min-w-0 truncate">
-                {changedCount === 1 ? "1 File" : `${changedCount} Files`}
+                {changedCount === 1 ? "1 file edited" : `${changedCount} files edited`}
               </span>
             </button>
             <button
@@ -777,15 +802,10 @@ const ChatBody = memo(function ChatBody({
           <div id={sid("agent-permission-actions")} className="mt-2 flex flex-wrap gap-2">
             <Button id={sid("agent-permission-approve")} size="xs" variant="primary" disabled={answeringPermission} onClick={() => answerPermission(true, "once")}>Allow Once</Button>
             <Button id={sid("agent-permission-deny")} size="xs" disabled={answeringPermission} onClick={() => answerPermission(false, "deny")}>Deny</Button>
+            <Button id={sid("agent-permission-never")} size="xs" disabled={answeringPermission} onClick={() => answerPermission(false, "never")}>Never Allow</Button>
+            <Button id={sid("agent-permission-always-project")} size="xs" disabled={answeringPermission} onClick={() => answerPermission(true, "alwaysProject")}>Always (This Project Only)</Button>
+            <Button id={sid("agent-permission-always-any")} size="xs" disabled={answeringPermission} onClick={() => answerPermission(true, "alwaysAny")}>Always (Any Project)</Button>
           </div>
-          <details className="mt-2">
-            <summary className="cursor-pointer text-zinc-400">Remember a decision</summary>
-            <div className="mt-2 flex flex-wrap gap-2">
-              <Button id={sid("agent-permission-always-project")} size="xs" disabled={answeringPermission} onClick={() => answerPermission(true, "alwaysProject")}>Always (This Project Only)</Button>
-              <Button id={sid("agent-permission-always-any")} size="xs" disabled={answeringPermission} onClick={() => answerPermission(true, "alwaysAny")}>Always (Any Project)</Button>
-              <Button id={sid("agent-permission-never")} size="xs" disabled={answeringPermission} onClick={() => answerPermission(false, "never")}>Never</Button>
-            </div>
-          </details>
         </div>
       ) : null}
       {!online ? (

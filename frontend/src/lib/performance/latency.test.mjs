@@ -14,6 +14,162 @@ async function load(file, globals = {}, imports = {}) {
   return exports;
 }
 
+test("Git watcher coalesces edits, retries busy checks and resets across projects", async () => {
+  let now = 0, timer, idle, finish;
+  const { gitChanges } = await load("runtime/git-changes", {
+    performance: { now: () => now },
+    window: {
+      setTimeout(fn, delay) {
+        assert.equal(timer, undefined);
+        timer = { fn, delay };
+        return 1;
+      },
+      clearTimeout() { timer = undefined; },
+    },
+  }, {
+    "../input-gate": { runWhenIdle(fn) { idle = fn; return () => { idle = undefined; }; } },
+  });
+  const changes = gitChanges(() => new Promise(resolve => { finish = resolve; }));
+  function start(delay) {
+    assert.equal(timer.delay, delay);
+    now += delay;
+    const { fn } = timer;
+    timer = undefined;
+    fn();
+    const run = idle;
+    idle = undefined;
+    return run();
+  }
+  changes.schedule();
+  changes.schedule();
+  const first = start(100);
+  now += 300;
+  for (let i = 0; i < 100; i++) changes.schedule();
+  assert.equal(timer, undefined);
+  finish();
+  await first;
+  const followUp = start(900);
+  finish("retry");
+  await followUp;
+  const retry = start(1200);
+  changes.schedule();
+  changes.reset();
+  finish("retry");
+  await retry;
+  assert.equal(timer, undefined);
+  changes.schedule();
+  const fresh = start(100);
+  finish();
+  await fresh;
+  assert.equal(timer, undefined);
+});
+
+test("chat mentions read only the transcript suffix and preserve exact truncation", async () => {
+  const { formatChatTranscript } = await load("agent-mentions");
+  let reads = 0;
+  const items = Array.from({ length: 10000 }, () => ({
+    kind: "message", get text() { reads++; return "x".repeat(1000); },
+  }));
+  items.push({ kind: "tool", text: "ignored" }, { kind: "user", text: " last " });
+  const expected = ("Assistant:\n" + "x".repeat(1000) + "\n\n").repeat(16) + "User:\nlast";
+  assert.equal(formatChatTranscript(items), expected.slice(-16000));
+  assert.equal(reads, 16);
+});
+
+test("sending a chat mention waits for history and ignores a switched project", async () => {
+  let finish;
+  const state = {
+    project: "one", states: {},
+    prepareSession: () => new Promise(resolve => { finish = resolve; }),
+  };
+  const { attachmentsForChatSend } = await load("ai-chat-mentions", {}, {
+    "./agent-mentions": await load("agent-mentions"),
+    "./stores/agents": { useAgents: { getState: () => state }, sessionKey: () => "chat" },
+    "./agent-slash": { slashEffects: () => ({ skills: [] }) },
+    "./stores/skills": { skillsCatalog: () => [], skillsForPrompt: () => [] },
+  });
+  const send = () => attachmentsForChatSend("@chat:agent:name", "one", []);
+  const first = send();
+  state.states.chat = { items: [{ kind: "message", text: "loaded" }] };
+  finish();
+  assert.equal((await first)[0].selection, "Assistant:\nloaded");
+  const second = send();
+  state.project = "two";
+  state.states.chat.items[0].text = "another project";
+  finish();
+  assert.doesNotMatch((await second)[0].selection, /another project/);
+});
+
+test("indexed chat and file labels preserve local ranking across successive searches", async () => {
+  const { indexMentionLabels, localScore } = await load("agent-mentions", {}, {
+    "./paths": { fileName: value => value.split("/").at(-1) },
+  });
+  const rows = [["src/editor/EditorPane.tsx", "EditorPane.tsx"], ["Session notes", "chat1", "agent"], ["lib/styles.css"]];
+  const score = indexMentionLabels(rows, row => row);
+  for (const query of ["", "  ", "ed", "EP", ".tsx", "src/ed", "chat1", "sessoin", "none"]) {
+    const scores = score(query);
+    rows.forEach((row, i) => {
+      const matches = row.map(label => localScore(label, query)).filter(value => value != null);
+      assert.equal(scores[i], matches.length ? Math.max(...matches) : null);
+    });
+  }
+});
+
+test("mention queries reuse open chat labels and discard stale index results", async () => {
+  let cursor, timer, labels = 0;
+  const slots = [];
+  const react = {
+    useMemo(fn, deps) {
+      const i = cursor++;
+      if (!slots[i] || deps.some((value, j) => value !== slots[i].deps[j])) slots[i] = { deps, value: fn() };
+      return slots[i].value;
+    },
+    useEffect(fn, deps) {
+      const i = cursor++;
+      react.useMemo(() => { slots[i]?.(); slots[i] = fn(); }, deps);
+    },
+    useState(initial) {
+      const i = cursor++;
+      return [slots[i] ?? initial, value => { slots[i] = value; }];
+    },
+  };
+  const sessions = Array.from({ length: 30 }, (_, i) => ({ name: "chat" + i }));
+  const tabs = Object.fromEntries(sessions.map(({ name }) => [name, { kind: "agent", agent: "a", session: name }]));
+  const editor = { tabs, groups: [{ tabs: Object.keys(tabs) }], activeGroup: "one", recent: [] };
+  const requests = [];
+  const { useMentionSearch } = await load("use-mention-search", {
+    window: { setTimeout(fn) { timer = fn; }, clearTimeout() { timer = null; } },
+  }, {
+    react, "./agent-mentions": await load("agent-mentions", {}, { "./paths": { fileName: name => name } }),
+    "./agent-summary": { chatLabel(item) { labels++; return item.name; } },
+    "./paths": { projectKey: key => key },
+    "./stores/agents": { useAgents: select => select({ sessions, active: { agent: "a" } }) },
+    "./stores/editor": { activeTabOf: () => null, useEditor: Object.assign(select => select(editor), { getState: () => editor }) },
+    "./stores/project-index": { useProjectIndex: select => select({ status: { project: "p", ready: true } }) },
+    "./stores/projects": { useProjects: select => select({ groups: [] }) },
+    "./workbench-client": { mentionSearch: () => new Promise(resolve => requests.push(resolve)) },
+  });
+  const render = (query, filter = null, visible = true) => {
+    cursor = 0;
+    return useMentionSearch("p", { query, filter }, visible);
+  };
+  assert.equal(render("").openMentions.length, 30);
+  timer();
+  render("c");
+  timer();
+  requests[1](["new"]);
+  await Promise.resolve();
+  requests[0](["old"]);
+  await Promise.resolve();
+  assert.equal(render("c").hits[0], "new");
+  assert.equal(render("ch").hits.length, 0);
+  assert.equal(labels, 30);
+  render("", "open");
+  assert.equal(timer, null);
+  render("", null, false);
+  assert.equal(timer, null);
+});
+
 async function panelRows(react) {
   const source = await readFile(new URL("../../components/PanelRows.tsx", import.meta.url), "utf8");
   const { outputText } = ts.transpileModule(source, {
@@ -434,14 +590,234 @@ test("profile summaries account for display rate and bound retained samples", as
   const snapshot = profileSnapshot();
   assert.equal(snapshot.length, 16384);
   assert.equal(snapshot[0].at, 616);
+  assert.equal(benchmarks.summarize(snapshot, 60).spanMs, 16999 + 1000 / 60 - 616);
   assert.equal(benchmarks.summarize(snapshot, 60).missedFrames, 0);
   assert.equal(benchmarks.summarize(snapshot, 120).missedFrames, 16384);
   const events = Array.from({length: 100}, (_, i) => ({ kind: "input.afterFrame", at: i, ms: 100 - i }));
   const result = benchmarks.summarize([...events, { kind: "longtask.self", at: 100, ms: 51 }], 144);
   assert.equal(result.longTasks, 1);
+  assert.equal(result.timings["input.afterFrame"].p50, 50);
   assert.equal(result.timings["input.afterFrame"].p95, 95);
   assert.equal(result.timings["input.afterFrame"].p99, 99);
   assert.throws(() => benchmarks.summarize(events, 0));
+});
+
+test("profile reset rejects old callbacks and reports truncated traces", async () => {
+  const window = { addEventListener() {} };
+  const { installProfiler, sample } = await load("performance/profiler", {
+    window, localStorage: { getItem: () => "1" }, performance: { now: () => 100 },
+    document: { addEventListener() {} }, requestAnimationFrame() {},
+    PerformanceObserver: { supportedEntryTypes: [] },
+  }, { "./benchmarks": await load("performance/benchmarks") });
+  installProfiler(() => ({}));
+  window.ceAdeReset(3);
+  sample("late", 99, 10);
+  for (let i = 0; i < 4; i++) sample("frame", 100 + i, 1);
+  assert.equal(window.ceAdeSummary(144).overwritten, 1);
+  assert.equal(window.ceAdeSummary(144).spanMs, 3);
+  assert.throws(() => window.ceAdeReset(262145));
+  window.ceAdeReset();
+  assert.equal(window.ceAdeSummary(144).overwritten, 0);
+  assert.equal(window.ceAdeProfile().length, 0);
+});
+
+test("task panel offers distinct restart, cancel and stop actions for parents and dependencies", async () => {
+  const source = await readFile(new URL("../../components/Tasks/TasksPanel.tsx", import.meta.url), "utf8");
+  const { outputText } = ts.transpileModule(source + "\nexport { TaskControls, runFailure };", {
+    fileName: "TasksPanel.tsx",
+    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  });
+  const exports = {};
+  const render = (type, props) => ({ type, props });
+  vm.runInNewContext(outputText, { exports, require: () => ({ jsx: render, jsxs: render }) });
+  for (const child of [true, false]) {
+    const actions = [];
+    const controls = state => exports.TaskControls({
+      name: "Run", slug: "run", child, onAction: (_, action) => actions.push(action),
+      run: state && { state, running: state !== "failed" },
+    }).props.children.filter(c => c.type === "button").map(c => c.props);
+    const click = button => button.onClick({ stopPropagation() {} });
+    click(controls()[0]);
+    const [restart, stop] = controls("partial");
+    click(restart);
+    click(stop);
+    assert.deepEqual(actions, ["run", "restart", "stop"]);
+    assert.equal(controls("restarting")[0].disabled, true);
+    assert.equal(controls("restarting")[1]["aria-label"], "Cancel restart Run");
+    assert.equal(controls("stopping")[1].disabled, true);
+    assert.equal(controls("failed").length, 1);
+    assert.equal(exports.runFailure({ exitCode: 1 }), "1");
+  }
+});
+
+test("taskbar keeps partial failures visible and separates restart from stop", async () => {
+  const source = await readFile(new URL("../../components/Tasks/TaskStatusItems.tsx", import.meta.url), "utf8");
+  const { outputText } = ts.transpileModule(source, {
+    fileName: "TaskStatusItems.tsx",
+    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  });
+  const calls = [];
+  const run = { running: true, state: "partial", error: "Backend failed" };
+  const state = {
+    loaded: { repo: { tasks: [{ name: "Run", statusBar: true }, { name: "Backend", statusBar: false }] } },
+    runs: { Run: run },
+    run: async (...args) => calls.push(["run", ...args]),
+    stop: async (...args) => calls.push(["stop", ...args]),
+  };
+  const exports = {};
+  const render = (type, props) => ({ type, props });
+  const imports = {
+    jsx: render, jsxs: render, useMemo: fn => fn(), cn: (...args) => args.join(" "),
+    projectKey: p => p, useActiveProject: () => ({ path: "repo" }),
+    taskRunKey: (_, name) => name, useTasks: Object.assign(fn => fn(state), { getState: () => state }),
+  };
+  vm.runInNewContext(outputText, { exports, require: () => imports });
+  const buttons = () => exports.TaskStatusItems().props.children[0].props.children.map(item => item.props);
+  assert.equal(exports.TaskStatusItems().props.children.length, 1);
+  const [restart, stop] = buttons();
+  assert.match(restart.title, /Backend failed/);
+  assert.equal(restart["aria-label"], "Restart Run");
+  restart.onClick();
+  stop.onClick();
+  assert.deepEqual(calls, [["run", "repo", "Run"], ["stop", "repo", "Run"]]);
+  run.state = "restarting";
+  assert.equal(buttons()[0].disabled, true);
+  assert.equal(buttons()[1]["aria-label"], "Cancel restart of Run");
+});
+
+test("task snapshots recover the current terminal and reject older compound runs", async () => {
+  let snapshot = [{ name: "Run", runId: 3, running: true, state: "ready" },
+    { name: "Backend", runId: 5, running: true, state: "ready" }];
+  const terminals = [{ project: "repo", task: "Backend", taskRunId: 5, key: "backend-tab" }];
+  const { useTasks, taskRunKey } = await load("stores/tasks", {}, {
+    zustand: await import("zustand/vanilla").then(({ createStore }) => ({ create: createStore })),
+    "../runtime/task-config": { coalesceRefresh: () => (_, run) => run() },
+    "../paths": { projectKey: p => p },
+    "../workbench-client": { projectAde: async () => ({ runs: snapshot }) },
+    "./terminals": { useTerminals: { subscribe() {}, getState: () => ({ terminals }) } },
+  });
+  const group = taskRunKey("repo", "Run");
+  const backend = taskRunKey("repo", "Backend");
+  await useTasks.getState().load("repo");
+  assert.equal(useTasks.getState().runs[backend].terminalKey, "backend-tab");
+  useTasks.getState().applyStatus({ project: "repo", name: "Run", runId: 6, state: "partial", running: true });
+  await useTasks.getState().load("repo");
+  assert.equal(useTasks.getState().runs[group].state, "partial");
+  snapshot = [{ name: "Backend", runId: 7, running: true, state: "starting" }];
+  await useTasks.getState().load("repo");
+  assert.equal(useTasks.getState().runs[backend].terminalKey, null);
+  assert.equal(useTasks.getState().runs[group], undefined);
+});
+
+test("task restart preserves split panes and resets only the replaced session", async () => {
+  let seq = 0;
+  const { useTerminals } = await load("stores/terminals", {}, {
+    zustand: await import("zustand/vanilla").then(({ createStore }) => ({ create: createStore })),
+    "../paths": { projectKey: p => p, newId: () => String(++seq), fileName: p => p },
+  });
+  const launch = (task, taskRunId) => useTerminals.getState().add("repo", task, { task, taskRunId, group: "compound:Run" });
+  const backend = launch("backend", 1);
+  launch("frontend", 2);
+  const [a,b] = useTerminals.getState().terminals;
+  assert.equal(a.group, b.group);
+  useTerminals.getState().resizePanes(a.group, [.3,.7]);
+  useTerminals.getState().exited(backend, 1);
+  assert.equal(launch("backend", 3), backend);
+  const state = useTerminals.getState();
+  assert.equal(state.terminals.length, 2);
+  assert.equal(state.terminals[1], b);
+  assert.notEqual(state.terminals[0].sessionKey, a.sessionKey);
+  assert.equal(state.terminals[0].exited, false);
+  assert.deepEqual(state.paneSizes[a.group], [.3,.7]);
+  const other = state.add("other", "backend", { task: "backend", taskRunId: 4, group: "compound:Run" });
+  const otherTab = useTerminals.getState().terminals.find(t => t.key === other);
+  assert.notEqual(otherTab.group, a.group);
+  const replace = (task, taskRunId) => useTerminals.getState().add("repo", task, {
+    task, taskRunId, group: "compound:Run", background: true,
+  });
+  state.activate("repo", b.key);
+  for (let i = 0; i < 10; i++) {
+    const id = 5 + i * 2;
+    assert.equal(replace("backend", id), a.key);
+    assert.equal(replace("frontend", id + 1), b.key);
+    const current = useTerminals.getState();
+    assert.equal(current.terminals.length, 3);
+    assert.equal(current.terminals[2], otherTab);
+    assert.equal(current.active.repo, b.key);
+    assert.deepEqual(current.paneSizes[a.group], [.3,.7]);
+    replace("backend", id - 1);
+    assert.equal(useTerminals.getState().terminals[0], current.terminals[0]);
+  }
+  const frontend = useTerminals.getState().terminals[1];
+  state.remove(a.key);
+  assert.notEqual(replace("backend", 25), a.key);
+  assert.equal(useTerminals.getState().terminals[0], frontend);
+  assert.equal(useTerminals.getState().terminals[1].group, frontend.group);
+});
+
+test("task pump rejects stale terminal requests and exits without a mounted renderer", async () => {
+  let terminalChange;
+  const events = {}, terminals = [], pending = [], restarts = [];
+  const { useTasks, startTaskPump, taskRunKey } = await load("stores/tasks", {}, {
+    zustand: await import("zustand/vanilla").then(({ createStore }) => ({ create: createStore })),
+    "../runtime/task-config": { coalesceRefresh: () => (_, run) => run() },
+    "../paths": { projectKey: p => p },
+    "../workbench-client": { runTask: async (...args) => restarts.push(args), taskLog: () => new Promise(resolve => pending.push(resolve)) },
+    "./toasts": { dismissToast() {} },
+    "./terminals": { useTerminals: { subscribe(fn) { terminalChange = fn; }, getState: () => ({
+      active: {}, terminals, add(project, cwd, options) {
+        terminals.push({ ...options, project });
+        return "terminal-" + options.taskRunId;
+      },
+    }) } },
+    "@tauri-apps/api/event": { listen: async (name, fn) => {
+      events[name] = fn;
+      return () => { delete events[name]; };
+    } },
+  });
+  const stop = startTaskPump();
+  const key = taskRunKey("project", "check");
+  const status = (runId, running) => events["task-status"]({ payload: {
+    project: "project", name: "check", runId, running, exitCode: running ? null : 0, error: null,
+  } });
+  const open = runId => events["task-terminal-request"]({ payload: {
+    project: "project", task: { name: "check", presentation: {} }, runId,
+  } });
+  status(2, true);
+  open(2);
+  events["task-status"]({payload: { project: "project", name: "claimed", runId: 8, terminalId: 19, running: true, state: "running" }});
+  events["task-terminal-request"]({payload: { project: "project", task: { name: "claimed", presentation: {} }, runId: 8 }});
+  assert.equal(terminals.length, 1);
+  const stale = useTasks.getState().select("project", "check");
+  status(3, true);
+  open(3);
+  open(1);
+  status(2, false);
+  const current = useTasks.getState().runs[key];
+  assert.equal(current.terminalKey, "terminal-3");
+  assert.equal(current.running, true);
+  assert.equal(terminals.length, 2);
+  const terminal = { key: current.terminalKey, task: "check", longRunning: true, readyPattern: "", id: 0 };
+  assert.equal(current.ready, false);
+  terminalChange({ terminals: [{ ...terminal, id: 44 }] }, { terminals: [terminal] });
+  assert.equal(useTasks.getState().runs[key].ready, false);
+  events["task-status"]({payload: {project: "project", name: "check", runId: 3, state: "ready", running: true, ready: true}});
+  assert.equal(useTasks.getState().runs[key].ready, true);
+  await Promise.all([useTasks.getState().run("project", "check"), useTasks.getState().rerun("project", "check")]);
+  assert.deepEqual(restarts, [["project", "check", 3]]);
+  status(3, false);
+  assert.equal(useTasks.getState().runs[key].ready, false);
+  status(3, true);
+  assert.equal(useTasks.getState().runs[key].exitCode, 0);
+  const latest = useTasks.getState().select("project", "check");
+  pending[1](["done"]);
+  await latest;
+  pending[0](["old", "longer"]);
+  await stale;
+  assert.deepEqual(useTasks.getState().logs[key], ["done"]);
+  stop();
+  await Promise.resolve();
+  assert.deepEqual(Object.keys(events), []);
 });
 
 test("one resize observer batches targets, respects disposal and releases the last frame", async () => {

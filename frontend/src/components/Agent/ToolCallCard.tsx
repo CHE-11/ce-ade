@@ -17,7 +17,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { memo, useMemo, useState } from "react";
-import type { AcpToolContent } from "../../../../types/agents";
+import { outputText, errorText } from "../../lib/agent-commands";
 import { cancelAgentFileChange } from "../../lib/agent-file-change";
 import { toolLabel } from "../../lib/agent-transcript-rows";
 import { cn } from "../../lib/cn";
@@ -60,30 +60,6 @@ function StatusIcon({ id, status, title }: { id: string; status: string; title?:
   if (status === "failed") return <CircleX id={id} size={12} className="shrink-0 text-red-400" aria-label={title ?? "Tool failed"} />;
   if (status === "in_progress") return <Loader2 id={id} size={12} className="shrink-0 animate-spin text-sky-300" />;
   return <CircleDashed id={id} size={12} className="shrink-0 text-zinc-500" />;
-}
-
-function outputText(content: AcpToolContent[]) {
-  return content
-    .map((item) => (item.type === "content" && item.content && typeof item.content.text === "string" ? item.content.text : ""))
-    .filter(Boolean)
-    .join("\n");
-}
-
-function errorText(value: unknown, depth = 0): string | null {
-  if (depth > 3 || value == null) return null;
-  if (typeof value === "string") return value.trim() || null;
-  if (Array.isArray(value)) return value.map((entry) => errorText(entry, depth + 1)).find(Boolean) ?? null;
-  if (typeof value !== "object") return null;
-  const record = value as Record<string, unknown>;
-  for (const key of ["error", "message", "stderr", "detail", "reason"]) {
-    const candidate = record[key];
-    if (typeof candidate === "string" && candidate.trim()) return candidate.trim();
-    if (candidate && typeof candidate === "object") {
-      const nested = errorText(candidate, depth + 1);
-      if (nested) return nested;
-    }
-  }
-  return null;
 }
 
 export const ToolCallCard = memo(function ToolCallCard({ item, initiallyOpen = true, project, agent, session }: Props) {
