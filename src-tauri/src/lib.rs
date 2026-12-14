@@ -1085,12 +1085,28 @@ async fn create_folder(project: String, path: String) -> Result<fs_edit::FileSta
 }
 
 #[tauri::command]
+async fn move_sources(
+    app: tauri::AppHandle,
+    project: String,
+    from: String,
+) -> Result<fs_edit::MoveSources, String> {
+    blocking(move || {
+        let root = Path::new(&project);
+        fs_edit::move_sources(root, &from, index::move_files(&app, root)?)
+    }).await
+}
+
+#[tauri::command]
 async fn rename_project_path(
     project: String,
     from: String,
     to: String,
+    updates: Option<Vec<fs_edit::ImportUpdate>>,
 ) -> Result<fs_edit::FileStat, String> {
-    blocking(move || fs_edit::rename_path(Path::new(&project), &from, &to)).await
+    blocking(move || match updates {
+        Some(edits) => fs_edit::rename_with_imports(Path::new(&project), &from, &to, edits),
+        None => fs_edit::rename_path(Path::new(&project), &from, &to),
+    }).await
 }
 
 #[tauri::command]
@@ -2262,6 +2278,7 @@ pub fn run() {
             folders_present,
             create_file,
             create_folder,
+            move_sources,
             rename_project_path,
             delete_project_path,
             import_paths,

@@ -4,7 +4,7 @@ import { FileJson, FolderOpen, FolderSearch, Keyboard, Loader2, RefreshCcw, Tras
 import { memo, useEffect, useState, type ReactNode } from "react";
 import { Button } from "../Button";
 import { indexIgnore, saveIndexIgnore } from "../../lib/workbench-client";
-import { readProjectsTreeView, writeProjectsTreeView, type ProjectsTreeView } from "../Projects/projects-tree-view";
+import { readProjectsTreeView, writeProjectsTreeView, type ProjectsTreeView } from "../SidePanels/ProjectsPanel/projects-tree-view";
 import { ChangedMark, useChangedClass } from "./setting-changed";
 
 type AppSettingsProps = {

@@ -141,7 +141,7 @@ import {
   type GitSettings as GitData,
   type LinkTarget,
 } from "../../../../types/git";
-import { publishToolbarLabels, readToolbarLabels } from "../Toolbar/toolbar-labels";
+import { publishToolbarLabels, readToolbarLabels } from "../../lib/toolbar-labels";
 
 const OUTLINE_OPEN_KEY = "ce-ade.settings-outline-open";
 const AUTOSAVE_DELAY_MS = 400;
@@ -1658,7 +1658,7 @@ export function SettingsPanel({
   }, [changedIds]);
 
   const totalModifiedCount = useMemo(
-    () => Object.values(changedCounts).reduce((sum, n) => sum + (n ?? 0), 0),
+    () => Object.values(changedCounts).reduce<number>((sum, n) => sum + (n ?? 0), 0),
     [changedCounts],
   );
 

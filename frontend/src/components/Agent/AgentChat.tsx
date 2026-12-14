@@ -204,6 +204,15 @@ export const AgentChat = memo(function AgentChat({ project, agent, sessionName, 
   const enabledAgents = useSettings((state) => state.agents.enabledAgents);
   const agentOrder = useSettings((state) => state.agents.agentOrder);
   const [chatMenu, setChatMenu] = useState<{ x: number; y: number; field: boolean; selectedText: string; userId: string | null } | null>(null);
+  const loggedPrompt = useAgents((state) => {
+    if (!chatMenu?.userId) return;
+    const items = state.states[sessionKey(agent, sessionName)]?.items;
+    const turnId = items?.find(item => item.kind === "user" && item.id === chatMenu.userId)?.turnId;
+    if (!turnId || turnId === "history") return;
+    // Use the backend's redacted log entry, including the rules and permissions in effect at send time.
+    const prefix = "stdin\n";
+    return state.logs[turnId]?.find(log => log.stream === "sent" && log.line.startsWith(prefix))?.line.slice(prefix.length);
+  });
   const [rename, setRename] = useState<string | null>(null);
   const savedEdit = useRef<SavedEdit | null>(null);
   const renameRef = useRef<HTMLInputElement>(null);
@@ -281,12 +290,13 @@ export const AgentChat = memo(function AgentChat({ project, agent, sessionName, 
     }
   };
 
-  const copyChat = () => {
+  const copyText = (text: string | undefined) => {
     closeChatMenu();
-    const text = transcriptPlain(useAgents.getState().states[sessionKey(agent, sessionName)]?.items ?? []);
     if (!text) return;
     void navigator.clipboard.writeText(text).catch((caught: unknown) => useAgents.getState().showNotice(messageOf(caught)));
   };
+
+  const copyChat = () => copyText(transcriptPlain(useAgents.getState().states[sessionKey(agent, sessionName)]?.items ?? []));
 
   const startRename = () => {
     closeChatMenu();
@@ -449,6 +459,14 @@ export const AgentChat = memo(function AgentChat({ project, agent, sessionName, 
           {chatMenu.userId ? (
             <>
               <ContextMenuItem
+                id={sid("agent-chat-menu-copy-prompt")}
+                icon={<Copy />}
+                label="Copy prompt from log"
+                disabled={!loggedPrompt}
+                title={loggedPrompt ? "Includes instructions sent to the agent. Long prompts may be truncated and image data omitted." : "This prompt is unavailable in the current Agent log."}
+                onClick={() => copyText(loggedPrompt)}
+              />
+              <ContextMenuItem
                 id={sid("agent-chat-menu-edit")}
                 icon={<Pencil />}
                 label="Edit message"
@@ -488,11 +506,7 @@ export const AgentChat = memo(function AgentChat({ project, agent, sessionName, 
                 id={sid("agent-chat-menu-copy-selection")}
                 icon={<Copy />}
                 label="Copy"
-                onClick={() => {
-                  const text = chatMenu.selectedText;
-                  closeChatMenu();
-                  void navigator.clipboard.writeText(text).catch((caught: unknown) => useAgents.getState().showNotice(messageOf(caught)));
-                }}
+                onClick={() => copyText(chatMenu.selectedText)}
               />
               <ContextMenuSeparator id={sid("agent-chat-menu-separator-selection")} />
             </>

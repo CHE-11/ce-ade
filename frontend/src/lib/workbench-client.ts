@@ -98,8 +98,15 @@ export function createFolder(project: string, path: string) {
   return invoke<FileStat>("create_folder", { project, path });
 }
 
-export function renameProjectPath(project: string, from: string, to: string) {
-  return invoke<FileStat>("rename_project_path", { project, from, to });
+export type MoveSources = { files: string[]; sources: [string, string][] };
+export type ImportUpdate = { path: string; before: string; after: string };
+
+export function moveSources(project: string, from: string) {
+  return invoke<MoveSources>("move_sources", { project, from });
+}
+
+export function renameProjectPath(project: string, from: string, to: string, updates?: ImportUpdate[]) {
+  return invoke<FileStat>("rename_project_path", { project, from, to, updates });
 }
 
 export function deleteProjectPath(project: string, path: string) {

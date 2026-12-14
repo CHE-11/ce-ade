@@ -1,4 +1,3 @@
-import { BrowserInspector } from "./BrowserInspector";
 import { useViewMetrics } from "../../lib/performance/resource-tracker";
 import { ArrowLeft, ArrowRight, Bug, Crosshair, ExternalLink, RotateCw, Send, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -76,7 +75,6 @@ export function BrowserTab({ tab, active }: Props) {
   const [focused, setFocused] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
-  const [inspector, setInspector] = useState<{ selector?: string; revision: number } | null>(null);
   const [picked, setPicked] = useState<BrowserElement | null>(null);
   const pickGen = useRef(0);
   const [history, setHistory] = useState<{ pages: string[]; index: number }>(() => ({ pages: tab.url ? [tab.url] : [], index: 0 }));
@@ -221,10 +219,7 @@ export function BrowserTab({ tab, active }: Props) {
       .then((result) => {
         if (pickGen.current !== gen) return;
         setPicking(false);
-        if (result?.selector) {
-          setPicked(result);
-          setInspector(current => current && { selector: result.selector, revision: gen });
-        }
+        if (result?.selector) setPicked(result);
       })
       .catch((caught) => {
         if (pickGen.current !== gen) return;
@@ -323,9 +318,8 @@ export function BrowserTab({ tab, active }: Props) {
           title="Developer tools"
           aria-label="Developer tools"
           disabled={!tab.url}
-          aria-pressed={Boolean(inspector)}
-          onClick={() => setInspector(current => current ? null : { revision: 0 })}
-          className="aria-pressed:bg-sky-900 aria-pressed:text-sky-200 rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30"
+          onClick={() => void browserDevtools(label).catch(caught => setProblem(messageOf(caught)))}
+          className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30"
         >
           <Bug id={`browser-devtools-icon-${tab.key}`} size={14} />
         </button>
@@ -385,17 +379,6 @@ export function BrowserTab({ tab, active }: Props) {
           </p>
         )}
       </div>
-      {tab.url && inspector && (
-        <BrowserInspector
-          key={JSON.stringify([tab.url, inspector.revision])}
-          label={label}
-          initialSelector={inspector.selector}
-          close={() => setInspector(null)}
-          float={() => void browserDevtools(label)
-            .then(() => setInspector(null))
-            .catch(caught => setProblem(messageOf(caught)))}
-        />
-      )}
     </div>
   );
 }

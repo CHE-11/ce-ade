@@ -394,7 +394,8 @@ export function composePrompt(text: string, context: AgentContext[], directive =
             const range = item.startLine ? `:${item.startLine}${item.endLine && item.endLine !== item.startLine ? `-${item.endLine}` : ""}` : "";
             const path = item.folder ? `${item.path.replace(/\/+$/, "")}/` : item.path;
             if (item.text === null) return `@${path}${range}`;
-            return `${path}${range}\n\`\`\`${item.language}\n${item.text}\n\`\`\``;
+            const diagnostics = item.diagnostics?.length ? `\nDiagnostics:\n${item.diagnostics.join("\n")}` : "";
+            return `${path}${range}\n\`\`\`${item.language}\n${item.text}\n\`\`\`${diagnostics}`;
           })
           .join("\n\n")}\n\n${text}`;
   const prefix = [skills.trim(), directive.trim()].filter(Boolean).join("\n\n");
@@ -710,8 +711,8 @@ export const useAgents = create<AgentStore>((set, get) => {
       const standing = skillsForPrompt().filter((skill) => !invoked.has(skill.id));
       const skills = [skillsCatalogPrompt(standing), await invokedSkillsPrompt(project, slash.skills)].filter(Boolean).join("\n\n");
       const directive = planDirective(modeForTurn.directive, modeForTurn.id, state.plan?.markdown, next.buildPlan);
-      const instruction = state.plan || modeForTurn.id === "plan"
-        ? "<!-- ce-ade-plan -->\n" + directive + "\n<!-- /ce-ade-plan -->" : directive;
+      // History strips this block by its markers so directive wording can evolve independently.
+      const instruction = "<!-- ce-ade-mode -->\n" + directive + "\n<!-- /ce-ade-mode -->";
       const body = next.buildPlan && state.plan ? next.text + "\n<!-- ce-ade-build:" + state.plan.turnId + " -->" : next.text;
       const prompt = composePrompt(body, kept, instruction, skills);
       useChatStats.getState().noteInputs(next.turnId, kept, keptMedia, [...standing, ...slash.skills].map((skill) => skill.name));
@@ -1286,7 +1287,8 @@ export const useAgents = create<AgentStore>((set, get) => {
             Boolean(item.folder) === Boolean(context.folder) &&
             item.startLine === context.startLine &&
             item.endLine === context.endLine &&
-            item.text === context.text,
+            item.text === context.text &&
+            (item.diagnostics ?? []).join("\n") === (context.diagnostics ?? []).join("\n"),
         );
         if (!duplicate) {
           patchAttachments(key, { context: [...draft.context, { ...context, id: newId("ctx") }] });

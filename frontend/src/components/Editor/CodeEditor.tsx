@@ -5,6 +5,7 @@ import type { editor } from "monaco-editor";
 import { attachToAgent } from "../../lib/agent-context";
 import { runWhenIdle } from "../../lib/input-gate";
 import { GitGutter } from "../../lib/monaco/git-gutter";
+import { fixAllPaths, missingPath, touchesImport } from "../../lib/monaco/import-actions";
 import { watchEditorSize } from "../../lib/monaco/layout";
 import { documentModel, loadDocument, saveAllOnBlur } from "../../lib/monaco/documents";
 import { BASE_EDITOR_OPTIONS, editorOptions } from "../../lib/monaco/options";
@@ -175,33 +176,37 @@ export function CodeEditor({ project, groupId, tab, ready, focused, visible, rep
     const multiple = instance.createContextKey<boolean>("ceMultipleMissingImports", false);
     let missing: editor.IMarker[] = [];
     const updateImportAtCursor = () => {
-      const position = instance.getPosition();
-      missingHere.set(!!position && missing.some(marker => monaco.Range.containsPosition(marker, position)));
+      const selection = instance.getSelection();
+      const model = instance.getModel();
+      missingHere.set(!!model && !!selection && missing.some(marker => touchesImport(model, marker, selection)));
     };
     const updateImports = () => {
       const model = instance.getModel();
       const names = new Set<string>();
+      const paths = new Set<string>();
       missing = [];
       if (model && ["typescript", "javascript"].includes(model.getLanguageId())) {
         for (const marker of monaco.editor.getModelMarkers({ resource: model.uri })) {
           const code = typeof marker.code === "object" ? marker.code.value : marker.code;
-          if (!code || !["2304", "2552", "2686", "18004", "2833"].includes(code)) continue;
-          names.add(model.getValueInRange(marker));
+          const path = missingPath(model, marker);
+          if (path) paths.add(path);
+          else if (code && ["2304", "2552", "2686", "18004", "2833"].includes(code)) names.add(model.getValueInRange(marker));
+          else continue;
           missing.push(marker);
         }
       }
       updateImportAtCursor();
-      multiple.set(names.size > 1 && missing.some(marker => marker.owner.startsWith("lsp:")));
+      multiple.set(paths.size > 1 || (names.size > 1 && missing.some(marker => marker.owner.startsWith("lsp:"))));
     };
     const disposables = [
       instance.onDidChangeModel(updateImports),
-      instance.onDidChangeCursorPosition(updateImportAtCursor),
+      instance.onDidChangeCursorSelection(updateImportAtCursor),
       monaco.editor.onDidChangeMarkers(resources => {
         if (resources.some(uri => uri.toString() === instance.getModel()?.uri.toString())) updateImports();
       }),
       instance.addAction({
         id: "ce-ade.addImport",
-        label: "Add Import…",
+        label: "Add Import",
         precondition: "ceMissingImport && !editorReadonly",
         contextMenuGroupId: "navigation",
         contextMenuOrder: 1,
@@ -213,7 +218,12 @@ export function CodeEditor({ project, groupId, tab, ready, focused, visible, rep
         precondition: "ceMultipleMissingImports && !editorReadonly",
         contextMenuGroupId: "navigation",
         contextMenuOrder: 2,
-        run: current => current.trigger("ce-ade", "editor.action.codeAction", { kind: "source.addMissingImports.ts", apply: "ifSingle" }),
+        run: current => {
+          const model = current.getModel();
+          const paths = model && new Set(missing.map(marker => missingPath(model, marker)).filter(Boolean));
+          const kind = paths && paths.size > 1 ? fixAllPaths : "source.addMissingImports.ts";
+          current.trigger("ce-ade", "editor.action.codeAction", { kind, apply: "ifSingle" });
+        },
       }),
       instance.onDidChangeCursorSelection(reportCursor),
       instance.onDidFocusEditorText(() => {
@@ -226,10 +236,47 @@ export function CodeEditor({ project, groupId, tab, ready, focused, visible, rep
         if (projectRef.current) saveAllOnBlur(projectRef.current);
       }),
       instance.addAction({
-        id: "ce-ade.addSelectionToAgent",
-        label: "Add Selection to Agent",
+        id: "ce-ade.addToChat",
+        label: "Add to Chat",
         contextMenuGroupId: "navigation",
         contextMenuOrder: 0,
+        run: (current) => {
+          const model = current.getModel();
+          const selections = current.getSelections();
+          const activeTab = tabRef.current;
+          const project = projectRef.current;
+          if (!model || !selections?.length || !activeTab || !project || attachedRef.current?.tabId !== activeTab.id) return;
+          const markers = monaco.editor.getModelMarkers({ resource: model.uri });
+          const contexts = selections.map((selection) => {
+            const { startLineNumber, endLineNumber, endColumn } = selection;
+            const endLine = endColumn === 1 && endLineNumber > startLineNumber ? endLineNumber - 1 : endLineNumber;
+            const range = selection.isEmpty()
+              ? new monaco.Range(startLineNumber, 1, startLineNumber, model.getLineMaxColumn(startLineNumber))
+              : selection;
+            const diagnostics = markers
+              .filter((marker) => marker.startLineNumber <= endLine && marker.endLineNumber >= startLineNumber)
+              .map((marker) => {
+                const code = typeof marker.code === "object" ? marker.code.value : marker.code;
+                const label = [monaco.MarkerSeverity[marker.severity], marker.source, code].filter(Boolean).join(" ");
+                return `${marker.startLineNumber}:${marker.startColumn} ${label}: ${marker.message}`;
+              });
+            return {
+              path: activeTab.path,
+              startLine: startLineNumber,
+              endLine,
+              text: model.getValueInRange(range),
+              language: model.getLanguageId(),
+              diagnostics: [...new Set(diagnostics)],
+            };
+          });
+          attachToAgent(contexts, project);
+        },
+      }),
+      instance.addAction({
+        id: "ce-ade.addSelectionToAgent",
+        label: "Add Selection to Current Chat",
+        contextMenuGroupId: "navigation",
+        contextMenuOrder: 0.5,
         run: (current) => {
           const model = current.getModel();
           const selection = current.getSelection();

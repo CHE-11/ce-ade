@@ -28,8 +28,8 @@ import { useSettings } from "../../lib/stores/settings";
 import { absoluteTime, relativeTime } from "../../lib/time";
 import { domId, messageOf } from "../../lib/tree";
 import { writeTerminal } from "../../lib/workbench-client";
-import { Splitter } from "../Workbench/Splitter";
-import { TerminalView } from "../Terminal/TerminalView";
+import { Splitter } from "../Splitter";
+import { TerminalView } from "../BottomPanel/Terminal/TerminalView";
 import { AgentBrandIcon, hasAgentBrand } from "./AgentBrandIcon";
 
 type Props = {

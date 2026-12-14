@@ -1,7 +1,7 @@
 import { CircleAlert, CircleCheck, CircleDashed, CircleHelp, CircleSlash, CircleX, Columns2, Copy, FolderSearch, GitCompare, GitGraph, GitPullRequest, Globe, Keyboard, Layers, Loader2, MessageSquarePlus, Pin, PinOff, Play, Settings, Sparkles, SquareTerminal, X, XCircle } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { TOOL_ICONS } from "../Workbench/tool-icons";
+import { TOOL_ICONS } from "../tool-icons";
 import { closeTabsGuarded, diffDocumentPath, requestNewFile } from "../../lib/editor-actions";
 import { runEditorFile } from "../../lib/run-file";
 import { cn } from "../../lib/cn";
@@ -16,7 +16,7 @@ import { domId } from "../../lib/tree";
 import { requestAgentFocus } from "../../lib/agent-context";
 import { AgentBrandIcon, hasAgentBrand } from "../Agent/AgentBrandIcon";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "../ContextMenu";
-import { TerminalShellControl } from "../Terminal/TerminalShellControl";
+import { TerminalShellControl } from "../BottomPanel/Terminal/TerminalShellControl";
 import { FileIcon } from "./FileIcon";
 import { Dialog } from "../Dialogs/Dialog";
 import { Button } from "../Button";

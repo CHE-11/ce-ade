@@ -589,7 +589,7 @@ const TASKS_END: &str = "\n<!-- end of ce-ade-tasks -->\n\n";
 /// Instructions that tell the agent how to run this project's tasks and reach its dev MCP.
 pub fn wrap_task_guidance(project: &str, prompt: &str) -> String {
     let guidance = agent_task_guidance(project);
-    let completion = "End every turn with a visible final response, even if it is only one sentence. State the outcome, checks actually run and their results, and any remaining issues or next steps. If blocked or interrupted, say what is incomplete. Do not end with only tool calls or a status indicator, and do not claim completion or successful checks without evidence.";
+    let completion = "Before finishing, check that you have addressed each part of the request within the selected mode. If useful authorized work remains, continue it now. Progress updates and tool calls alone do not finish the turn. Give a visible final answer in the requested format. For changes, report what changed, which checks actually ran and their results. If blocked, identify the specific obstacle and what remains incomplete. Only claim results supported by evidence.";
     format!("{TASKS_LEAD}{guidance}\n\n{completion}{TASKS_END}{prompt}")
 }
 

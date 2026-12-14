@@ -2,6 +2,8 @@ import type { editor, IDisposable, IPosition, IRange } from "monaco-editor";
 import type { LanguageServerConfig } from "../../../../types/git";
 import type { LspDiagnostic } from "../../../../types/lsp";
 import { configureDiagnostics, monaco } from "../monaco/setup";
+import { refreshMissingImports, watchMissingImports } from "../monaco/missing-imports";
+import { registerImportActions } from "../monaco/import-actions";
 import { filePath } from "../paths";
 import { useEditor } from "../stores/editor";
 import { editorPathForFile } from "../stores/projects";
@@ -69,6 +71,7 @@ const hooks: ClientHooks = {
     const model = modelForUri(params.uri);
     if (model && !model.isDisposed()) {
       monaco.editor.setModelMarkers(model, owner(entry), (params.diagnostics ?? []).map(toMarker));
+      refreshMissingImports(model);
     }
   },
   log: (client, line) => useLsp.getState().log(client.key, line),
@@ -99,6 +102,7 @@ function positionOf(selection: IRange | IPosition | undefined) {
 function initialize() {
   if (initialized) return;
   initialized = true;
+  registerImportActions((model) => attached.get(model));
   void onLspLog(({ id, line }) => {
     const entry = sessions.get(id);
     if (entry) useLsp.getState().log(entry.key, line);
@@ -171,10 +175,13 @@ function registerLanguages(client: LspClient) {
 }
 
 function clearMarkers(entry: Entry) {
-  for (const model of entry.models) {
-    if (!model.isDisposed()) monaco.editor.setModelMarkers(model, owner(entry), []);
-  }
   entry.diagnostics.clear();
+  for (const model of entry.models) {
+    if (!model.isDisposed()) {
+      monaco.editor.setModelMarkers(model, owner(entry), []);
+      refreshMissingImports(model);
+    }
+  }
 }
 
 function cleanup(project: string) {
@@ -302,6 +309,10 @@ function detach(model: editor.ITextModel) {
 export function attachModel(project: string, model: editor.ITextModel) {
   initialize();
   attached.set(model, project);
+  watchMissingImports(project, model, () => {
+    const client = clientFor(model);
+    return client ? entryFor(client)?.diagnostics.has(model.uri.toString()) === true : false;
+  });
   if (!watchedDisposal.has(model)) {
     watchedDisposal.add(model);
     model.onWillDispose(() => detach(model));

@@ -915,6 +915,14 @@ body.resizing-rows .monaco-editor {
   box-shadow: 0 4px 18px #0005;
 }
 
+/* Monaco renders the editor right-click menu on an inner menu surface. */
+.context-view.monaco-menu-container .monaco-menu,
+.context-view.monaco-menu-container .monaco-action-bar,
+.context-view.monaco-menu-container .actions-container {
+  color: var(--app-zinc-100);
+  background-color: var(--app-zinc-900) !important;
+}
+
 .monaco-editor .suggest-widget,
 .monaco-editor .monaco-hover,
 .monaco-editor .parameter-hints-widget,

@@ -4,7 +4,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::files::{display_path, is_same_path, is_strict_child, normalize_relative};
 
@@ -74,16 +74,20 @@ fn inside(root: &Path, path: &Path) -> bool {
 /// checked through its nearest existing ancestor so symlinks cannot point outside the project.
 pub(crate) fn resolve(project: &Path, relative: &str) -> Result<PathBuf, String> {
     let root = project_root(project)?;
+    resolve_in_root(&root, relative)
+}
+
+fn resolve_in_root(root: &Path, relative: &str) -> Result<PathBuf, String> {
     let relative = normalize_relative(relative)?;
     if relative.is_empty() {
-        return Ok(root);
+        return Ok(root.to_path_buf());
     }
     let full = root.join(&relative);
     if full.exists() {
         let canonical = full.canonicalize().map_err(|error| {
             format!("Could not open {}: {error}", display_path(&full).display())
         })?;
-        if !inside(&root, &canonical) {
+        if !inside(root, &canonical) {
             return Err("That path is outside the project.".into());
         }
         return Ok(canonical);
@@ -94,7 +98,7 @@ pub(crate) fn resolve(project: &Path, relative: &str) -> Result<PathBuf, String>
             let canonical = dir.canonicalize().map_err(|error| {
                 format!("Could not open {}: {error}", display_path(dir).display())
             })?;
-            if !inside(&root, &canonical) {
+            if !inside(root, &canonical) {
                 return Err("That path is outside the project.".into());
             }
             let rest = full
@@ -140,6 +144,10 @@ pub fn stat(project: &Path, relative: &str) -> Result<FileStat, String> {
 
 pub fn read_text_file(project: &Path, relative: &str) -> Result<TextFile, String> {
     let path = resolve(project, relative)?;
+    read_text(&path)
+}
+
+fn read_text(path: &Path) -> Result<TextFile, String> {
     let shown = display_path(&path).display().to_string();
     let meta = fs::metadata(&path).map_err(|error| format!("Could not open {shown}: {error}"))?;
     if meta.is_dir() {
@@ -213,6 +221,10 @@ pub(crate) fn encode(text: &str, encoding: &str, eol: &str) -> Vec<u8> {
     } else {
         unix
     };
+    encode_verbatim(&normalized, encoding)
+}
+
+fn encode_verbatim(normalized: &str, encoding: &str) -> Vec<u8> {
     match encoding {
         "utf-8-bom" => {
             let mut bytes = vec![0xEF, 0xBB, 0xBF];
@@ -234,14 +246,14 @@ pub(crate) fn encode(text: &str, encoding: &str, eol: &str) -> Vec<u8> {
             bytes
         }
         "windows-1252" => {
-            let (bytes, _, unmappable) = encoding_rs::WINDOWS_1252.encode(&normalized);
+            let (bytes, _, unmappable) = encoding_rs::WINDOWS_1252.encode(normalized);
             if unmappable {
-                normalized.into_bytes()
+                normalized.as_bytes().to_vec()
             } else {
                 bytes.into_owned()
             }
         }
-        _ => normalized.into_bytes(),
+        _ => normalized.as_bytes().to_vec(),
     }
 }
 
@@ -422,7 +434,112 @@ pub fn create_folder(project: &Path, relative: &str) -> Result<FileStat, String>
     stat(project, &relative)
 }
 
+#[derive(Serialize)]
+pub struct MoveSources {
+    files: Vec<String>,
+    sources: Vec<(String, String)>,
+}
+
+/// The parser needs file names for resolution, but only potential importers need text.
+pub fn move_sources(project: &Path, from: &str, files: Vec<String>) -> Result<MoveSources, String> {
+    let root = project_root(project)?;
+    let source = resolve_in_root(&root, from)?;
+    let name = source.file_name().and_then(|part| part.to_str()).unwrap_or("");
+    let stem = name.split('.').next().unwrap_or(name);
+    let prefix = format!("{from}/");
+    let mut sources = Vec::new();
+    for path in &files {
+        let file = Path::new(path);
+        let config = matches!(
+            file.file_name().and_then(|v| v.to_str()),
+            Some("tsconfig.json" | "jsconfig.json")
+        );
+        let script = matches!(
+            file.extension().and_then(|ext| ext.to_str()),
+            Some("ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs")
+        );
+        if !config && !script {
+            continue;
+        }
+        let content = read_text(&resolve_in_root(&root, path)?)?;
+        if content.binary || content.too_large {
+            continue;
+        }
+        if config
+            || path == from
+            || path.starts_with(&prefix)
+            || stem == "index"
+            || content.text.contains(stem)
+        {
+            sources.push((path.clone(), content.text));
+        }
+    }
+    Ok(MoveSources { files, sources })
+}
+
+#[derive(Deserialize)]
+pub struct ImportUpdate {
+    path: String,
+    before: String,
+    after: String,
+}
+
+/// Validate the original text again at commit time. If a write or the rename fails,
+/// restore only files that still contain our own edits.
+pub fn rename_with_imports(
+    project: &Path,
+    from: &str,
+    to: &str,
+    updates: Vec<ImportUpdate>,
+) -> Result<FileStat, String> {
+    let (source, target) = rename_paths(project, from, to)?;
+    let mut written = Vec::new();
+    let result: Result<FileStat, String> = (|| {
+        for update in updates {
+            let path = resolve(project, &update.path)?;
+            let bytes = fs::read(&path).map_err(|error| format!("{}: {error}", update.path))?;
+            let Some((text, encoding)) = decode(&bytes) else {
+                return Err(format!("{} is no longer text.", update.path));
+            };
+            if text != update.before {
+                return Err(format!("{} changed while preparing the move. Try again.", update.path));
+            }
+            let replacement = encode_verbatim(&update.after, encoding);
+            atomic_write(&path, &replacement)?;
+            written.push((path, bytes, replacement));
+        }
+        // Take the stat before committing so a failed post-rename read cannot
+        // trigger rollback against the old paths.
+        let info = stat(project, from)?;
+        if !info.exists || (target.exists() && !is_same_path(&source, &target)) {
+            return Err("The source or destination changed during the move.".into());
+        }
+        fs::rename(&source, &target).map_err(|error| {
+            format!(
+                "Could not rename {} to {}: {error}",
+                display_path(&source).display(),
+                display_path(&target).display()
+            )
+        })?;
+        Ok(info)
+    })();
+    result.map_err(|mut error| {
+        for (path, bytes, replacement) in written.into_iter().rev() {
+            if fs::read(&path).ok().as_ref() != Some(&replacement)
+                || atomic_write(&path, &bytes).is_err()
+            {
+                error.push_str(&format!(" Could not restore {}.", display_path(&path).display()));
+            }
+        }
+        error
+    })
+}
+
 pub fn rename_path(project: &Path, from: &str, to: &str) -> Result<FileStat, String> {
+    rename_with_imports(project, from, to, Vec::new())
+}
+
+fn rename_paths(project: &Path, from: &str, to: &str) -> Result<(PathBuf, PathBuf), String> {
     let root = project_root(project)?;
     let to_relative = check_name(to)?;
     let source = resolve(project, from)?;
@@ -435,7 +552,11 @@ pub fn rename_path(project: &Path, from: &str, to: &str) -> Result<FileStat, Str
             display_path(&source).display()
         ));
     }
-    let target = resolve(project, &to_relative)?;
+    let mut target = resolve(project, &to_relative)?;
+    // Windows canonicalizes an existing target back to the source's spelling.
+    if cfg!(windows) && from != to && from.eq_ignore_ascii_case(&to_relative) {
+        target = root.join(&to_relative);
+    }
     let case_only = is_same_path(&source, &target) && source != target;
     if target.exists() && !case_only {
         return Err(format!(
@@ -454,14 +575,7 @@ pub fn rename_path(project: &Path, from: &str, to: &str) -> Result<FileStat, Str
             )
         })?;
     }
-    fs::rename(&source, &target).map_err(|error| {
-        format!(
-            "Could not rename {} to {}: {error}",
-            display_path(&source).display(),
-            display_path(&target).display()
-        )
-    })?;
-    stat(project, &to_relative)
+    Ok((source, target))
 }
 
 /// Copies files and folders dropped from outside the explorer into a project folder.
@@ -620,7 +734,8 @@ pub fn delete_path(project: &Path, relative: &str) -> Result<(), String> {
 mod tests {
     use super::{
         create_file, create_folder, decode, delete_path, detect_eol, encode, import_paths,
-        project_file, read_text_file, rename_path, resolve, write_text_file,
+        project_file, read_text_file, rename_path, rename_with_imports, resolve, write_text_file,
+        ImportUpdate,
     };
     use std::fs;
     use std::path::PathBuf;
@@ -635,6 +750,35 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn explorer_move_updates_imports_and_rolls_back_on_conflict() {
+        let project = temp_project("move-imports");
+        let before = "import './item';\r\n";
+        let after = "import './sub/item';\r\n";
+        let original = encode(before, "utf-8-bom", "crlf");
+        fs::write(project.join("main.ts"), &original).unwrap();
+        fs::write(project.join("item.ts"), "export {};").unwrap();
+        let update = || ImportUpdate {
+            path: "main.ts".into(),
+            before: before.into(),
+            after: after.into(),
+        };
+        let stale = ImportUpdate {
+            path: "item.ts".into(),
+            before: "stale".into(),
+            after: "edited".into(),
+        };
+        assert!(rename_with_imports(&project, "item.ts", "main.ts", vec![update()]).is_err());
+        assert_eq!(fs::read(project.join("main.ts")).unwrap(), original);
+        assert!(rename_with_imports(&project, "item.ts", "sub/item.ts", vec![update(), stale]).is_err());
+        assert_eq!(fs::read(project.join("main.ts")).unwrap(), original);
+        assert!(project.join("item.ts").exists());
+        rename_with_imports(&project, "item.ts", "sub/item.ts", vec![update()]).unwrap();
+        assert_eq!(fs::read(project.join("main.ts")).unwrap(), encode(after, "utf-8-bom", "crlf"));
+        assert!(project.join("sub/item.ts").exists());
+        let _ = fs::remove_dir_all(&project);
     }
 
     #[test]

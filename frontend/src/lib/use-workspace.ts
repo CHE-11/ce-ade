@@ -62,7 +62,7 @@ import {
   DEFAULT_MENU_EDITORS,
   type EditorId,
 } from "./editors";
-import { publishToolbarLabels, readToolbarLabels } from "../components/Toolbar/toolbar-labels";
+import { publishToolbarLabels, readToolbarLabels } from "./toolbar-labels";
 import { publishTreeStyle, readTreeStyle, type TreeStyle } from "./tree-style";
 import { publishExplorerMetrics } from "./explorer-metrics";
 import { publishProjectsMetrics } from "./projects-metrics";

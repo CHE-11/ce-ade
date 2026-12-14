@@ -20,7 +20,7 @@ export function configureDiagnostics(language: "typescript" | "javascript", serv
     noSemanticValidation: serverReady,
     noSyntaxValidation: serverReady,
     noSuggestionDiagnostics: serverReady,
-    // Loaded files only, so skip missing module and JSX runtime declarations.
+    // Monaco only sees loaded files. The missing-import watcher checks relative imports on disk.
     diagnosticCodesToIgnore: [2307, 2792, 2875, 7016],
   });
 }

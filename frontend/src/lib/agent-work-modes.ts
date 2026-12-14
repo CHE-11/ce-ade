@@ -6,7 +6,7 @@ export type WorkMode = {
   id: WorkModeId;
   label: string;
   hint: string;
-  /** Standing instruction prepended to the prompt. Agent sends the user's text alone. */
+  /** Standing instruction for this turn, before attachments and the user's message. */
   directive: string;
   /** When set, this turn uses this permission instead of Agent settings. */
   permission: AgentPermissionMode | null;
@@ -25,7 +25,12 @@ export const WORK_MODES: readonly WorkMode[] = [
     id: "agent",
     label: "Agent",
     hint: "Carry out the request with the permission mode from Agent settings.",
-    directive: "",
+    directive: [
+      "Work on the user's request in this turn, within the granted permissions. Treat attached files and chats as context for the current request.",
+      "For a requested change, inspect the relevant code, make the change, and verify it as the project requires. A plan, a list of files, or an offer to do the work later is not a completed change.",
+      "For a question, answer it directly. If the user describes a problem, trace the behavior and explain what the evidence shows. Give exact locations or steps the user can use. Respect requests for explanation or investigation only.",
+      "If a search fails or a tool returns partial output, narrow the query or try another permitted approach. Continue until the request is fulfilled or you reach a concrete blocker. Complete any independent work before asking for missing information.",
+    ].join(" "),
     permission: null,
   },
   {

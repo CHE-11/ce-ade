@@ -1301,6 +1301,18 @@ pub fn indexed_files(project: &Path) -> Option<Vec<String>> {
     entry.ready.then(|| entry.files.clone())
 }
 
+/// Moves can happen before indexing finishes or immediately after another move.
+/// Use a fresh walk with the same exclusions as the Explorer.
+pub fn move_files(app: &AppHandle, project: &Path) -> Result<Vec<String>, String> {
+    let ignore = index_ignore_for_project(app, project)?;
+    let (files, truncated) =
+        walk_files_with(project, &|_, _| {}, &AtomicBool::new(false), Some(ignore));
+    if truncated {
+        return Err("Too many files to update imports. Narrow the project index first.".into());
+    }
+    Ok(files)
+}
+
 fn split_globs(value: &str) -> impl Iterator<Item = &str> {
     value
         .split([',', '\n'])

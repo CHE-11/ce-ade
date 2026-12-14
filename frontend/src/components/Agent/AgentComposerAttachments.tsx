@@ -33,6 +33,11 @@ export function AgentComposerAttachments({ sid, context, media, onRemoveContext,
             {item.folder ? "/" : ""}
             {item.startLine ? `:${item.startLine}${item.endLine && item.endLine !== item.startLine ? `-${item.endLine}` : ""}` : ""}
           </span>
+          {item.diagnostics?.length ? (
+            <span id={domId("agent-context-diagnostics", item.id)} className="shrink-0 text-zinc-400" title={item.diagnostics.join("\n")}>
+              {item.diagnostics.length} {item.diagnostics.length === 1 ? "diagnostic" : "diagnostics"}
+            </span>
+          ) : null}
           <button
             id={domId("agent-context-remove", item.id)}
             type="button"

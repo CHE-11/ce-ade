@@ -8,6 +8,8 @@ export type AgentContext = {
   /** The selected text. Null attaches the whole file or folder by path. */
   text: string | null;
   language: string;
+  /** Diagnostics reported on the attached lines when the context was captured. */
+  diagnostics?: string[];
   /** The path is a directory. The prompt mentions it with a trailing slash. */
   folder?: boolean;
   /** Set when this chip is an element from the editor browser. */
@@ -44,6 +46,14 @@ export function requestAgentFocus() {
   window.dispatchEvent(new Event(AGENT_FOCUS_EVENT));
 }
 
-export function attachToAgent(context: Omit<AgentContext, "id">) {
-  window.dispatchEvent(new CustomEvent<Omit<AgentContext, "id">>(AGENT_CONTEXT_EVENT, { detail: context }));
+type AgentContextInput = Omit<AgentContext, "id">;
+export type AgentContextRequest = {
+  contexts: AgentContextInput[];
+  newChatForProject?: string;
+};
+
+export function attachToAgent(context: AgentContextInput | AgentContextInput[], newChatForProject?: string) {
+  window.dispatchEvent(new CustomEvent<AgentContextRequest>(AGENT_CONTEXT_EVENT, {
+    detail: { contexts: Array.isArray(context) ? context : [context], newChatForProject },
+  }));
 }

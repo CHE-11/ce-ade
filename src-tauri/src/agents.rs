@@ -417,8 +417,25 @@ fn grant_cursor_login(command: &mut Command, args: &[String]) {
     }
 }
 
-fn codex_path(args: &[String]) -> Option<PathBuf> {
-    args.iter().any(|arg| arg == "codex").then(crate::agent_cli::codex_program).flatten()
+fn user_review_config(existing: Option<&str>) -> Result<String, String> {
+    let mut config = serde_json::from_str::<Map<String, Value>>(existing.unwrap_or("{}"))
+        .map_err(|_| "CODEX_CONFIG must be a JSON object to configure command approvals.")?;
+    config.insert("approvals_reviewer".into(), json!("user"));
+    Ok(Value::Object(config).to_string())
+}
+
+// acpx can start the persistent adapter during session creation, before the PTY prompt.
+// Route reviews to ACP at every entry point without changing the sandbox or approval policy.
+fn codex_env(args: &[String]) -> Result<Vec<(&'static str, std::ffi::OsString)>, String> {
+    if !args.iter().any(|arg| arg == "codex") {
+        return Ok(Vec::new());
+    }
+    let existing = std::env::var("CODEX_CONFIG").ok();
+    let mut env = vec![("CODEX_CONFIG", user_review_config(existing.as_deref())?.into())];
+    if let Some(path) = crate::agent_cli::codex_program() {
+        env.push(("CODEX_PATH", path.into_os_string()));
+    }
+    Ok(env)
 }
 
 fn base_args(project: &str, json: bool) -> Vec<String> {
@@ -468,9 +485,7 @@ fn invoke_acpx(project: &str, args: &[String], log: bool) -> Result<Output, Stri
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     grant_cursor_login(&mut command, args);
-    if let Some(path) = codex_path(args) {
-        command.env("CODEX_PATH", path);
-    }
+    command.envs(codex_env(args)?);
     hide_window(&mut command);
     let mut child = match command.spawn() {
         Ok(child) => child,
@@ -2365,7 +2380,7 @@ fn wrap_security_scope(mode: &str, project: &str, prompt: &str) -> String {
     };
     let approval = match mode {
         "edit-project-ask" | "read-project-ask" | "approve-reads" =>
-            " Run in-project read-only searches directly with the tool, including rg with explicit relative paths. For actions that need consent, request interactive approval through the tool with the exact command or path and a short reason. The app pauses the tool and displays approval buttons. Wait for the result and continue this turn, skipping denied actions. Do not end the turn with a chat question asking for permission.",
+            " Run in-project read-only searches directly with the tool, including rg with explicit relative paths. An attached external folder is a reference, not a grant of access. For actions that need consent, request interactive approval for one command at a time. For an external reference, start with a narrow read-only command using its exact path. With exec_command set sandbox_permissions to require_escalated and supply a short justification naming the path and purpose. The app displays approval buttons when the tool requests consent. Wait for the tool result and continue this turn. Allow Once covers only that command. Skip denied actions. An automatic rejection is a completed decision, never a pending user request. Do not use chat or a questionnaire to obtain tool permission.",
         _ => "",
     };
     format!("{SECURITY_LEAD}{instruction}{approval}{SECURITY_END}{prompt}")
@@ -2439,6 +2454,11 @@ fn strip_one_skill_group(text: &str) -> Option<&str> {
 }
 
 fn strip_one_directive(text: &str) -> Option<&str> {
+    if let Some(mode) = text.strip_prefix("<!-- ce-ade-mode -->\n") {
+        let (_, body) = mode.split_once("\n<!-- /ce-ade-mode -->\n\n")?;
+        return Some(body);
+    }
+    // Older turns wrapped plans only and sent the other directives as plain text.
     if let Some(plan) = text.strip_prefix("<!-- ce-ade-plan -->\n") {
         let (_, body) = plan.split_once("\n<!-- /ce-ade-plan -->\n\n")?;
         return Some(body);
@@ -3724,9 +3744,7 @@ fn run_turn(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     grant_cursor_login(&mut command, &args);
-    if let Some(path) = codex_path(&args) {
-        command.env("CODEX_PATH", path);
-    }
+    command.envs(codex_env(&args)?);
     hide_window(&mut command);
     let mut child = match command.spawn() {
         Ok(child) => child,
@@ -4228,8 +4246,8 @@ fn run_interactive_turn(
         if args.iter().any(|arg| arg == "cursor") {
             command.env("ACPX_AUTH_CURSOR_LOGIN", "1");
         }
-        if let Some(path) = codex_path(&args) {
-            command.env("CODEX_PATH", path);
+        for (key, value) in codex_env(&args)? {
+            command.env(key, value);
         }
         let child = Arc::new(Mutex::new(pair.slave.spawn_command(command)
             .map_err(|error| format!("Could not run acpx: {error}"))?));
@@ -5679,6 +5697,21 @@ mod tests {
     }
 
     #[test]
+    fn codex_routes_reviews_to_the_user_and_preserves_session_settings() {
+        for input in [None, Some(r#"{"approvals_reviewer":"auto_review"}"#)] {
+            let config = super::user_review_config(input).unwrap();
+            assert_eq!(config, r#"{"approvals_reviewer":"user"}"#);
+        }
+        let input = r#"{"approval_policy":"on-request","features":{"example":true}}"#;
+        let config = super::user_review_config(Some(input)).unwrap();
+        let value: Value = serde_json::from_str(&config).unwrap();
+        assert_eq!(value["approval_policy"], "on-request");
+        assert_eq!(value["features"]["example"], true);
+        assert!(super::user_review_config(Some("[]")).is_err());
+        assert!(super::codex_env(&["claude".into(), "prompt".into()]).unwrap().is_empty());
+    }
+
+    #[test]
     fn project_search_uses_tool_approval_only_when_needed() {
         let mut req = request();
         req.project = std::env::current_dir().unwrap().to_string_lossy().into_owned();
@@ -5690,8 +5723,12 @@ mod tests {
             assert!(super::project_file_request(&req, &local));
             let prompt = super::wrap_security_scope(mode, &req.project, "plan");
             assert!(prompt.contains("approval buttons"));
+            assert!(prompt.contains("require_escalated"));
+            assert!(prompt.contains("one command at a time"));
+            assert!(prompt.contains("never a pending user request"));
             assert!(!prompt.contains("ask in chat"));
         }
+        assert!(!super::wrap_security_scope("read-project-strict", &req.project, "plan").contains("require_escalated"));
         for cmd in ["rg x ../package.json", "rg x src; echo bad", "rg --pre cat src",
                     "rg '-f' Cargo.toml", "rg x src --follow", "rg x src > out"] {
             assert!(!super::project_file_request(&req, &search(cmd)), "{cmd}");

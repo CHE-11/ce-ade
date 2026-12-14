@@ -7,6 +7,7 @@ import { readTextFile, statPath, writeTextFile } from "../workbench-client";
 import { attachModel, filesChanged, modelSaved, switchProject } from "../lsp/manager";
 import { monaco, setupMonaco } from "./setup";
 import { trackErrors } from "./errors";
+import { refreshMissingImports } from "./missing-imports";
 
 type Entry = {
   model: MonacoEditor.ITextModel;
@@ -65,6 +66,24 @@ function eolOf(value: "lf" | "crlf") {
   return value === "crlf" ? monaco.editor.EndOfLineSequence.CRLF : monaco.editor.EndOfLineSequence.LF;
 }
 
+function trackModel(project: string, path: string, model: MonacoEditor.ITextModel, dirty = false) {
+  const entry: Entry = {
+    model,
+    savedVersion: dirty ? -1 : model.getAlternativeVersionId(),
+    lastUsed: ++access,
+    listener: model.onDidChangeContent(() => {
+      if (currentProject !== project) return;
+      const changed = model.getAlternativeVersionId() !== entry.savedVersion;
+      const doc = useEditor.getState().docs[path];
+      if (doc && doc.dirty !== changed) useEditor.getState().setDoc(path, { dirty: changed });
+      scheduleAutoSave(project, path);
+    }),
+  };
+  entries.set(key(project, path), entry);
+  trackErrors(project, path, model);
+  attachModel(project, model);
+}
+
 /** Loads a file into a Monaco model, once. Binary, oversized, image, and PDF files only get document state. */
 export function loadDocument(project: string, path: string): Promise<MonacoEditor.ITextModel | null> {
   setupMonaco();
@@ -113,21 +132,7 @@ export function loadDocument(project: string, path: string): Promise<MonacoEdito
       const model = monaco.editor.getModel(uri) ?? monaco.editor.createModel(file.text, undefined, uri);
       if (model.getValue() !== file.text) model.setValue(file.text);
       model.setEOL(eolOf(file.eol));
-      const entry: Entry = {
-        model,
-        savedVersion: model.getAlternativeVersionId(),
-        lastUsed: ++access,
-        listener: model.onDidChangeContent(() => {
-          if (currentProject !== project) return;
-          const dirty = model.getAlternativeVersionId() !== entry.savedVersion;
-          const doc = useEditor.getState().docs[path];
-          if (doc && doc.dirty !== dirty) {
-            useEditor.getState().setDoc(path, { dirty });
-          }
-          scheduleAutoSave(project, path);
-        }),
-      };
-      entries.set(id, entry);
+      trackModel(project, path, model);
       useEditor.getState().setDoc(path, {
         status: "ready",
         error: null,
@@ -140,8 +145,6 @@ export function loadDocument(project: string, path: string): Promise<MonacoEdito
         conflict: false,
         language: model.getLanguageId(),
       });
-      trackErrors(project, path, model);
-      attachModel(project, model);
       return model;
     })
     .catch((caught) => {
@@ -282,23 +285,33 @@ export function switchDocumentsProject(project: string | null) {
   }
 }
 
-export function renameDocument(project: string, from: string, to: string) {
+export async function renameDocument(project: string, from: string, to: string) {
+  const pending = [];
   for (const [id, entry] of [...entries]) {
     const path = id.slice(project.length + 1);
     if (!id.startsWith(`${project}\u0000`)) continue;
-    if (path !== from && !path.startsWith(`${from}/`)) continue;
+    if (path !== from && !path.startsWith(`${from}/`) && !path.startsWith(`${from}\\`)) continue;
     const next = path === from ? to : `${to}${path.slice(from.length)}`;
-    const text = entry.model.getValue();
     const dirty = entry.model.getAlternativeVersionId() !== entry.savedVersion;
+    const text = dirty ? entry.model.getValue() : null;
+    window.clearTimeout(autoSaveTimers.get(id));
+    autoSaveTimers.delete(id);
     entry.listener.dispose();
     entry.model.dispose();
     entries.delete(id);
-    void loadDocument(project, next).then((model) => {
-      if (model && dirty) {
-        model.setValue(text);
-      }
-    });
+    if (text === null) {
+      pending.push(loadDocument(project, next));
+      continue;
+    }
+    // Transfer unsaved text immediately, even if the project changes before disk reads finish.
+    const model = monaco.editor.createModel(text, undefined, modelUri(project, next));
+    const doc = useEditor.getState().docs[next];
+    if (doc) model.setEOL(eolOf(doc.eol));
+    trackModel(project, next, model, true);
+    useEditor.getState().setDoc(next, { dirty: true, language: model.getLanguageId() });
+    scheduleAutoSave(project, next);
   }
+  await Promise.all(pending);
 }
 
 /** Handles watcher paths: clean models reload, edited ones get a "changed on disk" notice. */
@@ -309,6 +322,7 @@ export async function documentsChangedOnDisk(project: string, paths: string[] | 
     .map((id) => id.slice(project.length + 1))
     .filter((path) => !affected || affected.has(path));
   if (paths) filesChanged(project, paths);
+  refreshMissingImports(project);
   for (const path of targets) {
     if (currentProject !== project) return;
     const doc = useEditor.getState().docs[path];

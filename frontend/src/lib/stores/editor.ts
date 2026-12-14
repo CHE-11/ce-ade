@@ -1231,7 +1231,11 @@ export const useEditor = create<EditorStore>((set, get) => {
     },
     renamePath: (from, to) => {
       const state = get();
-      const moved = (path: string) => (path === from ? to : path.startsWith(`${from}/`) ? `${to}${path.slice(from.length)}` : null);
+      const moved = (path: string) => {
+        if (path === from) return to;
+        if (path.startsWith(`${from}/`) || path.startsWith(`${from}\\`)) return to + path.slice(from.length);
+        return null;
+      };
       const tabs: Record<string, Tab> = {};
       const rename = new Map<string, string>();
       for (const [id, tab] of Object.entries(state.tabs)) {

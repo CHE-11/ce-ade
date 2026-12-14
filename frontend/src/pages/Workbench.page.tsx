@@ -12,15 +12,15 @@ import { TextFind } from "../components/Find/TextFind";
 import { InternetDownBar } from "../components/InternetDownBar";
 import { ToastHost } from "../components/Toast";
 import { QuickOpen } from "../components/QuickOpen/QuickOpen";
-import { GitDialogs } from "../components/SourceControl/GitDialogs";
-import { ActivityRail, RailDragGhost } from "../components/Workbench/ActivityRail";
-import { BottomPanel } from "../components/Workbench/BottomPanel";
-import { SidePanel } from "../components/Workbench/SidePanel";
-import { Splitter } from "../components/Workbench/Splitter";
-import { TopBar } from "../components/Workbench/TopBar";
-import { WelcomeView } from "../components/Workbench/WelcomeView";
-import { WorkbenchStatusBar } from "../components/Workbench/WorkbenchStatusBar";
-import { AGENT_CONTEXT_EVENT, AGENT_FOCUS_EVENT, type AgentContext } from "../lib/agent-context";
+import { GitDialogs } from "../components/Git/SourceControl/GitDialogs";
+import { ActivityRail, RailDragGhost } from "../components/ActivityRail";
+import { BottomPanel } from "../components/BottomPanel/BottomPanel";
+import { SidePanel } from "../components/SidePanels/SidePanel";
+import { Splitter } from "../components/Splitter";
+import { TopBar } from "../components/TopBar";
+import { WelcomeView } from "../components/WelcomeView";
+import { WorkbenchStatusBar } from "../components/StatusBar/WorkbenchStatusBar";
+import { AGENT_CONTEXT_EVENT, AGENT_FOCUS_EVENT, type AgentContextRequest } from "../lib/agent-context";
 import { startBrowserAgent } from "../lib/browser-agent";
 import { useKeybindings, type Command } from "../lib/commands";
 import { applyShortcut } from "../lib/shortcuts";
@@ -458,9 +458,18 @@ export function WorkbenchPage() {
 
   useEffect(() => {
     const onContext = (event: Event) => {
-      const detail = (event as CustomEvent<Omit<AgentContext, "id">>).detail;
-      if (!detail) return;
-      useAgents.getState().addContext(detail);
+      const detail = (event as CustomEvent<AgentContextRequest>).detail;
+      if (!detail?.contexts.length) return;
+      const agents = useAgents.getState();
+      const { agent, name } = agents.active;
+      let session = name;
+      if (detail.newChatForProject) {
+        if (!agents.project || !sameProject(agents.project, detail.newChatForProject)) return;
+        const created = agents.createSession(agent);
+        if (!created) return;
+        session = created;
+      }
+      for (const context of detail.contexts) agents.addContext(context, undefined, { agent, session });
       focusAgent();
     };
     window.addEventListener(AGENT_CONTEXT_EVENT, onContext);
@@ -1000,3 +1009,4 @@ export function WorkbenchPage() {
     </div>
   );
 }
+

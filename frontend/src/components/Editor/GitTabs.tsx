@@ -7,9 +7,9 @@ import { pullRequestAvailability } from "../../lib/pull-requests";
 import { useEditor, type GraphTab, type PrsTab, type StashTab } from "../../lib/stores/editor";
 import { domId, messageOf, pathEquals } from "../../lib/tree";
 import type { GitUi, Workspace } from "../../lib/use-git-ui";
-import { StashFileCompare } from "../RepoDetails/ChangedFiles/StashFileCompare";
-import { GitGraph } from "../GitGraph/GitGraph";
-import { PullRequests } from "../PullRequests/PullRequests";
+import { StashFileCompare } from "../Git/RepoDetails/ChangedFiles/StashFileCompare";
+import { GitGraph } from "../Git/GitGraph/GitGraph";
+import { PullRequests } from "../Git/PullRequests/PullRequests";
 
 function statusFor(workspace: Workspace, repo: string) {
   return workspace.statuses[repo] ?? Object.values(workspace.statuses).find((status) => pathEquals(status.path, repo)) ?? null;
@@ -177,3 +177,4 @@ export function StashTabView({ tab, workspace }: { tab: StashTab; workspace: Wor
     </div>
   );
 }
+
