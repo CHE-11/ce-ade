@@ -3,6 +3,9 @@ import { create } from "zustand";
 export type ToastTone = "info" | "success" | "warning" | "error";
 
 export type ToastInput = {
+  /** Normalized project key for notifications that only apply in one project. */
+  projectKey?: string;
+  action?: { label: string; onClick: () => void };
   id?: string;
   title?: string;
   message: string;
@@ -15,6 +18,8 @@ export type ToastInput = {
 };
 
 export type ToastRecord = {
+  projectKey?: string;
+  action?: ToastInput["action"];
   id: string;
   title: string | null;
   message: string;
@@ -60,6 +65,7 @@ export const useToasts = create<ToastStore>((set, get) => ({
     const id = input.id?.trim() || nextId();
     const title = input.title?.trim() || null;
     const record: ToastRecord = {
+      projectKey: input.projectKey,
       id,
       title,
       message,
@@ -68,6 +74,7 @@ export const useToasts = create<ToastStore>((set, get) => ({
       copyText: copyPayload(title, message, input.copyText),
       updatedAt: Date.now(),
       onClose: input.onClose,
+      action: input.action,
     };
     set((state) => {
       const existing = state.toasts.findIndex((toast) => toast.id === id);

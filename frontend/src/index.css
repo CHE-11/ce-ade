@@ -959,7 +959,7 @@ body.resizing-rows .monaco-editor {
   box-shadow: inset 2px 0 0 var(--app-sky-400);
 }
 
-.agent-markdown :where(p, ul, ol, pre, blockquote, table) {
+.agent-markdown :where(p, ul, ol, pre, blockquote, table, hr) {
   margin: 0.4rem 0;
 }
 
@@ -971,6 +971,10 @@ body.resizing-rows .monaco-editor {
 .agent-markdown :where(ol) {
   list-style: decimal;
   padding-left: 1.2rem;
+}
+
+.agent-markdown :where(.task-list-item) {
+  list-style: none;
 }
 
 .agent-markdown :where(code) {
@@ -1000,9 +1004,29 @@ body.resizing-rows .monaco-editor {
   text-underline-offset: 2px;
 }
 
-.agent-markdown :where(h1, h2, h3, h4) {
+.agent-markdown :where(h1, h2, h3, h4, h5, h6) {
   margin: 0.6rem 0 0.3rem;
   font-weight: 600;
+}
+
+.agent-markdown :where(h1) {
+  font-size: 1.35em;
+}
+
+.agent-markdown :where(h2) {
+  font-size: 1.2em;
+}
+
+.agent-markdown :where(h3) {
+  font-size: 1.1em;
+}
+
+.agent-markdown > :first-child {
+  margin-top: 0;
+}
+
+.agent-markdown > :last-child {
+  margin-bottom: 0;
 }
 
 .agent-markdown :where(table) {

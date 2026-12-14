@@ -48,6 +48,19 @@ pub fn rule_for(tool_call: Option<&Value>, prompt: &str) -> PermissionRule {
                 .or_else(|| call.get("name").and_then(Value::as_str))
         })
         .unwrap_or("");
+    // Generic titles such as "Read file" must never grant access to a different path.
+    if matches!(kind, "read" | "search" | "edit" | "write") {
+        if let Some(input) = tool_call.and_then(|call| call.get("rawInput")) {
+            if let Some(path) = ["path", "file_path", "filePath", "directory", "folder"]
+                .iter().find_map(|key| input.get(*key).and_then(Value::as_str))
+            {
+                return PermissionRule {
+                    key: format!("file:{kind}:{}", Value::String(path.to_owned())),
+                    label: format!("{kind} {path}"),
+                };
+            }
+        }
+    }
     let key = match_key(command.as_deref(), kind, title, tool_name);
     let label = command
         .as_deref()
@@ -1314,6 +1327,14 @@ mod tests {
         let saved = fs::read_to_string(repo.join(".ce-ade").join("permissions.json")).unwrap();
         assert!(saved.contains("cmd:npm test"));
         let _ = fs::remove_dir_all(repo);
+    }
+
+    #[test]
+    fn remembered_reads_are_scoped_to_the_requested_path() {
+        let read = |path: &str| rule_for(Some(&serde_json::json!({
+            "kind": "read", "title": "Read file", "rawInput": { "path": path }
+        })), "");
+        assert_ne!(read("/a").key, read("/b").key);
     }
 
     #[test]

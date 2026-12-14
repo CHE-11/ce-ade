@@ -2,7 +2,8 @@ import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import type { ProjectAde, ProjectTask, TaskStatusEvent } from "../../../../types/workbench";
 import { projectKey } from "../paths";
-import { closeTerminal, projectAde, stopTask, taskLog } from "../workbench-client";
+import { closeTerminal, projectAde, runTask, stopTask, taskLog, taskSnapshot } from "../workbench-client";
+import { dismissToast, showToast, toastError } from "./toasts";
 import { useLayout } from "./layout";
 import { useTerminals } from "./terminals";
 
@@ -32,7 +33,7 @@ type TasksStore = {
   load: (project: string) => Promise<void>;
   /** Runs a task in a terminal. Its `dependsOn` tasks run first. */
   run: (project: string, name: string) => Promise<void>;
-  /** Stops a running task, then starts it again. */
+  /** Asks before replacing a running task. */
   rerun: (project: string, name: string) => Promise<void>;
   stop: (project: string, name: string) => Promise<void>;
   /** Shows the terminal that is running this task. */
@@ -182,8 +183,6 @@ function waitForChildren(project: string, names: string[], parentKey: string, pa
 /** Opens the terminal for a task's own command. */
 async function launchTerminal(project: string, task: ProjectTask, group: string | undefined, key: string) {
   const owner = projectKey(project);
-  const stale = useTerminals.getState().terminals.filter((item) => item.project === owner && item.task === task.name);
-  for (const tab of stale) useTerminals.getState().remove(tab.key);
   if (!useTasks.getState().runs[key]?.running) return;
   const reveal = task.presentation.reveal === "always" || task.presentation.focus;
   const returnTerminalKey = useTerminals.getState().active[owner] ?? null;
@@ -278,6 +277,36 @@ function revealFailure(project: string, names: string[]) {
   }
 }
 
+export async function promptRestart(project: string, name: string) {
+  const key = taskRunKey(project, name);
+  const run = useTasks.getState().runs[key];
+  const local = run?.local && run.running;
+  const snapshot = local ? null : await taskSnapshot(project, name);
+  if (snapshot && !["starting", "running", "ready"].includes(snapshot.state)) return;
+  const restart = async () => {
+    if (rerunning.has(key)) return;
+    rerunning.add(key);
+    try {
+      if (local) {
+        const current = useTasks.getState().runs[key];
+        if (!current?.running || !current.local || current.generation !== run.generation) return;
+        await useTasks.getState().stop(project, name);
+        await useTasks.getState().run(project, name);
+      } else if (snapshot?.runId != null) {
+        await runTask(project, name, snapshot.runId);
+      }
+    } finally {
+      rerunning.delete(key);
+    }
+  };
+  showToast({
+    projectKey: projectKey(project),
+    id: `restart-${key}`, tone: "warning", duration: null,
+    title: "Task already running", message: `“${name}” is already running.`,
+    action: { label: "Terminate and restart", onClick: () => void restart().catch((error) => toastError(String(error))) },
+  });
+}
+
 export const useTasks = create<TasksStore>((set, get) => ({
   loaded: {},
   runs: {},
@@ -308,23 +337,13 @@ export const useTasks = create<TasksStore>((set, get) => ({
     const key = taskRunKey(project, name);
     const current = get().runs[key];
     if (current?.running) {
-      if (current.terminalKey) revealTerminal(project, current.terminalKey);
-      return;
+      return promptRestart(project, name);
     }
+    if (!taskOf(project, name)) return runTask(project, name);
     await startTask(project, name, undefined);
     set((state) => ({ selected: { ...state.selected, [projectKey(project)]: name } }));
   },
-  rerun: async (project, name) => {
-    const key = taskRunKey(project, name);
-    if (rerunning.has(key)) return;
-    rerunning.add(key);
-    try {
-      if (get().runs[key]?.running) await get().stop(project, name);
-      await get().run(project, name);
-    } finally {
-      rerunning.delete(key);
-    }
-  },
+  rerun: (project, name) => get().run(project, name),
   stop: async (project, name) => {
     const key = taskRunKey(project, name);
     const run = get().runs[key];
@@ -447,6 +466,13 @@ function watchTaskTerminals() {
 
 watchTaskTerminals();
 
+useTasks.subscribe((state, previous) => {
+  if (state.runs === previous.runs) return;
+  for (const [key, run] of Object.entries(previous.runs)) {
+    if (run.running && !state.runs[key]?.running) dismissToast(`restart-${key}`);
+  }
+});
+
 export function adeOf(project: string | null): ProjectAde {
   if (!project) return emptyAde();
   return useTasks.getState().loaded[projectKey(project)] ?? emptyAde();
@@ -461,6 +487,9 @@ export function startTaskPump() {
   const unlistenStatus = listen<TaskStatusEvent>("task-status", (event) => {
     useTasks.getState().applyStatus(event.payload);
   });
+  const unlistenRunning = listen<[string, string]>("task-already-running", ({ payload: [project, name] }) => {
+    void promptRestart(project, name).catch((error) => toastError(String(error)));
+  });
   const unlistenReveal = listen<[string, string]>("task-reveal", ({ payload: [project, name] }) => {
     const tab = useTerminals.getState().terminals.find((item) => item.project === projectKey(project) && item.task === name);
     if (tab) revealTerminal(project, tab.key);
@@ -470,7 +499,6 @@ export function startTaskPump() {
     const owner = projectKey(project);
     const existing = useTerminals.getState().terminals.filter((item) => item.project === owner && item.task === task.name);
     if (existing.some((item) => item.taskRunId === runId)) return;
-    for (const tab of existing) useTerminals.getState().remove(tab.key);
     const returnTerminalKey = useTerminals.getState().active[owner] ?? null;
     const terminalKey = useTerminals.getState().add(project, task.cwd || project, {
       title: task.name,
@@ -493,6 +521,7 @@ export function startTaskPump() {
   return () => {
     pumped = false;
     void unlistenStatus.then((unlisten) => unlisten());
+    void unlistenRunning.then((unlisten) => unlisten());
     void unlistenReveal.then((unlisten) => unlisten());
     void unlistenRequest.then((unlisten) => unlisten());
   };

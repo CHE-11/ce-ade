@@ -1,7 +1,7 @@
 import { ChevronDown, ChevronRight, List, ListTree, Loader2, MessageSquare, MessageSquarePlus, RefreshCw, Search, Sparkles, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AgentSession } from "../../../../types/agents";
-import { agentSessions, ensureAgentSession } from "../../lib/agent-client";
+import { agentSessions, reopenAgentSession } from "../../lib/agent-client";
 import { chatLabel } from "../../lib/agent-summary";
 import { BUILTIN_AGENTS, selectableAgents } from "../../lib/agent-models";
 import { AgentBrandIcon, hasAgentBrand } from "./AgentBrandIcon";
@@ -357,16 +357,17 @@ export function AgentHistoryPanel({ project, active }: Props) {
     if (!project) return;
     if (session.closed) {
       try {
-        await ensureAgentSession(project, agent, session.name);
+        await reopenAgentSession(project, agent, session.name, session.recordId);
       } catch (caught) {
         setNotice(messageOf(caught));
         return;
       }
+      if (!sameProject(useAgents.getState().project ?? "", project)) return;
       load();
     }
     setNotice(null);
     const name = session.name;
-    useAgents.getState().select(agent, name);
+    useAgents.getState().select(agent, name, session.recordId);
     if (session.closed) void useAgents.getState().refreshSessions();
     useEditor.getState().openAgent(agent, name);
   };

@@ -1568,8 +1568,8 @@ async fn skill_market_install_local(
 }
 
 #[tauri::command]
-async fn task_run(app: tauri::AppHandle, project: String, name: String) -> Result<(), String> {
-    blocking(move || tasks::run(app, &project, &name)).await
+async fn task_run(app: tauri::AppHandle, project: String, name: String, restart_run_id: Option<u64>) -> Result<(), String> {
+    blocking(move || tasks::run_agent(&app, &project, &name, None, true, restart_run_id)).await
 }
 
 #[tauri::command]
@@ -1651,6 +1651,11 @@ async fn agent_session_ensure(
 }
 
 #[tauri::command]
+async fn agent_session_reopen(project: String, agent: String, name: String, record_id: String) -> Result<(), String> {
+    blocking(move || agents::reopen_session(&project, &agent, &name, &record_id)).await
+}
+
+#[tauri::command]
 async fn agent_session_new(
     app: tauri::AppHandle,
     project: String,
@@ -1699,8 +1704,9 @@ async fn agent_session_history(
     agent: String,
     name: String,
     limit: u32,
+    record_id: Option<String>,
 ) -> Result<serde_json::Value, String> {
-    blocking(move || agents::session_history(&project, &agent, &name, limit)).await
+    blocking(move || agents::session_history(&project, &agent, &name, limit, record_id.as_deref())).await
 }
 
 #[tauri::command]
@@ -2312,6 +2318,7 @@ pub fn run() {
             agent_sessions,
             agent_session_presence,
             agent_session_ensure,
+            agent_session_reopen,
             agent_session_new,
             agent_session_close,
             agent_session_discard_empty,

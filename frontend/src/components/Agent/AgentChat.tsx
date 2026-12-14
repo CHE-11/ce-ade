@@ -6,7 +6,7 @@ import { chatLabel } from "../../lib/agent-summary";
 import { AgentBrandIcon, hasAgentBrand } from "./AgentBrandIcon";
 import { cn } from "../../lib/cn";
 import type { AgentLog } from "../../../../types/agents";
-import { logsForSession, sessionKey, useAgentSession, useAgents, type TranscriptItem } from "../../lib/stores/agents";
+import { logsForSession, sessionKey, useAgentSession, useAgents, type AgentPermissionRequest, type TranscriptItem } from "../../lib/stores/agents";
 import { agentTabFor, useEditor } from "../../lib/stores/editor";
 import { useLayout } from "../../lib/stores/layout";
 import { useSettings } from "../../lib/stores/settings";
@@ -151,6 +151,29 @@ async function openRules(project: string | null) {
   } catch (caught) {
     useAgents.getState().showNotice(messageOf(caught));
   }
+}
+
+function permissionPreview(request: AgentPermissionRequest) {
+  const call = request.toolCall;
+  const raw = call?.rawInput;
+  const input = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
+  const command = input.command ?? input.cmd ?? input.script ?? input.commandLine ?? input.command_line;
+  const path = input.path ?? input.file_path ?? input.filePath ?? input.directory ?? input.folder;
+  const cwd = input.cwd ?? input.workdir ?? input.workingDirectory ?? input.working_directory;
+  const execute = command != null || call?.kind === "execute";
+  const question = execute ? "Can I run this command?"
+    : call?.kind === "edit" ? "Can I edit this file?"
+    : call?.kind === "read" || call?.kind === "search" ? "Can I read this location?"
+    : "Allow this action?";
+  const value = command ?? path ?? raw;
+  const detail = typeof value === "string" ? value : value == null ? "" : JSON.stringify(value, null, 2);
+  return {
+    question,
+    detail: detail || request.prompt || call?.title,
+    cwd: typeof cwd === "string" ? cwd : undefined,
+    reason: typeof input.justification === "string" ? input.justification : call?.title,
+    full: raw != null && value !== raw ? JSON.stringify(raw, null, 2) : undefined,
+  };
 }
 
 export const AgentChat = memo(function AgentChat({ project, agent, sessionName, focusNonce, scope = "", groupId, tabId, visible = true, onOpenDiff, onOpenSettings }: Props) {
@@ -646,11 +669,7 @@ const ChatBody = memo(function ChatBody({
   const permission = useAgents((state) => session?.running ? state.pendingPermissions[session.running.turnId] : undefined);
   const [answeringPermission, setAnsweringPermission] = useState(false);
   const online = useOnline();
-  const permissionDetail = permission?.toolCall?.rawInput == null
-    ? permission?.prompt
-    : typeof permission.toolCall.rawInput === "string"
-      ? permission.toolCall.rawInput
-      : JSON.stringify(permission.toolCall.rawInput, null, 2);
+  const preview = permission && permissionPreview(permission);
   const answerPermission = (allow: boolean, decision: "once" | "deny" | "alwaysProject" | "alwaysAny" | "never") => {
     if (!permission) return;
     setAnsweringPermission(true);
@@ -743,17 +762,28 @@ const ChatBody = memo(function ChatBody({
           ) : null}
         </div>
       ) : null}
-      {permission ? (
-        <div id={sid("agent-permission-request")} className="mx-3 mb-2 shrink-0 rounded-md border border-amber-500/40 bg-zinc-950 p-3 text-xs text-zinc-200">
-          <p id={sid("agent-permission-title")} className="font-medium text-amber-200">Permission requested: {permission.toolCall?.title ?? "Agent tool"}</p>
-          <pre id={sid("agent-permission-script")} className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded bg-zinc-900 p-2 font-mono text-[11px]">{permissionDetail || "The agent did not provide command details."}</pre>
+      {permission && preview ? (
+        <div key={permission.requestId} id={sid("agent-permission-request")} role="group" aria-labelledby={sid("agent-permission-title")} className="mx-3 mb-2 max-h-[45%] shrink-0 overflow-auto rounded-md border border-amber-500/40 bg-zinc-950 p-3 text-xs text-zinc-200">
+          <p id={sid("agent-permission-title")} role="status" className="font-medium text-amber-200">{preview.question}</p>
+          {preview.reason && preview.reason !== preview.detail && <p className="mt-1 break-words">{preview.reason}</p>}
+          <pre id={sid("agent-permission-script")} className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded bg-zinc-900 p-2 font-mono text-[11px]">{preview.detail || "The agent did not provide command details."}</pre>
+          {preview.cwd && <p className="mt-1 break-all text-zinc-400">Working directory <code>{preview.cwd}</code></p>}
+          {preview.full && <details className="mt-2">
+            <summary className="cursor-pointer text-zinc-400">Full request</summary>
+            <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-all">{preview.full}</pre>
+          </details>}
           <div id={sid("agent-permission-actions")} className="mt-2 flex flex-wrap gap-2">
             <Button id={sid("agent-permission-approve")} size="xs" variant="primary" disabled={answeringPermission} onClick={() => answerPermission(true, "once")}>Allow Once</Button>
-            <Button id={sid("agent-permission-always-project")} size="xs" disabled={answeringPermission} onClick={() => answerPermission(true, "alwaysProject")}>Always (This Project Only)</Button>
-            <Button id={sid("agent-permission-always-any")} size="xs" disabled={answeringPermission} onClick={() => answerPermission(true, "alwaysAny")}>Always (Any Project)</Button>
-            <Button id={sid("agent-permission-never")} size="xs" disabled={answeringPermission} onClick={() => answerPermission(false, "never")}>Never</Button>
             <Button id={sid("agent-permission-deny")} size="xs" disabled={answeringPermission} onClick={() => answerPermission(false, "deny")}>Deny</Button>
           </div>
+          <details className="mt-2">
+            <summary className="cursor-pointer text-zinc-400">Remember a decision</summary>
+            <div className="mt-2 flex flex-wrap gap-2">
+              <Button id={sid("agent-permission-always-project")} size="xs" disabled={answeringPermission} onClick={() => answerPermission(true, "alwaysProject")}>Always (This Project Only)</Button>
+              <Button id={sid("agent-permission-always-any")} size="xs" disabled={answeringPermission} onClick={() => answerPermission(true, "alwaysAny")}>Always (Any Project)</Button>
+              <Button id={sid("agent-permission-never")} size="xs" disabled={answeringPermission} onClick={() => answerPermission(false, "never")}>Never</Button>
+            </div>
+          </details>
         </div>
       ) : null}
       {!online ? (

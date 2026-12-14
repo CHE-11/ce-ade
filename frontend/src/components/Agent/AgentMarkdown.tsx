@@ -2,9 +2,12 @@ import { memo } from "react";
 import Markdown, { type Components } from "react-markdown";
 import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
+import { composerParts } from "../../lib/agent-mentions";
+import { cn } from "../../lib/cn";
 import { openAppLink } from "../../lib/open-link";
 import { relativeTo } from "../../lib/paths";
 import { useEditor } from "../../lib/stores/editor";
+import { MentionChip } from "./MentionChip";
 
 const FILE_REFERENCE = /^((?:[A-Za-z]:)?[\w@.\-/\\]+\.[A-Za-z0-9]{1,8})(?::(\d+)(?::(\d+))?)?$/;
 
@@ -20,6 +23,15 @@ function openReference(text: string, project: string | null) {
 
 function buildComponents(id: string, project: string | null): Components {
   return {
+    span: ({ node, children, ...props }) => {
+      const token = node?.properties.dataChatMention;
+      const index = node?.properties.dataChatMentionIndex;
+      return typeof token === "string" ? (
+        <MentionChip id={`${id}-mention-${index}`} token={token} />
+      ) : (
+        <span {...props}>{children}</span>
+      );
+    },
     a: ({ node: _node, href, children, ...props }) => (
       <a
         {...props}
@@ -60,12 +72,52 @@ function buildComponents(id: string, project: string | null): Components {
   };
 }
 
-type Props = { id: string; source: string; project: string | null };
+type MarkdownTree = Parameters<ReturnType<typeof rehypeSanitize>>[0];
+type MarkdownElement = Extract<MarkdownTree["children"][number], { type: "element" }>;
 
-export const AgentMarkdown = memo(function AgentMarkdown({ id, source, project }: Props) {
+function rehypeChatMentions() {
+  return (tree: MarkdownTree) => {
+    let mentionIndex = 0;
+
+    function visit(parent: MarkdownTree | MarkdownElement) {
+      for (let index = 0; index < parent.children.length; index++) {
+        const child = parent.children[index];
+        if (child.type === "element" && child.tagName !== "pre" && child.tagName !== "code" && child.tagName !== "a") {
+          visit(child);
+        }
+        if (child.type !== "text" || !child.value.includes("@")) continue;
+
+        const parts = composerParts(child.value, null).map((part): MarkdownElement | typeof child => {
+          if (part.kind === "text") return { type: "text", value: part.text };
+          return {
+            type: "element",
+            tagName: "span",
+            properties: { dataChatMention: part.token, dataChatMentionIndex: mentionIndex++ },
+            children: [],
+          };
+        });
+        parent.children.splice(index, 1, ...parts);
+        index += parts.length - 1;
+      }
+    }
+
+    visit(tree);
+  };
+}
+
+type Props = { id: string; source: string; project: string | null; user?: boolean };
+
+export const AgentMarkdown = memo(function AgentMarkdown({ id, source, project, user = false }: Props) {
   return (
-    <div id={id} className="agent-markdown min-w-0 max-w-full wrap-break-word text-zinc-200 [&_pre]:max-w-full [&_pre]:overflow-x-auto [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto" style={{ fontSize: "var(--chat-text-size)", lineHeight: "var(--chat-line-height)" }}>
-      <Markdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeSanitize]} components={buildComponents(id, project)}>
+    <div
+      id={id}
+      className={cn(
+        "agent-markdown min-w-0 max-w-full wrap-anywhere text-left [&_pre]:max-w-full [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto",
+        user ? "rounded-lg rounded-br-sm bg-sky-600/20 px-3 py-2 text-zinc-100 [&_p]:whitespace-pre-line" : "text-zinc-200",
+      )}
+      style={{ fontSize: "var(--chat-text-size)", lineHeight: "var(--chat-line-height)" }}
+    >
+      <Markdown remarkPlugins={[remarkGfm]} rehypePlugins={user ? [rehypeSanitize, rehypeChatMentions] : [rehypeSanitize]} components={buildComponents(id, project)}>
         {source}
       </Markdown>
     </div>

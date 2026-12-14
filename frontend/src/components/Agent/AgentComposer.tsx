@@ -804,6 +804,7 @@ export const AgentComposer = memo(function AgentComposer({ project, session: ses
       {session?.plan && target && (
         <AgentPlan
           key={session.plan.turnId}
+          building={Boolean(session.running?.buildPlan)}
           id={sid("agent-plan")}
           project={project}
           markdown={session.plan.markdown}
@@ -811,12 +812,7 @@ export const AgentComposer = memo(function AgentComposer({ project, session: ses
           disabled={disabled || !project}
           filename={planFileName(session.name)}
           onEdit={() => useEditor.getState().openPlan(session.agent, session.name)}
-          onDiscard={() => {
-            useAgents.getState().editPlan(session.key, null);
-            const editor = useEditor.getState();
-            const tab = Object.values(editor.tabs).find((item) => item.kind === "plan" && item.agent === session.agent && item.session === session.name);
-            if (tab) editor.closeTabs([tab.id]);
-          }}
+          onDiscard={() => useAgents.getState().editPlan(session.key, null)}
           onBuild={() => {
             const store = useAgents.getState();
             const current = store.states[session.key];

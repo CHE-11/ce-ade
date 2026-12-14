@@ -1,4 +1,4 @@
-import { Brain, ChevronDown, ChevronRight, CircleCheck, CircleDashed, Clock, Film, Loader2, MessageCircle, Pencil, RotateCcw, ShieldAlert, ShieldCheck, TriangleAlert, Undo2 } from "lucide-react";
+import { Brain, ChevronDown, ChevronRight, CircleCheck, CircleDashed, Clock, Film, Loader2, MessageCircle, Pencil, RotateCcw, ShieldAlert, TriangleAlert, Undo2 } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   TRANSCRIPT_VIRTUAL_THRESHOLD,
@@ -19,14 +19,10 @@ import { completionNote } from "../../lib/agent-completion";
 import { fileName } from "../../lib/paths";
 import { TURN_LABELS, useAgents, type SessionState, type TranscriptItem } from "../../lib/stores/agents";
 import { useEditor } from "../../lib/stores/editor";
-import { useSettings } from "../../lib/stores/settings";
 import { Button } from "../Button";
 import { AgentMarkdown } from "./AgentMarkdown";
-import { MentionText } from "./MentionChip";
 import { ToolCallCard } from "./ToolCallCard";
 
-const ALLOW_ALL_POLICY = JSON.stringify({ defaultAction: "approve" });
-const PERMISSION_QUESTION = /\b(?:may|can|could|should) i (?:run|execute|use|read|open|access|edit|write|modify|delete|install|download|search)\b|\bwould you (?:allow|like me to)\b|\bdo you (?:allow|want me to)\b/i;
 
 type Props = {
   session: SessionState;
@@ -122,7 +118,6 @@ function Plan({ id, entries }: { id: string; entries: AcpPlanEntry[] }) {
 /** The conversation for one session. Follows new output while the user is scrolled to the bottom. */
 export const AgentTranscript = memo(function AgentTranscript({ session, project, logs, onRetry, onOpenDiff, scope = "", visible = true }: Props) {
   const sid = (id: string) => (scope ? `${scope}-${id}` : id);
-  const permissionMode = useSettings((state) => state.agents.permissionMode);
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
   const scrollSession = useRef(session.key);
@@ -159,13 +154,6 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
   }, [session.key, visible]);
 
   const items = session.items;
-  const results = useMemo(() => {
-    const byTurn = new Map<string, Extract<TranscriptItem, { kind: "result" }>>();
-    for (const item of items) {
-      if (item.kind === "result" && !byTurn.has(item.turnId)) byTurn.set(item.turnId, item);
-    }
-    return byTurn;
-  }, [items]);
   const rows = useMemo(() => groupTranscript(items), [items]);
 
   useEffect(() => {
@@ -221,7 +209,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
         });
         const rewind = (mode: "edit" | "keep") => void useAgents.getState().rewindChat(item.id, mode, { agent: session.agent, session: session.name });
         return (
-          <div id={id} key={item.id} data-chat-user={item.id} className="group relative flex min-w-0 max-w-[92%] flex-col items-end gap-1 self-end">
+          <div id={id} key={item.id} data-chat-user={item.id} className="group relative ml-auto flex w-fit min-w-0 max-w-[90%] flex-col items-end gap-1">
             {item.media.length > 0 ? (
               <div id={`${id}-media`} className="flex flex-wrap justify-end gap-1">
                 {item.media.map((file, mediaIndex) => (
@@ -285,13 +273,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
               </div>
             ) : null}
             {item.text ? (
-              <p
-                id={`${id}-text`}
-                className="max-w-full rounded-lg rounded-br-sm bg-sky-600/20 px-3 py-2 whitespace-pre-wrap break-words text-right text-zinc-100"
-                style={{ fontSize: "var(--chat-text-size)", lineHeight: "var(--chat-line-height)" }}
-              >
-                <MentionText id={`${id}-text`} text={item.text} />
-              </p>
+              <AgentMarkdown id={`${id}-text`} source={item.text} project={project} user />
             ) : null}
             <div id={`${id}-actions`} className="pointer-events-none absolute top-full right-0 z-10 flex justify-end gap-1 pt-0.5 opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100">
               <button
@@ -323,17 +305,9 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
         );
       }
       case "message": {
-        const resultItem = results.get(item.turnId);
-        const askedToAct = PERMISSION_QUESTION.test(item.text);
         return (
           <div id={id} key={item.id} className="flex flex-col items-start gap-1.5">
             <AgentMarkdown id={`${id}-body`} source={item.text} project={project} />
-            {askedToAct && resultItem?.kind === "result" && resultItem.result.status === "done" ? (
-              <Button id={`${id}-allow`} size="xs" variant="primary" onClick={() => onRetry(resultItem.prompt, ALLOW_ALL_POLICY, resultItem.context, resultItem.media)}>
-                <ShieldCheck id={`${id}-allow-icon`} size={12} />
-                Allow and retry
-              </Button>
-            ) : null}
           </div>
         );
       }
@@ -385,12 +359,6 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
                   {result.message ?? "The agent stopped with an error."}
                 </p>
                 <div id={`${id}-actions`} className="mt-2 flex flex-wrap gap-1.5">
-                  {result.status === "permissionDenied" && permissionMode !== "read-project-strict" ? (
-                    <Button id={`${id}-allow`} size="xs" variant="primary" onClick={() => onRetry(item.prompt, ALLOW_ALL_POLICY, item.context, item.media)}>
-                      <ShieldCheck id={`${id}-allow-icon`} size={12} />
-                      Allow and retry
-                    </Button>
-                  ) : null}
                   <Button id={`${id}-retry`} size="xs" onClick={() => onRetry(item.prompt, null, item.context, item.media)}>
                     <RotateCcw id={`${id}-retry-icon`} size={12} />
                     Retry
@@ -491,15 +459,14 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
     if (row.kind === "item") {
       const item = row.item;
       const deps = [...base, item, row.showCompletionNote];
-      if (item.kind === "message") return [...deps, results.get(item.turnId), onRetry];
       if (item.kind === "thought") deps.push(item.turnId === runningTurn && row.index === items.length - 1);
       if (item.kind === "user") deps.push(Boolean(session.running));
-      if (item.kind === "result") return [...deps, expandedLogs[item.id], logs[item.result.turnId], permissionMode, onRetry];
+      if (item.kind === "result") return [...deps, expandedLogs[item.id], logs[item.result.turnId], onRetry];
       return deps;
     }
     const open = Boolean(expandedRuns[row.groupKey]);
     return [...base, open, row.detailCount, row.hasSummary, row.hasResult, items[row.summaryIndex],
-      items[row.lastIndex], expandedLogs, logs, permissionMode, onRetry, runningTurn,
+      items[row.lastIndex], expandedLogs, logs, onRetry, runningTurn,
       ...(open ? items.slice(row.userIndex, row.endIndex) : [])];
   };
   const renderedItems = rows.slice(windowRange.start, windowRange.end).map((row, offset) => {

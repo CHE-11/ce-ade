@@ -123,7 +123,8 @@ pub fn attach_terminal(project: &str, name: &str, id: u64, run_id: Option<u64>) 
         .ok_or_else(|| format!("No task named {name}"))?;
     let mut logs = lock();
     if logs.get(&key).is_some_and(|log| log.running) {
-        return Err(format!("{name} is already running"));
+        // A backend launch won the race with a local terminal opening.
+        return Err("TASK_ALREADY_RUNNING".into());
     }
     let generation = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
     logs.insert(key, Log {
@@ -293,6 +294,10 @@ pub fn append_temporary(project: &str, tasks: &mut Vec<ProjectTask>) {
     }
 }
 
+fn notify_running(app: &AppHandle, project: &str, name: &str) {
+    let _ = app.emit("task-already-running", (project, name));
+}
+
 pub fn run_agent(app: &AppHandle, project: &str, name: &str, command: Option<&str>, reveal: bool, restart: Option<u64>) -> Result<(), String> {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
     let mut tasks = project_ade::all_tasks(project)?;
@@ -303,6 +308,7 @@ pub fn run_agent(app: &AppHandle, project: &str, name: &str, command: Option<&st
             return Err("Provide a new task name and a non-empty command.".into());
         }
         if is_active(project, name) {
+            notify_running(app, project, name);
             return Err(format!("{name} is active. Use task_status or choose another name."));
         }
         tasks.push(ProjectTask {
@@ -315,6 +321,7 @@ pub fn run_agent(app: &AppHandle, project: &str, name: &str, command: Option<&st
     let task = tasks.iter_mut().find(|task| task.name == name)
         .ok_or_else(|| format!("No task named {name}"))?;
     if restart.is_none() && temporary && is_active(project, name) {
+        notify_running(app, project, name);
         let _ = app.emit("task-reveal", (project, name));
         return Ok(());
     }
@@ -330,8 +337,11 @@ pub fn run_agent(app: &AppHandle, project: &str, name: &str, command: Option<&st
     }
     task.presentation.focus = temporary || reveal;
     let started = start(app, project, name, &tasks, temporary)?;
-    if !started && reveal {
-        let _ = app.emit("task-reveal", (project, name));
+    if !started {
+        notify_running(app, project, name);
+        if reveal {
+            let _ = app.emit("task-reveal", (project, name));
+        }
     }
     Ok(())
 }

@@ -256,8 +256,8 @@ export function installLocalSkills(project: string | null, scope: SkillScope, pa
   return invoke<SkillInstallReport>("skill_market_install_local", { project, scope, paths, replace });
 }
 
-export function runTask(project: string, name: string) {
-  return invoke<void>("task_run", { project, name });
+export function runTask(project: string, name: string, restartRunId?: number) {
+  return invoke<void>("task_run", { project, name, restartRunId });
 }
 
 export function stopTask(project: string, name: string) {

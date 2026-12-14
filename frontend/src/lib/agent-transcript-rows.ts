@@ -29,7 +29,7 @@ export function groupTranscript(items: readonly TranscriptItem[], start = 0, end
       while (index + 1 < end && items[index + 1]?.kind === "tool" && items[index + 1].turnId === item.turnId) {
         activity.push(items[++index] as typeof item);
       }
-      rows.push({ kind: "activity", key: `activity-${item.id}`, items: activity });
+      rows.push({ kind: "activity", key: `activity-${item.turnId}-${item.id}`, items: activity });
       continue;
     }
     if (item.kind !== "user") {

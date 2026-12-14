@@ -127,7 +127,7 @@ export function TerminalPanel({ project, visible, onError }: Props) {
           const shown = visible && terminal.project === owner && index >= 0;
           return (
             <TerminalView
-              key={terminal.key}
+              key={terminal.sessionKey ?? terminal.key}
               terminalKey={terminal.key}
               cwd={terminal.cwd}
               command={terminal.command}

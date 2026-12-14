@@ -19,6 +19,10 @@ export function ensureAgentSession(project: string, agent: string, name: string)
   return invoke<AgentSession>("agent_session_ensure", { project, agent, name });
 }
 
+export function reopenAgentSession(project: string, agent: string, name: string, recordId: string) {
+  return invoke<void>("agent_session_reopen", { project, agent, name, recordId });
+}
+
 export function newAgentSession(project: string, agent: string, name: string) {
   return invoke<AgentSession>("agent_session_new", { project, agent, name });
 }
@@ -39,8 +43,8 @@ export function setAgentSessionSummary(project: string, agent: string, name: str
   return invoke<void>("agent_session_summary", { project, agent, name, recordId, summary });
 }
 
-export function agentSessionHistory(project: string, agent: string, name: string, limit = 50) {
-  return invoke<unknown>("agent_session_history", { project, agent, name, limit });
+export function agentSessionHistory(project: string, agent: string, name: string, limit = 50, recordId: string | null = null) {
+  return invoke<unknown>("agent_session_history", { project, agent, name, limit, recordId });
 }
 
 /** Drops saved turns after one user message. `dropLastReply` also drops that message's answer. */

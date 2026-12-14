@@ -152,6 +152,21 @@ function TaskRow({ project, task, slug, runs, activeTerminal, byName, slugByName
             Complete
           </span>
         ) : null}
+        {running && (
+          <button
+            id={`task-rerun-${slug}`}
+            type="button"
+            title={`Rerun ${task.name}`}
+            aria-label={`Rerun ${task.name}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              onRunOrStop(task.name, undefined);
+            }}
+            className="flex size-5 shrink-0 items-center justify-center rounded text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+          >
+            <RefreshCw size={11} />
+          </button>
+        )}
         <button
           id={`task-run-${slug}`}
           type="button"

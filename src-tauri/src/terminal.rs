@@ -818,16 +818,18 @@ fn login_bash(shell: &str) -> bool {
 fn shutdown(session: Session) {
     session.alive.store(false, Ordering::SeqCst);
     let mut child = session_lock(&session.child);
-    if let Some(pid) = child.process_id() {
-        kill_tree(pid);
+    if matches!(child.try_wait(), Ok(None)) {
+        if let Some(pid) = child.process_id() {
+            kill_tree(pid);
+        }
+        let _ = child.kill();
     }
-    let _ = child.kill();
     drop(child);
     drop(session.writer);
     drop(session.master);
 }
 
-fn kill_tree(pid: u32) {
+pub(crate) fn kill_tree(pid: u32) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -861,6 +863,14 @@ fn report_exit(
         crate::tasks::terminal_finished(app, &owner.project, &owner.name, *generation, code);
     }
     let _ = app.emit("terminal-exit", TerminalExit { id, code });
+    // Scrollback belongs to the view. Release the PTY even if the tab stays open.
+    // Drop handles outside the registry lock, since closing ConPTY can block.
+    let session = lock().remove(&id);
+    if let Some(session) = session {
+        if code.is_none() {
+            shutdown(session);
+        }
+    }
 }
 
 fn drain_task_lines(pending: &mut Vec<u8>, mut on_line: impl FnMut(&str)) {

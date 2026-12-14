@@ -56,6 +56,7 @@ function projectPath(project: string | null, path: string) {
 
 function StatusIcon({ id, status, title }: { id: string; status: string; title?: string }) {
   if (status === "completed") return <CircleCheck id={id} size={12} className="shrink-0 text-emerald-400" />;
+  if (status === "interrupted") return <CircleDashed id={id} size={12} className="shrink-0 text-zinc-500" aria-label="Turn ended without a final tool status" />;
   if (status === "failed") return <CircleX id={id} size={12} className="shrink-0 text-red-400" aria-label={title ?? "Tool failed"} />;
   if (status === "in_progress") return <Loader2 id={id} size={12} className="shrink-0 animate-spin text-sky-300" />;
   return <CircleDashed id={id} size={12} className="shrink-0 text-zinc-500" />;

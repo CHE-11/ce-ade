@@ -214,6 +214,9 @@ export const useChatStats = create<ChatStatsStore>((set, get) => {
     },
     dropChats: (project, agent, names) => {
       if (names.length === 0) return;
+      for (const [id, draft] of drafts) {
+        if (sameProject(draft.project, project) && draft.agent === agent && names.includes(draft.session)) drafts.delete(id);
+      }
       const chats = { ...chatsFor(project) };
       for (const name of names) delete chats[sessionKey(agent, name)];
       if (isOpen(project)) set({ chats });

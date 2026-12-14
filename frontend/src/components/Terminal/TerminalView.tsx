@@ -26,6 +26,7 @@ import { messageOf } from "../../lib/tree";
 import { openAppLink } from "../../lib/open-link";
 import { filePath, isAbsolutePath, relativeTo } from "../../lib/paths";
 import { useEditor } from "../../lib/stores/editor";
+import { promptRestart } from "../../lib/stores/tasks";
 import { closeTerminal, openTerminal, resizeTerminal, writeTerminal } from "../../lib/workbench-client";
 import { useTerminals } from "../../lib/stores/terminals";
 import { observeResize } from "../../lib/observe-resize";
@@ -373,9 +374,13 @@ export const TerminalView = memo(function TerminalView({
     themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-theme", "data-mode"] });
 
     if (host.offsetParent) resize();
+    const session = useTerminals.getState().terminals.find((tab) => tab.key === terminalKey)?.sessionKey;
+    const currentSession = () => !disposed && useTerminals.getState().terminals.some(
+      (tab) => tab.key === terminalKey && tab.sessionKey === session,
+    );
     void startTerminalOutput()
       .then(() => {
-        if (disposed) return null;
+        if (!currentSession()) return null;
         const size = measuredGrid(fit.proposeDimensions());
         const tab = useTerminals.getState().terminals.find((tab) => tab.key === terminalKey);
         const task = tab?.task ? { project: tab.project, name: tab.task, runId: tab.taskRunId ?? null } : null;
@@ -383,7 +388,8 @@ export const TerminalView = memo(function TerminalView({
       })
       .then((info) => {
         if (!info) return;
-        if (disposed) {
+        if (!currentSession()) {
+          clearTerminalQueue(info.id);
           void closeTerminal(info.id);
           return;
         }
@@ -392,8 +398,10 @@ export const TerminalView = memo(function TerminalView({
         opened = true;
         attachOutput(info.id);
         releaseExit?.();
+        // Subscribing can synchronously replay an exit for a short-lived task.
+        callbacks.current.onOpened(terminalKey, info.id, info.shell);
         releaseExit = subscribeTerminalExit(info.id, (code) => {
-          if (disposed) return;
+          if (!currentSession()) return;
           exitNote = terminalExitNote(finiteTask.current, code);
           queueExit();
           callbacks.current.onExit(terminalKey, code);
@@ -401,11 +409,16 @@ export const TerminalView = memo(function TerminalView({
         const queued = pendingInput.join("");
         pendingInput.length = 0;
         if (queued) void writeTerminal(info.id, queued);
-        callbacks.current.onOpened(terminalKey, info.id, info.shell);
         resize();
       })
       .catch((caught) => {
-        if (!disposed) {
+        if (currentSession()) {
+          const tab = useTerminals.getState().terminals.find((item) => item.key === terminalKey);
+          if (tab?.task && messageOf(caught) === "TASK_ALREADY_RUNNING") {
+            callbacks.current.onExit(terminalKey, null);
+            void promptRestart(tab.project, tab.task).catch((error) => callbacks.current.onError(messageOf(error)));
+            return;
+          }
           term.write(`\x1b[31m${messageOf(caught)}\x1b[0m\r\n`);
           callbacks.current.onError(messageOf(caught));
           callbacks.current.onExit(terminalKey, null);

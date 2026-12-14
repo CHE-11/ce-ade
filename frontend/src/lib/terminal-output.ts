@@ -15,6 +15,23 @@ const exitListeners = new Map<number, ExitListener>();
 const inspectors = new Map<number, Inspector>();
 const early = new Map<number, string[]>();
 const earlyExits = new Map<number, number | null>();
+const earlyTimers = new Map<number, number>();
+
+// Output may beat openTerminal's response, or arrive after a tab has gone away.
+function expireUnclaimed(id: number) {
+  if (earlyTimers.has(id)) return;
+  earlyTimers.set(id, window.setTimeout(() => {
+    earlyTimers.delete(id);
+    early.delete(id);
+    earlyExits.delete(id);
+  }, 30_000));
+}
+
+function cancelExpiry(id: number) {
+  const timer = earlyTimers.get(id);
+  if (timer !== undefined) window.clearTimeout(timer);
+  earlyTimers.delete(id);
+}
 const held = new Set<number>();
 const heldChunks = new Map<number, string[]>();
 const hiddenChunks = new Map<number, RawChunk[]>();
@@ -134,6 +151,7 @@ function flushFrame() {
 
 function enqueue(id: number, data: string) {
   if (!listeners.has(id)) {
+    expireUnclaimed(id);
     const list = early.get(id) ?? [];
     list.push(data);
     if (list.length > EARLY_CHUNK_LIMIT) list.shift();
@@ -169,7 +187,10 @@ export function startTerminalOutput() {
     listen<TerminalExit>("terminal-exit", (event) => {
       const listener = exitListeners.get(event.payload.id);
       if (listener) listener(event.payload.code ?? null);
-      else earlyExits.set(event.payload.id, event.payload.code ?? null);
+      else {
+        expireUnclaimed(event.payload.id);
+        earlyExits.set(event.payload.id, event.payload.code ?? null);
+      }
     }),
   ]).then(() => undefined);
   return started;
@@ -187,6 +208,7 @@ export function subscribeTerminalOutput(
 ) {
   ensure();
   listeners.set(id, onBytes);
+  if (exitListeners.has(id)) cancelExpiry(id);
   if (options?.onInspect) inspectors.set(id, options.onInspect);
   const isVisible = options?.visible ?? true;
   if (isVisible) visibleIds.add(id);
@@ -246,6 +268,7 @@ export function setTerminalVisible(id: number, visible: boolean) {
 export function subscribeTerminalExit(id: number, onExit: ExitListener) {
   ensure();
   exitListeners.set(id, onExit);
+  if (listeners.has(id)) cancelExpiry(id);
   if (earlyExits.has(id)) {
     const code = earlyExits.get(id) ?? null;
     earlyExits.delete(id);
@@ -257,6 +280,7 @@ export function subscribeTerminalExit(id: number, onExit: ExitListener) {
 }
 
 export function clearTerminalQueue(id: number) {
+  cancelExpiry(id);
   if (id <= 0) return;
   listeners.delete(id);
   exitListeners.delete(id);

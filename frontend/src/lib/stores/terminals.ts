@@ -7,6 +7,7 @@ export const MAX_SPLIT_PANES = 4;
 
 export type TerminalTab = {
   key: string;
+  sessionKey?: string;
   /** `projectKey` of the project that owns the terminal. */
   project: string;
   cwd: string;
@@ -140,13 +141,17 @@ export const useTerminals = create<TerminalStore>((set, get) => ({
   paneSizes: {},
   add: (project, cwd, options) => {
     const owner = projectKey(project);
-    const key = newId("term");
+    const previous = options?.task
+      ? get().terminals.find((tab) => tab.project === owner && tab.task === options.task)
+      : undefined;
+    const key = previous?.key ?? newId("term");
     const count = get().terminals.filter((terminal) => terminal.project === owner).length;
     const directory = cwd ?? project;
     const wanted = options?.group ? namedGroup(owner, options.group) : "";
-    const group = wanted && groupSize(get().terminals, wanted) < MAX_SPLIT_PANES ? wanted : key;
+    const group = previous?.group ?? (wanted && groupSize(get().terminals, wanted) < MAX_SPLIT_PANES ? wanted : key);
     const terminal: TerminalTab = {
       key,
+      sessionKey: previous ? newId("session") : key,
       project: owner,
       cwd: directory,
       title: options?.title || (count === 0 && !cwd ? "Terminal" : fileName(directory) || "Terminal"),
@@ -167,14 +172,15 @@ export const useTerminals = create<TerminalStore>((set, get) => ({
     };
     const terminals = [...get().terminals];
     const lastInGroup = lastIndexOfGroup(terminals, group);
-    if (lastInGroup >= 0) terminals.splice(lastInGroup + 1, 0, terminal);
+    if (previous) terminals[terminals.indexOf(previous)] = terminal;
+    else if (lastInGroup >= 0) terminals.splice(lastInGroup + 1, 0, terminal);
     else terminals.push(terminal);
     const background = options?.background && get().active[owner];
     set({
       terminals,
       active: background ? get().active : { ...get().active, [owner]: key },
       focusNonce: options?.background ? (background ? get().focusNonce : 0) : get().focusNonce + 1,
-      paneSizes: withoutSizes(get().paneSizes, group),
+      paneSizes: previous ? get().paneSizes : withoutSizes(get().paneSizes, group),
     });
     return key;
   },

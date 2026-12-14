@@ -2,6 +2,8 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { Check, CircleAlert, CircleCheck, Copy, Info, TriangleAlert, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { cn } from "../lib/cn";
+import { projectKey } from "../lib/paths";
+import { useActiveProject } from "../lib/stores/projects";
 import { dismissToast, useToasts, type ToastRecord, type ToastTone } from "../lib/stores/toasts";
 
 function toastDomId(id: string) {
@@ -100,6 +102,18 @@ export function Toast({ toast }: ToastProps) {
           >
             {toast.message}
           </p>
+          {toast.action && (
+            <div className="mt-2 flex gap-2 text-xs">
+              <button type="button" id={`toast-${key}-confirm`} className="rounded bg-amber-200 px-2 py-1 text-zinc-950 hover:bg-amber-100"
+                onClick={() => { dismissToast(toast.id); toast.action?.onClick(); }}>
+                {toast.action.label}
+              </button>
+              <button type="button" id={`toast-${key}-cancel`} className="rounded px-2 py-1 hover:bg-zinc-800"
+                onClick={() => useToasts.getState().dismiss(toast.id, true)}>
+                Cancel
+              </button>
+            </div>
+          )}
         </div>
         <div id={`toast-${key}-actions`} className="flex shrink-0 items-center gap-0.5">
           <button
@@ -130,7 +144,11 @@ export function Toast({ toast }: ToastProps) {
 
 /** Stack of in-app toast notifications, anchored above the status bar. */
 export function ToastHost() {
-  const toasts = useToasts((state) => state.toasts);
+  const project = useActiveProject();
+  const owner = project ? projectKey(project.path) : null;
+  const toasts = useToasts((state) => state.toasts).filter(
+    (toast) => toast.projectKey === undefined || toast.projectKey === owner,
+  );
   if (toasts.length === 0) return null;
 
   return (

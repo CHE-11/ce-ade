@@ -1,5 +1,6 @@
 import { ChevronDown, ChevronRight, FileText, Play, X } from "lucide-react";
 import { useState } from "react";
+import { useAgents, type SessionState } from "../../lib/stores/agents";
 import { AgentMarkdown } from "./AgentMarkdown";
 
 type Props = {
@@ -7,6 +8,7 @@ type Props = {
   project: string | null;
   markdown: string;
   busy: boolean;
+  building: boolean;
   disabled: boolean;
   filename: string;
   onEdit: () => void;
@@ -16,9 +18,12 @@ type Props = {
 
 const action = "rounded px-2 py-1 text-zinc-300 hover:bg-zinc-700 disabled:opacity-40";
 
-export function AgentPlan({ id, project, markdown, busy, disabled, filename, onEdit, onDiscard, onBuild }: Props) {
+export function AgentPlan({ id, project, markdown, busy, building, disabled, filename, onEdit, onDiscard, onBuild }: Props) {
   const [open, setOpen] = useState(true);
-  const [discard, setDiscard] = useState(false);
+  const [discard, setDiscard] = useState<Pick<SessionState, "key" | "plan">[] | null>(null);
+  if (building) {
+    return <div id={id} role="status" className="mb-2 px-2 py-1.5 text-xs text-zinc-300">Building plan</div>;
+  }
   const Chevron = open ? ChevronDown : ChevronRight;
   return (
     <section id={id} className="mb-2 min-w-0 overflow-hidden rounded-lg border border-zinc-700 bg-zinc-900 text-xs">
@@ -30,8 +35,17 @@ export function AgentPlan({ id, project, markdown, busy, disabled, filename, onE
         </button>
         {discard ? (
           <>
-            <button type="button" className={action} onClick={() => setDiscard(false)}>Cancel</button>
+            <button type="button" className={action} onClick={() => setDiscard(null)}>Cancel</button>
             <button type="button" className="rounded bg-red-900 px-2 py-1 text-white" disabled={busy} onClick={onDiscard}>Discard draft</button>
+            {discard.length > 1 && (
+              <button type="button" className={action} disabled={busy} onClick={() => {
+                const store = useAgents.getState();
+                for (const { key, plan } of discard) {
+                  if (store.states[key]?.plan === plan) store.editPlan(key, null);
+                }
+                setDiscard(null);
+              }}>Discard all {discard.length} idle drafts in this project</button>
+            )}
           </>
         ) : (
           <>
@@ -39,10 +53,13 @@ export function AgentPlan({ id, project, markdown, busy, disabled, filename, onE
             <button id={`${id}-build`} type="button" disabled={disabled || busy || !markdown.trim()}
               title="Send this draft in Agent mode using your configured permissions"
               className="flex items-center gap-1 rounded bg-sky-600 px-2 py-1 font-medium text-white hover:bg-sky-500 disabled:opacity-40"
-              onClick={() => { onBuild(); setOpen(false); }}>
+              onClick={onBuild}>
               <Play size={12} /> Build
             </button>
-            <button type="button" className={action} aria-label="Discard plan" disabled={busy} onClick={() => setDiscard(true)}><X size={13} /></button>
+            <button type="button" className={action} aria-label="Discard plan" title="Discard plan or clean up idle drafts" disabled={busy}
+              onClick={() => setDiscard(Object.values(useAgents.getState().states)
+                .filter((chat) => chat.plan && !chat.running && !chat.queue.length)
+                .map(({ key, plan }) => ({ key, plan })))}><X size={13} /></button>
           </>
         )}
       </div>
