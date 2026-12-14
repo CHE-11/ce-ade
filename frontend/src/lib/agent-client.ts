@@ -5,6 +5,12 @@ export function agentRuntimeStatus() {
   return invoke<AgentRuntimeStatus>("agent_runtime_status");
 }
 
+export type SessionPresence = "present" | "closed" | "missing" | "inconclusive";
+
+export function agentSessionPresence(project: string, agent: string, names: string[]) {
+  return invoke<Record<string, SessionPresence>>("agent_session_presence", { project, agent, names });
+}
+
 export function agentSessions(project: string, agent: string, includeClosed = false) {
   return invoke<AgentSession[]>("agent_sessions", { project, agent, includeClosed });
 }

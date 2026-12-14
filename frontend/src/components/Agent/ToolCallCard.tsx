@@ -19,6 +19,7 @@ import {
 import { memo, useMemo, useState } from "react";
 import type { AcpToolContent } from "../../../../types/agents";
 import { cancelAgentFileChange } from "../../lib/agent-file-change";
+import { toolLabel } from "../../lib/agent-transcript-rows";
 import { cn } from "../../lib/cn";
 import { relativeTo } from "../../lib/paths";
 import { useAgents, type ToolItem } from "../../lib/stores/agents";
@@ -41,6 +42,7 @@ const KIND_ICONS: Record<string, LucideIcon> = {
 
 type Props = {
   item: ToolItem;
+  initiallyOpen?: boolean;
   project: string | null;
   onOpenDiff: (path: string) => void;
   agent?: string;
@@ -83,8 +85,9 @@ function errorText(value: unknown, depth = 0): string | null {
   return null;
 }
 
-export const ToolCallCard = memo(function ToolCallCard({ item, project, agent, session }: Props) {
-  const [open, setOpen] = useState(true);
+export const ToolCallCard = memo(function ToolCallCard({ item, initiallyOpen = true, project, agent, session }: Props) {
+  const [open, setOpen] = useState(initiallyOpen);
+  const label = toolLabel(item);
   const Icon = KIND_ICONS[item.toolKind] ?? Wrench;
   const diffs = item.content.filter((content) => content.type === "diff" && content.path);
   const text = outputText(item.content);
@@ -114,8 +117,8 @@ export const ToolCallCard = memo(function ToolCallCard({ item, project, agent, s
           <span id={`${id}-chevron`} className="w-3 shrink-0" />
         )}
         <Icon id={`${id}-icon`} size={11} className="shrink-0 text-zinc-600" />
-        <span id={`${id}-title`} className="min-w-0 flex-1 truncate text-zinc-400" title={failure ? `${item.title}: ${failure}` : item.title}>
-          {item.title}
+        <span id={`${id}-title`} className="min-w-0 flex-1 truncate text-zinc-400" title={failure ? `${label}: ${failure}` : label}>
+          {label}
         </span>
         {item.status !== "completed" ? <StatusIcon id={`${id}-status`} status={item.status} title={failure ?? undefined} /> : null}
       </button>

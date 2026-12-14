@@ -2,7 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import type { ProjectAde, ProjectTask, TaskStatusEvent } from "../../../../types/workbench";
 import { projectKey } from "../paths";
-import { closeTerminal, noteTask, projectAde, stopTask, taskLog } from "../workbench-client";
+import { closeTerminal, projectAde, stopTask, taskLog } from "../workbench-client";
 import { useLayout } from "./layout";
 import { useTerminals } from "./terminals";
 
@@ -184,11 +184,7 @@ async function launchTerminal(project: string, task: ProjectTask, group: string 
   const owner = projectKey(project);
   const stale = useTerminals.getState().terminals.filter((item) => item.project === owner && item.task === task.name);
   for (const tab of stale) useTerminals.getState().remove(tab.key);
-  await noteTask(project, task.name, true);
-  if (!useTasks.getState().runs[key]?.running) {
-    await noteTask(project, task.name, false);
-    return;
-  }
+  if (!useTasks.getState().runs[key]?.running) return;
   const reveal = task.presentation.reveal === "always" || task.presentation.focus;
   const returnTerminalKey = useTerminals.getState().active[owner] ?? null;
   const terminalKey = useTerminals.getState().add(project, task.cwd || project, {
@@ -338,7 +334,6 @@ export const useTasks = create<TasksStore>((set, get) => ({
       return;
     }
     if (run.running) patchRun(key, { running: false, stopped: true });
-    void noteTask(project, name, false).catch(() => undefined);
     for (const child of run.children) await get().stop(project, child);
     if (!run.terminalKey) return;
     const terminal = useTerminals.getState().terminals.find((item) => item.key === run.terminalKey);
@@ -360,8 +355,6 @@ export const useTasks = create<TasksStore>((set, get) => ({
         if (run.terminalKey !== terminalKey || !run.running) continue;
         const failed = !removed && code != null && code !== 0;
         runs[key] = { ...run, running: false, exitCode: code, error: failed ? `Exited with code ${code}` : null, stopped: run.stopped || removed };
-        const name = key.split("\n")[1];
-        if (name && owner?.project) void noteTask(owner.project, name, false).catch(() => undefined);
         changed = true;
       }
       return changed ? { runs } : state;
@@ -468,6 +461,10 @@ export function startTaskPump() {
   const unlistenStatus = listen<TaskStatusEvent>("task-status", (event) => {
     useTasks.getState().applyStatus(event.payload);
   });
+  const unlistenReveal = listen<[string, string]>("task-reveal", ({ payload: [project, name] }) => {
+    const tab = useTerminals.getState().terminals.find((item) => item.project === projectKey(project) && item.task === name);
+    if (tab) revealTerminal(project, tab.key);
+  });
   const unlistenRequest = listen<TaskTerminalRequest>("task-terminal-request", (event) => {
     const { project, task, runId } = event.payload;
     const owner = projectKey(project);
@@ -485,16 +482,18 @@ export function startTaskPump() {
       readyPattern: task.readyPattern,
       color: task.color,
       longRunning: task.isBackground,
-      background: true,
+      background: !task.presentation.focus,
     });
+    if (task.presentation.focus) revealTerminal(project, terminalKey);
     const key = taskRunKey(project, task.name);
     useTasks.setState((state) => ({
-      runs: { ...state.runs, [key]: runState({ ...state.runs[key], running: true, terminalKey, returnTerminalKey, generation: runId }) },
+      runs: { ...state.runs, [key]: runState({ running: true, terminalKey, returnTerminalKey, generation: runId }) },
     }));
   });
   return () => {
     pumped = false;
     void unlistenStatus.then((unlisten) => unlisten());
+    void unlistenReveal.then((unlisten) => unlisten());
     void unlistenRequest.then((unlisten) => unlisten());
   };
 }

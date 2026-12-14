@@ -16,9 +16,9 @@ export const WORK_MODES: readonly WorkMode[] = [
   {
     id: "plan",
     label: "Plan",
-    hint: "Research the codebase and reply with a plan. Reads only.",
+    hint: "Research read-only, then review, edit and build a Markdown plan.",
     directive:
-      "Do not edit files or run commands that change anything. Research the codebase, ask any questions you need, then reply with a concrete implementation plan: the files to change, the steps, and the risks. Stop after the plan.",
+      "Do not edit files or run commands that change anything. Research the codebase. If blocked, ask questions without a heading. Otherwise return the complete plan as raw Markdown starting with '# Plan: <short title>'. Include the goal, files to change, ordered implementation checklist, risks and verification steps. For revisions, preserve user edits and return the full updated plan. Stop after the plan.",
     permission: "read-project-ask",
   },
   {

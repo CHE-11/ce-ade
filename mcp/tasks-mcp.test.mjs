@@ -13,8 +13,14 @@ test("task MCP forwards bounded waits and exposes delayed failure output", async
   const temporary = mkdtempSync(join(directory, ".task-test-"));
   const bridgeFile = join(temporary, "bridge.json");
   const queries = [];
+  const posts = [];
   let done = false;
-  const server = createServer((request, response) => {
+  const server = createServer(async (request, response) => {
+    if (request.method === "POST") {
+      let body = "";
+      for await (const chunk of request) body += chunk;
+      posts.push(JSON.parse(body));
+    }
     const url = new URL(request.url, "http://localhost");
     queries.push(url);
     const task = { name: "Check", runId: 7, state: done ? "failed" : "running", running: !done, exitCode: done ? 2 : null };
@@ -48,6 +54,10 @@ test("task MCP forwards bounded waits and exposes delayed failure output", async
       child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } })}\n`);
     });
     assert.equal((await call("run_task", { name: "Check" })).state, "running");
+    await call("run_task", { name: "Check", restartRunId: 7, reveal: true });
+    assert.deepEqual(posts.at(-1), { project: dirname(directory), name: "Check", restartRunId: 7, reveal: true });
+    await call("run_task", { name: "Preview", command: "echo preview" });
+    assert.deepEqual(posts.at(-1), { project: dirname(directory), name: "Preview", command: "echo preview", reveal: false });
     done = true;
     const result = await call("task_status", { name: "Check", runId: 7, waitSeconds: 100 });
     assert.equal(result.exitCode, 2);

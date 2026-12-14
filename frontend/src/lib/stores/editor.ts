@@ -7,6 +7,8 @@ import { isToolId, TOOL_LABELS, type ToolId } from "./layout";
 import { dropViewState, moveViewState } from "../monaco/view-state";
 import { beforeWorkspaceFlush, readState, writeState } from "../workspace-state";
 
+import { planFileName } from "../agent-plan";
+
 /** Pinned tabs sit first in their group and survive Close Others, Close All, and Ctrl+W. */
 type TabBase = { id: string; pinned?: boolean };
 export type FileTab = TabBase & { kind: "file"; path: string; preview: boolean };
@@ -39,6 +41,7 @@ export type SettingsEditorTab = TabBase & { kind: "settings"; section: SettingsS
 export type DocsSection = "home";
 export type DocsEditorTab = TabBase & { kind: "docs"; section: DocsSection };
 export type ShortcutsEditorTab = TabBase & { kind: "shortcuts" };
+export type PlanEditorTab = TabBase & { kind: "plan"; agent: string; session: string };
 export type AgentEditorTab = TabBase & { kind: "agent"; agent: string; session: string };
 export type BrowserEditorTab = TabBase & { kind: "browser"; key: string; url: string; title: string };
 /** An interactive shell. `program` is the menu id or executable to start. `shell` is empty until the process starts. */
@@ -60,6 +63,7 @@ export type Tab =
   | BrowserEditorTab
   | TerminalEditorTab
   | ViewEditorTab
+  | PlanEditorTab
   | SkillEditorTab;
 type TabDraft = Tab extends infer T ? (T extends Tab ? Omit<T, "id"> : never) : never;
 
@@ -137,6 +141,7 @@ type EditorStore = {
   /** Records the shell that started, or that it exited. */
   setTerminal: (tabId: string, patch: { shell?: string; exited?: boolean }) => void;
   /** Focuses the session's tab, or opens one. A session has at most one tab. */
+  openPlan: (agent: string, session: string) => string;
   openAgent: (agent: string, session: string, options?: OpenOptions) => string;
   /** Points an agent tab at another session, or focuses the tab that already shows it. */
   retargetAgent: (tabId: string, agent: string, session: string) => void;
@@ -188,6 +193,8 @@ export function tabIdentity(tab: TabDraft | Tab) {
       return "docs";
     case "shortcuts":
       return "shortcuts";
+    case "plan":
+      return `plan:${tab.agent}:${tab.session}`;
     case "agent":
       return `agent:${tab.agent}:${tab.session}`;
     case "browser":
@@ -225,6 +232,8 @@ export function tabTitle(tab: Tab) {
       return "Keyboard Shortcuts";
     case "agent":
       return `${tab.agent} · ${tab.session}`;
+    case "plan":
+      return planFileName(tab.session);
     case "view":
       return TOOL_LABELS[tab.tool];
     case "skill": {
@@ -260,7 +269,7 @@ export function listedTabs(projectPath: string) {
   for (const group of source.groups) {
     for (const id of group.tabs) {
       const tab = source.tabs[id];
-      if (!tab || tab.kind === "agent" || tab.kind === "settings" || tab.kind === "docs" || tab.kind === "shortcuts" || tab.kind === "view" || tab.kind === "skill") continue;
+      if (!tab || tab.kind === "agent" || tab.kind === "plan" || tab.kind === "settings" || tab.kind === "docs" || tab.kind === "shortcuts" || tab.kind === "view" || tab.kind === "skill") continue;
       tabs.push(tab);
     }
   }
@@ -606,14 +615,15 @@ let persistTimer = 0;
 function persist(state: Pick<EditorStore, "project" | "tabs" | "groups" | "tree" | "activeGroup" | "recent">) {
   if (!state.project) return;
   const saved: Saved = {
-    groups: state.groups.map((group) => ({
-      id: group.id,
-      tabs: group.tabs
-        .map((id) => state.tabs[id])
-        .filter((tab): tab is Tab => Boolean(tab))
-        .map(({ id: _id, ...rest }) => rest),
-      active: Math.max(0, group.active ? group.tabs.indexOf(group.active) : 0),
-    })),
+    groups: state.groups.map((group) => {
+      // Plan drafts only live in memory. Restore their chat instead.
+      const tabs = group.tabs.map((id) => state.tabs[id]).filter((tab) => tab && tab.kind !== "plan");
+      const active = group.active ? state.tabs[group.active] : null;
+      const index = active?.kind === "plan"
+        ? tabs.findIndex((tab) => tab.kind === "agent" && tab.agent === active.agent && tab.session === active.session)
+        : tabs.findIndex((tab) => tab.id === group.active);
+      return { id: group.id, tabs: tabs.map(({ id: _id, ...rest }) => rest), active: Math.max(0, index) };
+    }),
     tree: state.tree,
     activeGroup: state.activeGroup,
     recent: state.recent,
@@ -757,6 +767,13 @@ export const useEditor = create<EditorStore>((set, get) => {
     }
     if (draft.kind === "agent") {
       const existing = agentTabFor(get().tabs, draft.agent, draft.session);
+      if (existing) {
+        focusExisting(existing.id);
+        return existing.id;
+      }
+    }
+    if (draft.kind === "plan") {
+      const existing = Object.values(get().tabs).find((tab) => tab.kind === "plan" && tab.agent === draft.agent && tab.session === draft.session);
       if (existing) {
         focusExisting(existing.id);
         return existing.id;
@@ -969,6 +986,7 @@ export const useEditor = create<EditorStore>((set, get) => {
       const placed = `${tabIdentity({ kind: "view", tool, key })}@${groupId}`;
       return get().tabs[placed] ? placed : id;
     },
+    openPlan: (agent, session) => open({ kind: "plan", agent, session }),
     openAgent: (agent, session, options) => open({ kind: "agent", agent, session }, options),
     openBrowser: (url) => {
       const address = browserAddress(url);
@@ -1114,6 +1132,7 @@ export const useEditor = create<EditorStore>((set, get) => {
       if (
         activeTab &&
         (activeTab.kind === "agent" ||
+          activeTab.kind === "plan" ||
           activeTab.kind === "settings" ||
           activeTab.kind === "docs" ||
           activeTab.kind === "shortcuts" ||

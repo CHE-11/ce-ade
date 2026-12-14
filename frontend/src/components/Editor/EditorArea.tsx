@@ -5,6 +5,7 @@ import { AgentChat } from "../Agent/AgentChat";
 import { DocsPanel } from "../Docs/DocsPanel";
 import { SettingsPanel } from "../Settings/SettingsPanel";
 import { ShortcutsPanel } from "../Shortcuts/ShortcutsPanel";
+import { PlanEditor } from "./PlanEditor";
 import { SkillFileEditor } from "./SkillFileEditor";
 import { TerminalView } from "../Terminal/TerminalView";
 import { cn } from "../../lib/cn";
@@ -262,6 +263,8 @@ const EditorGroup = memo(function EditorGroup({
     body = <PullRequestsTabView tab={tab} workspace={workspace} ui={ui} />;
   } else if (tab.kind === "stash") {
     body = <StashTabView tab={tab} workspace={workspace} />;
+  } else if (tab.kind === "plan") {
+    body = <PlanEditor key={tab.id} tab={tab} focused={focused} />;
   } else if (tab.kind === "skill") {
     body = <SkillFileEditor key={tab.id} tab={tab} focused={focused} />;
   }

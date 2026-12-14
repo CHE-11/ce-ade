@@ -196,8 +196,11 @@ export function listAgentModels(refresh = false) {
   return invoke<AgentModelGroup[]>("list_agent_models", { refresh });
 }
 
+let pendingAdvertisedModels: Promise<SessionModelCatalog[]> | null = null;
+
 export function agentAdvertisedModels() {
-  return invoke<SessionModelCatalog[]>("agent_advertised_models");
+  return pendingAdvertisedModels ??= invoke<SessionModelCatalog[]>("agent_advertised_models")
+    .finally(() => { pendingAdvertisedModels = null; });
 }
 
 /** Starts the agent in a temp folder and returns the models it advertises. Takes seconds; npx adapters can take longer. */

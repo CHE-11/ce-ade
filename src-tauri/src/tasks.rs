@@ -5,7 +5,6 @@
 //! background task prints a line that matches its ready pattern.
 
 use std::path::Path;
-use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
@@ -26,6 +25,7 @@ const POLL: Duration = Duration::from_millis(150);
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 struct Log {
+    temporary: Option<ProjectTask>,
     name: String,
     generation: u64,
     lines: Vec<String>,
@@ -46,6 +46,8 @@ struct Log {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskSnapshot {
+    pub state: &'static str,
+    pub ready: bool,
     pub name: String,
     pub run_id: u64,
     pub stopped: bool,
@@ -69,36 +71,6 @@ fn logs() -> &'static Mutex<std::collections::HashMap<String, Log>> {
     LOGS.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
 }
 
-fn external() -> &'static Mutex<HashSet<String>> {
-    static EXTERNAL: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-    EXTERNAL.get_or_init(|| Mutex::new(HashSet::new()))
-}
-
-fn external_lock() -> std::sync::MutexGuard<'static, HashSet<String>> {
-    external()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-fn external_key(project: &str, name: &str) -> String {
-    format!("{}\n{}", project_key(project), name.to_ascii_lowercase())
-}
-
-/// Records a task the Tasks panel started in a terminal, so another start does not launch a second copy.
-pub fn note_external(project: &str, name: &str, running: bool) {
-    let key = external_key(project, name);
-    let mut set = external_lock();
-    if running {
-        set.insert(key);
-    } else {
-        set.remove(&key);
-    }
-}
-
-fn externally_running(project: &str, name: &str) -> bool {
-    external_lock().contains(&external_key(project, name))
-}
-
 fn find_log<'a>(
     logs: &'a std::collections::HashMap<String, Log>,
     project: &str,
@@ -120,12 +92,7 @@ pub fn run_state(project: &str, name: &str) -> Option<(bool, bool, Option<String
 }
 
 pub fn is_active(project: &str, name: &str) -> bool {
-    externally_running(project, name)
-        || run_state(project, name).is_some_and(|(running, _, _)| running)
-}
-
-pub fn is_ready(project: &str, name: &str) -> bool {
-    run_state(project, name).is_some_and(|(_, ready, _)| ready)
+    run_state(project, name).is_some_and(|(running, _, _)| running)
 }
 
 #[derive(Clone, Serialize)]
@@ -137,9 +104,6 @@ struct TaskTerminalRequest {
 }
 
 pub fn attach_terminal(project: &str, name: &str, id: u64, run_id: Option<u64>) -> Result<u64, String> {
-    let task = project_ade::all_tasks(project)?
-        .into_iter().find(|task| task.name == name)
-        .ok_or_else(|| format!("No task named {name}"))?;
     let mut logs = lock();
     let key = run_key(project, name);
     if let Some(run_id) = run_id {
@@ -153,11 +117,17 @@ pub fn attach_terminal(project: &str, name: &str, id: u64, run_id: Option<u64>) 
         }
         return Ok(run_id);
     }
+    drop(logs);
+    let task = project_ade::all_tasks(project)?
+        .into_iter().find(|task| task.name == name)
+        .ok_or_else(|| format!("No task named {name}"))?;
+    let mut logs = lock();
     if logs.get(&key).is_some_and(|log| log.running) {
         return Err(format!("{name} is already running"));
     }
     let generation = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
     logs.insert(key, Log {
+        temporary: None,
         name: name.to_string(), generation, lines: Vec::new(), running: true,
         stopped: false, exit_code: None, error: None,
         terminal_id: Some(id),
@@ -185,53 +155,42 @@ pub fn terminal_finished(app: &AppHandle, project: &str, name: &str, generation:
         let Some(log) = logs.get_mut(&key).filter(|log| log.generation == generation) else { return; };
         log.stopped |= code.is_none();
     }
-    note_external(project, name, false);
     let error = code.filter(|code| *code != 0).map(|code| format!("Exited with code {code}"));
     finish(app, project, name, &key, generation, code, error);
 }
 
 pub fn terminal_closed(id: u64) {
     let mut logs = lock();
-    let mut stopped = Vec::new();
-    for (key, log) in logs.iter_mut() {
+    for log in logs.values_mut() {
         if log.terminal_id == Some(id) && log.running {
             log.stopped = true;
             log.running = false;
             log.ready = false;
             log.terminal_id = None;
-            if let Some((project, name)) = key.split_once('\n') {
-                stopped.push((project.to_string(), name.to_string()));
-            }
         }
-    }
-    drop(logs);
-    for (project, name) in stopped {
-        note_external(&project, &name, false);
     }
 }
 
 pub fn terminal_failed(app: &AppHandle, project: &str, name: &str, generation: u64, error: String) {
-    note_external(project, name, false);
     finish(app, project, name, &run_key(project, name), generation, None, Some(error));
 }
 
-pub fn phase(project: &str, name: &str) -> &'static str {
-    let logs = lock();
-    match find_log(&logs, project, name) {
-        Some(log) if log.running && log.ready && (log.background || log.compound) => "ready",
-        Some(log) if log.running => "running",
-        Some(log) if log.stopped => "cancelled",
-        Some(log) if log.error.is_some() => "failed",
-        Some(log) if log.exit_code == Some(0) || log.compound => "completed",
-        _ if externally_running(project, name) => "starting",
+fn phase(log: &Log) -> &'static str {
+    match log {
+        log if log.running && log.ready && (log.background || log.compound) => "ready",
+        log if log.running => "running",
+        log if log.stopped => "cancelled",
+        log if log.error.is_some() => "failed",
+        log if log.exit_code == Some(0) || log.compound => "completed",
         _ => "unknown",
     }
 }
 
 pub fn wait_for_agent(project: &str, name: &str, timeout: Duration) {
-    let Ok(tasks) = project_ade::all_tasks(project) else {
+    let Ok(mut tasks) = project_ade::all_tasks(project) else {
         return;
     };
+    append_temporary(project, &mut tasks);
     let Some(task) = tasks
         .iter()
         .find(|task| task.name.eq_ignore_ascii_case(name))
@@ -259,7 +218,7 @@ pub fn wait_for_agent(project: &str, name: &str, timeout: Duration) {
             } else if task.is_background && ready {
                 return;
             }
-        } else if !externally_running(project, &task.name) {
+        } else {
             return;
         }
         if started.elapsed() >= timeout {
@@ -294,6 +253,8 @@ pub fn snapshots(project: &str) -> Vec<TaskSnapshot> {
         .iter()
         .filter(|(key, _)| key.starts_with(&prefix))
         .map(|(_, log)| TaskSnapshot {
+            state: phase(log),
+            ready: log.ready,
             name: log.name.clone(),
             run_id: log.generation,
             stopped: log.stopped,
@@ -318,7 +279,61 @@ pub fn run(app: AppHandle, project: &str, name: &str) -> Result<(), String> {
         return Err(format!("Folder does not exist: {project}"));
     }
     let tasks = project_ade::all_tasks(project)?;
-    start(&app, project, name, &tasks).map(|_| ())
+    start(&app, project, name, &tasks, false).map(|_| ())
+}
+
+pub fn append_temporary(project: &str, tasks: &mut Vec<ProjectTask>) {
+    let prefix = format!("{}\n", project_key(project));
+    for (key, log) in lock().iter() {
+        if let Some(task) = &log.temporary {
+            if key.starts_with(&prefix) && !tasks.iter().any(|t| t.name.eq_ignore_ascii_case(&task.name)) {
+                tasks.push(task.clone());
+            }
+        }
+    }
+}
+
+pub fn run_agent(app: &AppHandle, project: &str, name: &str, command: Option<&str>, reveal: bool, restart: Option<u64>) -> Result<(), String> {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+    let mut tasks = project_ade::all_tasks(project)?;
+    let temporary = !tasks.iter().any(|task| task.name.eq_ignore_ascii_case(name));
+    if let Some(command) = command {
+        if !temporary || name.trim().is_empty() || name.len() > 100 || name.chars().any(char::is_control)
+            || command.trim().is_empty() || command.contains('\0') {
+            return Err("Provide a new task name and a non-empty command.".into());
+        }
+        if is_active(project, name) {
+            return Err(format!("{name} is active. Use task_status or choose another name."));
+        }
+        tasks.push(ProjectTask {
+            name: name.into(), command: command.into(), cwd: project.into(),
+            detail: "Temporary agent task".into(), ..Default::default()
+        });
+    } else if temporary {
+        append_temporary(project, &mut tasks);
+    }
+    let task = tasks.iter_mut().find(|task| task.name == name)
+        .ok_or_else(|| format!("No task named {name}"))?;
+    if restart.is_none() && temporary && is_active(project, name) {
+        let _ = app.emit("task-reveal", (project, name));
+        return Ok(());
+    }
+    if temporary {
+        let prompt = format!("Run this agent command in the built-in terminal?\n\nFolder: {project}\n\n{}", task.command);
+        if !app.dialog().message(prompt).title("Agent terminal task")
+            .buttons(MessageDialogButtons::OkCancel).blocking_show() {
+            return Err("Terminal command declined.".into());
+        }
+    }
+    if let Some(expected) = restart {
+        stop_run(project, name, Some(expected))?;
+    }
+    task.presentation.focus = temporary || reveal;
+    let started = start(app, project, name, &tasks, temporary)?;
+    if !started && reveal {
+        let _ = app.emit("task-reveal", (project, name));
+    }
+    Ok(())
 }
 
 /// Starts a task unless it is already running. Returns whether this call started it.
@@ -327,6 +342,7 @@ fn start(
     project: &str,
     name: &str,
     tasks: &[ProjectTask],
+    temporary: bool,
 ) -> Result<bool, String> {
     let task = tasks
         .iter()
@@ -338,8 +354,7 @@ fn start(
     let compound = !task.depends_on.is_empty();
     {
         let mut logs = lock();
-        if logs.get(&key).is_some_and(|log| log.running) || externally_running(project, &task.name)
-        {
+        if logs.get(&key).is_some_and(|log| log.running) {
             return Ok(false);
         }
         if !compound {
@@ -354,6 +369,7 @@ fn start(
         logs.insert(
             key.clone(),
             Log {
+                temporary: temporary.then(|| task.clone()),
                 name: task.name.clone(),
                 generation,
                 lines: Vec::new(),
@@ -482,7 +498,7 @@ fn run_dependencies(
             return Err("Stopped.".into());
         }
         push_line(key, generation, format!("> {dependency}"));
-        let started = start(app, project, dependency, tasks)
+        let started = start(app, project, dependency, tasks, false)
             .map_err(|error| format!("Could not start \"{dependency}\": {error}"))?;
         {
             let mut logs = lock();
@@ -623,9 +639,16 @@ fn spawn_process(
 }
 
 pub fn stop(project: &str, name: &str) -> Result<(), String> {
+    stop_run(project, name, None)
+}
+
+fn stop_run(project: &str, name: &str, expected: Option<u64>) -> Result<(), String> {
     let key = run_key(project, name);
     let (terminal_id, children) = {
         let mut logs = lock();
+        if expected.is_some() && logs.get(&key).map(|log| log.generation) != expected {
+            return Err("Task run changed. Check task_status before restarting.".into());
+        }
         let Some(log) = logs.get_mut(&key) else {
             return Ok(());
         };
@@ -680,6 +703,8 @@ fn finish(
             return;
         }
         log.running = false;
+        log.ready = false;
+        log.terminal_id = None;
         log.exit_code = code;
         log.error = error.clone();
     }
@@ -714,7 +739,7 @@ fn push_line(key: &str, generation: u64, line: String) {
     if log.generation != generation {
         return;
     }
-    if !log.ready
+    if log.running && !log.ready
         && log
             .ready_pattern
             .as_ref()

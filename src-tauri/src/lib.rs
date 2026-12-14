@@ -260,14 +260,18 @@ async fn list_agent_models(refresh: bool) -> Result<Vec<agent_models::AgentModel
 }
 
 #[tauri::command]
-fn agent_advertised_models(
+async fn agent_advertised_models(
     app: tauri::AppHandle,
 ) -> Result<Vec<agents::SessionModelCatalog>, String> {
+    blocking(move || load_advertised_models(&app)).await
+}
+
+fn load_advertised_models(app: &tauri::AppHandle) -> Result<Vec<agents::SessionModelCatalog>, String> {
     let mut names: Vec<String> = agents::BUILTIN_AGENTS
         .iter()
         .map(|name| (*name).to_string())
         .collect();
-    if let Ok(settings) = crate::app_settings::app_settings(&app) {
+    if let Ok(settings) = crate::app_settings::app_settings(app) {
         for agent in settings.agents.custom_agents {
             let name = agent.name.trim();
             if !name.is_empty() && !names.iter().any(|item| item.eq_ignore_ascii_case(name)) {
@@ -1569,15 +1573,6 @@ async fn task_run(app: tauri::AppHandle, project: String, name: String) -> Resul
 }
 
 #[tauri::command]
-async fn task_note(project: String, name: String, running: bool) -> Result<(), String> {
-    blocking(move || {
-        tasks::note_external(&project, &name, running);
-        Ok(())
-    })
-    .await
-}
-
-#[tauri::command]
 async fn task_stop(project: String, name: String) -> Result<(), String> {
     blocking(move || tasks::stop(&project, &name)).await
 }
@@ -1594,7 +1589,7 @@ async fn task_snapshot(project: String, name: String) -> Result<serde_json::Valu
         Ok(serde_json::json!({
             "name": name,
             "runId": snapshot.as_ref().map(|run| run.run_id),
-            "state": tasks::phase(&project, &name),
+            "state": snapshot.as_ref().map_or("unknown", |run| run.state),
             "exitCode": snapshot.as_ref().and_then(|run| run.exit_code),
             "error": snapshot.as_ref().and_then(|run| run.error.clone()),
             "log": tasks::log_lines(&project, &name),
@@ -1605,6 +1600,21 @@ async fn task_snapshot(project: String, name: String) -> Result<serde_json::Valu
 #[tauri::command]
 async fn agent_runtime_status() -> Result<agents::AgentRuntimeStatus, String> {
     blocking(|| Ok(agents::runtime_status())).await
+}
+
+#[tauri::command]
+async fn agent_session_presence(
+    app: tauri::AppHandle,
+    project: String,
+    agent: String,
+    names: Vec<String>,
+) -> Result<std::collections::HashMap<String, agents::SessionPresence>, String> {
+    blocking(move || {
+        let enabled = app_settings::app_settings(&app)
+            .is_ok_and(|settings| app_settings::agent_enabled(&settings.agents, &agent));
+        Ok(agents::session_presence(&project, &agent, names, enabled))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2294,13 +2304,13 @@ pub fn run() {
             skill_market_install,
             skill_market_install_local,
             task_run,
-            task_note,
             task_stop,
             task_log,
             task_snapshot,
             agent_runtime_status,
             open_acpx_config,
             agent_sessions,
+            agent_session_presence,
             agent_session_ensure,
             agent_session_new,
             agent_session_close,

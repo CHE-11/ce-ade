@@ -64,13 +64,33 @@ function Thought({ id, text, live }: { id: string; text: string; live: boolean }
   );
 }
 
-const StableRow = memo(function StableRow({ id, signature, children }: { id: string; signature: string; children: ReactNode }) {
+function ToolGroup({ id, tools, children }: {
+  id: string;
+  tools: Extract<TranscriptGroup, { kind: "activity" }>["items"];
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const failed = tools.filter(tool => tool.status === "failed").length;
+  const active = tools.some(tool => tool.status === "pending" || tool.status === "in_progress");
   return (
-    <div id={id} data-row-signature={signature}>
-      {children}
+    <div id={id} className="flex min-w-0 flex-col gap-2">
+      <button id={id + "-toggle"} type="button" aria-expanded={open} onClick={() => setOpen(value => !value)}
+        className="flex items-center gap-1.5 self-start text-xs text-zinc-400 hover:text-zinc-200">
+        {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        {tools.length} tool calls
+        {active && <Loader2 size={12} aria-label="Running" className="animate-spin text-sky-300" />}
+        {failed > 0 && <span className="text-red-400">{failed} failed</span>}
+      </button>
+      {open && <div id={id + "-tools"} className="flex flex-col gap-2 border-l border-zinc-800 pl-3">{children}</div>}
     </div>
   );
-}, (previous, next) => previous.signature === next.signature);
+}
+
+// Store updates replace changed items. Compare references before building JSX
+// so streaming tool output never needs to be serialized into the DOM.
+const StableRow = memo(function StableRow({ id, render }: { id: string; deps: unknown[]; render: () => ReactNode }) {
+  return <div id={id}>{render()}</div>;
+}, (a, b) => a.id === b.id && a.deps.length === b.deps.length && a.deps.every((value, i) => value === b.deps[i]));
 
 function Plan({ id, entries }: { id: string; entries: AcpPlanEntry[] }) {
   const done = entries.filter((entry) => entry.status === "completed").length;
@@ -139,7 +159,13 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
   }, [session.key, visible]);
 
   const items = session.items;
-  const lastThoughtIndex = items.reduce((last, item, index) => (item.kind === "thought" ? index : last), -1);
+  const results = useMemo(() => {
+    const byTurn = new Map<string, Extract<TranscriptItem, { kind: "result" }>>();
+    for (const item of items) {
+      if (item.kind === "result" && !byTurn.has(item.turnId)) byTurn.set(item.turnId, item);
+    }
+    return byTurn;
+  }, [items]);
   const rows = useMemo(() => groupTranscript(items), [items]);
 
   useEffect(() => {
@@ -195,7 +221,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
         });
         const rewind = (mode: "edit" | "keep") => void useAgents.getState().rewindChat(item.id, mode, { agent: session.agent, session: session.name });
         return (
-          <div id={id} key={item.id} data-chat-user={item.id} className="group relative flex max-w-[92%] flex-col gap-1 self-end">
+          <div id={id} key={item.id} data-chat-user={item.id} className="group relative flex min-w-0 max-w-[92%] flex-col items-end gap-1 self-end">
             {item.media.length > 0 ? (
               <div id={`${id}-media`} className="flex flex-wrap justify-end gap-1">
                 {item.media.map((file, mediaIndex) => (
@@ -261,7 +287,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
             {item.text ? (
               <p
                 id={`${id}-text`}
-                className="rounded-lg rounded-br-sm bg-sky-600/20 px-3 py-2 whitespace-pre-wrap text-zinc-100"
+                className="max-w-full rounded-lg rounded-br-sm bg-sky-600/20 px-3 py-2 whitespace-pre-wrap break-words text-right text-zinc-100"
                 style={{ fontSize: "var(--chat-text-size)", lineHeight: "var(--chat-line-height)" }}
               >
                 <MentionText id={`${id}-text`} text={item.text} />
@@ -297,7 +323,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
         );
       }
       case "message": {
-        const resultItem = items.find((entry) => entry.kind === "result" && entry.turnId === item.turnId);
+        const resultItem = results.get(item.turnId);
         const askedToAct = PERMISSION_QUESTION.test(item.text);
         return (
           <div id={id} key={item.id} className="flex flex-col items-start gap-1.5">
@@ -312,7 +338,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
         );
       }
       case "thought":
-        return <Thought key={item.id} id={id} text={item.text} live={item.turnId === runningTurn && index === lastThoughtIndex && index === items.length - 1} />;
+        return <Thought key={item.id} id={id} text={item.text} live={item.turnId === runningTurn && index === items.length - 1} />;
       case "tool":
         return <ToolCallCard key={item.id} item={item} project={project} onOpenDiff={onOpenDiff} agent={session.agent} session={session.name} />;
       case "plan":
@@ -390,38 +416,23 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
     }
   };
 
-  const renderRow = (row: TranscriptGroup) => {
+  const renderRow = (row: TranscriptGroup): ReactNode => {
     if (row.kind === "item") return renderItem(row.item, row.index, row.showCompletionNote);
     if (row.kind === "activity") {
-      const counts = { read: 0, search: 0, other: 0 };
-      for (const tool of row.items) {
-        if (tool.toolKind === "read") counts.read += 1;
-        else if (tool.toolKind === "search") counts.search += 1;
-        else counts.other += 1;
-      }
-      const labels = [
-        counts.read ? `${counts.read} ${counts.read === 1 ? "file" : "files"}` : "",
-        counts.search ? `${counts.search} ${counts.search === 1 ? "search" : "searches"}` : "",
-        counts.other ? `${counts.other} ${counts.other === 1 ? "tool" : "tools"}` : "",
-      ].filter(Boolean);
+      if (row.items.length === 1) return <ToolCallCard key={row.key} item={row.items[0]} project={project} onOpenDiff={onOpenDiff} agent={session.agent} session={session.name} />;
       const activityId = sid(`agent-activity-${row.key.replace(/[^\w-]/g, "_")}`);
       return (
-        <div id={activityId} className="flex flex-col gap-2">
-          <span id={`${activityId}-summary`} className="text-[11px] text-zinc-500">
-            {counts.read || counts.search ? "Explored" : "Used"} {labels.join(", ")}
-          </span>
-          <div id={`${activityId}-tools`} className="flex flex-col gap-2">
-            {row.items.map((tool) => <ToolCallCard key={tool.id} item={tool} project={project} onOpenDiff={onOpenDiff} agent={session.agent} session={session.name} />)}
-          </div>
-        </div>
+        <ToolGroup key={row.key} id={activityId} tools={row.items}>
+          {row.items.map(tool => <ToolCallCard key={tool.id} item={tool} initiallyOpen={false} project={project} onOpenDiff={onOpenDiff} agent={session.agent} session={session.name} />)}
+        </ToolGroup>
       );
     }
     const result = items[row.lastIndex];
     const open = Boolean(expandedRuns[row.groupKey]);
     const runId = sid(`agent-run-${row.groupKey.replace(/[^\w-]/g, "_")}`);
     return (
-      <div id={runId} className="flex flex-col gap-2 rounded-lg border border-zinc-800 bg-zinc-900/30 px-3 py-2.5">
-        <div id={`${runId}-summary`} className="flex flex-col gap-1.5">
+      <div id={runId} className="flex min-w-0 w-full flex-col gap-2 overflow-hidden rounded-lg border border-zinc-800 bg-zinc-900/30 px-3 py-2.5">
+        <div id={`${runId}-summary`} className="flex min-w-0 flex-col gap-1.5 [&>*]:min-w-0">
           <span id={`${runId}-heading`} className="text-[10px] font-medium tracking-wide text-zinc-500 uppercase">Run summary</span>
           {row.hasSummary ? renderItem(items[row.summaryIndex], row.summaryIndex) : (
             <p id={`${runId}-fallback`} className="text-sm text-zinc-300">
@@ -451,7 +462,9 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
             </button>
             {open ? (
               <div id={`${runId}-details`} className="flex flex-col gap-2 border-t border-zinc-800 pt-2">
-                {items.slice(row.userIndex + 1, row.hasResult ? row.lastIndex : row.endIndex).map((entry, offset) => row.userIndex + 1 + offset === row.summaryIndex ? null : renderItem(entry, row.userIndex + 1 + offset))}
+                {groupTranscript(items, row.userIndex + 1, row.hasResult ? row.lastIndex : row.endIndex).map(detail =>
+                  detail.kind === "item" && detail.index === row.summaryIndex ? null : renderRow(detail)
+                )}
               </div>
             ) : null}
           </>
@@ -461,49 +474,40 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
   };
 
   const virtual = !findOpen && rows.length > TRANSCRIPT_VIRTUAL_THRESHOLD;
-  const heights = rows.map((row) => heightsRef.current[row.key] ?? estimateTranscriptHeight(row, row.kind === "run" && Boolean(expandedRuns[row.groupKey])));
-  const windowRange = virtual ? transcriptWindow(heights, scrollTop, viewport, undefined, gap) : { start: 0, end: rows.length, padTop: 0, padBottom: 0 };
+  const heights = useMemo(() => virtual
+    ? rows.map(row => heightsRef.current[row.key] ?? estimateTranscriptHeight(row, row.kind === "run" && Boolean(expandedRuns[row.groupKey])))
+    : [], [virtual, rows, expandedRuns, heightTick]);
+  // Start at the tail when following output. Mounting the first page and then
+  // jumping to the last page would parse two sets of Markdown before paint.
+  const offset = virtual && stickRef.current
+    ? Math.max(0, transcriptOffset(heights, heights.length, gap) - gap - viewport)
+    : scrollTop;
+  const overscan = stickRef.current ? 2 : undefined;
+  const windowRange = virtual ? transcriptWindow(heights, offset, viewport, overscan, gap) : { start: 0, end: rows.length, padTop: 0, padBottom: 0 };
   windowStartRef.current = windowRange.start;
-  const rowSignature = (row: TranscriptGroup) => {
+  const rowDeps = (row: TranscriptGroup): unknown[] => {
+    const base = [row.kind, project, session.key, onOpenDiff];
+    if (row.kind === "activity") return [...base, ...row.items];
     if (row.kind === "item") {
       const item = row.item;
-      if (item.kind === "message" || item.kind === "thought" || item.kind === "user") {
-        return `${item.id}:${item.kind}:${item.text}:${session.running ? 1 : 0}:${runningTurn}:${lastThoughtIndex}:${project ?? ""}`;
-      }
-      if (item.kind === "result") {
-        return `${item.id}:result:${expandedLogs[item.id] ? 1 : 0}:${logs[item.result.turnId]?.length ?? 0}:${permissionMode}:${item.result.status}:${item.durationMs}`;
-      }
-      if (item.kind === "tool") {
-        const content = item.content.map((part) => `${part.type}:${part.path ?? ""}:${part.newText?.length ?? 0}:${part.oldText?.length ?? 0}:${part.content?.text?.length ?? 0}`).join(",");
-        return `${item.id}:tool:${item.status}:${item.title}:${content}:${item.locations.length}:${project ?? ""}`;
-      }
-      if (item.kind === "plan") return `${item.id}:plan:${item.entries.map((entry) => `${entry.status}:${entry.content}`).join("|")}`;
-      if (item.kind === "permission") return `${item.id}:permission:${item.title}`;
-      return row.key;
-    }
-    if (row.kind === "activity") {
-      return row.items.map((tool) => `${tool.id}:${tool.status}:${tool.title}:${JSON.stringify(tool.content)}:${JSON.stringify(tool.rawOutput)}`).join("|");
+      const deps = [...base, item, row.showCompletionNote];
+      if (item.kind === "message") return [...deps, results.get(item.turnId), onRetry];
+      if (item.kind === "thought") deps.push(item.turnId === runningTurn && row.index === items.length - 1);
+      if (item.kind === "user") deps.push(Boolean(session.running));
+      if (item.kind === "result") return [...deps, expandedLogs[item.id], logs[item.result.turnId], permissionMode, onRetry];
+      return deps;
     }
     const open = Boolean(expandedRuns[row.groupKey]);
-    const summary = items[row.summaryIndex];
-    const details = open
-      ? items.slice(row.userIndex, row.endIndex).map((item) => {
-          if (item.kind === "message" || item.kind === "thought" || item.kind === "user") return `${item.id}:${item.text}`;
-          if (item.kind === "tool") return `${item.id}:${item.status}:${item.title}:${item.content.length}`;
-          if (item.kind === "result") return `${item.id}:${item.result.status}:${expandedLogs[item.id] ? 1 : 0}`;
-          return row.key;
-        }).join("|")
-      : "";
-    return `${row.key}:${open ? 1 : 0}:${row.detailCount}:${summary?.kind === "message" ? summary.text : ""}:${details}:${session.running ? 1 : 0}`;
+    return [...base, open, row.detailCount, row.hasSummary, row.hasResult, items[row.summaryIndex],
+      items[row.lastIndex], expandedLogs, logs, permissionMode, onRetry, runningTurn,
+      ...(open ? items.slice(row.userIndex, row.endIndex) : [])];
   };
   const renderedItems = rows.slice(windowRange.start, windowRange.end).map((row, offset) => {
     const index = windowRange.start + offset;
     const rowId = sid(`agent-transcript-row-${row.key.replace(/[^\w-]/g, "_")}`);
     return (
       <div id={`${rowId}-slot`} key={row.key} data-transcript-row={index}>
-        <StableRow id={rowId} signature={rowSignature(row)}>
-          {renderRow(row)}
-        </StableRow>
+        <StableRow id={rowId} deps={rowDeps(row)} render={() => renderRow(row)} />
       </div>
     );
   });

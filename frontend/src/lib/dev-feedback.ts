@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef } from "react";
 import { inputBusy } from "./input-gate";
+import { interactionMetrics } from "./interaction-metrics";
 import { sessionKey, useAgents } from "./stores/agents";
 import { tabTitle, useEditor } from "./stores/editor";
 import { useLayout } from "./stores/layout";
@@ -106,6 +107,34 @@ function devBridge(): DevBridge {
   return host.__ceGitDevFeedback;
 }
 
+type SlowFrame = PerformanceEntry & {
+  scripts?: (PerformanceEntry & { sourceFunctionName: string; sourceURL: string; forcedStyleAndLayoutDuration: number })[];
+};
+const slowFrames: object[] = [];
+const frameType = typeof PerformanceObserver !== "undefined" &&
+  ["long-animation-frame", "longtask"].find(type => PerformanceObserver.supportedEntryTypes.includes(type));
+
+function observeStalls() {
+  if (!frameType) return;
+  const observer = new PerformanceObserver(list => {
+    for (const frame of list.getEntries() as SlowFrame[]) {
+      const script = frame.scripts?.reduce<typeof frame.scripts[number] | undefined>(
+        (max, item) => !max || item.duration > max.duration ? item : max, undefined);
+      slowFrames.push({
+        atMs: Math.round(frame.startTime), durationMs: Math.round(frame.duration),
+        script: script && {
+          file: script.sourceURL?.split("?")[0].split("/").pop(),
+          fn: script.sourceFunctionName, durationMs: Math.round(script.duration),
+          layoutMs: Math.round(script.forcedStyleAndLayoutDuration),
+        },
+      });
+      if (slowFrames.length > 12) slowFrames.shift();
+    }
+  });
+  observer.observe({ type: frameType });
+  import.meta.hot?.dispose(() => observer.disconnect());
+}
+
 export function installDevConsole() {
   if (!import.meta.env.DEV || typeof window === "undefined") {
     return;
@@ -117,6 +146,7 @@ export function installDevConsole() {
     return;
   }
   bridge.wrapped = true;
+  observeStalls();
   const error = console.error.bind(console);
   const warn = console.warn.bind(console);
   console.error = (...args: unknown[]) => {
@@ -324,7 +354,7 @@ async function flush(includeUi = false) {
   bridge.pushing = true;
   try {
     const latest = bridge.latest;
-    const ui = includeUi && !(inputBusy() || typingNow()) ? collectUi() : bridge.ui;
+    const ui = includeUi && !inputBusy() ? collectUi() : bridge.ui;
     const snapshot = {
       ready: true,
       title: document.title,
@@ -422,14 +452,8 @@ function workspaceSection(input: DevWorkspaceInput) {
     })),
     dialogs: input.dialogs,
     workbench: input.workbench ?? null,
+    performance: { nowMs: Math.round(performance.now()), interactions: interactionMetrics(), frameType, slowFrames },
   };
-}
-
-function typingNow() {
-  const active = document.activeElement;
-  if (!(active instanceof HTMLElement)) return false;
-  if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) return true;
-  return active.isContentEditable;
 }
 
 function collectUi() {
@@ -475,6 +499,9 @@ function isVisible(el: HTMLElement) {
 }
 
 function ownText(el: HTMLElement) {
+  if (el.isContentEditable || el === document.activeElement && (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) {
+    return el.getAttribute("aria-label") ?? "";
+  }
   if (el instanceof HTMLInputElement && (el.type === "password" || el.type === "hidden")) {
     return "";
   }

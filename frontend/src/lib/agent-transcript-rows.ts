@@ -20,13 +20,13 @@ export type TranscriptGroup =
     };
 
 /** Groups a transcript the same way the chat view does: live turns stay open, finished turns collapse. */
-export function groupTranscript(items: readonly TranscriptItem[]): TranscriptGroup[] {
+export function groupTranscript(items: readonly TranscriptItem[], start = 0, end = items.length): TranscriptGroup[] {
   const rows: TranscriptGroup[] = [];
-  for (let index = 0; index < items.length; index += 1) {
+  for (let index = start; index < end; index += 1) {
     const item = items[index];
     if (item.kind === "tool") {
       const activity = [item];
-      while (items[index + 1]?.kind === "tool" && items[index + 1].turnId === item.turnId) {
+      while (index + 1 < end && items[index + 1]?.kind === "tool" && items[index + 1].turnId === item.turnId) {
         activity.push(items[++index] as typeof item);
       }
       rows.push({ kind: "activity", key: `activity-${item.id}`, items: activity });
@@ -38,7 +38,7 @@ export function groupTranscript(items: readonly TranscriptItem[]): TranscriptGro
     }
     rows.push({ kind: "item", key: item.id, item, index, showCompletionNote: true });
     let endIndex = index + 1;
-    while (endIndex < items.length && items[endIndex].kind !== "user" && items[endIndex].turnId === item.turnId) endIndex += 1;
+    while (endIndex < end && items[endIndex].kind !== "user" && items[endIndex].turnId === item.turnId) endIndex += 1;
     const lastIndex = endIndex - 1;
     const result = items[lastIndex];
     if (lastIndex <= index || !result || (result.kind !== "result" && item.turnId !== "history")) continue;
@@ -71,7 +71,7 @@ export function groupTranscript(items: readonly TranscriptItem[]): TranscriptGro
 
 export function estimateTranscriptHeight(row: TranscriptGroup, expanded: boolean) {
   if (row.kind === "run") return expanded ? 96 + Math.max(0, row.detailCount) * 56 : 96;
-  if (row.kind === "activity") return 22 + row.items.length * 44;
+  if (row.kind === "activity") return row.items.length === 1 ? 44 : 30;
   switch (row.item.kind) {
     case "user":
       return 72;
@@ -129,9 +129,22 @@ export function transcriptOffset(heights: readonly number[], index: number, gap 
   return offset;
 }
 
+export function toolLabel(item: Extract<TranscriptItem, { kind: "tool" }>) {
+  const input = item.rawInput && typeof item.rawInput === "object" ? item.rawInput as Record<string, unknown> : {};
+  const title = item.title.trim();
+  const name = title && !/^tool( call)?$/i.test(title)
+    ? title
+    : typeof input.name === "string" && input.name.trim() ? input.name.trim()
+    : item.toolKind && item.toolKind !== "other" ? item.toolKind[0].toUpperCase() + item.toolKind.slice(1)
+    : "Tool call";
+  const target = [input.command, input.cmd, input.file_path, input.path, input.pattern, input.query, input.url, item.locations[0]?.path]
+    .find((value): value is string => typeof value === "string" && Boolean(value.trim()));
+  return target && !name.includes(target) ? name + " · " + target : name;
+}
+
 export function transcriptItemText(item: TranscriptItem) {
   if (item.kind === "user" || item.kind === "message" || item.kind === "thought") return item.text;
-  if (item.kind === "tool") return item.title;
+  if (item.kind === "tool") return toolLabel(item);
   if (item.kind === "plan") return item.entries.map((entry) => entry.content).join("\n");
   if (item.kind === "permission") return item.title;
   if (item.kind === "result") return item.result.message ?? item.prompt;

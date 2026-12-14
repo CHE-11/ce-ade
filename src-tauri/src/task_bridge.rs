@@ -43,13 +43,12 @@ pub fn start(app: AppHandle) -> Result<(), String> {
     Err(format!("Couldn't open the tasks MCP port: {last_error}"))
 }
 
-/// The stdio server to append for one project, when that project has tasks.
+/// The stdio server to append for one project, including projects without saved tasks.
 pub fn server(project: &str) -> Option<McpServer> {
     if !READY.load(Ordering::SeqCst) || !bridge_file().is_file() || !script_path().is_file() {
         return None;
     }
-    let files = crate::project_ade::load(project).ok()?;
-    if files.tasks_error.is_some() || files.tasks.is_empty() {
+    if crate::project_ade::load(project).ok()?.tasks_error.is_some() {
         return None;
     }
     let command = node_command()?;
@@ -267,10 +266,11 @@ fn route(raw: &str, app: &AppHandle, token: &str) -> (u16, String) {
     }
     match (method, path) {
         ("GET", "/tasks") => match crate::project_ade::load(&project) {
-            Ok(files) => {
+            Ok(mut files) => {
                 if let Some(error) = files.tasks_error {
                     return (400, json!({ "error": error }).to_string());
                 }
+                crate::tasks::append_temporary(&project, &mut files.tasks);
                 let runs = crate::tasks::snapshots(&project);
                 let tasks: Vec<Value> = files
                     .tasks
@@ -280,7 +280,7 @@ fn route(raw: &str, app: &AppHandle, token: &str) -> (u16, String) {
                         json!({
                             "name": task.name,
                             "runId": run.map(|run| run.run_id),
-                            "state": crate::tasks::phase(&project, &task.name),
+                            "state": run.map_or("unknown", |run| run.state),
                             "stopped": run.is_some_and(|run| run.stopped),
                             "command": task.command,
                             "detail": task.detail,
@@ -290,8 +290,8 @@ fn route(raw: &str, app: &AppHandle, token: &str) -> (u16, String) {
                             "isBackground": task.is_background,
                             "readyPattern": task.ready_pattern,
                             "mcpServer": task.mcp_server,
-                            "ready": crate::tasks::is_ready(&project, &task.name),
-                            "running": crate::tasks::is_active(&project, &task.name),
+                            "ready": run.is_some_and(|run| run.ready),
+                            "running": run.is_some_and(|run| run.running),
                             "exitCode": run.and_then(|run| run.exit_code),
                             "error": run.and_then(|run| run.error.clone()),
                         })
@@ -326,7 +326,10 @@ fn action(app: &AppHandle, project: &str, posted: &Option<Value>, run: bool) -> 
         return (400, r#"{"error":"name is required"}"#.into());
     };
     let result = if run {
-        crate::tasks::run(app.clone(), project, name).map(|()| {
+        let command = posted.as_ref().and_then(|body| body.get("command")).and_then(Value::as_str);
+        let reveal = posted.as_ref().and_then(|body| body.get("reveal")).and_then(Value::as_bool).unwrap_or(false);
+        let restart = posted.as_ref().and_then(|body| body.get("restartRunId")).and_then(Value::as_u64);
+        crate::tasks::run_agent(app, project, name, command, reveal, restart).map(|()| {
             crate::tasks::wait_for_agent(project, name, std::time::Duration::from_secs(20));
         })
     } else {
@@ -342,10 +345,10 @@ fn action(app: &AppHandle, project: &str, posted: &Option<Value>, run: bool) -> 
                 json!({
                     "name": name,
                     "runId": snapshot.as_ref().map(|run| run.run_id),
-                    "state": crate::tasks::phase(project, name),
-                    "running": crate::tasks::is_active(project, name),
+                    "state": snapshot.as_ref().map_or("unknown", |run| run.state),
+                    "running": snapshot.as_ref().is_some_and(|run| run.running),
                     "stopped": snapshot.as_ref().is_some_and(|run| run.stopped),
-                    "ready": crate::tasks::is_ready(project, name),
+                    "ready": snapshot.as_ref().is_some_and(|run| run.ready),
                     "exitCode": snapshot.as_ref().and_then(|run| run.exit_code),
                     "error": snapshot.as_ref().and_then(|run| run.error.clone()),
                     "log": crate::tasks::log_lines(project, name).into_iter().rev().take(20).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>(),

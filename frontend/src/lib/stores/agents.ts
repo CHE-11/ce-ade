@@ -37,6 +37,7 @@ import {
 } from "../agent-client";
 import { agentEnabled, defaultThinking, isThinkingLevel } from "../agent-models";
 import { slashEffects } from "../agent-slash";
+import { planMarkdown } from "../agent-plan";
 import { workModeOf, type WorkModeId } from "../agent-work-modes";
 import { invokedSkillsPrompt, skillsCatalog, skillsCatalogPrompt, skillsForPrompt } from "./skills";
 import { newId, projectKey, relativeTo, sameProject } from "../paths";
@@ -83,7 +84,9 @@ type AgentTarget = { agent: string; session: string };
 type ComposerAttachments = { context: AgentContext[]; media: AgentMedia[] };
 const EMPTY_ATTACHMENTS: ComposerAttachments = { context: [], media: [] };
 
-type Queued = { turnId: string; text: string; context: AgentContext[]; media: AgentAttachment[]; policyOverride: string | null; workMode: WorkModeId };
+type Queued = { turnId: string; text: string; context: AgentContext[]; media: AgentAttachment[]; policyOverride: string | null; workMode: WorkModeId; buildPlan?: boolean };
+
+let flushAgentEvents: (() => void) | undefined;
 
 function attachmentOf(media: AgentMedia): AgentAttachment {
   return { name: media.name, mime: media.mime, kind: media.kind, path: media.path };
@@ -107,6 +110,7 @@ export type SessionState = {
   changed: Record<string, number>;
   /** Composer mode selected for this chat. Captured onto each queued turn. */
   workMode: WorkModeId;
+  plan?: { turnId: string; markdown: string };
 };
 
 type ActiveSession = { agent: string; name: string };
@@ -130,6 +134,7 @@ type AgentStore = {
   activity: Record<string, TurnRecord>;
   /** Bumps when a chat's request summary is saved or a turn ends, so the projects tree reloads that project. */
   summaryStamp: string;
+  hasChatWork: (project: string, agent: string, name: string) => boolean;
   logs: Record<string, AgentLog[]>;
   pendingPermissions: Record<string, AgentPermissionRequest>;
   setProject: (project: string | null) => void;
@@ -152,7 +157,8 @@ type AgentStore = {
   rewindChat: (itemId: string, mode: "edit" | "keep", target?: { agent: string; session: string }) => Promise<void>;
   /** A message moved into the composer by `rewindChat`. */
   composerDraft: { key: string; text: string; nonce: number } | null;
-  send: (text: string, options?: { policyOverride?: string | null; context?: AgentContext[]; media?: AgentAttachment[]; agent?: string; session?: string; workMode?: WorkModeId }) => void;
+  send: (text: string, options?: { policyOverride?: string | null; context?: AgentContext[]; media?: AgentAttachment[]; agent?: string; session?: string; workMode?: WorkModeId; buildPlan?: boolean }) => void;
+  editPlan: (key: string, markdown: string | null) => void;
   setWorkMode: (mode: WorkModeId, target?: { agent: string; session: string }) => void;
   cancel: (target?: { agent: string; session: string }) => Promise<void>;
   /** Stops a chat's turn in any project, not only the open one. */
@@ -473,7 +479,7 @@ export const useAgents = create<AgentStore>((set, get) => {
       .catch(() => undefined)
       .then(async () => {
         if (summaryWanted.get(id) !== summary || pendingSummaries.get(id) === summary) return;
-        const creating = pendingSession.get(sessionKey(agent, name));
+        const creating = pendingSession.get(activityKey(project, agent, name));
         if (creating) await creating;
         if (summaryWanted.get(id) !== summary) return;
         let recordId = get().states[sessionKey(agent, name)]?.recordId ?? summaryRecords.get(id) ?? null;
@@ -495,7 +501,8 @@ export const useAgents = create<AgentStore>((set, get) => {
 
   const provisionSession = (project: string, agent: string, sessionName: string, named: boolean) => {
     const key = sessionKey(agent, sessionName);
-    const current = pendingSession.get(key);
+    const pendingKey = activityKey(project, agent, sessionName);
+    const current = pendingSession.get(pendingKey);
     if (current) return current;
     const job = (async () => {
       try {
@@ -507,9 +514,9 @@ export const useAgents = create<AgentStore>((set, get) => {
         if (get().states[key]) patchSession(key, () => ({ error: messageOf(caught) }));
       }
     })();
-    pendingSession.set(key, job);
+    pendingSession.set(pendingKey, job);
     void job.finally(() => {
-      if (pendingSession.get(key) === job) pendingSession.delete(key);
+      if (pendingSession.get(pendingKey) === job) pendingSession.delete(pendingKey);
       if (get().project === project && get().active.agent === agent) void get().refreshSessions();
     });
     return job;
@@ -572,14 +579,17 @@ export const useAgents = create<AgentStore>((set, get) => {
           };
         });
       }
-      const slash = slashEffects(next.text, skillsCatalog());
+      // Paths and examples inside an approved plan are not slash commands.
+      const slash = slashEffects(next.buildPlan ? "" : next.text, skillsCatalog());
       const modeForTurn = workModeOf(slash.mode ?? next.workMode);
       const invoked = new Set(slash.skills.map((skill) => skill.id));
       const standing = skillsForPrompt().filter((skill) => !invoked.has(skill.id));
       const skills = [skillsCatalogPrompt(standing), await invokedSkillsPrompt(project, slash.skills)].filter(Boolean).join("\n\n");
-      const prompt = composePrompt(next.text, kept, modeForTurn.directive, skills);
+      const draft = modeForTurn.id === "plan" ? state.plan?.markdown : undefined;
+      const directive = draft ? `${modeForTurn.directive}\n\nCurrent editable draft for reference:\n${draft}` : modeForTurn.directive;
+      const prompt = composePrompt(next.text, kept, directive, skills);
       useChatStats.getState().noteInputs(next.turnId, kept, keptMedia, [...standing, ...slash.skills].map((skill) => skill.name));
-      const creating = pendingSession.get(key);
+      const creating = pendingSession.get(activityKey(project, agentName, sessionName));
       if (creating) await creating;
       if (!get().states[key]) return;
       turnOwners.set(next.turnId, { project, agent: agentName, session: sessionName });
@@ -600,7 +610,7 @@ export const useAgents = create<AgentStore>((set, get) => {
           timeoutSecs: settings.timeoutSecs,
           attachments: keptMedia,
         });
-        finish(project, agentName, sessionName, key, result, { ...next, context: kept, media: keptMedia }, startedAt);
+        finish(project, agentName, sessionName, key, result, { ...next, workMode: modeForTurn.id, context: kept, media: keptMedia }, startedAt);
       } catch (caught) {
         finish(
           project,
@@ -616,6 +626,13 @@ export const useAgents = create<AgentStore>((set, get) => {
   };
 
   const finish = (project: string, agent: string, session: string, key: string, result: TurnResult, turn: Queued, startedAt: number) => {
+    // The last Markdown chunks may still be waiting for the next frame.
+    if (turn.workMode === "plan") flushAgentEvents?.();
+    const planUpdate = (state: SessionState) => {
+      if (turn.workMode !== "plan" || result.status !== "done") return {};
+      const markdown = planMarkdown(state.items, result.turnId);
+      return markdown ? { plan: { turnId: result.turnId, markdown } } : {};
+    };
     turnOwners.delete(result.turnId);
     set((state) => {
       const pendingPermissions = { ...state.pendingPermissions };
@@ -653,6 +670,7 @@ export const useAgents = create<AgentStore>((set, get) => {
       if (bgMap && bgSession) {
         bgMap[key] = {
           ...bgSession,
+          ...planUpdate(bgSession),
           running: bgSession.running?.turnId === result.turnId ? null : bgSession.running,
           recordId: result.recordId ?? bgSession.recordId,
           items: [
@@ -665,6 +683,7 @@ export const useAgents = create<AgentStore>((set, get) => {
       return;
     }
     patchSession(key, (state) => ({
+      ...planUpdate(state),
       running: state.running?.turnId === result.turnId ? null : state.running,
       recordId: result.recordId ?? state.recordId,
       items: [
@@ -732,6 +751,12 @@ export const useAgents = create<AgentStore>((set, get) => {
     pendingPermissions: {},
     activity: {},
     summaryStamp: "",
+    hasChatWork: (project, agent, name) => {
+      const state = get();
+      const states = state.project && sameProject(state.project, project) ? state.states : backgroundRunning.get(projectKey(project));
+      const session = states?.[sessionKey(agent, name)];
+      return Boolean(session?.running || session?.queue.length || pendingSession.has(activityKey(project, agent, name)));
+    },
     setProject: (project) => {
       if (project === get().project) return;
       const previous = get();
@@ -921,7 +946,7 @@ export const useAgents = create<AgentStore>((set, get) => {
       const userIndex = users.findIndex((item) => item.id === itemId);
       if (userIndex < 0) return;
       const kept = mode === "edit" ? state.items.slice(0, index) : state.items.slice(0, index + 1);
-      patchSession(key, () => ({ items: kept, queue: [], error: null }));
+      patchSession(key, () => ({ items: kept, queue: [], error: null, plan: undefined }));
       const last = [...kept].reverse().find((item) => item.kind === "user");
       if (project && last?.kind === "user") noteRequestSummary(project, agent, name, requestSummary(last.text, last.media));
       if (mode === "edit") {
@@ -944,6 +969,9 @@ export const useAgents = create<AgentStore>((set, get) => {
         get().showNotice(messageOf(caught));
       }
     },
+    editPlan: (key, markdown) => {
+      patchSession(key, (state) => ({ plan: state.plan && markdown !== null ? { ...state.plan, markdown } : undefined }));
+    },
     send: (text, options = {}) => {
       const trimmed = text.trim();
       const project = get().project;
@@ -959,7 +987,7 @@ export const useAgents = create<AgentStore>((set, get) => {
       const context = options.context ?? draft.context;
       const workMode = options.workMode ?? get().states[key]?.workMode ?? "agent";
       const turnId = newId("turn");
-      patchSession(key, (state) => ({ queue: [...state.queue, { turnId, text: trimmed, context, media, policyOverride: options.policyOverride ?? null, workMode }] }));
+      patchSession(key, (state) => ({ queue: [...state.queue, { turnId, text: trimmed, context, media, policyOverride: options.policyOverride ?? null, workMode, buildPlan: options.buildPlan }] }));
       const patch: Partial<ComposerAttachments> = {};
       if (!options.context) patch.context = [];
       if (!options.media) {
@@ -1373,6 +1401,11 @@ export function startAgentEventPump() {
     useAgents.getState().applyEvents(nextEvents);
     useAgents.getState().applyLogs(nextLogs);
   };
+  flushAgentEvents = () => {
+    if (!frame) return;
+    window.cancelAnimationFrame(frame);
+    flush();
+  };
   const schedule = () => {
     if (!frame) frame = window.requestAnimationFrame(flush);
   };
@@ -1388,6 +1421,7 @@ export function startAgentEventPump() {
     useAgents.getState().applyPermissionRequest(event.payload);
   });
   return () => {
+    flushAgentEvents = undefined;
     if (frame) window.cancelAnimationFrame(frame);
     void unlistenEvent.then((stop) => stop());
     void unlistenLog.then((stop) => stop());

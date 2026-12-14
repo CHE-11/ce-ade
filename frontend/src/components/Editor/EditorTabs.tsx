@@ -30,6 +30,8 @@ type Props = {
 function TabIcon({ tab, status }: { tab: Tab; status?: ReturnType<typeof chatStatus> }) {
   const id = domId("editor-tab-icon", tab.id);
   switch (tab.kind) {
+    case "plan":
+      return <FileIcon id={id} path={tabTitle(tab)} size={13} />;
     case "file":
       return <FileIcon id={id} path={tab.path} size={13} />;
     case "diff":

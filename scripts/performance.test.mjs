@@ -438,6 +438,25 @@ test("finished turns collapse into a run summary and live turns stay open", asyn
   assert.equal(rows[3].item.id, "m2");
 });
 
+test("transcript groups adjacent calls within a turn and labels individual tools", async () => {
+  const { groupTranscript, toolLabel } = await load("agent-transcript-rows");
+  const tool = { kind: "tool", id: "a", turnId: "t", title: "Tool call", toolKind: "read", locations: [], rawInput: { path: "app.ts" } };
+  const items = [
+    { kind: "user", turnId: "t", id: "u" },
+    tool, { ...tool, id: "b" },
+    { kind: "message", turnId: "t", id: "m", text: "Checking" },
+    { ...tool, id: "c" }, { ...tool, id: "d", turnId: "next" },
+  ];
+  const rows = groupTranscript(items);
+  assert.deepEqual(Array.from(rows, row => row.items?.length ?? row.kind), ["item", 2, "item", 1, 1]);
+  const details = groupTranscript(items, 1, 4);
+  assert.equal(details[0].items.length, 2);
+  assert.equal(details[1].index, 3);
+  assert.equal(details.length, 2);
+  assert.equal(toolLabel(tool), "Read · app.ts");
+  assert.equal(toolLabel({ ...tool, title: "Read app.ts" }), "Read app.ts");
+});
+
 test("the transcript window keeps a small overscan around the visible rows", async () => {
   const { transcriptWindow, transcriptOffset, findTranscriptRow, TRANSCRIPT_OVERSCAN } = await load("agent-transcript-rows");
   const heights = Array.from({ length: 20 }, () => 40);

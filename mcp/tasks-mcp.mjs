@@ -11,7 +11,7 @@ const INSTRUCTIONS = `This project keeps ce-ade settings in a .ce-ade folder at 
 - .ce-ade/mcp.json: MCP servers for this project, as { "mcpServers": { "<name>": { "command", "args", "env" } or { "url", "headers" } } }.
 - .ce-ade/rules.md and .ce-ade/rules/*.md: rules sent ahead of every prompt.
 Use list_tasks, then run_task, instead of starting the same command in a shell. run_task waits up to 20 seconds for completion or background readiness. A running or starting result is not completion: call task_status with name, runId, and waitSeconds: 20 until it completes, fails, is cancelled, or a concrete blocker prevents further waiting. Read task_log after completion before reporting the outcome. An empty log or null exitCode is not success. If runId changes, report that the original run was replaced. Keep the user informed during long waits. A task such as "Run Dev" starts the development server; leave it running after readiness.
-To add or change a task, edit .ce-ade/tasks.yml yourself. Its keys follow VS Code tasks.json; call tasks_schema for the full reference before writing one. ce-ade reloads the file when it is saved. After editing, call list_tasks: its "warnings" list names keys or dependencies that were ignored, so fix those. The task tool list reaches a new agent session only, so added or renamed tasks can be run from the next session.`;
+To add or change a task, edit .ce-ade/tasks.yml yourself. Its keys follow VS Code tasks.json; call tasks_schema for the full reference before writing one. ce-ade reloads the file when it is saved. After editing, call list_tasks: its "warnings" list names keys or dependencies that were ignored, so fix those. Use run_task with command for a visible temporary task without editing the file.`;
 
 const SCHEMA = `.ce-ade/tasks.yml is a YAML map. Each key is a task name (up to 40 tasks, names compared without case).
 The value is a command string, or a map with these keys (all optional except that a task needs command or dependsOn):
@@ -70,10 +70,15 @@ const tools = [
   {
     name: "run_task",
     description:
-      "Start or attach to a named task. Waits up to 20 seconds for exit or background readiness. If still running, keep waiting with task_status using its runId; read task_log for the final output.",
+      "Start a fresh run after any exit, or attach if still active. Set reveal to show output in the built-in Terminal. For a new temporary task, supply a unique name and command. This shows the terminal and asks the user to approve the command. Waits up to 20 seconds for exit or background readiness. If still running, keep waiting with task_status using its runId; read task_log for the final output.",
     inputSchema: {
       type: "object",
-      properties: { name: { type: "string", description: "Task name from tasks.yml." } },
+      properties: {
+        name: { type: "string", description: "Saved or temporary task name." },
+        restartRunId: { type: "integer", minimum: 1, description: "Only to intentionally stop and replace a stuck or active run. Pass its current runId. Omit after exit." },
+        reveal: { type: "boolean", description: "Show the Terminal panel when the user should see output." },
+        command: { type: "string", minLength: 1, description: "New temporary task only. Runs in the project root. Prefer existing tasks." },
+      },
       required: ["name"],
     },
   },
@@ -161,7 +166,7 @@ async function runTool(name, args) {
     return listed;
   }
   if (name === "run_task") {
-    return call("/tasks/run", { name: task });
+    return call("/tasks/run", { name: task, reveal: args?.reveal === true, command: args?.command, restartRunId: args?.restartRunId });
   }
   if (name === "stop_task") {
     return call("/tasks/stop", { name: task });

@@ -60,7 +60,7 @@ export function ProjectsTreeSettings({ anchor, view, singleOpen, onClose, onView
       aria-label="Project tree settings"
       tabIndex={-1}
       data-covers-browser=""
-      className="fixed z-50 w-72 rounded-md border border-zinc-700 bg-zinc-900 p-2 shadow-2xl outline-none"
+      className="fixed z-50 max-h-[calc(100vh-16px)] w-72 overflow-y-auto rounded-md border border-zinc-700 bg-zinc-900 p-2 shadow-2xl outline-none"
       style={{ left: point.left, top: point.top }}
       onContextMenu={(event) => event.preventDefault()}
     >
@@ -87,6 +87,18 @@ export function ProjectsTreeSettings({ anchor, view, singleOpen, onClose, onView
             { id: "flat", label: "Flat" },
           ]}
           onChange={(agents) => onView({ agents })}
+        />
+        <Choice
+          id="projects-tree-settings-chat-age"
+          label="Chat activity"
+          hint="Older chats stay in history. Open chats and chats needing attention stay visible."
+          value={view.chatAge}
+          options={[
+            { id: "all", label: "All chats" },
+            { id: "30", label: "Last 30 days" },
+            { id: "90", label: "Last 90 days" },
+          ]}
+          onChange={(chatAge) => onView({ chatAge })}
         />
       </div>
       <div id="projects-tree-settings-separator" className="my-2 h-px bg-zinc-800" />
@@ -174,7 +186,7 @@ function Choice<T extends string>({
             disabled={disabled}
             onClick={() => onChange(option.id)}
             className={cn(
-              "h-6 flex-1 rounded px-2 text-[11px] disabled:pointer-events-none",
+              "min-h-6 flex-1 rounded px-1 text-[11px] disabled:pointer-events-none",
               value === option.id ? "bg-zinc-700 text-zinc-100" : "text-zinc-400 hover:text-zinc-200",
             )}
           >

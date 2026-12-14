@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -695,6 +695,7 @@ fn parse_json_document(text: &str) -> Option<Value> {
 }
 
 /// Saved-record fields the chat list needs. `messages` holds the transcript, so the reader stops there.
+#[derive(Clone)]
 struct SessionHeader {
     record_id: String,
     name: String,
@@ -734,6 +735,80 @@ pub(crate) fn local_sessions(
     local_sessions_with_closed(dir, project, agent, configured, false)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionPresence {
+    Present,
+    Closed,
+    Missing,
+    Inconclusive,
+}
+
+fn matches_owner(header: &SessionHeader, project: &str, agent: &str, configured: Option<&str>) -> bool {
+    (header.cwd.is_empty() || same_dir(&header.cwd, project))
+        && owns_session(agent, &header.agent_command, configured)
+}
+
+pub fn session_presence(project: &str, agent: &str, names: Vec<String>, enabled: bool) -> HashMap<String, SessionPresence> {
+    let mut results = names.into_iter().map(|name| (name, SessionPresence::Inconclusive)).collect();
+    if enabled && Path::new(project).is_dir() && validate_token(agent, "agent").is_ok() {
+        if let Ok(dir) = sessions_dir() {
+            check_records(&dir, project, agent, configured_agent_command(agent).as_deref(), &mut results);
+        }
+    }
+    results
+}
+
+fn check_records(
+    dir: &Path,
+    project: &str,
+    agent: &str,
+    configured: Option<&str>,
+    results: &mut HashMap<String, SessionPresence>,
+) {
+    use SessionPresence::*;
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    let mut complete = true;
+    for entry in entries {
+        let Ok(entry) = entry else { complete = false; continue };
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()).filter(|s| valid_record_id(s)) else {
+            continue;
+        };
+        let Some(header) = read_session_header(&path) else {
+            complete = false;
+            continue;
+        };
+        if header.record_id != stem || header.name == "ce-ade-git" {
+            continue;
+        }
+        if header.name.is_empty() || header.agent_command.is_empty() {
+            complete = false;
+            continue;
+        }
+        if matches_owner(&header, project, agent, configured) {
+            if let Some(state) = results.get_mut(&header.name) {
+                if !header.closed {
+                    *state = Present;
+                } else if *state != Present {
+                    *state = Closed;
+                }
+            }
+        }
+    }
+    // An unreadable record could be a newer, open copy of a closed chat.
+    for state in results.values_mut() {
+        if !complete && *state != Present {
+            *state = Inconclusive;
+        } else if *state == Inconclusive {
+            *state = Missing;
+        }
+    }
+}
+
 fn local_sessions_with_closed(
     dir: &Path,
     project: &str,
@@ -759,16 +834,13 @@ fn local_sessions_with_closed(
         if !valid_record_id(stem) {
             continue;
         }
-        let Some(header) = read_session_header(&path) else {
+        let Some(header) = listed_session_header(&entry, &path) else {
             continue;
         };
         if header.record_id != stem || (header.closed && !include_closed) || header.name == "ce-ade-git" {
             continue;
         }
-        if !header.cwd.is_empty() && !same_dir(&header.cwd, project) {
-            continue;
-        }
-        if !owns_session(agent, &header.agent_command, configured) {
+        if !matches_owner(&header, project, agent, configured) {
             continue;
         }
         let request_summary =
@@ -791,6 +863,28 @@ fn local_sessions_with_closed(
     sessions.retain(|session| names.insert(session.name.clone()));
     sessions.sort_by(|left, right| right.last_used_at.cmp(&left.last_used_at));
     Ok(sessions)
+}
+
+// Project/provider lists enumerate the same directory concurrently. Share parsed
+// headers only for listings. Mutations and history reads still read the file directly.
+fn listed_session_header(entry: &fs::DirEntry, path: &Path) -> Option<SessionHeader> {
+    type Cache = HashMap<PathBuf, (SystemTime, u64, SessionHeader)>;
+    static HEADERS: OnceLock<Mutex<Cache>> = OnceLock::new();
+    let stamp = entry.metadata().ok().and_then(|m| Some((m.modified().ok()?, m.len())));
+    let Some((modified, size)) = stamp else { return read_session_header(path) };
+    let Ok(mut cache) = HEADERS.get_or_init(Default::default).lock() else {
+        return read_session_header(path);
+    };
+    if let Some((time, len, header)) = cache.get(path) {
+        if *time == modified && *len == size {
+            return Some(header.clone());
+        }
+    }
+    let header = read_session_header(path)?;
+    if cache.len() < 8192 || cache.contains_key(path) {
+        cache.insert(path.to_owned(), (modified, size, header.clone()));
+    }
+    Some(header)
 }
 
 fn read_session_header(path: &Path) -> Option<SessionHeader> {
@@ -3029,6 +3123,57 @@ fn write_cursor_models_cache(path: &Path, models: &[AdvertisedModel]) {
     }
 }
 
+// Validate the entire suffix so a nested "acpx" in a tool result cannot
+// masquerade as a top-level catalog. A missing catalog is cacheable too.
+fn catalog_from_tail(bytes: &[u8]) -> Option<Option<Vec<AdvertisedModel>>> {
+    let key = br#""acpx""#;
+    let start = bytes.windows(key.len()).rposition(|part| part == key.as_slice())?;
+    let suffix = format!("{{{}", std::str::from_utf8(&bytes[start..]).ok()?);
+    serde_json::from_str::<serde::de::IgnoredAny>(&suffix).ok()?;
+    Some(advertised_models_from_record(&suffix))
+}
+
+fn listed_models(entry: &fs::DirEntry, path: &Path) -> Option<Vec<AdvertisedModel>> {
+    type Cache = HashMap<PathBuf, (SystemTime, u64, Option<Vec<AdvertisedModel>>)>;
+    static MODELS: OnceLock<Mutex<Cache>> = OnceLock::new();
+    let cache = MODELS.get_or_init(Default::default);
+    let stamp = entry.metadata().ok().and_then(|m| Some((m.modified().ok()?, m.len())));
+    if let (Some(stamp), Ok(records)) = (stamp, cache.lock()) {
+        if let Some((time, size, models)) = records.get(path) {
+            if (*time, *size) == stamp {
+                return models.clone();
+            }
+        }
+    }
+
+    const TAIL: u64 = 64 * 1024;
+    let mut file = fs::File::open(path).ok()?;
+    let mut parsed = None;
+    if stamp.is_some_and(|(_, size)| size > TAIL) {
+        file.seek(SeekFrom::End(-(TAIL as i64))).ok()?;
+        let mut tail = Vec::with_capacity(TAIL as usize);
+        file.read_to_end(&mut tail).ok()?;
+        parsed = catalog_from_tail(&tail);
+        if parsed.is_none() {
+            file.rewind().ok()?;
+        }
+    }
+    let models = match parsed {
+        Some(models) => models,
+        None => {
+            let mut text = String::new();
+            file.read_to_string(&mut text).ok()?;
+            advertised_models_from_record(&text)
+        }
+    };
+    if let (Some((time, size)), Ok(mut records)) = (stamp, cache.lock()) {
+        if records.len() < 8192 || records.contains_key(path) {
+            records.insert(path.to_owned(), (time, size, models.clone()));
+        }
+    }
+    models
+}
+
 /// Models each saved chat's agent advertised. Newest sessions come first.
 /// A chat whose record has no `available_models` is omitted.
 pub fn advertised_session_models(agents: &[String]) -> Vec<SessionModelCatalog> {
@@ -3055,7 +3200,7 @@ pub fn advertised_session_models(agents: &[String]) -> Vec<SessionModelCatalog> 
                     if !valid_record_id(stem) {
                         continue;
                     }
-                    let Some(header) = read_session_header(&path) else {
+                    let Some(header) = listed_session_header(&entry, &path) else {
                         continue;
                     };
                     let probe = header.name == MODEL_PROBE_SESSION;
@@ -3076,10 +3221,7 @@ pub fn advertised_session_models(agents: &[String]) -> Vec<SessionModelCatalog> 
                     if !started_by_launcher(&header.agent_command, launcher) {
                         continue;
                     }
-                    let Ok(text) = std::fs::read_to_string(&path) else {
-                        continue;
-                    };
-                    let Some(models) = advertised_models_from_record(&text) else {
+                    let Some(models) = listed_models(&entry, &path) else {
                         continue;
                     };
                     let stamp = header
@@ -5048,6 +5190,16 @@ mod tests {
     }
 
     #[test]
+    fn advertised_models_tail_requires_a_complete_top_level_field() {
+        let suffix = br#"partial text"}],"acpx":{"availableModels":["test"]},"other":true}"#;
+        assert_eq!(super::catalog_from_tail(suffix).unwrap().unwrap()[0].id, "test");
+        assert_eq!(super::catalog_from_tail(br#""acpx":{}}"#), Some(None));
+        assert_eq!(super::catalog_from_tail(br#"{"tool":{"acpx":{}}}"#), None);
+        assert_eq!(super::catalog_from_tail(br#""acpx":{"availableModels":["#), None);
+        assert_eq!(super::catalog_from_tail(br#"messages":[]}"#), None);
+    }
+
+    #[test]
     fn advertised_models_come_from_the_session_catalog() {
         let record = r#"{
             "messages": [{"text": "ignored"}],
@@ -5058,6 +5210,7 @@ mod tests {
             }
         }"#;
         let models = advertised_models_from_record(record).unwrap();
+        assert_eq!(super::catalog_from_tail(record.as_bytes()), Some(Some(models.clone())));
         assert_eq!(models.len(), 2);
         assert_eq!(models[0].id, "gpt-6.1-terra");
         assert_eq!(models[0].name, "6.1 Terra");
@@ -5415,6 +5568,33 @@ mod tests {
                 .is_empty()
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_presence_checks_owner_and_incomplete_scans() {
+        use super::SessionPresence::*;
+        let dir = std::env::temp_dir().join(format!("ce-ade-presence-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let lookup = || {
+            let mut states = std::collections::HashMap::from([("chat".to_string(), Inconclusive)]);
+            super::check_records(&dir, "C:/work", "codex", None, &mut states);
+            states["chat"]
+        };
+        let save = |id: &str, cwd: &str, agent: &str, closed: bool| {
+            std::fs::write(dir.join(format!("{id}.json")), json!({
+                "acpx_record_id": id, "agent_command": agent, "cwd": cwd, "name": "chat", "closed": closed
+            }).to_string()).unwrap();
+        };
+        save("other", "C:/other", "codex-acp", false);
+        save("claude", "C:/work", "claude-agent-acp", false);
+        assert_eq!(lookup(), Missing);
+        save("old", "C:/work", "codex-acp", true);
+        assert_eq!(lookup(), Closed);
+        std::fs::write(dir.join("broken.json"), "{").unwrap();
+        assert_eq!(lookup(), Inconclusive);
+        save("new", "C:/work", "codex-acp", false);
+        assert_eq!(lookup(), Present);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -34,6 +34,8 @@ import { dragHas, isPathDrag, readPathDrag } from "../../lib/workbench-drag";
 import { ContextMenu, ContextMenuItem } from "../ContextMenu";
 import { ComposerInput, type ComposerInputHandle } from "./ComposerInput";
 import { FileIcon } from "../Editor/FileIcon";
+import { planFileName } from "../../lib/agent-plan";
+import { AgentPlan } from "./AgentPlan";
 import { ModelCombobox } from "../Settings/ModelCombobox";
 
 const WORK_MODE_COLORS: Record<WorkModeId, string> = {
@@ -249,6 +251,7 @@ export const AgentComposer = memo(function AgentComposer({ project, session: ses
         model: current.model,
         thinking: current.thinking,
         workMode: current.workMode,
+        plan: current.plan,
       };
     }),
   );
@@ -463,12 +466,9 @@ export const AgentComposer = memo(function AgentComposer({ project, session: ses
     if (running || !visible) return;
     if (cachedAdvertised && Date.now() - cachedAdvertised.at < MODEL_CACHE_TTL_MS) return;
     let cancelled = false;
-    void agentAdvertisedModels()
-      .then((sessions) => {
-        cachedAdvertised = { at: Date.now(), sessions };
-        if (!cancelled) setAdvertised(sessions);
-      })
-      .catch(() => undefined);
+    void loadAdvertisedShared().then((sessions) => {
+      if (!cancelled && sessions) setAdvertised(sessions);
+    });
     return () => {
       cancelled = true;
     };
@@ -801,6 +801,33 @@ export const AgentComposer = memo(function AgentComposer({ project, session: ses
       }}
       onDrop={attachDroppedPath}
     >
+      {session?.plan && target && (
+        <AgentPlan
+          key={session.plan.turnId}
+          id={sid("agent-plan")}
+          project={project}
+          markdown={session.plan.markdown}
+          busy={running || queue.length > 0}
+          disabled={disabled || !project}
+          filename={planFileName(session.name)}
+          onEdit={() => useEditor.getState().openPlan(session.agent, session.name)}
+          onDiscard={() => {
+            useAgents.getState().editPlan(session.key, null);
+            const editor = useEditor.getState();
+            const tab = Object.values(editor.tabs).find((item) => item.kind === "plan" && item.agent === session.agent && item.session === session.name);
+            if (tab) editor.closeTabs([tab.id]);
+          }}
+          onBuild={() => {
+            const store = useAgents.getState();
+            const current = store.states[session.key];
+            if (!current?.plan?.markdown.trim() || current.running || current.queue.length) return;
+            store.setWorkMode("agent", target);
+            store.send(`Implement this approved plan and run the relevant checks. Use this version as the source of truth.\n\n${current.plan.markdown}`, {
+              ...target, workMode: "agent", buildPlan: true, context: [], media: [],
+            });
+          }}
+        />
+      )}
       {queue.length > 0 ? <AgentQueue id={sid("agent-queue")} queue={queue} target={target} /> : null}
       <div id={sid("agent-composer-box")} className={cn("relative rounded-lg border border-zinc-700 focus-within:border-zinc-500", (pathOver || tabOver || pointerOver) && "border-sky-500 bg-sky-500/5")}>
         {notice ? (
@@ -870,7 +897,12 @@ export const AgentComposer = memo(function AgentComposer({ project, session: ses
           value={text}
           disabled={disabled}
           spellCheck={chatSettings.spellCheck}
-          placeholder={disabled ? "Set up acpx to talk to an agent" : running ? "Queue a follow-up…" : `Ask ${agent}… (@ file, @Folder/name, @skill:, paste an image, /plan)`}
+          placeholder={
+            disabled ? "Set up acpx to talk to an agent"
+              : running ? "Queue a follow-up…"
+              : workMode === "plan" ? (session?.plan ? "Ask for changes to the plan…" : "What should we plan?")
+              : `Ask ${agent}… (@ file, @Folder/name, @skill:, paste an image, /plan)`
+          }
           onValue={(value, caret) => {
             dropRemovedMentionContext(textRef.current, value, target);
             setDraftText(value);
