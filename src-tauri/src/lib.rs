@@ -299,8 +299,10 @@ async fn agent_cli_auth(agent: String) -> Result<agent_cli::AgentCliAuth, String
 }
 
 #[tauri::command]
-async fn update_agent_cli(agent: String) -> Result<agent_cli::AgentCliStatus, String> {
-    agent_cli::update_agent_cli(agent).await
+async fn update_agent_cli(agent: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || agent_cli::update_agent_cli(agent))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]

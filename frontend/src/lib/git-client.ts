@@ -213,9 +213,9 @@ export function agentCliAuth(agent: string) {
   return invoke<AgentCliAuth>("agent_cli_auth", { agent });
 }
 
-/** Installs the newer release of one built-in CLI and returns the version now installed. */
+/** Opens a native terminal to review and optionally run a CLI update. */
 export function updateAgentCli(agent: string) {
-  return invoke<AgentCliStatus>("update_agent_cli", { agent });
+  return invoke<void>("update_agent_cli", { agent });
 }
 
 /** Opens `~/.acpx/config.json` in the default editor. Creates the file when it is missing. */

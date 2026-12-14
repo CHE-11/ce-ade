@@ -1,7 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { mediaFromPath, mediaInfo } from "./agent-media";
-import { dirName, filePath, sameProject } from "./paths";
-import { useAgents } from "./stores/agents";
+import { dirName, sameProject } from "./paths";
 
 export type PathHover = {
   sourcePanelId: string;
@@ -159,17 +157,6 @@ function placeAt(x: number, y: number): Pick<PathDrag, "composerId" | "composerK
   return { composerId: null, composerKind: null, hoverPanelId, explorerFolder: folderInPanel(panel, el) };
 }
 
-/** Attaches a project file the same way a mention or an editor tab does. */
-function attachPath(path: string, folder: boolean) {
-  useAgents.getState().addContext({ path, startLine: null, endLine: null, text: null, language: "", folder });
-  if (folder || !mediaInfo(path)) return;
-  const project = useAgents.getState().project;
-  void mediaFromPath(project, project ? filePath(project, path) : path).then((result) => {
-    if ("media" in result) useAgents.getState().addMedia(result.media);
-    else useAgents.getState().showNotice(result.error);
-  });
-}
-
 function endGesture(commit: boolean) {
   window.removeEventListener("pointermove", onMove);
   window.removeEventListener("pointerup", onUp);
@@ -188,20 +175,16 @@ function endGesture(commit: boolean) {
   }, 0);
   if (!commit || !snapshot) return;
   if (snapshot.composerId) {
-    if (snapshot.composerKind === "aichat") {
-      document.getElementById(snapshot.composerId)?.dispatchEvent(
-        new CustomEvent("ce-ade-attach-path", {
-          detail: {
-            path: current.path,
-            relativePath: current.relativePath,
-            folder: current.folder,
-            project: current.project,
-          },
-        }),
-      );
-      return;
-    }
-    attachPath(current.path, current.folder);
+    document.getElementById(snapshot.composerId)?.dispatchEvent(
+      new CustomEvent("ce-ade-attach-path", {
+        detail: {
+          path: current.path,
+          relativePath: current.relativePath,
+          folder: current.folder,
+          project: current.project,
+        },
+      }),
+    );
     return;
   }
   if (snapshot.hoverPanelId && snapshot.explorerFolder != null) current.onMove(snapshot.explorerFolder);

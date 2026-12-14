@@ -392,6 +392,30 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
 
   const renderRow = (row: TranscriptGroup) => {
     if (row.kind === "item") return renderItem(row.item, row.index, row.showCompletionNote);
+    if (row.kind === "activity") {
+      const counts = { read: 0, search: 0, other: 0 };
+      for (const tool of row.items) {
+        if (tool.toolKind === "read") counts.read += 1;
+        else if (tool.toolKind === "search") counts.search += 1;
+        else counts.other += 1;
+      }
+      const labels = [
+        counts.read ? `${counts.read} ${counts.read === 1 ? "file" : "files"}` : "",
+        counts.search ? `${counts.search} ${counts.search === 1 ? "search" : "searches"}` : "",
+        counts.other ? `${counts.other} ${counts.other === 1 ? "tool" : "tools"}` : "",
+      ].filter(Boolean);
+      const activityId = sid(`agent-activity-${row.key.replace(/[^\w-]/g, "_")}`);
+      return (
+        <div id={activityId} className="flex flex-col gap-2">
+          <span id={`${activityId}-summary`} className="text-[11px] text-zinc-500">
+            {counts.read || counts.search ? "Explored" : "Used"} {labels.join(", ")}
+          </span>
+          <div id={`${activityId}-tools`} className="flex flex-col gap-2">
+            {row.items.map((tool) => <ToolCallCard key={tool.id} item={tool} project={project} onOpenDiff={onOpenDiff} agent={session.agent} session={session.name} />)}
+          </div>
+        </div>
+      );
+    }
     const result = items[row.lastIndex];
     const open = Boolean(expandedRuns[row.groupKey]);
     const runId = sid(`agent-run-${row.groupKey.replace(/[^\w-]/g, "_")}`);
@@ -456,6 +480,9 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
       if (item.kind === "plan") return `${item.id}:plan:${item.entries.map((entry) => `${entry.status}:${entry.content}`).join("|")}`;
       if (item.kind === "permission") return `${item.id}:permission:${item.title}`;
       return row.key;
+    }
+    if (row.kind === "activity") {
+      return row.items.map((tool) => `${tool.id}:${tool.status}:${tool.title}:${JSON.stringify(tool.content)}:${JSON.stringify(tool.rawOutput)}`).join("|");
     }
     const open = Boolean(expandedRuns[row.groupKey]);
     const summary = items[row.summaryIndex];

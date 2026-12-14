@@ -227,6 +227,51 @@ pub fn open_in_terminal(path: &Path, command: Option<&str>) -> Result<(), String
     }
 }
 
+pub fn open_update_terminal(program: &Path, args: &[&str]) -> Result<(), String> {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .map(PathBuf::from)
+        .filter(|path| path.is_dir())
+        .or_else(|| std::env::current_dir().ok())
+        .ok_or_else(|| "Could not find a folder for the terminal.".to_string())?;
+    #[cfg(windows)]
+    {
+        let command = std::iter::once(program.to_string_lossy().into_owned())
+            .chain(args.iter().map(|arg| (*arg).to_string()))
+            .map(|part| powershell_single_quote(&part))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let command = format!("& {command}");
+        let script = format!(
+            "Write-Host 'CLI update command:'\r\nWrite-Host {}\r\n$answer = Read-Host 'Run this update? [y/N]'\r\nif ($answer -eq 'y') {{ {command} }}\r\n",
+            powershell_single_quote(&command),
+        );
+        return windows_shell::open_encoded_powershell(&home, &script);
+    }
+    #[cfg(unix)]
+    {
+        let command = std::iter::once(program.to_string_lossy().into_owned())
+            .chain(args.iter().map(|arg| (*arg).to_string()))
+            .map(|part| shell_single_quote(&part))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let script = format!(
+            "printf '%s\\n' 'CLI update command:' {}; printf 'Run this update? [y/N] '; read -r answer; if [ \"$answer\" = y ] || [ \"$answer\" = Y ]; then {command}; fi",
+            shell_single_quote(&command),
+        );
+        #[cfg(target_os = "macos")]
+        {
+            return spawn_command(
+                "osascript",
+                &["-e", AGENT_APPLESCRIPT, &home.to_string_lossy(), &script],
+            );
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            return linux_run_shell(&home, &format!("{script}; exec \"${{SHELL:-sh}}\""));
+        }
+    }
+}
+
 /// Opens a terminal at `path` and starts a built-in agent CLI. `program` and `args`
 /// come from the fixed agent list, never from the webview.
 pub fn open_agent_terminal(
@@ -463,7 +508,7 @@ fn linux_run_shell(path: &Path, shell: &str) -> Result<(), String> {
     )
 }
 
-#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+#[cfg(any(test, unix))]
 fn shell_single_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }

@@ -403,6 +403,10 @@ fn grant_cursor_login(command: &mut Command, args: &[String]) {
     }
 }
 
+fn codex_path(args: &[String]) -> Option<PathBuf> {
+    args.iter().any(|arg| arg == "codex").then(crate::agent_cli::codex_program).flatten()
+}
+
 fn base_args(project: &str, json: bool) -> Vec<String> {
     let mut args = vec!["--cwd".to_string(), project.to_string()];
     if json {
@@ -450,6 +454,9 @@ fn invoke_acpx(project: &str, args: &[String], log: bool) -> Result<Output, Stri
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     grant_cursor_login(&mut command, args);
+    if let Some(path) = codex_path(args) {
+        command.env("CODEX_PATH", path);
+    }
     hide_window(&mut command);
     let mut child = match command.spawn() {
         Ok(child) => child,
@@ -687,7 +694,7 @@ fn parse_json_document(text: &str) -> Option<Value> {
         .find_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
 }
 
-/// Saved-record fields the chat list needs. `messages` and `acpx` hold the transcript and command catalog, so the reader stops there.
+/// Saved-record fields the chat list needs. `messages` holds the transcript, so the reader stops there.
 struct SessionHeader {
     record_id: String,
     name: String,
@@ -779,11 +786,9 @@ fn local_sessions_with_closed(
             request_summary,
         });
     }
-    if include_closed {
-        sessions.sort_by(|left, right| left.closed.cmp(&right.closed).then_with(|| right.last_used_at.cmp(&left.last_used_at)));
-        let mut names = HashSet::new();
-        sessions.retain(|session| names.insert(session.name.clone()));
-    }
+    sessions.sort_by(|left, right| left.closed.cmp(&right.closed).then_with(|| right.last_used_at.cmp(&left.last_used_at)));
+    let mut names = HashSet::new();
+    sessions.retain(|session| names.insert(session.name.clone()));
     sessions.sort_by(|left, right| right.last_used_at.cmp(&left.last_used_at));
     Ok(sessions)
 }
@@ -1135,7 +1140,7 @@ fn header_from_prefix(text: &str) -> Option<SessionHeader> {
             return None;
         }
         cursor.skip_ws();
-        if key == "messages" || key == "acpx" {
+        if key == "messages" {
             break;
         }
         if matches!(cursor.peek(), Some('{' | '[')) {
@@ -1439,11 +1444,41 @@ pub fn close_session(project: &str, agent: &str, name: &str) -> Result<(), Strin
         name.to_string(),
     ]);
     let output = run(project, &args)?;
-    if output.code == Some(0) {
-        Ok(())
-    } else {
-        Err(failure(&output))
+    if output.code != Some(0) {
+        let error = failure(&output);
+        if !error.to_ascii_lowercase().contains("no named session") {
+            return Err(error);
+        }
     }
+    close_local_session_records(&sessions_dir()?, project, agent, name, configured_agent_command(agent).as_deref())
+}
+
+fn close_local_session_records(dir: &Path, project: &str, agent: &str, name: &str, configured: Option<&str>) -> Result<(), String> {
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    for entry in std::fs::read_dir(dir).map_err(|error| format!("Could not read saved chats: {error}"))? {
+        let entry = entry.map_err(|error| format!("Could not read saved chats: {error}"))?;
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else { continue };
+        if !valid_record_id(stem) {
+            continue;
+        }
+        let Some(header) = read_session_header(&path) else { continue };
+        if header.record_id != stem || header.closed || header.name != name || (!header.cwd.is_empty() && !same_dir(&header.cwd, project)) || !owns_session(agent, &header.agent_command, configured) {
+            continue;
+        }
+        let mut value = read_session_file(&path)?;
+        let Some(record) = value.as_object_mut() else { continue };
+        record.insert("closed".into(), Value::Bool(true));
+        let mut bytes = serde_json::to_vec_pretty(&value).map_err(|error| format!("Could not close the chat: {error}"))?;
+        bytes.push(b'\n');
+        crate::fs_edit::atomic_write(&path, &bytes)?;
+    }
+    Ok(())
 }
 
 pub fn discard_empty_session(project: &str, agent: &str, name: &str) -> Result<bool, String> {
@@ -3094,6 +3129,18 @@ const MODEL_PROBE_SESSION: &str = "ce-ade-models";
 /// The closed record stays so later loads reuse the list. Older probe records for the agent are removed.
 pub fn probe_agent_models(agent: &str) -> Result<SessionModelCatalog, String> {
     validate_token(agent, "agent")?;
+    if agent == "codex" {
+        let models = crate::agent_cli::codex_models()?
+            .into_iter()
+            .map(|(id, name)| AdvertisedModel { id, name })
+            .collect();
+        return Ok(SessionModelCatalog {
+            agent: "codex".into(),
+            session: MODEL_PROBE_SESSION.into(),
+            cwd: String::new(),
+            models,
+        });
+    }
     if agent == "cursor" {
         let models = crate::agent_cli::cursor_models()?
             .into_iter()
@@ -3418,6 +3465,9 @@ fn run_turn(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     grant_cursor_login(&mut command, &args);
+    if let Some(path) = codex_path(&args) {
+        command.env("CODEX_PATH", path);
+    }
     hide_window(&mut command);
     let mut child = match command.spawn() {
         Ok(child) => child,
@@ -3839,6 +3889,9 @@ fn run_interactive_turn(
         command.env("NO_COLOR", "1");
         if args.iter().any(|arg| arg == "cursor") {
             command.env("ACPX_AUTH_CURSOR_LOGIN", "1");
+        }
+        if let Some(path) = codex_path(&args) {
+            command.env("CODEX_PATH", path);
         }
         let child = Arc::new(Mutex::new(pair.slave.spawn_command(command)
             .map_err(|error| format!("Could not run acpx: {error}"))?));
@@ -4725,7 +4778,7 @@ mod tests {
     use super::{
         AgentProcessState, PromptRequest, PtyPiece, TurnStatus, advertised_models_from_record,
         config_options_from_record, error_message, find_record_id, header_from_prefix,
-        local_sessions, owns_session, permission_args, prompt_args, reasoning_change_needed,
+        close_local_session_records, local_sessions, local_sessions_with_closed, owns_session, permission_args, prompt_args, reasoning_change_needed,
         session_from, status_for, strip_terminal_noise, sync_config_file, take_pty_pieces,
         terminal_query_replies, thinking_args, write_session_summary, write_session_title,
     };
@@ -5361,6 +5414,40 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn closing_a_chat_retires_all_matching_records() {
+        let dir = std::env::temp_dir().join(format!(
+            "ce-ade-close-sessions-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (id, cwd, agent) in [
+            ("newer", "C:/work/ce-ade", "codex-acp"),
+            ("older", "C:/work/ce-ade", "codex-acp"),
+            ("other-project", "C:/work/elsewhere", "codex-acp"),
+            ("other-agent", "C:/work/ce-ade", "claude-agent-acp"),
+        ] {
+            std::fs::write(
+                dir.join(format!("{id}.json")),
+                json!({"acpx_record_id": id, "agent_command": agent, "cwd": cwd, "name": "chat", "closed": false, "acpx": {"available_commands": []}, "messages": []}).to_string(),
+            ).unwrap();
+        }
+        assert_eq!(local_sessions(&dir, "C:/work/ce-ade", "codex", None).unwrap().len(), 1);
+        close_local_session_records(&dir, "C:/work/ce-ade", "codex", "chat", None).unwrap();
+        assert!(local_sessions(&dir, "C:/work/ce-ade", "codex", None).unwrap().is_empty());
+        let closed = local_sessions_with_closed(&dir, "C:/work/ce-ade", "codex", None, true).unwrap();
+        assert_eq!(closed.len(), 1);
+        assert!(closed[0].closed);
+        for (id, closed) in [("newer", true), ("older", true), ("other-project", false), ("other-agent", false)] {
+            let record: Value = serde_json::from_str(&std::fs::read_to_string(dir.join(format!("{id}.json"))).unwrap()).unwrap();
+            assert_eq!(record["closed"], closed);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

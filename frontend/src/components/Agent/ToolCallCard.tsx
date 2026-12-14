@@ -84,7 +84,7 @@ function errorText(value: unknown, depth = 0): string | null {
 }
 
 export const ToolCallCard = memo(function ToolCallCard({ item, project, agent, session }: Props) {
-  const [open, setOpen] = useState(item.status === "failed");
+  const [open, setOpen] = useState(true);
   const Icon = KIND_ICONS[item.toolKind] ?? Wrench;
   const diffs = item.content.filter((content) => content.type === "diff" && content.path);
   const text = outputText(item.content);
@@ -95,14 +95,14 @@ export const ToolCallCard = memo(function ToolCallCard({ item, project, agent, s
   const hasBody = text.length > 0 || terminal || (item.rawInput !== undefined && diffs.length === 0);
 
   return (
-    <div id={id} className={cn("rounded-md border bg-zinc-900/60 text-xs", item.status === "failed" ? "border-red-500/30" : "border-zinc-800")}>
+    <div id={id} className={cn("overflow-hidden rounded-lg border bg-zinc-900/20 text-xs", item.status === "failed" ? "border-red-500/30" : "border-zinc-800")}>
       <button
         id={`${id}-header`}
         type="button"
         aria-expanded={open}
         disabled={!hasBody}
         onClick={() => setOpen((current) => !current)}
-        className="flex w-full min-w-0 items-center gap-1.5 px-2 py-1.5 text-left hover:bg-zinc-800/50 disabled:hover:bg-transparent"
+        className="flex w-full min-w-0 items-center gap-1 px-2 py-1.5 text-left hover:bg-zinc-800/40 disabled:hover:bg-transparent"
       >
         {hasBody ? (
           open ? (
@@ -113,11 +113,11 @@ export const ToolCallCard = memo(function ToolCallCard({ item, project, agent, s
         ) : (
           <span id={`${id}-chevron`} className="w-3 shrink-0" />
         )}
-        <Icon id={`${id}-icon`} size={13} className="shrink-0 text-zinc-400" />
-        <span id={`${id}-title`} className="min-w-0 flex-1 truncate text-zinc-200" title={failure ? `${item.title}: ${failure}` : item.title}>
+        <Icon id={`${id}-icon`} size={11} className="shrink-0 text-zinc-600" />
+        <span id={`${id}-title`} className="min-w-0 flex-1 truncate text-zinc-400" title={failure ? `${item.title}: ${failure}` : item.title}>
           {item.title}
         </span>
-        <StatusIcon id={`${id}-status`} status={item.status} title={failure ?? undefined} />
+        {item.status !== "completed" ? <StatusIcon id={`${id}-status`} status={item.status} title={failure ?? undefined} /> : null}
       </button>
       {project && task ? <TaskProgressCard id={`${id}-task`} project={project} initial={task} /> : null}
       {item.locations.length > 0 ? (
@@ -168,9 +168,9 @@ export const ToolCallCard = memo(function ToolCallCard({ item, project, agent, s
         </p>
       ) : null}
       {open && hasBody ? (
-        <div id={`${id}-body`} className="flex flex-col gap-2 border-t border-zinc-800 px-2 py-2">
+        <div id={`${id}-body`} className="flex flex-col gap-2 border-t border-zinc-800/70 px-2 py-1.5">
           {text ? (
-            <pre id={`${id}-output`} className="max-h-64 overflow-auto rounded border border-zinc-800 bg-zinc-950 px-2 py-1.5 font-mono text-[11px] whitespace-pre-wrap text-zinc-300">
+            <pre id={`${id}-output`} className="max-h-64 overflow-auto font-mono text-[10.5px] leading-relaxed whitespace-pre-wrap text-zinc-500">
               {text.length > 8000 ? `${text.slice(0, 8000)}\n…` : text}
             </pre>
           ) : null}

@@ -91,7 +91,8 @@ function sameDir(left: string, right: string) {
 /**
  * Models a picker may offer.
  * The open chat's own catalog wins. Otherwise the agent's saved chats are combined, newest first.
- * `null` means no chat has advertised models yet.
+ * Codex settings use the latest probe so old chat catalogs cannot add retired models.
+ * `null` means no suitable catalog has arrived yet.
  */
 export function advertisedModelsFor(
   rows: readonly SessionModelCatalog[],
@@ -102,6 +103,10 @@ export function advertisedModelsFor(
   if (session?.name) {
     const exact = mine.find((row) => row.session === session.name && (!session.cwd || !row.cwd || sameDir(row.cwd, session.cwd)));
     if (exact) return exact.models;
+  }
+  if (!session && agent.trim().toLowerCase() === "codex") {
+    const probe = mine.find((row) => row.session === "ce-ade-models" && !row.cwd);
+    return probe?.models ?? null;
   }
   if (mine.length === 0) return null;
   const seen = new Set<string>();

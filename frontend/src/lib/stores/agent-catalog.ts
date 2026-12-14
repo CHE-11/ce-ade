@@ -132,11 +132,6 @@ export const useAgentCatalog = create<AgentCatalogState>((set, get) => ({
       };
     });
     void updateAgentCli(agent)
-      .then((status) => {
-        set((state) => ({
-          clis: { ...state.clis, [status.agent]: status },
-        }));
-      })
       .catch((caught) => {
         const message = caught instanceof Error ? caught.message : String(caught);
         set((state) => ({
@@ -182,12 +177,12 @@ export const useAgentCatalog = create<AgentCatalogState>((set, get) => ({
     });
     if (!isOnline) return;
     void Promise.all([sessions, statuses]).then(([rows, found]) => {
-      if (rows == null) return;
       const installed = new Set(found.map((status) => status.agent));
       const missing = listed.filter(
-        (agent) => installed.has(agent) && !probedThisRun.has(agent) && (agent === "cursor" || !rows.some((row) => row.agent === agent)),
+        (agent) => !probedThisRun.has(agent) && (agent === "codex" || (rows != null && installed.has(agent) && (agent === "cursor" || !rows.some((row) => row.agent === agent)))),
       );
-      get().probeMany(missing, false);
+      get().probeMany(missing.filter((agent) => agent !== "codex"), false);
+      if (missing.includes("codex")) get().probeProvider("codex", true);
     });
   },
 
@@ -220,4 +215,3 @@ export const useAgentCatalog = create<AgentCatalogState>((set, get) => ({
     });
   },
 }));
-

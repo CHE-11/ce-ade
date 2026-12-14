@@ -87,6 +87,7 @@ For source builds, see the [OpenClaw checkout override](custom-agents.md#opencla
 - Built-in name: `codex`
 - Default command: `npx -y --package=@agentclientprotocol/codex-acp -- codex-acp`
 - Upstream: [agentclientprotocol/codex-acp](https://github.com/agentclientprotocol/codex-acp)
+- ce-ade uses the installed Codex CLI for the adapter and the Settings model list, so both see the same models.
 - Runtime controls exposed by current `codex-acp` releases: ACP modes and session config options, including the advertised model selector.
 - `acpx --model <id> codex …` and `acpx codex set model <id>` apply the requested model through the advertised ACP config option. Legacy adapters that advertise `models` use `session/set_model`.
 

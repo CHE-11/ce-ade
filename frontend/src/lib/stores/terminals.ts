@@ -173,7 +173,7 @@ export const useTerminals = create<TerminalStore>((set, get) => ({
     set({
       terminals,
       active: background ? get().active : { ...get().active, [owner]: key },
-      focusNonce: background ? get().focusNonce : get().focusNonce + 1,
+      focusNonce: options?.background ? (background ? get().focusNonce : 0) : get().focusNonce + 1,
       paneSizes: withoutSizes(get().paneSizes, group),
     });
     return key;

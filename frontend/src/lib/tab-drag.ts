@@ -1,7 +1,4 @@
 import { useSyncExternalStore } from "react";
-import { mediaFromPath, mediaInfo } from "./agent-media";
-import { filePath } from "./paths";
-import { useAgents } from "./stores/agents";
 import { MAX_GROUPS, useEditor, type SplitDirection } from "./stores/editor";
 
 export type TabDropZone = "left" | "right" | "up" | "down" | "center";
@@ -161,28 +158,13 @@ function placeAt(x: number, y: number, tabId: string): Pick<TabDrag, "groupId" |
   };
 }
 
-/** Attaches a project file the same way the composer attaches the open file. */
-function attachFileTab(path: string) {
-  useAgents.getState().addContext({ path, startLine: null, endLine: null, text: null, language: "" });
-  if (!mediaInfo(path)) return;
-  const project = useAgents.getState().project;
-  void mediaFromPath(project, project ? filePath(project, path) : path).then((result) => {
-    if ("media" in result) useAgents.getState().addMedia(result.media);
-    else useAgents.getState().showNotice(result.error);
-  });
-}
-
 function applyTabDrop(current: TabDrag) {
   const editor = useEditor.getState();
   if (current.composerId) {
     const tab = editor.tabs[current.tabId];
     if (tab?.kind === "file") {
       const node = document.getElementById(current.composerId);
-      if (node?.hasAttribute("data-ai-chat-composer")) {
-        node.dispatchEvent(new CustomEvent("ce-ade-attach-path", { detail: { path: tab.path, relativePath: tab.path, folder: false, project: "" } }));
-      } else {
-        attachFileTab(tab.path);
-      }
+      node?.dispatchEvent(new CustomEvent("ce-ade-attach-path", { detail: { path: tab.path, relativePath: tab.path, folder: false, project: "" } }));
     }
     return;
   }

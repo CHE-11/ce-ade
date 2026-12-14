@@ -1,7 +1,8 @@
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
+use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use regex::Regex;
@@ -11,7 +12,6 @@ use serde::Serialize;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 const AUTH_TIMEOUT: Duration = Duration::from_secs(20);
 const CACHE_TTL: Duration = Duration::from_secs(15 * 60);
-const UPDATE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const DETAIL_LIMIT: usize = 200;
 
 /// Built-in acpx agents and the CLI a person installs for each one.
@@ -321,6 +321,110 @@ pub(crate) fn cursor_program() -> Option<PathBuf> {
 }
 
 const MODEL_LIST_TIMEOUT: Duration = Duration::from_secs(45);
+static CODEX_PROGRAM: OnceLock<Option<PathBuf>> = OnceLock::new();
+
+pub(crate) fn codex_program() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("CODEX_PATH") {
+        return Some(PathBuf::from(path));
+    }
+    CODEX_PROGRAM
+        .get_or_init(|| SPECS.iter().find(|spec| spec.agent == "codex").and_then(locate).map(|(path, _)| path))
+        .clone()
+}
+
+pub(crate) fn codex_models() -> Result<Vec<(String, String)>, String> {
+    let program = codex_program().ok_or_else(|| "The Codex CLI is not installed.".to_string())?;
+    let mut command = cli_command(&program, &["app-server"]);
+    command
+        .current_dir(std::env::temp_dir())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    hide_window(&mut command);
+    let mut child = command.spawn().map_err(|error| format!("Could not start Codex app-server: {error}"))?;
+    let stdout = child.stdout.take().ok_or("Codex app-server has no stdout.")?;
+    let stderr_reader = spawn_pipe_reader(child.stderr.take());
+    let (sender, receiver) = mpsc::channel();
+    let stdout_reader = std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if let Ok(message) = serde_json::from_str::<serde_json::Value>(&line) {
+                if sender.send(message).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    let result = (|| {
+        let mut stdin = child.stdin.take().ok_or("Codex app-server has no stdin.")?;
+        let started = Instant::now();
+        write_codex_request(&mut stdin, &serde_json::json!({
+            "id": 1,
+            "method": "initialize",
+            "params": {"clientInfo": {"name": "ce-ade", "version": env!("CARGO_PKG_VERSION")}}
+        }))?;
+        codex_response(&receiver, 1, started)?;
+        write_codex_request(&mut stdin, &serde_json::json!({"method": "initialized"}))?;
+        let mut models = Vec::new();
+        let mut cursor: Option<String> = None;
+        for request_id in 2..12 {
+            write_codex_request(&mut stdin, &serde_json::json!({
+                "id": request_id,
+                "method": "model/list",
+                "params": {"cursor": cursor, "limit": 100, "includeHidden": false}
+            }))?;
+            let response = codex_response(&receiver, request_id, started)?;
+            let result = response.get("result").ok_or("Codex did not return a model list.")?;
+            models.extend(parse_codex_models(result));
+            cursor = result.get("nextCursor").and_then(serde_json::Value::as_str).map(str::to_string);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        if models.is_empty() {
+            return Err("Codex did not report any visible models.".into());
+        }
+        Ok(models)
+    })();
+    stop_tree(&mut child);
+    let _ = child.wait();
+    let _ = stdout_reader.join();
+    let _ = stderr_reader.join();
+    result
+}
+
+fn write_codex_request(stdin: &mut impl Write, request: &serde_json::Value) -> Result<(), String> {
+    writeln!(stdin, "{request}").map_err(|error| format!("Could not write to Codex app-server: {error}"))?;
+    stdin.flush().map_err(|error| format!("Could not flush Codex app-server input: {error}"))
+}
+
+fn codex_response(receiver: &Receiver<serde_json::Value>, id: i32, started: Instant) -> Result<serde_json::Value, String> {
+    loop {
+        let remaining = MODEL_LIST_TIMEOUT.checked_sub(started.elapsed()).ok_or("Codex model listing timed out.")?;
+        let message = receiver.recv_timeout(remaining).map_err(|_| "Codex model listing timed out.".to_string())?;
+        if message.get("id").and_then(serde_json::Value::as_i64) != Some(i64::from(id)) {
+            continue;
+        }
+        if let Some(error) = message.get("error") {
+            let detail = error.get("message").and_then(serde_json::Value::as_str).unwrap_or("Unknown error");
+            return Err(format!("Codex model listing failed: {detail}"));
+        }
+        return Ok(message);
+    }
+}
+
+fn parse_codex_models(result: &serde_json::Value) -> Vec<(String, String)> {
+    result.get("data").and_then(serde_json::Value::as_array).into_iter().flatten().filter_map(|model| {
+        if model.get("hidden").and_then(serde_json::Value::as_bool) == Some(true) {
+            return None;
+        }
+        let id = model.get("model").and_then(serde_json::Value::as_str)?.trim();
+        if id.is_empty() {
+            return None;
+        }
+        let name = model.get("displayName").and_then(serde_json::Value::as_str).unwrap_or(id).trim();
+        Some((id.to_string(), if name.is_empty() { id } else { name }.to_string()))
+    }).collect()
+}
 
 /// Models the Cursor CLI reports for this account, from `agent --list-models`.
 pub(crate) fn cursor_models() -> Result<Vec<(String, String)>, String> {
@@ -996,56 +1100,13 @@ pub struct AgentCliAuth {
     pub login_command: Option<String>,
 }
 
-/// Installs the published release for one built-in CLI, then reports the version now on disk.
-pub async fn update_agent_cli(agent: String) -> Result<AgentCliStatus, String> {
+/// Opens a native terminal with the update command awaiting the user's confirmation.
+pub fn update_agent_cli(agent: String) -> Result<(), String> {
     let name = agent.trim().to_ascii_lowercase();
-    if !SPECS.iter().any(|spec| spec.agent == name) {
-        return Err(format!("{name} has no CLI update."));
-    }
-    let update_name = name.clone();
-    tauri::async_runtime::spawn_blocking(move || update_cli(&update_name))
-        .await
-        .map_err(|error| error.to_string())??;
-    if let Ok(mut cache) = CACHE.lock() {
-        *cache = None;
-    }
-    let found = tauri::async_runtime::spawn_blocking({
-        let name = name.clone();
-        move || {
-            SPECS
-                .iter()
-                .find(|spec| spec.agent == name)
-                .and_then(probe)
-        }
-    })
-    .await
-    .map_err(|error| error.to_string())?
-    .ok_or_else(|| format!("{name} was updated, but its version could not be read."))?;
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(5))
-        .timeout(Duration::from_secs(12))
-        .build()
-        .map_err(|error| error.to_string())?;
-    let published = if found.cursor {
-        cursor_latest(&client).await
-    } else if let Some(package) = found.npm {
-        npm_latest(&client, package).await
-    } else {
-        None
-    };
-    let latest = published.filter(|version| version_is_newer(version, &found.installed));
-    Ok(AgentCliStatus {
-        agent: found.agent,
-        installed: found.installed,
-        latest,
-    })
-}
-
-fn update_cli(agent: &str) -> Result<(), String> {
     let spec = SPECS
         .iter()
-        .find(|spec| spec.agent == agent)
-        .ok_or_else(|| format!("{agent} has no CLI update."))?;
+        .find(|spec| spec.agent == name)
+        .ok_or_else(|| format!("{name} has no CLI update."))?;
     let (path, _) = locate(spec).ok_or_else(|| {
         format!(
             "{} is not installed.",
@@ -1053,20 +1114,18 @@ fn update_cli(agent: &str) -> Result<(), String> {
         )
     })?;
     if let Some(args) = self_update_args(spec.agent) {
-        match run_update(&path, args, missing_command(spec)) {
-            Ok(()) => return Ok(()),
-            Err(error) => {
-                if let Some(package) = spec.npm {
-                    return update_with_package_manager(&path, package).map_err(|fallback| {
-                        format!("{error} {fallback}")
-                    });
-                }
-                return Err(error);
-            }
-        }
+        return crate::files::open_update_terminal(&path, args);
     }
     if let Some(package) = spec.npm {
-        return update_with_package_manager(&path, package);
+        let manager = package_manager(&path);
+        let tool = find_tool(manager).ok_or_else(|| format!("{manager} was not found, so {package} could not be updated."))?;
+        let latest = format!("{package}@latest");
+        let args = if manager == "npm" {
+            vec!["install", "-g", latest.as_str()]
+        } else {
+            vec!["add", "-g", latest.as_str()]
+        };
+        return crate::files::open_update_terminal(&tool, &args);
     }
     Err(format!(
         "{} does not have an update command.",
@@ -1080,17 +1139,6 @@ fn self_update_args(agent: &str) -> Option<&'static [&'static str]> {
         "opencode" => Some(&["upgrade"]),
         _ => None,
     }
-}
-
-fn update_with_package_manager(installed: &Path, package: &str) -> Result<(), String> {
-    let manager = package_manager(installed);
-    let tool = find_tool(manager).ok_or_else(|| format!("{manager} was not found, so {package} could not be updated."))?;
-    let latest = format!("{package}@latest");
-    let args: Vec<&str> = match manager {
-        "npm" => vec!["install", "-g", latest.as_str()],
-        _ => vec!["add", "-g", latest.as_str()],
-    };
-    run_update(&tool, &args, manager)
 }
 
 fn package_manager(installed: &Path) -> &'static str {
@@ -1118,39 +1166,6 @@ fn find_tool(name: &str) -> Option<PathBuf> {
         }
     }
     None
-}
-
-fn run_update(program: &Path, args: &[&str], label: &str) -> Result<(), String> {
-    match run_cli_output(program, args, UPDATE_TIMEOUT) {
-        Ok(output) if output.code == Some(0) => Ok(()),
-        Ok(output) => Err(update_failure(label, &output)),
-        Err(CliRunError::Timeout) => Err(format!("{label} update timed out.")),
-        Err(CliRunError::Spawn(error)) => Err(format!("Could not start {label}: {error}")),
-        Err(CliRunError::Wait) => Err(format!("{label} update stopped before it finished.")),
-    }
-}
-
-fn update_failure(label: &str, output: &CliOutput) -> String {
-    let text = output.text();
-    let mut lines: Vec<&str> = text
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .rev()
-        .take(4)
-        .collect();
-    lines.reverse();
-    let detail = lines.join(" ");
-    let detail = if detail.chars().count() > DETAIL_LIMIT {
-        detail.chars().take(DETAIL_LIMIT).collect::<String>()
-    } else {
-        detail
-    };
-    if detail.is_empty() {
-        format!("{label} update failed.")
-    } else {
-        format!("{label} update failed: {detail}")
-    }
 }
 
 /// Asks the agent's own CLI, or the credential files it keeps, whether it is signed in. Never reads a secret's value.
@@ -1742,6 +1757,24 @@ mod tests {
         version_text,
     };
     use std::path::Path;
+
+    #[test]
+    fn codex_app_server_models_keep_picker_order_and_visibility() {
+        let result = serde_json::json!({
+            "data": [
+                {"model": "gpt-6.3-astra", "displayName": "GPT-6.3-Astra", "hidden": false},
+                {"model": "gpt-6.2-sol", "displayName": "GPT-6.2-Sol", "hidden": false},
+                {"model": "gpt-6.1-terra", "displayName": "GPT-6.1-Terra", "hidden": true}
+            ]
+        });
+        assert_eq!(
+            super::parse_codex_models(&result),
+            vec![
+                ("gpt-6.3-astra".into(), "GPT-6.3-Astra".into()),
+                ("gpt-6.2-sol".into(), "GPT-6.2-Sol".into()),
+            ]
+        );
+    }
 
     #[test]
     fn sign_in_text_is_read_without_leaking_keys() {

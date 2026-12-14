@@ -34,7 +34,7 @@ Some agents run through an adapter package, such as `codex-acp` or `claude-agent
    - **Can't confirm**: ce-ade has no reliable sign-in check for this agent. Send a test prompt to find out.
 4. Save, open the agent panel, and start a chat.
 
-The small line under each agent's name in **Providers/Models** shows its installed CLI version. When a newer release is published, it shows the new version in amber after an arrow.
+The small line under each agent's name in **Providers/Models** shows its installed CLI version. When a newer release is published, it shows the new version in amber after an arrow. Click the update icon to open the update command in a native terminal. The command runs only if you confirm it there; press **Refresh** afterward to check the installed version.
 
 ## Built-in agents
 
@@ -58,7 +58,7 @@ npm install -g @openai/codex
 codex login
 ```
 
-Sign in with your ChatGPT account or an OpenAI API key. ce-ade checks the result with `codex login status`. acpx starts Codex through the `@agentclientprotocol/codex-acp` adapter.
+Sign in with your ChatGPT account or an OpenAI API key. ce-ade checks the result with `codex login status`. acpx starts Codex through the `@agentclientprotocol/codex-acp` adapter. ce-ade points the adapter at your installed Codex CLI and reads that CLI's model list for Settings.
 
 Codex reports its models and reasoning levels once a chat starts. A thinking level the current model does not offer is skipped, so the turn still runs.
 

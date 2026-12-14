@@ -568,10 +568,10 @@ fn spawn_process(
     }
     let app_wait = app.clone();
     let project_wait = project.to_string();
-    let name_wait = task.name.clone();
+    let task_wait = task.clone();
     let key_wait = key.to_string();
     thread::spawn(move || {
-        for _ in 0..100 {
+        for attempt in 0..100 {
             thread::sleep(POLL);
             let state = lock();
             match state.get(&key_wait) {
@@ -579,9 +579,45 @@ fn spawn_process(
                 Some(log) if log.generation == generation && log.running => {}
                 _ => return,
             }
+            drop(state);
+            if attempt % 10 == 9 {
+                let _ = app_wait.emit("task-terminal-request", TaskTerminalRequest {
+                    project: project_wait.clone(),
+                    task: task_wait.clone(),
+                    run_id: generation,
+                });
+            }
         }
-        finish(&app_wait, &project_wait, &name_wait, &key_wait, generation, None,
-            Some("Could not open a terminal for this task.".into()));
+        if !lock().get(&key_wait).is_some_and(|log| {
+            log.generation == generation && log.running && log.terminal_id.is_none()
+        }) {
+            return;
+        }
+        let owner = crate::terminal::TaskOwner {
+            project: project_wait.clone(),
+            name: task_wait.name.clone(),
+            run_id: Some(generation),
+        };
+        if let Err(error) = crate::terminal::open_session(
+            app_wait.clone(),
+            Path::new(&task_wait.cwd),
+            24,
+            100,
+            None,
+            Some(&task_wait.command),
+            &task_wait.env,
+            Some(owner),
+        ) {
+            finish(
+                &app_wait,
+                &project_wait,
+                &task_wait.name,
+                &key_wait,
+                generation,
+                None,
+                Some(format!("Could not open a terminal for this task: {error}")),
+            );
+        }
     });
     Ok(())
 }

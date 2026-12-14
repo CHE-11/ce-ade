@@ -254,9 +254,9 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
   const modelsForProvider = (agent: string) => {
     const defaultModelId = value.models[agent] ?? "";
     const accessible = advertised == null ? null : advertisedModelsFor(advertised, agent);
-    const quotes = quotesForAdvertised(catalog[agent] ?? [], accessible);
+    const quotes = agent === "codex" && accessible == null ? [] : quotesForAdvertised(catalog[agent] ?? [], accessible);
     const rows: AgentModelQuote[] =
-      defaultModelId && !quotes.some((model) => model.id === defaultModelId)
+      agent !== "codex" && defaultModelId && !quotes.some((model) => model.id === defaultModelId)
         ? [...quotes, { id: defaultModelId, name: defaultModelId, inputPerMillion: Number.NaN, outputPerMillion: Number.NaN }]
         : quotes;
     return { rows, quotes, accessible, defaultModelId };
@@ -764,6 +764,9 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                     onChange={(model) => onChange({ models: { ...value.models, [value.defaultAgent]: model } })}
                   />
                 </div>
+                {value.defaultAgent === "codex" && defaultAgentData.accessible && defaultAgentData.defaultModelId && !defaultAgentData.quotes.some((model) => model.id === defaultAgentData.defaultModelId) ? (
+                  <p id="agent-providers-default-model-unavailable" className="mt-1 text-[11px] text-amber-300">Saved model is no longer offered by Codex. Choose a current model.</p>
+                ) : null}
               </div>
 
               <div id="agent-providers-default-thinking-field" className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2.5">
@@ -1186,8 +1189,8 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                         <button
                           id={`agent-providers-row-${agent}-update`}
                           type="button"
-                          title={online ? `Update ${labelFor(agent)} to ${cli.latest}` : `Connect to update ${labelFor(agent)}`}
-                          aria-label={`Update ${labelFor(agent)} to ${cli.latest}`}
+                          title={online ? `Open ${labelFor(agent)} update command in native terminal` : `Connect to update ${labelFor(agent)}`}
+                          aria-label={`Open ${labelFor(agent)} update command in native terminal`}
                           disabled={busy || !online || updating.includes(agent)}
                           onClick={(event) => {
                             event.stopPropagation();
@@ -1912,4 +1915,3 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
     </>
   );
 });
-

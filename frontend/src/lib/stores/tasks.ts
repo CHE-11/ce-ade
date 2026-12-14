@@ -368,7 +368,8 @@ export const useTasks = create<TasksStore>((set, get) => ({
     });
     if (!owner?.task || removed) return;
     const failed = code != null && code !== 0;
-    if (failed && owner.task.presentation.reveal === "silent") revealTerminal(owner.project, terminalKey);
+    const agentTask = useTerminals.getState().terminals.some((terminal) => terminal.key === terminalKey && terminal.taskRunId != null);
+    if (failed && !agentTask && owner.task.presentation.reveal === "silent") revealTerminal(owner.project, terminalKey);
     if (!failed && owner.task.presentation.close) {
       const terminals = useTerminals.getState();
       const wasActive = terminals.active[owner.project] === terminalKey;
@@ -484,12 +485,12 @@ export function startTaskPump() {
       readyPattern: task.readyPattern,
       color: task.color,
       longRunning: task.isBackground,
+      background: true,
     });
     const key = taskRunKey(project, task.name);
     useTasks.setState((state) => ({
       runs: { ...state.runs, [key]: runState({ ...state.runs[key], running: true, terminalKey, returnTerminalKey, generation: runId }) },
     }));
-    revealTerminal(project, terminalKey);
   });
   return () => {
     pumped = false;

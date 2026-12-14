@@ -79,6 +79,10 @@ export type TranscriptItem =
   | { kind: "permission"; id: string; turnId: string; title: string; toolKind: string }
   | { kind: "result"; id: string; turnId: string; result: TurnResult; prompt: string; context: AgentContext[]; media: AgentAttachment[]; durationMs: number };
 
+type AgentTarget = { agent: string; session: string };
+type ComposerAttachments = { context: AgentContext[]; media: AgentMedia[] };
+const EMPTY_ATTACHMENTS: ComposerAttachments = { context: [], media: [] };
+
 type Queued = { turnId: string; text: string; context: AgentContext[]; media: AgentAttachment[]; policyOverride: string | null; workMode: WorkModeId };
 
 function attachmentOf(media: AgentMedia): AgentAttachment {
@@ -116,9 +120,8 @@ type AgentStore = {
   sessionsLoading: boolean;
   active: ActiveSession;
   states: Record<string, SessionState>;
-  context: AgentContext[];
-  /** Images and videos waiting on the next message. */
-  media: AgentMedia[];
+  /** Pending attachments for each chat in the open project. */
+  attachments: Record<string, ComposerAttachments>;
   /** Set when a path was refused because of a project agent ignore file. */
   notice: string | null;
   /** Project-relative paths an agent edited, with the time of the last edit. */
@@ -159,13 +162,13 @@ type AgentStore = {
   reorderQueued: (turnId: string, index: number, target?: { agent: string; session: string }) => void;
   /** Stops the turn in progress and runs this queued one as soon as that turn ends. */
   sendQueuedNow: (turnId: string, target?: { agent: string; session: string }) => void;
-  addContext: (context: Omit<AgentContext, "id">, stillWanted?: () => boolean) => void;
-  addPageContext: (page: { url: string; title: string; selector: string; name: string; role: string; text: string; html: string }) => void;
-  addMedia: (media: Omit<AgentMedia, "id">) => void;
-  removeMedia: (id: string) => void;
+  addContext: (context: Omit<AgentContext, "id">, stillWanted?: () => boolean, target?: AgentTarget) => void;
+  addPageContext: (page: { url: string; title: string; selector: string; name: string; role: string; text: string; html: string }, target?: AgentTarget) => void;
+  addMedia: (media: Omit<AgentMedia, "id">, target?: AgentTarget) => void;
+  removeMedia: (id: string, target?: AgentTarget) => void;
   showNotice: (notice: string | null) => void;
-  removeContext: (id: string) => void;
-  clearContext: () => void;
+  removeContext: (id: string, target?: AgentTarget) => void;
+  clearContext: (target?: AgentTarget) => void;
   clearTranscript: (target?: { agent: string; session: string }) => void;
   setModel: (model: string, target?: { agent: string; session: string }) => Promise<void>;
   setMode: (mode: string) => Promise<void>;
@@ -389,6 +392,17 @@ export const useAgents = create<AgentStore>((set, get) => {
     const current = get().states[key];
     if (!current) return;
     set({ states: { ...get().states, [key]: { ...current, ...patch(current) } } });
+  };
+
+  const attachmentKey = (target?: AgentTarget) => sessionKey(target?.agent ?? get().active.agent, target?.session ?? get().active.name);
+  const attachmentsFor = (key: string) => get().attachments[key] ?? EMPTY_ATTACHMENTS;
+  const patchAttachments = (key: string, patch: Partial<ComposerAttachments>) => {
+    set({ attachments: { ...get().attachments, [key]: { ...attachmentsFor(key), ...patch } } });
+  };
+  const releaseAttachments = (attachments: Record<string, ComposerAttachments>) => {
+    for (const draft of Object.values(attachments)) {
+      for (const item of draft.media) releasePreview(item.previewUrl);
+    }
   };
 
   const ensureState = (agent: string, name: string) => {
@@ -690,8 +704,14 @@ export const useAgents = create<AgentStore>((set, get) => {
     if (!current || !sameProject(current, project)) return;
     const closed = new Set(names);
     const states = { ...get().states };
-    for (const name of closed) delete states[sessionKey(agent, name)];
-    set({ states, changed: combinedChanged(states) });
+    const attachments = { ...get().attachments };
+    for (const name of closed) {
+      const key = sessionKey(agent, name);
+      delete states[key];
+      if (attachments[key]) releaseAttachments({ [key]: attachments[key] });
+      delete attachments[key];
+    }
+    set({ states, attachments, changed: combinedChanged(states) });
     if (get().active.agent === agent && closed.has(get().active.name)) get().select(agent, DEFAULT_SESSION);
     void get().refreshSessions();
   };
@@ -704,8 +724,7 @@ export const useAgents = create<AgentStore>((set, get) => {
     sessionsLoading: false,
     active: { agent: "codex", name: DEFAULT_SESSION },
     states: {},
-    context: [],
-    media: [],
+    attachments: {},
     notice: null,
     composerDraft: null,
     changed: {},
@@ -733,13 +752,13 @@ export const useAgents = create<AgentStore>((set, get) => {
       restoredHistory.clear();
       useChatStats.getState().hydrate(project);
       if (!project) {
-        for (const item of get().media) releasePreview(item.previewUrl);
-        set({ project: null, sessions: [], states: {}, context: [], media: [], notice: null, changed: {}, logs: {}, composerDraft: null });
+        releaseAttachments(get().attachments);
+        set({ project: null, sessions: [], states: {}, attachments: {}, notice: null, changed: {}, logs: {}, composerDraft: null });
         return;
       }
       const active = savedActive(project);
       migrateProjectWorkMode(project, active.agent, active.name);
-      for (const item of get().media) releasePreview(item.previewUrl);
+      releaseAttachments(get().attachments);
       const nextKey = projectKey(project);
       const cached = projectSnapshots.get(nextKey);
       const validCache = cached && Date.now() - cached.at < 30_000 ? cached : null;
@@ -762,8 +781,7 @@ export const useAgents = create<AgentStore>((set, get) => {
         active,
         sessions: validCache && validCache.agent === active.agent ? validCache.sessions : [],
         states,
-        context: [],
-        media: [],
+        attachments: {},
         notice: null,
         changed: combinedChanged(states),
         logs: {},
@@ -907,12 +925,14 @@ export const useAgents = create<AgentStore>((set, get) => {
       const last = [...kept].reverse().find((item) => item.kind === "user");
       if (project && last?.kind === "user") noteRequestSummary(project, agent, name, requestSummary(last.text, last.media));
       if (mode === "edit") {
-        for (const item of get().media) releasePreview(item.previewUrl);
+        releaseAttachments({ [key]: attachmentsFor(key) });
         draftNonce += 1;
         set({
           notice: null,
-          context: message.context,
-          media: message.media.map((file) => ({ ...file, id: newId("media"), previewUrl: null })),
+          attachments: {
+            ...get().attachments,
+            [key]: { context: message.context, media: message.media.map((file) => ({ ...file, id: newId("media"), previewUrl: null })) },
+          },
           composerDraft: { key, text: message.text, nonce: draftNonce },
         });
       }
@@ -926,25 +946,27 @@ export const useAgents = create<AgentStore>((set, get) => {
     },
     send: (text, options = {}) => {
       const trimmed = text.trim();
-      const media = options.media ?? get().media.map(attachmentOf);
       const project = get().project;
-      if ((!trimmed && media.length === 0) || !project) return;
+      if (!project) return;
       const agent = options.agent ?? get().active.agent;
       const name = options.session ?? get().active.name;
       const key = ensureState(agent, name);
+      const draft = attachmentsFor(key);
+      const media = options.media ?? draft.media.map(attachmentOf);
+      if (!trimmed && media.length === 0) return;
       const summary = requestSummary(trimmed, media);
       if (summary) noteRequestSummary(project, agent, name, summary);
-      const context = options.context ?? get().context;
+      const context = options.context ?? draft.context;
       const workMode = options.workMode ?? get().states[key]?.workMode ?? "agent";
       const turnId = newId("turn");
       patchSession(key, (state) => ({ queue: [...state.queue, { turnId, text: trimmed, context, media, policyOverride: options.policyOverride ?? null, workMode }] }));
-      const patch: { context?: AgentContext[]; media?: AgentMedia[] } = {};
+      const patch: Partial<ComposerAttachments> = {};
       if (!options.context) patch.context = [];
       if (!options.media) {
-        for (const item of get().media) releasePreview(item.previewUrl);
+        for (const item of draft.media) releasePreview(item.previewUrl);
         patch.media = [];
       }
-      if (patch.context || patch.media) set(patch);
+      if (patch.context || patch.media) patchAttachments(key, patch);
       runNext(key);
     },
     cancel: async (target) => {
@@ -1018,12 +1040,14 @@ export const useAgents = create<AgentStore>((set, get) => {
       }
       runNext(key);
     },
-    addContext: (context, stillWanted) => {
+    addContext: (context, stillWanted, target) => {
       const project = get().project;
+      const key = attachmentKey(target);
       const apply = () => {
         if (stillWanted && !stillWanted()) return;
         if (project && get().project !== project) return;
-        const duplicate = get().context.some(
+        const draft = attachmentsFor(key);
+        const duplicate = draft.context.some(
           (item) =>
             item.path === context.path &&
             Boolean(item.folder) === Boolean(context.folder) &&
@@ -1031,7 +1055,10 @@ export const useAgents = create<AgentStore>((set, get) => {
             item.endLine === context.endLine &&
             item.text === context.text,
         );
-        if (!duplicate) set({ notice: null, context: [...get().context, { ...context, id: newId("ctx") }] });
+        if (!duplicate) {
+          patchAttachments(key, { context: [...draft.context, { ...context, id: newId("ctx") }] });
+          set({ notice: null });
+        }
       };
       if (!project || context.chat) {
         apply();
@@ -1046,16 +1073,17 @@ export const useAgents = create<AgentStore>((set, get) => {
         })
         .catch(() => apply());
     },
-    addPageContext: (page) => {
+    addPageContext: (page, target) => {
+      const key = attachmentKey(target);
+      const draft = attachmentsFor(key);
       const name = page.name.trim() || page.role || page.selector;
       const body = [page.html.trim(), page.text.trim()].filter(Boolean).join("\n");
       const text = body || name;
-      const duplicate = get().context.some((item) => item.page?.url === page.url && item.page?.selector === page.selector && item.text === text);
+      const duplicate = draft.context.some((item) => item.page?.url === page.url && item.page?.selector === page.selector && item.text === text);
       if (duplicate) return;
-      set({
-        notice: null,
+      patchAttachments(key, {
         context: [
-          ...get().context,
+          ...draft.context,
           {
             id: newId("ctx"),
             path: page.url,
@@ -1067,23 +1095,32 @@ export const useAgents = create<AgentStore>((set, get) => {
           },
         ],
       });
+      set({ notice: null });
     },
-    addMedia: (media) => {
-      const duplicate = get().media.some((item) => projectKey(item.path) === projectKey(media.path));
+    addMedia: (media, target) => {
+      const key = attachmentKey(target);
+      const draft = attachmentsFor(key);
+      const duplicate = draft.media.some((item) => projectKey(item.path) === projectKey(media.path));
       if (duplicate) {
         releasePreview(media.previewUrl);
         return;
       }
-      set({ notice: null, media: [...get().media, { ...media, id: newId("media") }] });
+      patchAttachments(key, { media: [...draft.media, { ...media, id: newId("media") }] });
+      set({ notice: null });
     },
-    removeMedia: (id) => {
-      const item = get().media.find((entry) => entry.id === id);
+    removeMedia: (id, target) => {
+      const key = attachmentKey(target);
+      const draft = attachmentsFor(key);
+      const item = draft.media.find((entry) => entry.id === id);
       if (item) releasePreview(item.previewUrl);
-      set({ media: get().media.filter((entry) => entry.id !== id) });
+      patchAttachments(key, { media: draft.media.filter((entry) => entry.id !== id) });
     },
     showNotice: (notice) => set({ notice }),
-    removeContext: (id) => set({ context: get().context.filter((item) => item.id !== id) }),
-    clearContext: () => set({ context: [] }),
+    removeContext: (id, target) => {
+      const key = attachmentKey(target);
+      patchAttachments(key, { context: attachmentsFor(key).context.filter((item) => item.id !== id) });
+    },
+    clearContext: (target) => patchAttachments(attachmentKey(target), { context: [] }),
     clearTranscript: (target) => {
       const agent = target?.agent ?? get().active.agent;
       const name = target?.session ?? get().active.name;

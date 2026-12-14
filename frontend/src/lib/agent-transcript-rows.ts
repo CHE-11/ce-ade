@@ -5,6 +5,7 @@ export const TRANSCRIPT_OVERSCAN = 6;
 
 export type TranscriptGroup =
   | { kind: "item"; key: string; item: TranscriptItem; index: number; showCompletionNote: boolean }
+  | { kind: "activity"; key: string; items: Extract<TranscriptItem, { kind: "tool" }>[] }
   | {
       kind: "run";
       key: string;
@@ -23,6 +24,14 @@ export function groupTranscript(items: readonly TranscriptItem[]): TranscriptGro
   const rows: TranscriptGroup[] = [];
   for (let index = 0; index < items.length; index += 1) {
     const item = items[index];
+    if (item.kind === "tool") {
+      const activity = [item];
+      while (items[index + 1]?.kind === "tool" && items[index + 1].turnId === item.turnId) {
+        activity.push(items[++index] as typeof item);
+      }
+      rows.push({ kind: "activity", key: `activity-${item.id}`, items: activity });
+      continue;
+    }
     if (item.kind !== "user") {
       rows.push({ kind: "item", key: item.id, item, index, showCompletionNote: true });
       continue;
@@ -62,6 +71,7 @@ export function groupTranscript(items: readonly TranscriptItem[]): TranscriptGro
 
 export function estimateTranscriptHeight(row: TranscriptGroup, expanded: boolean) {
   if (row.kind === "run") return expanded ? 96 + Math.max(0, row.detailCount) * 56 : 96;
+  if (row.kind === "activity") return 22 + row.items.length * 44;
   switch (row.item.kind) {
     case "user":
       return 72;
@@ -131,7 +141,9 @@ export function transcriptItemText(item: TranscriptItem) {
 function rowText(items: readonly TranscriptItem[], row: TranscriptGroup) {
   return row.kind === "item"
     ? transcriptItemText(row.item)
-    : items.slice(row.userIndex, row.endIndex).map(transcriptItemText).join("\n");
+    : row.kind === "activity"
+      ? row.items.map(transcriptItemText).join("\n")
+      : items.slice(row.userIndex, row.endIndex).map(transcriptItemText).join("\n");
 }
 
 /** First display row whose text contains the query. Used to scroll a virtualized transcript to a find match. */

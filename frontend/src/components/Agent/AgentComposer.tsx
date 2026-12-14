@@ -3,7 +3,8 @@ import { ArrowUp, AtSign, Bot, Brain, Bug, Check, CheckSquare, Film, GripVertica
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import type { AgentModelGroup, AgentModelQuote, AgentPermissionMode, SessionModelCatalog, ThinkingMode } from "../../../../types/git";
 import type { MentionHit, MentionKind } from "../../../../types/workbench";
-import { clipboardMediaFiles, mediaFromFile, mediaFromPath, mediaInfo, pickMediaPaths } from "../../lib/agent-media";
+import { clipboardMediaFiles, mediaFromFile, mediaFromPath, mediaInfo, pickMediaPaths, releasePreview, type AgentMedia } from "../../lib/agent-media";
+import type { AgentContext } from "../../lib/agent-context";
 import { chatMentionToken, contextMentionToken, displayMentions, formatChatTranscript, localScore, mediaHits, mentionFilter, mentionSpans, openMentionScore, parseMention, rankPaths, suggestFilters, type MentionFilter, type ParsedMention } from "../../lib/agent-mentions";
 import { chatLabel } from "../../lib/agent-summary";
 import { advertisedModelsFor, defaultThinking, quotesForAdvertised, THINKING_LEVELS } from "../../lib/agent-models";
@@ -42,6 +43,9 @@ const WORK_MODE_COLORS: Record<WorkModeId, string> = {
   debug: "text-orange-400",
   swarm: "text-red-400",
 };
+
+const EMPTY_CONTEXT: AgentContext[] = [];
+const EMPTY_MEDIA: AgentMedia[] = [];
 
 const MODEL_CACHE_TTL_MS = 60_000;
 let cachedModelGroups: { at: number; groups: AgentModelGroup[] } | null = null;
@@ -207,7 +211,7 @@ function readDraft(key: string) {
   return typeof value === "string" ? value : "";
 }
 
-function dropRemovedMentionContext(previous: string, next: string) {
+function dropRemovedMentionContext(previous: string, next: string, target?: { agent: string; session: string }) {
   if (!previous.includes("@") || previous === next) return;
   const leftover = mentionSpans(next).map((span) => span.token);
   const removed: string[] = [];
@@ -220,15 +224,12 @@ function dropRemovedMentionContext(previous: string, next: string) {
     removed.push(span.token);
   }
   if (removed.length === 0) return;
-  let context = useAgents.getState().context;
-  let changed = false;
+  const key = target ? sessionKey(target.agent, target.session) : sessionKey(useAgents.getState().active.agent, useAgents.getState().active.name);
+  const context = useAgents.getState().attachments[key]?.context ?? [];
   for (const token of removed) {
-    const index = context.findIndex((item) => contextMentionToken(item) === token);
-    if (index < 0) continue;
-    context = context.filter((_, itemIndex) => itemIndex !== index);
-    changed = true;
+    const item = context.find((entry) => contextMentionToken(entry) === token);
+    if (item) useAgents.getState().removeContext(item.id, target);
   }
-  if (changed) useAgents.setState({ context });
 }
 
 export const AgentComposer = memo(function AgentComposer({ project, session: sessionProp, disabled, focusNonce, scope = "", visible = true }: Props) {
@@ -300,7 +301,9 @@ export const AgentComposer = memo(function AgentComposer({ project, session: ses
   const projectRef = useRef(project);
   const rememberPathsRef = useRef<(paths: string[], loose: boolean) => void | Promise<void>>(() => undefined);
   projectRef.current = project;
-  const context = useAgents((state) => state.context);
+  const target = useMemo(() => (session ? { agent: session.agent, session: session.name } : undefined), [session?.agent, session?.name]);
+  const attachments = useAgents((state) => session ? state.attachments[session.key] : undefined);
+  const context = attachments?.context ?? EMPTY_CONTEXT;
   const mentionedTokens = useMemo(() => new Set(mentionSpans(text).map((span) => span.token)), [text]);
   const visibleContext = useMemo(
     () => context.filter((item) => {
@@ -309,11 +312,10 @@ export const AgentComposer = memo(function AgentComposer({ project, session: ses
     }),
     [context, mentionedTokens],
   );
-  const media = useAgents((state) => state.media);
+  const media = attachments?.media ?? EMPTY_MEDIA;
   const notice = useAgents((state) => state.notice);
   const activeAgent = useAgents((state) => state.active.agent);
   const agent = session?.agent ?? activeAgent;
-  const target = useMemo(() => (session ? { agent: session.agent, session: session.name } : undefined), [session?.agent, session?.name]);
   const setModel = useCallback((next: string) => {
     void useAgents.getState().setModel(next, target);
   }, [target]);
@@ -633,6 +635,7 @@ export const AgentComposer = memo(function AgentComposer({ project, session: ses
           chat: { agent: item.agent, session: item.session, title: item.title },
         },
         () => mentionSpans(textRef.current).some((span) => span.token === token),
+        target,
       );
       return;
     }
@@ -656,6 +659,7 @@ export const AgentComposer = memo(function AgentComposer({ project, session: ses
     setMention(null);
     useAgents.getState().addContext({ path: hit.path, startLine: null, endLine: null, text: null, language: "", folder: hit.folder }, () =>
       mentionSpans(textRef.current).some((span) => span.token === label),
+      target,
     );
     if (!hit.folder && mediaInfo(hit.path)) void rememberPaths([hit.path], false);
   };
@@ -687,9 +691,14 @@ export const AgentComposer = memo(function AgentComposer({ project, session: ses
 
   const rememberPaths = async (paths: string[], loose: boolean) => {
     let error: string | null = null;
+    const sourceProject = projectRef.current;
     for (const path of paths) {
-      const result = await mediaFromPath(projectRef.current, path);
-      if ("media" in result) useAgents.getState().addMedia(result.media);
+      const result = await mediaFromPath(sourceProject, path);
+      if (useAgents.getState().project !== sourceProject) {
+        if ("media" in result) releasePreview(result.media.previewUrl);
+        return;
+      }
+      if ("media" in result) useAgents.getState().addMedia(result.media, target);
       else if (!loose || mediaInfo(path)) error = result.error;
     }
     if (error) useAgents.getState().showNotice(error);
@@ -698,9 +707,14 @@ export const AgentComposer = memo(function AgentComposer({ project, session: ses
 
   const attachFiles = async (files: File[]) => {
     let error: string | null = null;
+    const sourceProject = projectRef.current;
     for (const file of files) {
-      const result = await mediaFromFile(projectRef.current, file);
-      if ("media" in result) useAgents.getState().addMedia(result.media);
+      const result = await mediaFromFile(sourceProject, file);
+      if (useAgents.getState().project !== sourceProject) {
+        if ("media" in result) releasePreview(result.media.previewUrl);
+        return;
+      }
+      if ("media" in result) useAgents.getState().addMedia(result.media, target);
       else error = result.error;
     }
     if (error) useAgents.getState().showNotice(error);
@@ -719,7 +733,7 @@ export const AgentComposer = memo(function AgentComposer({ project, session: ses
       const sourceProject = dragged.project;
       const crossProject = Boolean(sourceProject && (!project || projectKey(sourceProject) !== projectKey(project)));
       const contextPath = crossProject ? joinPath(sourceProject!, dragged.path) : dragged.path;
-      useAgents.getState().addContext({ path: contextPath, startLine: null, endLine: null, text: null, language: "", folder: dragged.folder });
+      useAgents.getState().addContext({ path: contextPath, startLine: null, endLine: null, text: null, language: "", folder: dragged.folder }, undefined, target);
       if (!dragged.folder && mediaInfo(dragged.path)) {
         const mediaPath = sourceProject ? joinPath(sourceProject, dragged.path) : multiProject ? dragged.path : project ? joinPath(project, dragged.path) : dragged.path;
         void rememberPaths([mediaPath], true);
@@ -740,6 +754,24 @@ export const AgentComposer = memo(function AgentComposer({ project, session: ses
       void attachFiles(files);
     }, 40);
   };
+
+  useEffect(() => {
+    const node = document.getElementById(sid("agent-composer"));
+    if (!node) return;
+    const attach = (event: Event) => {
+      const detail = (event as CustomEvent<{ path: string; folder: boolean; project: string }>).detail;
+      if (!detail?.path) return;
+      const crossProject = Boolean(detail.project && (!project || projectKey(detail.project) !== projectKey(project)));
+      const contextPath = crossProject ? joinPath(detail.project, detail.path) : detail.path;
+      useAgents.getState().addContext({ path: contextPath, startLine: null, endLine: null, text: null, language: "", folder: detail.folder }, undefined, target);
+      if (!detail.folder && mediaInfo(detail.path)) {
+        const mediaPath = detail.project ? joinPath(detail.project, detail.path) : multiProject ? detail.path : project ? joinPath(project, detail.path) : detail.path;
+        void rememberPathsRef.current([mediaPath], true);
+      }
+    };
+    node.addEventListener("ce-ade-attach-path", attach);
+    return () => node.removeEventListener("ce-ade-attach-path", attach);
+  }, [scope, project, multiProject, target]);
 
   const setPermission = (mode: AgentPermissionMode) => {
     void useSettings.getState().saveAgents({ ...useSettings.getState().agents, permissionMode: mode });
@@ -800,7 +832,7 @@ export const AgentComposer = memo(function AgentComposer({ project, session: ses
                   id={domId("agent-context-remove", item.id)}
                   type="button"
                   aria-label={`Remove ${item.chat ? item.chat.title.trim() || item.chat.session : item.page ? item.page.name : item.path}`}
-                  onClick={() => useAgents.getState().removeContext(item.id)}
+                  onClick={() => useAgents.getState().removeContext(item.id, target)}
                   className="rounded p-0.5 text-zinc-500 hover:bg-zinc-700 hover:text-zinc-100"
                 >
                   <X id={domId("agent-context-remove-icon", item.id)} size={10} />
@@ -823,7 +855,7 @@ export const AgentComposer = memo(function AgentComposer({ project, session: ses
                   id={domId(sid("agent-media-remove"), item.id)}
                   type="button"
                   aria-label={`Remove ${item.name}`}
-                  onClick={() => useAgents.getState().removeMedia(item.id)}
+                  onClick={() => useAgents.getState().removeMedia(item.id, target)}
                   className="rounded p-0.5 text-zinc-500 hover:bg-zinc-700 hover:text-zinc-100"
                 >
                   <X id={domId(sid("agent-media-remove-icon"), item.id)} size={10} />
@@ -840,7 +872,7 @@ export const AgentComposer = memo(function AgentComposer({ project, session: ses
           spellCheck={chatSettings.spellCheck}
           placeholder={disabled ? "Set up acpx to talk to an agent" : running ? "Queue a follow-up…" : `Ask ${agent}… (@ file, @Folder/name, @skill:, paste an image, /plan)`}
           onValue={(value, caret) => {
-            dropRemovedMentionContext(textRef.current, value);
+            dropRemovedMentionContext(textRef.current, value, target);
             setDraftText(value);
             updateMention(value, caret);
             updateSlash(value, caret);
