@@ -1,7 +1,6 @@
 import {
   AlertCircle,
-  ArrowDown,
-  ArrowUp,
+  ArrowUpCircle,
   Check,
   ChevronRight,
   CircleCheck,
@@ -10,6 +9,7 @@ import {
   GripVertical,
   LayoutGrid,
   ListFilter,
+  ListTree,
   Loader2,
   Pencil,
   Plus,
@@ -20,7 +20,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import type { AgentModelQuote } from "../../../../types/git";
 import {
   advertisedModelsFor,
@@ -36,14 +36,14 @@ import {
 import { cn } from "../../lib/cn";
 import { useAgentCatalog } from "../../lib/stores/agent-catalog";
 import { useAgents } from "../../lib/stores/agents";
+import { groupModelsByProvider } from "../../lib/model-groups";
 import { domId } from "../../lib/tree";
 import { useOnline } from "../../lib/use-online";
-import { dragHas } from "../../lib/workbench-drag";
 import { AgentBrandIcon, hasAgentBrand } from "../Agent/AgentBrandIcon";
 import { Button } from "../Button";
+import { NumberInput } from "../NumberInput";
 import { Dialog } from "../Dialogs/Dialog";
 import {
-  AGENT_ORDER_MIME,
   AUTH_LABELS,
   MAX_CUSTOM_AGENTS,
   NAME_PATTERN,
@@ -52,8 +52,11 @@ import {
   ThinkingSelect,
   type AgentSettingsDraft,
   type CustomAgentDraft,
-} from "./AgentSettings";
-import { ModelPrice } from "./ModelCombobox";
+} from "./agent-settings-shared";
+import { AgentCombobox } from "./AgentCombobox";
+import { ModelGroupToggle } from "./ModelGroupToggle";
+import { ModelCombobox, ModelPrice } from "./ModelCombobox";
+import { ThinkingCombobox } from "./ThinkingCombobox";
 
 type AgentSettingsPanelProps = {
   busy: boolean;
@@ -62,6 +65,7 @@ type AgentSettingsPanelProps = {
   onChange: (patch: Partial<AgentSettingsDraft>) => void;
   onSubmit: () => void;
   onOpenAgentSecurity?: () => void;
+  embedded?: boolean;
 };
 
 type StudioLayout = "studio" | "overview";
@@ -148,6 +152,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
   onChange,
   onSubmit,
   onOpenAgentSecurity,
+  embedded = false,
 }: AgentSettingsPanelProps) {
   const runtime = useAgents((state) => state.runtime);
   const runtimeLoading = useAgents((state) => state.runtimeLoading);
@@ -161,10 +166,13 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
   const authChecking = useAgentCatalog((state) => state.authChecking);
   const probing = useAgentCatalog((state) => state.probing);
   const probeErrors = useAgentCatalog((state) => state.probeErrors);
+  const updating = useAgentCatalog((state) => state.updating);
+  const updateErrors = useAgentCatalog((state) => state.updateErrors);
   const ensureLoaded = useAgentCatalog((state) => state.ensureLoaded);
   const refreshAll = useAgentCatalog((state) => state.refreshAll);
   const probeProvider = useAgentCatalog((state) => state.probeProvider);
   const checkAuth = useAgentCatalog((state) => state.checkAuth);
+  const updateCli = useAgentCatalog((state) => state.updateCli);
   const online = useOnline();
 
   const [layout, setLayout] = useState<StudioLayout>("studio");
@@ -174,13 +182,21 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
   const [modelQuery, setModelQuery] = useState("");
   const [modelFilter, setModelFilter] = useState<ModelFilter>("all");
   const [modelSort, setModelSort] = useState<ModelSort>("default");
+  const [groupByProvider, setGroupByProvider] = useState(false);
+  const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(() => new Set());
   const [customModel, setCustomModel] = useState("");
   const [customModal, setCustomModal] = useState<CustomAgentDraft | null>(null);
   const [customModalError, setCustomModalError] = useState<string | null>(null);
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
   const [dragAgent, setDragAgent] = useState<string | null>(null);
   const [dropIndex, setDropIndex] = useState<number | null>(null);
+  const [dragPoint, setDragPoint] = useState<{ x: number; y: number } | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const stopProviderDrag = useRef<(() => void) | null>(null);
+  const moveAgentRef = useRef<(name: string, index: number) => void>(() => {});
   const customNameRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => () => stopProviderDrag.current?.(), []);
 
   const builtins = runtime?.builtinAgents.length ? runtime.builtinAgents : BUILTIN_AGENTS;
   const customNames = useMemo(
@@ -247,6 +263,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
   };
 
   const activeData = useMemo(() => modelsForProvider(provider), [provider, advertised, catalog, value.models]);
+  const defaultAgentData = useMemo(() => modelsForProvider(value.defaultAgent), [value.defaultAgent, advertised, catalog, value.models]);
   const providerHidden = useMemo(() => new Set(value.hiddenModels[provider] ?? []), [value.hiddenModels, provider]);
   const providerThinking = value.thinking?.[provider] ?? "";
   const providerThinkingLabel = THINKING_LEVELS.find((level) => level.id === providerThinking)?.label;
@@ -328,6 +345,20 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
     onChange({ hiddenModels });
   };
 
+  const setAllProviderModelsShown = (shown: boolean) => {
+    if (!provider) return;
+    const hiddenModels = { ...value.hiddenModels };
+    if (shown) {
+      delete hiddenModels[provider];
+    } else {
+      const ids = activeData.rows.map((model) => model.id);
+      const next = [...new Set([...(value.hiddenModels[provider] ?? []), ...ids])];
+      if (next.length > 0) hiddenModels[provider] = next;
+      else delete hiddenModels[provider];
+    }
+    onChange({ hiddenModels });
+  };
+
   const setAgentThinking = (agent: string, level: string) => {
     const thinking = { ...(value.thinking ?? {}) };
     if (isThinkingLevel(level)) thinking[agent] = level;
@@ -375,18 +406,95 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
     const rest = value.agentOrder.map((item) => item.trim().toLowerCase()).filter((item) => item && !next.includes(item));
     onChange({ agentOrder: [...next, ...rest] });
   };
+  moveAgentRef.current = moveAgent;
 
-  const moveAgentByOffset = (name: string, delta: -1 | 1) => {
-    const from = ordered.indexOf(name);
-    if (from < 0) return;
-    const target = from + delta;
-    if (target < 0 || target >= ordered.length) return;
-    const next = [...ordered];
-    const [moved] = next.splice(from, 1);
-    if (!moved) return;
-    next.splice(target, 0, moved);
-    const rest = value.agentOrder.map((item) => item.trim().toLowerCase()).filter((item) => item && !next.includes(item));
-    onChange({ agentOrder: [...next, ...rest] });
+  // Pointer tracking. WebView2 does not deliver an HTML5 drop for an in-app reorder.
+  const beginProviderDrag = (event: ReactPointerEvent<HTMLElement>, name: string) => {
+    if (busy || event.button !== 0 || stopProviderDrag.current) return;
+    if (event.target instanceof Element) {
+      const button = event.target.closest("button");
+      if (button && !button.hasAttribute("data-provider-drag")) return;
+    }
+    const handle = event.currentTarget;
+    const pointerId = event.pointerId;
+    const originX = event.clientX;
+    const originY = event.clientY;
+    let moved = false;
+    let nextDrop: number | null = null;
+
+    const place = (x: number, y: number) => {
+      const list = listRef.current;
+      if (!list) return;
+      const rect = list.getBoundingClientRect();
+      const over = x >= rect.left - 12 && x <= rect.right + 12 && y >= rect.top - 12 && y <= rect.bottom + 12;
+      let index: number | null = null;
+      if (over) {
+        const rows = [...list.querySelectorAll<HTMLElement>("[data-provider-index]")];
+        const last = rows[rows.length - 1];
+        index = last ? Number(last.dataset.providerIndex) + 1 : null;
+        for (const row of rows) {
+          const box = row.getBoundingClientRect();
+          if (y < box.top + box.height / 2) {
+            index = Number(row.dataset.providerIndex);
+            break;
+          }
+        }
+      }
+      nextDrop = index;
+      setDropIndex(index);
+      setDragPoint({ x, y });
+    };
+
+    const stop = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      window.removeEventListener("keydown", onKey, true);
+      document.body.classList.remove("provider-dragging");
+      stopProviderDrag.current = null;
+      setDragAgent(null);
+      setDropIndex(null);
+      setDragPoint(null);
+    };
+
+    const onMove = (pointer: PointerEvent) => {
+      if (pointer.pointerId !== pointerId) return;
+      if (!moved) {
+        if (Math.hypot(pointer.clientX - originX, pointer.clientY - originY) < 4) return;
+        moved = true;
+        document.body.classList.add("provider-dragging");
+        setDragAgent(name);
+        try {
+          handle.setPointerCapture(pointerId);
+        } catch {
+          // The row can unmount if the list changes mid-drag.
+        }
+      }
+      pointer.preventDefault();
+      place(pointer.clientX, pointer.clientY);
+    };
+
+    const onUp = (pointer: PointerEvent) => {
+      if (pointer.pointerId !== pointerId) return;
+      const index = nextDrop;
+      const didMove = moved;
+      stop();
+      if (!didMove || pointer.type === "pointercancel" || index == null) return;
+      moveAgentRef.current(name, index);
+    };
+
+    const onKey = (keyboard: KeyboardEvent) => {
+      if (keyboard.key !== "Escape") return;
+      keyboard.preventDefault();
+      keyboard.stopPropagation();
+      stop();
+    };
+
+    stopProviderDrag.current = stop;
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    window.addEventListener("keydown", onKey, true);
   };
 
   const updateCustom = (key: string, patch: Partial<CustomAgentDraft>) => {
@@ -510,7 +618,12 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
 
   return (
     <>
-    <div id="settings-panel-agent-providers" role="tabpanel" aria-labelledby="settings-tab-agent-providers" className="mt-4 flex flex-col gap-4">
+    <div
+      id={embedded ? "agent-settings-providers-studio" : "settings-panel-agent-providers"}
+      role={embedded ? undefined : "tabpanel"}
+      aria-labelledby={embedded ? undefined : "settings-tab-agent-providers"}
+      className={cn("flex flex-col gap-4", !embedded && "mt-4")}
+    >
       {/* Top Workspace Bar */}
       <div
         id="agent-providers-topbar"
@@ -575,66 +688,31 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
             onSubmit();
           }}
         >
-          {/* Summary KPI Strip */}
-          <section
-            id="agent-providers-overview"
-            className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4"
-          >
-            <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2.5">
-              <span className="text-[11px] font-medium text-zinc-500 uppercase">Default Agent</span>
-              <div className="mt-1">
-                <select
-                  id="agent-providers-default-select"
-                  aria-label="Default agent"
-                  value={value.defaultAgent}
-                  disabled={busy}
-                  onChange={(event) => onChange({ defaultAgent: event.target.value })}
-                  className={cn(inputClass, "h-7 px-2 text-xs")}
-                >
-                  {defaultOptions.map((agent) => (
-                    <option key={agent} value={agent}>
-                      {labelFor(agent)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2.5">
-              <span className="text-[11px] font-medium text-zinc-500 uppercase">Active Providers</span>
-              <p className="mt-1.5 flex items-baseline gap-1.5 text-sm font-semibold text-zinc-100 tabular-nums">
-                {stats.enabledCount}
-                <span className="text-xs font-normal text-zinc-500">of {stats.totalCount} enabled in picker</span>
-              </p>
-            </div>
-
-            <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2.5">
-              <span className="text-[11px] font-medium text-zinc-500 uppercase">Installed CLIs</span>
-              <p className="mt-1.5 flex items-center gap-2 text-sm font-semibold text-zinc-100 tabular-nums">
-                {stats.installedCount}
-                <span className="text-xs font-normal text-zinc-500">detected</span>
-                {stats.updateCount > 0 ? (
-                  <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
-                    {stats.updateCount} update{stats.updateCount === 1 ? "" : "s"}
+          {/* Overview */}
+          <section id="agent-providers-overview" className="flex flex-col gap-2.5">
+            <div id="agent-providers-runtime" className="flex w-full items-center justify-between gap-3 rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2.5">
+              <div id="agent-providers-runtime-text" className="min-w-0 flex-1">
+                <span id="agent-providers-runtime-label" className="text-[11px] font-medium text-zinc-500 uppercase">acpx Runtime</span>
+                <div id="agent-providers-runtime-status" className="mt-1 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+                  {runtime?.ready ? (
+                    <p id="agent-providers-runtime-ready" className="flex shrink-0 items-center gap-1.5 text-xs font-medium text-emerald-400">
+                      <CircleCheck id="agent-providers-runtime-ready-icon" size={13} className="shrink-0" />
+                      <span id="agent-providers-runtime-version">{runtime.acpxVersion ? `v${runtime.acpxVersion}` : "Ready"}</span>
+                    </p>
+                  ) : (
+                    <p id="agent-providers-runtime-missing" className="flex shrink-0 items-center gap-1.5 text-xs font-medium text-amber-300" title={runtime?.message ?? undefined}>
+                      <AlertCircle id="agent-providers-runtime-missing-icon" size={13} className="shrink-0" />
+                      <span id="agent-providers-runtime-missing-label">{runtime ? "Not ready" : "Checking…"}</span>
+                    </p>
+                  )}
+                  <span
+                    id="agent-providers-runtime-path"
+                    className="min-w-0 truncate font-mono text-[11px] text-zinc-500"
+                    title={runtime?.acpxPath ?? runtime?.message ?? undefined}
+                  >
+                    {runtime?.acpxPath?.trim() || runtime?.message || "Path not found"}
                   </span>
-                ) : null}
-              </p>
-            </div>
-
-            <div className="flex items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2.5">
-              <div className="min-w-0">
-                <span className="text-[11px] font-medium text-zinc-500 uppercase">acpx Runtime</span>
-                {runtime?.ready ? (
-                  <p className="mt-1 flex items-center gap-1.5 truncate text-xs font-medium text-emerald-400" title={runtime.acpxPath ?? undefined}>
-                    <CircleCheck size={13} className="shrink-0" />
-                    <span className="truncate">{runtime.acpxVersion ? `v${runtime.acpxVersion}` : "Ready"}</span>
-                  </p>
-                ) : (
-                  <p className="mt-1 flex items-center gap-1.5 truncate text-xs font-medium text-amber-300" title={runtime?.message ?? undefined}>
-                    <AlertCircle size={13} className="shrink-0" />
-                    <span className="truncate">{runtime ? "Not ready" : "Checking…"}</span>
-                  </p>
-                )}
+                </div>
               </div>
               <Button
                 id="agent-providers-runtime-refresh"
@@ -645,8 +723,104 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                 title="Re-check acpx installation"
                 onClick={() => void useAgents.getState().refreshRuntime()}
               >
-                {runtimeLoading ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
+                {runtimeLoading ? <Loader2 id="agent-providers-runtime-refresh-spinner" size={12} className="animate-spin" /> : <RefreshCw id="agent-providers-runtime-refresh-icon" size={12} />}
+                Check
               </Button>
+            </div>
+
+            <div id="agent-providers-default-row" className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+              <div id="agent-providers-default-agent-field" className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2.5">
+                <label id="agent-providers-default-agent-label" htmlFor="agent-providers-default-select" className="text-[11px] font-medium text-zinc-500 uppercase">
+                  Default agent
+                </label>
+                <div id="agent-providers-default-select-wrap" className="mt-1">
+                  <AgentCombobox
+                    id="agent-providers-default-select"
+                    value={value.defaultAgent}
+                    agents={defaultOptions}
+                    labelFor={labelFor}
+                    disabled={busy}
+                    onChange={(agent) => onChange({ defaultAgent: agent })}
+                  />
+                </div>
+              </div>
+
+              <div id="agent-providers-default-model-field" className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2.5">
+                <label id="agent-providers-default-model-label" htmlFor="agent-providers-default-model" className="text-[11px] font-medium text-zinc-500 uppercase">
+                  Default model
+                </label>
+                <div id="agent-providers-default-model-wrap" className="mt-1">
+                  <ModelCombobox
+                    id="agent-providers-default-model"
+                    value={defaultAgentData.defaultModelId}
+                    models={defaultAgentData.rows}
+                    loading={modelsLoading}
+                    disabled={busy || !value.defaultAgent}
+                    allowCustom={false}
+                    dense
+                    emptyLabel="Let the agent decide"
+                    title={`${labelFor(value.defaultAgent)} default model`}
+                    className="min-w-0 w-full"
+                    onChange={(model) => onChange({ models: { ...value.models, [value.defaultAgent]: model } })}
+                  />
+                </div>
+              </div>
+
+              <div id="agent-providers-default-thinking-field" className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2.5">
+                <label id="agent-providers-default-thinking-label" htmlFor="agent-providers-default-thinking" className="text-[11px] font-medium text-zinc-500 uppercase">
+                  Default thinking
+                </label>
+                <div id="agent-providers-default-thinking-wrap" className="mt-1">
+                  <ThinkingCombobox
+                    id="agent-providers-default-thinking"
+                    label={`${labelFor(value.defaultAgent)} default thinking`}
+                    value={value.thinking?.[value.defaultAgent] ?? ""}
+                    disabled={busy || !value.defaultAgent}
+                    defaultLabel="Agent default"
+                    onChange={(level) => setAgentThinking(value.defaultAgent, level)}
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div id="agent-providers-timeout-row" className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+              <div id="agent-settings-timeout-field" className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2.5">
+                <label id="agent-settings-timeout-label" htmlFor="agent-settings-timeout" className="text-[11px] font-medium text-zinc-500 uppercase" title="Zero lets a turn run until the agent finishes.">
+                  Turn timeout (seconds)
+                </label>
+                <div id="agent-settings-timeout-wrap" className="mt-1">
+                  <NumberInput
+                    id="agent-settings-timeout"
+                    min={0}
+                    max={86400}
+                    value={value.timeoutSecs}
+                    disabled={busy}
+                    onChange={(timeoutSecs) => onChange({ timeoutSecs })}
+                    className={cn(inputClass, "h-7 px-2 text-xs")}
+                  />
+                </div>
+              </div>
+
+              <div id="agent-providers-active-count" className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2.5">
+                <span id="agent-providers-active-count-label" className="text-[11px] font-medium text-zinc-500 uppercase">Active Providers</span>
+                <p id="agent-providers-active-count-value" className="mt-1.5 flex items-baseline gap-1.5 text-sm font-semibold text-zinc-100 tabular-nums">
+                  {stats.enabledCount}
+                  <span id="agent-providers-active-count-detail" className="text-xs font-normal text-zinc-500">of {stats.totalCount} enabled in picker</span>
+                </p>
+              </div>
+
+              <div id="agent-providers-installed-count" className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2.5">
+                <span id="agent-providers-installed-count-label" className="text-[11px] font-medium text-zinc-500 uppercase">Installed CLIs</span>
+                <p id="agent-providers-installed-count-value" className="mt-1.5 flex items-center gap-2 text-sm font-semibold text-zinc-100 tabular-nums">
+                  {stats.installedCount}
+                  <span id="agent-providers-installed-count-detail" className="text-xs font-normal text-zinc-500">detected</span>
+                  {stats.updateCount > 0 ? (
+                    <span id="agent-providers-installed-count-updates" className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                      {stats.updateCount} update{stats.updateCount === 1 ? "" : "s"}
+                    </span>
+                  ) : null}
+                </p>
+              </div>
             </div>
           </section>
 
@@ -672,6 +846,16 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
             </ul>
           ) : null}
 
+          {Object.keys(updateErrors).length > 0 ? (
+            <ul id="agent-providers-update-errors" className="flex flex-col gap-1 rounded-md border border-amber-900/70 bg-amber-950/30 px-3 py-2 text-xs text-amber-200" role="status">
+              {Object.entries(updateErrors).map(([agent, message]) => (
+                <li id={`agent-providers-update-error-${agent}`} key={agent} className="truncate" title={message}>
+                  <span id={`agent-providers-update-error-${agent}-label`} className="font-medium">{labelFor(agent)}:</span> {message}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+
           {/* Provider Search & Filter Bar (shared across Overview & Studio) */}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="relative min-w-48 flex-1 sm:max-w-xs">
@@ -683,7 +867,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                 spellCheck={false}
                 placeholder="Filter providers…"
                 onChange={(event) => setProviderQuery(event.target.value)}
-                className={cn(inputClass, "h-7 pr-7 pl-7 text-xs")}
+                className={cn(inputClass, "h-7 pr-7 pl-8 text-xs")}
               />
               {providerQuery ? (
                 <button
@@ -896,28 +1080,14 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
               {/* Left Rail: Reorderable Providers */}
               <div
                 id="agent-providers-list"
+                ref={listRef}
                 aria-label="Providers"
                 className="flex flex-col gap-1 self-start rounded-lg border border-zinc-800 bg-zinc-950/60 p-1.5"
-                onDragOver={(event) => {
-                  if (!dragHas(event.dataTransfer.types, AGENT_ORDER_MIME)) return;
-                  event.preventDefault();
-                  event.dataTransfer.dropEffect = "move";
-                }}
-                onDrop={(event) => {
-                  if (!dragHas(event.dataTransfer.types, AGENT_ORDER_MIME)) return;
-                  const name = event.dataTransfer.getData(AGENT_ORDER_MIME);
-                  const index = dropIndex ?? ordered.length;
-                  setDropIndex(null);
-                  setDragAgent(null);
-                  if (!name) return;
-                  event.preventDefault();
-                  moveAgent(name, index);
-                }}
               >
                 {filteredProviders.length === 0 ? (
                   <p className="px-2 py-4 text-center text-xs text-zinc-500">No providers match.</p>
                 ) : null}
-                {filteredProviders.map((agent) => {
+                {filteredProviders.map((agent, visibleIndex) => {
                   const fullIndex = ordered.indexOf(agent);
                   const selected = agent === provider;
                   const enabled = agentOn(agent);
@@ -927,56 +1097,59 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                   const hidden = new Set(value.hiddenModels[agent] ?? []);
                   const visibleCount = data.rows.filter((m) => !hidden.has(m.id)).length;
                   const customAgent = customByName.get(agent);
+                  const previousVisible = visibleIndex === 0 ? -1 : ordered.indexOf(filteredProviders[visibleIndex - 1] ?? "");
+                  const showDropBefore =
+                    dragAgent !== null &&
+                    dropIndex !== null &&
+                    (dropIndex === fullIndex || (dropIndex > previousVisible && dropIndex < fullIndex));
+                  const showDropAfter =
+                    dragAgent !== null &&
+                    dropIndex !== null &&
+                    visibleIndex === filteredProviders.length - 1 &&
+                    dropIndex > fullIndex;
+                  const dropLabel = dragAgent ? labelFor(dragAgent) : "";
 
                   return (
+                    <Fragment key={agent}>
+                    {showDropBefore ? (
+                      <div id={`agent-providers-drop-${agent}`} className="pointer-events-none flex items-center gap-1.5 px-1 py-0.5" aria-hidden="true">
+                        <span id={`agent-providers-drop-${agent}-line-start`} className="h-0.5 flex-1 rounded-full bg-sky-400" />
+                        <span id={`agent-providers-drop-${agent}-label`} className="max-w-28 shrink-0 truncate rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-medium text-sky-200">
+                          {dropLabel}
+                        </span>
+                        <span id={`agent-providers-drop-${agent}-line-end`} className="h-0.5 flex-1 rounded-full bg-sky-400" />
+                      </div>
+                    ) : null}
                     <div
-                      key={agent}
                       id={`agent-providers-row-${agent}`}
-                      onDragOver={(event) => {
-                        if (!dragHas(event.dataTransfer.types, AGENT_ORDER_MIME)) return;
-                        event.preventDefault();
-                        event.stopPropagation();
-                        event.dataTransfer.dropEffect = "move";
-                        const rect = event.currentTarget.getBoundingClientRect();
-                        setDropIndex(event.clientY > rect.top + rect.height / 2 ? fullIndex + 1 : fullIndex);
-                      }}
+                      data-provider-index={fullIndex}
+                      onPointerDown={(event) => beginProviderDrag(event, agent)}
                       className={cn(
                         "group flex items-center gap-1.5 rounded-md px-1.5 py-1.5 transition-colors",
                         selected ? "bg-sky-500/12 ring-1 ring-sky-500/40" : "hover:bg-zinc-900",
-                        !enabled && "opacity-55",
-                        dragAgent === agent && "opacity-40",
-                        dropIndex === fullIndex && "shadow-[inset_0_2px_0_0_#38bdf8]",
-                        dropIndex === fullIndex + 1 && fullIndex === ordered.length - 1 && "shadow-[inset_0_-2px_0_0_#38bdf8]",
+                        !enabled && dragAgent !== agent && "opacity-55",
+                        dragAgent === agent && "bg-sky-500/10 opacity-70 ring-1 ring-sky-400/60",
                       )}
                     >
                       <button
+                        id={`agent-providers-row-${agent}-drag`}
                         type="button"
-                        draggable={!busy}
+                        data-provider-drag=""
                         title="Drag to reorder"
                         aria-label={`Drag to reorder ${labelFor(agent)}`}
                         disabled={busy}
-                        onDragStart={(event) => {
-                          event.dataTransfer.setData(AGENT_ORDER_MIME, agent);
-                          event.dataTransfer.effectAllowed = "move";
-                          const row = document.getElementById(`agent-providers-row-${agent}`);
-                          if (row) event.dataTransfer.setDragImage(row, 16, 12);
-                          setDragAgent(agent);
-                        }}
-                        onDragEnd={() => {
-                          setDragAgent(null);
-                          setDropIndex(null);
-                        }}
-                        className="flex size-5 shrink-0 cursor-grab items-center justify-center rounded text-zinc-600 hover:bg-zinc-800 hover:text-zinc-300 active:cursor-grabbing disabled:opacity-40"
+                        className="flex size-5 shrink-0 cursor-grab touch-none items-center justify-center rounded text-zinc-600 hover:bg-zinc-800 hover:text-zinc-300 active:cursor-grabbing disabled:opacity-40"
                       >
-                        <GripVertical size={12} />
+                        <GripVertical id={`agent-providers-row-${agent}-drag-icon`} size={12} />
                       </button>
 
                       <button
                         id={`agent-providers-row-${agent}-select`}
                         type="button"
+                        data-provider-drag=""
                         aria-pressed={selected}
                         onClick={() => setSelectedProvider(agent)}
-                        className="flex min-w-0 flex-1 items-center gap-2 text-left outline-none"
+                        className="flex min-w-0 flex-1 cursor-grab items-center gap-2 text-left outline-none"
                       >
                         <ProviderBadge agent={agent} />
                         <span className="min-w-0 flex-1">
@@ -999,32 +1172,36 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                         </span>
                       </button>
 
-                      {probing.includes(agent) ? (
-                        <Loader2 size={12} className="shrink-0 animate-spin text-sky-400" aria-label={`Probing ${agent}`} />
+                      {dragAgent === agent ? (
+                        <span id={`agent-providers-row-${agent}-moving`} className="shrink-0 rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-medium text-sky-200">
+                          Moving
+                        </span>
                       ) : null}
 
-                      <div className="hidden items-center gap-0.5 group-focus-within:flex group-hover:flex">
+                      {probing.includes(agent) ? (
+                        <Loader2 id={`agent-providers-row-${agent}-probing`} size={12} className="shrink-0 animate-spin text-sky-400" aria-label={`Probing ${agent}`} />
+                      ) : null}
+
+                      {cli?.latest ? (
                         <button
+                          id={`agent-providers-row-${agent}-update`}
                           type="button"
-                          disabled={busy || fullIndex <= 0}
-                          title="Move up"
-                          aria-label={`Move ${labelFor(agent)} up`}
-                          onClick={() => moveAgentByOffset(agent, -1)}
-                          className="rounded p-0.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-30"
+                          title={online ? `Update ${labelFor(agent)} to ${cli.latest}` : `Connect to update ${labelFor(agent)}`}
+                          aria-label={`Update ${labelFor(agent)} to ${cli.latest}`}
+                          disabled={busy || !online || updating.includes(agent)}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            updateCli(agent);
+                          }}
+                          className="flex size-5 shrink-0 items-center justify-center rounded text-amber-300 hover:bg-amber-500/15 hover:text-amber-200 disabled:opacity-40"
                         >
-                          <ArrowUp size={11} />
+                          {updating.includes(agent) ? (
+                            <Loader2 id={`agent-providers-row-${agent}-update-icon`} size={12} className="animate-spin" />
+                          ) : (
+                            <ArrowUpCircle id={`agent-providers-row-${agent}-update-icon`} size={12} />
+                          )}
                         </button>
-                        <button
-                          type="button"
-                          disabled={busy || fullIndex >= ordered.length - 1}
-                          title="Move down"
-                          aria-label={`Move ${labelFor(agent)} down`}
-                          onClick={() => moveAgentByOffset(agent, 1)}
-                          className="rounded p-0.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-30"
-                        >
-                          <ArrowDown size={11} />
-                        </button>
-                      </div>
+                      ) : null}
 
                       {customAgent ? (
                         <button
@@ -1048,8 +1225,27 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                         onChange={(on) => setAgentEnabled(agent, on)}
                       />
                     </div>
+                    {showDropAfter ? (
+                      <div id="agent-providers-drop-end" className="pointer-events-none flex items-center gap-1.5 px-1 py-0.5" aria-hidden="true">
+                        <span id="agent-providers-drop-end-line-start" className="h-0.5 flex-1 rounded-full bg-sky-400" />
+                        <span id="agent-providers-drop-end-label" className="max-w-28 shrink-0 truncate rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-medium text-sky-200">
+                          {dropLabel}
+                        </span>
+                        <span id="agent-providers-drop-end-line-end" className="h-0.5 flex-1 rounded-full bg-sky-400" />
+                      </div>
+                    ) : null}
+                    </Fragment>
                   );
                 })}
+                {dragAgent && dragPoint ? (
+                  <div
+                    id="agent-providers-drag-preview"
+                    className="pointer-events-none fixed z-50 max-w-40 truncate rounded-md border border-sky-400 bg-zinc-900 px-2.5 py-1.5 text-xs font-semibold text-zinc-100 shadow-lg"
+                    style={{ left: dragPoint.x + 12, top: dragPoint.y + 12 }}
+                  >
+                    {labelFor(dragAgent)}
+                  </div>
+                ) : null}
                 <div id="agent-providers-custom" className="mt-1 border-t border-zinc-800 pt-1">
                   <button
                     id="agent-providers-custom-add"
@@ -1247,7 +1443,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                             spellCheck={false}
                             placeholder="Search models by name or ID…"
                             onChange={(event) => setModelQuery(event.target.value)}
-                            className={cn(inputClass, "h-7 pr-7 pl-7 text-xs")}
+                            className={cn(inputClass, "h-7 pr-7 pl-8 text-xs")}
                           />
                           {modelQuery ? (
                             <button
@@ -1276,6 +1472,28 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                             <option value="visible-first">Visible first</option>
                           </select>
 
+                          <Button
+                            id="agent-providers-models-enable-all"
+                            size="xs"
+                            variant="ghost"
+                            type="button"
+                            disabled={busy || activeData.rows.length === 0 || providerHidden.size === 0}
+                            title="Show every model for this provider"
+                            onClick={() => setAllProviderModelsShown(true)}
+                          >
+                            Enable all
+                          </Button>
+                          <Button
+                            id="agent-providers-models-disable-all"
+                            size="xs"
+                            variant="ghost"
+                            type="button"
+                            disabled={busy || activeData.rows.length === 0 || shownCount === 0}
+                            title="Hide every model for this provider"
+                            onClick={() => setAllProviderModelsShown(false)}
+                          >
+                            Disable all
+                          </Button>
                           {visibleModelRows.length > 0 ? (
                             <Button
                               id="agent-providers-models-toggle-bulk"
@@ -1294,7 +1512,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                       </div>
 
                       {/* Model Filter Pills */}
-                      <div className="flex flex-wrap items-center gap-1 border-b border-zinc-800/70 bg-zinc-900/40 px-3 py-1.5">
+                      <div id="agent-providers-model-filters" className="flex flex-wrap items-center gap-1 border-b border-zinc-800/70 bg-zinc-900/40 px-3 py-1.5">
                         {(
                           [
                             { id: "all", label: "All" },
@@ -1320,6 +1538,43 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                             {pill.label}
                           </button>
                         ))}
+                        {groupByProvider ? (
+                          <>
+                            <button
+                              id="agent-providers-model-expand-all"
+                              type="button"
+                              title="Expand all provider groups"
+                              onClick={() => setCollapsedGroups(new Set())}
+                              className="ml-auto rounded px-2 py-0.5 text-[11px] text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-200"
+                            >
+                              Expand all
+                            </button>
+                            <button
+                              id="agent-providers-model-collapse-all"
+                              type="button"
+                              title="Collapse all provider groups"
+                              onClick={() => setCollapsedGroups(new Set(groupModelsByProvider(visibleModelRows).map((bucket) => bucket.group.id)))}
+                              className="rounded px-2 py-0.5 text-[11px] text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-200"
+                            >
+                              Collapse all
+                            </button>
+                          </>
+                        ) : null}
+                        <button
+                          id="agent-providers-model-group"
+                          type="button"
+                          aria-pressed={groupByProvider}
+                          title={groupByProvider ? "Show a flat model list" : "Group models by provider"}
+                          onClick={() => setGroupByProvider((current) => !current)}
+                          className={cn(
+                            "inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] transition-colors",
+                            groupByProvider ? "" : "ml-auto",
+                            groupByProvider ? "bg-sky-500/15 font-medium text-sky-300" : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200",
+                          )}
+                        >
+                          <ListTree id="agent-providers-model-group-icon" size={12} />
+                          Group by provider
+                        </button>
                       </div>
 
                       {/* Models Table */}
@@ -1357,7 +1612,53 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                           </li>
                         ) : null}
 
-                        {visibleModelRows.map((model) => {
+                        {(groupByProvider ? groupModelsByProvider(visibleModelRows) : [{ group: null, models: visibleModelRows }]).map((bucket) => {
+                          const shownInGroup = bucket.group ? bucket.models.filter((model) => !providerHidden.has(model.id)).length : 0;
+                          const allShown = bucket.group !== null && shownInGroup === bucket.models.length && bucket.models.length > 0;
+                          const groupDom = bucket.group ? domId("agent-providers-model-group", bucket.group.id) : "";
+                          const collapsed = bucket.group ? collapsedGroups.has(bucket.group.id) : false;
+                          return (
+                            <Fragment key={bucket.group?.id ?? "flat"}>
+                              {bucket.group ? (
+                                <li id={groupDom} className="sticky top-0 z-10 flex items-center gap-2 border-b border-zinc-800 bg-zinc-900 px-3 py-1.5">
+                                  <ModelGroupToggle
+                                    id={`${groupDom}-toggle`}
+                                    checked={allShown}
+                                    indeterminate={shownInGroup > 0 && !allShown}
+                                    disabled={busy}
+                                    label={`${allShown ? "Hide" : "Show"} every ${bucket.group.label} model`}
+                                    onChange={(shown) => setModelsShownBulk(provider, bucket.models.map((item) => item.id), shown)}
+                                  />
+                                  <button
+                                    id={`${groupDom}-expand`}
+                                    type="button"
+                                    aria-expanded={!collapsed}
+                                    title={collapsed ? `Expand ${bucket.group.label}` : `Collapse ${bucket.group.label}`}
+                                    onClick={() =>
+                                      setCollapsedGroups((current) => {
+                                        const next = new Set(current);
+                                        if (bucket.group && next.has(bucket.group.id)) next.delete(bucket.group.id);
+                                        else if (bucket.group) next.add(bucket.group.id);
+                                        return next;
+                                      })
+                                    }
+                                    className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                                  >
+                                    <ChevronRight
+                                      id={`${groupDom}-expand-icon`}
+                                      size={13}
+                                      className={cn("shrink-0 text-zinc-500 transition-transform", !collapsed && "rotate-90")}
+                                    />
+                                    <span id={`${groupDom}-label`} className="min-w-0 flex-1 truncate text-[11px] font-medium text-zinc-200">
+                                      {bucket.group.label}
+                                    </span>
+                                  </button>
+                                  <span id={`${groupDom}-count`} className="shrink-0 text-[11px] text-zinc-500 tabular-nums">
+                                    {shownInGroup} of {bucket.models.length}
+                                  </span>
+                                </li>
+                              ) : null}
+                              {collapsed ? null : bucket.models.map((model) => {
                           const rowId = domId("agent-providers-model", `${provider}:${model.id}`);
                           const shown = !providerHidden.has(model.id);
                           const isDefault = activeData.defaultModelId === model.id;
@@ -1435,6 +1736,9 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                                 </div>
                               </div>
                             </li>
+                          );
+                        })}
+                            </Fragment>
                           );
                         })}
                       </ul>

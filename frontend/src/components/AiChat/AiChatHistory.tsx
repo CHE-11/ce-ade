@@ -1,14 +1,22 @@
-import { MessageSquarePlus, Search, Trash2 } from "lucide-react";
+import { Loader2, MessageSquarePlus, PanelLeftClose, Search, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { cn } from "@/lib/cn";
 import { useAiChat } from "@/lib/stores/ai-chat";
+import type { ResizableWidth } from "@/lib/use-resizable-width";
+import { PaneResizer } from "../PaneResizer";
 
 type Props = {
   sid: (id: string) => string;
+  width: number;
+  resizable: ResizableWidth;
+  onCollapse: () => void;
 };
 
-export function AiChatHistory({ sid }: Props) {
+export function AiChatHistory({ sid, width, resizable, onCollapse }: Props) {
   const history = useAiChat((state) => state.history);
+  const historyLoading = useAiChat((state) => state.historyLoading);
+  const openingId = useAiChat((state) => state.openingId);
+  const generatingId = useAiChat((state) => (state.phase !== "idle" ? state.turnConversationId ?? "" : ""));
   const active = useAiChat((state) => state.conversation?.id ?? "");
   const openConversation = useAiChat((state) => state.openConversation);
   const newConversation = useAiChat((state) => state.newConversation);
@@ -25,7 +33,11 @@ export function AiChatHistory({ sid }: Props) {
   }, [history, query]);
 
   return (
-    <div id={sid("ai-chat-history")} className="flex w-44 shrink-0 flex-col border-r border-zinc-800">
+    <aside
+      id={sid("ai-chat-history")}
+      style={{ width }}
+      className="relative flex max-w-[70%] shrink-0 flex-col border-r border-zinc-800"
+    >
       <div id={sid("ai-chat-history-tools")} className="flex items-center gap-1 px-2 py-1.5">
         <label id={sid("ai-chat-history-search-label")} className="flex min-w-0 flex-1 items-center gap-1 rounded border border-zinc-800 bg-zinc-950 px-1.5">
           <Search id={sid("ai-chat-history-search-icon")} size={12} className="text-zinc-500" />
@@ -40,13 +52,34 @@ export function AiChatHistory({ sid }: Props) {
         <button id={sid("ai-chat-history-new")} type="button" title="New chat" onClick={newConversation} className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100">
           <MessageSquarePlus id={sid("ai-chat-history-new-icon")} size={14} />
         </button>
+        <button
+          id={sid("ai-chat-history-collapse")}
+          type="button"
+          title="Collapse history"
+          aria-label="Collapse history"
+          aria-expanded={true}
+          aria-controls={sid("ai-chat-history")}
+          onClick={onCollapse}
+          className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+        >
+          <PanelLeftClose id={sid("ai-chat-history-collapse-icon")} size={14} />
+        </button>
       </div>
       <div id={sid("ai-chat-history-list")} className="min-h-0 flex-1 overflow-y-auto px-1 pb-2">
-        {shown.length === 0 ? (
-          <p id={sid("ai-chat-history-empty")} className="px-2 py-3 text-[11px] text-zinc-500">No saved chats yet.</p>
+        {historyLoading ? (
+          <div id={sid("ai-chat-history-loading")} className="flex items-center gap-2 px-2 py-3 text-[11px] text-zinc-500" role="status">
+            <Loader2 id={sid("ai-chat-history-loading-icon")} size={12} className="animate-spin" />
+            <span id={sid("ai-chat-history-loading-label")}>Loading chats…</span>
+          </div>
+        ) : null}
+        {!historyLoading && shown.length === 0 ? (
+          <p id={sid("ai-chat-history-empty")} className="px-2 py-3 text-[11px] text-zinc-500">{query.trim() ? "No chats match that search." : "No saved chats yet."}</p>
         ) : null}
         {shown.map((item) => (
           <div id={sid(`ai-chat-history-${item.id}`)} key={item.id} className={cn("group flex items-center gap-1 rounded px-1.5 py-1", active === item.id ? "bg-zinc-800" : "hover:bg-zinc-900")}>
+            {openingId === item.id || generatingId === item.id ? (
+              <Loader2 id={sid(`ai-chat-history-${item.id}-busy`)} size={11} className="shrink-0 animate-spin text-sky-300" />
+            ) : null}
             {editing === item.id ? (
               <input
                 id={sid(`ai-chat-history-${item.id}-rename`)}
@@ -79,7 +112,7 @@ export function AiChatHistory({ sid }: Props) {
                 title={item.title}
               >
                 {item.unread ? <span id={sid(`ai-chat-history-${item.id}-unread`)} className="mr-1 inline-block size-1.5 rounded-full bg-sky-400" /> : null}
-                {item.title || "New chat"}
+                <span id={sid(`ai-chat-history-${item.id}-title`)} className="truncate">{item.title || "New chat"}</span>
               </button>
             )}
             <button
@@ -94,6 +127,7 @@ export function AiChatHistory({ sid }: Props) {
           </div>
         ))}
       </div>
-    </div>
+      <PaneResizer id={sid("ai-chat-history-resizer")} label="Resize chat history" resizable={resizable} />
+    </aside>
   );
 }

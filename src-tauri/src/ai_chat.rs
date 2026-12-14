@@ -8,11 +8,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use base64::Engine;
 use futures::StreamExt;
 use notify_debouncer_full::notify::{RecommendedWatcher, RecursiveMode};
 use notify_debouncer_full::{DebounceEventResult, Debouncer, RecommendedCache, new_debouncer};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tauri::{AppHandle, Emitter};
 
 use crate::app_settings::{self, AiChatSettings};
@@ -26,6 +27,9 @@ const MAX_FILE_CHARS: usize = 80_000;
 const MAX_ATTACH_CHARS: usize = 240_000;
 const MAX_HISTORY_CHARS: usize = 48_000;
 const MAX_FOLDER_ENTRIES: usize = 40;
+const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
+const MAX_IMAGES: usize = 8;
+const MAX_ABSOLUTE_BYTES: u64 = 2 * 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 const SYSTEM_PROMPT: &str = "You are a read-only chat assistant inside ce-ade. Answer the user from the conversation and any attached file contents. You cannot edit files, run commands, or call tools. Do not claim that you changed, created, or deleted a file. If a file was not attached, say so instead of inventing its contents.";
 
@@ -33,6 +37,8 @@ static CREDENTIAL_LOCK: Mutex<()> = Mutex::new(());
 static ID_SEQ: AtomicU64 = AtomicU64::new(1);
 static TURNS: OnceLock<Mutex<HashMap<String, Turn>>> = OnceLock::new();
 static WATCHER: OnceLock<Mutex<Option<ChatWatcher>>> = OnceLock::new();
+static FETCHES: OnceLock<Mutex<HashMap<String, std::sync::Arc<AtomicBool>>>> = OnceLock::new();
+const MAX_GATEWAY_BODY: usize = 48 * 1024 * 1024;
 
 type ChatWatcher = Debouncer<RecommendedWatcher, RecommendedCache>;
 
@@ -60,6 +66,12 @@ pub struct AiChatStatus {
 pub struct AiChatModel {
     pub id: String,
     pub name: String,
+    /// USD per million input tokens, when the gateway or catalog reports a price.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_per_million: Option<f64>,
+    /// USD per million output tokens, when the gateway or catalog reports a price.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_per_million: Option<f64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -70,6 +82,8 @@ pub struct AiChatAttachment {
     pub folder: bool,
     #[serde(default)]
     pub selection: Option<String>,
+    #[serde(default)]
+    pub absolute: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -123,14 +137,47 @@ pub struct AiChatSend {
     #[serde(default)]
     pub model: String,
     #[serde(default)]
+    pub thinking: String,
+    #[serde(default)]
     pub attachments: Vec<AiChatAttachment>,
 }
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AiChatTurn {
+pub struct AiChatPromptImage {
+    pub mime: String,
+    pub data: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiChatPromptMessage {
+    pub role: String,
+    pub text: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<AiChatPromptImage>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiChatPrepared {
     pub turn_id: String,
     pub conversation: AiChatConversation,
+    pub model: String,
+    pub thinking: String,
+    pub messages: Vec<AiChatPromptMessage>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiChatComplete {
+    pub turn_id: String,
+    pub conversation_id: String,
+    pub kind: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub message: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -192,9 +239,10 @@ pub fn clear_key(provider: &str) -> Result<(), String> {
 pub async fn list_models(app: AppHandle, provider: Option<String>) -> Result<Vec<AiChatModel>, String> {
     let mut settings = chat_settings(&app)?;
     if let Some(provider) = provider {
-        settings.provider = normalize_provider(&provider)?.to_string();
+        let _ = normalize_provider(&provider)?;
     }
-    let key = require_key(&settings.provider)?;
+    settings.provider = "vercel".into();
+    let key = require_key("vercel")?;
     let base = provider_base(&settings)?;
     let client = http_client()?;
     let response = client
@@ -228,25 +276,231 @@ pub async fn list_models(app: AppHandle, provider: Option<String>) -> Result<Vec
                 .unwrap_or(id)
                 .trim()
                 .to_string();
+            let price = gateway_token_price(item);
             models.push(AiChatModel {
                 id: id.to_string(),
                 name: if name.is_empty() { id.to_string() } else { name },
+                input_per_million: price.map(|value| value.0),
+                output_per_million: price.map(|value| value.1),
             });
         }
     }
     models.sort_by(|left, right| left.id.cmp(&right.id));
     models.truncate(400);
+    if models.iter().any(|model| model.input_per_million.is_none()) {
+        crate::agent_models::warm_chat_prices().await;
+        for model in &mut models {
+            if model.input_per_million.is_some() && model.output_per_million.is_some() {
+                continue;
+            }
+            if let Some((input, output)) =
+                crate::agent_models::cached_chat_price(&settings.provider, &model.id)
+            {
+                model.input_per_million = Some(input);
+                model.output_per_million = Some(output);
+            }
+        }
+    }
     Ok(models)
 }
 
-pub async fn send(app: AppHandle, request: AiChatSend) -> Result<AiChatTurn, String> {
+fn price_number(value: &Value) -> Option<f64> {
+    match value {
+        Value::Number(number) => number.as_f64(),
+        Value::String(text) => text.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+/// Gateway list prices are USD per token. The UI shows USD per million tokens.
+fn gateway_token_price(item: &Value) -> Option<(f64, f64)> {
+    let pricing = item.get("pricing")?;
+    let pair = |input_key: &str, output_key: &str| {
+        let input = price_number(pricing.get(input_key)?)?;
+        let output = price_number(pricing.get(output_key)?)?;
+        if !input.is_finite() || !output.is_finite() || input < 0.0 || output < 0.0 {
+            return None;
+        }
+        Some((input * 1_000_000.0, output * 1_000_000.0))
+    };
+    pair("input", "output").or_else(|| pair("prompt", "completion"))
+}
+
+pub fn gateway_key() -> Result<String, String> {
+    require_key("vercel")
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GatewayFetchRequest {
+    pub id: String,
+    pub url: String,
+    pub method: String,
+    #[serde(default)]
+    pub headers: HashMap<String, String>,
+    #[serde(default)]
+    pub body: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GatewayFetchStart {
+    pub status: u16,
+    pub headers: HashMap<String, String>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GatewayChunk {
+    id: String,
+    kind: String,
+    data: Option<String>,
+    message: Option<String>,
+}
+
+fn fetches() -> &'static Mutex<HashMap<String, std::sync::Arc<AtomicBool>>> {
+    FETCHES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn valid_fetch_id(id: &str) -> bool {
+    (8..=80).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+}
+
+fn skip_request_header(name: &str) -> bool {
+    matches!(
+        name,
+        "host" | "origin" | "referer" | "content-length" | "connection" | "accept-encoding" | "cookie" | "accept-charset"
+    )
+}
+
+fn skip_response_header(name: &str) -> bool {
+    matches!(name, "content-encoding" | "content-length" | "transfer-encoding" | "connection")
+}
+
+fn emit_chunk(app: &AppHandle, id: &str, kind: &str, data: Option<String>, message: Option<String>) {
+    let _ = app.emit(
+        "ai-chat-gateway-chunk",
+        GatewayChunk {
+            id: id.to_string(),
+            kind: kind.to_string(),
+            data,
+            message,
+        },
+    );
+}
+
+pub fn gateway_abort(id: &str) {
+    if let Some(flag) = fetches().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(id) {
+        flag.store(true, Ordering::SeqCst);
+    }
+}
+
+pub async fn gateway_start(app: AppHandle, request: GatewayFetchRequest) -> Result<GatewayFetchStart, String> {
+    if !valid_fetch_id(&request.id) {
+        return Err("The gateway request id is not valid.".into());
+    }
+    let parsed = url::Url::parse(request.url.trim()).map_err(|_| "The gateway address is not valid.".to_string())?;
+    if parsed.scheme() != "https" || parsed.host_str() != Some("ai-gateway.vercel.sh") {
+        return Err("AI Chat can only call the Vercel AI Gateway.".into());
+    }
+    let method = request.method.trim().to_ascii_uppercase();
+    if method != "GET" && method != "POST" {
+        return Err("The gateway request method is not supported.".into());
+    }
+    if request.body.as_ref().is_some_and(|body| body.len() > MAX_GATEWAY_BODY) {
+        return Err("The gateway request is too large.".into());
+    }
+
+    let cancel = std::sync::Arc::new(AtomicBool::new(false));
+    fetches()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(request.id.clone(), cancel.clone());
+
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(600))
+        .build()
+        .map_err(|error| format!("Could not start the chat client: {error}"))?;
+    let mut builder = if method == "GET" {
+        client.get(parsed)
+    } else {
+        client.post(parsed)
+    };
+    for (name, value) in &request.headers {
+        let lower = name.to_ascii_lowercase();
+        if skip_request_header(&lower) {
+            continue;
+        }
+        builder = builder.header(name, value);
+    }
+    if method == "POST" {
+        builder = builder.body(request.body.unwrap_or_default());
+    }
+
+    let response = match builder.send().await {
+        Ok(response) => response,
+        Err(error) => {
+            fetches().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&request.id);
+            return Err(format!("Could not reach the Vercel AI Gateway: {error}"));
+        }
+    };
+
+    let status = response.status().as_u16();
+    let mut headers = HashMap::new();
+    for (name, value) in response.headers() {
+        let lower = name.as_str().to_ascii_lowercase();
+        if skip_response_header(&lower) {
+            continue;
+        }
+        if let Ok(text) = value.to_str() {
+            headers.insert(lower, text.to_string());
+        }
+    }
+
+    let id = request.id.clone();
+    tauri::async_runtime::spawn(async move {
+        let mut stream = response.bytes_stream();
+        while let Some(next) = stream.next().await {
+            if cancel.load(Ordering::SeqCst) {
+                emit_chunk(&app, &id, "error", None, Some("The reply was cancelled.".into()));
+                fetches().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&id);
+                return;
+            }
+            match next {
+                Ok(bytes) => {
+                    if !bytes.is_empty() {
+                        emit_chunk(
+                            &app,
+                            &id,
+                            "chunk",
+                            Some(base64::engine::general_purpose::STANDARD.encode(bytes)),
+                            None,
+                        );
+                    }
+                }
+                Err(error) => {
+                    emit_chunk(&app, &id, "error", None, Some(format!("The gateway reply was interrupted: {error}")));
+                    fetches().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&id);
+                    return;
+                }
+            }
+        }
+        emit_chunk(&app, &id, "end", None, None);
+        fetches().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&id);
+    });
+
+    Ok(GatewayFetchStart { status, headers })
+}
+
+pub async fn send(app: AppHandle, request: AiChatSend) -> Result<AiChatPrepared, String> {
     let text = request.text.trim().to_string();
     if text.is_empty() && request.attachments.is_empty() {
         return Err("Write a message first.".into());
     }
-    let settings = chat_settings(&app)?;
-    let key = require_key(&settings.provider)?;
-    let base = provider_base(&settings)?;
+    let mut settings = chat_settings(&app)?;
+    settings.provider = "vercel".into();
+    let _key = require_key("vercel")?;
     let model = chosen_model(&settings, &request.model);
     if model.is_empty() {
         return Err("Choose a model in AI Chat.".into());
@@ -264,6 +518,7 @@ pub async fn send(app: AppHandle, request: AiChatSend) -> Result<AiChatTurn, Str
     })
     .await
     .map_err(|error| error.to_string())??;
+    let thinking = chosen_thinking(&settings, &request.thinking);
 
     let now = now_ms();
     let user = AiChatMessage {
@@ -298,18 +553,42 @@ pub async fn send(app: AppHandle, request: AiChatSend) -> Result<AiChatTurn, Str
         },
     );
 
-    let turn = turn_id.clone();
-    let app_handle = app.clone();
-    let history = conversation.clone();
-    tauri::async_runtime::spawn(async move {
-        let outcome = stream_reply(&app_handle, &turn, &history, &base, &key, &model, &context, cancel).await;
-        finish_turn(&app_handle, &turn, &history.id, outcome);
-    });
-
-    Ok(AiChatTurn {
+    Ok(AiChatPrepared {
         turn_id,
+        messages: prompt_messages(&conversation, &context),
         conversation,
+        model,
+        thinking,
     })
+}
+
+pub fn complete(app: &AppHandle, request: AiChatComplete) -> Result<(), String> {
+    let present = turns()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .contains_key(&request.turn_id);
+    if !present {
+        return Ok(());
+    }
+    check_id(request.conversation_id.trim())?;
+    let outcome = match request.kind.as_str() {
+        "cancelled" => StreamOutcome::Cancelled(request.text),
+        "error" => {
+            let message = request
+                .message
+                .filter(|text| !text.trim().is_empty())
+                .unwrap_or(request.text);
+            let message = if message.trim().is_empty() {
+                "The reply failed.".into()
+            } else {
+                message.chars().take(500).collect()
+            };
+            StreamOutcome::Failed(message)
+        }
+        _ => StreamOutcome::Done(request.text),
+    };
+    finish_turn(app, &request.turn_id, request.conversation_id.trim(), outcome);
+    Ok(())
 }
 
 pub fn cancel(turn_id: &str) -> Result<(), String> {
@@ -414,73 +693,6 @@ pub fn unwatch() {
     *slot = None;
 }
 
-async fn stream_reply(
-    app: &AppHandle,
-    turn_id: &str,
-    conversation: &AiChatConversation,
-    base: &str,
-    key: &str,
-    model: &str,
-    context: &str,
-    cancel: std::sync::Arc<AtomicBool>,
-) -> StreamOutcome {
-    let client = match http_client() {
-        Ok(client) => client,
-        Err(error) => return StreamOutcome::Failed(error),
-    };
-    let body = json!({
-        "model": model,
-        "stream": true,
-        "messages": request_messages(conversation, context),
-    });
-    let response = match client
-        .post(format!("{base}/chat/completions"))
-        .header("Authorization", format!("Bearer {key}"))
-        .header("Content-Type", "application/json")
-        .json(&body)
-        .send()
-        .await
-    {
-        Ok(response) => response,
-        Err(error) => return StreamOutcome::Failed(format!("The chat request failed: {error}")),
-    };
-    let status = response.status();
-    if !status.is_success() {
-        let body = response.text().await.unwrap_or_default();
-        return StreamOutcome::Failed(gateway_error(status.as_u16(), &body));
-    }
-
-    let mut stream = response.bytes_stream();
-    let mut parser = SseParser::default();
-    let mut reply = String::new();
-    while let Some(chunk) = stream.next().await {
-        if cancel.load(Ordering::SeqCst) {
-            return StreamOutcome::Cancelled(reply);
-        }
-        let bytes = match chunk {
-            Ok(bytes) => bytes,
-            Err(error) => return StreamOutcome::Failed(format!("The reply stream stopped: {error}")),
-        };
-        for event in parser.push(&bytes) {
-            match event {
-                SseEvent::Done => return StreamOutcome::Done(reply),
-                SseEvent::Delta(delta) => {
-                    if delta.is_empty() {
-                        continue;
-                    }
-                    reply.push_str(&delta);
-                    emit_event(app, turn_id, &conversation.id, "delta", &delta, None);
-                }
-            }
-        }
-    }
-    if cancel.load(Ordering::SeqCst) {
-        StreamOutcome::Cancelled(reply)
-    } else {
-        StreamOutcome::Done(reply)
-    }
-}
-
 enum StreamOutcome {
     Done(String),
     Cancelled(String),
@@ -555,8 +767,17 @@ fn emit_event(app: &AppHandle, turn_id: &str, conversation_id: &str, kind: &str,
     );
 }
 
-fn request_messages(conversation: &AiChatConversation, context: &str) -> Vec<Value> {
-    let mut messages = vec![json!({ "role": "system", "content": SYSTEM_PROMPT })];
+struct AttachContext {
+    text: String,
+    images: Vec<(String, String)>,
+}
+
+fn prompt_messages(conversation: &AiChatConversation, context: &AttachContext) -> Vec<AiChatPromptMessage> {
+    let mut messages = vec![AiChatPromptMessage {
+        role: "system".into(),
+        text: SYSTEM_PROMPT.into(),
+        images: Vec::new(),
+    }];
     let mut budget = MAX_HISTORY_CHARS;
     let mut kept = Vec::new();
     for message in conversation.messages.iter().rev() {
@@ -573,24 +794,42 @@ fn request_messages(conversation: &AiChatConversation, context: &str) -> Vec<Val
     kept.reverse();
     for (index, message) in kept.iter().enumerate() {
         let mut content = message.text.clone();
-        if index + 1 == kept.len() && message.role == "user" && !context.is_empty() {
+        let last_user = index + 1 == kept.len() && message.role == "user";
+        if last_user && !context.text.is_empty() {
             content.push_str("\n\nAttached context:\n");
-            content.push_str(context);
+            content.push_str(&context.text);
         }
-        messages.push(json!({ "role": message.role, "content": content }));
+        let images = if last_user {
+            context
+                .images
+                .iter()
+                .map(|(mime, data)| AiChatPromptImage {
+                    mime: mime.clone(),
+                    data: data.clone(),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        messages.push(AiChatPromptMessage {
+            role: message.role.clone(),
+            text: content,
+            images,
+        });
     }
     messages
 }
 
-fn attachment_context(project: &str, attachments: &[AiChatAttachment]) -> Result<String, String> {
+fn attachment_context(project: &str, attachments: &[AiChatAttachment]) -> Result<AttachContext, String> {
     if attachments.is_empty() {
-        return Ok(String::new());
-    }
-    if project.trim().is_empty() {
-        return Err("Open a project to attach files.".into());
+        return Ok(AttachContext {
+            text: String::new(),
+            images: Vec::new(),
+        });
     }
     let root = Path::new(project);
     let mut parts = Vec::new();
+    let mut images = Vec::new();
     let mut used = 0usize;
     for attachment in attachments {
         if used >= MAX_ATTACH_CHARS {
@@ -599,21 +838,38 @@ fn attachment_context(project: &str, attachments: &[AiChatAttachment]) -> Result
         }
         let piece = if let Some(selection) = attachment.selection.as_deref().map(str::trim).filter(|text| !text.is_empty()) {
             format!("Selection from {}:\n{}", attachment.path, clip_chars(selection, MAX_FILE_CHARS))
+        } else if attachment.absolute || is_absolute_path(&attachment.path) {
+            absolute_excerpt(&attachment.path, attachment.folder, &mut images)?
+        } else if project.trim().is_empty() {
+            return Err("Open a project to attach files.".into());
         } else if attachment.folder {
             folder_listing(root, &attachment.path)?
         } else {
-            file_excerpt(root, &attachment.path)?
+            file_excerpt(root, &attachment.path, &mut images)?
         };
         used = used.saturating_add(piece.len());
         parts.push(piece);
     }
-    Ok(parts.join("\n\n"))
+    Ok(AttachContext {
+        text: parts.join("\n\n"),
+        images,
+    })
 }
 
-fn file_excerpt(root: &Path, relative: &str) -> Result<String, String> {
+fn file_excerpt(root: &Path, relative: &str, images: &mut Vec<(String, String)>) -> Result<String, String> {
     let relative = safe_relative(relative)?;
     if let Some(reason) = crate::agent_ignore::block_reason(root, &relative) {
         return Err(reason);
+    }
+    let path = root.join(&relative);
+    if path.is_dir() {
+        return folder_listing(root, &relative);
+    }
+    if let Some(mime) = image_mime(&relative) {
+        return image_excerpt(&path, &relative, mime, images);
+    }
+    if is_video_path(&relative) {
+        return Ok(format!("{relative} is a video and was not attached."));
     }
     let file = crate::fs_edit::read_text_file(root, &relative)?;
     if file.binary {
@@ -623,6 +879,113 @@ fn file_excerpt(root: &Path, relative: &str) -> Result<String, String> {
         return Ok(format!("{relative} is too large to attach."));
     }
     Ok(format!("File {relative}:\n{}", clip_chars(&file.text, MAX_FILE_CHARS)))
+}
+
+fn absolute_excerpt(path: &str, folder: bool, images: &mut Vec<(String, String)>) -> Result<String, String> {
+    let path = PathBuf::from(path.trim());
+    if !is_absolute_path(&path.to_string_lossy()) {
+        return Err("That path is outside the project.".into());
+    }
+    let label = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string());
+    let meta = fs::metadata(&path).map_err(|error| format!("Could not read {label}: {error}"))?;
+    if folder || meta.is_dir() {
+        return absolute_folder(&path, &label);
+    }
+    if !meta.is_file() {
+        return Ok(format!("{label} is not a file and was not attached."));
+    }
+    if let Some(mime) = image_mime(&label) {
+        return image_excerpt(&path, &label, mime, images);
+    }
+    if is_video_path(&label) {
+        return Ok(format!("{label} is a video and was not attached."));
+    }
+    if meta.len() > MAX_ABSOLUTE_BYTES {
+        return Ok(format!("{label} is too large to attach."));
+    }
+    let bytes = fs::read(&path).map_err(|error| format!("Could not read {label}: {error}"))?;
+    if bytes.contains(&0) {
+        return Ok(format!("{label} is a binary file and was not attached."));
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    Ok(format!("File {label}:\n{}", clip_chars(&text, MAX_FILE_CHARS)))
+}
+
+fn absolute_folder(path: &Path, label: &str) -> Result<String, String> {
+    let entries = fs::read_dir(path).map_err(|error| format!("Could not read {label}: {error}"))?;
+    let mut names = Vec::new();
+    for entry in entries.flatten() {
+        if names.len() >= MAX_FOLDER_ENTRIES {
+            names.push("…".into());
+            break;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let folder = entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false);
+        names.push(if folder { format!("{name}/") } else { name });
+    }
+    names.sort();
+    Ok(format!("Folder {label}:\n{}", names.join("\n")))
+}
+
+fn image_excerpt(path: &Path, label: &str, mime: &str, images: &mut Vec<(String, String)>) -> Result<String, String> {
+    if images.len() >= MAX_IMAGES {
+        return Ok(format!("{label} was left out because too many images are attached."));
+    }
+    let meta = fs::metadata(path).map_err(|error| format!("Could not read {label}: {error}"))?;
+    if meta.len() > MAX_IMAGE_BYTES {
+        return Ok(format!("{label} is larger than 20 MB and was not attached."));
+    }
+    let bytes = fs::read(path).map_err(|error| format!("Could not read {label}: {error}"))?;
+    images.push((mime.to_string(), crate::files::base64_encode(&bytes)));
+    Ok(format!("Image {label}"))
+}
+
+fn image_mime(path: &str) -> Option<&'static str> {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let ext = name.rsplit_once('.')?.1.to_ascii_lowercase();
+    Some(match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "avif" => "image/avif",
+        "ico" => "image/x-icon",
+        "heic" => "image/heic",
+        "heif" => "image/heif",
+        _ => return None,
+    })
+}
+
+fn is_video_path(path: &str) -> bool {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let Some((_, ext)) = name.rsplit_once('.') else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "mp4" | "m4v" | "webm" | "mov" | "mkv" | "avi" | "mpeg" | "mpg" | "ogv" | "wmv"
+    )
+}
+
+fn is_absolute_path(path: &str) -> bool {
+    let path = path.trim();
+    path.starts_with("\\\\") || path.starts_with('/') || path.as_bytes().get(1) == Some(&b':')
+}
+
+fn chosen_thinking(settings: &AiChatSettings, requested: &str) -> String {
+    let value = if requested.trim().is_empty() {
+        settings.thinking.trim()
+    } else {
+        requested.trim()
+    };
+    match value {
+        "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" => value.to_string(),
+        _ => String::new(),
+    }
 }
 
 fn folder_listing(root: &Path, relative: &str) -> Result<String, String> {
@@ -672,55 +1035,8 @@ fn chosen_model(settings: &AiChatSettings, requested: &str) -> String {
         .unwrap_or_default()
 }
 
-fn provider_base(settings: &AiChatSettings) -> Result<String, String> {
-    match settings.provider.as_str() {
-        "vercel" => Ok("https://ai-gateway.vercel.sh/v1".into()),
-        "openrouter" => Ok("https://openrouter.ai/api/v1".into()),
-        "cloudflare" => {
-            let account = settings.cloudflare_account_id.trim();
-            if account.is_empty() || !account.chars().all(|ch| ch.is_ascii_alphanumeric()) {
-                return Err("Add a Cloudflare account id in AI Chat settings.".into());
-            }
-            Ok(format!("https://api.cloudflare.com/client/v4/accounts/{account}/ai/v1"))
-        }
-        "requesty" => {
-            if settings.requesty_region == "eu" {
-                Ok("https://router.eu.requesty.ai/v1".into())
-            } else {
-                Ok("https://router.requesty.ai/v1".into())
-            }
-        }
-        "litellm" => litellm_base(&settings.litellm_base_url),
-        _ => Err("Choose an AI Chat provider in settings.".into()),
-    }
-}
-
-fn litellm_base(raw: &str) -> Result<String, String> {
-    let raw = raw.trim().trim_end_matches('/');
-    let url = url::Url::parse(raw).map_err(|_| "Enter a LiteLLM base URL.".to_string())?;
-    let host = url.host_str().unwrap_or("");
-    match url.scheme() {
-        "https" => {}
-        "http" if is_private_host(host) => {}
-        "http" => return Err("LiteLLM over http is only allowed for a local or private address.".into()),
-        _ => return Err("LiteLLM needs an http or https base URL.".into()),
-    }
-    Ok(raw.to_string())
-}
-
-fn is_private_host(host: &str) -> bool {
-    let host = host.trim_matches(|ch| ch == '[' || ch == ']').to_ascii_lowercase();
-    if host == "localhost" || host == "::1" || host.ends_with(".local") {
-        return true;
-    }
-    let parts: Vec<u8> = host.split('.').filter_map(|part| part.parse().ok()).collect();
-    if parts.len() != 4 {
-        return false;
-    }
-    parts[0] == 10
-        || parts[0] == 127
-        || (parts[0] == 192 && parts[1] == 168)
-        || (parts[0] == 172 && (16..=31).contains(&parts[1]))
+fn provider_base(_settings: &AiChatSettings) -> Result<String, String> {
+    Ok("https://ai-gateway.vercel.sh/v1".into())
 }
 
 fn http_client() -> Result<reqwest::Client, String> {
@@ -971,86 +1287,9 @@ fn watcher_slot() -> &'static Mutex<Option<ChatWatcher>> {
     WATCHER.get_or_init(|| Mutex::new(None))
 }
 
-#[derive(Default)]
-struct SseParser {
-    pending: String,
-}
-
-enum SseEvent {
-    Delta(String),
-    Done,
-}
-
-impl SseParser {
-    fn push(&mut self, bytes: &[u8]) -> Vec<SseEvent> {
-        self.pending.push_str(&String::from_utf8_lossy(bytes));
-        let mut events = Vec::new();
-        while let Some(index) = self.pending.find('\n') {
-            let mut line = self.pending[..index].to_string();
-            self.pending.drain(..=index);
-            if line.ends_with('\r') {
-                line.pop();
-            }
-            if line.is_empty() || line.starts_with(':') {
-                continue;
-            }
-            let Some(data) = line.strip_prefix("data:") else {
-                continue;
-            };
-            let data = data.trim();
-            if data == "[DONE]" {
-                events.push(SseEvent::Done);
-                continue;
-            }
-            if let Some(delta) = delta_text(data) {
-                events.push(SseEvent::Delta(delta));
-            }
-        }
-        events
-    }
-}
-
-fn delta_text(data: &str) -> Option<String> {
-    let value: Value = serde_json::from_str(data).ok()?;
-    let delta = value.pointer("/choices/0/delta")?;
-    if delta.get("tool_calls").is_some() && delta.get("content").and_then(Value::as_str).unwrap_or("").is_empty() {
-        return None;
-    }
-    match delta.get("content") {
-        Some(Value::String(text)) => Some(text.clone()),
-        Some(Value::Array(parts)) => {
-            let mut text = String::new();
-            for part in parts {
-                if let Some(piece) = part.get("text").and_then(Value::as_str) {
-                    text.push_str(piece);
-                }
-            }
-            if text.is_empty() { None } else { Some(text) }
-        }
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn sse_parser_skips_heartbeats_and_stops_at_done() {
-        let mut parser = SseParser::default();
-        let events = parser.push(
-            b": heartbeat\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"1\"}]}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\n\ndata: [DONE]\n",
-        );
-        let text: String = events
-            .iter()
-            .filter_map(|event| match event {
-                SseEvent::Delta(delta) => Some(delta.as_str()),
-                SseEvent::Done => None,
-            })
-            .collect();
-        assert_eq!(text, "Hello");
-        assert!(events.iter().any(|event| matches!(event, SseEvent::Done)));
-    }
 
     #[test]
     fn attachment_paths_stay_inside_the_project() {
@@ -1082,9 +1321,23 @@ mod tests {
     }
 
     #[test]
-    fn litellm_http_stays_on_private_hosts() {
-        assert!(litellm_base("http://127.0.0.1:4000/v1").is_ok());
-        assert!(litellm_base("https://llm.example.com/v1").is_ok());
-        assert!(litellm_base("http://example.com/v1").is_err());
+    fn gateway_prices_convert_per_token_rates() {
+        let vercel = serde_json::json!({
+            "pricing": { "input": "0.0000025", "output": "0.00001" }
+        });
+        assert_eq!(gateway_token_price(&vercel), Some((2.5, 10.0)));
+        let openrouter = serde_json::json!({
+            "pricing": { "prompt": "0.000008", "completion": "0.00004" }
+        });
+        assert_eq!(gateway_token_price(&openrouter), Some((8.0, 40.0)));
+        let free = serde_json::json!({
+            "pricing": { "input": "0", "output": "0" }
+        });
+        assert_eq!(gateway_token_price(&free), Some((0.0, 0.0)));
+        assert_eq!(gateway_token_price(&serde_json::json!({ "id": "x" })), None);
+        assert_eq!(
+            gateway_token_price(&serde_json::json!({ "pricing": { "input": "0.1" } })),
+            None
+        );
     }
 }

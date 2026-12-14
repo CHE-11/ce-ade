@@ -281,42 +281,26 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
     ],
   },
   {
-    id: "agent-providers",
-    group: "ai",
-    label: "AI Providers & Models",
-    description: "Visual studio for agent CLIs, model visibility, default models, and thinking levels.",
-    keywords: "provider model thinking price composer codex claude gemini copilot cursor opencode custom agent cli auth studio",
-    sections: [
-      { id: "agent-providers-overview", label: "Providers & Studio", keywords: "enable reorder cli version auth status default" },
-      { id: "agent-providers-models", label: "Models & Thinking", keywords: "model picker price thinking reasoning custom model" },
-      { id: "agent-providers-custom", label: "Custom ACP Agents", keywords: "acp stdio argv command" },
-    ],
-  },
-  {
     id: "agents",
     group: "ai",
-    label: "Agents",
-    description: "acpx runtime setup, default timeouts, security modes, and always-ask rules.",
-    keywords: "acpx ai assistant security",
-    preambleIds: ["agent-settings-intro"],
+    label: "AI Agent",
+    description: "Providers, models, thinking levels, and security for coding agents.",
+    keywords: "acpx ai assistant provider model thinking price composer codex claude gemini copilot cursor opencode custom agent cli auth studio security",
     sections: [
-      { id: "agent-settings-runtime", label: "acpx runtime", keywords: "node npx cli runtime version config" },
-      {
-        id: "agent-settings-defaults",
-        label: "Defaults",
-        keywords: "agent timeout",
-        controls: [
-          { id: "agent-settings-default-field", label: "Default agent" },
-          { id: "agent-settings-timeout-field", label: "Turn timeout", keywords: "seconds" },
-        ],
-      },
       {
         id: "agent-settings-providers",
-        label: "Providers & models",
-        keywords: "model thinking price composer",
+        label: "Providers and Models",
+        keywords: "provider model thinking price composer studio enable reorder cli version auth status default timeout",
         controls: [
-          { id: "agent-settings-providers-panes", label: "Models", keywords: "provider thinking price composer default codex claude gemini copilot cursor opencode", outline: true },
-          { id: "agent-settings-custom", label: "Custom agents", keywords: "acp stdio argv command", revealedBy: "custom", outline: true },
+          { id: "agent-providers-overview", label: "Providers & Studio", keywords: "enable reorder cli version auth status default" },
+          { id: "agent-providers-default-agent-field", label: "Default agent" },
+          { id: "agent-providers-default-model-field", label: "Default model", keywords: "default agent model" },
+          { id: "agent-providers-default-thinking-field", label: "Default thinking", keywords: "default agent thinking reasoning" },
+          { id: "agent-settings-timeout-field", label: "Turn timeout", keywords: "seconds" },
+          { id: "agent-providers-models", label: "Models & Thinking", keywords: "model picker price thinking reasoning custom model enable all disable all show hide" },
+          { id: "agent-providers-models-enable-all", label: "Enable all models", keywords: "show every model" },
+          { id: "agent-providers-models-disable-all", label: "Disable all models", keywords: "hide every model" },
+          { id: "agent-providers-custom", label: "Custom ACP Agents", keywords: "acp stdio argv command", revealedBy: "custom" },
         ],
       },
       {
@@ -372,7 +356,7 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
     id: "aichat",
     group: "ai",
     label: "AI Chat",
-    description: "Read-only HTTP gateway providers, API keys, and models shown in AI Chat.",
+    description: "Vercel AI Gateway key and models shown in AI Chat. Other providers are coming soon.",
     keywords: "gateway vercel openrouter cloudflare requesty litellm key read only models picker",
     preambleIds: ["ai-chat-settings-intro"],
     sections: [
@@ -391,8 +375,10 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
       {
         id: "ai-chat-settings-models",
         label: "Models",
-        keywords: "visible hidden picker show default model list",
+        keywords: "visible hidden picker show default model list enable all disable all",
         controls: [
+          { id: "ai-chat-settings-models-enable-all", label: "Enable all", keywords: "show every model" },
+          { id: "ai-chat-settings-models-disable-all", label: "Disable all", keywords: "hide every model" },
           { id: "ai-chat-settings-models-default", label: "Default model", keywords: "selected model picker" },
         ],
       },
@@ -591,8 +577,13 @@ export function searchSettingsControls(input: {
   return results;
 }
 
+export function normalizeSettingsTab(id: SettingsTabId): SettingsTabId {
+  return id === "agent-providers" ? "agents" : id;
+}
+
 export function categoryById(id: SettingsTabId) {
-  return SETTINGS_CATEGORIES.find((category) => category.id === id);
+  const normalized = normalizeSettingsTab(id);
+  return SETTINGS_CATEGORIES.find((category) => category.id === normalized);
 }
 
 function hay(label: string, keywords?: string) {

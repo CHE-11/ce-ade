@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import type { AgentCliAuth, AgentCliStatus, AgentModelQuote, SessionModelCatalog } from "../../../../types/git";
-import { agentAdvertisedModels, agentCliAuth, agentCliVersions, listAgentModels, probeAgentModels } from "../git-client";
+import { agentAdvertisedModels, agentCliAuth, agentCliVersions, listAgentModels, probeAgentModels, updateAgentCli } from "../git-client";
 
 /** Agents already asked for their models since the app started. Re-opening Settings does not probe them twice. */
 const probedThisRun = new Set<string>();
@@ -14,6 +14,8 @@ type AgentCatalogState = {
   authChecking: string[];
   probing: string[];
   probeErrors: Record<string, string>;
+  updating: string[];
+  updateErrors: Record<string, string>;
   modelsLoading: boolean;
   modelsError: string | null;
   loadedOnce: boolean;
@@ -23,6 +25,7 @@ type AgentCatalogState = {
   probeProvider: (agent: string, showErrors?: boolean) => void;
   probeMany: (names: readonly string[], showErrors: boolean) => void;
   checkAuth: (agent: string) => void;
+  updateCli: (agent: string) => void;
 };
 
 function mergeAdvertised(current: SessionModelCatalog[] | null, found: SessionModelCatalog): SessionModelCatalog[] {
@@ -43,6 +46,8 @@ export const useAgentCatalog = create<AgentCatalogState>((set, get) => ({
   authChecking: [],
   probing: [],
   probeErrors: {},
+  updating: [],
+  updateErrors: {},
   modelsLoading: false,
   modelsError: null,
   loadedOnce: false,
@@ -112,6 +117,35 @@ export const useAgentCatalog = create<AgentCatalogState>((set, get) => ({
       .finally(() => {
         set((state) => ({
           authChecking: state.authChecking.filter((name) => name !== agent),
+        }));
+      });
+  },
+
+  updateCli: (agent) => {
+    if (!agent || get().updating.includes(agent)) return;
+    set((state) => {
+      const nextErrors = { ...state.updateErrors };
+      delete nextErrors[agent];
+      return {
+        updating: [...state.updating, agent],
+        updateErrors: nextErrors,
+      };
+    });
+    void updateAgentCli(agent)
+      .then((status) => {
+        set((state) => ({
+          clis: { ...state.clis, [status.agent]: status },
+        }));
+      })
+      .catch((caught) => {
+        const message = caught instanceof Error ? caught.message : String(caught);
+        set((state) => ({
+          updateErrors: { ...state.updateErrors, [agent]: message },
+        }));
+      })
+      .finally(() => {
+        set((state) => ({
+          updating: state.updating.filter((name) => name !== agent),
         }));
       });
   },

@@ -780,6 +780,8 @@ export interface AiChatSettings {
   models: Record<string, string>;
   /** Provider id to model ids hidden from the AI Chat picker. */
   hiddenModels: Record<string, string[]>;
+  /** Reasoning effort for the next request. Empty leaves the provider default. */
+  thinking: string;
   cloudflareAccountId: string;
   requestyRegion: AiChatRegion;
   litellmBaseUrl: string;
@@ -800,12 +802,18 @@ export interface AiChatStatus {
 export interface AiChatModel {
   id: string;
   name: string;
+  /** USD per million input tokens, when the gateway or catalog reports a price. */
+  inputPerMillion?: number;
+  /** USD per million output tokens, when the gateway or catalog reports a price. */
+  outputPerMillion?: number;
 }
 
 export interface AiChatAttachment {
   path: string;
   folder: boolean;
   selection: string | null;
+  /** True when `path` is an absolute file the user dropped, pasted, or chose. */
+  absolute?: boolean;
 }
 
 export interface AiChatMessage {
@@ -843,12 +851,61 @@ export interface AiChatSend {
   project: string;
   text: string;
   model: string;
+  thinking?: string;
   attachments: AiChatAttachment[];
 }
 
 export interface AiChatTurn {
   turnId: string;
   conversation: AiChatConversation;
+}
+
+export interface AiChatPromptImage {
+  mime: string;
+  data: string;
+}
+
+export interface AiChatPromptMessage {
+  role: "system" | "user" | "assistant";
+  text: string;
+  images?: AiChatPromptImage[];
+}
+
+/** User message is saved. The frontend streams the reply through the Vercel AI Gateway SDK. */
+export interface AiChatPrepared {
+  turnId: string;
+  conversation: AiChatConversation;
+  model: string;
+  thinking: string;
+  messages: AiChatPromptMessage[];
+}
+
+export interface AiChatComplete {
+  turnId: string;
+  conversationId: string;
+  kind: "done" | "cancelled" | "error";
+  text: string;
+  message?: string;
+}
+
+export interface AiChatGatewayFetch {
+  id: string;
+  url: string;
+  method: string;
+  headers: Record<string, string>;
+  body?: string;
+}
+
+export interface AiChatGatewayStart {
+  status: number;
+  headers: Record<string, string>;
+}
+
+export interface AiChatGatewayChunk {
+  id: string;
+  kind: "chunk" | "end" | "error";
+  data?: string | null;
+  message?: string | null;
 }
 
 export interface AiChatEvent {

@@ -128,7 +128,7 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
   { id: "settings-appearance", label: "Appearance settings", group: "Settings", binding: "" },
   { id: "settings-editor", label: "Editor settings", group: "Settings", binding: "" },
   { id: "settings-runner", label: "Code Runner settings", group: "Settings", binding: "" },
-  { id: "settings-agents", label: "Agent settings", group: "Settings", binding: "" },
+  { id: "settings-agents", label: "AI Agent settings", group: "Settings", binding: "" },
   { id: "settings-mcp", label: "MCP settings", group: "Settings", binding: "" },
   { id: "settings-git", label: "Git settings", group: "Settings", binding: "" },
   { id: "settings-browser", label: "Browser settings", group: "Settings", binding: "" },

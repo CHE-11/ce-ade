@@ -726,7 +726,9 @@ body.tab-dragging *,
 body.queue-dragging,
 body.queue-dragging *,
 body.path-dragging,
-body.path-dragging * {
+body.path-dragging *,
+body.provider-dragging,
+body.provider-dragging * {
   cursor: grabbing !important;
   user-select: none !important;
 }
@@ -819,6 +821,17 @@ body.resizing-rows .monaco-editor {
 
 .settings-editor-body::-webkit-scrollbar-thumb:hover {
   background-color: var(--app-zinc-400);
+}
+
+/* The collapsed rail is too narrow for a reserved gutter, which shifts the icons left. */
+.settings-outline-rail {
+  scrollbar-gutter: auto;
+  scrollbar-width: none;
+}
+
+.settings-outline-rail::-webkit-scrollbar {
+  width: 0;
+  height: 0;
 }
 
 @keyframes settings-jump-flash {
@@ -1008,6 +1021,27 @@ body.resizing-rows .monaco-editor {
   color: var(--app-zinc-400);
 }
 
+@keyframes ai-chat-caret {
+  0%,
+  45% {
+    opacity: 1;
+  }
+  50%,
+  100% {
+    opacity: 0;
+  }
+}
+
+.ai-chat-caret {
+  display: inline-block;
+  width: 0.45em;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: text-bottom;
+  background: var(--app-sky-400);
+  animation: ai-chat-caret 1s steps(1) infinite;
+}
+
 @keyframes agent-pulse {
   0%,
   100% {
@@ -1025,7 +1059,8 @@ body.resizing-rows .monaco-editor {
 @media (prefers-reduced-motion: reduce) {
   .settings-skeleton-bone,
   .settings-skeleton-lines,
-  .agent-pulse {
+  .agent-pulse,
+  .ai-chat-caret {
     animation: none;
   }
 }

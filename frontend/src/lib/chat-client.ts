@@ -1,14 +1,18 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
+  AiChatComplete,
   AiChatConversation,
   AiChatEvent,
+  AiChatGatewayChunk,
+  AiChatGatewayFetch,
+  AiChatGatewayStart,
   AiChatModel,
+  AiChatPrepared,
   AiChatProvider,
   AiChatSend,
   AiChatStatus,
   AiChatSummary,
-  AiChatTurn,
 } from "../../../types/git";
 
 export function aiChatStatus() {
@@ -41,8 +45,28 @@ export function aiChatModels(provider?: AiChatProvider) {
   return invoke<AiChatModel[]>("ai_chat_models", provider ? { provider } : {});
 }
 
+export function aiChatGatewayKey() {
+  return invoke<string>("ai_chat_gateway_key");
+}
+
+export function aiChatGatewayStart(request: AiChatGatewayFetch) {
+  return invoke<AiChatGatewayStart>("ai_chat_gateway_start", { request });
+}
+
+export function aiChatGatewayAbort(id: string) {
+  return invoke<void>("ai_chat_gateway_abort", { id });
+}
+
+export function listenAiChatGatewayChunks(handler: (event: AiChatGatewayChunk) => void): Promise<UnlistenFn> {
+  return listen<AiChatGatewayChunk>("ai-chat-gateway-chunk", (event) => handler(event.payload));
+}
+
 export function aiChatSend(request: AiChatSend) {
-  return invoke<AiChatTurn>("ai_chat_send", { request });
+  return invoke<AiChatPrepared>("ai_chat_send", { request });
+}
+
+export function aiChatComplete(request: AiChatComplete) {
+  return invoke<void>("ai_chat_complete", { request });
 }
 
 export function aiChatCancel(turnId: string) {

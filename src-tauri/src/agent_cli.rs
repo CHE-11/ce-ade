@@ -11,6 +11,7 @@ use serde::Serialize;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 const AUTH_TIMEOUT: Duration = Duration::from_secs(20);
 const CACHE_TTL: Duration = Duration::from_secs(15 * 60);
+const UPDATE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const DETAIL_LIMIT: usize = 200;
 
 /// Built-in acpx agents and the CLI a person installs for each one.
@@ -993,6 +994,163 @@ pub struct AgentCliAuth {
     pub installed: Option<String>,
     pub detail: String,
     pub login_command: Option<String>,
+}
+
+/// Installs the published release for one built-in CLI, then reports the version now on disk.
+pub async fn update_agent_cli(agent: String) -> Result<AgentCliStatus, String> {
+    let name = agent.trim().to_ascii_lowercase();
+    if !SPECS.iter().any(|spec| spec.agent == name) {
+        return Err(format!("{name} has no CLI update."));
+    }
+    let update_name = name.clone();
+    tauri::async_runtime::spawn_blocking(move || update_cli(&update_name))
+        .await
+        .map_err(|error| error.to_string())??;
+    if let Ok(mut cache) = CACHE.lock() {
+        *cache = None;
+    }
+    let found = tauri::async_runtime::spawn_blocking({
+        let name = name.clone();
+        move || {
+            SPECS
+                .iter()
+                .find(|spec| spec.agent == name)
+                .and_then(probe)
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    .ok_or_else(|| format!("{name} was updated, but its version could not be read."))?;
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(12))
+        .build()
+        .map_err(|error| error.to_string())?;
+    let published = if found.cursor {
+        cursor_latest(&client).await
+    } else if let Some(package) = found.npm {
+        npm_latest(&client, package).await
+    } else {
+        None
+    };
+    let latest = published.filter(|version| version_is_newer(version, &found.installed));
+    Ok(AgentCliStatus {
+        agent: found.agent,
+        installed: found.installed,
+        latest,
+    })
+}
+
+fn update_cli(agent: &str) -> Result<(), String> {
+    let spec = SPECS
+        .iter()
+        .find(|spec| spec.agent == agent)
+        .ok_or_else(|| format!("{agent} has no CLI update."))?;
+    let (path, _) = locate(spec).ok_or_else(|| {
+        format!(
+            "{} is not installed.",
+            missing_command(spec)
+        )
+    })?;
+    if let Some(args) = self_update_args(spec.agent) {
+        match run_update(&path, args, missing_command(spec)) {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                if let Some(package) = spec.npm {
+                    return update_with_package_manager(&path, package).map_err(|fallback| {
+                        format!("{error} {fallback}")
+                    });
+                }
+                return Err(error);
+            }
+        }
+    }
+    if let Some(package) = spec.npm {
+        return update_with_package_manager(&path, package);
+    }
+    Err(format!(
+        "{} does not have an update command.",
+        missing_command(spec)
+    ))
+}
+
+fn self_update_args(agent: &str) -> Option<&'static [&'static str]> {
+    match agent {
+        "codex" | "claude" | "cursor" | "antigravity" | "grok-build" => Some(&["update"]),
+        "opencode" => Some(&["upgrade"]),
+        _ => None,
+    }
+}
+
+fn update_with_package_manager(installed: &Path, package: &str) -> Result<(), String> {
+    let manager = package_manager(installed);
+    let tool = find_tool(manager).ok_or_else(|| format!("{manager} was not found, so {package} could not be updated."))?;
+    let latest = format!("{package}@latest");
+    let args: Vec<&str> = match manager {
+        "npm" => vec!["install", "-g", latest.as_str()],
+        _ => vec!["add", "-g", latest.as_str()],
+    };
+    run_update(&tool, &args, manager)
+}
+
+fn package_manager(installed: &Path) -> &'static str {
+    let text = installed.to_string_lossy().to_ascii_lowercase();
+    if text.contains("pnpm") {
+        "pnpm"
+    } else if text.contains("bun") {
+        "bun"
+    } else {
+        "npm"
+    }
+}
+
+fn find_tool(name: &str) -> Option<PathBuf> {
+    if let Ok(path) = crate::editor::resolve_program(name) {
+        if path.is_file() || !cfg!(windows) {
+            return Some(path);
+        }
+    }
+    for dir in search_dirs() {
+        for candidate in candidate_names(&dir, name) {
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn run_update(program: &Path, args: &[&str], label: &str) -> Result<(), String> {
+    match run_cli_output(program, args, UPDATE_TIMEOUT) {
+        Ok(output) if output.code == Some(0) => Ok(()),
+        Ok(output) => Err(update_failure(label, &output)),
+        Err(CliRunError::Timeout) => Err(format!("{label} update timed out.")),
+        Err(CliRunError::Spawn(error)) => Err(format!("Could not start {label}: {error}")),
+        Err(CliRunError::Wait) => Err(format!("{label} update stopped before it finished.")),
+    }
+}
+
+fn update_failure(label: &str, output: &CliOutput) -> String {
+    let text = output.text();
+    let mut lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .rev()
+        .take(4)
+        .collect();
+    lines.reverse();
+    let detail = lines.join(" ");
+    let detail = if detail.chars().count() > DETAIL_LIMIT {
+        detail.chars().take(DETAIL_LIMIT).collect::<String>()
+    } else {
+        detail
+    };
+    if detail.is_empty() {
+        format!("{label} update failed.")
+    } else {
+        format!("{label} update failed: {detail}")
+    }
 }
 
 /// Asks the agent's own CLI, or the credential files it keeps, whether it is signed in. Never reads a secret's value.

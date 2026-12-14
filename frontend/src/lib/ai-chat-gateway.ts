@@ -1,0 +1,304 @@
+import { createGateway, streamText, type ModelMessage } from "ai";
+import type { AiChatModel, AiChatPrepared } from "../../../types/git";
+import { aiChatGatewayAbort, aiChatGatewayKey, aiChatGatewayStart, listenAiChatGatewayChunks } from "./chat-client";
+
+function decodeChunk(data: string) {
+  const binary = atob(data);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  return bytes;
+}
+
+async function gatewayFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const request = new Request(input, init);
+  const id = crypto.randomUUID();
+  const headers: Record<string, string> = {};
+  request.headers.forEach((value, key) => {
+    headers[key] = value;
+  });
+  const body = request.method === "GET" || request.method === "HEAD" ? undefined : await request.text();
+  const pending: Uint8Array[] = [];
+  let controller: ReadableStreamDefaultController<Uint8Array> | null = null;
+  let closed = false;
+  let failure: string | null = null;
+  const unlisten = await listenAiChatGatewayChunks((event) => {
+    if (event.id !== id) return;
+    if (event.kind === "chunk" && event.data) {
+      const bytes = decodeChunk(event.data);
+      if (controller) controller.enqueue(bytes);
+      else pending.push(bytes);
+      return;
+    }
+    if (event.kind === "error") {
+      failure = event.message?.trim() || "The gateway request failed.";
+      if (controller) {
+        try {
+          controller.error(new Error(failure));
+        } catch {
+          // The stream may already be closed or cancelled.
+        }
+      }
+      unlisten();
+      return;
+    }
+    if (event.kind === "end") {
+      closed = true;
+      try {
+        controller?.close();
+      } catch {
+        // The stream may already be closed or cancelled.
+      }
+      unlisten();
+    }
+  });
+  const stop = () => {
+    void aiChatGatewayAbort(id).catch(() => undefined);
+  };
+  if (request.signal.aborted) {
+    unlisten();
+    throw new DOMException("The reply was cancelled.", "AbortError");
+  }
+  request.signal.addEventListener("abort", stop, { once: true });
+  try {
+    const started = await aiChatGatewayStart({
+      id,
+      url: request.url,
+      method: request.method,
+      headers,
+      ...(body !== undefined ? { body } : {}),
+    });
+    const empty = started.status === 204 || started.status === 205 || started.status === 304;
+    const stream = empty
+      ? null
+      : new ReadableStream<Uint8Array>({
+          start(next) {
+            controller = next;
+            for (const bytes of pending) next.enqueue(bytes);
+            pending.length = 0;
+            if (failure) next.error(new Error(failure));
+            else if (closed) next.close();
+          },
+          cancel() {
+            stop();
+            unlisten();
+          },
+        });
+    if (empty) unlisten();
+    const responseHeaders = new Headers();
+    for (const [key, value] of Object.entries(started.headers)) responseHeaders.set(key, value);
+    return new Response(stream, { status: started.status, headers: responseHeaders });
+  } catch (caught) {
+    unlisten();
+    throw caught;
+  }
+}
+
+type ThinkingLevel = "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+
+const SKIP_MODEL = ["embed", "whisper", "tts", "dall-e", "moderation", "transcribe"];
+
+async function gatewayClient(apiKey?: string) {
+  const key = apiKey?.trim() || (await aiChatGatewayKey());
+  if (!key.trim()) throw new Error("Add a Vercel AI Gateway key in AI Chat settings.");
+  return createGateway({ apiKey: key.trim(), fetch: gatewayFetch });
+}
+
+function skipModel(id: string) {
+  const lower = id.toLowerCase();
+  return SKIP_MODEL.some((needle) => lower.includes(needle));
+}
+
+function perMillion(value: string | undefined) {
+  if (value == null) return undefined;
+  const amount = Number(value);
+  if (!Number.isFinite(amount) || amount < 0) return undefined;
+  return amount * 1_000_000;
+}
+
+export async function listGatewayModels(): Promise<AiChatModel[]> {
+  const gateway = await gatewayClient();
+  const available = await gateway.getAvailableModels();
+  const models: AiChatModel[] = [];
+  for (const item of available.models) {
+    const id = item.id.trim();
+    if (!id || skipModel(id)) continue;
+    if (item.modelType && item.modelType !== "language") continue;
+    const name = item.name.trim() || id;
+    const input = perMillion(item.pricing?.input);
+    const output = perMillion(item.pricing?.output);
+    models.push({
+      id,
+      name,
+      ...(input != null && output != null ? { inputPerMillion: input, outputPerMillion: output } : {}),
+    });
+  }
+  models.sort((left, right) => left.id.localeCompare(right.id));
+  return models.slice(0, 400);
+}
+
+export async function testGatewayKey(draft = "") {
+  const gateway = await gatewayClient(draft);
+  try {
+    const credits = await gateway.getCredits();
+    return `Key works. Balance ${credits.balance}.`;
+  } catch (caught) {
+    if (isAbort(caught)) throw caught;
+    const models = await gateway.getAvailableModels();
+    return `Key works. ${models.models.length} models available.`;
+  }
+}
+
+function thinkingLevel(value: string): ThinkingLevel | undefined {
+  switch (value) {
+    case "none":
+    case "minimal":
+    case "low":
+    case "medium":
+    case "high":
+    case "xhigh":
+    case "max":
+      return value;
+    default:
+      return undefined;
+  }
+}
+
+function systemText(message: { role?: string; text?: string; content?: unknown }) {
+  const role = String(message.role ?? "").trim().toLowerCase();
+  if (role !== "system") return null;
+  if (typeof message.text === "string" && message.text.trim()) return message.text;
+  if (typeof message.content === "string" && message.content.trim()) return message.content;
+  return "";
+}
+
+function toMessages(prepared: AiChatPrepared): { instructions?: string; messages: ModelMessage[] } {
+  let instructions: string | undefined;
+  const messages: ModelMessage[] = [];
+  for (const message of prepared.messages ?? []) {
+    const system = systemText(message);
+    if (system !== null) {
+      if (system) instructions = instructions ? `${instructions}\n\n${system}` : system;
+      continue;
+    }
+    if (message.role === "assistant") {
+      messages.push({ role: "assistant", content: message.text });
+      continue;
+    }
+    if (message.images?.length) {
+      messages.push({
+        role: "user",
+        content: [
+          { type: "text", text: message.text },
+          ...message.images.map((image) => ({
+            type: "file" as const,
+            mediaType: image.mime,
+            data: image.data,
+          })),
+        ],
+      });
+      continue;
+    }
+    messages.push({ role: "user", content: message.text });
+  }
+  return {
+    instructions,
+    messages: messages.filter((message) => message.role !== "system"),
+  };
+}
+
+export function gatewayErrorText(caught: unknown) {
+  const message = caught instanceof Error && caught.message.trim() ? caught.message.trim() : String(caught ?? "").trim();
+  if (!message) return "The reply failed.";
+  if (message.includes("Failed to fetch") || message.includes("Invalid error response format")) {
+    return "The Vercel AI Gateway refused the request. Check the key, credits, and model access in AI Chat settings.";
+  }
+  return message;
+}
+
+export function isAbort(caught: unknown) {
+  if (!caught || typeof caught !== "object") return false;
+  const name = "name" in caught ? String(caught.name) : "";
+  return name === "AbortError" || name === "TimeoutError";
+}
+
+function reasoningRejected(caught: unknown) {
+  const text = gatewayErrorText(caught).toLowerCase();
+  return text.includes("reasoning") || text.includes("thinking") || text.includes("effort");
+}
+
+export type AiChatStreamHandlers = {
+  onText: (delta: string) => void;
+  onReasoning: (delta: string) => void;
+};
+
+async function streamOnce(
+  prepared: AiChatPrepared,
+  signal: AbortSignal,
+  handlers: AiChatStreamHandlers,
+  thinking: ThinkingLevel | undefined,
+) {
+  const gateway = await gatewayClient();
+  const prompt = toMessages(prepared);
+  const messages = prompt.messages.filter((message) => message.role !== "system");
+  if (messages.length === 0) throw new Error("Write a message first.");
+  const result = streamText({
+    model: gateway(prepared.model),
+    messages,
+    instructions: prompt.instructions || "You are a helpful assistant.",
+    abortSignal: signal,
+    timeout: 600_000,
+    ...(thinking ? { reasoning: thinking } : {}),
+  });
+  let text = "";
+  for await (const part of result.fullStream) {
+    if (part.type === "text-delta") {
+      if (!part.text) continue;
+      text += part.text;
+      handlers.onText(part.text);
+      continue;
+    }
+    if (part.type === "reasoning-delta") {
+      if (part.text) handlers.onReasoning(part.text);
+      continue;
+    }
+    if (part.type === "error") {
+      throw part.error instanceof Error ? part.error : new Error(gatewayErrorText(part.error));
+    }
+    if (part.type === "abort" || signal.aborted) {
+      const error = new Error("The reply was cancelled.");
+      error.name = "AbortError";
+      throw error;
+    }
+  }
+  if (signal.aborted) {
+    const error = new Error("The reply was cancelled.");
+    error.name = "AbortError";
+    throw error;
+  }
+  return text;
+}
+
+export async function streamGatewayReply(
+  prepared: AiChatPrepared,
+  signal: AbortSignal,
+  handlers: AiChatStreamHandlers,
+) {
+  const thinking = thinkingLevel(prepared.thinking);
+  let produced = false;
+  const track: AiChatStreamHandlers = {
+    onText: (delta) => {
+      produced = true;
+      handlers.onText(delta);
+    },
+    onReasoning: (delta) => {
+      produced = true;
+      handlers.onReasoning(delta);
+    },
+  };
+  try {
+    return await streamOnce(prepared, signal, track, thinking);
+  } catch (caught) {
+    if (signal.aborted || isAbort(caught) || !thinking || produced || !reasoningRejected(caught)) throw caught;
+    return streamOnce(prepared, signal, track, undefined);
+  }
+}

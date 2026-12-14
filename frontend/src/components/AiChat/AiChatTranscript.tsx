@@ -1,57 +1,287 @@
-import { memo, useDeferredValue, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ArrowDown, Check, Copy, Loader2, RotateCcw, X } from "lucide-react";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { TRANSCRIPT_OVERSCAN, TRANSCRIPT_VIRTUAL_THRESHOLD, transcriptOffset, transcriptWindow } from "@/lib/agent-transcript-rows";
+import { attachmentShownInline } from "@/lib/ai-chat-mentions";
+import { fileName } from "@/lib/paths";
 import { observeResize } from "@/lib/observe-resize";
 import { registerTranscriptFind } from "@/lib/transcript-find";
-import { useAiChat } from "@/lib/stores/ai-chat";
+import { reportStreamReveal, setStreamRevealMounted, useAiChat, type AiChatPhase } from "@/lib/stores/ai-chat";
 import type { AiChatMessage } from "../../../../types/git";
+import { MentionText } from "../Agent/MentionChip";
 import { AgentMarkdown } from "../Agent/AgentMarkdown";
+import { FileIcon } from "../Editor/FileIcon";
 
 type Props = {
   sid: (id: string) => string;
   project: string | null;
 };
 
+function formatTime(ms: number) {
+  if (!ms) return "";
+  return new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
+function phaseLabel(phase: AiChatPhase, reasoning: string, streaming: string) {
+  if (phase === "stopping") return "Stopping…";
+  if (phase === "preparing") return "Sending…";
+  if (streaming) return "Writing…";
+  if (phase === "thinking" || reasoning) return "Thinking…";
+  return "Waiting for the reply…";
+}
+
+function CopyButton({ id, text }: { id: string; text: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      id={id}
+      type="button"
+      title={copied ? "Copied" : "Copy"}
+      aria-label={copied ? "Copied" : "Copy message"}
+      onClick={() => {
+        void navigator.clipboard.writeText(text).then(() => {
+          setCopied(true);
+          window.setTimeout(() => setCopied(false), 1200);
+        }).catch(() => undefined);
+      }}
+      className="rounded p-0.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
+    >
+      {copied ? <Check id={`${id}-done`} size={12} /> : <Copy id={`${id}-icon`} size={12} />}
+    </button>
+  );
+}
+
 const AiChatMessageRow = memo(function AiChatMessageRow({
   sid,
   message,
   project,
+  canRetry,
 }: {
   sid: (id: string) => string;
   message: AiChatMessage;
   project: string | null;
+  canRetry: boolean;
 }) {
+  const retryLast = useAiChat((state) => state.retryLast);
+  const mine = message.role === "user";
+  const time = formatTime(message.createdAt);
+  if (message.role === "assistant" && !message.text.trim() && message.attachments.length === 0) return null;
+  const shownAttachments = message.attachments.filter((item) => !attachmentShownInline(message.text, item));
   return (
     <article
       id={sid(`ai-chat-message-${message.id}`)}
-      className={message.role === "user" ? "rounded-md bg-zinc-900 px-2.5 py-2" : "px-0.5"}
+      className={mine ? "group flex flex-col items-end" : "group flex flex-col items-start"}
+      title={time || undefined}
     >
-      <p id={sid(`ai-chat-message-${message.id}-role`)} className="mb-1 text-[10px] font-semibold tracking-wide text-zinc-500 uppercase">
-        {message.role === "user" ? "You" : message.role === "error" ? "Error" : "AI Chat"}
-      </p>
-      {message.attachments.length > 0 ? (
-        <p id={sid(`ai-chat-message-${message.id}-attachments`)} className="mb-1 text-[11px] text-zinc-500">
-          {message.attachments.map((item) => item.selection ? `Selection from ${item.path}` : item.path).join(", ")}
-        </p>
-      ) : null}
-      {message.role === "error" ? (
-        <p id={sid(`ai-chat-message-${message.id}-error`)} className="text-xs text-red-300">{message.text}</p>
-      ) : (
-        <AgentMarkdown id={sid(`ai-chat-message-${message.id}-body`)} source={message.text} project={project} />
-      )}
+      <div
+        id={sid(`ai-chat-message-${message.id}-bubble`)}
+        className={
+          mine
+            ? "max-w-[85%] rounded-2xl rounded-br-md bg-zinc-800 px-3 py-2"
+            : message.role === "error"
+              ? "max-w-[92%] rounded-2xl rounded-bl-md border border-red-900/60 bg-red-950/35 px-3 py-2"
+              : "w-full max-w-[92%] px-0.5 py-0.5"
+        }
+      >
+        {shownAttachments.length > 0 ? (
+          <div id={sid(`ai-chat-message-${message.id}-attachments`)} className={`mb-1.5 flex flex-wrap gap-1 ${mine ? "justify-end" : ""}`}>
+            {shownAttachments.map((item, index) => (
+              <span
+                id={sid(`ai-chat-message-${message.id}-attachment-${index}`)}
+                key={`${item.path}:${item.selection ?? ""}:${index}`}
+                className="inline-flex max-w-full items-center gap-1 rounded-full bg-zinc-900/80 px-2 py-0.5 text-[11px] text-zinc-300"
+                title={item.selection ? `Selection from ${item.path}` : item.path}
+              >
+                <FileIcon id={sid(`ai-chat-message-${message.id}-attachment-${index}-icon`)} path={item.path} folder={item.folder} size={11} />
+                <span id={sid(`ai-chat-message-${message.id}-attachment-${index}-label`)} className="truncate font-mono">
+                  {item.selection ? `Selection · ${fileName(item.path)}` : `${fileName(item.path)}${item.folder ? "/" : ""}`}
+                </span>
+              </span>
+            ))}
+          </div>
+        ) : null}
+        {message.role === "error" ? (
+          <p
+            id={sid(`ai-chat-message-${message.id}-error`)}
+            className="whitespace-pre-wrap text-red-300"
+            style={{ fontSize: "var(--chat-text-size)", lineHeight: "var(--chat-line-height)" }}
+          >
+            {message.text}
+          </p>
+        ) : message.role === "user" ? (
+          <p
+            id={sid(`ai-chat-message-${message.id}-body`)}
+            className="whitespace-pre-wrap text-zinc-100"
+            style={{ fontSize: "var(--chat-text-size)", lineHeight: "var(--chat-line-height)" }}
+          >
+            <MentionText id={sid(`ai-chat-message-${message.id}-mentions`)} text={message.text} />
+          </p>
+        ) : (
+          <AgentMarkdown id={sid(`ai-chat-message-${message.id}-body`)} source={message.text} project={project} />
+        )}
+      </div>
+      <div
+        id={sid(`ai-chat-message-${message.id}-actions`)}
+        className={`mt-0.5 hidden items-center gap-0.5 group-hover:flex group-focus-within:flex ${mine ? "justify-end" : ""}`}
+      >
+        {message.text ? <CopyButton id={sid(`ai-chat-message-${message.id}-copy`)} text={message.text} /> : null}
+        {message.role === "error" && canRetry ? (
+          <button
+            id={sid(`ai-chat-message-${message.id}-retry`)}
+            type="button"
+            title="Retry"
+            aria-label="Retry last message"
+            onClick={() => void retryLast()}
+            className="rounded p-0.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
+          >
+            <RotateCcw id={sid(`ai-chat-message-${message.id}-retry-icon`)} size={12} />
+          </button>
+        ) : null}
+      </div>
     </article>
   );
 });
 
+function splitStableMarkdown(source: string) {
+  let fence = false;
+  let lastBreak = 0;
+  for (let index = 0; index < source.length; index += 1) {
+    if (source.startsWith("```", index) && (index === 0 || source[index - 1] === "\n")) {
+      fence = !fence;
+      index += 2;
+      continue;
+    }
+    if (!fence && source[index] === "\n" && source[index + 1] === "\n") {
+      lastBreak = index + 2;
+      index += 1;
+    }
+  }
+  return { stable: source.slice(0, lastBreak), tail: source.slice(lastBreak) };
+}
+
+function nextRevealEnd(text: string, from: number, budget: number) {
+  let end = Math.min(text.length, from + Math.max(1, budget));
+  if (end < text.length) {
+    const space = text.indexOf(" ", end);
+    const newline = text.indexOf("\n", end);
+    const boundary = [space, newline].filter((item) => item >= 0).sort((left, right) => left - right)[0];
+    if (boundary != null && boundary - from <= budget + 28) end = boundary + 1;
+  }
+  if (end < text.length) {
+    const code = text.charCodeAt(end - 1);
+    if (code >= 0xd800 && code <= 0xdbff) end += 1;
+  }
+  return end;
+}
+
+const StreamMarkdown = memo(function StreamMarkdown({ id, source, project }: { id: string; source: string; project: string | null }) {
+  const { stable, tail } = splitStableMarkdown(source);
+  return (
+    <div id={id}>
+      {stable ? <AgentMarkdown id={`${id}-stable`} source={stable} project={project} /> : null}
+      {tail ? <AgentMarkdown id={`${id}-tail`} source={tail} project={project} /> : null}
+    </div>
+  );
+});
+
+function AiChatStreamReveal({ id, text, project }: { id: string; text: string; project: string | null }) {
+  const root = useRef<HTMLDivElement>(null);
+  const shownRef = useRef(Math.min(text.length, 24));
+  const prefixRef = useRef(text.slice(0, Math.min(text.length, 24)));
+  const textRef = useRef(text);
+  const frameRef = useRef(0);
+  const lastRef = useRef(0);
+  const [shown, setShown] = useState(() => Math.min(text.length, 24));
+  textRef.current = text;
+
+  useEffect(() => {
+    setStreamRevealMounted(true);
+    return () => setStreamRevealMounted(false);
+  }, []);
+
+  useEffect(() => {
+    if (text.startsWith(prefixRef.current)) return;
+    shownRef.current = Math.min(text.length, 24);
+    prefixRef.current = text.slice(0, shownRef.current);
+    setShown(shownRef.current);
+  }, [text]);
+
+  useEffect(() => {
+    const tick = (now: number) => {
+      frameRef.current = 0;
+      if (!root.current?.getClientRects().length) {
+        shownRef.current = textRef.current.length;
+        prefixRef.current = textRef.current;
+        setShown(textRef.current.length);
+        return;
+      }
+      const target = textRef.current;
+      const current = Math.min(shownRef.current, target.length);
+      const behind = target.length - current;
+      if (behind <= 0) {
+        reportStreamReveal(true, current);
+        return;
+      }
+      reportStreamReveal(false, current);
+      const elapsed = lastRef.current ? Math.min(48, now - lastRef.current) : 16;
+      lastRef.current = now;
+      if (behind <= 56) {
+        shownRef.current = target.length;
+        prefixRef.current = target;
+        setShown(target.length);
+        reportStreamReveal(true, target.length);
+        return;
+      }
+      const rate = behind > 1400 ? 1100 : behind > 500 ? 720 : 420;
+      const budget = Math.max(8, Math.round((rate * elapsed) / 1000));
+      const next = nextRevealEnd(target, current, budget);
+      shownRef.current = next;
+      prefixRef.current = target.slice(0, next);
+      setShown(next);
+      const scroller = root.current?.parentElement?.closest(".overflow-y-auto");
+      if (scroller instanceof HTMLElement && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 96) {
+        scroller.scrollTop = scroller.scrollHeight;
+      }
+      if (next < target.length) frameRef.current = window.requestAnimationFrame(tick);
+      else reportStreamReveal(true, next);
+    };
+    if (!frameRef.current) frameRef.current = window.requestAnimationFrame(tick);
+    return () => {
+      if (frameRef.current) window.cancelAnimationFrame(frameRef.current);
+      frameRef.current = 0;
+    };
+  }, [text]);
+
+  useLayoutEffect(() => {
+    shownRef.current = shown;
+  }, [shown]);
+
+  const visible = text.slice(0, Math.min(shown, text.length));
+  return (
+    <div id={id} ref={root}>
+      <StreamMarkdown id={`${id}-markdown`} source={visible} project={project} />
+    </div>
+  );
+}
+
 function estimateMessageHeight(message: AiChatMessage) {
-  const lines = Math.max(1, Math.ceil(message.text.length / 72));
-  return 28 + lines * 18 + (message.attachments.length > 0 ? 18 : 0);
+  if (message.role === "assistant" && !message.text.trim() && message.attachments.length === 0) return 0;
+  const lines = Math.max(1, Math.ceil(message.text.length / 56));
+  const shown = message.attachments.filter((item) => !attachmentShownInline(message.text, item)).length;
+  return 28 + lines * 18 + (shown > 0 ? 22 : 0);
 }
 
 export function AiChatTranscript({ sid, project }: Props) {
   const conversation = useAiChat((state) => state.conversation);
   const streaming = useAiChat((state) => state.streaming);
-  const shownStreaming = useDeferredValue(streaming);
+  const reasoning = useAiChat((state) => state.reasoning);
+  const phase = useAiChat((state) => state.phase);
+  const turnId = useAiChat((state) => state.turnId);
+  const turnConversationId = useAiChat((state) => state.turnConversationId);
+  const openingId = useAiChat((state) => state.openingId);
+  const openConversation = useAiChat((state) => state.openConversation);
   const error = useAiChat((state) => state.error);
+  const clearError = useAiChat((state) => state.clearError);
+  const retryLast = useAiChat((state) => state.retryLast);
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
   const heightsRef = useRef<Record<string, number>>({});
@@ -61,13 +291,24 @@ export function AiChatTranscript({ sid, project }: Props) {
   const [gap, setGap] = useState(8);
   const [findOpen, setFindOpen] = useState(false);
   const [heightTick, setHeightTick] = useState(0);
+  const [away, setAway] = useState(false);
   const messages = conversation?.messages ?? [];
+  const running = phase !== "idle" || Boolean(turnId);
+  const liveHere = running && (conversation?.id ?? "") === (turnConversationId ?? "");
+  const elsewhere = running && !liveHere;
+  const busy = liveHere;
+  const canRetry = !running && messages.some((message) => message.role === "user");
 
   useEffect(() => {
     const scroller = scrollRef.current;
     if (!scroller) return;
     setViewport(scroller.clientHeight);
     return observeResize(scroller, () => setViewport(scroller.clientHeight));
+  }, [conversation?.id]);
+
+  useEffect(() => {
+    stickRef.current = true;
+    setAway(false);
   }, [conversation?.id]);
 
   useEffect(() => {
@@ -97,6 +338,7 @@ export function AiChatTranscript({ sid, project }: Props) {
         if (!scroller) return;
         const heights = messages.map((message) => heightsRef.current[message.id] ?? estimateMessageHeight(message));
         stickRef.current = false;
+        setAway(true);
         scroller.scrollTop = Math.max(0, transcriptOffset(heights, row, gap) - 24);
         setScrollTop(scroller.scrollTop);
       },
@@ -118,6 +360,10 @@ export function AiChatTranscript({ sid, project }: Props) {
       const nextGap = Number.parseFloat(getComputedStyle(list).rowGap || getComputedStyle(list).gap) || 0;
       if (Math.abs(nextGap - gap) > 0.5) setGap(nextGap);
     }
+    if (streaming || reasoning) {
+      if (stickRef.current) scroller.scrollTop = scroller.scrollHeight;
+      return;
+    }
     let changed = false;
     let aboveDelta = 0;
     scroller.querySelectorAll<HTMLElement>("[data-ai-chat-row]").forEach((node) => {
@@ -137,45 +383,142 @@ export function AiChatTranscript({ sid, project }: Props) {
     if (virtual) setScrollTop(scroller.scrollTop);
     setViewport(scroller.clientHeight);
     if (changed) setHeightTick((tick) => tick + 1);
-  }, [messages, shownStreaming, error, heightTick, virtual, conversation?.id, gap, sid]);
+  }, [messages, streaming, reasoning, error, phase, heightTick, virtual, conversation?.id, gap, sid, openingId]);
+
+  const jumpLatest = () => {
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    stickRef.current = true;
+    setAway(false);
+    scroller.scrollTop = scroller.scrollHeight;
+    setScrollTop(scroller.scrollTop);
+  };
 
   return (
-    <div
-      id={sid("ai-chat-transcript")}
-      ref={scrollRef}
-      className="min-h-0 flex-1 overflow-y-auto px-3 py-3"
-      style={{ gap: "var(--chat-message-gap)" }}
-      onScroll={(event) => {
-        const target = event.currentTarget;
-        stickRef.current = target.scrollHeight - target.scrollTop - target.clientHeight < 40;
-        setScrollTop(target.scrollTop);
-        setViewport(target.clientHeight);
-      }}
-    >
+    <div id={sid("ai-chat-transcript-wrap")} className="relative flex min-h-0 flex-1 flex-col">
       <div
-        id={sid("ai-chat-transcript-column")}
-        className="mx-auto flex w-full flex-col"
-        style={{ maxWidth: "var(--chat-width)", gap: "var(--chat-message-gap)", paddingTop: windowRange.padTop, paddingBottom: windowRange.padBottom }}
+        id={sid("ai-chat-transcript")}
+        ref={scrollRef}
+        className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3 py-3"
+        style={{ gap: "var(--chat-message-gap)" }}
+        onScroll={(event) => {
+          const target = event.currentTarget;
+          const stuck = target.scrollHeight - target.scrollTop - target.clientHeight < 40;
+          stickRef.current = stuck;
+          setAway(!stuck);
+          setScrollTop(target.scrollTop);
+          setViewport(target.clientHeight);
+        }}
       >
-        {messages.length === 0 && !streaming ? (
-          <p id={sid("ai-chat-transcript-empty")} className="text-xs leading-5 text-zinc-500">
-            Ask a question. Attach a file with @ or add the current selection with Ctrl+L. This chat can read what you attach and cannot change files.
-          </p>
-        ) : null}
-        {messages.slice(windowRange.start, windowRange.end).map((message, offset) => (
-          <div id={sid(`ai-chat-row-${message.id}`)} key={message.id} data-ai-chat-row={message.id} data-transcript-row={windowRange.start + offset}>
-            <AiChatMessageRow sid={sid} message={message} project={project} />
-          </div>
-        ))}
-        {streaming ? (
-          <article id={sid("ai-chat-streaming")} className="px-0.5">
-            <p id={sid("ai-chat-streaming-role")} className="mb-1 text-[10px] font-semibold tracking-wide text-zinc-500 uppercase">AI Chat</p>
-            <AgentMarkdown id={sid("ai-chat-streaming-body")} source={shownStreaming} project={project} />
-          </article>
-        ) : null}
-        {error ? <p id={sid("ai-chat-transcript-error")} className="text-xs text-red-300" role="alert">{error}</p> : null}
-        <div id={sid("ai-chat-transcript-end")} />
+        <div
+          id={sid("ai-chat-transcript-column")}
+          className="mx-auto flex min-h-full w-full flex-1 flex-col"
+          style={{ maxWidth: "var(--chat-width)", gap: "var(--chat-message-gap)", paddingTop: windowRange.padTop, paddingBottom: windowRange.padBottom }}
+        >
+          {elsewhere ? (
+            <div id={sid("ai-chat-elsewhere")} className="flex items-center gap-2 rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-sky-300" role="status">
+              <Loader2 id={sid("ai-chat-elsewhere-icon")} size={13} className="animate-spin" />
+              <span id={sid("ai-chat-elsewhere-label")} className="min-w-0 flex-1">A reply is still being written in another chat.</span>
+              {turnConversationId ? (
+                <button
+                  id={sid("ai-chat-elsewhere-show")}
+                  type="button"
+                  onClick={() => void openConversation(turnConversationId)}
+                  className="rounded px-1.5 py-0.5 text-[11px] text-zinc-200 hover:bg-zinc-800"
+                >
+                  Show reply
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+          {openingId && openingId !== conversation?.id ? (
+            <div id={sid("ai-chat-opening")} className="flex items-center gap-2 text-xs text-zinc-400" role="status">
+              <Loader2 id={sid("ai-chat-opening-icon")} size={13} className="animate-spin" />
+              <span id={sid("ai-chat-opening-label")}>Opening chat…</span>
+            </div>
+          ) : null}
+          {messages.length === 0 && !busy && !openingId ? (
+            <div id={sid("ai-chat-transcript-empty")} className="flex flex-1 flex-col items-center justify-center gap-2 px-6 py-6 text-center">
+              <p id={sid("ai-chat-transcript-empty-title")} className="text-sm font-medium text-zinc-300">Ask AI Chat</p>
+              <p id={sid("ai-chat-transcript-empty-copy")} className="max-w-sm text-xs leading-5 text-zinc-500">
+                Mention a file with @, filter with @dir: or @skill:, paste or drop files, or add the current selection with Ctrl+L. This chat can read what you attach and cannot change files.
+              </p>
+            </div>
+          ) : null}
+          {messages.slice(windowRange.start, windowRange.end).map((message, offset) => (
+            <div id={sid(`ai-chat-row-${message.id}`)} key={message.id} data-ai-chat-row={message.id} data-transcript-row={windowRange.start + offset}>
+              <AiChatMessageRow sid={sid} message={message} project={project} canRetry={canRetry && offset + windowRange.start === messages.length - 1} />
+            </div>
+          ))}
+          {busy ? (
+            <article id={sid("ai-chat-streaming")} className="flex w-full max-w-[92%] flex-col items-start px-0.5" aria-live="polite">
+              {reasoning ? (
+                <details id={sid("ai-chat-reasoning")} open={phase === "thinking" || !streaming} className="mb-2 rounded-md border border-zinc-800 bg-zinc-950/70 px-2 py-1.5">
+                  <summary id={sid("ai-chat-reasoning-summary")} className="cursor-pointer text-[11px] text-zinc-400">Thinking</summary>
+                  <p id={sid("ai-chat-reasoning-text")} className="mt-1 whitespace-pre-wrap text-xs leading-5 text-zinc-400">{reasoning}</p>
+                </details>
+              ) : null}
+              {!streaming ? (
+                <div id={sid("ai-chat-waiting")} className="flex items-center gap-2 text-xs text-sky-300" role="status">
+                  <Loader2 id={sid("ai-chat-waiting-icon")} size={13} className="animate-spin" />
+                  <span id={sid("ai-chat-waiting-label")}>{phaseLabel(phase, reasoning, streaming)}</span>
+                  <span id={sid("ai-chat-waiting-dots")} className="agent-pulse text-sky-400">●●●</span>
+                </div>
+              ) : (
+                <div id={sid("ai-chat-streaming-live")}>
+                  <AiChatStreamReveal id={sid("ai-chat-streaming-body")} text={streaming} project={project} />
+                  <span id={sid("ai-chat-streaming-caret")} className="ai-chat-caret" aria-hidden="true" />
+                </div>
+              )}
+            </article>
+          ) : null}
+          {error ? (
+            <div id={sid("ai-chat-transcript-error")} className="flex max-w-[92%] items-start gap-2 self-start rounded-2xl rounded-bl-md border border-red-900/70 bg-red-950/40 px-3 py-2" role="alert">
+              <p
+                id={sid("ai-chat-transcript-error-text")}
+                className="min-w-0 flex-1 whitespace-pre-wrap text-red-300"
+                style={{ fontSize: "var(--chat-text-size)", lineHeight: "var(--chat-line-height)" }}
+              >
+                {error}
+              </p>
+              {canRetry ? (
+                <button
+                  id={sid("ai-chat-transcript-error-retry")}
+                  type="button"
+                  title="Retry"
+                  onClick={() => void retryLast()}
+                  className="rounded p-0.5 text-red-300 hover:bg-red-900/40"
+                >
+                  <RotateCcw id={sid("ai-chat-transcript-error-retry-icon")} size={12} />
+                </button>
+              ) : null}
+              <button
+                id={sid("ai-chat-transcript-error-dismiss")}
+                type="button"
+                title="Dismiss"
+                aria-label="Dismiss error"
+                onClick={clearError}
+                className="rounded p-0.5 text-red-300 hover:bg-red-900/40"
+              >
+                <X id={sid("ai-chat-transcript-error-dismiss-icon")} size={12} />
+              </button>
+            </div>
+          ) : null}
+          <div id={sid("ai-chat-transcript-end")} />
+        </div>
       </div>
+      {away ? (
+        <button
+          id={sid("ai-chat-jump-latest")}
+          type="button"
+          title="Jump to latest"
+          onClick={jumpLatest}
+          className="absolute right-3 bottom-3 flex items-center gap-1 rounded-full border border-zinc-700 bg-zinc-900 px-2 py-1 text-[11px] text-zinc-200 shadow-lg hover:bg-zinc-800"
+        >
+          <ArrowDown id={sid("ai-chat-jump-latest-icon")} size={12} />
+          Latest
+        </button>
+      ) : null}
     </div>
   );
 }

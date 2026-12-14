@@ -1,11 +1,15 @@
-import { Loader2, RefreshCw, Search, Star, X } from "lucide-react";
-import { memo, useEffect, useMemo, useState } from "react";
+import { ChevronRight, ListTree, Loader2, RefreshCw, Search, Star, X } from "lucide-react";
+import { Fragment, memo, useEffect, useMemo, useState } from "react";
 import type { AiChatModel, AiChatProvider, AiChatSettings as AiChatSettingsData, AiChatStatus } from "../../../../types/git";
 import { aiChatModelDomId, hiddenAiChatModels } from "@/lib/ai-chat-models";
-import { aiChatModels, aiChatStatus, clearAiChatKey, saveAiChatKey, testAiChatKey } from "@/lib/chat-client";
+import { groupModelsByProvider } from "@/lib/model-groups";
+import { listGatewayModels, testGatewayKey, gatewayErrorText } from "@/lib/ai-chat-gateway";
+import { aiChatStatus, clearAiChatKey, saveAiChatKey } from "@/lib/chat-client";
 import { cn } from "@/lib/cn";
 import { useAiChat } from "@/lib/stores/ai-chat";
 import { Button } from "../Button";
+import { ModelGroupToggle } from "./ModelGroupToggle";
+import { ModelPrice } from "./ModelCombobox";
 import { ChangedMark, useChangedClass } from "./setting-changed";
 
 const PROVIDERS: { id: AiChatProvider; label: string; hint: string }[] = [
@@ -38,6 +42,8 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
   const [modelsError, setModelsError] = useState<string | null>(null);
   const [modelQuery, setModelQuery] = useState("");
   const [modelFilter, setModelFilter] = useState<ModelFilter>("all");
+  const [groupByProvider, setGroupByProvider] = useState(false);
+  const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(() => new Set());
   const [modelsNonce, setModelsNonce] = useState(0);
   const cloudflareChanged = useChangedClass("ai-chat-settings-cloudflare-account");
   const requestyChanged = useChangedClass("ai-chat-settings-requesty-region");
@@ -73,10 +79,10 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
   }, []);
 
   const configured = (provider: AiChatProvider) => status?.keys.find((item) => item.provider === provider)?.configured === true;
-  const providerConfigured = configured(value.provider);
-  const hidden = useMemo(() => new Set(hiddenAiChatModels(value)), [value]);
-  const selectedModel = value.models[value.provider] ?? "";
-  const providerLabel = PROVIDERS.find((item) => item.id === value.provider)?.label ?? value.provider;
+  const providerConfigured = configured("vercel");
+  const hidden = useMemo(() => new Set(hiddenAiChatModels(value, "vercel")), [value]);
+  const selectedModel = value.models.vercel ?? "";
+  const providerLabel = "Vercel AI Gateway";
 
   useEffect(() => {
     if (!providerConfigured) {
@@ -89,7 +95,7 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
     const handle = window.setTimeout(() => {
       setModelsLoading(true);
       setModelsError(null);
-      void aiChatModels(value.provider)
+      void listGatewayModels()
         .then((next) => {
           if (cancelled) return;
           setModels(next);
@@ -97,7 +103,7 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
         .catch((caught) => {
           if (cancelled) return;
           setModels([]);
-          setModelsError(caught instanceof Error ? caught.message : String(caught));
+          setModelsError(gatewayErrorText(caught));
         })
         .finally(() => {
           if (!cancelled) setModelsLoading(false);
@@ -107,7 +113,7 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
       cancelled = true;
       window.clearTimeout(handle);
     };
-  }, [providerConfigured, value.provider, value.cloudflareAccountId, value.requestyRegion, value.litellmBaseUrl, modelsNonce]);
+  }, [providerConfigured, modelsNonce]);
 
   const listedModels = useMemo(() => {
     const rows = [...models];
@@ -141,31 +147,36 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
 
   const setHiddenForProvider = (ids: string[]) => {
     const hiddenModels = { ...(value.hiddenModels ?? {}) };
-    if (ids.length > 0) hiddenModels[value.provider] = ids;
-    else delete hiddenModels[value.provider];
+    if (ids.length > 0) hiddenModels.vercel = ids;
+    else delete hiddenModels.vercel;
     const nextHidden = new Set(ids);
     const remaining = listedModels.filter((model) => !nextHidden.has(model.id));
     const modelsMap = { ...value.models };
-    const current = modelsMap[value.provider] ?? "";
+    const current = modelsMap.vercel ?? "";
     if (current && nextHidden.has(current)) {
-      if (remaining[0]) modelsMap[value.provider] = remaining[0].id;
-      else delete modelsMap[value.provider];
+      if (remaining[0]) modelsMap.vercel = remaining[0].id;
+      else delete modelsMap.vercel;
     }
     applyChange({ ...value, hiddenModels, models: modelsMap });
   };
 
   const setModelShown = (id: string, shown: boolean) => {
-    const current = hiddenAiChatModels(value);
+    const current = hiddenAiChatModels(value, "vercel");
     const next = shown ? current.filter((item) => item !== id) : [...new Set([...current, id])];
     setHiddenForProvider(next);
   };
 
   const setModelsShownBulk = (ids: string[], shown: boolean) => {
-    const kept = hiddenAiChatModels(value).filter((item) => !ids.includes(item));
+    const kept = hiddenAiChatModels(value, "vercel").filter((item) => !ids.includes(item));
     setHiddenForProvider(shown ? kept : [...kept, ...ids]);
   };
 
+  const enableAllModels = () => setHiddenForProvider([]);
+
+  const disableAllModels = () => setHiddenForProvider(listedModels.map((model) => model.id));
+
   const saveKey = (provider: AiChatProvider) => {
+    if (provider !== "vercel") return;
     const key = (drafts[provider] ?? "").trim();
     if (!key) return;
     setProviderAction(provider, "saving");
@@ -189,29 +200,27 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
   };
 
   const testKey = (provider: AiChatProvider) => {
+    if (provider !== "vercel") return;
     const key = (drafts[provider] ?? "").trim();
     if (!key && !configured(provider)) return;
     setProviderAction(provider, "testing");
     setProviderFeedback(provider, undefined);
     setKeyError(null);
-    void testAiChatKey(provider, key, {
-      cloudflareAccountId: value.cloudflareAccountId,
-      requestyRegion: value.requestyRegion,
-      litellmBaseUrl: value.litellmBaseUrl,
-    })
+    void testGatewayKey(key)
       .then((message) => {
         setProviderFeedback(provider, { kind: "ok", message });
       })
       .catch((caught) => {
         setProviderFeedback(provider, {
           kind: "error",
-          message: caught instanceof Error ? caught.message : String(caught),
+          message: gatewayErrorText(caught),
         });
       })
       .finally(() => setProviderAction(provider, undefined));
   };
 
   const removeKey = (provider: AiChatProvider) => {
+    if (provider !== "vercel") return;
     setProviderAction(provider, "removing");
     setProviderFeedback(provider, undefined);
     setKeyError(null);
@@ -233,7 +242,7 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
   return (
     <form id="settings-panel-ai-chat" role="tabpanel" aria-labelledby="settings-tab-ai-chat" className="mt-4 flex flex-col gap-3" onSubmit={(event) => event.preventDefault()}>
       <p id="ai-chat-settings-intro" className="text-sm leading-5 text-zinc-400">
-        AI Chat talks to a gateway over HTTP. It does not use acpx, and it cannot change files. Keys stay in the system credential manager.
+        AI Chat uses the Vercel AI Gateway through the AI SDK. It does not use acpx, and it cannot change files. Keys stay in the system credential manager.
       </p>
 
       <section id="ai-chat-settings-provider" className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-3">
@@ -243,43 +252,54 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
         </h3>
         <div id="ai-chat-settings-provider-list" className="mt-3 flex flex-col gap-2" role="radiogroup" aria-labelledby="ai-chat-settings-provider-heading">
           {PROVIDERS.map((provider) => {
-            const selected = value.provider === provider.id;
+            const soon = provider.id !== "vercel";
+            const selected = !soon;
             const isConfigured = configured(provider.id);
             const draft = drafts[provider.id] ?? "";
             const actionState = actions[provider.id];
             const itemFeedback = feedback[provider.id];
-            const rowBusy = busy || actionState !== undefined;
+            const rowBusy = busy || actionState !== undefined || soon;
             return (
               <div
                 id={`ai-chat-settings-provider-${provider.id}`}
                 key={provider.id}
+                aria-disabled={soon || undefined}
                 className={cn(
                   "rounded-md border px-3 py-2.5",
-                  selected ? "border-sky-500 bg-zinc-800" : "border-zinc-700 bg-zinc-950 hover:bg-zinc-900/70",
+                  selected ? "border-sky-500 bg-zinc-800" : "border-zinc-700 bg-zinc-950",
+                  soon && "opacity-70",
                   busy && "opacity-50",
                 )}
               >
                 <div id={`ai-chat-settings-provider-${provider.id}-main`} className="flex flex-wrap items-center justify-between gap-3">
                   <label
                     id={`ai-chat-settings-provider-${provider.id}-select`}
-                    className={cn("flex min-w-48 flex-1 cursor-pointer items-start gap-2", busy && "cursor-not-allowed")}
+                    className={cn("flex min-w-48 flex-1 items-start gap-2", soon || busy ? "cursor-not-allowed" : "cursor-pointer")}
                   >
                     <input
                       id={`ai-chat-settings-provider-${provider.id}-input`}
                       type="radio"
                       name="ai-chat-settings-provider"
                       checked={selected}
-                      disabled={busy}
-                      onChange={() => applyChange({ ...value, provider: provider.id })}
+                      disabled={busy || soon}
+                      onChange={() => {
+                        if (soon) return;
+                        applyChange({ ...value, provider: "vercel" });
+                      }}
                       className="mt-0.5 size-4 shrink-0 accent-sky-500"
                     />
                     <span id={`ai-chat-settings-provider-${provider.id}-copy`} className="min-w-0">
                       <span id={`ai-chat-settings-provider-${provider.id}-label`} className="flex flex-wrap items-center gap-2 text-sm text-zinc-100">
                         <span>{provider.label}</span>
+                        {soon ? (
+                          <span id={`ai-chat-settings-provider-${provider.id}-soon`} className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] font-medium tracking-wide text-zinc-400 uppercase">
+                            Coming soon
+                          </span>
+                        ) : null}
                         {isConfigured ? <span id={`ai-chat-settings-provider-${provider.id}-saved`} className="text-xs text-emerald-400">Key saved</span> : null}
                       </span>
                       <span id={`ai-chat-settings-provider-${provider.id}-hint`} className="mt-0.5 block text-xs leading-4 text-zinc-500">
-                        {provider.hint}
+                        {soon ? "Coming soon." : provider.hint}
                       </span>
                     </span>
                   </label>
@@ -293,19 +313,21 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
                       aria-label={`${provider.label} API key`}
                       disabled={rowBusy}
                       value={draft}
-                      placeholder={isConfigured ? "Replace saved key" : "Paste API key"}
+                      placeholder={soon ? "Coming soon" : isConfigured ? "Replace saved key" : "Paste API key"}
                       onKeyDown={(event) => {
+                        if (soon) return;
                         if (event.key === "Enter" && draft.trim()) {
                           event.preventDefault();
                           saveKey(provider.id);
                         }
                       }}
                       onChange={(event) => {
+                        if (soon) return;
                         const next = event.target.value;
                         setDrafts((current) => ({ ...current, [provider.id]: next }));
                         setProviderFeedback(provider.id, undefined);
                       }}
-                      className="w-48 rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-sky-500 focus:outline-none sm:w-56"
+                      className="w-48 rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-sky-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60 sm:w-56"
                     />
                     <button
                       id={`ai-chat-settings-key-${provider.id}-save`}
@@ -345,14 +367,14 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
                     <input
                       id="ai-chat-settings-cloudflare-account-input"
                       value={value.cloudflareAccountId}
-                      disabled={busy}
+                      disabled
                       spellCheck={false}
                       placeholder="Cloudflare account id"
                       onChange={(event) => {
                         setProviderFeedback("cloudflare", undefined);
                         onChange({ ...value, cloudflareAccountId: event.target.value });
                       }}
-                      className="min-w-0 flex-1 rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs text-zinc-100 placeholder:text-zinc-600"
+                      className="min-w-0 flex-1 rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs text-zinc-100 placeholder:text-zinc-600 disabled:cursor-not-allowed disabled:opacity-60"
                     />
                   </label>
                 ) : null}
@@ -363,12 +385,12 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
                     <select
                       id="ai-chat-settings-requesty-region-input"
                       value={value.requestyRegion}
-                      disabled={busy}
+                      disabled
                       onChange={(event) => {
                         setProviderFeedback("requesty", undefined);
                         onChange({ ...value, requestyRegion: event.target.value === "eu" ? "eu" : "global" });
                       }}
-                      className="rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs text-zinc-100"
+                      className="rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs text-zinc-100 disabled:cursor-not-allowed disabled:opacity-60"
                     >
                       <option id="ai-chat-settings-requesty-region-global" value="global">Global</option>
                       <option id="ai-chat-settings-requesty-region-eu" value="eu">EU</option>
@@ -382,13 +404,13 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
                     <input
                       id="ai-chat-settings-litellm-url-input"
                       value={value.litellmBaseUrl}
-                      disabled={busy}
+                      disabled
                       spellCheck={false}
                       onChange={(event) => {
                         setProviderFeedback("litellm", undefined);
                         onChange({ ...value, litellmBaseUrl: event.target.value });
                       }}
-                      className="min-w-0 flex-1 rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1 font-mono text-xs text-zinc-100"
+                      className="min-w-0 flex-1 rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1 font-mono text-xs text-zinc-100 disabled:cursor-not-allowed disabled:opacity-60"
                     />
                   </label>
                 ) : null}
@@ -416,7 +438,7 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
               Models
             </h3>
             <p id="ai-chat-settings-models-hint" className="mt-1 text-xs leading-4 text-zinc-500">
-              Choose which {providerLabel} models appear in the AI Chat picker. Hidden models stay available here.
+              Choose which {providerLabel} models appear in the AI Chat picker. Hidden models stay available here. Prices are USD per million tokens, input / output.
             </p>
           </div>
           <Button
@@ -448,7 +470,7 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
                   spellCheck={false}
                   placeholder="Search models by name or ID…"
                   onChange={(event) => setModelQuery(event.target.value)}
-                  className="h-7 w-full rounded-md border border-zinc-700 bg-zinc-950 pr-7 pl-7 text-xs text-zinc-100 outline-none placeholder:text-zinc-600 focus:border-sky-500"
+                  className="h-7 w-full rounded-md border border-zinc-700 bg-zinc-950 pr-7 pl-8 text-xs text-zinc-100 outline-none placeholder:text-zinc-600 focus:border-sky-500"
                 />
                 {modelQuery ? (
                   <button
@@ -465,6 +487,28 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
               <p id="ai-chat-settings-models-count" className="text-xs text-zinc-500 tabular-nums">
                 {shownCount} of {listedModels.length} shown
               </p>
+              <Button
+                id="ai-chat-settings-models-enable-all"
+                size="xs"
+                variant="ghost"
+                type="button"
+                disabled={busy || listedModels.length === 0 || hidden.size === 0}
+                title="Show every model in the AI Chat picker"
+                onClick={enableAllModels}
+              >
+                Enable all
+              </Button>
+              <Button
+                id="ai-chat-settings-models-disable-all"
+                size="xs"
+                variant="ghost"
+                type="button"
+                disabled={busy || listedModels.length === 0 || shownCount === 0}
+                title="Hide every model from the AI Chat picker"
+                onClick={disableAllModels}
+              >
+                Disable all
+              </Button>
               {visibleRows.length > 0 ? (
                 <Button
                   id="ai-chat-settings-models-toggle-bulk"
@@ -502,6 +546,43 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
                   {pill.label}
                 </button>
               ))}
+              {groupByProvider ? (
+                <>
+                  <button
+                    id="ai-chat-settings-models-expand-all"
+                    type="button"
+                    title="Expand all provider groups"
+                    onClick={() => setCollapsedGroups(new Set())}
+                    className="ml-auto rounded px-2 py-0.5 text-[11px] text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-200"
+                  >
+                    Expand all
+                  </button>
+                  <button
+                    id="ai-chat-settings-models-collapse-all"
+                    type="button"
+                    title="Collapse all provider groups"
+                    onClick={() => setCollapsedGroups(new Set(groupModelsByProvider(visibleRows).map((bucket) => bucket.group.id)))}
+                    className="rounded px-2 py-0.5 text-[11px] text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-200"
+                  >
+                    Collapse all
+                  </button>
+                </>
+              ) : null}
+              <button
+                id="ai-chat-settings-models-group"
+                type="button"
+                aria-pressed={groupByProvider}
+                title={groupByProvider ? "Show a flat model list" : "Group models by provider"}
+                onClick={() => setGroupByProvider((current) => !current)}
+                className={cn(
+                  "inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] transition-colors",
+                  groupByProvider ? "" : "ml-auto",
+                  groupByProvider ? "bg-sky-500/15 font-medium text-sky-300" : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200",
+                )}
+              >
+                <ListTree id="ai-chat-settings-models-group-icon" size={12} />
+                Group by provider
+              </button>
             </div>
 
             <label id="ai-chat-settings-models-default" className="mt-3 flex flex-wrap items-center gap-2">
@@ -510,12 +591,12 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
                 id="ai-chat-settings-models-default-input"
                 value={shownModels.some((model) => model.id === selectedModel) ? selectedModel : (shownModels[0]?.id ?? "")}
                 disabled={busy || shownModels.length === 0}
-                onChange={(event) => applyChange({ ...value, models: { ...value.models, [value.provider]: event.target.value } })}
+                onChange={(event) => applyChange({ ...value, provider: "vercel", models: { ...value.models, vercel: event.target.value } })}
                 className="min-w-48 flex-1 rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs text-zinc-100"
               >
                 {shownModels.length === 0 ? <option id="ai-chat-settings-models-default-empty" value="">No visible models</option> : null}
                 {shownModels.map((model) => (
-                  <option id={`${aiChatModelDomId(value.provider, model.id)}-default-option`} key={model.id} value={model.id}>
+                  <option id={`${aiChatModelDomId("vercel", model.id)}-default-option`} key={model.id} value={model.id}>
                     {model.name || model.id}
                   </option>
                 ))}
@@ -527,8 +608,54 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
             ) : null}
 
             <ul id="ai-chat-settings-models-list" className="mt-3 max-h-[28rem] divide-y divide-zinc-900 overflow-y-auto rounded-md border border-zinc-800">
-              {visibleRows.map((model) => {
-                const rowId = aiChatModelDomId(value.provider, model.id);
+              {(groupByProvider ? groupModelsByProvider(visibleRows) : [{ group: null, models: visibleRows }]).map((bucket) => {
+                const shownInGroup = bucket.group ? bucket.models.filter((model) => !hidden.has(model.id)).length : 0;
+                const allShown = bucket.group !== null && shownInGroup === bucket.models.length && bucket.models.length > 0;
+                const groupDom = bucket.group ? `ai-chat-settings-models-group-${bucket.group.id.replace(/[^a-z0-9]+/gi, "-")}` : "";
+                const collapsed = bucket.group ? collapsedGroups.has(bucket.group.id) : false;
+                return (
+                  <Fragment key={bucket.group?.id ?? "flat"}>
+                    {bucket.group ? (
+                      <li id={groupDom} className="sticky top-0 z-10 flex items-center gap-2 border-b border-zinc-800 bg-zinc-900 px-3 py-1.5">
+                        <ModelGroupToggle
+                          id={`${groupDom}-toggle`}
+                          checked={allShown}
+                          indeterminate={shownInGroup > 0 && !allShown}
+                          disabled={busy}
+                          label={`${allShown ? "Hide" : "Show"} every ${bucket.group.label} model`}
+                          onChange={(shown) => setModelsShownBulk(bucket.models.map((item) => item.id), shown)}
+                        />
+                        <button
+                          id={`${groupDom}-expand`}
+                          type="button"
+                          aria-expanded={!collapsed}
+                          title={collapsed ? `Expand ${bucket.group.label}` : `Collapse ${bucket.group.label}`}
+                          onClick={() =>
+                            setCollapsedGroups((current) => {
+                              const next = new Set(current);
+                              if (bucket.group && next.has(bucket.group.id)) next.delete(bucket.group.id);
+                              else if (bucket.group) next.add(bucket.group.id);
+                              return next;
+                            })
+                          }
+                          className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                        >
+                          <ChevronRight
+                            id={`${groupDom}-expand-icon`}
+                            size={13}
+                            className={cn("shrink-0 text-zinc-500 transition-transform", !collapsed && "rotate-90")}
+                          />
+                          <span id={`${groupDom}-label`} className="min-w-0 flex-1 truncate text-[11px] font-medium text-zinc-200">
+                            {bucket.group.label}
+                          </span>
+                        </button>
+                        <span id={`${groupDom}-count`} className="shrink-0 text-[11px] text-zinc-500 tabular-nums">
+                          {shownInGroup} of {bucket.models.length}
+                        </span>
+                      </li>
+                    ) : null}
+                    {collapsed ? null : bucket.models.map((model) => {
+                const rowId = aiChatModelDomId("vercel", model.id);
                 const shown = !hidden.has(model.id);
                 const isDefault = selectedModel === model.id || (!selectedModel && shownModels[0]?.id === model.id);
                 return (
@@ -552,7 +679,7 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
                       disabled={busy || !shown}
                       title={isDefault ? "Default model" : `Set ${model.name || model.id} as default`}
                       aria-label={`Set ${model.name || model.id} as default`}
-                      onClick={() => applyChange({ ...value, models: { ...value.models, [value.provider]: model.id } })}
+                      onClick={() => applyChange({ ...value, provider: "vercel", models: { ...value.models, vercel: model.id } })}
                       className={cn(
                         "flex size-6 shrink-0 items-center justify-center rounded-md transition-colors",
                         isDefault && shown ? "bg-sky-500/20 text-sky-300" : "text-zinc-600 hover:bg-zinc-800 hover:text-zinc-300",
@@ -571,7 +698,21 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
                       </div>
                       <p id={`${rowId}-id`} className="truncate font-mono text-[11px] text-zinc-500">{model.id}</p>
                     </div>
+                    {typeof model.inputPerMillion === "number" && typeof model.outputPerMillion === "number" ? (
+                      <ModelPrice
+                        id={rowId}
+                        model={{
+                          id: model.id,
+                          name: model.name,
+                          inputPerMillion: model.inputPerMillion,
+                          outputPerMillion: model.outputPerMillion,
+                        }}
+                      />
+                    ) : null}
                   </li>
+                );
+              })}
+                  </Fragment>
                 );
               })}
             </ul>

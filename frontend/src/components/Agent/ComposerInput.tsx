@@ -34,6 +34,7 @@ type Flat =
   | { kind: "break"; node: Node };
 
 const CARETS = new Set(["ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"]);
+const EDITOR_STYLE = { fontSize: "var(--chat-text-size)", lineHeight: "var(--chat-line-height)" } as const;
 
 function visibleLength(raw: string) {
   let count = 0;
@@ -554,7 +555,7 @@ export const ComposerInput = forwardRef<ComposerInputHandle, Props>(function Com
         <span
           id={`${id}-placeholder`}
           className="pointer-events-none absolute inset-0 overflow-hidden px-2.5 py-2 text-zinc-600"
-          style={{ fontSize: "var(--chat-text-size)", lineHeight: "var(--chat-line-height)" }}
+          style={EDITOR_STYLE}
         >
           {placeholder}
         </span>
@@ -656,7 +657,7 @@ export const ComposerInput = forwardRef<ComposerInputHandle, Props>(function Com
         onCopy={(event) => writeClipboard(event, false)}
         onCut={(event) => writeClipboard(event, true)}
         className="block max-h-60 min-h-[58px] w-full overflow-y-auto bg-transparent px-2.5 py-2 break-words whitespace-pre-wrap text-zinc-100 outline-none select-text"
-        style={{ fontSize: "var(--chat-text-size)", lineHeight: "var(--chat-line-height)" }}
+        style={EDITOR_STYLE}
       />
     </div>
   );

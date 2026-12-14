@@ -19,7 +19,7 @@ export type PathPoint = {
   y: number;
 };
 
-type PathDrag = PathHover & PathPoint & { composerId: string | null };
+type PathDrag = PathHover & PathPoint & { composerId: string | null; composerKind: "agent" | "aichat" | null };
 
 type Gesture = {
   pointerId: number;
@@ -144,17 +144,19 @@ function folderInPanel(panel: HTMLElement, el: Element) {
   return row.dataset.explorerFolder === "true" ? path : dirName(path);
 }
 
-function placeAt(x: number, y: number): Pick<PathDrag, "composerId" | "hoverPanelId" | "explorerFolder"> {
-  const empty = { composerId: null, hoverPanelId: null, explorerFolder: null };
+function placeAt(x: number, y: number): Pick<PathDrag, "composerId" | "composerKind" | "hoverPanelId" | "explorerFolder"> {
+  const empty = { composerId: null, composerKind: null, hoverPanelId: null, explorerFolder: null };
   const el = document.elementFromPoint(x, y);
   if (!(el instanceof Element) || !gesture) return empty;
+  const chat = el.closest<HTMLElement>("[data-ai-chat-composer]");
+  if (chat?.id) return { composerId: chat.id, composerKind: "aichat", hoverPanelId: null, explorerFolder: null };
   const composer = el.closest<HTMLElement>("[data-agent-composer]");
-  if (composer?.id) return { composerId: composer.id, hoverPanelId: null, explorerFolder: null };
+  if (composer?.id) return { composerId: composer.id, composerKind: "agent", hoverPanelId: null, explorerFolder: null };
   const panel = el.closest<HTMLElement>("[data-explorer-panel]");
   if (!panel || !sameProject(panel.dataset.explorerProject ?? "", gesture.project)) return empty;
   const hoverPanelId = panel.dataset.explorerPanel;
   if (!hoverPanelId) return empty;
-  return { composerId: null, hoverPanelId, explorerFolder: folderInPanel(panel, el) };
+  return { composerId: null, composerKind: null, hoverPanelId, explorerFolder: folderInPanel(panel, el) };
 }
 
 /** Attaches a project file the same way a mention or an editor tab does. */
@@ -186,6 +188,19 @@ function endGesture(commit: boolean) {
   }, 0);
   if (!commit || !snapshot) return;
   if (snapshot.composerId) {
+    if (snapshot.composerKind === "aichat") {
+      document.getElementById(snapshot.composerId)?.dispatchEvent(
+        new CustomEvent("ce-ade-attach-path", {
+          detail: {
+            path: current.path,
+            relativePath: current.relativePath,
+            folder: current.folder,
+            project: current.project,
+          },
+        }),
+      );
+      return;
+    }
     attachPath(current.path, current.folder);
     return;
   }

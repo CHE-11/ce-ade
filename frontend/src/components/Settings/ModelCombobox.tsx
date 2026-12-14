@@ -1,4 +1,4 @@
-import { Cpu } from "lucide-react";
+import { ChevronDown, Cpu } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { AgentModelQuote } from "../../../../types/git";
@@ -29,11 +29,15 @@ type ModelComboboxProps = {
   className?: string;
   /** When false, a typed id that is not in `models` cannot be chosen. */
   allowCustom?: boolean;
+  /** Label for the empty choice. */
+  emptyLabel?: string;
+  /** Shorter field used in settings cards. */
+  dense?: boolean;
 };
 
 type Anchor = { left: number; width: number; top: number | null; bottom: number | null };
 
-export function ModelCombobox({ id, value, models, loading, disabled, onChange, compact = false, title, className, allowCustom = true }: ModelComboboxProps) {
+export function ModelCombobox({ id, value, models, loading, disabled, onChange, compact = false, title, className, allowCustom = true, emptyLabel, dense = false }: ModelComboboxProps) {
   const listId = useId();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -100,7 +104,7 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
   };
 
   return (
-    <div id={`${id}-field`} className={className ?? (compact ? "min-w-0 max-w-40 shrink-0" : "min-w-0 flex-1")}>
+    <div id={`${id}-control`} className={className ?? (compact ? "min-w-0 max-w-40 shrink-0" : "min-w-0 flex-1")}>
       <button
         id={id}
         ref={buttonRef}
@@ -117,14 +121,17 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
         className={
           compact
             ? "flex h-6 max-w-40 min-w-0 items-center gap-1 rounded px-1.5 text-left text-[11px] text-zinc-400 outline-none hover:bg-zinc-800 disabled:opacity-50"
-            : "flex h-8 w-full items-center gap-2 rounded-md border border-zinc-700 bg-zinc-950 px-2.5 text-left text-sm outline-none focus:border-sky-500 disabled:opacity-50"
+            : dense
+              ? "flex h-7 w-full items-center gap-2 rounded-md border border-zinc-700 bg-zinc-950 px-2 text-left text-xs outline-none focus:border-sky-500 disabled:opacity-50"
+              : "flex h-8 w-full items-center gap-2 rounded-md border border-zinc-700 bg-zinc-950 px-2.5 text-left text-sm outline-none focus:border-sky-500 disabled:opacity-50"
         }
       >
         {compact ? <Cpu id={`${id}-icon`} size={12} className="shrink-0" /> : null}
-        <span id={`${id}-label`} className={cn("min-w-0 truncate", compact ? "" : "flex-1 text-zinc-100")}>
-          {selected ? selected.name : value ? value : loading ? "Loading models…" : compact ? "Default model" : "Default"}
+        <span id={`${id}-value`} className={cn("min-w-0 truncate", compact ? "" : "flex-1 text-zinc-100")}>
+          {selected ? selected.name : value ? value : loading ? "Loading models…" : (emptyLabel ?? (compact ? "Default model" : "Default"))}
         </span>
         {!compact && selected ? <ModelPrice id={id} model={selected} /> : null}
+        {!compact ? <ChevronDown id={`${id}-chevron`} size={13} className="shrink-0 text-zinc-500" /> : null}
       </button>
       {open
         ? createPortal(
@@ -162,7 +169,7 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
                     onClick={() => choose("")}
                     className={cn("flex w-full items-center px-2.5 py-1.5 text-left text-sm", value === "" ? "bg-zinc-800 text-zinc-50" : "text-zinc-300 hover:bg-zinc-800")}
                   >
-                    Default
+                    {emptyLabel ?? "Default"}
                   </button>
                 </li>
                 {matches.map((model, index) => {

@@ -595,6 +595,9 @@ pub struct AiChatSettings {
     /// Provider id to model ids hidden from the AI Chat picker. Missing from an older file, so those files show every model.
     #[serde(default)]
     pub hidden_models: BTreeMap<String, Vec<String>>,
+    /// Reasoning effort. Empty leaves the provider default. Missing from an older file.
+    #[serde(default)]
+    pub thinking: String,
     pub cloudflare_account_id: String,
     /// `global` or `eu`.
     pub requesty_region: String,
@@ -608,6 +611,7 @@ impl Default for AiChatSettings {
             provider: "vercel".to_string(),
             models: BTreeMap::new(),
             hidden_models: BTreeMap::new(),
+            thinking: String::new(),
             cloudflare_account_id: String::new(),
             requesty_region: "global".to_string(),
             litellm_base_url: DEFAULT_LITELLM_BASE.to_string(),
@@ -2989,6 +2993,8 @@ fn default_link_target() -> String {
 /// Unknown or retired values open links in the editor. A missing key uses the same default.
 fn normalize_ai_chat(settings: &mut AiChatSettings) {
     settings.provider = pick(&settings.provider, AI_CHAT_PROVIDERS, "vercel");
+    // Other gateways stay in the file for later, but AI Chat uses Vercel for now.
+    settings.provider = "vercel".to_string();
     settings.requesty_region = pick(&settings.requesty_region, AI_CHAT_REGIONS, "global");
     settings.cloudflare_account_id = settings.cloudflare_account_id.trim().to_string();
     let base = settings.litellm_base_url.trim().trim_end_matches('/').to_string();
@@ -3003,6 +3009,7 @@ fn normalize_ai_chat(settings: &mut AiChatSettings) {
             !model.is_empty()
         }
     });
+    settings.thinking = normalize_ai_chat_thinking(&settings.thinking);
     settings.hidden_models = std::mem::take(&mut settings.hidden_models)
         .into_iter()
         .map(|(provider, ids)| {
@@ -3020,6 +3027,13 @@ fn normalize_ai_chat(settings: &mut AiChatSettings) {
     normalize_ai_chat_alert(&mut settings.alerts.done, "chime", true);
     normalize_ai_chat_alert(&mut settings.alerts.failure, "alert", true);
     normalize_ai_chat_alert(&mut settings.alerts.cancelled, "none", false);
+}
+
+fn normalize_ai_chat_thinking(value: &str) -> String {
+    match value.trim() {
+        "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" => value.trim().to_string(),
+        _ => String::new(),
+    }
 }
 
 fn normalize_ai_chat_alert(rule: &mut AiChatAlertRule, sound: &str, _notify: bool) {
@@ -4133,7 +4147,7 @@ mod tests {
         next.ai_chat.hidden_models.insert("requesty".to_string(), vec![" openai/gpt-4o ".to_string(), "openai/gpt-4o".to_string(), String::new()]);
         write_portable_file(&path, &next).unwrap();
         let again = super::read_portable_file(&path).unwrap().normalize();
-        assert_eq!(again.ai_chat.provider, "requesty");
+        assert_eq!(again.ai_chat.provider, "vercel");
         assert_eq!(again.ai_chat.models.get("requesty").map(String::as_str), Some("openai/gpt-4o-mini"));
         assert_eq!(again.ai_chat.hidden_models.get("requesty").map(Vec::as_slice), Some(["openai/gpt-4o".to_string()].as_slice()));
 

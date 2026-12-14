@@ -23,7 +23,7 @@ const TASKS_TEMPLATE = `# Each task is a name, a shell command, and a color.
 `;
 
 const NO_TASKS: ProjectTask[] = [];
-const TASKS_REFRESH_MS = 1500;
+const TASKS_REFRESH_MS = 10_000;
 const TASKS_WATCH_PATHS = [".ce-ade", ".ce-ade/tasks.yml", ".ce-ade/tasks.yaml", ".ce-ade/mcp.json"] as const;
 const MISSING_STAT: FileStat = { exists: false, folder: false, mtimeMs: 0, size: 0 };
 

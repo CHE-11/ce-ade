@@ -3,7 +3,6 @@ import { AlertCircle, ArrowLeft, Check, Filter, FolderOpen, Loader2, PanelLeft, 
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 
 import { AgentSettings, agentDraftFrom, agentSettingsFromDraft, type AgentSettingsDraft } from "./AgentSettings";
-import { AgentSettingsPanel } from "./AgentSettingsPanel";
 import { AiChatSettings } from "./AiChatSettings";
 import { AppSettings } from "./AppSettings";
 import { AppearanceSettings } from "./AppearanceSettings";
@@ -21,6 +20,7 @@ import { ChangedSettingsProvider, changedSettingIds } from "./setting-changed";
 import {
   SETTINGS_CATEGORIES,
   categoryById,
+  normalizeSettingsTab,
   searchSettingsControls,
   type SettingsControl,
   type SettingsTabId,
@@ -214,9 +214,9 @@ export function SettingsPanel({
   onCheckForUpdates,
   checkingUpdates,
 }: AppSettingsDialogProps) {
-  const [tab, setTab] = useState<SettingsTab>(initialTab);
-  const [activeSectionId, setActiveSectionId] = useState<string>(initialTab);
-  const [expandedIds, setExpandedIds] = useState<ReadonlySet<SettingsTabId>>(() => new Set([initialTab]));
+  const [tab, setTab] = useState<SettingsTab>(() => normalizeSettingsTab(initialTab));
+  const [activeSectionId, setActiveSectionId] = useState<string>(() => normalizeSettingsTab(initialTab));
+  const [expandedIds, setExpandedIds] = useState<ReadonlySet<SettingsTabId>>(() => new Set([normalizeSettingsTab(initialTab)]));
   const [query, setQuery] = useState("");
   const deferredQuery = useDeferredValue(query);
   const [modifiedOnly, setModifiedOnly] = useState(false);
@@ -455,7 +455,7 @@ export function SettingsPanel({
   }, []);
 
   useEffect(() => {
-    setTab(initialTab);
+    setTab(normalizeSettingsTab(initialTab));
     if (ownNavigation.current) {
       ownNavigation.current = false;
       return;
@@ -463,8 +463,11 @@ export function SettingsPanel({
     setQuery("");
     setModifiedOnly(false);
     setSearchReturn(null);
-    setActiveSectionId(initialTab);
-    setExpandedIds((current) => (current.has(initialTab) ? current : new Set([...current, initialTab])));
+    setActiveSectionId(normalizeSettingsTab(initialTab));
+    setExpandedIds((current) => {
+      const nextTab = normalizeSettingsTab(initialTab);
+      return current.has(nextTab) ? current : new Set([...current, nextTab]);
+    });
     if (bodyRef.current) bodyRef.current.scrollTop = 0;
   }, [initialTab]);
 
@@ -700,12 +703,13 @@ export function SettingsPanel({
 
   const showSection = useCallback((section: SettingsTab) => {
     ownNavigation.current = true;
-    setTab(section);
+    setTab(normalizeSettingsTab(section));
     useEditor.getState().openSettings(section);
   }, []);
 
   const openTarget = useCallback(
     (section: SettingsTab, targetId: string, fromSearch = false) => {
+      const nextSection = normalizeSettingsTab(section);
       if (fromSearch) {
         setSearchReturn({ query, modifiedOnly });
         setQuery("");
@@ -714,10 +718,10 @@ export function SettingsPanel({
         setSearchReturn(null);
       }
       setActiveSectionId(targetId);
-      setExpandedIds((current) => (current.has(section) ? current : new Set([...current, section])));
-      const scrollId = targetId === section ? null : targetId;
+      setExpandedIds((current) => (current.has(nextSection) ? current : new Set([...current, nextSection])));
+      const scrollId = targetId === section || targetId === nextSection ? null : targetId;
       scrollTarget.current = scrollId;
-      if (section !== tab) showSection(section);
+      if (nextSection !== tab) showSection(nextSection);
       const body = bodyRef.current;
       if (!body) return;
       if (!scrollId) {
@@ -1574,7 +1578,6 @@ export function SettingsPanel({
     if (codeRunnerDirty) set.add("runner");
     if (agentDirty) {
       set.add("agents");
-      set.add("agent-providers");
     }
     if (mcpDirty) set.add("mcp");
     if (savedBaseline && gitAvailable && tabHasChanges("git", savedBaseline, liveDraft)) set.add("git");
@@ -1678,15 +1681,10 @@ export function SettingsPanel({
         keywords: server.command.join(" "),
       })),
       "agent-settings-providers": agentDraft.customAgents.map((agent) => ({
-        id: `agent-settings-custom-${agent.key}`,
-        label: agent.label.trim() || agent.name.trim() || "Custom agent",
-        keywords: `${agent.name} ${agent.command}`,
-        group: "custom",
-      })),
-      "agent-providers-custom": agentDraft.customAgents.map((agent) => ({
         id: `agent-providers-custom-${agent.key}`,
         label: agent.label.trim() || agent.name.trim() || "Custom agent",
         keywords: `${agent.name} ${agent.command}`,
+        group: "custom",
       })),
       "agent-settings-security": agentDraft.alwaysAsk
         .filter((token) => !builtinAsk.has(token))
@@ -2019,22 +2017,7 @@ export function SettingsPanel({
                     <AiChatSettings busy={busy} value={aiChatSettings} error={aiChatError} onChange={updateAiChatSettings} />
                   ) : null}
 
-                  {tab === "agent-providers" ? (
-                    <AgentSettingsPanel
-                      busy={busy}
-                      value={agentDraft}
-                      error={agentError}
-                      onChange={(patch) => {
-                        setAgentDraft((current) => ({ ...current, ...patch }));
-                        setAgentError(null);
-                        scheduleAutosave();
-                      }}
-                      onSubmit={flushSave}
-                      onOpenAgentSecurity={() => openTarget("agents", "agent-settings-security")}
-                    />
-                  ) : null}
-
-                  {tab === "agents" ? (
+                  {tab === "agents" || tab === "agent-providers" ? (
                     <AgentSettings
                       busy={busy}
                       value={agentDraft}
@@ -2045,7 +2028,6 @@ export function SettingsPanel({
                         scheduleAutosave();
                       }}
                       onSubmit={flushSave}
-                      onOpenProvidersPanel={() => openTarget("agent-providers", "agent-providers")}
                     />
                   ) : null}
 

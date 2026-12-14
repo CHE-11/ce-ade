@@ -526,7 +526,13 @@ function restoreUncached(saved: Saved | null) {
       const section = kind === "settings" ? (rawItem as { section?: string }).section : undefined;
       if (section === "shortcuts") continue;
       const item =
-        section === "ai" ? { ...(rawItem as object), section: "git" } : section === "ignore" ? { ...(rawItem as object), section: "app" } : rawItem;
+        section === "ai"
+          ? { ...(rawItem as object), section: "git" }
+          : section === "ignore"
+            ? { ...(rawItem as object), section: "app" }
+            : section === "agent-providers"
+              ? { ...(rawItem as object), section: "agents" }
+              : rawItem;
       if (!isSavedTab(item)) continue;
       let draft = item.kind === "docs" ? { ...item, section: "home" as const } : item;
       if (draft.kind === "browser") {
@@ -924,7 +930,7 @@ export const useEditor = create<EditorStore>((set, get) => {
     openGraph: (repo) => open({ kind: "graph", repo }),
     openPrs: (repo, focus) => open({ kind: "prs", repo, focus, nonce: 0 }),
     openStash: (repo, stashId, label, path) => open({ kind: "stash", repo, stashId, label, path }),
-    openSettings: (section) => open({ kind: "settings", section }),
+    openSettings: (section) => open({ kind: "settings", section: section === "agent-providers" ? "agents" : section }),
     openDocs: (section) => open({ kind: "docs", section }),
     openShortcuts: () => open({ kind: "shortcuts" }),
     toggleShortcuts: () => {

@@ -433,7 +433,7 @@ function McpDiscover({
           spellCheck={false}
           placeholder="Filter found servers"
           onChange={(event) => setQuery(event.target.value)}
-          className={cn(inputClass, "pl-7")}
+          className={cn(inputClass, "pl-8")}
         />
       </div>
       {scanned && found.length === 0 ? (

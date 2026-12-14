@@ -134,6 +134,10 @@ function placeAt(x: number, y: number, tabId: string): Pick<TabDrag, "groupId" |
   const el = document.elementFromPoint(x, y);
   if (!(el instanceof Element)) return empty;
   const tab = useEditor.getState().tabs[tabId];
+  const chat = el.closest<HTMLElement>("[data-ai-chat-composer]");
+  if (chat?.id && tab?.kind === "file") {
+    return { groupId: null, zone: null, tabGroupId: null, dropIndex: null, composerId: chat.id };
+  }
   const composer = el.closest<HTMLElement>("[data-agent-composer]");
   if (composer?.id && tab?.kind === "file") {
     return { groupId: null, zone: null, tabGroupId: null, dropIndex: null, composerId: composer.id };
@@ -172,7 +176,14 @@ function applyTabDrop(current: TabDrag) {
   const editor = useEditor.getState();
   if (current.composerId) {
     const tab = editor.tabs[current.tabId];
-    if (tab?.kind === "file") attachFileTab(tab.path);
+    if (tab?.kind === "file") {
+      const node = document.getElementById(current.composerId);
+      if (node?.hasAttribute("data-ai-chat-composer")) {
+        node.dispatchEvent(new CustomEvent("ce-ade-attach-path", { detail: { path: tab.path, relativePath: tab.path, folder: false, project: "" } }));
+      } else {
+        attachFileTab(tab.path);
+      }
+    }
     return;
   }
   if (current.tabGroupId !== null && current.dropIndex !== null) {

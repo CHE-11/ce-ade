@@ -351,51 +351,53 @@ function TerminalTabRow({
         <span id={domId("terminal-tab-title", terminal.key)} className={cn("min-w-0 flex-1 truncate select-none", terminal.exited && "text-zinc-600 line-through", failed && "text-red-400/70")}>
           {terminalLabel(terminal)}
         </span>
-        {terminal.task ? (
+        <div id={domId("terminal-tab-actions", terminal.key)} className="flex shrink-0 items-center">
+          {terminal.task ? (
+            <button
+              id={domId("terminal-tab-rerun", terminal.key)}
+              type="button"
+              title={`Rerun ${terminal.task}`}
+              aria-label={`Rerun ${terminal.task}`}
+              onClick={(event) => {
+                event.stopPropagation();
+                void useTasks
+                  .getState()
+                  .rerun(project, terminal.task)
+                  .catch((caught: unknown) => onError(messageOf(caught)));
+              }}
+              className="shrink-0 rounded px-px py-0.5 text-zinc-500 hover:bg-zinc-700 hover:text-zinc-100"
+            >
+              <RotateCcw id={domId("terminal-tab-rerun-icon", terminal.key)} size={11} />
+            </button>
+          ) : null}
+          {grouped ? (
+            <button
+              id={domId("terminal-tab-unsplit", terminal.key)}
+              type="button"
+              title="Move to its own terminal"
+              aria-label="Unsplit terminal"
+              onClick={(event) => {
+                event.stopPropagation();
+                useTerminals.getState().unsplit(terminal.key);
+              }}
+              className="hidden rounded px-px py-0.5 text-zinc-500 group-hover:block hover:bg-zinc-700 hover:text-zinc-100"
+            >
+              <SquareSplitHorizontal id={domId("terminal-tab-unsplit-icon", terminal.key)} size={11} />
+            </button>
+          ) : null}
           <button
-            id={domId("terminal-tab-rerun", terminal.key)}
+            id={domId("terminal-tab-close", terminal.key)}
             type="button"
-            title={`Rerun ${terminal.task}`}
-            aria-label={`Rerun ${terminal.task}`}
+            aria-label="Kill terminal"
             onClick={(event) => {
               event.stopPropagation();
-              void useTasks
-                .getState()
-                .rerun(project, terminal.task)
-                .catch((caught: unknown) => onError(messageOf(caught)));
+              useTerminals.getState().remove(terminal.key);
             }}
-            className="shrink-0 rounded p-0.5 text-zinc-500 hover:bg-zinc-700 hover:text-zinc-100"
+            className="shrink-0 rounded px-px py-0.5 text-zinc-500 hover:bg-zinc-700 hover:text-zinc-100"
           >
-            <RotateCcw id={domId("terminal-tab-rerun-icon", terminal.key)} size={11} />
+            <Trash2 id={domId("terminal-tab-close-icon", terminal.key)} size={11} />
           </button>
-        ) : null}
-        {grouped ? (
-          <button
-            id={domId("terminal-tab-unsplit", terminal.key)}
-            type="button"
-            title="Move to its own terminal"
-            aria-label="Unsplit terminal"
-            onClick={(event) => {
-              event.stopPropagation();
-              useTerminals.getState().unsplit(terminal.key);
-            }}
-            className="hidden rounded p-0.5 text-zinc-500 group-hover:block hover:bg-zinc-700 hover:text-zinc-100"
-          >
-            <SquareSplitHorizontal id={domId("terminal-tab-unsplit-icon", terminal.key)} size={11} />
-          </button>
-        ) : null}
-        <button
-          id={domId("terminal-tab-close", terminal.key)}
-          type="button"
-          aria-label="Kill terminal"
-          onClick={(event) => {
-            event.stopPropagation();
-            useTerminals.getState().remove(terminal.key);
-          }}
-          className="shrink-0 rounded p-0.5 text-zinc-500 hover:bg-zinc-700 hover:text-zinc-100"
-        >
-          <Trash2 id={domId("terminal-tab-close-icon", terminal.key)} size={11} />
-        </button>
+        </div>
       </div>
     </li>
   );

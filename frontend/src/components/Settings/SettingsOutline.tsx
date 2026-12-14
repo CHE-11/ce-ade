@@ -3,7 +3,6 @@ import {
   Bot,
   ChevronRight,
   Code2,
-  Cpu,
   GitBranch,
   Globe,
   Keyboard,
@@ -37,7 +36,6 @@ export function SettingsCategoryIcon({ id, size = 14, className }: { id: Setting
     case "git":
       return <GitBranch size={size} className={className} />;
     case "agent-providers":
-      return <Cpu size={size} className={className} />;
     case "agents":
       return <Bot size={size} className={className} />;
     case "chat":
@@ -96,7 +94,10 @@ export const SettingsOutline = memo(function SettingsOutline({
           <PanelLeftOpen id="settings-outline-expand-icon" size={14} />
         </button>
 
-        <div className="settings-editor-body flex min-h-0 w-full flex-1 flex-col items-center gap-1 overflow-y-auto px-1">
+        <div
+          id="settings-outline-rail"
+          className="settings-editor-body settings-outline-rail flex min-h-0 w-full flex-1 flex-col items-center gap-1 overflow-y-auto px-1"
+        >
           {SETTINGS_CATEGORIES.map((category) => {
             const selected = activeTab === category.id;
             const hasDot = dirty.has(category.id) || (changedCounts[category.id] ?? 0) > 0;

@@ -299,6 +299,11 @@ async fn agent_cli_auth(agent: String) -> Result<agent_cli::AgentCliAuth, String
 }
 
 #[tauri::command]
+async fn update_agent_cli(agent: String) -> Result<agent_cli::AgentCliStatus, String> {
+    agent_cli::update_agent_cli(agent).await
+}
+
+#[tauri::command]
 async fn open_acpx_config() -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(agents::open_acpx_config)
         .await
@@ -335,11 +340,37 @@ async fn ai_chat_models(app: tauri::AppHandle, provider: Option<String>) -> Resu
 }
 
 #[tauri::command]
+fn ai_chat_gateway_key() -> Result<String, String> {
+    ai_chat::gateway_key()
+}
+
+#[tauri::command]
+async fn ai_chat_gateway_start(
+    app: tauri::AppHandle,
+    request: ai_chat::GatewayFetchRequest,
+) -> Result<ai_chat::GatewayFetchStart, String> {
+    ai_chat::gateway_start(app, request).await
+}
+
+#[tauri::command]
+fn ai_chat_gateway_abort(id: String) -> Result<(), String> {
+    ai_chat::gateway_abort(&id);
+    Ok(())
+}
+
+#[tauri::command]
 async fn ai_chat_send(
     app: tauri::AppHandle,
     request: ai_chat::AiChatSend,
-) -> Result<ai_chat::AiChatTurn, String> {
+) -> Result<ai_chat::AiChatPrepared, String> {
     ai_chat::send(app, request).await
+}
+
+#[tauri::command]
+async fn ai_chat_complete(app: tauri::AppHandle, request: ai_chat::AiChatComplete) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || ai_chat::complete(&app, request))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -2117,7 +2148,11 @@ pub fn run() {
             save_ai_chat_key,
             clear_ai_chat_key,
             ai_chat_models,
+            ai_chat_gateway_key,
+            ai_chat_gateway_start,
+            ai_chat_gateway_abort,
             ai_chat_send,
+            ai_chat_complete,
             ai_chat_cancel,
             ai_chat_list,
             ai_chat_load,
@@ -2132,6 +2167,7 @@ pub fn run() {
             probe_agent_models,
             agent_cli_versions,
             agent_cli_auth,
+            update_agent_cli,
             discover_repos,
             repo_statuses,
             repo_diff,

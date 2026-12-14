@@ -48,6 +48,7 @@ export const DEFAULT_AI_CHAT_SETTINGS: AiChatSettings = {
   provider: "vercel",
   models: {},
   hiddenModels: {},
+  thinking: "",
   cloudflareAccountId: "",
   requestyRegion: "global",
   litellmBaseUrl: "http://127.0.0.1:4000/v1",
@@ -60,6 +61,7 @@ export const DEFAULT_AI_CHAT_SETTINGS: AiChatSettings = {
 };
 
 const AI_CHAT_PROVIDERS = new Set(["vercel", "openrouter", "cloudflare", "requesty", "litellm"]);
+const AI_CHAT_THINKING = new Set(["none", "minimal", "low", "medium", "high", "xhigh", "max"]);
 const AI_CHAT_SOUNDS = new Set(["none", "chime", "bell", "pop", "ding", "soft", "knock", "alert"]);
 
 function normalizeHiddenModels(value: unknown): Record<string, string[]> {
@@ -81,7 +83,7 @@ function normalizeHiddenModels(value: unknown): Record<string, string[]> {
 }
 
 export function normalizeAiChatSettings(value: Partial<AiChatSettings> | null | undefined): AiChatSettings {
-  const provider = value?.provider && AI_CHAT_PROVIDERS.has(value.provider) ? value.provider : "vercel";
+  const provider = "vercel" as const;
   const sound = (rule: { sound?: string; notify?: boolean } | undefined, fallback: AiChatSettings["alerts"]["done"]) => ({
     sound: rule?.sound && AI_CHAT_SOUNDS.has(rule.sound) ? (rule.sound as AiChatSettings["alerts"]["done"]["sound"]) : fallback.sound,
     notify: typeof rule?.notify === "boolean" ? rule.notify : fallback.notify,
@@ -90,6 +92,7 @@ export function normalizeAiChatSettings(value: Partial<AiChatSettings> | null | 
     provider,
     models: value?.models && typeof value.models === "object" ? { ...value.models } : {},
     hiddenModels: normalizeHiddenModels(value?.hiddenModels),
+    thinking: value?.thinking && AI_CHAT_THINKING.has(value.thinking) ? value.thinking : "",
     cloudflareAccountId: value?.cloudflareAccountId?.trim() ?? "",
     requestyRegion: value?.requestyRegion === "eu" ? "eu" : "global",
     litellmBaseUrl: value?.litellmBaseUrl?.trim() || DEFAULT_AI_CHAT_SETTINGS.litellmBaseUrl,

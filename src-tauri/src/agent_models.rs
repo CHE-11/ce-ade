@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -38,6 +39,13 @@ pub struct AgentModelGroup {
 struct Cache {
     at: Instant,
     groups: Vec<AgentModelGroup>,
+    prices: PriceIndex,
+}
+
+#[derive(Clone, Default)]
+struct PriceIndex {
+    by_provider: HashMap<(String, String), (f64, f64)>,
+    unique: HashMap<String, (f64, f64)>,
 }
 
 static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
@@ -67,14 +75,31 @@ pub async fn list_agent_models(refresh: bool) -> Result<Vec<AgentModelGroup>, St
     if !status.is_success() {
         return Err(format!("The model catalog returned {status}."));
     }
-    let groups = models_from_catalog(&text)?;
+    let catalog: Value = serde_json::from_str(&text)
+        .map_err(|error| format!("The model catalog was not JSON: {error}"))?;
+    let groups = groups_from_catalog(&catalog);
+    let prices = prices_from_catalog(&catalog);
     if let Ok(mut cache) = CACHE.lock() {
         *cache = Some(Cache {
             at: Instant::now(),
             groups: groups.clone(),
+            prices,
         });
     }
     Ok(groups)
+}
+
+/// USD per million tokens for an AI Chat model, from the models.dev catalog.
+/// Prefers the gateway's own catalog entry, then the upstream provider in the model id.
+pub async fn warm_chat_prices() {
+    if fresh_cache().is_none() {
+        let _ = list_agent_models(false).await;
+    }
+}
+
+pub fn cached_chat_price(provider: &str, model_id: &str) -> Option<(f64, f64)> {
+    let cache = CACHE.lock().ok()?;
+    lookup_price(&cache.as_ref()?.prices, provider, model_id)
 }
 
 fn fresh_cache() -> Option<Vec<AgentModelGroup>> {
@@ -87,16 +112,141 @@ fn fresh_cache() -> Option<Vec<AgentModelGroup>> {
     }
 }
 
+#[cfg(test)]
 fn models_from_catalog(text: &str) -> Result<Vec<AgentModelGroup>, String> {
     let catalog: Value = serde_json::from_str(text)
         .map_err(|error| format!("The model catalog was not JSON: {error}"))?;
-    Ok(PROVIDERS
+    Ok(groups_from_catalog(&catalog))
+}
+
+fn groups_from_catalog(catalog: &Value) -> Vec<AgentModelGroup> {
+    PROVIDERS
         .iter()
         .map(|(agent, provider)| AgentModelGroup {
             agent: (*agent).to_string(),
-            models: provider_models(&catalog, provider),
+            models: provider_models(catalog, provider),
         })
-        .collect())
+        .collect()
+}
+
+fn prices_from_catalog(catalog: &Value) -> PriceIndex {
+    let mut index = PriceIndex::default();
+    let mut ambiguous = HashSet::new();
+    let Some(providers) = catalog.as_object() else {
+        return index;
+    };
+    for (provider, entry) in providers {
+        let Some(models) = entry.get("models").and_then(Value::as_object) else {
+            continue;
+        };
+        let provider_key = provider.to_ascii_lowercase();
+        for (key, model) in models {
+            let Some(input) = model.pointer("/cost/input").and_then(Value::as_f64) else {
+                continue;
+            };
+            let Some(output) = model.pointer("/cost/output").and_then(Value::as_f64) else {
+                continue;
+            };
+            if !input.is_finite() || !output.is_finite() || input < 0.0 || output < 0.0 {
+                continue;
+            }
+            let id = model
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or(key)
+                .trim();
+            if id.is_empty() {
+                continue;
+            }
+            let price = (input, output);
+            index
+                .by_provider
+                .insert((provider_key.clone(), id.to_ascii_lowercase()), price);
+            index
+                .by_provider
+                .insert((provider_key.clone(), key.to_ascii_lowercase()), price);
+            remember_unique(&mut index, &mut ambiguous, id, price);
+            remember_unique(&mut index, &mut ambiguous, key, price);
+            if let Some((_, rest)) = id.split_once('/') {
+                remember_unique(&mut index, &mut ambiguous, rest, price);
+            }
+        }
+    }
+    index
+}
+
+fn remember_unique(
+    index: &mut PriceIndex,
+    ambiguous: &mut HashSet<String>,
+    id: &str,
+    price: (f64, f64),
+) {
+    let key = id.trim().to_ascii_lowercase();
+    if key.is_empty() || ambiguous.contains(&key) {
+        return;
+    }
+    match index.unique.get(&key) {
+        Some(existing) if existing.0 != price.0 || existing.1 != price.1 => {
+            index.unique.remove(&key);
+            ambiguous.insert(key);
+        }
+        Some(_) => {}
+        None => {
+            index.unique.insert(key, price);
+        }
+    }
+}
+
+fn lookup_price(prices: &PriceIndex, provider: &str, model_id: &str) -> Option<(f64, f64)> {
+    let id = model_id.trim().to_ascii_lowercase();
+    if id.is_empty() {
+        return None;
+    }
+    let catalog_provider = match provider {
+        "cloudflare" => "cloudflare-ai-gateway",
+        "litellm" => "",
+        other => other,
+    };
+    if !catalog_provider.is_empty() {
+        if let Some(price) = prices
+            .by_provider
+            .get(&(catalog_provider.to_string(), id.clone()))
+        {
+            return Some(*price);
+        }
+    }
+    if let Some((upstream, rest)) = id.split_once('/') {
+        let upstream = catalog_alias(upstream);
+        if let Some(price) = prices
+            .by_provider
+            .get(&(upstream.to_string(), rest.to_string()))
+        {
+            return Some(*price);
+        }
+        if let Some(price) = prices
+            .by_provider
+            .get(&(upstream.to_string(), id.clone()))
+        {
+            return Some(*price);
+        }
+    }
+    if let Some(price) = prices.unique.get(&id) {
+        return Some(*price);
+    }
+    id.split_once('/')
+        .and_then(|(_, rest)| prices.unique.get(rest).copied())
+}
+
+fn catalog_alias(provider: &str) -> &str {
+    match provider {
+        "x-ai" | "xai" => "xai",
+        "mistralai" => "mistral",
+        "meta-llama" | "meta" => "meta",
+        "google-ai" | "gemini" => "google",
+        "moonshot" => "moonshotai",
+        "z-ai" | "zhipu" => "zai",
+        other => other,
+    }
 }
 
 fn provider_models(catalog: &Value, provider: &str) -> Vec<AgentModelQuote> {
@@ -188,7 +338,7 @@ fn is_chat_model(id: &str, model: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::models_from_catalog;
+    use super::{lookup_price, models_from_catalog, prices_from_catalog};
 
     #[test]
     fn catalog_keeps_priced_text_models_and_skips_the_rest() {
@@ -215,5 +365,37 @@ mod tests {
                 .iter()
                 .any(|group| group.agent == "gemini" && group.models.is_empty())
         );
+    }
+
+    #[test]
+    fn catalog_prices_match_gateway_and_upstream_ids() {
+        let catalog: serde_json::Value = serde_json::from_str(
+            r#"{
+                "vercel":{"models":{
+                    "openai/gpt-4o":{"id":"openai/gpt-4o","cost":{"input":2.5,"output":10}}
+                }},
+                "openai":{"models":{
+                    "gpt-4o-mini":{"id":"gpt-4o-mini","cost":{"input":0.15,"output":0.6}}
+                }},
+                "anthropic":{"models":{
+                    "shared":{"id":"shared","cost":{"input":1,"output":2}}
+                }},
+                "google":{"models":{
+                    "shared":{"id":"shared","cost":{"input":3,"output":4}}
+                }}
+            }"#,
+        )
+        .unwrap();
+        let prices = prices_from_catalog(&catalog);
+        assert_eq!(
+            lookup_price(&prices, "vercel", "openai/gpt-4o"),
+            Some((2.5, 10.0))
+        );
+        assert_eq!(
+            lookup_price(&prices, "litellm", "openai/gpt-4o-mini"),
+            Some((0.15, 0.6))
+        );
+        assert_eq!(lookup_price(&prices, "vercel", "shared"), None);
+        assert_eq!(lookup_price(&prices, "vercel", "missing"), None);
     }
 }

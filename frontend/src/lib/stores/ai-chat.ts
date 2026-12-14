@@ -1,13 +1,14 @@
 import { create } from "zustand";
-import type { AiChatAttachment, AiChatConversation, AiChatEvent, AiChatModel, AiChatSettings, AiChatStatus, AiChatSummary } from "../../../../types/git";
+import type { AiChatAttachment, AiChatConversation, AiChatEvent, AiChatModel, AiChatPrepared, AiChatStatus, AiChatSummary } from "../../../../types/git";
 import { alertSuppressed, playAgentSound, sendAgentNotification } from "../agent-alerts";
+import { gatewayErrorText, isAbort, listGatewayModels, streamGatewayReply } from "../ai-chat-gateway";
 import {
   aiChatCancel,
+  aiChatComplete,
   aiChatDelete,
   aiChatList,
   aiChatLoad,
   aiChatMarkRead,
-  aiChatModels,
   aiChatRename,
   aiChatSend,
   aiChatStatus,
@@ -15,32 +16,36 @@ import {
   listenAiChatChanged,
   listenAiChatEvents,
 } from "../chat-client";
+import { attachmentsForChatSend } from "../ai-chat-mentions";
 import { chosenAiChatModel, hiddenAiChatModels } from "../ai-chat-models";
 import { readState, writeState } from "../workspace-state";
 import { useLayout, toolIsShowing } from "./layout";
 import { useSettings } from "./settings";
 import { isOnline, subscribeOnline } from "../use-online";
 
-export function isLocalAiChat(settings: Pick<AiChatSettings, "provider" | "litellmBaseUrl">): boolean {
-  if (settings.provider !== "litellm") return false;
-  try {
-    const url = new URL(settings.litellmBaseUrl);
-    return url.hostname === "127.0.0.1" || url.hostname === "localhost" || url.hostname === "::1" || url.hostname === "[::1]";
-  } catch {
-    return false;
-  }
-}
+export type AiChatPhase = "idle" | "preparing" | "waiting" | "thinking" | "streaming" | "stopping";
 
 type AiChatStore = {
   project: string;
   status: AiChatStatus | null;
   models: AiChatModel[];
+  modelsLoading: boolean;
   history: AiChatSummary[];
+  historyLoading: boolean;
+  openingId: string | null;
   conversation: AiChatConversation | null;
   draft: string;
+  /** Bumps when the draft is replaced from outside the composer, such as a new chat. */
+  draftNonce: number;
+  /** Draft text that the in-flight send is submitting. The composer clears only if it still shows this. */
+  sendingDraft: string | null;
   attachments: AiChatAttachment[];
   streaming: string;
+  reasoning: string;
+  phase: AiChatPhase;
+  startedAt: number | null;
   turnId: string | null;
+  turnConversationId: string | null;
   error: string | null;
   historyOpen: boolean;
   visible: boolean;
@@ -51,15 +56,41 @@ type AiChatStore = {
   setHistoryOpen: (open: boolean) => void;
   addAttachment: (attachment: AiChatAttachment) => void;
   removeAttachment: (path: string, selection: string | null) => void;
+  clearError: () => void;
   refresh: () => Promise<void>;
+  reloadModels: () => Promise<void>;
   openConversation: (id: string) => Promise<void>;
   newConversation: () => void;
   send: () => Promise<void>;
+  sendText: (text: string) => Promise<void>;
+  retryLast: () => Promise<void>;
   stop: () => Promise<void>;
   rename: (id: string, title: string) => Promise<void>;
   remove: (id: string) => Promise<void>;
   chooseModel: (model: string) => void;
+  chooseThinking: (thinking: string) => void;
 };
+
+const HISTORY_OPEN_KEY = "ce-ade.ai-chat-history-open";
+
+function readHistoryOpen() {
+  try {
+    const raw = localStorage.getItem(HISTORY_OPEN_KEY);
+    if (raw === "0") return false;
+    if (raw === "1") return true;
+  } catch {
+    // Private mode or a blocked storage API leaves history open.
+  }
+  return true;
+}
+
+function storeHistoryOpen(open: boolean) {
+  try {
+    localStorage.setItem(HISTORY_OPEN_KEY, open ? "1" : "0");
+  } catch {
+    // Ignore quota and private-mode failures; the toggle still applies for this session.
+  }
+}
 
 function stateKey(project: string) {
   return `ai-chat:${project || "none"}`;
@@ -87,6 +118,98 @@ async function alertTurn(kind: "done" | "failure" | "cancelled", title: string, 
 }
 
 let started = false;
+let activeAbort: AbortController | null = null;
+let pendingText = "";
+let pendingReason = "";
+let streamFrame = 0;
+let revealMounts = 0;
+let revealMounted = false;
+let revealCaughtUp = true;
+let revealShown = 0;
+let revealWait: (() => void) | null = null;
+
+export function setStreamRevealMounted(mounted: boolean) {
+  revealMounts = Math.max(0, revealMounts + (mounted ? 1 : -1));
+  revealMounted = revealMounts > 0;
+  if (revealMounts === 0) {
+    revealCaughtUp = true;
+    if (revealWait) {
+      const done = revealWait;
+      revealWait = null;
+      done();
+    }
+  }
+}
+
+export function reportStreamReveal(caughtUp: boolean, shown = 0) {
+  revealShown = shown;
+  revealCaughtUp = caughtUp && shown >= useAiChat.getState().streaming.length;
+  if (revealCaughtUp && revealWait) {
+    const done = revealWait;
+    revealWait = null;
+    done();
+  }
+}
+
+function flushStream() {
+  streamFrame = 0;
+  const text = pendingText;
+  const reason = pendingReason;
+  pendingText = "";
+  pendingReason = "";
+  if (!text && !reason) return;
+  const state = useAiChat.getState();
+  if (state.phase === "idle" && !state.turnId) return;
+  useAiChat.setState({
+    streaming: state.streaming + text,
+    reasoning: state.reasoning + reason,
+    phase: state.phase === "stopping" ? "stopping" : text || state.streaming ? "streaming" : "thinking",
+  });
+}
+
+function queueStream(kind: "text" | "reason", delta: string) {
+  if (kind === "text") pendingText += delta;
+  else pendingReason += delta;
+  if (!streamFrame) streamFrame = window.requestAnimationFrame(flushStream);
+}
+
+function flushStreamNow() {
+  if (streamFrame) {
+    window.cancelAnimationFrame(streamFrame);
+    flushStream();
+  } else if (pendingText || pendingReason) {
+    flushStream();
+  }
+}
+
+function waitForReveal() {
+  flushStreamNow();
+  const target = useAiChat.getState().streaming.length;
+  if (!revealMounted || target === 0 || (revealCaughtUp && revealShown >= target)) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const timer = window.setTimeout(() => {
+      revealWait = null;
+      resolve();
+    }, 6000);
+    revealWait = () => {
+      window.clearTimeout(timer);
+      resolve();
+    };
+  });
+}
+
+function clearStreamQueue() {
+  if (streamFrame) window.cancelAnimationFrame(streamFrame);
+  streamFrame = 0;
+  pendingText = "";
+  pendingReason = "";
+  revealCaughtUp = true;
+  if (revealWait) {
+    const done = revealWait;
+    revealWait = null;
+    done();
+  }
+}
 
 export function startAiChatPump() {
   if (started) return () => undefined;
@@ -145,12 +268,19 @@ function applyEvent(event: AiChatEvent) {
     window.cancelAnimationFrame(deltaFrame);
     flushDelta();
   }
+  flushStreamNow();
+  clearStreamQueue();
   const title = state.conversation?.title ?? "AI Chat";
   const watching = state.visible && aiChatIsShowing();
-  useAiChat.setState({ streaming: "", turnId: null });
-  void state.openConversation(event.conversationId).then(() => {
-    if (watching) void aiChatMarkRead(event.conversationId).then(() => useAiChat.getState().refresh());
-  });
+  const viewing = state.conversation?.id === event.conversationId;
+  useAiChat.setState({ streaming: "", reasoning: "", turnId: null, turnConversationId: null, phase: "idle", startedAt: null });
+  if (viewing) {
+    void state.openConversation(event.conversationId).then(() => {
+      if (watching) void aiChatMarkRead(event.conversationId).then(() => useAiChat.getState().refresh());
+    });
+  } else {
+    void state.refresh();
+  }
   if (event.kind === "done") void alertTurn("done", title, event.text, watching);
   else if (event.kind === "cancelled") void alertTurn("cancelled", title, event.message ?? "", watching);
   else void alertTurn("failure", title, event.message ?? "The reply failed.", watching);
@@ -171,20 +301,35 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
   project: "",
   status: null,
   models: [],
+  modelsLoading: false,
   history: [],
+  historyLoading: false,
+  openingId: null,
   conversation: null,
   draft: "",
+  draftNonce: 0,
+  sendingDraft: null,
   attachments: [],
   streaming: "",
+  reasoning: "",
+  phase: "idle",
+  startedAt: null,
   turnId: null,
+  turnConversationId: null,
   error: null,
-  historyOpen: true,
+  historyOpen: readHistoryOpen(),
   visible: false,
   visibleIds: {},
   setProject: (project) => {
     const next = project?.trim() ?? "";
     if (get().project === next) return;
-    set({ project: next, conversation: null, draft: "", attachments: [], streaming: "", error: null });
+    if (get().phase !== "idle" || get().turnId) {
+      activeAbort?.abort();
+      const turnId = get().turnId;
+      if (turnId) void aiChatCancel(turnId).catch(() => undefined);
+    }
+    clearStreamQueue();
+    set({ project: next, conversation: null, draft: "", draftNonce: get().draftNonce + 1, attachments: [], streaming: "", reasoning: "", phase: "idle", startedAt: null, turnId: null, turnConversationId: null, error: null });
     void get().refresh();
   },
   setVisible: (panelId, shown) => {
@@ -197,7 +342,10 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
     }
   },
   setDraft: (draft) => set({ draft }),
-  setHistoryOpen: (historyOpen) => set({ historyOpen }),
+  setHistoryOpen: (historyOpen) => {
+    storeHistoryOpen(historyOpen);
+    set({ historyOpen });
+  },
   addAttachment: (attachment) => {
     const attachments = get().attachments;
     if (attachments.some((item) => item.path === attachment.path && item.selection === attachment.selection)) return;
@@ -206,75 +354,211 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
   removeAttachment: (path, selection) => {
     set({ attachments: get().attachments.filter((item) => item.path !== path || item.selection !== selection) });
   },
+  clearError: () => set({ error: null }),
   refresh: async () => {
     const project = get().project;
+    set({ historyLoading: get().history.length === 0 });
     try {
       const [status, history] = await Promise.all([aiChatStatus(), aiChatList(project)]);
-      set({ status, history, error: null });
-      if (status.configured && (isOnline() || isLocalAiChat(useSettings.getState().aiChat))) {
-        const models = await aiChatModels().catch(() => [] as AiChatModel[]);
-        set({ models });
+      set({ status, history, historyLoading: false });
+      const vercelReady = status.keys.find((item) => item.provider === "vercel")?.configured === true;
+      if (vercelReady && isOnline()) {
+        set({ modelsLoading: get().models.length === 0 });
+        try {
+          const models = await listGatewayModels();
+          set({ models, modelsLoading: false });
+        } catch {
+          set({ modelsLoading: false });
+        }
+      } else {
+        set({ modelsLoading: false });
       }
       const remembered = readState<string>(stateKey(project), "");
       if (!get().conversation && remembered) {
         await get().openConversation(remembered).catch(() => undefined);
       } else if (get().conversation) {
         const fresh = history.find((item) => item.id === get().conversation?.id);
-        if (fresh && !get().turnId) await get().openConversation(fresh.id).catch(() => undefined);
+        if (fresh && !get().turnId && get().phase === "idle") await get().openConversation(fresh.id).catch(() => undefined);
       }
     } catch (caught) {
-      set({ error: caught instanceof Error ? caught.message : String(caught) });
+      set({ historyLoading: false, modelsLoading: false, error: caught instanceof Error ? caught.message : String(caught) });
+    }
+  },
+  reloadModels: async () => {
+    if (!isOnline()) return;
+    set({ modelsLoading: true });
+    try {
+      const models = await listGatewayModels();
+      set({ models, modelsLoading: false });
+    } catch (caught) {
+      set({ modelsLoading: false, error: gatewayErrorText(caught) });
     }
   },
   openConversation: async (id) => {
-    const conversation = await aiChatLoad(id);
-    set({ conversation, draft: get().conversation?.id === id ? get().draft : "" });
-    writeState(stateKey(get().project), id);
-    if (get().visible) {
-      await aiChatMarkRead(id).catch(() => undefined);
+    set({ openingId: id });
+    try {
+      const conversation = await aiChatLoad(id);
+      const keepDraft = get().conversation?.id === id;
       set({
-        conversation: { ...conversation, unread: false },
-        history: get().history.map((item) => (item.id === id ? { ...item, unread: false } : item)),
+        conversation,
+        openingId: null,
+        draft: keepDraft ? get().draft : "",
+        ...(keepDraft ? {} : { draftNonce: get().draftNonce + 1 }),
+        error: null,
       });
+      writeState(stateKey(get().project), id);
+      if (get().visible) {
+        await aiChatMarkRead(id).catch(() => undefined);
+        set({
+          conversation: { ...conversation, unread: false },
+          history: get().history.map((item) => (item.id === id ? { ...item, unread: false } : item)),
+        });
+      }
+    } catch (caught) {
+      set({ openingId: null, error: caught instanceof Error ? caught.message : String(caught) });
     }
   },
   newConversation: () => {
-    set({ conversation: null, draft: "", attachments: [], streaming: "", error: null });
+    const running = get().phase !== "idle" || Boolean(get().turnId);
+    set({
+      conversation: null,
+      draft: "",
+      draftNonce: get().draftNonce + 1,
+      attachments: [],
+      error: null,
+      ...(running ? {} : { streaming: "", reasoning: "" }),
+    });
     writeState(stateKey(get().project), "");
   },
   send: async () => {
     const state = get();
-    if (state.turnId) return;
+    if (state.turnId || state.phase !== "idle") return;
     const text = state.draft.trim();
     if (!text && state.attachments.length === 0) return;
+    const submitted = state.draft;
+    set({ sendingDraft: submitted });
     const settings = useSettings.getState().aiChat;
-    const model = chosenAiChatModel(state.models, hiddenAiChatModels(settings), settings.models[settings.provider] || "");
-    set({ error: null, streaming: "" });
+    const model = chosenAiChatModel(state.models, hiddenAiChatModels(settings, "vercel"), settings.models.vercel || "");
+    const originId = state.conversation?.id ?? "";
+    clearStreamQueue();
+    set({ error: null, streaming: "", reasoning: "", phase: "preparing", startedAt: Date.now(), turnConversationId: originId });
+    const abort = new AbortController();
+    activeAbort = abort;
+    let prepared: AiChatPrepared | null = null;
+    const stillOnOrigin = () => (get().conversation?.id ?? "") === originId;
+    let attachments = state.attachments;
     try {
-      const turn = await aiChatSend({
-        conversationId: state.conversation?.id ?? "",
+      attachments = await attachmentsForChatSend(state.draft, state.project, state.attachments);
+    } catch (caught) {
+      set({ error: caught instanceof Error ? caught.message : String(caught), phase: "idle", startedAt: null, streaming: "", reasoning: "", turnConversationId: null });
+      if (activeAbort === abort) activeAbort = null;
+      return;
+    }
+    try {
+      prepared = await aiChatSend({
+        conversationId: originId,
         project: state.project,
         text,
         model,
-        attachments: state.attachments,
+        thinking: settings.thinking || "",
+        attachments,
       });
       set({
-        conversation: turn.conversation,
-        draft: "",
-        attachments: [],
-        turnId: turn.turnId,
+        ...(stillOnOrigin() ? { conversation: prepared.conversation, draft: "", sendingDraft: submitted, attachments: [] } : {}),
+        turnId: prepared.turnId,
+        turnConversationId: prepared.conversation.id,
         streaming: "",
+        reasoning: "",
+        phase: abort.signal.aborted ? "stopping" : "waiting",
       });
-      writeState(stateKey(state.project), turn.conversation.id);
+      if (stillOnOrigin() || (get().conversation?.id ?? "") === prepared.conversation.id) {
+        writeState(stateKey(state.project), prepared.conversation.id);
+      }
+      if (abort.signal.aborted) {
+        await aiChatComplete({
+          turnId: prepared.turnId,
+          conversationId: prepared.conversation.id,
+          kind: "cancelled",
+          text: "",
+          message: "The reply was cancelled.",
+        });
+        return;
+      }
+      const turnId = prepared.turnId;
+      const reply = await streamGatewayReply(prepared, abort.signal, {
+        onText: (delta) => {
+          const current = get();
+          if (current.turnId && current.turnId !== turnId) return;
+          queueStream("text", delta);
+        },
+        onReasoning: (delta) => {
+          const current = get();
+          if (current.turnId && current.turnId !== turnId) return;
+          queueStream("reason", delta);
+        },
+      });
+      await waitForReveal();
+      const replyText = reply.trim() ? reply : get().streaming;
+      if (!replyText.trim()) {
+        await aiChatComplete({
+          turnId: prepared.turnId,
+          conversationId: prepared.conversation.id,
+          kind: "error",
+          text: "The model returned an empty reply.",
+          message: "The model returned an empty reply.",
+        });
+      } else {
+        await aiChatComplete({
+          turnId: prepared.turnId,
+          conversationId: prepared.conversation.id,
+          kind: "done",
+          text: replyText,
+        });
+      }
       void get().refresh();
     } catch (caught) {
-      set({ error: caught instanceof Error ? caught.message : String(caught) });
+      flushStreamNow();
+      if (!(abort.signal.aborted || isAbort(caught))) await waitForReveal();
+      if (!prepared) {
+        set({ error: gatewayErrorText(caught), phase: "idle", startedAt: null, streaming: "", reasoning: "", turnConversationId: null });
+        return;
+      }
+      const cancelled = abort.signal.aborted || isAbort(caught);
+      try {
+        await aiChatComplete({
+          turnId: prepared.turnId,
+          conversationId: prepared.conversation.id,
+          kind: cancelled ? "cancelled" : "error",
+          text: cancelled ? get().streaming : gatewayErrorText(caught),
+          message: cancelled ? "The reply was cancelled." : gatewayErrorText(caught),
+        });
+      } catch (completeError) {
+        set({ error: gatewayErrorText(completeError), turnId: null, turnConversationId: null, streaming: "", reasoning: "", phase: "idle", startedAt: null });
+      }
+    } finally {
+      if (activeAbort === abort) activeAbort = null;
+      if (get().phase !== "idle" && !get().turnId) set({ phase: "idle", startedAt: null, turnConversationId: null });
     }
   },
+  sendText: async (text) => {
+    if (get().turnId || get().phase !== "idle") return;
+    set({ draft: text, draftNonce: get().draftNonce + 1 });
+    await get().send();
+  },
+  retryLast: async () => {
+    const state = get();
+    if (state.turnId || state.phase !== "idle") return;
+    const lastUser = [...(state.conversation?.messages ?? [])].reverse().find((message) => message.role === "user");
+    if (!lastUser) return;
+    set({ draft: lastUser.text, attachments: lastUser.attachments, error: null, draftNonce: get().draftNonce + 1 });
+    await get().send();
+  },
   stop: async () => {
+    if (get().phase === "idle" && !get().turnId) return;
+    set({ phase: "stopping" });
+    activeAbort?.abort();
     const turnId = get().turnId;
-    if (!turnId) return;
-    await aiChatCancel(turnId);
+    if (turnId) await aiChatCancel(turnId).catch(() => undefined);
   },
   rename: async (id, title) => {
     const conversation = await aiChatRename(id, title);
@@ -282,6 +566,7 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
     await get().refresh();
   },
   remove: async (id) => {
+    if (get().turnConversationId === id && (get().phase !== "idle" || get().turnId)) await get().stop();
     await aiChatDelete(id);
     if (get().conversation?.id === id) get().newConversation();
     await get().refresh();
@@ -290,7 +575,11 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
     const settings = useSettings.getState().aiChat;
     void useSettings.getState().saveAiChat({
       ...settings,
-      models: { ...settings.models, [settings.provider]: model },
+      models: { ...settings.models, vercel: model },
     });
+  },
+  chooseThinking: (thinking) => {
+    const settings = useSettings.getState().aiChat;
+    void useSettings.getState().saveAiChat({ ...settings, thinking });
   },
 }));
