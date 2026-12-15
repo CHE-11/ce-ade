@@ -27,6 +27,7 @@ import { domId } from "../../lib/tree";
 import type { GitUi, Workspace } from "../../lib/use-git-ui";
 import { useRailBodyZone } from "../../lib/rail-drag";
 import { useTabBodyZone, useTabDrag, type TabDropZone } from "../../lib/tab-drag";
+import { useTerminalBodyZone } from "../../lib/terminal-drag";
 import { ViewTab } from "./ViewTab";
 import { readState, writeState } from "../../lib/workspace-state";
 import { Breadcrumbs } from "./Breadcrumbs";
@@ -98,7 +99,8 @@ function DropOverlay({ id, zone }: { id: string; zone: TabDropZone }) {
 export function EditorDropOverlay({ groupId }: { groupId: string }) {
   const tabZone = useTabBodyZone(groupId);
   const railZone = useRailBodyZone(groupId);
-  const zone = tabZone ?? railZone;
+  const terminalZone = useTerminalBodyZone(groupId);
+  const zone = tabZone ?? railZone ?? terminalZone;
   if (!zone) return null;
   return <DropOverlay id={`editor-drop-${groupId}`} zone={zone} />;
 }

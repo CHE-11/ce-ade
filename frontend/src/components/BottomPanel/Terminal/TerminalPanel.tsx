@@ -10,10 +10,10 @@ import { Splitter } from "../../Splitter";
 import { TerminalShellControl } from "./TerminalShellControl";
 import { TerminalView } from "./TerminalView";
 import { observeResize } from "../../../lib/observe-resize";
+import { editorDropAt } from "../../../lib/rail-drag";
+import { dropTerminalToEditor, getTerminalDrag, setTerminalDrag, useTerminalDrag } from "../../../lib/terminal-drag";
 
 const MIN_PANE = 80;
-
-type TerminalDrag = { key: string; title: string; x: number; y: number; target: string | null };
 
 /** The visible pane under the pointer, when `sourceKey` can join its split group. */
 function paneUnder(x: number, y: number, sourceKey: string) {
@@ -74,7 +74,7 @@ export function TerminalPanel({ project, visible, onError }: Props) {
   const groups = terminalGroups(mine);
   const storedTabsWidth = useLayout((state) => state.terminalTabsWidth);
   const [tabsWidth, setTabsWidth] = useState(storedTabsWidth);
-  const [drag, setDrag] = useState<TerminalDrag | null>(null);
+  const drag = useTerminalDrag();
   useEffect(() => setTabsWidth(storedTabsWidth), [storedTabsWidth]);
 
   const viewsRef = useRef<HTMLDivElement>(null);
@@ -232,12 +232,12 @@ export function TerminalPanel({ project, visible, onError }: Props) {
           <ul id="terminal-tab-list" className="terminal-tab-list min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain">
             {groups.map((group) =>
               group.tabs.length === 1 && group.tabs[0] ? (
-                <TerminalTabRow key={group.tabs[0].key} project={project} terminal={group.tabs[0]} active={group.tabs[0].key === activeKey} grouped={false} onError={onError} onDrag={setDrag} />
+                <TerminalTabRow key={group.tabs[0].key} project={project} terminal={group.tabs[0]} active={group.tabs[0].key === activeKey} grouped={false} dragging={drag?.key === group.tabs[0].key} onError={onError} />
               ) : (
                 <li id={domId("terminal-group", group.id)} key={group.id}>
                   <ul id={domId("terminal-group-tabs", group.id)} className="ml-2 border-l border-zinc-700">
                     {group.tabs.map((terminal) => (
-                      <TerminalTabRow key={terminal.key} project={project} terminal={terminal} active={terminal.key === activeKey} grouped onError={onError} onDrag={setDrag} />
+                      <TerminalTabRow key={terminal.key} project={project} terminal={terminal} active={terminal.key === activeKey} grouped dragging={drag?.key === terminal.key} onError={onError} />
                     ))}
                   </ul>
                 </li>
@@ -267,15 +267,15 @@ function TerminalTabRow({
   terminal,
   active,
   grouped,
+  dragging,
   onError,
-  onDrag,
 }: {
   project: string;
   terminal: TerminalTab;
   active: boolean;
   grouped: boolean;
+  dragging: boolean;
   onError: (message: string) => void;
-  onDrag: (drag: TerminalDrag | null) => void;
 }) {
   const failed = terminal.exited && terminal.exitCode != null && terminal.exitCode !== 0;
   const swallow = useRef(false);
@@ -284,46 +284,76 @@ function TerminalTabRow({
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
     if (event.target instanceof Element && event.target.closest("button")) return;
+    const handle = event.currentTarget;
+    const pointerId = event.pointerId;
     const startX = event.clientX;
     const startY = event.clientY;
     let moved = false;
-    let target: string | null = null;
+    const cleanup = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      window.removeEventListener("blur", cancel);
+      window.removeEventListener("keydown", onKey, true);
+      stopDrag.current = null;
+      document.body.classList.remove("tab-dragging");
+      if (moved && handle.hasPointerCapture(pointerId)) handle.releasePointerCapture(pointerId);
+    };
+    const finish = (commit: boolean) => {
+      cleanup();
+      const current = getTerminalDrag();
+      setTerminalDrag(null);
+      if (!moved) return;
+      swallow.current = true;
+      window.setTimeout(() => {
+        swallow.current = false;
+      }, 0);
+      if (!commit || !current) return;
+      if (current.editor) {
+        const result = dropTerminalToEditor(terminal.key, current.editor);
+        if (!result.ok && result.error) onError(result.error);
+        return;
+      }
+      if (current.target) useTerminals.getState().join(terminal.key, current.target);
+    };
     const move = (pointer: PointerEvent) => {
+      if (pointer.pointerId !== pointerId) return;
       if (!moved && Math.hypot(pointer.clientX - startX, pointer.clientY - startY) < 4) return;
       if (!moved) {
         moved = true;
         document.body.classList.add("tab-dragging");
+        try {
+          handle.setPointerCapture(pointerId);
+        } catch {
+          // The row can unmount if the terminal list changes mid-drag.
+        }
       }
-      target = paneUnder(pointer.clientX, pointer.clientY, terminal.key);
-      onDrag({ key: terminal.key, title: terminalLabel(terminal), x: pointer.clientX, y: pointer.clientY, target });
+      pointer.preventDefault();
+      const editor = editorDropAt(pointer.clientX, pointer.clientY);
+      const target = editor ? null : paneUnder(pointer.clientX, pointer.clientY, terminal.key);
+      setTerminalDrag({ key: terminal.key, title: terminalLabel(terminal), x: pointer.clientX, y: pointer.clientY, target, editor });
     };
-    const up = () => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-      window.removeEventListener("pointercancel", up);
-      stopDrag.current = null;
-      document.body.classList.remove("tab-dragging");
-      if (moved) {
-        swallow.current = true;
-        window.setTimeout(() => {
-          swallow.current = false;
-        }, 0);
-        if (target) useTerminals.getState().join(terminal.key, target);
-      }
-      onDrag(null);
+    const up = (pointer: PointerEvent) => {
+      if (pointer.pointerId !== pointerId) return;
+      finish(pointer.type !== "pointercancel");
+    };
+    const cancel = () => finish(false);
+    const onKey = (keyboard: KeyboardEvent) => {
+      if (keyboard.key !== "Escape") return;
+      keyboard.preventDefault();
+      keyboard.stopPropagation();
+      finish(false);
     };
     stopDrag.current?.();
     stopDrag.current = () => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-      window.removeEventListener("pointercancel", up);
-      document.body.classList.remove("tab-dragging");
-      onDrag(null);
+      cleanup();
+      setTerminalDrag(null);
     };
-    event.currentTarget.setPointerCapture(event.pointerId);
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
     window.addEventListener("pointercancel", up);
+    window.addEventListener("blur", cancel);
+    window.addEventListener("keydown", onKey, true);
   };
   return (
     <li id={domId("terminal-tab", terminal.key)}>
@@ -337,7 +367,11 @@ function TerminalTabRow({
           if (swallow.current) return;
           useTerminals.getState().activate(project, terminal.key);
         }}
-        className={cn("group flex h-6 cursor-pointer items-center gap-1.5 px-2 text-xs select-none", active ? "bg-zinc-800/80 text-zinc-100" : "text-zinc-400 hover:bg-zinc-800/50")}
+        className={cn(
+          "group flex h-6 cursor-pointer items-center gap-1.5 px-2 text-xs select-none",
+          active ? "bg-zinc-800/80 text-zinc-100" : "text-zinc-400 hover:bg-zinc-800/50",
+          dragging && "opacity-40",
+        )}
         title={failed ? `${terminal.cwd}\nExited with code ${terminal.exitCode}` : terminal.cwd}
       >
         {terminal.color ? (

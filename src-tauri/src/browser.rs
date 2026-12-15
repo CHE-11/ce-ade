@@ -164,6 +164,13 @@ pub async fn browser_reload(app: AppHandle, label: String) -> Result<(), String>
 }
 
 #[tauri::command]
+pub async fn browser_zoom(app: AppHandle, label: String, zoom: f64) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || zoom_webview(&app, &label, zoom))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 pub async fn browser_close(app: AppHandle, label: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || close_webview(&app, &label))
         .await
@@ -498,6 +505,23 @@ fn reload_webview(app: &AppHandle, label: &str) -> Result<(), String> {
     };
     mark_page_loading(&label, None);
     webview.reload().map_err(|error| error.to_string())
+}
+
+fn zoom_webview(app: &AppHandle, label: &str, zoom: f64) -> Result<(), String> {
+    let label = require_label(label)?;
+    validate_zoom(zoom)?;
+    let Some(webview) = app.get_webview(&label) else {
+        return Ok(());
+    };
+    webview.set_zoom(zoom).map_err(|error| error.to_string())
+}
+
+fn validate_zoom(zoom: f64) -> Result<(), String> {
+    if zoom.is_finite() && (0.5..=2.0).contains(&zoom) {
+        Ok(())
+    } else {
+        Err("Zoom must be between 50% and 200%.".into())
+    }
 }
 
 fn close_webview(app: &AppHandle, label: &str) -> Result<(), String> {
@@ -1699,6 +1723,17 @@ mod tests {
         assert!(public_page_url("http://127.0.0.1:1420/").is_err());
         assert!(public_page_url("https://tauri.localhost/").is_err());
         assert!(public_page_url("   ").is_err());
+    }
+
+    #[test]
+    fn zoom_is_bounded_and_finite() {
+        assert!(validate_zoom(0.5).is_ok());
+        assert!(validate_zoom(1.0).is_ok());
+        assert!(validate_zoom(2.0).is_ok());
+        assert!(validate_zoom(0.49).is_err());
+        assert!(validate_zoom(2.01).is_err());
+        assert!(validate_zoom(f64::NAN).is_err());
+        assert!(validate_zoom(f64::INFINITY).is_err());
     }
 
     #[test]

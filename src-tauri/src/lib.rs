@@ -2419,6 +2419,7 @@ pub fn run() {
             browser::browser_layout,
             browser::browser_navigate,
             browser::browser_reload,
+            browser::browser_zoom,
             browser::browser_close,
             browser::browser_reply,
             browser::browser_open_external,

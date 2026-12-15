@@ -3,11 +3,12 @@ import { useCallback, useSyncExternalStore } from "react";
 import { resourceSubscriptions } from "../runtime/resource-subscriptions";
 import { beginInteraction } from "../interaction-metrics";
 import type { LineEnding, TextEncoding } from "../../../../types/workbench";
-import { BROWSER_TAB_LIMIT, browserAddress, newBrowserKey } from "../browser-address";
+import { BROWSER_TAB_LIMIT, DEFAULT_BROWSER_ZOOM, browserAddress, clampBrowserZoom, newBrowserKey } from "../browser-address";
 import { fileName, projectKey, sameProject } from "../paths";
 import { isToolId, TOOL_LABELS, type ToolId } from "./layout";
 import { dropViewState, moveViewState } from "../monaco/view-state";
 import { beforeWorkspaceFlush, readState, writeState } from "../workspace-state";
+import { handoffTerminalSession } from "../terminal-session";
 
 import { planFileName } from "../agent-plan";
 
@@ -45,7 +46,7 @@ export type DocsEditorTab = TabBase & { kind: "docs"; section: DocsSection };
 export type ShortcutsEditorTab = TabBase & { kind: "shortcuts" };
 export type PlanEditorTab = TabBase & { kind: "plan"; agent: string; session: string };
 export type AgentEditorTab = TabBase & { kind: "agent"; agent: string; session: string };
-export type BrowserEditorTab = TabBase & { kind: "browser"; key: string; url: string; title: string };
+export type BrowserEditorTab = TabBase & { kind: "browser"; key: string; url: string; title: string; zoom?: number };
 /** An interactive shell. `program` is the menu id or executable to start. `shell` is empty until the process starts. */
 export type TerminalEditorTab = TabBase & { kind: "terminal"; key: string; cwd: string; title: string; shell: string; program: string; exited: boolean };
 /** A sidebar tool opened beside the rail. Each open is its own tab; the side panel stays mounted. */
@@ -136,10 +137,10 @@ type EditorStore = {
   openView: (tool: ToolId, options?: { group?: string; index?: number }) => string;
   /** Opens another browser tab. An empty address starts blank. Returns "" when the address is refused or 12 tabs are already open. */
   openBrowser: (url: string, options?: OpenOptions) => string;
-  /** Updates the page or title of one browser tab. Returns false when the address is refused. */
-  setBrowser: (tabId: string, patch: { url?: string; title?: string }) => boolean;
+  /** Updates the page, title, or zoom of one browser tab. Returns false when the address is refused. */
+  setBrowser: (tabId: string, patch: { url?: string; title?: string; zoom?: number }) => boolean;
   /** Opens another shell in `cwd`. `shell` is a menu id or a program name. Returns "" when the folder is blank or 12 terminals are already open. */
-  openTerminal: (cwd: string, options?: OpenOptions & { shell?: string; title?: string }) => string;
+  openTerminal: (cwd: string, options?: OpenOptions & { shell?: string; title?: string; index?: number; shellName?: string; exited?: boolean }) => string;
   /** Records the shell that started, or that it exited. */
   setTerminal: (tabId: string, patch: { shell?: string; exited?: boolean }) => void;
   /** Focuses the session's tab, or opens one. A session has at most one tab. */
@@ -550,7 +551,16 @@ function restoreUncached(saved: Saved | null) {
         if (seenBrowsers.has(draft.key)) continue;
         seenBrowsers.add(draft.key);
         const title = typeof draft.title === "string" ? draft.title.replace(/[\u0000-\u001f]/g, "").slice(0, 180).trim() : "";
-        draft = { ...draft, url: browserAddress(draft.url) ?? "", title };
+        const rawZoom = "zoom" in draft ? draft.zoom : undefined;
+        const zoom = typeof rawZoom === "number" && Number.isFinite(rawZoom) ? clampBrowserZoom(rawZoom) : DEFAULT_BROWSER_ZOOM;
+        draft = {
+          kind: "browser",
+          key: draft.key,
+          url: browserAddress(draft.url) ?? "",
+          title,
+          ...(zoom !== DEFAULT_BROWSER_ZOOM ? { zoom } : {}),
+          ...(draft.pinned ? { pinned: true } : {}),
+        };
       }
       if (draft.kind === "terminal") {
         if (seenTerminals.has(draft.key) || seenTerminals.size >= TERMINAL_TAB_LIMIT) continue;
@@ -852,6 +862,7 @@ export const useEditor = create<EditorStore>((set, get) => {
       commit({ groups: state.groups.map((group) => (group.id === from.id ? { ...group, tabs: ids } : group)) });
       return true;
     }
+    if (tab.kind === "terminal") handoffTerminalSession(tab.key, tab.key);
     const movedId = `${tabIdentity(tab)}@${target.id}`;
     moveViewState(state.project, tabId, movedId);
     const tabs = { ...state.tabs };
@@ -1012,8 +1023,18 @@ export const useEditor = create<EditorStore>((set, get) => {
         url = address;
       }
       const title = patch.title !== undefined ? patch.title.replace(/[\u0000-\u001f]/g, "").slice(0, 180).trim() : tab.title;
-      if (url === tab.url && title === tab.title) return true;
-      commit({ tabs: { ...state.tabs, [tabId]: { ...tab, url, title } } });
+      const nextZoom =
+        patch.zoom !== undefined
+          ? (() => {
+              const clamped = clampBrowserZoom(patch.zoom);
+              return clamped === DEFAULT_BROWSER_ZOOM ? undefined : clamped;
+            })()
+          : tab.zoom;
+      if (url === tab.url && title === tab.title && nextZoom === tab.zoom) return true;
+      const next: BrowserEditorTab = { ...tab, url, title };
+      if (nextZoom !== undefined) next.zoom = nextZoom;
+      else delete next.zoom;
+      commit({ tabs: { ...state.tabs, [tabId]: next } });
       return true;
     },
     openTerminal: (cwd, options) => {
@@ -1025,10 +1046,18 @@ export const useEditor = create<EditorStore>((set, get) => {
       const used = new Set(openTabs.map((tab) => tab.title));
       let title = base;
       for (let index = 2; used.has(title); index += 1) title = `${base} ${index}`;
-      return open(
-        { kind: "terminal", key: newTerminalKey(), cwd: directory, title, shell: "", program: terminalProgram(options?.shell), exited: false },
-        options,
+      const shell = options?.shellName !== undefined ? options.shellName.replace(/[\u0000-\u001f]/g, "").slice(0, 260) : "";
+      const groupId = options?.group && get().groups.some((group) => group.id === options.group) ? options.group : get().activeGroup;
+      const id = open(
+        { kind: "terminal", key: newTerminalKey(), cwd: directory, title, shell, program: terminalProgram(options?.shell), exited: options?.exited ?? false },
+        { ...options, group: groupId },
       );
+      if (options?.index !== undefined && id) {
+        get().moveTab(id, groupId, options.index);
+        const tab = get().tabs[id];
+        if (tab) return tab.id;
+      }
+      return id;
     },
     setTerminal: (tabId, patch) => {
       const tab = get().tabs[tabId];

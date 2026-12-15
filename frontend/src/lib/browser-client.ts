@@ -67,6 +67,17 @@ export function browserReload(label: string) {
   return invoke<void>("browser_reload", { label });
 }
 
+export function browserZoom(label: string, zoom: number) {
+  const page = pages.get(label);
+  if (!page?.opened) return Promise.resolve();
+  return page.opened
+    .catch(() => undefined)
+    .then(() => {
+      if (pages.get(label) !== page || !page.opened) return;
+      return invoke<void>("browser_zoom", { label, zoom });
+    });
+}
+
 export function browserClose(label: string) {
   return invoke<void>("browser_close", { label });
 }

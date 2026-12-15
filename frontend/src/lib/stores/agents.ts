@@ -24,7 +24,7 @@ import type {
 } from "../../../../types/agents";
 import type { ThinkingMode } from "../../../../types/git";
 import { releasePreview, type AgentMedia } from "../agent-media";
-import type { AgentContext } from "../agent-context";
+import { formatAgentContext, type AgentContext } from "../agent-context";
 import {
   agentRuntimeStatus,
   agentSessionHistory,
@@ -391,28 +391,7 @@ export function composePrompt(text: string, context: AgentContext[], directive =
   const body =
     context.length === 0
       ? text
-      : `${context
-          .map((item) => {
-            if (item.page) {
-              if (item.page.selector === "body" && !item.text?.trim()) {
-                const title = item.page.title.trim();
-                return `Internal browser page: ${item.page.url}${title ? ` ("${title}")` : ""} — inspect with read_browser, console_browser, inspect_browser, or screenshot_browser.`;
-              }
-              const label = item.page.name || item.page.selector;
-              return `Browser element on ${item.page.url}\n${item.page.selector}\n\`\`\`${item.language || "html"}\n${item.text ?? label}\n\`\`\``;
-            }
-            if (item.chat) {
-              const title = item.chat.title.trim() || item.chat.session;
-              const source = [item.chat.agent, item.chat.project].filter(Boolean).join(" · ");
-              return `Chat ${title} (${source})\n\`\`\`\n${item.text ?? title}\n\`\`\``;
-            }
-            const range = item.startLine ? `:${item.startLine}${item.endLine && item.endLine !== item.startLine ? `-${item.endLine}` : ""}` : "";
-            const path = item.folder ? `${item.path.replace(/\/+$/, "")}/` : item.path;
-            if (item.text === null) return `@${path}${range}`;
-            const diagnostics = item.diagnostics?.length ? `\nDiagnostics:\n${item.diagnostics.join("\n")}` : "";
-            return `${path}${range}\n\`\`\`${item.language}\n${item.text}\n\`\`\`${diagnostics}`;
-          })
-          .join("\n\n")}\n\n${text}`;
+      : `${context.map(formatAgentContext).join("\n\n")}\n\n${text}`;
   const prefix = [skills.trim(), directive.trim()].filter(Boolean).join("\n\n");
   return prefix ? `${prefix}\n\n${body}` : body;
 }

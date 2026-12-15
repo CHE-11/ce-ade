@@ -1,5 +1,12 @@
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import type { editor, IPosition, IRange } from "monaco-editor";
-import { attachToAgent, buildErrorAgentContext, type ErrorDiagnosticInput } from "../agent-context";
+import {
+  attachToAgent,
+  buildErrorAgentContext,
+  formatAgentContext,
+  type AgentContextInput,
+  type ErrorDiagnosticInput,
+} from "../agent-context";
 import { editorPathForFile } from "../stores/projects";
 import { useEditor } from "../stores/editor";
 import { monaco } from "./setup";
@@ -7,6 +14,7 @@ import { monaco } from "./setup";
 export const HOVER_ADD_TO_AGENT_COMMAND = "ce-ade.hoverAddToAgent";
 const SELECTION_HOVER_SENTINEL = "\u200B\u200B\u200B";
 const AGENT_HOVER_BUTTON_ATTR = "data-ce-agent-hover-action";
+const COPY_HOVER_BUTTON_ATTR = "data-ce-agent-copy-action";
 
 type HoverWidgetLike = {
   getPosition?: () => { position?: IPosition | null } | null;
@@ -53,6 +61,66 @@ function projectForModel(model: editor.ITextModel) {
   return resolveProject(model) ?? useEditor.getState().project ?? undefined;
 }
 
+function matchingMarkers(model: editor.ITextModel, range: IRange, includeLineFallback: boolean) {
+  const allMarkers = monaco.editor.getModelMarkers({ resource: model.uri });
+  const intersecting = allMarkers.filter((marker) => monaco.Range.areIntersectingOrTouching(marker, range));
+  if (intersecting.length || !includeLineFallback) return intersecting;
+  return allMarkers.filter(
+    (marker) => marker.startLineNumber <= range.endLineNumber && marker.endLineNumber >= range.startLineNumber,
+  );
+}
+
+function buildHoverContext(ed: editor.ICodeEditor, hoverPos: IPosition | null): { context: AgentContextInput; project: string } | null {
+  const model = ed.getModel();
+  if (!model || model.isDisposed()) return null;
+  const project = projectForModel(model);
+  if (!project) return null;
+  const path = editorPathForFile(project, model.uri.fsPath) ?? model.uri.fsPath;
+  const selection = ed.getSelection();
+  const useSelection = Boolean(selection && !selection.isEmpty() && (!hoverPos || selection.containsPosition(hoverPos)));
+  const fallbackPos = hoverPos ?? ed.getPosition();
+  const range: IRange = useSelection && selection
+    ? selection
+    : fallbackPos
+      ? new monaco.Range(fallbackPos.lineNumber, fallbackPos.column, fallbackPos.lineNumber, fallbackPos.column)
+      : new monaco.Range(1, 1, 1, 1);
+
+  const matching = matchingMarkers(model, range, !useSelection);
+  const context: AgentContextInput = matching.length
+    ? buildErrorAgentContext({
+        path,
+        language: model.getLanguageId(),
+        lines: model.getLinesContent(),
+        markers: matching.map(toDiagnosticInput),
+        range,
+      })
+    : useSelection
+      ? {
+          path,
+          startLine: range.startLineNumber,
+          endLine: range.endColumn === 1 && range.endLineNumber > range.startLineNumber ? range.endLineNumber - 1 : range.endLineNumber,
+          text: model.getValueInRange(range),
+          language: model.getLanguageId(),
+        }
+      : {
+          path,
+          startLine: range.startLineNumber,
+          endLine: range.startLineNumber,
+          text: model.getLineContent(range.startLineNumber),
+          language: model.getLanguageId(),
+        };
+
+  return { context, project };
+}
+
+async function copyPromptText(text: string) {
+  try {
+    await writeText(text);
+  } catch {
+    await navigator.clipboard.writeText(text);
+  }
+}
+
 function attachHoverButton(ed: editor.ICodeEditor) {
   if (hookedEditors.has(ed)) return;
   const hoverController = ed.getContribution("editor.contrib.contentHover") as ContentHoverContributionLike | null;
@@ -60,56 +128,32 @@ function attachHoverButton(ed: editor.ICodeEditor) {
   hookedEditors.add(ed);
 
   let syncing = false;
+  let copiedTimer = 0;
 
   const triggerFromHover = (hoverPos: IPosition | null) => {
-    const model = ed.getModel();
-    if (!model || model.isDisposed()) return;
-    const project = projectForModel(model);
-    if (!project) return;
-    const path = editorPathForFile(project, model.uri.fsPath) ?? model.uri.fsPath;
-    const selection = ed.getSelection();
-    const useSelection = Boolean(selection && !selection.isEmpty() && (!hoverPos || selection.containsPosition(hoverPos)));
-    const fallbackPos = hoverPos ?? ed.getPosition();
-    const range: IRange = useSelection && selection
-      ? selection
-      : fallbackPos
-        ? new monaco.Range(fallbackPos.lineNumber, fallbackPos.column, fallbackPos.lineNumber, fallbackPos.column)
-        : new monaco.Range(1, 1, 1, 1);
-
-    const allMarkers = monaco.editor.getModelMarkers({ resource: model.uri });
-    let matching = allMarkers.filter((marker) => monaco.Range.areIntersectingOrTouching(marker, range));
-    if (!matching.length && !useSelection) {
-      matching = allMarkers.filter(
-        (marker) => marker.startLineNumber <= range.endLineNumber && marker.endLineNumber >= range.startLineNumber,
-      );
-    }
-
-    const context = matching.length
-      ? buildErrorAgentContext({
-          path,
-          language: model.getLanguageId(),
-          lines: model.getLinesContent(),
-          markers: matching.map(toDiagnosticInput),
-          range,
-        })
-      : useSelection
-        ? {
-            path,
-            startLine: range.startLineNumber,
-            endLine: range.endColumn === 1 && range.endLineNumber > range.startLineNumber ? range.endLineNumber - 1 : range.endLineNumber,
-            text: model.getValueInRange(range),
-            language: model.getLanguageId(),
-          }
-        : {
-            path,
-            startLine: range.startLineNumber,
-            endLine: range.startLineNumber,
-            text: model.getLineContent(range.startLineNumber),
-            language: model.getLanguageId(),
-          };
-
-    attachToAgent([context], project);
+    const built = buildHoverContext(ed, hoverPos);
+    if (!built) return;
+    attachToAgent([built.context], built.project);
     hoverController.hideContentHover?.();
+  };
+
+  const copyFromHover = (hoverPos: IPosition | null, copyButton: HTMLElement, copyIcon: HTMLElement) => {
+    const built = buildHoverContext(ed, hoverPos);
+    if (!built) return;
+    const prompt = formatAgentContext(built.context);
+    void copyPromptText(prompt)
+      .then(() => {
+        if (!copyButton.isConnected) return;
+        copyIcon.className = "icon codicon codicon-check";
+        copyButton.dataset.copied = "true";
+        window.clearTimeout(copiedTimer);
+        copiedTimer = window.setTimeout(() => {
+          copiedTimer = 0;
+          copyIcon.className = "icon codicon codicon-copy";
+          delete copyButton.dataset.copied;
+        }, 1500);
+      })
+      .catch(() => undefined);
   };
 
   const syncHoverAction = () => {
@@ -185,8 +229,44 @@ function attachHoverButton(ed: editor.ICodeEditor) {
 
       actions.appendChild(button);
       mutated = true;
-    } else if (actions.lastElementChild !== button) {
-      actions.appendChild(button);
+    }
+
+    let copyButton = actions.querySelector<HTMLElement>(`[${COPY_HOVER_BUTTON_ATTR}]`);
+    if (!copyButton) {
+      copyButton = document.createElement("div");
+      copyButton.className = "action-container";
+      copyButton.tabIndex = 0;
+      copyButton.setAttribute(COPY_HOVER_BUTTON_ATTR, "true");
+      copyButton.title = "Copy prompt to clipboard";
+      copyButton.setAttribute("aria-label", "Copy prompt to clipboard");
+
+      const link = document.createElement("a");
+      link.className = "action";
+      link.setAttribute("role", "button");
+
+      const copyIcon = document.createElement("span");
+      copyIcon.className = "icon codicon codicon-copy";
+
+      link.appendChild(copyIcon);
+      copyButton.appendChild(link);
+
+      const activateCopy = (event: Event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        const hoverPos = widget?.getPosition?.()?.position ?? null;
+        copyFromHover(hoverPos, copyButton!, copyIcon);
+      };
+      copyButton.addEventListener("click", activateCopy);
+      copyButton.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") activateCopy(event);
+      });
+
+      actions.appendChild(copyButton);
+      mutated = true;
+    }
+
+    if (button.nextElementSibling !== copyButton || actions.lastElementChild !== copyButton) {
+      actions.append(button, copyButton);
       mutated = true;
     }
 
@@ -210,7 +290,10 @@ function attachHoverButton(ed: editor.ICodeEditor) {
   };
 
   const subscription = hoverController.onHoverContentsChanged(syncHoverAction);
-  ed.onDidDispose(() => subscription.dispose());
+  ed.onDidDispose(() => {
+    window.clearTimeout(copiedTimer);
+    subscription.dispose();
+  });
 }
 
 export function registerAgentHoverAction(projectFor?: (model: editor.ITextModel) => string | undefined) {
@@ -224,13 +307,7 @@ export function registerAgentHoverAction(projectFor?: (model: editor.ITextModel)
     const project = projectForModel(model);
     if (!project) return;
     const path = editorPathForFile(project, model.uri.fsPath) ?? model.uri.fsPath;
-    const allMarkers = monaco.editor.getModelMarkers({ resource: model.uri });
-    let matching = allMarkers.filter((marker) => monaco.Range.areIntersectingOrTouching(marker, range));
-    if (!matching.length) {
-      matching = allMarkers.filter(
-        (marker) => marker.startLineNumber <= range.endLineNumber && marker.endLineNumber >= range.startLineNumber,
-      );
-    }
+    const matching = matchingMarkers(model, range, true);
     const context = buildErrorAgentContext({
       path,
       language: model.getLanguageId(),

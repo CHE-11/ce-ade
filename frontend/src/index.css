@@ -1055,6 +1055,44 @@ body.resizing-rows .monaco-editor {
   font-weight: 500;
 }
 
+.monaco-editor .monaco-hover .hover-row.status-bar .actions .action-container[data-ce-agent-copy-action] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 6px;
+  border: 1px solid color-mix(in srgb, var(--app-zinc-500) 28%, transparent);
+  background-color: color-mix(in srgb, var(--app-zinc-800) 45%, transparent);
+}
+
+.monaco-editor .monaco-hover .hover-row.status-bar .actions .action-container[data-ce-agent-copy-action]:hover {
+  background-color: var(--app-zinc-800);
+  border-color: color-mix(in srgb, var(--app-zinc-400) 45%, transparent);
+}
+
+.monaco-editor .monaco-hover .hover-row.status-bar .actions .action-container[data-ce-agent-copy-action] a {
+  min-height: 1.35em;
+  justify-content: center;
+}
+
+.monaco-editor .monaco-hover .hover-row.status-bar .actions .action-container[data-ce-agent-copy-action] a,
+.monaco-editor .monaco-hover .hover-row.status-bar .actions .action-container[data-ce-agent-copy-action] a .icon.codicon {
+  color: var(--app-zinc-300);
+  padding-right: 0;
+}
+
+.monaco-editor .monaco-hover .hover-row.status-bar .actions .action-container[data-ce-agent-copy-action]:hover a .icon.codicon {
+  color: var(--app-zinc-100);
+}
+
+.monaco-editor .monaco-hover .hover-row.status-bar .actions .action-container[data-ce-agent-copy-action][data-copied="true"] {
+  background-color: color-mix(in srgb, var(--app-emerald-600) 18%, transparent);
+  border-color: color-mix(in srgb, var(--app-emerald-400) 40%, transparent);
+}
+
+.monaco-editor .monaco-hover .hover-row.status-bar .actions .action-container[data-ce-agent-copy-action][data-copied="true"] a .icon.codicon {
+  color: var(--app-emerald-300);
+}
+
 .monaco-editor .squiggly-error,
 .monaco-editor .squiggly-warning {
   background-size: 6px 3px;

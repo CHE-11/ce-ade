@@ -100,11 +100,33 @@ export function requestAgentFocus() {
   window.dispatchEvent(new Event(AGENT_FOCUS_EVENT));
 }
 
-type AgentContextInput = Omit<AgentContext, "id">;
+export type AgentContextInput = Omit<AgentContext, "id">;
 export type AgentContextRequest = {
   contexts: AgentContextInput[];
   newChatForProject?: string;
 };
+
+/** Formats a single attached context item into the prompt snippet sent to the agent. */
+export function formatAgentContext(item: AgentContextInput): string {
+  if (item.page) {
+    if (item.page.selector === "body" && !item.text?.trim()) {
+      const title = item.page.title.trim();
+      return `Internal browser page: ${item.page.url}${title ? ` ("${title}")` : ""} — inspect with read_browser, console_browser, inspect_browser, or screenshot_browser.`;
+    }
+    const label = item.page.name || item.page.selector;
+    return `Browser element on ${item.page.url}\n${item.page.selector}\n\`\`\`${item.language || "html"}\n${item.text ?? label}\n\`\`\``;
+  }
+  if (item.chat) {
+    const title = item.chat.title.trim() || item.chat.session;
+    const source = [item.chat.agent, item.chat.project].filter(Boolean).join(" · ");
+    return `Chat ${title} (${source})\n\`\`\`\n${item.text ?? title}\n\`\`\``;
+  }
+  const range = item.startLine ? `:${item.startLine}${item.endLine && item.endLine !== item.startLine ? `-${item.endLine}` : ""}` : "";
+  const path = item.folder ? `${item.path.replace(/\/+$/, "")}/` : item.path;
+  if (item.text === null) return `@${path}${range}`;
+  const diagnostics = item.diagnostics?.length ? `\nDiagnostics:\n${item.diagnostics.join("\n")}` : "";
+  return `${path}${range}\n\`\`\`${item.language}\n${item.text}\n\`\`\`${diagnostics}`;
+}
 
 export function attachToAgent(context: AgentContextInput | AgentContextInput[], newChatForProject?: string) {
   window.dispatchEvent(new CustomEvent<AgentContextRequest>(AGENT_CONTEXT_EVENT, {

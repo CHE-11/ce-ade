@@ -34,7 +34,7 @@ export const BottomPanel = memo(function BottomPanel({ project, visible, logs, o
 
   return (
     <section id="bottom-panel" className={cn("min-h-0 flex-1 flex-col bg-chrome", visible ? "flex" : "hidden")}>
-      <div id="bottom-panel-header" className="flex h-8 shrink-0 items-center gap-1 border-b border-zinc-800/70 px-2">
+      <div id="bottom-panel-header" className="flex h-8 shrink-0 select-none items-center gap-1 border-b border-zinc-800/70 px-2">
         {TABS.map((item) => (
           <button
             id={`bottom-tab-${item.tab}`}

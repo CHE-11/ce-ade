@@ -32,6 +32,12 @@ import { editorPathForFile, workspaceProjects } from "../../../lib/stores/projec
 import { closeTerminal, indexProject, indexStatus, openTerminal, quickOpen, resizeTerminal, statPath, writeTerminal } from "../../../lib/workbench-client";
 import { useTerminals } from "../../../lib/stores/terminals";
 import { observeResize } from "../../../lib/observe-resize";
+import {
+  claimTerminalSession,
+  registerTerminalSession,
+  releaseTerminalSession,
+  type TerminalSessionHandle,
+} from "../../../lib/terminal-session";
 
 /** Fit reports NaN while the host is hidden. `??` leaves NaN in place, and the command then receives null. */
 function measuredGrid(size: { rows: number; cols: number } | undefined) {
@@ -233,15 +239,85 @@ export const TerminalView = memo(function TerminalView({
   findOpenRef.current = findOpen;
   const callbacks = useRef({ onOpened, onExit, onReady, onError });
   callbacks.current = { onOpened, onExit, onReady, onError };
-  const finiteTask = useRef(false);
-  finiteTask.current = Boolean(command?.trim()) && !longRunning;
+  const initialFiniteTask = Boolean(command?.trim()) && !longRunning;
 
   useEffect(() => {
+    let unmounted = false;
+    const storeAlive = () => {
+      if (panelSessionKey !== undefined) {
+        return useTerminals.getState().terminals.some((tab) => tab.key === terminalKey && (tab.sessionKey ?? tab.key) === panelSessionKey);
+      }
+      if (editorTabId === undefined) return true;
+      const tab = useEditor.getState().tabs[editorTabId];
+      return tab?.kind === "terminal" && tab.key === terminalKey;
+    };
+
+    type LiveBinding = {
+      isAlive: () => boolean;
+      isVisible: () => boolean;
+      getHost: () => HTMLDivElement | null;
+      onOpened: (id: number, openedShell: string) => void;
+      onExit: (code: number | null) => void;
+      onReady: () => void;
+      onError: (message: string) => void;
+      onFindResults: (count: number, index: number) => void;
+      onOpenFind: () => void;
+      onFindNext: () => void;
+      onFindPrevious: () => void;
+      isFindOpen: () => boolean;
+      setRefs: (refs: { id: number; term: Terminal | null; search: SearchAddon | null; attach: (() => () => void) | null }) => void;
+    };
+
+    const binding: LiveBinding = {
+      isAlive: () => !unmounted && storeAlive(),
+      isVisible: () => visibleRef.current,
+      getHost: () => hostRef.current,
+      onOpened: (id, openedShell) => callbacks.current.onOpened(terminalKey, id, openedShell),
+      onExit: (code) => callbacks.current.onExit(terminalKey, code),
+      onReady: () => callbacks.current.onReady?.(terminalKey),
+      onError: (message) => callbacks.current.onError(message),
+      onFindResults: (count, index) => {
+        setFindCount(count);
+        setFindIndex(index);
+      },
+      onOpenFind: () => openFindRef.current(),
+      onFindNext: () => findNextRef.current(),
+      onFindPrevious: () => findPreviousRef.current(),
+      isFindOpen: () => findOpenRef.current,
+      setRefs: ({ id, term, search, attach }) => {
+        idRef.current = id;
+        termRef.current = term;
+        searchRef.current = search;
+        attachView.current = attach;
+      },
+    };
+
+    const clearComponentRefs = () => {
+      unmounted = true;
+      attachView.current = null;
+      termRef.current = null;
+      searchRef.current = null;
+      idRef.current = 0;
+    };
+
+    const claimed = claimTerminalSession(terminalKey);
+    if (claimed) {
+      claimed.adopt(binding);
+      return () => {
+        clearComponentRefs();
+        releaseTerminalSession(terminalKey, claimed, storeAlive());
+      };
+    }
+
+    let liveBinding = binding;
     let disposed = false;
-    const history = useTerminals.getState().terminals.find(t => t.key === terminalKey && t.sessionKey === panelSessionKey)?.history;
+    const history = useTerminals.getState().terminals.find((t) => t.key === terminalKey && t.sessionKey === panelSessionKey)?.history;
     let attached = false;
+    let activeHost: HTMLDivElement | null = null;
     let windowsBuild: number | null = null;
-    idRef.current = 0;
+    let sessionId = 0;
+    let sessionTerm: Terminal | null = null;
+    let sessionSearch: SearchAddon | null = null;
     let opened = false;
     const pendingInput: string[] = [];
     const matcher = readyMatcher(readyPattern);
@@ -258,8 +334,8 @@ export const TerminalView = memo(function TerminalView({
     /** Closing the process can clear the screen after the exit event, so the note follows the last bytes. */
     const showExit = () => {
       exitTimer = 0;
-      if (!disposed && attached && termRef.current && exitNote) {
-        termRef.current.write(exitNote);
+      if (!disposed && attached && sessionTerm && exitNote) {
+        sessionTerm.write(exitNote);
         exitNote = "";
       }
     };
@@ -274,18 +350,17 @@ export const TerminalView = memo(function TerminalView({
       if (matcher.test(recent)) {
         ready = true;
         recent = "";
-        if (idRef.current) setTerminalInspector(idRef.current, null);
-        callbacks.current.onReady?.(terminalKey);
+        if (sessionId) setTerminalInspector(sessionId, null);
+        liveBinding.onReady();
       }
     };
 
     const write = (bytes: Uint8Array) => {
-      const term = termRef.current;
-      if (!term) return;
+      if (!sessionTerm) return;
       if (profiling) {
         const at = performance.now();
-        term.write(bytes, () => sample("terminal.write", at));
-      } else term.write(bytes);
+        sessionTerm.write(bytes, () => sample("terminal.write", at));
+      } else sessionTerm.write(bytes);
       if (exitNote) queueExit();
     };
 
@@ -303,10 +378,10 @@ export const TerminalView = memo(function TerminalView({
       const metrics = currentTerminalMetrics();
       const openWebLink = (event: MouseEvent, url: string) => {
         const target = event.ctrlKey ? (event.shiftKey ? "default" : "internal") : undefined;
-        void openAppLink(url, target).catch((caught: unknown) => callbacks.current.onError(messageOf(caught)));
+        void openAppLink(url, target).catch((caught: unknown) => liveBinding.onError(messageOf(caught)));
       };
       const term = new Terminal({
-        cursorBlink: visibleRef.current,
+        cursorBlink: liveBinding.isVisible(),
         fontFamily: "'Cascadia Mono', 'Cascadia Code', Consolas, 'SF Mono', Menlo, monospace",
         fontSize: scaleByZoom(metrics.fontSize),
         lineHeight: metrics.lineHeight / 100,
@@ -321,8 +396,7 @@ export const TerminalView = memo(function TerminalView({
       term.loadAddon(search);
       const searchResults = search.onDidChangeResults((event) => {
         if (disposed) return;
-        setFindCount(event.resultCount);
-        setFindIndex(event.resultIndex);
+        liveBinding.onFindResults(event.resultCount, event.resultIndex);
       });
       const screen = document.createElement("div");
       screen.className = "h-full w-full";
@@ -362,16 +436,16 @@ export const TerminalView = memo(function TerminalView({
               range: rangeFor(start, text.length),
               text,
               activate() {
-                void openTerminalFileReference(text, cwd).catch((caught: unknown) => callbacks.current.onError(messageOf(caught)));
+                void openTerminalFileReference(text, cwd).catch((caught: unknown) => liveBinding.onError(messageOf(caught)));
               },
             });
           }
           callback(links);
         },
       });
-      termRef.current = term;
+      sessionTerm = term;
+      sessionSearch = search;
       if (history?.text) term.write(history.text + "\r\n──── Restart ────\r\n");
-      searchRef.current = search;
       const setWindowsBuild = (buildNumber: number) => {
         term.options.windowsPty = { backend: "conpty", buildNumber };
       };
@@ -381,11 +455,11 @@ export const TerminalView = memo(function TerminalView({
           .then((text) => {
             if (!disposed && text) term.paste(text);
           })
-          .catch((caught: unknown) => callbacks.current.onError(messageOf(caught)));
+          .catch((caught: unknown) => liveBinding.onError(messageOf(caught)));
       };
       const copySelection = (text: string) => {
         if (!text) return;
-        void writeText(text).catch((caught: unknown) => callbacks.current.onError(messageOf(caught)));
+        void writeText(text).catch((caught: unknown) => liveBinding.onError(messageOf(caught)));
       };
       term.attachCustomKeyEventHandler((event) => {
         if (event.type !== "keydown") return true;
@@ -410,15 +484,15 @@ export const TerminalView = memo(function TerminalView({
         if (action === "find") {
           event.preventDefault();
           event.stopPropagation();
-          openFindRef.current();
+          liveBinding.onOpenFind();
           return false;
         }
         if (action === "find-next" || action === "find-previous") {
           event.preventDefault();
           event.stopPropagation();
-          if (!findOpenRef.current) openFindRef.current();
-          else if (action === "find-previous") findPreviousRef.current();
-          else findNextRef.current();
+          if (!liveBinding.isFindOpen()) liveBinding.onOpenFind();
+          else if (action === "find-previous") liveBinding.onFindPrevious();
+          else liveBinding.onFindNext();
           return false;
         }
         return true;
@@ -436,10 +510,10 @@ export const TerminalView = memo(function TerminalView({
           pendingInput.push(data);
           return;
         }
-        void writeTerminal(idRef.current, data).catch(() => undefined);
+        void writeTerminal(sessionId, data).catch(() => undefined);
       });
       const resize = () => {
-        if (!attached || selecting || !hostRef.current?.offsetParent) return;
+        if (!attached || selecting || !activeHost?.offsetParent) return;
         const proposed = measuredGrid(fit.proposeDimensions());
         if (!proposed) return;
         if (proposed.rows !== term.rows || proposed.cols !== term.cols) fit.fit();
@@ -447,24 +521,25 @@ export const TerminalView = memo(function TerminalView({
         window.clearTimeout(resizeTimer);
         if (!opened || (size.rows === fitted.rows && size.cols === fitted.cols)) return;
         resizeTimer = window.setTimeout(() => {
-          if (!attached || !idRef.current) return;
+          if (!attached || !sessionId) return;
           fitted = size;
-          void resizeTerminal(idRef.current, size.rows, size.cols).catch(() => undefined);
+          void resizeTerminal(sessionId, size.rows, size.cols).catch(() => undefined);
         }, 60);
       };
 
       const onPointerDown = (event: PointerEvent) => {
-        if (event.button !== 0 || !idRef.current) return;
+        if (event.button !== 0 || !sessionId) return;
         selecting = true;
-        holdTerminalOutput(idRef.current, true);
+        holdTerminalOutput(sessionId, true);
       };
       const onPointerUp = () => {
         if (!selecting) return;
         selecting = false;
-        holdTerminalOutput(idRef.current, false);
+        holdTerminalOutput(sessionId, false);
         resize();
       };
       const attach = (host: HTMLDivElement) => {
+        activeHost = host;
         host.appendChild(screen);
         if (!initialized) {
           term.open(screen);
@@ -488,9 +563,10 @@ export const TerminalView = memo(function TerminalView({
         window.addEventListener("blur", onPointerUp);
         return () => {
           attached = false;
+          activeHost = null;
           window.clearTimeout(resizeTimer);
           window.clearTimeout(exitTimer);
-          if (!disposed && idRef.current) setTerminalVisible(idRef.current, false);
+          if (!disposed && sessionId) setTerminalVisible(sessionId, false);
           stopResize();
           window.removeEventListener(TERMINAL_METRICS_EVENT, applyMetrics);
           host.removeEventListener("contextmenu", onContextMenu);
@@ -515,7 +591,7 @@ export const TerminalView = memo(function TerminalView({
           }
         }
         searchResults.dispose();
-        searchRef.current = null;
+        sessionSearch = null;
         if (history) {
           const buffer = term.buffer.normal;
           const lines: string[] = [];
@@ -529,33 +605,53 @@ export const TerminalView = memo(function TerminalView({
           history.text = lines.reverse().join("\r\n");
         }
         term.dispose();
-        termRef.current = null;
+        sessionTerm = null;
       };
       return { attach, resize, setWindowsBuild, destroy, grid: () => measuredGrid(fit.proposeDimensions()) };
     };
     let view: ReturnType<typeof createView> | undefined;
-    attachView.current = () => {
-      const host = hostRef.current;
+    const attachToHost = () => {
+      const host = liveBinding.getHost();
       if (!host) return () => {};
-      view ??= createView();
+      if (!view) {
+        view = createView();
+        liveBinding.setRefs({ id: sessionId, term: sessionTerm, search: sessionSearch, attach: attachToHost });
+      }
       return view.attach(host);
     };
+    liveBinding.setRefs({ id: sessionId, term: sessionTerm, search: sessionSearch, attach: attachToHost });
+
+    const session: TerminalSessionHandle = {
+      adopt: (nextBinding) => {
+        sessionSearch?.clearDecorations();
+        liveBinding = nextBinding as LiveBinding;
+        liveBinding.setRefs({ id: sessionId, term: sessionTerm, search: sessionSearch, attach: attachToHost });
+      },
+      dispose: () => {
+        disposed = true;
+        window.clearTimeout(resizeTimer);
+        window.clearTimeout(exitTimer);
+        releaseOutput?.();
+        releaseExit?.();
+        if (sessionId > 0) {
+          clearTerminalQueue(sessionId);
+          void closeTerminal(sessionId);
+          sessionId = 0;
+        }
+        view?.destroy();
+        liveBinding.setRefs({ id: 0, term: null, search: null, attach: null });
+      },
+    };
+    registerTerminalSession(terminalKey, session, false);
 
     // Only panel tasks are registered in useTerminals. Editor tabs and
     // standalone tools own their PTYs independently.
     const panelTab = () => panelSessionKey === undefined ? undefined :
       useTerminals.getState().terminals.find(tab =>
         tab.key === terminalKey && (tab.sessionKey ?? tab.key) === panelSessionKey);
-    const currentSession = () => {
-      if (disposed) return false;
-      if (panelSessionKey !== undefined) return Boolean(panelTab());
-      if (editorTabId === undefined) return true;
-      const tab = useEditor.getState().tabs[editorTabId];
-      return tab?.kind === "terminal" && tab.key === terminalKey;
-    };
     void startTerminalOutput()
       .then(() => {
-        if (!currentSession()) return null;
+        if (disposed || !liveBinding.isAlive()) return null;
         const size = attached ? view?.grid() : null;
         fitted = size ?? { rows: 24, cols: 100 };
         const tab = panelTab();
@@ -565,24 +661,25 @@ export const TerminalView = memo(function TerminalView({
       })
       .then((info) => {
         if (!info) return;
-        if (!currentSession()) {
+        if (disposed || !liveBinding.isAlive()) {
           clearTerminalQueue(info.id);
           void closeTerminal(info.id);
           return;
         }
         windowsBuild = info.windowsBuild ?? null;
         if (windowsBuild != null && view) view.setWindowsBuild(windowsBuild);
-        idRef.current = info.id;
+        sessionId = info.id;
         opened = true;
+        liveBinding.setRefs({ id: sessionId, term: sessionTerm, search: sessionSearch, attach: attachToHost });
         attachOutput(info.id);
         releaseExit?.();
         // Subscribing can synchronously replay an exit for a short-lived task.
-        callbacks.current.onOpened(terminalKey, info.id, info.shell);
+        liveBinding.onOpened(info.id, info.shell);
         releaseExit = subscribeTerminalExit(info.id, (code) => {
-          if (!currentSession()) return;
-          exitNote = terminalExitNote(finiteTask.current, code);
+          if (disposed || !liveBinding.isAlive()) return;
+          exitNote = terminalExitNote(initialFiniteTask, code);
           queueExit();
-          callbacks.current.onExit(terminalKey, code);
+          liveBinding.onExit(code);
         });
         const queued = pendingInput.join("");
         pendingInput.length = 0;
@@ -590,26 +687,17 @@ export const TerminalView = memo(function TerminalView({
         view?.resize();
       })
       .catch((caught) => {
-        if (currentSession()) {
+        if (!disposed && liveBinding.isAlive()) {
           exitNote = `\x1b[31m${messageOf(caught)}\x1b[0m\r\n`;
           queueExit();
-          callbacks.current.onError(messageOf(caught));
-          callbacks.current.onExit(terminalKey, null);
+          liveBinding.onError(messageOf(caught));
+          liveBinding.onExit(null);
         }
       });
 
     return () => {
-      disposed = true;
-      window.clearTimeout(resizeTimer);
-      window.clearTimeout(exitTimer);
-      releaseOutput?.();
-      releaseExit?.();
-      if (idRef.current > 0) {
-        clearTerminalQueue(idRef.current);
-        void closeTerminal(idRef.current);
-      }
-      attachView.current = null;
-      view?.destroy();
+      clearComponentRefs();
+      releaseTerminalSession(terminalKey, session, storeAlive());
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [terminalKey, panelSessionKey, editorTabId]);
@@ -624,6 +712,16 @@ export const TerminalView = memo(function TerminalView({
     if (!term) return;
     term.options.cursorBlink = visible;
     const refreshPalette = () => { term.options.theme = terminalTheme(); };
+    const disposeWebgl = () => {
+      if (!webglRef.current) return;
+      const addon = webglRef.current;
+      webglRef.current = null;
+      try {
+        addon.dispose();
+      } catch {
+        // Ignore disposal errors when hiding or unmounting.
+      }
+    };
     if (visible) {
       refreshPalette();
       window.addEventListener("ce-ade-palette-change", refreshPalette);
@@ -652,16 +750,13 @@ export const TerminalView = memo(function TerminalView({
           webglRef.current = null;
         }
       }
-    } else if (webglRef.current) {
-      const addon = webglRef.current;
-      webglRef.current = null;
-      try {
-        addon.dispose();
-      } catch {
-        // Ignore disposal errors when hiding.
-      }
+    } else {
+      disposeWebgl();
     }
-    return () => window.removeEventListener("ce-ade-palette-change", refreshPalette);
+    return () => {
+      window.removeEventListener("ce-ade-palette-change", refreshPalette);
+      disposeWebgl();
+    };
   }, [visible, terminalKey, panelSessionKey, editorTabId]);
 
 

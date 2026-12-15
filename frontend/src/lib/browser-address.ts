@@ -4,6 +4,17 @@ const BLOCKED_HOSTS = new Set(["tauri.localhost", "ipc.localhost", "asset.localh
 /** How many browser tabs one window will keep open. */
 export const BROWSER_TAB_LIMIT = 12;
 
+export const DEFAULT_BROWSER_ZOOM = 100;
+export const MIN_BROWSER_ZOOM = 50;
+export const MAX_BROWSER_ZOOM = 200;
+export const BROWSER_ZOOM_STEP = 10;
+
+export function clampBrowserZoom(value: number) {
+  if (!Number.isFinite(value)) return DEFAULT_BROWSER_ZOOM;
+  const stepped = Math.round(value / BROWSER_ZOOM_STEP) * BROWSER_ZOOM_STEP;
+  return Math.min(MAX_BROWSER_ZOOM, Math.max(MIN_BROWSER_ZOOM, stepped));
+}
+
 function hasScheme(value: string) {
   const index = value.indexOf(":");
   if (index <= 0) return false;

@@ -12,6 +12,7 @@ import { useFileErrors } from "../../lib/monaco/errors";
 import { MAX_GROUPS, tabTitle, useDocumentSlice, useEditor, type Group, type Tab } from "../../lib/stores/editor";
 import { useRailStripDropIndex } from "../../lib/rail-drag";
 import { startTabGesture, useTabDraggingId, useTabStripDropIndex } from "../../lib/tab-drag";
+import { useTerminalStripDropIndex } from "../../lib/terminal-drag";
 import { domId } from "../../lib/tree";
 import { requestAgentFocus } from "../../lib/agent-context";
 import { AgentBrandIcon, hasAgentBrand } from "../Agent/AgentBrandIcon";
@@ -285,7 +286,8 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
   const dragTabId = useTabDraggingId();
   const tabStripDrop = useTabStripDropIndex(group.id);
   const railStripDrop = useRailStripDropIndex(group.id);
-  const stripDrop = tabStripDrop ?? railStripDrop;
+  const terminalStripDrop = useTerminalStripDropIndex(group.id);
+  const stripDrop = tabStripDrop ?? railStripDrop ?? terminalStripDrop;
 
   const menuTab = menu ? tabs[menu.tabId] : null;
   const agentTabIds: string[] = [];

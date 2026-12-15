@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildErrorAgentContext, projectFolders, projectTabDrop, resolveAttachedPath } from "./agent-context.ts";
+import { buildErrorAgentContext, formatAgentContext, projectFolders, projectTabDrop, resolveAttachedPath } from "./agent-context.ts";
 
 test("group drops use local members in group order, including hidden rows", () => {
   const projects = [
@@ -99,5 +99,40 @@ test("resolveAttachedPath avoids double-joining cross-project paths and resolves
   assert.deepEqual(
     resolveAttachedPath("/repo-a", false, "", "src/tab.ts"),
     { contextPath: "src/tab.ts", mediaPath: "/repo-a/src/tab.ts" },
+  );
+});
+
+test("formatAgentContext formats code snippets, line ranges, diagnostics, and path references", () => {
+  assert.equal(
+    formatAgentContext({
+      path: "src/orders.ts",
+      startLine: 2,
+      endLine: 4,
+      text: "const header = true;\ntype Row = Missing;",
+      language: "typescript",
+      diagnostics: ["3:12 Error ts 2304: Cannot find name 'Missing'."],
+    }),
+    "src/orders.ts:2-4\n```typescript\nconst header = true;\ntype Row = Missing;\n```\nDiagnostics:\n3:12 Error ts 2304: Cannot find name 'Missing'.",
+  );
+  assert.equal(
+    formatAgentContext({
+      path: "src/app.ts",
+      startLine: 10,
+      endLine: 10,
+      text: "const x = 1;",
+      language: "typescript",
+    }),
+    "src/app.ts:10\n```typescript\nconst x = 1;\n```",
+  );
+  assert.equal(
+    formatAgentContext({
+      path: "src/dir",
+      startLine: null,
+      endLine: null,
+      text: null,
+      language: "",
+      folder: true,
+    }),
+    "@src/dir/",
   );
 });

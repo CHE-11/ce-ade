@@ -1,9 +1,19 @@
 import { useViewMetrics } from "../../lib/performance/resource-tracker";
-import { ArrowLeft, ArrowRight, Bug, Crosshair, ExternalLink, Paperclip, RotateCw, Send, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Bug, Crosshair, ExternalLink, Minus, Paperclip, Plus, RotateCw, Send, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { browserAddress, browserLabel, consumeBrowserLocation } from "../../lib/browser-address";
-import { browserLayout, browserNavigate, browserOpen, browserOpenExternal, browserPick, browserPickCancel, browserReload, browserDevtools, releaseBrowser, retainBrowser, type BrowserBounds, type BrowserElement } from "../../lib/browser-client";
+import {
+  BROWSER_ZOOM_STEP,
+  DEFAULT_BROWSER_ZOOM,
+  MAX_BROWSER_ZOOM,
+  MIN_BROWSER_ZOOM,
+  browserAddress,
+  browserLabel,
+  clampBrowserZoom,
+  consumeBrowserLocation,
+} from "../../lib/browser-address";
+import { browserLayout, browserNavigate, browserOpen, browserOpenExternal, browserPick, browserPickCancel, browserReload, browserDevtools, browserZoom, releaseBrowser, retainBrowser, type BrowserBounds, type BrowserElement } from "../../lib/browser-client";
 import { useTabDragging } from "../../lib/tab-drag";
+import { useTerminalDragActive } from "../../lib/terminal-drag";
 import { messageOf } from "../../lib/tree";
 import { observeResize } from "../../lib/observe-resize";
 import { useAgents } from "../../lib/stores/agents";
@@ -64,7 +74,9 @@ function openAgentTarget() {
 
 export function BrowserTab({ tab, active }: Props) {
   useViewMetrics("browser", active);
-  const dragging = useTabDragging(active);
+  const tabDragging = useTabDragging(active);
+  const terminalDragging = useTerminalDragActive(active);
+  const dragging = tabDragging || terminalDragging;
   const covered = useBrowserCovered(dragging, active);
   const surfaceRef = useRef<HTMLDivElement>(null);
   const opened = useRef(false);
@@ -83,6 +95,9 @@ export function BrowserTab({ tab, active }: Props) {
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
   const label = browserLabel(tab.key);
+  const zoom = clampBrowserZoom(tab.zoom ?? DEFAULT_BROWSER_ZOOM);
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
 
   useEffect(() => {
     if (!focused) setDraft(tab.url);
@@ -125,6 +140,11 @@ export function BrowserTab({ tab, active }: Props) {
         if (!mounted.current) return;
         opened.current = true;
         consumeBrowserLocation(tab.key, tab.url);
+        if (zoomRef.current !== DEFAULT_BROWSER_ZOOM) {
+          void browserZoom(label, zoomRef.current / 100).catch((caught) => {
+            if (mounted.current) setProblem(messageOf(caught));
+          });
+        }
         if (!visibleRef.current) {
           void browserLayout(label, HIDDEN, false);
           return;
@@ -191,6 +211,20 @@ export function BrowserTab({ tab, active }: Props) {
     void browserReload(label).catch((caught) => {
       if (mounted.current) setProblem(messageOf(caught));
     });
+  };
+
+  const setPageZoom = (next: number) => {
+    if (!tab.url) return;
+    const clamped = clampBrowserZoom(next);
+    if (clamped === zoom) return;
+    zoomRef.current = clamped;
+    setProblem(null);
+    useEditor.getState().setBrowser(tab.id, { zoom: clamped });
+    if (opened.current || opening.current) {
+      void browserZoom(label, clamped / 100).catch((caught) => {
+        if (mounted.current) setProblem(messageOf(caught));
+      });
+    }
   };
 
   const go = (value: string, record: boolean) => {
@@ -332,6 +366,46 @@ export function BrowserTab({ tab, active }: Props) {
           onBlur={() => setFocused(false)}
           className="min-w-0 flex-1 rounded border border-zinc-800 bg-zinc-900 px-2 py-1 text-xs text-zinc-100 outline-none placeholder:text-zinc-600 focus:border-sky-700"
         />
+        <div
+          id={`browser-zoom-${tab.key}`}
+          role="group"
+          aria-label="Browser zoom"
+          className="flex shrink-0 items-center"
+        >
+          <button
+            id={`browser-zoom-out-${tab.key}`}
+            type="button"
+            title="Zoom out"
+            aria-label="Zoom out"
+            disabled={!tab.url || zoom <= MIN_BROWSER_ZOOM}
+            onClick={() => setPageZoom(zoom - BROWSER_ZOOM_STEP)}
+            className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30"
+          >
+            <Minus id={`browser-zoom-out-icon-${tab.key}`} size={14} />
+          </button>
+          <button
+            id={`browser-zoom-reset-${tab.key}`}
+            type="button"
+            title="Reset zoom"
+            aria-label={`Reset zoom (${zoom}%)`}
+            disabled={!tab.url}
+            onClick={() => setPageZoom(DEFAULT_BROWSER_ZOOM)}
+            className="min-w-10 rounded px-1 py-0.5 text-[11px] tabular-nums text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30"
+          >
+            {zoom}%
+          </button>
+          <button
+            id={`browser-zoom-in-${tab.key}`}
+            type="button"
+            title="Zoom in"
+            aria-label="Zoom in"
+            disabled={!tab.url || zoom >= MAX_BROWSER_ZOOM}
+            onClick={() => setPageZoom(zoom + BROWSER_ZOOM_STEP)}
+            className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30"
+          >
+            <Plus id={`browser-zoom-in-icon-${tab.key}`} size={14} />
+          </button>
+        </div>
         <button
           id={`browser-external-${tab.key}`}
           type="button"
