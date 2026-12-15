@@ -1,4 +1,4 @@
-import { ArrowRight, Check, FolderGit2, Hash, Pin, Search, SquareFunction } from "lucide-react";
+import { ArrowRight, Check, Folder, FolderGit2, Hash, Pin, Search, SquareFunction } from "lucide-react";
 import { useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { QuickOpenHit } from "../../../../types/workbench";
 import { cn } from "../../lib/cn";
@@ -8,8 +8,15 @@ import { dirName, fileName, joinPath } from "../../lib/paths";
 import { activeTabOf, useEditor } from "../../lib/stores/editor";
 import { orderedProjects, useProjects, workspaceProjects } from "../../lib/stores/projects";
 import { domId } from "../../lib/tree";
-import { quickOpen } from "../../lib/workbench-client";
+import { indexProject, mentionSearch, quickOpen } from "../../lib/workbench-client";
+import { requestAgentFocus, resolveAttachedPath } from "../../lib/agent-context";
+import { useAgents } from "../../lib/stores/agents";
+import { createDeepSearch, type DeepHit } from "../../lib/deep-search";
+import { acquireProjectWatch } from "../../lib/project-watch";
+import { openSavedProjectFile } from "../../lib/open-project";
 import { FileIcon } from "../Editor/FileIcon";
+
+export type QuickOpenPicker = "projects" | "deep-search" | null;
 
 type Props = {
   open: boolean;
@@ -17,7 +24,7 @@ type Props = {
   initial: string;
   nonce: number;
   /** Locks the box to one list. `projects` searches saved projects by name. */
-  picker: "projects" | null;
+  picker: QuickOpenPicker;
   project: string | null;
   commands: readonly Command[];
   onClose: () => void;
@@ -32,6 +39,7 @@ type Row = {
   icon: ReactNode;
   trailing?: ReactNode;
   group?: string;
+  folderPath?: string;
   run: (side: boolean) => void;
 };
 
@@ -110,6 +118,7 @@ function HighlightPath({ id, text, indices, offset }: { id: string; text: string
 export function QuickOpen({ open, initial, nonce, picker, project, commands, onClose, onSearchInFiles, onSelectProject }: Props) {
   const [value, setValue] = useState(initial);
   const [hits, setHits] = useState<QuickOpenHit[]>([]);
+  const [includeFolders, setIncludeFolders] = useState(false);
   const [selected, setSelected] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -133,13 +142,46 @@ export function QuickOpen({ open, initial, nonce, picker, project, commands, onC
 
   const deferredValue = useDeferredValue(value);
   const mode =
-    picker === "projects" ? "projects" : value.startsWith(">") ? "commands" : value.startsWith("@") ? "symbols" : value.startsWith(":") ? "line" : value.startsWith("#") ? "text" : "files";
+    picker ?? (value.startsWith(">") ? "commands" : value.startsWith("@") ? "symbols" : value.startsWith(":") ? "line" : value.startsWith("#") ? "text" : "files");
   const listValue = deferredValue.startsWith(value.slice(0, 1)) || value.length === 0 ? deferredValue : value;
-  const fileQuery = mode === "files" ? listValue.trim() : "";
+  const deep = mode === "deep-search";
+  const fileQuery = deep ? value.trim() : mode === "files" ? listValue.trim() : "";
   const [pathPart, linePart] = useMemo(() => {
     const match = /^(.*?)(?::(\d+)(?::(\d+))?)?$/.exec(fileQuery);
     return [match?.[1] ?? fileQuery, match?.[2] ? Number(match[2]) : null];
   }, [fileQuery]);
+
+  const canAttach = deep && activeTab?.kind === "agent" && !!project;
+  const session = useMemo(() => {
+    if (!open || !deep) return null;
+    return createDeepSearch(projects, acquireProjectWatch, indexProject, canAttach
+      ? (root, query, limit, recent) => mentionSearch(root, query, "all", limit, recent)
+      : quickOpen);
+  }, [open, deep, projects, canAttach]);
+  const [result, setResult] = useState<{
+    session: typeof session;
+    query: string;
+    hits: DeepHit[];
+    failed: number;
+    total: number;
+  } | null>(null);
+  const current = session && result?.session === session && result.query === pathPart ? result : null;
+  useEffect(() => () => session?.close(), [session]);
+  useEffect(() => {
+    if (!session) {
+      setResult(null);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      const matches = await session.find(pathPart, controller.signal);
+      if (!controller.signal.aborted) setResult({ session, query: pathPart, ...matches });
+    }, 40);
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [session, pathPart]);
 
   useEffect(() => {
     if (!open || mode !== "files" || !project) return;
@@ -147,13 +189,17 @@ export function QuickOpen({ open, initial, nonce, picker, project, commands, onC
     const timer = window.setTimeout(
       () => {
         const roots = workspaceProjects(project);
+        const search = (root: string, recentPaths: string[]) =>
+          includeFolders || /[\\/]/.test(pathPart)
+            ? mentionSearch(root, pathPart, includeFolders ? "all" : "files", 60, recentPaths)
+            : quickOpen(root, pathPart, 60, recentPaths);
         const request = roots
-          ? Promise.all(roots.map((saved) => quickOpen(saved.path, pathPart, 60, [])))
+          ? Promise.all(roots.map((saved) => search(saved.path, [])))
             .then((results) => results.flatMap((items, index) => items.map((hit) => {
               const prefix = roots[index].path;
-              return { ...hit, path: joinPath(prefix, hit.path), indices: hit.indices.map((position) => position + prefix.length + 1) };
+              return { ...hit, searchPath: hit.path, path: joinPath(prefix, hit.path), indices: hit.indices.map((position) => position + prefix.length + 1) };
             })).sort((left, right) => right.score - left.score || left.path.localeCompare(right.path)).slice(0, 60))
-          : quickOpen(project, pathPart, 60, recent.slice(0, 30));
+          : search(project, recent.slice(0, 30));
         void request
           .then((result) => {
             if (!cancelled) setHits(result);
@@ -168,7 +214,7 @@ export function QuickOpen({ open, initial, nonce, picker, project, commands, onC
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [open, mode, pathPart, project, recent, activeProjectId, projects, activeGroup]);
+  }, [open, mode, pathPart, project, recent, activeProjectId, projects, activeGroup, includeFolders]);
 
   const symbols = useMemo(() => {
     if (!open || mode !== "symbols" || !project || activeTab?.kind !== "file") return [];
@@ -281,17 +327,30 @@ export function QuickOpen({ open, initial, nonce, picker, project, commands, onC
         },
       ];
     }
-    return hits.map((hit) => {
+    const files: (QuickOpenHit & Partial<Pick<DeepHit, "owner" | "folder">> & { searchPath?: string })[] = deep ? current?.hits ?? [] : hits;
+    return files.map((hit) => {
+      const owner = hit.owner;
+      const id = owner ? JSON.stringify([owner.id, hit.path]) : hit.path;
       const name = fileName(hit.path);
       const dir = dirName(hit.path);
       const indices = new Set(hit.indices);
       const nameOffset = hit.path.length - name.length;
       return {
-        id: hit.path,
-        label: <HighlightPath id={domId("quick-open-name", hit.path)} text={name} indices={indices} offset={nameOffset} />,
-        detail: dir ? <HighlightPath id={domId("quick-open-dir", hit.path)} text={dir} indices={indices} offset={0} /> : null,
-        icon: <FileIcon id={domId("quick-open-file-icon", hit.path)} path={hit.path} />,
+        id,
+        folderPath: hit.folder ? (hit.searchPath ?? hit.path) : undefined,
+        label: <HighlightPath id={domId("quick-open-name", id)} text={name} indices={indices} offset={nameOffset} />,
+        detail: owner || dir ? <>
+          {owner && <span id={domId("quick-open-owner", id)} title={owner.path}>{owner.name}{dir && " · "}</span>}
+          {dir && <HighlightPath id={domId("quick-open-dir", id)} text={dir} indices={indices} offset={0} />}
+        </> : null,
+        icon: hit.folder
+          ? <Folder id={domId("quick-open-folder-icon", id)} size={13} className="text-sky-400" />
+          : <FileIcon id={domId("quick-open-file-icon", id)} path={hit.path} />,
         run: (side: boolean) => {
+          if (owner) {
+            void openSavedProjectFile(owner.path, hit.path, { line: linePart ?? undefined, column: 1 });
+            return;
+          }
           const state = useEditor.getState();
           let group: string | undefined;
           if (side) {
@@ -302,7 +361,7 @@ export function QuickOpen({ open, initial, nonce, picker, project, commands, onC
         },
       };
     });
-  }, [mode, listValue, commands, symbols, activeTab, hits, linePart, project, projects, activeProjectId, onSearchInFiles, onSelectProject]);
+  }, [mode, deep, current, listValue, commands, symbols, activeTab, hits, linePart, project, projects, activeProjectId, onSearchInFiles, onSelectProject]);
 
   useEffect(() => {
     setSelected(0);
@@ -314,14 +373,32 @@ export function QuickOpen({ open, initial, nonce, picker, project, commands, onC
 
   if (!open) return null;
 
+  const addToChat = () => {
+    const hit = current?.hits[selected];
+    const agents = useAgents.getState();
+    const tab = activeTabOf(useEditor.getState());
+    if (!hit || !project || agents.project !== project || tab?.kind !== "agent" || tab !== activeTab) return;
+    const { contextPath } = resolveAttachedPath(project, !!workspaceProjects(project), hit.owner.path, hit.path);
+    agents.addContext({
+      path: contextPath, folder: !!hit.folder, startLine: null, endLine: null, text: null, language: "",
+    }, undefined, { agent: tab.agent, session: tab.session });
+    onClose();
+    requestAgentFocus();
+  };
+
   const accept = (index: number, side = false) => {
     const row = rows[index];
     if (!row) return;
+    if (row.folderPath) {
+      setValue(row.folderPath + "/");
+      inputRef.current?.focus();
+      return;
+    }
     onClose();
     window.setTimeout(() => row.run(side), 0);
   };
 
-  const placeholder =
+  const placeholder = canAttach ? "Search files and folders across all projects" : deep ? "Search files across all projects" :
     mode === "projects"
       ? "Select a project by name"
       : mode === "commands"
@@ -332,8 +409,9 @@ export function QuickOpen({ open, initial, nonce, picker, project, commands, onC
             ? "Go to line"
             : mode === "text"
               ? "Search in files"
-              : "Search files by name. Type > for commands, @ for symbols, : for a line, # for text";
-  const emptyLabel =
+              : "Search files by name or path. Type > for commands, @ for symbols, : for a line, # for text";
+  const emptyLabel = deep && !current ? "Searching projects…" :
+    current && current.failed > 0 && current.failed === current.total ? "Could not search any projects." :
     mode === "projects" ? (projects.length === 0 ? "No projects." : "No matches.") : mode === "files" && !project ? "Open a project first." : mode === "symbols" ? "No symbols found in this file." : "No matches.";
 
   return (
@@ -342,7 +420,7 @@ export function QuickOpen({ open, initial, nonce, picker, project, commands, onC
         id="quick-open"
         role="dialog"
         aria-modal="true"
-        aria-label={mode === "projects" ? "Select a project by name" : "Quick open"}
+        aria-label={deep ? "Deep Search" : mode === "projects" ? "Select a project by name" : "Quick open"}
         onMouseDown={(event) => event.stopPropagation()}
         className="flex max-h-[60vh] w-full max-w-xl flex-col self-start overflow-hidden rounded-lg border border-zinc-700 bg-zinc-900 shadow-2xl"
       >
@@ -360,19 +438,20 @@ export function QuickOpen({ open, initial, nonce, picker, project, commands, onC
               onClose();
             } else if (event.key === "ArrowDown") {
               event.preventDefault();
-              setSelected((current) => Math.min(rows.length - 1, current + 1));
+              if (rows.length) setSelected((current) => Math.min(rows.length - 1, current + 1));
             } else if (event.key === "ArrowUp") {
               event.preventDefault();
               setSelected((current) => Math.max(0, current - 1));
             } else if (event.key === "PageDown") {
               event.preventDefault();
-              setSelected((current) => Math.min(rows.length - 1, current + 10));
+              if (rows.length) setSelected((current) => Math.min(rows.length - 1, current + 10));
             } else if (event.key === "PageUp") {
               event.preventDefault();
               setSelected((current) => Math.max(0, current - 10));
             } else if (event.key === "Enter") {
               event.preventDefault();
-              accept(selected, event.ctrlKey || event.metaKey);
+              if (canAttach && event.shiftKey) addToChat();
+              else accept(selected, event.ctrlKey || event.metaKey);
             }
           }}
           style={{ height: "calc(var(--search-text-size) + 20px)", fontSize: "var(--search-text-size)" }}
@@ -422,11 +501,30 @@ export function QuickOpen({ open, initial, nonce, picker, project, commands, onC
             ))
           )}
         </div>
-        {mode === "files" || mode === "projects" ? (
+        {deep || mode === "files" || mode === "projects" ? (
           <div id="quick-open-footer" className="flex shrink-0 gap-3 border-t border-zinc-800 px-3 py-1 text-[10px] text-zinc-600">
-            <span id="quick-open-hint-open">Enter to open</span>
+            <span id="quick-open-hint-open">{rows[selected]?.folderPath ? "Enter to search inside" : "Enter to open"}</span>
+            {canAttach && (
+              <button
+                id="deep-search-add-to-chat"
+                type="button"
+                aria-keyshortcuts="Shift+Enter"
+                disabled={!current?.hits[selected]}
+                onClick={addToChat}
+                className="text-sky-400 hover:underline disabled:opacity-50"
+              >
+                Shift+Enter to add to chat
+              </button>
+            )}
+            {deep && <span id="deep-search-hint-line">name:42 jumps to a line</span>}
+            {current && current.failed > 0 && current.failed < current.total && (
+              <span id="deep-search-failures" className="text-amber-400">{current.failed} of {current.total} projects unavailable</span>
+            )}
             {mode === "files" ? (
               <>
+                <button id="quick-open-toggle-folders" type="button" aria-pressed={includeFolders} onClick={() => { setIncludeFolders((enabled) => !enabled); setSelected(0); inputRef.current?.focus(); }} className={cn("hover:text-zinc-300", includeFolders && "text-sky-400")}>
+                  {includeFolders ? "Folders on" : "Folders off"}
+                </button>
                 <span id="quick-open-hint-side">Ctrl+Enter to open to the side</span>
                 <span id="quick-open-hint-line">name:42 jumps to a line</span>
               </>

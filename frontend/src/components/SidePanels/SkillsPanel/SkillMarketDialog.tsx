@@ -1,8 +1,9 @@
-import { Check, Search, Store } from "lucide-react";
+import { Check, ExternalLink, Search, Store } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { SkillInstallReport, SkillMarketGroup, SkillMarketHit, SkillMarketPreview, SkillMarketSkill, SkillScope } from "../../../../../types/workbench";
 import { messageOf } from "../../../lib/tree";
 import { cn } from "../../../lib/cn";
+import { openAppLink } from "../../../lib/open-link";
 import { useSkills } from "../../../lib/stores/skills";
 import { useOnline } from "../../../lib/use-online";
 import { installLocalSkills, installMarketSkills, listLocalSkills, previewMarketSkill, searchMarketSkills } from "../../../lib/workbench-client";
@@ -13,9 +14,38 @@ const fieldClass = "min-w-0 flex-1 rounded-md border border-zinc-700 bg-zinc-950
 
 const SCOPE_LABEL: Record<SkillScope, string> = { project: "This project", always: "Every project" };
 
+const ANTHROPIC_SKILLS_URL = "https://github.com/anthropics/skills";
+const VERCEL_SKILLS_URL = "https://github.com/vercel-labs/agent-skills";
 const EXAMPLES = [
-  { id: "anthropic", label: "Anthropic", source: "https://github.com/anthropics/skills" },
-  { id: "vercel", label: "Vercel", source: "https://github.com/vercel-labs/agent-skills" },
+  { id: "anthropic", label: "Anthropic", source: ANTHROPIC_SKILLS_URL },
+  { id: "vercel", label: "Vercel", source: VERCEL_SKILLS_URL },
+];
+
+const BROWSE_SOURCES = [
+  {
+    id: "marketplaces",
+    label: "Public marketplaces",
+    links: [
+      { id: "skills-sh", label: "Skills.sh", url: "https://skills.sh/", description: "Install rankings, official publishers, and shareable packs" },
+      { id: "skillsmp", label: "SkillsMP", url: "https://skillsmp.com/", description: "Search a broad index of public skills" },
+      { id: "voltagent", label: "VoltAgent", url: "https://github.com/VoltAgent/claude-code-skills", description: "Curated skills from developers and the community" },
+      { id: "agskills", label: "AGSkills.dev", url: "https://www.agskills.dev/", description: "Inspect skill packages and install commands" },
+      { id: "github", label: "GitHub", url: "https://github.com/search?q=path%3ASKILL.md&type=code", description: "Find SKILL.md files using GitHub code search" },
+    ],
+  },
+  {
+    id: "official",
+    label: "Official repositories and examples",
+    links: [
+      { id: "anthropic", label: "Anthropic Skills", url: ANTHROPIC_SKILLS_URL, description: "Document processing, frontend design, and skill creation" },
+      { id: "openai", label: "OpenAI Plugins", url: "https://github.com/openai/plugins", description: "Codex workflows and integrations" },
+      { id: "vercel", label: "Vercel Agent Skills", url: VERCEL_SKILLS_URL, description: "React, frontend performance, and web development" },
+      { id: "supabase", label: "Supabase Agent Skills", url: "https://github.com/supabase/agent-skills", description: "PostgreSQL design and query performance" },
+      { id: "azure", label: "Microsoft Azure Skills", url: "https://github.com/microsoft/azure-skills", description: "Azure infrastructure and deployment" },
+      { id: "cloudflare", label: "Cloudflare Skills", url: "https://github.com/cloudflare/skills", description: "Workers and edge development" },
+      { id: "examples", label: "Agent Skills Examples", url: "https://github.com/agentskills/agentskills/blob/main/docs/skill-creation/quickstart.mdx", description: "A worked example from the Agent Skills standard" },
+    ],
+  },
 ];
 
 type RowState = { state: "adding" | "added" | "replace" | "error"; message?: string };
@@ -70,7 +100,7 @@ export function SkillMarketDialog({
   onInstalled: (scope: SkillScope, folders: string[]) => void;
 }) {
   const online = useOnline();
-  const [scope, setScope] = useState<SkillScope>(project ? "project" : "always");
+  const [scope, setScope] = useState<SkillScope>("always");
   const [tab, setTab] = useState<"market" | "computer">(() => (online ? "market" : "computer"));
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<SkillMarketHit[]>([]);
@@ -375,6 +405,31 @@ export function SkillMarketDialog({
                     </button>
                   ))}
                 </div>
+                {BROWSE_SOURCES.map((group) => (
+                  <section id={sid(`skills-market-browse-${group.id}`)} key={group.id} aria-labelledby={sid(`skills-market-browse-title-${group.id}`)} className="flex flex-col gap-1.5 pt-1">
+                    <h3 id={sid(`skills-market-browse-title-${group.id}`)} className="text-xs font-medium text-zinc-400">
+                      {group.label}
+                    </h3>
+                    <div id={sid(`skills-market-browse-links-${group.id}`)} className="flex flex-wrap gap-2">
+                      {group.links.map((link) => (
+                        <a
+                          id={sid(`skills-market-link-${group.id}-${link.id}`)}
+                          key={link.id}
+                          href={link.url}
+                          title={link.description}
+                          onClick={(event) => {
+                            event.preventDefault();
+                            void openAppLink(link.url, "default").catch((caught: unknown) => setBanner({ tone: "warn", text: messageOf(caught) }));
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md border border-zinc-700 px-2 py-1 text-xs text-sky-300 hover:bg-zinc-800"
+                        >
+                          {link.label}
+                          <ExternalLink id={sid(`skills-market-link-icon-${group.id}-${link.id}`)} size={11} aria-hidden="true" />
+                        </a>
+                      ))}
+                    </div>
+                  </section>
+                ))}
               </div>
             ) : null}
             {activePreview ? (
@@ -557,6 +612,8 @@ function PreviewRow({
   exists,
   onAdd,
 }: {
+  // The standalone editor may check this row without React's JSX attribute types.
+  key?: string;
   sid: (id: string) => string;
   skill: SkillMarketSkill;
   many: boolean;

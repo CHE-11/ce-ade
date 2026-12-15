@@ -1,9 +1,13 @@
 import type { BrowserSurfaceLayout } from "../../types/git";
 
 export const fixture = {
+  cleared: [] as string[],
   enabled: false, native: 0, fail: false, selected: "", selector: "",
   layouts: new Map<string, BrowserSurfaceLayout>(),
 };
+export async function browserClearData(label: string, target: string, url: string) {
+  fixture.cleared.push([label, target, url].join("|"));
+}
 export const browserCapabilities = async () => ({ supported: true, enabled: fixture.enabled, reopen: false });
 export const browserDebugPreference = async (enabled: boolean) => fixture.enabled = enabled;
 export async function browserInspector(_label: string, open: boolean) {

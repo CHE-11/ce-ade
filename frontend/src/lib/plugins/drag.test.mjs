@@ -1,0 +1,54 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { runInNewContext } from "node:vm";
+import ts from "typescript";
+
+// Exercise the component's pointer handlers with a small DOM and no persisted layout.
+test("Plugins drag reaches a rail child outside the nav and a panel on the opposite side", () => {
+  const source = readFileSync(new URL("../../components/ActivityRail.tsx", import.meta.url), "utf8");
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
+  });
+  const moves = [];
+  const events = new Map();
+  let drag;
+  let hit;
+  const element = (left, right) => ({getBoundingClientRect:()=>({left,right,top:0,bottom:100})});
+  const nodes = {
+    "activity-rail": element(0,33.25),
+    "activity-rail-right": element(968,1000),
+    "side-panel-container-right": element(700,968),
+  };
+  const layout = {left:{},right:{},moveTool:(...args)=>moves.push(args)};
+  const jsx = (type,props)=>({type,props});
+  const bindings = {
+    jsx, jsxs:jsx,
+    useRef:current=>({current}), useState:value=>[value,()=>{}], useEffect:()=>{},
+    useLayout:Object.assign(select=>select(layout),{getState:()=>layout}),
+    useRailDrag:()=>drag, getRailDrag:()=>drag, setRailDrag:value=>{drag=value},
+    editorDropAt:()=>null, dropRailTool:()=>assert.fail("unexpected editor drop"),
+    TOOL_ICONS:{}, TOOL_LABELS:{}, toolIsShowing:()=>false,
+  };
+  layout.right={order:["plugins"],topCount:1};
+  const exports = {};
+  runInNewContext(outputText,{
+    exports, require:()=>new Proxy(bindings,{get:(obj,key)=>obj[key]??(()=>undefined)}),
+    document:{body:{classList:{add(){},remove(){}}},getElementById:id=>nodes[id],
+      elementFromPoint:()=>({closest:()=>hit})},
+    window:{addEventListener:(k,f)=>events.set(k,f),removeEventListener:k=>events.delete(k),setTimeout:f=>f()},
+  });
+  function find(node) {
+    if(Array.isArray(node)) return node.map(find).find(Boolean);
+    if(node?.props) return node.props.id==="rail-plugins"?node.props:find(node.props.children);
+  }
+  const button=find(exports.ActivityRail({side:"right",changedFiles:0}));
+  for(const [x,y,target] of [[16,120,{id:"activity-rail"}],[800,40,null]]){
+    hit=target;
+    button.onPointerDown({button:0,clientX:980,clientY:20});
+    events.get("pointermove")({clientX:x,clientY:y});
+    events.get("pointerup")();
+    assert.equal(events.size,0);
+  }
+  assert.deepEqual(moves,[["plugins","left",0,"top"],["plugins","right",0,"top"]]);
+});

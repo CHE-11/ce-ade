@@ -1,7 +1,10 @@
+import { usePlugins } from "@/lib/stores/plugins";
+import { pluginCommands } from "@/lib/plugins/configuration";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import type { AgentContext } from "../../lib/agent-context";
-import { mediaInfo, type AgentMedia } from "../../lib/agent-media";
+import { mediaInfo, releasePreview, type AgentMedia } from "../../lib/agent-media";
+import { ComposerHistory } from "../../lib/composer-history";
 import { chatMentionToken, contextMentionToken, mentionFilter, mentionSpans, parseMention, type ParsedMention } from "../../lib/agent-mentions";
 import { planFileName } from "../../lib/agent-plan";
 import { filterSlashCommands, slashCommands, type SlashCommand } from "../../lib/agent-slash";
@@ -9,7 +12,7 @@ import { nextWorkMode } from "../../lib/agent-work-modes";
 import { cn } from "../../lib/cn";
 import { backspaceEmptyListMarker, continueListOnEnter, indentListOnTab, toggleListOnLine } from "../../lib/composer-lists";
 import { usePathDragComposer } from "../../lib/path-drag";
-import { sessionKey, useAgents, useSessionSlice } from "../../lib/stores/agents";
+import { composerDraftKey, sessionKey, useAgents, useSessionSlice } from "../../lib/stores/agents";
 import { useEditor } from "../../lib/stores/editor";
 import { indexingLabel } from "../../lib/stores/project-index";
 import { useSettings } from "../../lib/stores/settings";
@@ -31,6 +34,7 @@ type Props = {
   project: string | null;
   sessionId: string | null;
   disabled: boolean;
+  onSummarize?: () => void;
   focusNonce: number;
   visible?: boolean;
   /** Prefix so a docked chat and an editor chat can be mounted together. */
@@ -38,10 +42,6 @@ type Props = {
 };
 
 type Slash = { start: number; query: string };
-
-function composerDraftKey(project: string, agent: string, name: string) {
-  return `agent-draft:${project}\0${agent}\0${name}`;
-}
 
 function readDraft(key: string) {
   const value = readState<unknown>(key, "");
@@ -69,7 +69,7 @@ function dropRemovedMentionContext(previous: string, next: string, target?: { ag
   }
 }
 
-export const AgentComposer = memo(function AgentComposer({ project, sessionId, disabled, focusNonce, scope = "", visible = true }: Props) {
+export const AgentComposer = memo(function AgentComposer({ project, sessionId, disabled, onSummarize, focusNonce, scope = "", visible = true }: Props) {
   const sid = (id: string) => (scope ? `${scope}-${id}` : id);
   const session = useSessionSlice(
     sessionId,
@@ -128,6 +128,56 @@ export const AgentComposer = memo(function AgentComposer({ project, sessionId, d
     [context, mentionedTokens],
   );
   const media = attachments?.media ?? EMPTY_MEDIA;
+  const history = useRef(new ComposerHistory());
+  const inputType = useRef("");
+  useLayoutEffect(() => {
+    if (draftIdRef.current !== draftId) {
+      history.current = new ComposerHistory();
+      if (text !== (draftId ? readDraft(draftId) : "")) return;
+    }
+    const editor = inputRef.current;
+    if (!editor) return;
+    const stack = history.current;
+    const prev = stack.current;
+    if (prev?.text === text && prev.context === context && prev.media === media) return;
+    const previousContext = prev?.context;
+    if (previousContext && context.length === previousContext.length + 1) {
+      const item = context[context.length - 1];
+      const token = contextMentionToken(item);
+      if (token) stack.attachToChip(token, (entry) => {
+        entry.context = entry.context === previousContext ? context : [...entry.context, item];
+      });
+    }
+    const previousMedia = prev?.media;
+    if (previousMedia && media.length === previousMedia.length + 1) {
+      const item = media[media.length - 1];
+      if (item.mentionToken) stack.attachToChip(item.mentionToken, (entry) => {
+        entry.media = entry.media === previousMedia ? media : [...entry.media, item];
+      });
+    }
+    stack.record({ text, context, media, chips: editor.chips(), caret: editor.caret() }, inputType.current);
+    inputType.current = "";
+  }, [draftId, text, context, media]);
+
+  const restoreHistory = (redo: boolean) => {
+    if (!session || disabled) return;
+    const entry = history.current.step(redo);
+    if (!entry) return;
+    const key = session.key;
+    for (const item of media) {
+      if (!entry.media.some((saved) => saved.id === item.id)) releasePreview(item.previewUrl);
+    }
+    entry.media = entry.media.map((item) => media.find((live) => live.id === item.id)
+      ?? (item.previewFile ? { ...item, previewUrl: URL.createObjectURL(item.previewFile) } : item));
+    inputRef.current?.restore(entry.caret, entry.chips);
+    setDraftText(entry.text);
+    useAgents.setState((state) => ({
+      attachments: { ...state.attachments, [key]: { context: entry.context, media: entry.media } },
+    }));
+    mentionRef.current = null;
+    setMention(null);
+    setSlash(null);
+  };
   const sharedNotice = useAgents((state) => state.notice);
   const notice = session?.rewindNotice ?? sharedNotice;
   const activeAgent = useAgents((state) => state.active.agent);
@@ -137,7 +187,8 @@ export const AgentComposer = memo(function AgentComposer({ project, sessionId, d
   const running = Boolean(session?.running);
   const workMode = session?.workMode ?? "agent";
   const skills = useSkills((state) => state.skills);
-  const allSlashCommands = useMemo(() => slashCommands(skills), [skills]);
+  const plugins = usePlugins(state=>state.items);
+  const allSlashCommands = useMemo(() => [...slashCommands(skills), ...pluginCommands(plugins,project,session?.agent??activeAgent)], [skills,plugins,project,session?.agent,activeAgent]);
   const slashQuery = slash?.query ?? null;
   const slashHits = useMemo(() => (slashQuery == null ? [] : filterSlashCommands(allSlashCommands, slashQuery)), [allSlashCommands, slashQuery]);
   const { mentionItems, mentionIndexing, mentionLocal, hits, indexForProject, multiProject } = useAgentMentionItems(project, mention, visible, allSlashCommands);
@@ -275,11 +326,15 @@ export const AgentComposer = memo(function AgentComposer({ project, sessionId, d
       mentionSpans(textRef.current).some((span) => span.token === label),
       target,
     );
-    if (!hit.folder && mediaInfo(hit.path)) void rememberPaths([hit.path], false);
+    if (!hit.folder && mediaInfo(hit.path)) void rememberPaths([hit.path], false, {
+      token: label,
+      wanted: () => mentionSpans(textRef.current).some((span) => span.token === label),
+    });
   };
 
   const send = () => {
     if (disabled || (!text.trim() && media.length === 0)) return;
+    history.current = new ComposerHistory();
     useAgents.getState().send(text, target);
     setDraftText("");
     flushDraft();
@@ -338,10 +393,17 @@ export const AgentComposer = memo(function AgentComposer({ project, sessionId, d
         ) : null}
         <AgentComposerAttachments
           sid={sid}
+          project={project}
           context={visibleContext}
           media={media}
-          onRemoveContext={(id) => useAgents.getState().removeContext(id, target)}
-          onRemoveMedia={(id) => useAgents.getState().removeMedia(id, target)}
+          onRemoveContext={(id) => {
+            useAgents.getState().removeContext(id, target);
+            inputRef.current?.focus();
+          }}
+          onRemoveMedia={(id) => {
+            useAgents.getState().removeMedia(id, target);
+            inputRef.current?.focus();
+          }}
         />
         <ComposerInput
           id={sid("agent-input")}
@@ -355,18 +417,27 @@ export const AgentComposer = memo(function AgentComposer({ project, sessionId, d
               : workMode === "plan" ? (session?.plan ? "Ask for changes to the plan…" : "What should we plan?")
               : `Ask ${agent}… (@ file, @Folder/name, @skill:, paste an image, /plan)`
           }
-          onValue={(value, caret) => {
+          onValue={(value, caret, type) => {
+            inputType.current = type;
             dropRemovedMentionContext(textRef.current, value, target);
             setDraftText(value);
             updateMention(value, caret);
             updateSlash(value, caret);
           }}
           onCaret={(caret) => {
+            history.current.moveCaret(caret);
             updateMention(textRef.current, caret);
             updateSlash(textRef.current, caret);
           }}
           onBlur={flushDraft}
           onKeyDown={(event) => {
+            const key = event.key.toLowerCase();
+            if (!event.nativeEvent.isComposing && (event.ctrlKey || event.metaKey) && !event.altKey && (key === "z" || key === "y")) {
+              event.preventDefault();
+              event.stopPropagation();
+              restoreHistory(key === "y" || event.shiftKey);
+              return;
+            }
             const mentionOpen = Boolean(mention && mentionItems.length > 0);
             const indexingMention = mentionIndexing || mentionLocal;
             const slashOpen = Boolean(slash && slashHits.length > 0 && !mention);
@@ -487,6 +558,7 @@ export const AgentComposer = memo(function AgentComposer({ project, sessionId, d
           workMode={workMode}
           visible={visible}
           running={running}
+          onSummarize={disabled || running || queue.length ? undefined : onSummarize}
           sendDisabled={disabled || (!text.trim() && media.length === 0)}
           submitHint={submitHint}
           send={send}

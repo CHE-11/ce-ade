@@ -48,6 +48,9 @@ import {
   setAgentModel,
 } from "../agent-client";
 import { agentEnabled, defaultThinking, isThinkingLevel } from "../agent-models";
+import { pluginContext, pluginMemory } from "../git-client";
+import { compressAttachments, usePlugins } from "./plugins";
+import { pluginEnabled } from "../plugins/configuration";
 import { slashEffects } from "../agent-slash";
 import { livePlanUpdate, planDetails, planDirective, planMarkdown, planProgress } from "../agent-plan";
 import { useEditor } from "./editor";
@@ -60,7 +63,8 @@ import { copyForTextBatch } from "../agent-transcript-rows";
 import { newId, projectKey, relativeTo, sameProject } from "../paths";
 import { alertAgentApproval, alertAgentQuestion, alertAgentTurn } from "../agent-alerts";
 import { activityKey, outcomeOf, type AgentActivity, type TurnRecord } from "../agent-activity";
-import { requestSummary } from "../agent-summary";
+import { createTitleRequests, requestSummary } from "../agent-summary";
+import { generateChatTitle } from "../git-client";
 import { editedPaths, mergeToolEdits, reviewPath, toolLocations } from "../agent-edits";
 import { statPath } from "../workbench-client";
 import type { FsChanged } from "../../../../types/workbench";
@@ -109,7 +113,7 @@ type AgentTarget = { agent: string; session: string };
 type ComposerAttachments = { context: AgentContext[]; media: AgentMedia[] };
 const EMPTY_ATTACHMENTS: ComposerAttachments = { context: [], media: [] };
 
-type Queued = { turnId: string; text: string; context: AgentContext[]; media: AgentAttachment[]; policyOverride: string | null; workMode: WorkModeId; buildPlan?: boolean; validationAttempt?: number; isAutoFix?: boolean };
+type Queued = { turnId: string; text: string; context: AgentContext[]; media: AgentAttachment[]; policyOverride: string | null; workMode: WorkModeId; buildPlan?: boolean; validationAttempt?: number; isAutoFix?: boolean; handoff?: { group?: string } };
 
 let flushAgentEvents: ((turnId: string) => void) | undefined;
 
@@ -187,7 +191,7 @@ type AgentStore = {
   /** A message moved into the composer by `rewindChat`. */
   composerDraft: { key: string; text: string; nonce: number } | null;
   clearRewind: (key: string) => void;
-  send: (text: string, options?: { policyOverride?: string | null; context?: AgentContext[]; media?: AgentAttachment[]; agent?: string; session?: string; workMode?: WorkModeId; buildPlan?: boolean; validationAttempt?: number; isAutoFix?: boolean }) => void;
+  send: (text: string, options?: { policyOverride?: string | null; context?: AgentContext[]; media?: AgentAttachment[]; agent?: string; session?: string; workMode?: WorkModeId; buildPlan?: boolean; validationAttempt?: number; isAutoFix?: boolean; handoff?: { group?: string } }) => void;
   usePlan: (key: string, id: string, build: boolean) => void;
   editPlan: (key: string, markdown: string | null) => void;
   setWorkMode: (mode: WorkModeId, target?: { agent: string; session: string }) => void;
@@ -228,6 +232,10 @@ const LOG_LIMIT = 400;
 const LOG_TURN_LIMIT = 32;
 const BACKGROUND_HISTORY_TTL = 30_000;
 const ITEM_LIMIT = 2000;
+
+export function composerDraftKey(project: string, agent: string, name: string) {
+  return `agent-draft:${project}\0${agent}\0${name}`;
+}
 
 export function sessionKey(agent: string, name: string) {
   return `${agent}:${name}`;
@@ -605,6 +613,7 @@ export const useAgents = create<AgentStore>((set, get) => {
   /** Serial writes per chat, so a later request cannot be overwritten by an earlier one. */
   const summaryJobs = new Map<string, Promise<void>>();
   const summaryWanted = new Map<string, string>();
+  const titleRequests = createTitleRequests();
 
   const summaryKey = (project: string, agent: string, name: string) => `${project}\0${agent}\0${name}`;
 
@@ -681,6 +690,20 @@ export const useAgents = create<AgentStore>((set, get) => {
     if (tab) editor.closeTabs([tab.id]);
   };
 
+  const updateChatTitle = (project: string, agent: string, name: string, turn: Queued, model: string | null, outcome: string | null) => {
+    if (turn.handoff) return;
+    const id = summaryKey(project, agent, name);
+    titleRequests.cancel(id);
+    const fallback = requestSummary(turn.text, turn.media);
+    if (!fallback) return;
+    // Keep a useful label while the agent works, including when title generation fails.
+    if (outcome === null) noteRequestSummary(project, agent, name, fallback);
+    const request = turn.text.trim().slice(0, 1800) || fallback;
+    const generated = generateChatTitle({ project, agent, model, request, outcome });
+    void titleRequests.run(id, generated, title => noteRequestSummary(project, agent, name, title))
+      .catch(() => undefined);
+  };
+
   const runNext = (key: string) => {
     const state = get().states[key];
     const project = get().project;
@@ -690,8 +713,10 @@ export const useAgents = create<AgentStore>((set, get) => {
     const [next, ...rest] = state.queue;
     const settings = useSettings.getState().agents;
     const startedAt = Date.now();
-    useWorkspace.getState().captureBaseline(project, key);
-    get().clearChanged({ agent: agentName, session: sessionName });
+    if (!next.handoff) {
+      useWorkspace.getState().captureBaseline(project, key);
+      get().clearChanged({ agent: agentName, session: sessionName });
+    }
     patchSession(key, (current) => ({
       queue: rest,
       error: null,
@@ -700,6 +725,7 @@ export const useAgents = create<AgentStore>((set, get) => {
     }));
     remember(project, agentName, sessionName, { kind: "running", label: "Running", detail: null }, true);
     const turnModel = state.model.trim() || null;
+    updateChatTitle(project, agentName, sessionName, next, turnModel, null);
     const turnThinking = state.thinking ?? defaultThinking(settings, agentName, state.model);
     useChatStats.getState().beginTurn(project, agentName, sessionName, {
       turnId: next.turnId,
@@ -765,12 +791,22 @@ export const useAgents = create<AgentStore>((set, get) => {
       }
       const invoked = new Set(slash.skills.map((skill) => skill.id));
       const standing = skillsForPrompt().filter((skill) => !invoked.has(skill.id));
-      const skills = [skillsCatalogPrompt(standing), await invokedSkillsPrompt(project, slash.skills)].filter(Boolean).join("\n\n");
-      const directive = planDirective(modeForTurn.directive, modeForTurn.id, state.plan?.markdown, next.buildPlan);
+      const active = () => {
+        const running = sessionsFor(project)?.[key]?.running;
+        return running?.turnId === next.turnId && !running.cancelling;
+      };
+      const recall = active() ? await pluginMemory(project, agentName, "recall", next.text, next.turnId) : "";
+      const sessionStart = !state.items.some(item => item.kind === "user");
+      const skills = [recall, active() && await pluginContext(project, agentName, next.buildPlan ? "" : next.text, sessionStart), skillsCatalogPrompt(standing), await invokedSkillsPrompt(project, slash.skills)].filter(Boolean).join("\n\n");
+      const directive = next.handoff
+        ? modeForTurn.directive
+        : planDirective(modeForTurn.directive, modeForTurn.id, state.plan?.markdown, next.buildPlan);
       // History strips this block by its markers so directive wording can evolve independently.
       const instruction = "<!-- ce-ade-mode -->\n" + directive + "\n<!-- /ce-ade-mode -->";
       const body = next.buildPlan && state.plan ? next.text + "\n<!-- ce-ade-build:" + state.plan.turnId + " -->" : next.text;
-      const prompt = composePrompt(body, kept, instruction, skills);
+      const context = kept.map(formatAgentContext).join("\n\n");
+      const compressed = active() ? await compressAttachments(project, agentName, context, next.turnId) : undefined;
+      const prompt = composePrompt(compressed ? compressed+"\n\n"+body : body, compressed ? [] : kept, instruction, skills);
       useChatStats.getState().noteInputs(next.turnId, kept, keptMedia, [...standing, ...slash.skills].map((skill) => skill.name));
       const creating = pendingSession.get(activityKey(project, agentName, sessionName));
       if (creating) await creating;
@@ -819,9 +855,23 @@ export const useAgents = create<AgentStore>((set, get) => {
     turnOwners.delete(result.turnId);
     const turnSession = sessionsFor(project)?.[key];
     if (turnSession?.running?.turnId !== result.turnId) return;
+    if (result.status === "done" && !turn.handoff && !turnSession.running.cancelling) {
+      const answer = turnSession.items.flatMap(item => item.kind === "message" && item.turnId === result.turnId ? [item.text] : []).join("\n");
+      if (answer) void pluginMemory(project, agent, "capture", turn.text + "\n" + answer);
+      const providers = usePlugins.getState().items.filter(p=>pluginEnabled(p.config,project,agent)).map(p=>p.config.memory[project]);
+      if (providers.some(p=>p?.tools)) {
+        const outputs = turnSession.items.flatMap(item=>item.kind==="tool" && item.turnId===result.turnId
+          ? item.content.flatMap(part=>part.content?.text ? [part.content.text] : []) : []);
+        if(outputs.length) void pluginMemory(project,agent,"tools",outputs.join("\n").slice(0,12000));
+      }
+      if (providers.some(p=>p?.files)) {
+        const selections=turn.context.flatMap(item=>!item.page&&item.text?[item.path+"\n"+item.text]:[]);
+        if(selections.length) void pluginMemory(project,agent,"files",selections.join("\n").slice(0,12000));
+      }
+    }
     const planUpdate: Pick<SessionState, "plan"> = {};
     let finished: ChatPlan | undefined;
-    if (result.status === "done") {
+    if (result.status === "done" && !turn.handoff) {
       if (turn.workMode === "plan") {
         const markdown = planProgress(turnSession.items, result.turnId, "plan")?.markdown ?? planMarkdown(turnSession.items, result.turnId);
         if (markdown) planUpdate.plan = { turnId: turnSession.plan?.turnId ?? result.turnId, markdown };
@@ -886,6 +936,9 @@ export const useAgents = create<AgentStore>((set, get) => {
     if (result.recordId) summaryRecords.set(summaryKey(project, agent, session), result.recordId);
     const pendingSummary = summaryWanted.get(summaryKey(project, agent, session));
     if (pendingSummary) noteRequestSummary(project, agent, session, pendingSummary);
+    const reply = [...turnSession.items].reverse().find(item => item.kind === "message" && item.turnId === result.turnId);
+    const outcome = reply?.kind === "message" ? reply.text.slice(0, 1150) : "";
+    updateChatTitle(project, agent, session, turn, turnSession.model.trim() || null, `${result.status}: ${outcome}`);
     set({ summaryStamp: `${projectKey(project)}\0${Date.now()}` });
     const current = get().project;
     const turnItems = sessionsFor(project)?.[key]?.items ?? null;
@@ -924,6 +977,24 @@ export const useAgents = create<AgentStore>((set, get) => {
     }
     void get().refreshSessions();
     runNext(key);
+    if (turn.handoff && result.status === "done") {
+      const summary = turnSession.items
+        .flatMap(item => item.kind === "message" && item.turnId === result.turnId ? [item.text] : [])
+        .join("\n\n").trim();
+      if (!summary) {
+        patchSession(key, () => ({ error: "The agent returned an empty summary. Try summarizing again." }));
+        return;
+      }
+      const name = get().createSession(agent);
+      if (!name) return;
+      const destination = sessionKey(agent, name);
+      patchSession(destination, () => ({ model: turnSession.model, thinking: turnSession.thinking }));
+      saveChatOptions(project, get().states[destination]);
+      get().setWorkMode(turnSession.workMode, { agent, session: name });
+      writeState(composerDraftKey(project, agent, name), "Previous chat summary (for context only)\n\n" + summary + "\n\n");
+      useEditor.getState().openAgent(agent, name, turn.handoff);
+      return;
+    }
     if (result.status === "done" && !hasQueuedTurns) {
       const latestSession = get().states[key];
       const editedFiles = latestSession
@@ -997,6 +1068,7 @@ export const useAgents = create<AgentStore>((set, get) => {
       pendingSummaries.delete(id);
       summaryRecords.delete(id);
       summaryWanted.delete(id);
+      titleRequests.cancel(id);
       const pCacheKey = planCacheKey(project, agent, name);
       const pendingWrite = pendingPlanWrites.get(pCacheKey);
       if (pendingWrite?.timer !== null && pendingWrite?.timer !== undefined) window.clearTimeout(pendingWrite.timer);
@@ -1316,6 +1388,7 @@ export const useAgents = create<AgentStore>((set, get) => {
       const rewind = { notice: null };
       patchSession(key, () => ({ items: kept, queue: [], error: null, plan: undefined, rewind }));
       const last = [...kept].reverse().find((item) => item.kind === "user");
+      if (project) titleRequests.cancel(summaryKey(project, agent, name));
       if (project && last?.kind === "user") noteRequestSummary(project, agent, name, requestSummary(last.text, last.media));
       if (mode === "edit") {
         releaseAttachments({ [key]: attachmentsFor(key) });
@@ -1377,12 +1450,10 @@ export const useAgents = create<AgentStore>((set, get) => {
       const media = options.media ?? draft.media.map(attachmentOf);
       if (!trimmed && media.length === 0) return;
       get().clearRewind(key);
-      const summary = requestSummary(trimmed, media);
-      if (summary) noteRequestSummary(project, agent, name, summary);
       const context = options.context ?? draft.context;
       const workMode = options.workMode ?? get().states[key]?.workMode ?? "agent";
       const turnId = newId("turn");
-      patchSession(key, (state) => ({ queue: [...state.queue, { turnId, text: trimmed, context, media, policyOverride: options.policyOverride ?? null, workMode, buildPlan: options.buildPlan, validationAttempt: options.validationAttempt, isAutoFix: options.isAutoFix }] }));
+      patchSession(key, (state) => ({ queue: [...state.queue, { turnId, text: trimmed, context, media, policyOverride: options.policyOverride ?? null, workMode, buildPlan: options.buildPlan, validationAttempt: options.validationAttempt, isAutoFix: options.isAutoFix, handoff: options.handoff }] }));
       const patch: Partial<ComposerAttachments> = {};
       if (!options.context) patch.context = [];
       if (!options.media) {

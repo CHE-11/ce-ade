@@ -6,7 +6,7 @@ use std::{
     net::TcpListener,
     time::Duration,
 };
-use tauri::{LogicalPosition, LogicalSize, WebviewUrl};
+use tauri::{Listener, LogicalPosition, LogicalSize, WebviewUrl};
 
 fn evaluate(view: &tauri::Webview, expression: &str) -> Result<Value, String> {
     let params = json!({"expression":expression,"returnByValue":true,"awaitPromise":true});
@@ -22,7 +22,21 @@ fn controls(host: &tauri::Webview) -> Result<(), String> {
     let path =
         std::env::var_os("CE_ADE_TEST_CONTROLS").ok_or("Run scripts/test-browser.mjs --smoke")?;
     let bundle = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    evaluate(host, &format!("{bundle}\nBrowserControls.check()"))?;
+    evaluate(host, &format!("{bundle}\nBrowserControls.previewHeader()"))?;
+    for width in [960, 320] {
+        use base64::Engine;
+        host.set_size(LogicalSize::new(width, 500)).map_err(|e| e.to_string())?;
+        std::thread::sleep(Duration::from_millis(250));
+        let height = evaluate(host, "document.getElementById('device').offsetHeight")?;
+        assert_eq!(evaluate(host, "document.getElementById('device').scrollWidth <= innerWidth")?, true);
+        let shot = browser::protocol(host, "Page.captureScreenshot",
+            json!({"format":"png","clip":{"x":0,"y":0,"width":width,"height":height,"scale":1}}).to_string())?;
+        let image: Value = serde_json::from_str(&shot).unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD.decode(image["data"].as_str().unwrap()).unwrap();
+        std::fs::write(format!("target/viewport-{width}.png"), bytes).map_err(|e| e.to_string())?;
+    }
+    host.set_size(LogicalSize::new(400, 500)).map_err(|e| e.to_string())?;
+    evaluate(host, "BrowserControls.check()")?;
     for (id, dx, dy) in [
         ("divider", 40., 0.),
         ("handle-width", 10., 0.),
@@ -67,7 +81,7 @@ fn exercise(app: &AppHandle, root: PathBuf) -> Result<(), String> {
         for mut socket in listener.incoming().flatten() {
             let _ = socket.set_read_timeout(Some(Duration::from_secs(1)));
             let _ = socket.read(&mut [0; 4096]);
-            let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<!doctype html><title>Fixture</title><main>Fixture</main>");
+            let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<!doctype html><meta name=viewport content='width=device-width,initial-scale=1,viewport-fit=cover'><title>Fixture</title><main>Fixture</main>");
         }
     });
     let profile = root.join(if cfg!(debug_assertions) {
@@ -84,12 +98,14 @@ fn exercise(app: &AppHandle, root: PathBuf) -> Result<(), String> {
     ] {
         let (tx, rx) = std::sync::mpsc::channel();
         let builder = WebviewBuilder::new(label, WebviewUrl::External(url.clone())).on_page_load(
-            move |_, event| {
+            move |webview, event| {
                 if event.event() == tauri::webview::PageLoadEvent::Finished {
+                    refresh_preview(webview.clone());
                     let _ = tx.send(());
                 }
             },
         );
+        let builder = builder.initialization_script(browser::REMOTE_DEVTOOLS_SHORTCUT);
         let (builder, directory) = configure(app, builder.data_directory(root.join("ordinary")))?;
         if label == "main" {
             assert!(directory.is_none());
@@ -130,6 +146,47 @@ fn exercise(app: &AppHandle, root: PathBuf) -> Result<(), String> {
     }
     let label = "browser-b0000000000000001";
     let page = app.get_webview(label).unwrap();
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_PERMISSION_KIND_CAMERA, COREWEBVIEW2_PERMISSION_STATE_DENY,
+    };
+    let media_state = "navigator.permissions.query({name:'camera'}).then(permission => permission.state)";
+    browser::set_media_permission(
+        &page,
+        &url.origin().ascii_serialization(),
+        COREWEBVIEW2_PERMISSION_KIND_CAMERA,
+        COREWEBVIEW2_PERMISSION_STATE_DENY,
+    )?;
+    assert_eq!(evaluate(&page, media_state)?, "denied");
+    browser::clear_data(&page, browser::ClearTarget::MediaPermissions, url.as_str())?;
+    assert_eq!(evaluate(&page, media_state)?, "prompt");
+
+    browser::watch_in_document_navigation(&page);
+    let (location_tx, location_rx) = std::sync::mpsc::channel();
+    let listener = app.listen("browser-location", move |event| {
+        let _ = location_tx.send(event.payload().to_owned());
+    });
+    evaluate(&page, "history.replaceState(null, '', '/signed-in')")?;
+    let location = location_rx.recv_timeout(Duration::from_secs(5));
+    app.unlisten(listener);
+    let location: Value =
+        serde_json::from_str(&location.map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    assert_eq!(location, json!({"label":label,"url":url.join("signed-in").unwrap()}));
+    evaluate(&page, "history.replaceState(null, '', '/')")?;
+    let shortcut = evaluate(&page, r#"(() => {
+        let reachedDocument = false;
+        document.addEventListener('keydown', () => reachedDocument = true, {once:true});
+        const allowed = document.body.dispatchEvent(new KeyboardEvent('keydown',
+          {bubbles:true, cancelable:true, ctrlKey:true, shiftKey:true, code:'KeyI'}));
+        return [allowed, reachedDocument];
+    })()"#)?;
+    assert_eq!(shortcut, json!([true,false]));
+    evaluate(&page, "document.cookie='test=1';localStorage.test='1';sessionStorage.test='1'")?;
+    let data = "[document.cookie.includes('test=1'),localStorage.test,sessionStorage.test]";
+    assert!(browser::clear_data(&page, browser::ClearTarget::Site, "https://wrong.invalid").is_err());
+    browser::clear_data(&page, browser::ClearTarget::Cache, url.as_str())?;
+    assert_eq!(evaluate(&page, data)?, json!([true,"1","1"]));
+    browser::clear_data(&page, browser::ClearTarget::Site, url.as_str())?;
+    assert_eq!(evaluate(&page, data)?, json!([false,null,null]));
     let active = std::fs::read_to_string(profile.join("EBWebView/DevToolsActivePort"))
         .or_else(|_| std::fs::read_to_string(profile.join("DevToolsActivePort")))
         .map_err(|e| e.to_string())?;
@@ -228,7 +285,10 @@ fn exercise(app: &AppHandle, root: PathBuf) -> Result<(), String> {
         let data = json!({
             "page":{"x":0,"y":0,"width":width,"height":h as f64 * scale},
             "inspector":{"x":width+8.,"y":0,"width":1200.-width,"height":500},
-            "viewport":fixed.then(||json!({"width":w,"height":h,"scale":scale,"x":0,"y":0})),
+            "viewport":fixed.then(||json!({"width":w,"height":h,"scale":scale,"x":0,"y":0,
+                "environment":(w == 393).then(||json!({"platform":"ios","style":"island",
+                    "cutout":true,"homeBar":true,"installed":true,"keyboard":true,
+                    "top":59,"bottom":34,"left":0,"right":0,"pixelRatio":3}))})),
             "revision":revision,"visible":visible,"zoom":1.2
         });
         tauri::async_runtime::block_on(browser_surface_layout(
@@ -327,11 +387,38 @@ fn exercise(app: &AppHandle, root: PathBuf) -> Result<(), String> {
         }
     }
     eprintln!("Target and custom viewport retained after hide, navigation and reload");
+    evaluate(&page, "document.head.insertAdjacentHTML('beforeend','<style id=mode>@media (display-mode: standalone) { body { --mode: app } }</style>')")?;
+    layout(393, 852, 0.5, true, true)?;
+    assert_eq!(evaluate(&page, "getComputedStyle(document.body).getPropertyValue('--mode').trim()")?, "app");
+    for reload in [false, true] {
+        if reload {
+            tauri::async_runtime::block_on(browser::browser_reload(app.clone(), label.into()))?;
+        }
+        std::thread::sleep(Duration::from_millis(600));
+        let observed = evaluate(&page, r#"(() => {
+            const field = document.createElement('input');
+            field.id = 'typing';
+            field.style.paddingTop = 'env(safe-area-inset-top)';
+            document.body.append(field);
+            field.focus();
+            for (const key of ['shift','a','b','back','space','c']) {
+                document.getElementById('ce-ios-key-'+key)?.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));
+            }
+            return [innerWidth, innerHeight, navigator.standalone, matchMedia('(display-mode: standalone)').matches,
+                document.querySelectorAll('#ce-ade-cutout').length, !!document.getElementById('ce-ade-home'),
+                field.value, getComputedStyle(field).paddingTop, visualViewport.height < innerHeight];
+        })()"#)?;
+        eprintln!("Mobile preview {observed}");
+        if observed != json!([393,852,true,true,1,true,"A c","59px",true]) {
+            return Err(format!("Incorrect mobile preview {observed}"));
+        }
+    }
     tauri::async_runtime::block_on(browser_devtools_close(app.clone(), label.into()))?;
     layout(480, 600, 1., true, false)?;
     std::thread::sleep(Duration::from_millis(300));
     let zoomed = evaluate(&page, "[innerWidth,innerHeight]")?;
     eprintln!("Restored 120% zoom {zoomed}");
+    assert_eq!(evaluate(&page, "!!(navigator.standalone || document.querySelector('#ce-ade-cutout,#ce-ade-home,#ce-ios-keyboard') || matchMedia('(display-mode: standalone)').matches)")?, false);
     if zoomed != json!([400, 500]) {
         return Err("Closing DevTools did not restore zoom".into());
     }

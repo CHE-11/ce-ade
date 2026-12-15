@@ -216,6 +216,14 @@ export interface CommitRequest {
 
 export type CommitVerbosity = "quick" | "descriptive";
 
+export interface ChatTitleRequest {
+  project: string;
+  agent: string;
+  model: string | null;
+  request: string;
+  outcome: string | null;
+}
+
 export interface GeneratedCommit {
   subject: string;
   description: string;
@@ -624,6 +632,65 @@ export type AgentPermissionMode =
   | "policy";
 
 /** An ACP agent started with a custom command line through `acpx --agent`. */
+export interface PluginServiceStatus {
+  owned: boolean;
+  reachable: boolean;
+  port: number;
+  message: string;
+  runtime: string;
+}
+export interface PluginManifest {
+  events?: string[];
+  path: string;
+  root: string;
+  platform: string;
+  name: string;
+  version: string;
+  capabilities: string[];
+  requirements: string[];
+  error: string | null;
+}
+export interface PluginPreview {
+  manifests: PluginManifest[];
+  id: string;
+  source: string;
+  revision: string;
+  skills: string[];
+  detected: string[];
+  readme: string;
+}
+export interface PluginRetentionReview {
+  bank: string;
+  port: number;
+  ids: string[];
+}
+export interface PluginMemory { port: number; bank: string; recall: boolean; capture: boolean; tools:boolean; files:boolean }
+export interface PluginCompression { text:string; elapsedMs:number; saved:number|null }
+export interface PluginConfig {
+  guidance?: Record<string, "first" | "every">;
+  sessionOnly?: boolean;
+  serverName: string;
+  compress: string[];
+  memory: Record<string, PluginMemory>;
+  enabled: boolean;
+  overrides: Record<string, boolean>;
+  manual: boolean;
+  startup: boolean;
+  mcp: boolean;
+  endpoints: Record<string, string>;
+}
+export interface PluginVersion {
+  info: PluginPreview;
+  selected: string[];
+  installed: number;
+  directory: string;
+}
+export interface ManagedPlugin {
+  current: PluginVersion;
+  previous: PluginVersion | null;
+  config: PluginConfig;
+}
+
 export interface CustomAgent {
   name: string;
   label: string;
@@ -1049,12 +1116,25 @@ export interface CommitDiff {
 }
 
 export type BrowserCapabilities = { supported: boolean; enabled: boolean; reopen: boolean };
-export type BrowserViewport = { presetId: string | null; width: number; height: number; scale: "fit" | number };
+export type BrowserClearTarget = "cache" | "site" | "mediaPermissions";
+export type BrowserMobile = {
+  cutout: boolean; homeBar: boolean; installed: boolean; keyboard: boolean;
+};
+export type BrowserViewport = Partial<BrowserMobile> & {
+  sourceId?: string;
+  presetId: string | null; width: number; height: number; scale: "fit" | number;
+};
+export type BrowserEnvironment = BrowserMobile & {
+  style: "none" | "island" | "notch" | "punch";
+  platform: "ios" | "android" | "tablet";
+  top: number; bottom: number; left: number; right: number;
+  pixelRatio: number;
+};
 export type BrowserSurfaceBounds = { x: number; y: number; width: number; height: number };
 export type BrowserSurfaceLayout = {
   page: BrowserSurfaceBounds;
   inspector: BrowserSurfaceBounds | null;
-  viewport: { width: number; height: number; scale: number; x: number; y: number } | null;
+  viewport: { width: number; height: number; scale: number; x: number; y: number; environment?: BrowserEnvironment } | null;
   zoom: number;
   visible: boolean;
   revision: number;

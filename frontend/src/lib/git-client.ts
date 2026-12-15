@@ -1,5 +1,33 @@
 import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "./performance/ipc";
+import type { ManagedPlugin, PluginPreview, PluginConfig, PluginCompression } from "../../../types/git";
+
+export const pluginCompress = (project:string, agent:string, text:string, turnId?:string) =>
+  invoke<PluginCompression|null>("plugin_compress", {project,agent,text,turnId});
+
+import type { PluginServiceStatus, PluginRetentionReview } from "../../../types/git";
+export const pluginRetention = (project: string, days: number, confirmed?: PluginRetentionReview) =>
+  invoke<PluginRetentionReview>("plugin_retention", { project, days, confirmed });
+export const pluginService = (id:string, port:number, action:"start"|"stop"|"restart"|"status"|"credential"|"trash",secret?:string) =>
+  invoke<PluginServiceStatus>("plugin_service",{id,port,action,secret});
+export const pluginsList = () => invoke<ManagedPlugin[]>("plugins_list");
+export const pluginCancel = () => invoke<void>("plugin_cancel");
+export const pluginPreview = (source: string) => invoke<PluginPreview>("plugin_preview", { source });
+export const pluginInstall = ({source, revision}: PluginPreview, selected: string[]) =>
+  invoke<ManagedPlugin[]>("plugin_install", {source, revision, selected});
+export const pluginChange = (id: string, action: "save" | "rollback" | "remove", config?: PluginConfig) =>
+  invoke<ManagedPlugin[]>("plugin_change", {id, action, config});
+export const pluginMemory = (project: string, agent: string, action: "recall" | "capture" | "tools" | "files", text: string, turnId?: string) =>
+  invoke<string>("plugin_memory", {project, agent, action, text, turnId}).catch(error => {
+    console.warn("Plugin memory unavailable", error);
+    return "";
+  });
+export const pluginContext = (project: string, agent: string, text: string, sessionStart = false) =>
+  invoke<string>("plugin_context", {project, agent, text, sessionStart}).catch(error => {
+    console.warn("Plugin context unavailable", error);
+    return "";
+  });
+
 import type {
   AgentCliAuth,
   AgentCliStatus,
@@ -13,6 +41,7 @@ import type {
   AppRelease,
   AppSettings,
   ChatSettings,
+  ChatTitleRequest,
   ProjectGroup,
   CodeRunnerSettings,
   LinkTarget,
@@ -282,6 +311,10 @@ export function searchRepos(request: {
   return invoke<RepoSearchResult[]>("search_repos", request);
 }
 
+export function generateChatTitle(input: ChatTitleRequest) {
+  return invoke<string>("generate_chat_title", { ...input });
+}
+
 export function generateCommitMessage(path: string, prompt: string) {
   return invoke<GeneratedCommit>("generate_commit_message", { path, prompt });
 }
@@ -527,7 +560,11 @@ export function openChange(repo: string, path: string, mode: ChangeOpenMode) {
   return invoke<void>("open_change", { repo, path, mode });
 }
 
-import type { BrowserCapabilities, BrowserSurfaceLayout } from "../../../types/git";
+import type { BrowserCapabilities, BrowserClearTarget, BrowserSurfaceLayout } from "../../../types/git";
+
+export function browserClearData(label: string, target: BrowserClearTarget, url: string) {
+  return invoke<void>("browser_clear_data", { label, target, url });
+}
 
 export function browserCapabilities(label?: string) {
   return invoke<BrowserCapabilities>("browser_devtools_capabilities", { label });

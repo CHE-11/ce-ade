@@ -1,7 +1,9 @@
 import { useSyncExternalStore } from "react";
-import { browserCapabilities, browserInspector } from "@/lib/git-client";
+import { browserCapabilities, browserClearData, browserInspector } from "@/lib/git-client";
+import type { BrowserClearTarget } from "../../../../types/git";
+import { Camera, Check, Cookie, Eraser, LoaderCircle } from "lucide-react";
 import { beginOpening, finishOpening, getDock, isOpening, split, subscribeDock, updateDock } from "@/lib/browser-devtools";
-import { frame } from "@/lib/browser-viewport";
+import { environment, frame } from "@/lib/browser-viewport";
 import { BrowserDevtoolsDivider } from "./BrowserDevtoolsDivider";
 import { BrowserViewportBar } from "./BrowserViewportBar";
 import { BrowserViewportHandles } from "./BrowserViewportHandles";
@@ -13,7 +15,7 @@ import {
   DEFAULT_BROWSER_ZOOM,
   MAX_BROWSER_ZOOM,
   MIN_BROWSER_ZOOM,
-  browserAddress,
+  browserAddressBarTarget,
   browserLabel,
   clampBrowserZoom,
   consumeBrowserLocation,
@@ -95,6 +97,13 @@ export function BrowserTab({ tab, active }: Props) {
   const [draft, setDraft] = useState(tab.url);
   const [focused, setFocused] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const [clearing, setClearing] = useState<BrowserClearTarget | null>(null);
+  const [cleared, setCleared] = useState<BrowserClearTarget | null>(null);
+  useEffect(() => {
+    if (!cleared) return;
+    const timer = window.setTimeout(() => setCleared(null), 1600);
+    return () => window.clearTimeout(timer);
+  }, [cleared]);
   const [picking, setPicking] = useState(false);
   const [picked, setPicked] = useState<BrowserElement | null>(null);
   const pickGen = useRef(0);
@@ -266,7 +275,8 @@ export function BrowserTab({ tab, active }: Props) {
       void browserLayout(label, {
         x: bounds.x + left, y: bounds.y + top,
         width: Math.min(width-left, f.width-x), height: Math.min(height-top, f.height-y),
-      }, true, inspector, { width: preview.width, height: preview.height, scale: f.scale, x: x/f.scale, y: y/f.scale }, zoom/100);
+      }, true, inspector, { width: preview.width, height: preview.height, scale: f.scale,
+        environment: environment(preview), x: x/f.scale, y: y/f.scale }, zoom/100);
     };
     const schedule = () => { if (!raf) raf = requestAnimationFrame(place); };
     schedule();
@@ -283,6 +293,20 @@ export function BrowserTab({ tab, active }: Props) {
 
   if (!active) return null;
 
+  const clearData = async (target: BrowserClearTarget) => {
+    if (clearing || !loaded || !tab.url) return;
+    setClearing(target);
+    setCleared(null);
+    setProblem(null);
+    try {
+      await browserClearData(label, target, tab.url);
+      setCleared(target);
+    } catch (error) {
+      setProblem(messageOf(error));
+    } finally {
+      setClearing(null);
+    }
+  };
   const reload = () => {
     if (!tab.url) return;
     setProblem(null);
@@ -306,7 +330,7 @@ export function BrowserTab({ tab, active }: Props) {
   };
 
   const go = (value: string, record: boolean) => {
-    const address = browserAddress(value);
+    const address = browserAddressBarTarget(value);
     if (address === null) {
       setProblem("That address cannot be opened.");
       return;
@@ -437,13 +461,28 @@ export function BrowserTab({ tab, active }: Props) {
         <input
           id={`browser-url-${tab.key}`}
           value={draft}
-          placeholder="Enter an address"
+          placeholder="Search DuckDuckGo or enter a URL"
+          aria-label="Search DuckDuckGo or enter a URL"
           spellCheck={false}
           onChange={(event) => setDraft(event.target.value)}
           onFocus={() => setFocused(true)}
           onBlur={() => setFocused(false)}
           className="min-w-0 flex-1 rounded border border-zinc-800 bg-zinc-900 px-2 py-1 text-xs text-zinc-100 outline-none placeholder:text-zinc-600 focus:border-sky-700"
         />
+        {/Windows/i.test(navigator.userAgent) && ([
+          ["cache", Eraser, "Clear HTTP cache for all tabs in this browser profile and reload"],
+          ["site", Cookie, "Delete cookies and site data for this site and reload (may sign you out)"],
+          ["mediaPermissions", Camera, "Reset this site's camera and microphone permissions and reload"],
+        ] as const).map(([target, Icon, title]) => {
+          const id = `browser-clear-${target}-${tab.key}`;
+          return <button id={id} key={target} type="button" title={title} aria-label={title}
+            disabled={!loaded || !tab.url || !!clearing} onClick={() => void clearData(target)}
+            className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-40">
+            {clearing === target ? <LoaderCircle id={id+"-busy"} className="animate-spin" size={14} />
+              : cleared === target ? <Check id={id+"-done"} className="text-emerald-400" size={14} />
+              : <Icon id={id+"-icon"} size={14} />}
+          </button>;
+        })}
         <div
           id={`browser-zoom-${tab.key}`}
           role="group"
@@ -569,7 +608,7 @@ export function BrowserTab({ tab, active }: Props) {
       ) : null}
       <div id={"browser-row-"+label} ref={rowRef} className="flex min-h-0 flex-1 overflow-hidden">
         <div id={"browser-column-"+label} className="flex min-w-0 flex-col" style={{ width: docked && area.row ? split(area.row,dock.ratio) : "100%" }}>
-          {dock.status === "ready" && <BrowserViewportBar id={"browser-viewport-"+label} preview={preview} scale={box?.scale ?? 1}
+          {dock.status === "ready" && <BrowserViewportBar id={"browser-viewport-"+label} area={area} preview={preview} scale={box?.scale ?? 1}
             change={value => updateDock(label, { preview: value })} />}
           <div id={"browser-surface-"+tab.key} ref={surfaceRef} className="relative min-h-0 flex-1 overflow-auto bg-zinc-900">
             {box && preview && <div id={"browser-canvas-"+label} style={{ width: box.width+24, height: box.height+24 }}>
@@ -580,7 +619,7 @@ export function BrowserTab({ tab, active }: Props) {
               </div>
             </div>}
             {!tab.url && <p id={"browser-empty-"+tab.key} className="absolute inset-0 flex items-center justify-center text-xs text-zinc-600">
-              Enter an address to browse. Each browser tab keeps its own page.
+              Enter a URL or search DuckDuckGo.
             </p>}
           </div>
         </div>

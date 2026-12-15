@@ -11,7 +11,7 @@ import { EditorPrompts } from "../components/Editor/EditorPrompts";
 import { TextFind } from "../components/Find/TextFind";
 import { InternetDownBar } from "../components/InternetDownBar";
 import { ToastHost } from "../components/Toast";
-import { QuickOpen } from "../components/QuickOpen/QuickOpen";
+import { QuickOpen, type QuickOpenPicker } from "../components/QuickOpen/QuickOpen";
 import { GitDialogs } from "../components/Git/SourceControl/GitDialogs";
 import { ActivityRail, RailDragGhost } from "../components/ActivityRail";
 import { BottomPanel } from "../components/BottomPanel/BottomPanel";
@@ -67,7 +67,6 @@ import { documentChanges } from "../lib/runtime/document-changes";
 import { finishInteraction } from "../lib/interaction-metrics";
 import { flushWorkspaceState, loadWorkspaceState } from "../lib/workspace-state";
 
-type QuickOpenPicker = "projects" | null;
 
 type QuickOpenState = { open: boolean; initial: string; nonce: number; picker: QuickOpenPicker };
 
@@ -612,6 +611,7 @@ export function WorkbenchPage() {
     { id: "show-search", label: "Show Search", group: "View", run: () => useLayout.getState().showTool("search") },
     { id: "show-scm", label: "Show Source Control", group: "View", keybinding: "Mod+Shift+G", global: true, run: () => useLayout.getState().toggleTool("scm") },
     { id: "show-tasks", label: "Show Tasks", group: "View", disabled: !hasProject, run: () => useLayout.getState().toggleTool("tasks") },
+    { id: "show-plugins", label: "Show Plugins", group: "View", keywords: "extensions skills mcp install github", run: () => useLayout.getState().toggleTool("plugins") },
     { id: "show-skills", label: "Show Skills", group: "View", keywords: "agent instructions knowledge context", run: () => useLayout.getState().toggleTool("skills") },
     { id: "show-ai-chat", label: "Show AI Chat", group: "View", keywords: "chat gateway read only conversation", run: () => useLayout.getState().toggleTool("aichat") },
     { id: "show-history", label: "Show Agent History", group: "View", keywords: "chats sessions conversations", run: () => useLayout.getState().toggleTool("history") },
@@ -793,7 +793,7 @@ export function WorkbenchPage() {
     },
   });
 
-  const showsWithoutProject = (tool: typeof leftPane.active) => tool === "projects" || tool === "search" || tool === "skills" || tool === "aichat" || tool === "history" || tool === "chatstats" || tool === "acpx" || tool === "usage" ;
+  const showsWithoutProject = (tool: typeof leftPane.active) => tool === "projects" || tool === "search" || tool === "skills" || tool === "plugins" || tool === "aichat" || tool === "history" || tool === "chatstats" || tool === "acpx" || tool === "usage" ;
   const showLeft = leftPane.open && !zen && leftPane.count > 0 && (hasProject || showsWithoutProject(leftPane.active));
   const showRight = rightPane.open && rightPane.count > 0 && !zen && (hasProject || showsWithoutProject(rightPane.active));
   const hasProjectsExplorerTarget = useMemo(
@@ -838,6 +838,8 @@ export function WorkbenchPage() {
         active={active ?? (multiProject && projectPath ? { id: group?.id ?? "all-projects", name: projectName, path: projectPath, paths: [], localPath: true, pinned: false, lastOpenedAt: 0 } : null)}
         commands={commands}
         onQuickOpen={() => openQuick("")}
+        onDeepSearch={() => openQuick("", "deep-search")}
+        canDeepSearch={projects.some((item) => item.localPath && item.path)}
         onCommands={() => openQuick(">")}
       />
       {!workspace.gitReady ? (

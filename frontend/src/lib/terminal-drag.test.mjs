@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
+import { create } from "zustand";
 import ts from "../../node_modules/typescript/lib/typescript.js";
 
 async function loadTs(file, imports = {}) {
@@ -16,6 +17,25 @@ async function loadTs(file, imports = {}) {
   });
   return exports;
 }
+
+test("sidebar drops reorder panes and move intact splits without changing the active terminal", async () => {
+  const { useTerminals } = await loadTs("./stores/terminals.ts", { zustand: { create } });
+  const terminals = ["a", "b", "c", "d", "e"].map((key) => ({
+    key, group: key === "c" ? "b" : key, project: key === "e" ? "other" : "repo",
+  }));
+  useTerminals.setState({ terminals, active: { repo: "c" } });
+  const { reorder } = useTerminals.getState();
+  const order = () => useTerminals.getState().terminals.map((tab) => tab.key).join("");
+  reorder("c", "b", false);
+  assert.equal(order(), "acbde");
+  reorder("b", "d", true);
+  assert.equal(order(), "adcbe");
+  reorder("a", "c", true);
+  assert.equal(order(), "dcbae");
+  reorder("a", "e", true);
+  assert.equal(order(), "dcbae");
+  assert.equal(useTerminals.getState().active.repo, "c");
+});
 
 test("dropTerminalToEditor moves terminal to editor tab strip, split pane, and respects tab limit", async () => {
   const terminals = [

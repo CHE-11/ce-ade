@@ -1,5 +1,24 @@
 import type { AgentAttachment } from "../../../types/agents";
 
+/** Only the latest phase of the latest turn in each chat can publish a title. */
+export function createTitleRequests() {
+  const pending = new Map<string, Promise<string>>();
+  return {
+    cancel(id: string) {
+      pending.delete(id);
+    },
+    async run(id: string, request: Promise<string>, save: (title: string) => void) {
+      pending.set(id, request);
+      try {
+        const title = await request;
+        if (pending.get(id) === request) save(title);
+      } finally {
+        if (pending.get(id) === request) pending.delete(id);
+      }
+    },
+  };
+}
+
 /** Fits one truncated row in the projects tree. */
 const LIMIT = 48;
 
@@ -9,6 +28,7 @@ const LIMIT = 48;
  */
 export function requestSummary(text: string, media: Pick<AgentAttachment, "kind">[] = []): string {
   const flat = text.replace(/\s+/g, " ").trim();
+  if (flat.startsWith("<!-- ce-ade-")) return "";
   if (flat) return clip(flat);
   if (media.length === 0) return "";
   if (media.every((item) => item.kind === "image")) return media.length === 1 ? "Image" : `${media.length} images`;
@@ -17,15 +37,14 @@ export function requestSummary(text: string, media: Pick<AgentAttachment, "kind"
 }
 
 function clip(text: string) {
-  const sentence = text.split(/(?<=[.!?])\s/)[0] ?? text;
+  const sentence = (text.split(/(?<=[.!?])\s/)[0] ?? text).split(" ").slice(0, 5).join(" ");
   if (sentence.length <= LIMIT) return sentence.replace(/\.+$/, "") || sentence;
   return `${sentence.slice(0, LIMIT - 1).trimEnd()}…`;
 }
 
-/** Name shown for a chat. A custom title leads, so a narrow row keeps it visible. */
+/** A saved title stays fixed as the latest request changes. */
 export function chatLabel(session: { title?: string | null; requestSummary?: string | null; name?: string | null }) {
   const title = session.title?.trim() ?? "";
   const summary = session.requestSummary?.trim() ?? "";
-  if (title && summary && title !== summary) return `${title} · ${summary}`;
-  return title || summary || session.name?.trim() || "Chat";
+  return title || (summary.startsWith("<!-- ce-ade-") ? "" : summary) || session.name?.trim() || "Chat";
 }

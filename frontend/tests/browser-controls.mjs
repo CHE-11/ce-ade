@@ -1,11 +1,12 @@
 import { build } from "vite";
+import tailwindcss from "@tailwindcss/vite";
 import { fileURLToPath } from "node:url";
 
 // Bundle the production controls for the disposable WebView2 host, without a dev server.
 export async function bundleControls() {
   const root = fileURLToPath(new URL("../", import.meta.url));
   const result = await build({
-    root, configFile: false, logLevel: "error",
+    root, configFile: false, logLevel: "error", plugins: [tailwindcss()],
     resolve: { alias: [
       // Keep the real BrowserTab and layout queue. Record IPC and agent actions
       // without accessing the developer's settings, sessions or workspace.

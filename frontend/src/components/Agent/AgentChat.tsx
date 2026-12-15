@@ -527,6 +527,7 @@ export const AgentChat = memo(function AgentChat({ project, agent, sessionName, 
             sessionName={sessionName}
             visible={visible}
             focusNonce={focusNonce}
+            groupId={groupId}
             runtimeReady={Boolean(runtime?.ready)}
             onOpenDiff={onOpenDiff}
             onOpenSettings={onOpenSettings}
@@ -779,6 +780,7 @@ const ChatBody = memo(function ChatBody({
   visible,
   focusNonce,
   runtimeReady,
+  groupId,
   onOpenDiff,
   onOpenSettings,
   onRetry,
@@ -790,6 +792,7 @@ const ChatBody = memo(function ChatBody({
   visible: boolean;
   focusNonce: number;
   runtimeReady: boolean;
+  groupId?: string;
   onOpenDiff: (path: string) => void;
   onOpenSettings: () => void;
   onRetry: (text: string, policyOverride: string | null, context: Extract<TranscriptItem, { kind: "user" }>["context"], media: Extract<TranscriptItem, { kind: "user" }>["media"]) => void;
@@ -1058,7 +1061,20 @@ const ChatBody = memo(function ChatBody({
           You're offline. Past chats stay readable here, and file editing still works. Cloud agents need an internet connection.
         </p>
       ) : null}
-      <AgentComposer scope={scope} project={project} sessionId={session?.key ?? null} visible={visible} disabled={!runtimeReady} focusNonce={focusNonce} />
+      <AgentComposer
+        scope={scope}
+        project={project}
+        sessionId={session?.key ?? null}
+        visible={visible}
+        disabled={!runtimeReady}
+        focusNonce={focusNonce}
+        onSummarize={session?.items.some(item => item.kind === "user" || item.kind === "message")
+          ? () => useAgents.getState().send(
+              "Summarize this conversation for a fresh agent session in at most 300 words. Include the user's goal, constraints, decisions, work completed, relevant file paths, verification results, open questions and remaining steps. Omit secrets and raw logs. Return only the summary. Do not use tools or continue the work.",
+              { agent, session: sessionName, workMode: "ask", context: [], media: [], handoff: { group: groupId } },
+            )
+          : undefined}
+      />
     </>
   );
 });

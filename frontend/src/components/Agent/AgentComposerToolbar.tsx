@@ -1,4 +1,4 @@
-import { ArrowUp, Bot, Brain, Bug, Check, CheckSquare, Library, List, ListOrdered, ListPlus, ListTree, MessageCircle, Paperclip, Shield, Square, Users } from "lucide-react";
+import { ArrowUp, Bot, Brain, Bug, Check, CheckSquare, FileText, Library, List, ListOrdered, ListPlus, ListTree, MessageCircle, Paperclip, Shield, Square, Users } from "lucide-react";
 import { memo, useCallback, useState, type ReactNode, type RefObject } from "react";
 import type { AgentPermissionMode, ThinkingMode } from "../../../../types/git";
 import { defaultThinking, THINKING_LEVELS } from "../../lib/agent-models";
@@ -25,7 +25,7 @@ const WORK_MODE_COLORS: Record<WorkModeId, string> = {
 const MemoModelCombobox = memo(ModelCombobox);
 
 export function AgentComposerToolbar({
-  sid, project, session, target, inputRef, agent, workMode, visible, running, sendDisabled, submitHint, send, pickMedia, toggleList,
+  sid, project, session, target, inputRef, agent, workMode, visible, running, onSummarize, sendDisabled, submitHint, send, pickMedia, toggleList,
 }: {
   sid: (id: string) => string;
   project: string | null;
@@ -36,6 +36,7 @@ export function AgentComposerToolbar({
   workMode: WorkModeId;
   visible: boolean;
   running: boolean;
+  onSummarize?: () => void;
   sendDisabled: boolean;
   submitHint: string;
   send: () => void;
@@ -141,6 +142,17 @@ export function AgentComposerToolbar({
           <Shield id={sid("agent-permission-icon")} size={13} />
         </button>
         <div id={sid("agent-toolbar-spacer")} className="flex-1" />
+        <button
+          id={sid("agent-summarize")}
+          type="button"
+          title="Summarize this chat into a new tab"
+          aria-label="Summarize this chat into a new tab"
+          disabled={!onSummarize}
+          onClick={onSummarize}
+          className="flex size-6 items-center justify-center rounded text-zinc-400 enabled:hover:bg-zinc-800 enabled:hover:text-zinc-200 disabled:text-zinc-700"
+        >
+          <FileText id={sid("agent-summarize-icon")} size={13} />
+        </button>
         <button
           id={sid("agent-skills")}
           type="button"

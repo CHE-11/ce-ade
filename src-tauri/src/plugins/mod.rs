@@ -1,0 +1,468 @@
+pub mod memory;
+pub mod retention;
+pub mod lifecycle;
+pub mod manifest;
+pub mod services;
+pub mod compression;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires GitHub and raw.githubusercontent.com"]
+    fn live_repositories() {
+        tauri::async_runtime::block_on(async {
+            let mut failures=Vec::new();
+            for source in ["obra/superpowers","DietrichGebert/ponytail","microsoft/FreeHand","thedotmack/claude-mem","headroomlabs-ai/headroom","HindsightAI/hindsight"] {
+                let result:Result<(),String>=async {
+                    let info=discovery::inspect(source.into()).await?;
+                    if info.revision.len()!=40{return Err("Missing revision".into());}
+                    if matches!(source,"obra/superpowers"|"DietrichGebert/ponytail"){
+                        let dirs:Vec<_>=info.skills.iter().filter(|p|p.starts_with("skills/")).cloned().collect();
+                        if dirs.is_empty(){return Err("No portable skills".into());}
+                        let files=discovery::prepare(&info,&dirs).await?;
+                        assert_eq!(files.len(),dirs.len());
+                        let root=PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/plugin-checks")
+                            .join(format!("workflows-{}",SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+                        let current=Version{info:info.clone(), selected:dirs.clone(), installed:0, directory:"123".into()};
+                        let path=package(&root,&current)?;
+                        let mut config=Config{enabled:true,manual:true,..Default::default()};
+                        config.overrides.insert("both:claude:private".into(),false);
+                        mutate(&root,|list|{
+                            fs::create_dir_all(&path).unwrap();
+                            fs::write(path.join(".ce-ade-package"),"123").unwrap();
+                            let report=skill_market::commit(&path,None,SkillScope::Always,files.into_iter().map(Ok).collect(),false)?;
+                            assert_eq!(report.installed.len(),dirs.len());
+                            list.push(Plugin{current,config,previous:None});
+                            Ok(())
+                        })?;
+                        for dir in &dirs {
+                            let name=dir.rsplit('/').next().unwrap();
+                            let command=format!("/{}:{name}",info.id);
+                            let body=build_context(&root,"shared","codex",&command)?;
+                            assert!(body.contains(&command) && body.len()>200,"Missing {command}");
+                            assert_eq!(body,build_context(&root,"shared","claude",&command)?);
+                            assert!(build_context(&root,"private","claude",&command)?.is_empty());
+                            assert!(skills::always_root(&path).join(name).join("SKILL.md").is_file());
+                        }
+                        if source=="obra/superpowers" {
+                            assert!(skills::always_root(&path).join("systematic-debugging/root-cause-tracing.md").is_file());
+                        }
+                        mutate(&root,|list|{list.clear();Ok(())})?;
+                        assert!(!path.exists());
+                    }
+                    println!("{source} {} skills, {} manifests",info.skills.len(),info.manifests.len());
+                    Ok(())
+                }.await;
+                if let Err(e)=result{failures.push(format!("{source}: {e}"));}
+            }
+            assert!(failures.is_empty(),"{failures:?}");
+        });
+    }
+
+    #[test]
+    fn recovery_keeps_unowned_folders_and_old_settings() {
+        let root=PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target").join(format!("plugin-recovery-{}",std::process::id()));
+        let packages=root.join("packages");
+        fs::create_dir_all(packages.join("123")).unwrap();
+        fs::create_dir_all(packages.join("456")).unwrap();
+        fs::write(packages.join("123/.ce-ade-package"),"123").unwrap();
+        fs::write(packages.join("456/user.txt"),"unmanaged").unwrap();
+        recover(&root,&[]).unwrap();
+        assert!(!packages.join("123").exists());
+        assert!(packages.join("456/user.txt").exists());
+        let cfg:Config=serde_json::from_str(r#"{"enabled":true,"memory":{"p":{"capture":true}}}"#).unwrap();
+        let round:Config=serde_json::from_slice(&serde_json::to_vec(&cfg).unwrap()).unwrap();
+        assert!(round.enabled && round.memory["p"].capture);
+        assert!(!round.memory["p"].files && !round.memory["p"].tools);
+        fs::remove_file(packages.join("456/user.txt")).unwrap();
+        fs::remove_dir(packages.join("456")).unwrap();
+        fs::remove_dir(packages).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn overrides_preserve_false() {
+        let mut cfg = Config::default();
+        cfg.overrides.insert("agent:a".into(), true);
+        cfg.overrides.insert("project:p".into(), false);
+        assert!(!enabled(&cfg, "p", "a"));
+        assert!(enabled(&cfg, "q", "a"));
+        cfg.overrides.insert("both:a:p".into(), true);
+        assert!(enabled(&cfg, "p", "a"));
+        assert!(!enabled(&cfg, "p", "b"));
+    }
+
+    #[test]
+    fn missing_fields_are_disabled_and_banks_are_distinct() {
+        let cfg: Config = serde_json::from_str("{}").unwrap();
+        assert!(!cfg.mcp && !cfg.enabled && cfg.memory.is_empty());
+        assert_ne!(memory::bank("one/repo"), memory::bank("two/repo"));
+        assert_eq!(memory::bank("one/repo"), memory::bank("one/repo"));
+    }
+}
+use crate::{
+    app_settings::{self, McpServer},
+    blocking,
+    skill_market::{
+        self,
+        discovery::{self, Preview},
+    },
+    skills::{self, SkillScope},
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+use tauri::AppHandle;
+
+#[derive(Default, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Config {
+    enabled: bool,
+    overrides: BTreeMap<String, bool>,
+    manual: bool,
+    startup: bool,
+    session_only: bool,
+    guidance: BTreeMap<String, String>,
+    mcp: bool,
+    server_name: String,
+    endpoints: BTreeMap<String, String>,
+    memory: BTreeMap<String, memory::Memory>,
+    compress: Vec<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Version {
+    info: Preview,
+    selected: Vec<String>,
+    installed: u64,
+    directory: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Plugin {
+    current: Version,
+    previous: Option<Version>,
+    config: Config,
+}
+
+fn root(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(PathBuf::from(app_settings::settings_folder(app)?).join("plugins"))
+}
+
+fn read(root: &Path) -> Result<Vec<Plugin>, String> {
+    match fs::read(root.join("registry.json")) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn package(root: &Path, v: &Version) -> Result<PathBuf, String> {
+    if v.directory.is_empty() || !v.directory.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("Invalid package directory".into());
+    }
+    let parent=root.join("packages");
+    let path=parent.join(&v.directory);
+    if root.is_symlink() || parent.is_symlink() || path.is_symlink() {
+        return Err("Plugin package directories cannot be symbolic links.".into());
+    }
+    Ok(path)
+}
+
+// Only collect directories created by this installer while the registry lock is held.
+fn recover(root:&Path,list:&[Plugin])->Result<(),String>{
+    let parent=root.join("packages");
+    if root.is_symlink() || parent.is_symlink(){return Err("Invalid plugin storage location".into());}
+    if !parent.is_dir(){return Ok(());}
+    for entry in fs::read_dir(parent).map_err(|e|e.to_string())?.flatten(){
+        let path=entry.path();
+        let name=entry.file_name().to_string_lossy().into_owned();
+        if !name.bytes().all(|b|b.is_ascii_digit()) || path.is_symlink() ||
+            list.iter().any(|p|p.current.directory==name||p.previous.as_ref().is_some_and(|v|v.directory==name)){
+            continue;
+        }
+        let marker=path.join(".ce-ade-package");
+        if !marker.is_symlink() && fs::read_to_string(marker).ok().as_ref()==Some(&name){
+            fs::remove_dir_all(path).map_err(|e|e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+fn mutate(
+    root: &Path,
+    change: impl FnOnce(&mut Vec<Plugin>) -> Result<(), String>,
+) -> Result<Vec<Plugin>, String> {
+    fs::create_dir_all(root).map_err(|e| e.to_string())?;
+    let lock = fs::File::create(root.join("registry.lock")).map_err(|e| e.to_string())?;
+    lock.try_lock()
+        .map_err(|_| "Plugins are being updated. Retry shortly.")?;
+    let mut list = read(root)?;
+    recover(root,&list)?;
+    change(&mut list)?;
+    crate::fs_edit::atomic_write(
+        &root.join("registry.json"),
+        &serde_json::to_vec_pretty(&list).map_err(|e| e.to_string())?,
+    )?;
+    // Only marker-owned directories can be collected, including after an uninstall.
+    // Registry changes are committed, so a failed cleanup is retried on the next mutation.
+    let _ = recover(root,&list);
+    Ok(list)
+}
+
+#[tauri::command]
+pub async fn plugins_list(app: AppHandle) -> Result<Vec<Plugin>, String> {
+    blocking(move || read(&root(&app)?)).await
+}
+
+#[tauri::command]
+pub async fn plugin_preview(source: String) -> Result<Preview, String> {
+    discovery::inspect(source).await
+}
+
+static INSTALL: std::sync::Mutex<Option<futures::future::AbortHandle>> = std::sync::Mutex::new(None);
+
+#[tauri::command]
+pub fn plugin_cancel() -> Result<(),String> {
+    if let Some(handle)=INSTALL.lock().map_err(|_|"Installation lock failed")?.as_ref(){
+        handle.abort();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn plugin_install(
+    app: AppHandle,
+    source: String,
+    revision: String,
+    selected: Vec<String>,
+) -> Result<Vec<Plugin>, String> {
+    let (handle, registration) = futures::future::AbortHandle::new_pair();
+    {
+        let mut slot=INSTALL.lock().map_err(|_|"Installation lock failed")?;
+        if slot.is_some(){return Err("Another installation is downloading.".into());}
+        *slot=Some(handle);
+    }
+    let download=futures::future::Abortable::new(async {
+        let info = discovery::inspect(source).await?;
+        if info.revision != revision {
+            return Err(String::from("The source changed. Preview the new revision first."));
+        }
+        let prepared = discovery::prepare(&info, &selected).await?;
+        Ok((info,prepared))
+    },registration).await;
+    INSTALL.lock().map_err(|_|"Installation lock failed")?.take();
+    let (info,prepared)=download.map_err(|_|"Download cancelled")??;
+    blocking(move || {
+        let root = root(&app)?;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|e| e.to_string())?;
+        let current = Version {
+            info,
+            selected,
+            installed: now.as_secs(),
+            directory: now.as_nanos().to_string(),
+        };
+        let path = package(&root, &current)?;
+        let mut created=false;
+        let result = mutate(&root, |list| {
+            fs::create_dir_all(root.join("packages")).map_err(|e| e.to_string())?;
+            fs::create_dir(&path).map_err(|e| e.to_string())?;
+            created=true;
+            fs::write(path.join(".ce-ade-package"),&current.directory).map_err(|e|e.to_string())?;
+            if !prepared.is_empty() {
+                let report = skill_market::commit(
+                    &path,
+                    None,
+                    SkillScope::Always,
+                    prepared.into_iter().map(Ok).collect(),
+                    false,
+                )?;
+                if report.installed.len() != current.selected.len() {
+                    return Err(format!(
+                        "Incomplete package. {} Conflicts: {}",
+                        report.errors.join(", "),
+                        report.conflicts.join(", ")
+                    ));
+                }
+            }
+            if let Some(p) = list
+                .iter_mut()
+                .find(|p| p.current.info.id == current.info.id)
+            {
+                p.previous = Some(std::mem::replace(&mut p.current, current));
+            } else {
+                list.push(Plugin {
+                    current,
+                    previous: None,
+                    config: Config::default(),
+                });
+            }
+            Ok(())
+        });
+        if result.is_err() && created {
+            let _ = fs::remove_dir_all(path);
+        }
+        result
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn plugin_change(
+    app: AppHandle,
+    id: String,
+    action: String,
+    config: Option<Config>,
+) -> Result<Vec<Plugin>, String> {
+    blocking(move || {
+        mutate(&root(&app)?, |list| {
+            let i = list
+                .iter()
+                .position(|p| p.current.info.id == id)
+                .ok_or("Plugin was removed")?;
+            let p = &mut list[i];
+            match action.as_str() {
+                "remove" => {
+                    services::stop(&id);
+                    list.remove(i);
+                }
+                "rollback" => {
+                    let prior = p.previous.take().ok_or("No previous version")?;
+                    p.previous = Some(std::mem::replace(&mut p.current, prior));
+                }
+                "save" => {
+                    let cfg = config.ok_or("Missing configuration")?;
+                    if cfg.server_name.len()>48 || !cfg.server_name.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_'){
+                        return Err("Use up to 48 letters, digits, hyphens or underscores for the MCP alias.".into());
+                    }
+                    for value in cfg.endpoints.values() {
+                        let url = url::Url::parse(value).map_err(|e| e.to_string())?;
+                        if !url.username().is_empty()
+                            || url.password().is_some()
+                            || url.query().is_some()
+                            || url.fragment().is_some()
+                            || !(url.scheme() == "https"
+                                || (url.scheme() == "http"
+                                    && matches!(
+                                        url.host_str(),
+                                        Some("localhost" | "127.0.0.1" | "[::1]")
+                                    )))
+                        {
+                            return Err(
+                                "Use HTTPS or local HTTP without credentials, query or fragment."
+                                    .into(),
+                            );
+                        }
+                    }
+                    p.config = cfg;
+                }
+                _ => return Err("Unknown action".into()),
+            }
+            Ok(())
+        })
+    })
+    .await
+}
+
+fn enabled(cfg: &Config, project: &str, agent: &str) -> bool {
+    [
+        format!("both:{agent}:{project}"),
+        format!("project:{project}"),
+        format!("agent:{agent}"),
+    ]
+    .iter()
+    .find_map(|k| cfg.overrides.get(k).copied())
+    .unwrap_or(cfg.enabled)
+}
+
+pub fn servers(app: &AppHandle, project: &str, agent: &str) -> Vec<McpServer> {
+    root(app)
+        .and_then(|r| read(&r))
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|p| {
+            let cfg = p.config;
+            if !cfg.mcp || !enabled(&cfg, project, agent) {
+                return None;
+            }
+            let id = p.current.info.id;
+            let name = if cfg.server_name.is_empty(){format!("plugin-{}", id.replace(['/', '.'], "-"))}else{format!("plugin-{}",cfg.server_name)};
+            let mut server = McpServer {
+                id: name.clone(),
+                name,
+                enabled: true,
+                ..Default::default()
+            };
+            if let Some(endpoint) = cfg.endpoints.get(project) {
+                server.url = endpoint.clone();
+                server.transport = "http".into();
+            } else if id == "headroomlabs-ai/headroom" {
+                server.transport = "stdio".into();
+                server.command = services::uvx().ok()?.to_string_lossy().into_owned();
+                server.args = [
+                    "--from",
+                    "headroom-ai[mcp]==0.46.0",
+                    "headroom",
+                    "mcp",
+                    "serve",
+                ]
+                .map(String::from)
+                .to_vec();
+            } else {
+                return None;
+            }
+            Some(server)
+        })
+        .collect()
+}
+
+#[tauri::command]
+pub async fn plugin_context(
+    app: AppHandle,
+    project: String,
+    agent: String,
+    text: String,
+    session_start: Option<bool>,
+) -> Result<String, String> {
+    blocking(move || turn_context(&root(&app)?, &project, &agent, &text, session_start.unwrap_or(false))).await
+}
+
+#[cfg(test)]
+fn build_context(root:&Path, project:&str, agent:&str, text:&str)->Result<String,String>{
+    turn_context(root, project, agent, text, false)
+}
+
+fn turn_context(root:&Path, project:&str, agent:&str, text:&str, session_start:bool)->Result<String,String>{
+        let mut lines=Vec::new();
+        for p in read(&root)? {
+            if !enabled(&p.config,&project,&agent){continue;}
+            let dir=package(&root,&p.current)?;
+            let id=&p.current.info.id;
+            if p.current.selected.is_empty() { continue; }
+            let Ok(listing)=skills::list(&dir,None) else {continue};
+            for skill in listing.skills {
+                if !skill.has_skill_file {continue;}
+                let token=format!("/{id}:{}",skill.folder);
+                let mention=format!("@skill:{id}:{}",skill.folder);
+                let invoke=text.split_whitespace().any(|s|s==token || s==mention);
+                let startup=lifecycle::include_guidance(&p.config,project,id,&skill.folder,session_start);
+                if invoke || startup {
+                    let Ok(body)=skills::body(&dir,None,SkillScope::Always,&skill.folder) else {continue};
+                    lines.push(format!("{token} ({})\n{}",body.path,body.body));
+                }else if !p.config.manual {
+                    lines.push(format!("{token} — {} ({}/SKILL.md)",skill.description,skill.path));
+                }
+            }
+        }
+        Ok(if lines.is_empty(){String::new()}else{format!("Plugin skills. Read the matching SKILL.md when relevant, subject to project permissions.\n{}",lines.join("\n"))})
+}

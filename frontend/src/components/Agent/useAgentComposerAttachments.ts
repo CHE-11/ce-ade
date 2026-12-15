@@ -63,16 +63,16 @@ export function useAgentComposerAttachments({ rootId, project, target, visible, 
     };
   }, [rootId, visible]);
 
-  const rememberPaths = async (paths: string[], loose: boolean) => {
+  const rememberPaths = async (paths: string[], loose: boolean, mention?: { token: string; wanted: () => boolean }) => {
     let error: string | null = null;
     const sourceProject = projectRef.current;
     for (const path of paths) {
       const result = await mediaFromPath(sourceProject, path);
-      if (useAgents.getState().project !== sourceProject) {
+      if (useAgents.getState().project !== sourceProject || (mention && !mention.wanted())) {
         if ("media" in result) releasePreview(result.media.previewUrl);
         return;
       }
-      if ("media" in result) useAgents.getState().addMedia(result.media, target);
+      if ("media" in result) useAgents.getState().addMedia({ ...result.media, mentionToken: mention?.token }, target);
       else if (!loose || mediaInfo(path)) error = result.error;
     }
     if (error) useAgents.getState().showNotice(error);

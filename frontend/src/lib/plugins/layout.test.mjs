@@ -1,0 +1,41 @@
+import { registerHooks } from "node:module";
+import test from "node:test";
+import assert from "node:assert/strict";
+
+test("migrated Plugins moves to either rail and survives reload", async () => {
+  const mock = `
+    let saved = { left: { order: ["tasks", "projects"], active: "tasks", open: false },
+                  right: { order: ["skills", "history"], active: "skills", open: false } };
+    export const readState = (_, fallback) => fallback === null ? saved : fallback;
+    export const writeState = (_, value) => { saved = structuredClone(value) };
+    export const flushWorkspaceState = async () => {};
+  `;
+  const hooks = registerHooks({
+    resolve(name, context, next) {
+      return name === "../workspace-state" ? {shortCircuit:true,url:"data:text/javascript,"+encodeURIComponent(mock)} : next(name, context);
+    },
+  });
+  try {
+    const { useLayout, savedLayout, sideOf } = await import("../stores/layout.ts");
+    useLayout.getState().hydrate();
+    const before = useLayout.getState();
+    assert.equal(sideOf(before, "plugins"), "right");
+    assert.equal(before.left.open, false);
+    assert.equal(before.right.open, false);
+    assert.equal(before.left.active, "tasks");
+    for (const side of ["left", "right"]) {
+      useLayout.getState().moveTool("plugins", side, 0, "bottom");
+      const state = savedLayout();
+      assert.equal(sideOf(state, "plugins"), side);
+      assert.equal(state[side].active, "plugins");
+      assert.equal(state[side].open, true);
+      assert.equal(state[side].order[state[side].topCount], "plugins");
+      assert.equal([...state.left.order,...state.right.order].filter(id=>id==="plugins").length, 1);
+      for (const rail of ["left","right"]) {
+        assert.deepEqual(state[rail].order.filter(id=>id!=="plugins"), before[rail].order.filter(id=>id!=="plugins"));
+      }
+    }
+  } finally {
+    hooks.deregister();
+  }
+});

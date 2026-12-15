@@ -10,13 +10,17 @@ import { beginOpening, finishOpening, getDock, updateDock, forgetDock, split } f
 
 test("independent preview state survives a tab switch and resets on disposal",()=>{
   getDock("a");
-  updateDock("a",{status:"ready",preview:{width:390,height:844,scale:"fit"}});
+  updateDock("a",{status:"ready",preview:{width:390,height:844,scale:"fit",keyboard:true,installed:true}});
+  updateDock("a",{ratio:0.48});
+  assert.equal(getDock("a").preview.keyboard,true);
+  assert.equal(getDock("a").preview.installed,true);
   assert.equal(getDock("b").preview,null);
   assert.equal(getDock("a").preview.width,390);
   const request = beginOpening("a");
   forgetDock("a");
   finishOpening("a", request);
   assert.equal(getDock("a").status,"closed");
+  assert.equal(getDock("a").preview,null);
 });
 test("a stale inspector cannot finish or fail a later open", () => {
   getDock("retry");

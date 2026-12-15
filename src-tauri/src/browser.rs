@@ -15,7 +15,10 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tauri::webview::{Color, NewWindowResponse, PageLoadEvent, PermissionResponse, WebviewBuilder};
+use tauri::webview::{
+    Color, NewWindowFeatures, NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse,
+    WebviewBuilder, WebviewWindowBuilder,
+};
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl};
 use url::Url;
 
@@ -161,6 +164,110 @@ pub async fn browser_navigate(app: AppHandle, label: String, url: String) -> Res
         .map_err(|error| error.to_string())?
 }
 
+#[derive(serde::Deserialize, Clone, Copy)]
+#[serde(rename_all = "camelCase")]
+pub enum ClearTarget {
+    Cache,
+    Site,
+    MediaPermissions,
+}
+
+#[tauri::command]
+pub async fn browser_clear_data(
+    app: AppHandle,
+    label: String,
+    target: ClearTarget,
+    url: String,
+) -> Result<(), String> {
+    let label = require_label(&label)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let page = app.get_webview(&label).ok_or("Browser tab closed.")?;
+        clear_data(&page, target, &url)?;
+        reload_webview(&app, &label)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[cfg(windows)]
+pub(crate) fn clear_data(page: &tauri::Webview, target: ClearTarget, url: &str) -> Result<(), String> {
+    let current = page.url().map_err(|e| e.to_string())?;
+    public_page_url(current.as_str())?;
+    let expected = Url::parse(&public_page_url(url)?).map_err(|e| e.to_string())?;
+    if current.origin() != expected.origin() {
+        return Err("The site changed. Wait for navigation to finish and try again.".into());
+    }
+    match target {
+        ClearTarget::Cache => {
+            protocol(page, "Network.clearBrowserCache", "{}".into())?;
+        }
+        ClearTarget::Site => {
+            let origin = current.origin().ascii_serialization();
+            protocol(page, "Storage.clearDataForOrigin", json!({
+                "origin": origin, "storageTypes": "all"
+            }).to_string())?;
+            // Session storage belongs to this tab's browsing context.
+            protocol(page, "DOMStorage.clear", json!({
+                "storageId": {"securityOrigin": origin, "isLocalStorage": false}
+            }).to_string())?;
+        }
+        ClearTarget::MediaPermissions => {
+            use webview2_com::Microsoft::Web::WebView2::Win32::{
+                COREWEBVIEW2_PERMISSION_KIND_CAMERA, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
+                COREWEBVIEW2_PERMISSION_STATE_DEFAULT,
+            };
+            let origin = current.origin().ascii_serialization();
+            for kind in [
+                COREWEBVIEW2_PERMISSION_KIND_CAMERA,
+                COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
+            ] {
+                set_media_permission(page, &origin, kind, COREWEBVIEW2_PERMISSION_STATE_DEFAULT)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn clear_data(_: &tauri::Webview, _: ClearTarget, _: &str) -> Result<(), String> {
+    Err("Clearing browser data requires WebView2 on Windows.".into())
+}
+
+#[cfg(windows)]
+pub(crate) fn set_media_permission(
+    page: &tauri::Webview,
+    origin: &str,
+    kind: webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_PERMISSION_KIND,
+    state: webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_PERMISSION_STATE,
+) -> Result<(), String> {
+    use webview2_com::{
+        Microsoft::Web::WebView2::Win32::{ICoreWebView2_13, ICoreWebView2Profile4},
+        SetPermissionStateCompletedHandler,
+    };
+    use windows_core::{HSTRING, Interface};
+
+    let origin = HSTRING::from(origin);
+    let (tx, rx) = mpsc::channel();
+    page.with_webview(move |platform| {
+        let report = tx.clone();
+        let handler = SetPermissionStateCompletedHandler::create(Box::new(move |status| {
+            let _ = report.send(status.map_err(|error| error.to_string()));
+            Ok(())
+        }));
+        let started = (|| unsafe {
+            let core: ICoreWebView2_13 = platform.controller().CoreWebView2()?.cast()?;
+            let profile: ICoreWebView2Profile4 = core.Profile()?.cast()?;
+            profile.SetPermissionState(kind, &origin, state, &handler)
+        })();
+        if let Err(error) = started {
+            let _ = tx.send(Err(error.to_string()));
+        }
+    })
+    .map_err(|error| error.to_string())?;
+    rx.recv_timeout(Duration::from_secs(12))
+        .map_err(|_| "The browser did not finish updating site permissions.".to_string())?
+}
+
 #[tauri::command]
 pub async fn browser_reload(app: AppHandle, label: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || reload_webview(&app, &label))
@@ -263,6 +370,16 @@ fn open_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))
 }
+
+// Tauri installs a document keydown listener that invokes a local-only command.
+// Leave the native accelerator's default action intact on remote pages.
+pub(crate) const REMOTE_DEVTOOLS_SHORTCUT: &str = r#"
+window.addEventListener('keydown', event => {
+  if (event.code === 'KeyI' && (event.ctrlKey && event.shiftKey || event.metaKey && event.altKey)) {
+    event.stopPropagation();
+  }
+}, true);
+"#;
 
 fn open_webview(
     app: &AppHandle,
@@ -375,20 +492,17 @@ const INIT_SCRIPT: &str = r#"
     let app_for_title = app.clone();
     let label_for_title = label.clone();
     let app_for_popup = app.clone();
-    let label_for_popup = label.clone();
     let builder = WebviewBuilder::new(&label, WebviewUrl::External(parsed))
+        .initialization_script(REMOTE_DEVTOOLS_SHORTCUT)
         .devtools(true)
         .focused(false)
         .background_color(Color(24, 24, 27, 255))
         .initialization_script(INIT_SCRIPT)
         .on_navigation(|target| public_page_url(target.as_str()).is_ok())
-        .on_new_window(move |target, _features| {
-            if let Ok(page) = public_page_url(target.as_str()) {
-                let _ = app_for_popup.emit("browser-popup", json!({ "url": page, "label": label_for_popup }));
-            }
-            NewWindowResponse::Deny
+        .on_new_window(move |target, features| {
+            open_popup(&app_for_popup, target, features)
         })
-        .on_page_load(move |_webview, payload| {
+        .on_page_load(move |webview, payload| {
             let loading = payload.event() != PageLoadEvent::Finished;
             if let Ok(browser) = current() {
                 let mut pages = browser
@@ -404,12 +518,8 @@ const INIT_SCRIPT: &str = r#"
             if loading {
                 return;
             }
-            if let Ok(page) = public_page_url(payload.url().as_str()) {
-                let _ = app_for_page.emit(
-                    "browser-location",
-                    json!({ "label": label_for_page, "url": page }),
-                );
-            }
+            crate::browser_devtools::refresh_preview(webview.clone());
+            emit_browser_location(&app_for_page, &label_for_page, payload.url().as_str());
         })
         .on_document_title_changed(move |_webview, title| {
             let title = clean_title(&title);
@@ -422,15 +532,19 @@ const INIT_SCRIPT: &str = r#"
             );
         })
         .on_download(|_webview, _event| false)
-        .on_permission_request(|_webview, _kind| PermissionResponse::Deny);
+        .on_permission_request(|_, kind| browser_permission(kind));
     let (builder, profile) = crate::browser_devtools::configure(app, builder)?;
     match window.add_child(
         builder,
         LogicalPosition::new(x, y),
         LogicalSize::new(width, height),
     ) {
-        Ok(_) => {
+        Ok(webview) => {
             crate::browser_devtools::register(label, profile);
+            #[cfg(windows)]
+            watch_in_document_navigation(&webview);
+            #[cfg(not(windows))]
+            let _ = webview;
             Ok(())
         }
         Err(error) => {
@@ -442,6 +556,93 @@ const INIT_SCRIPT: &str = r#"
             }
             Err(message)
         }
+    }
+}
+
+fn emit_browser_location(app: &AppHandle, label: &str, url: &str) {
+    if let Ok(page) = public_page_url(url) {
+        let _ = app.emit("browser-location", json!({ "label": label, "url": page }));
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn watch_in_document_navigation(webview: &tauri::Webview) {
+    use webview2_com::{SourceChangedEventHandler, take_pwstr};
+
+    let app = webview.app_handle().clone();
+    let label = webview.label().to_owned();
+    let _ = webview.with_webview(move |platform| unsafe {
+        let Ok(core) = platform.controller().CoreWebView2() else {
+            return;
+        };
+        let handler = SourceChangedEventHandler::create(Box::new(move |sender, args| {
+            let (Some(sender), Some(args)) = (sender, args) else {
+                return Ok(());
+            };
+            let mut new_document = Default::default();
+            args.IsNewDocument(&mut new_document)?;
+            if !new_document.as_bool() {
+                let mut source = windows_core::PWSTR::null();
+                sender.Source(&mut source)?;
+                emit_browser_location(&app, &label, &take_pwstr(source));
+            }
+            Ok(())
+        }));
+        // The WebView2 instance owns the listener until the tab closes.
+        let _ = core.add_SourceChanged(&handler, &mut Default::default());
+    });
+}
+
+fn popup_navigation_allowed(target: &Url) -> bool {
+    target.as_str() == "about:blank" || public_page_url(target.as_str()).is_ok()
+}
+
+fn browser_permission(kind: PermissionKind) -> PermissionResponse {
+    match kind {
+        PermissionKind::Camera | PermissionKind::Microphone => PermissionResponse::Default,
+        _ => PermissionResponse::Deny,
+    }
+}
+
+fn open_popup(
+    app: &AppHandle,
+    target: Url,
+    features: NewWindowFeatures,
+) -> NewWindowResponse<tauri::Wry> {
+    const PREFIX: &str = "browser-popup-";
+    static NEXT_POPUP: AtomicUsize = AtomicUsize::new(0);
+
+    if !popup_navigation_allowed(&target)
+        || app
+            .webview_windows()
+            .keys()
+            .filter(|label| label.starts_with(PREFIX))
+            .count()
+            >= 12
+    {
+        return NewWindowResponse::Deny;
+    }
+
+    let label = format!("{PREFIX}{}", NEXT_POPUP.fetch_add(1, Ordering::Relaxed));
+    let app_for_popup = app.clone();
+    // Let the engine load the requested URL so it retains the opener and request context.
+    let window = WebviewWindowBuilder::new(
+        app,
+        label,
+        WebviewUrl::External(Url::parse("about:blank").expect("valid blank URL")),
+    )
+    .title("ce-ade Browser")
+    .inner_size(600.0, 750.0)
+    .window_features(features)
+    .on_navigation(popup_navigation_allowed)
+    .on_new_window(move |target, features| open_popup(&app_for_popup, target, features))
+    .on_download(|_, _| false)
+    .on_permission_request(|_, kind| browser_permission(kind))
+    .build();
+
+    match window {
+        Ok(window) => NewWindowResponse::Create { window },
+        Err(_) => NewWindowResponse::Deny,
     }
 }
 
@@ -621,10 +822,9 @@ pub fn public_page_url(raw: &str) -> Result<String, String> {
     if trimmed.is_empty() {
         return Err("Enter an address.".into());
     }
-    if trimmed.len() > 2000
-        || trimmed
-            .chars()
-            .any(|ch| ch.is_control() || ch.is_whitespace())
+    if trimmed
+        .chars()
+        .any(|ch| ch.is_control() || ch.is_whitespace())
     {
         return Err("That address cannot be opened.".into());
     }
@@ -1750,6 +1950,24 @@ mod tests {
         assert!(public_page_url("http://127.0.0.1:1420/").is_err());
         assert!(public_page_url("https://tauri.localhost/").is_err());
         assert!(public_page_url("   ").is_err());
+    }
+
+    #[test]
+    fn popup_navigation_allows_blank_and_long_callbacks_but_blocks_app_pages() {
+        for (address, allowed) in [
+            ("about:blank", true),
+            ("http://localhost:1421/", false),
+            ("https://tauri.localhost/", false),
+            ("file:///tmp/test.html", false),
+        ] {
+            assert_eq!(
+                popup_navigation_allowed(&Url::parse(address).unwrap()),
+                allowed
+            );
+        }
+        let callback = format!("http://localhost:3000/callback?state={}", "a".repeat(3000));
+        assert_eq!(public_page_url(&callback).unwrap(), callback);
+        assert!(popup_navigation_allowed(&Url::parse(&callback).unwrap()));
     }
 
     #[test]

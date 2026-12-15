@@ -1,7 +1,7 @@
 {
   "name": "ce-ade",
   "private": true,
-  "version": "1.0.38",
+  "version": "1.0.40",
   "scripts": {
     "dev": "pnpm --dir frontend dev",
     "build": "pnpm --dir frontend build",

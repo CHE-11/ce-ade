@@ -1,0 +1,75 @@
+---
+title: Plugins
+---
+
+# Plugins
+
+Use **Show Plugins** from the command palette. Choose a catalog entry or paste a GitHub URL or `owner/repo` and select **Inspect**. A GitHub tree link selects a branch, tag, commit or subfolder. A commit link keeps updates pinned to that commit.
+
+## Installation
+
+Review the README, revision and skill folders. Installation copies the selected skills and their supporting files under the settings folder in `plugins/packages`. An empty selection saves a configuration entry only. Native hooks, agent definitions and repository installation scripts are listed for review when recognized and are never executed by the importer.
+
+New installations start disabled. Enable by default or override availability for an agent ID, project, or project and agent together. The combined override wins, then project, agent, and default. Use `aichat` for AI Chat.
+
+## Workflows
+
+Use the slash menu or type a qualified command such as `/obra/superpowers:brainstorming`. The selected skill body is included with your message. Automatic discovery provides summaries and paths. Reading additional resources is subject to project permissions. **Only when invoked** hides summaries. For Ponytail and using-superpowers, **Workflow guidance** can include instructions on the first agent prompt or on every prompt. AI Chat supports every-prompt guidance and manual invocation. Hook declarations show the closest built-in action. Repository scripts stay blocked, including pre-tool hooks.
+
+Automatic guidance requires an explicit choice in each project. Earlier global startup settings are preserved but cannot authorize guidance. Choose **Manual or discovered** to revoke automatic guidance. The project and agent availability rules still apply. Memory capture, recall and attachment compression have separate project controls.
+
+## Connections
+
+For an HTTP MCP server open a project, save its dedicated endpoint, enable MCP and start a new agent session. Use HTTPS or local HTTP without embedded credentials. Existing manually named servers take precedence. MCP support depends on the agent.
+
+Headroom starts through uvx on compatible MCP clients. This can download and run Python packages. For optional automatic compression, start the proxy in Plugins and enable text attachment compression for this project. ce-ade sends large agent text attachments to port 8787 on localhost. It keeps the original text when compression fails or produces no savings. Model credentials and provider routing stay with the agent. Stop the proxy in Plugins or exit ce-ade.
+
+FreeHand needs uvx and Bash. On Windows the launch command uses WSL, so install both in the Linux distribution. Enable it, open a project, and use **Log in** followed by **Launch FreeHand**. It runs under your terminal permissions. Chat approval controls do not govern that terminal.
+
+The managed Headroom proxy tests compression with synthetic text after each start or restart. While it warms up, ce-ade skips compression and sends the original attachments to your agent. Wait for **Ready** before submitting a turn if you need compression. The first start may take several minutes while dependencies download.
+
+## Memory
+
+**Ready** means the provider answered its local health check. **External service ready** means ce-ade can connect, but does not control the process. A listening port alone is insufficient. Check the provider and port if the panel reports a different service. Only connect to trusted local services.
+
+Connect an existing Claude-Mem worker or Hindsight server, or use **Start** to download the runtime with Bun (Claude-Mem) or uvx (Hindsight). The initial download may take several minutes. Save the Hindsight LLM API key before starting. It is stored separately in the OS credential manager. Open **Local memory** in the plugin, check the port, choose recall or capture and save. Automatic recall and capture are off by default. Recall can send your prompt to the local provider. Capture saves prompt and answer text on successful agent turns. Tool output and attached file selections are separate opt-ins. Capture skips cancelled and failed turns. The first enabled provider configured for each action handles it.
+
+A blank bank uses a project-specific identifier. Enter the same explicit name to share memory across projects. Cancelling an agent turn interrupts pending recall and attachment compression and skips capture for that turn. Data already delivered to a service remains subject to its retention policy.
+
+Uninstalling a plugin keeps provider data. To clear a managed runtime, stop the service and use its data removal control before uninstalling. This affects all projects using that runtime. Manage individual observations and retention periods in the provider. Remove saved credentials separately.
+
+### Review Hindsight captures
+
+Save the current project's local memory settings, then choose **Review cleanup**. Select captures older than 7, 30 or 90 days, or all ages. The review shows the bank, local port and number of documents. Confirming permanently removes those documents and their associated memories for all users of that bank. Review again for the next batch of up to 50.
+
+Cleanup is manual. ce-ade records an empty local receipt for each new successful Hindsight capture. Only receipts for this project, bank and port on this device are eligible. Older captures, documents created by other clients, and Claude-Mem observations must be managed in their provider. If the list changes before confirmation, review it again.
+
+## Updates and troubleshooting
+
+Check for updates and review the new revision. Reselect any newly added skills before applying it. Apply the current version to repair files or restore the previous installation. Removing a plugin deletes managed versions and its configuration. Start fresh agent sessions after changing MCP settings.
+
+If no skills appear, check the selected folders and effective agent availability. For memory, check that the service is listening on the configured loopback port. For Headroom or FreeHand, check that uvx is available to the app. Plugin configuration is stored in `plugins/registry.json`. Do not put secrets in endpoint paths.
+
+## Managed processes
+
+Services run under the local app data folder in `plugin-runtime`. **Listening** means the configured TCP port accepts connections. **External listener** means ce-ade does not own the process and will not stop it. One instance holds a service lock. A worker gets one restart after an unexpected exit. Check the runtime, port and provider configuration before retrying a failed start.
+
+An MCP name collision can be resolved with an alias. Global and project servers take precedence over plugin entries. Start a new session after applying changes.
+
+## Publishing a plugin
+
+Place portable workflows under `skills/<name>/SKILL.md`. Include a brief name and description in YAML front matter. Place referenced files inside the same skill folder. Keep folder names unique within each installation.
+
+ce-ade reads Claude Code and Codex plugin descriptors, Claude marketplace descriptors, Hermes plugin YAML, MCP declarations and optional `ce-ade-plugin.json` files. Nested manifests can select the skills below their directory. When preparing an update, review the newly declared capabilities, dependencies and permissions. Only the chosen portable skills are copied. Executable hooks, native tools and declared packages are never launched from a manifest.
+
+```json
+{
+  "name": "review-workflows",
+  "version": "1.0.0",
+  "capabilities": ["skills", "mcp"],
+  "requirements": ["node"],
+  "permissions": ["read-project"]
+}
+```
+
+These declarations describe the plugin for review. They do not grant permission. Never publish keys or private endpoint credentials in a repository.

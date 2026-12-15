@@ -27,6 +27,7 @@ const BINDING_IDS: Partial<Record<ToolId, string>> = {
   explorer: "show-explorer",
   search: "search-files",
   scm: "show-scm",
+  plugins: "show-plugins",
   aichat: "show-ai-chat",
   history: "show-history",
   chatstats: "show-chat-stats",
@@ -94,6 +95,9 @@ function hoverOnSide(side: SideId, y: number): RailHover {
 }
 
 function hoverAt(x: number, y: number): RailHover | null {
+  // A tool button can extend beyond the nav bounds in a short window.
+  const hit = document.elementFromPoint(x, y)?.closest("#activity-rail, #activity-rail-right");
+  if (hit) return hoverOnSide(hit.id === RAIL_ID.left ? "left" : "right", y);
   const rails: SideId[] = ["left", "right"];
   for (const side of rails) {
     const rail = document.getElementById(RAIL_ID[side]);

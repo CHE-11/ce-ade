@@ -1,22 +1,32 @@
-import { Film, MessageCircle, MousePointerClick, X } from "lucide-react";
+import { ExternalLink, Film, MessageCircle, MousePointerClick, X } from "lucide-react";
 import type { AgentContext } from "../../lib/agent-context";
 import type { AgentMedia } from "../../lib/agent-media";
-import { fileName } from "../../lib/paths";
+import { fileName, isAbsolutePath, projectKey } from "../../lib/paths";
+import { workspaceProjects } from "../../lib/stores/projects";
 import { domId } from "../../lib/tree";
 import { FileIcon } from "../Editor/FileIcon";
 
-export function AgentComposerAttachments({ sid, context, media, onRemoveContext, onRemoveMedia }: {
+export function AgentComposerAttachments({ sid, project, context, media, onRemoveContext, onRemoveMedia }: {
   sid: (id: string) => string;
+  project: string | null;
   context: AgentContext[];
   media: AgentMedia[];
   onRemoveContext: (id: string) => void;
   onRemoveMedia: (id: string) => void;
 }) {
   if (context.length === 0 && media.length === 0) return null;
+  const roots = project ? (workspaceProjects(project)?.map((p) => projectKey(p.path)) ?? [projectKey(project)]) : [];
+  function externalIcon(id: string, path: string) {
+    if (!project || !isAbsolutePath(path)) return null;
+    const key = projectKey(path);
+    if (roots.some((root) => key === root || key.startsWith(`${root}/`))) return null;
+    return <ExternalLink id={id} aria-label="Outside project" size={11} className="shrink-0 text-amber-400" />;
+  }
+
   return (
     <div id={sid("agent-context")} className="flex flex-wrap gap-1 px-2 pt-2">
       {context.map((item) => (
-        <span id={domId("agent-context-chip", item.id)} key={item.id} className="flex max-w-full items-center gap-1 rounded bg-zinc-800 py-0.5 pr-0.5 pl-1.5 text-[11px] text-zinc-300">
+        <span id={domId("agent-context-chip", item.id)} key={item.id} title={item.chat || item.page ? undefined : item.path} className="flex max-w-full items-center gap-1 rounded bg-zinc-800 py-0.5 pr-0.5 pl-1.5 text-[11px] text-zinc-300">
           {item.chat ? (
             <MessageCircle id={domId("agent-context-icon", item.id)} size={11} className="shrink-0 text-sky-300" />
           ) : item.page ? (
@@ -24,10 +34,11 @@ export function AgentComposerAttachments({ sid, context, media, onRemoveContext,
           ) : (
             <FileIcon id={domId("agent-context-icon", item.id)} path={item.path} folder={item.folder} size={11} />
           )}
+          {!item.chat && !item.page && externalIcon(domId(sid("agent-context-external"), item.id), item.path)}
           <span
             id={domId("agent-context-label", item.id)}
             className="truncate font-mono"
-            title={item.chat ? [item.chat.agent, item.chat.session, item.chat.project].filter(Boolean).join(" · ") : item.page ? (item.page.selector === "body" ? [item.page.title, item.page.url].filter(Boolean).join("\n") : `${item.page.name}\n${item.page.selector}\n${item.page.url}`) : item.folder ? `${item.path}/` : item.path}
+            title={item.chat ? [item.chat.agent, item.chat.session, item.chat.project].filter(Boolean).join(" · ") : item.page ? (item.page.selector === "body" ? [item.page.title, item.page.url].filter(Boolean).join("\n") : `${item.page.name}\n${item.page.selector}\n${item.page.url}`) : undefined}
           >
             {item.chat ? item.chat.title.trim() || item.chat.session : item.page ? item.page.name : fileName(item.path)}
             {item.folder ? "/" : ""}
@@ -54,7 +65,7 @@ export function AgentComposerAttachments({ sid, context, media, onRemoveContext,
         </span>
       ))}
       {media.map((item) => (
-        <span id={domId(sid("agent-media"), item.id)} key={item.id} className="flex max-w-full items-center gap-1 rounded bg-zinc-800 py-0.5 pr-0.5 pl-1.5 text-[11px] text-zinc-300">
+        <span id={domId(sid("agent-media"), item.id)} key={item.id} title={item.path} className="flex max-w-full items-center gap-1 rounded bg-zinc-800 py-0.5 pr-0.5 pl-1.5 text-[11px] text-zinc-300">
           {item.previewUrl ? (
             <img id={domId(sid("agent-media-preview"), item.id)} src={item.previewUrl} alt="" className="size-4 rounded-sm object-cover" />
           ) : item.kind === "video" ? (
@@ -62,7 +73,8 @@ export function AgentComposerAttachments({ sid, context, media, onRemoveContext,
           ) : (
             <FileIcon id={domId(sid("agent-media-icon"), item.id)} path={item.name} size={11} />
           )}
-          <span id={domId(sid("agent-media-label"), item.id)} className="truncate font-mono" title={item.path}>
+          {externalIcon(domId(sid("agent-media-external"), item.id), item.path)}
+          <span id={domId(sid("agent-media-label"), item.id)} className="truncate font-mono">
             {item.name}
           </span>
           <button

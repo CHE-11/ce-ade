@@ -16,6 +16,9 @@ use crate::skills::{
     MAX_SKILL_FILE_BYTES, NewSkillFile, SKILL_FILE, SkillScope,
 };
 
+#[path = "plugins/discovery.rs"]
+pub(crate) mod discovery;
+
 const MAX_RESPONSE: usize = 6 * 1024 * 1024;
 const MAX_BATCH: usize = 40;
 const PREVIEW_CAP: usize = 40;

@@ -1,0 +1,490 @@
+// Executed in the page on layout changes and before the next document loads.
+(options => {
+  if (window !== window.top) return;
+  const key = Symbol.for("ce-ade.viewport");
+  window[key]?.abort();
+  delete window[key];
+  if (!options) return;
+  const controller = new AbortController();
+  window[key] = controller;
+  const { signal } = controller;
+  const { installed, keyboard, style, homeBar, left, top } = options;
+  // Some WebView2 versions acknowledge display-mode but ignore the override.
+  if (installed && !matchMedia("(display-mode: standalone)").matches) {
+    const nativeMatch = window.matchMedia;
+    const rewrite = query => query.replace(/\(\s*display-mode\s*:\s*([\w-]+)\s*\)/gi,
+      (_, mode) => mode.toLowerCase() === "standalone" ? "(min-width: 0px)" : "(max-width: 0px)");
+    window.matchMedia = query => nativeMatch.call(window, rewrite(String(query)));
+    const changed = new Map();
+    function scan(sheet) {
+      let rules;
+      try { rules = sheet.cssRules; } catch { return; } // Cross-origin stylesheet
+      for (const rule of rules || []) {
+        if (rule.media) {
+          const original = rule.media.mediaText;
+          const next = rewrite(original);
+          if (next !== original) {
+            changed.set(rule.media, original);
+            rule.media.mediaText = next;
+          }
+        }
+        if (rule.cssRules) scan(rule);
+      }
+    }
+    function refresh() {
+      for (const sheet of document.styleSheets) scan(sheet);
+      for (const sheet of document.adoptedStyleSheets) scan(sheet);
+    }
+    const observer = new MutationObserver(records => {
+      if (records.some(r => r.target.nodeName === "STYLE" ||
+        [...r.addedNodes].some(node => node.nodeName === "STYLE"))) refresh();
+    });
+    observer.observe(document, {subtree:true, childList:true});
+    document.addEventListener("load", event => {
+      if (event.target.nodeName === "LINK") refresh();
+    }, {capture:true, signal});
+    refresh();
+    signal.addEventListener("abort", () => {
+      observer.disconnect();
+      window.matchMedia = nativeMatch;
+      for (const [media, value] of changed) media.mediaText = value;
+    });
+  }
+  const original = Object.getOwnPropertyDescriptor(navigator, "standalone");
+  if (installed && (!original || original.configurable)) {
+    Object.defineProperty(navigator, "standalone", {configurable:true, value:true});
+    signal.addEventListener("abort", () => {
+      if (original) Object.defineProperty(navigator, "standalone", original);
+      else delete navigator.standalone;
+    });
+  }
+  function mount() {
+    function decorate(id, css, content = "") {
+      const node = document.createElement("div");
+      node.id = "ce-ade-" + id;
+      node.setAttribute("aria-hidden", "true");
+      node.style.cssText = "all:initial;position:fixed;pointer-events:none;user-select:none;z-index:2147483646;background:black;" + css;
+      node.textContent = content;
+      document.documentElement.appendChild(node);
+      signal.addEventListener("abort", () => node.remove());
+    }
+    if (installed && top) {
+      const status = "top:0;background:transparent;font:600 12px/" + Math.min(42,top) + "px system-ui;mix-blend-mode:difference;color:white;";
+      decorate("clock", status + "left:7%", "9:41");
+      decorate("battery", status + "right:7%", "▂▄▆  ▰");
+    }
+    if (style !== "none") {
+      const [w,h,gap] = style === "punch" ? [15,15,8] : style === "notch" ? [158,31,0] : [124,36,11];
+      const pos = left ? "top:50%;transform:translateY(-50%);left:" : "left:50%;transform:translateX(-50%);top:";
+      const radius = style !== "notch" ? "40px" : left ? "0 18px 18px 0" : "0 0 18px 18px";
+      decorate("cutout", pos + gap + "px;width:" + (left?h:w) + "px;height:" + (left?w:h) + "px;border-radius:" + radius);
+    }
+    if (homeBar) decorate("home", "bottom:7px;left:50%;transform:translateX(-50%);width:min(36vw,150px);height:5px;border-radius:5px;background:white;mix-blend-mode:difference;z-index:2147483647");
+    if (keyboard) mountKeyboard();
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", mount, {once:true,signal});
+  else mount();
+
+  function mountKeyboard() {
+  const state = {};
+  let restoreHeight;
+  state.Keyboard = !!keyboard;
+  if (state.Keyboard && !state.keypad) state.keypad = (function () {
+    var ALPHA = [
+      ["q","w","e","r","t","y","u","i","o","p"],
+      ["a","s","d","f","g","h","j","k","l"],
+      ["shift","z","x","c","v","b","n","m","back"],
+      ["123","space","return"]
+    ];
+    var NUMBER = [
+      ["1","2","3","4","5","6","7","8","9","0"],
+      ["-","/",":",";","(",")","$","&","@","\""],
+      ["#+=",".",",","?","!","'","back"],
+      ["ABC","space","return"]
+    ];
+    var SYMBOL = [
+      ["[","]","{","}","#","%","^","*","+","="],
+      ["_","\\","|","~","<",">","€","£","¥","•"],
+      ["123",".",",","?","!","'","back"],
+      ["ABC","space","return"]
+    ];
+    var PAD = [["1","2","3"],["4","5","6"],["7","8","9"],["return",".","0","back"]];
+    var TEL = [["1","2","3"],["4","5","6"],["7","8","9"],["*","0","#"],["back","space","return"]];
+    var layout = "alpha";
+    var shift = false;
+    var caps = false;
+    var field = null;
+    var hold = 0;
+    var repeat = 0;
+    var savedPad = null;
+    var savedBodyPad = null;
+    var savedBodyTransform = null;
+    if (state.VvOpen == null) {
+      state.VvOpen = false;
+      state.VvInset = 0;
+    }
+    if (!state.VvPatched && window.VisualViewport) {
+      state.VvPatched = true;
+      var vvProto = window.VisualViewport.prototype;
+      function patchVv(name, compute) {
+        var desc = Object.getOwnPropertyDescriptor(vvProto, name);
+        if (!desc || !desc.get) return;
+        var nativeGet = desc.get;
+        restoreHeight = () => Object.defineProperty(vvProto, name, desc);
+        Object.defineProperty(vvProto, name, {
+          configurable: true,
+          get: function () {
+            var real = nativeGet.call(this);
+            if (!state.VvOpen) return real;
+            return compute(real);
+          }
+        });
+      }
+      patchVv("height", function () { return Math.max(0, window.innerHeight - state.VvInset); });
+    }
+    var root;
+    if (!root) {
+      root = document.createElement("div");
+      root.id = "ce-ios-keyboard";
+      root.setAttribute("aria-hidden", "true");
+      (document.documentElement || document.body).appendChild(root);
+    }
+    root.style.display = "none";
+    function palette() {
+      var dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+      return dark
+        ? { bg: "#2c2c2e", key: "#636366", special: "#48484a", text: "#fff", line: "rgba(255,255,255,.12)", pill: "rgba(255,255,255,.08)", ret: "#0a84ff" }
+        : { bg: "#d1d4db", key: "#fcfcfd", special: "#adb3bd", text: "#111", line: "rgba(0,0,0,.12)", pill: "rgba(255,255,255,.55)", ret: "#007aff" };
+    }
+    function metrics() {
+      var landscape = window.innerWidth > window.innerHeight;
+      var avail = Math.max(150, Math.round(window.innerHeight * (landscape ? 0.42 : 0.46)));
+      var suggest = landscape ? 0 : 38;
+      var chin = landscape ? 8 : 28;
+      var key = Math.max(28, Math.min(landscape ? 34 : 46, Math.floor((avail - suggest - chin - 36) / 4)));
+      return { landscape: landscape, key: key, chin: chin, suggest: suggest };
+    }
+    function editable(el) {
+      if (!el || el.nodeType !== 1) return false;
+      if (el.closest && el.closest("#ce-ios-keyboard")) return false;
+      if (el.isContentEditable) return true;
+      if (el.readOnly || el.disabled) return false;
+      if (el.tagName === "TEXTAREA") return true;
+      if (el.tagName !== "INPUT") return false;
+      var type = (el.type || "text").toLowerCase();
+      return ["text","search","email","url","tel","password","number",""].indexOf(type) !== -1;
+    }
+    function kindFor(el) {
+      var type = el && el.type ? String(el.type).toLowerCase() : "";
+      if (type === "tel") return "tel";
+      if (type === "number") return "pad";
+      return "alpha";
+    }
+    function rowsFor() {
+      if (layout === "number") return NUMBER;
+      if (layout === "symbol") return SYMBOL;
+      if (layout === "pad") return PAD;
+      if (layout === "tel") return TEL;
+      return ALPHA;
+    }
+    function returnLabel() {
+      var hint = field && field.getAttribute ? (field.getAttribute("enterkeyhint") || "") : "";
+      var type = field && field.type ? String(field.type).toLowerCase() : "";
+      if (hint === "search" || type === "search") return "search";
+      if (hint === "go" || type === "url" || type === "email") return "go";
+      if (hint === "send") return "send";
+      if (hint === "done" || layout === "pad" || layout === "tel") return "done";
+      if (hint === "next") return "next";
+      return "return";
+    }
+    function shown(id) {
+      if (id.length === 1 && (shift || caps) && id >= "a" && id <= "z") return id.toUpperCase();
+      if (id === "shift") return caps ? "⇪" : "⇧";
+      if (id === "back") return "⌫";
+      if (id === "space") return "";
+      if (id === "return") return returnLabel();
+      return id;
+    }
+    function special(id) {
+      return id === "shift" || id === "back" || id === "123" || id === "ABC" || id === "#+=" || id === "space" || id === "return";
+    }
+    function flexOf(id) {
+      if (id === "space") return "4";
+      if (id === "return" || id === "123" || id === "ABC" || id === "#+=") return "1.6";
+      if (id === "shift" || id === "back") return "1.35";
+      return "1";
+    }
+    function paint() {
+      var colors = palette();
+      var size = metrics();
+      root.textContent = "";
+      root.style.cssText = "position:fixed;left:0;right:0;bottom:0;z-index:2147483647;box-sizing:border-box;display:block;padding:" + (size.suggest ? "0" : "6px") + " 3px " + size.chin + "px;background:" + colors.bg + ";color:" + colors.text + ";font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;user-select:none;-webkit-user-select:none;touch-action:none;";
+      if (size.suggest) {
+        var bar = document.createElement("div");
+        bar.id = "ce-ios-keyboard-suggest";
+        bar.style.cssText = "display:flex;gap:8px;align-items:center;height:" + size.suggest + "px;padding:0 8px;border-bottom:1px solid " + colors.line + ";";
+        for (var s = 0; s < 3; s++) {
+          var pill = document.createElement("div");
+          pill.id = "ce-ios-keyboard-suggest-" + s;
+          pill.style.cssText = "flex:1;height:26px;border-radius:6px;background:" + colors.pill + ";";
+          bar.appendChild(pill);
+        }
+        root.appendChild(bar);
+      }
+      var rows = rowsFor();
+      for (var r = 0; r < rows.length; r++) {
+        var row = document.createElement("div");
+        row.id = "ce-ios-keyboard-row-" + r;
+        var inset = layout === "alpha" && r === 1;
+        row.style.cssText = "display:flex;gap:6px;margin-top:" + (r === 0 && size.suggest ? "8px" : "8px") + ";padding:0 " + (inset ? "16px" : "0") + ";";
+        var keys = rows[r];
+        for (var k = 0; k < keys.length; k++) {
+          var id = keys[k];
+          var key = document.createElement("div");
+          key.id = "ce-ios-key-" + encodeURIComponent(id);
+          key.setAttribute("data-key", id);
+          key.setAttribute("role", "button");
+          var wide = special(id);
+          var bg = id === "return" ? colors.ret : wide ? colors.special : colors.key;
+          var fg = id === "return" ? "#fff" : colors.text;
+          var weight = id === "return" || id.length > 1 ? "500" : "400";
+          var font = id.length > 1 ? "16px" : "22px";
+          key.style.cssText = "flex:" + flexOf(id) + ";height:" + size.key + "px;border-radius:5px;background:" + bg + ";color:" + fg + ";display:flex;align-items:center;justify-content:center;font-size:" + font + ";font-weight:" + weight + ";box-shadow:0 1px 0 rgba(0,0,0,.35);";
+          key.textContent = shown(id);
+          row.appendChild(key);
+        }
+        root.appendChild(row);
+      }
+    }
+    function fireViewport() {
+      var vv = window.visualViewport;
+      if (!vv) return;
+      try { vv.dispatchEvent(new Event("resize")); } catch (e) {}
+      try { vv.dispatchEvent(new Event("scroll")); } catch (e) {}
+    }
+    function keyboardTop() {
+      return window.innerHeight - root.offsetHeight;
+    }
+    function scrollField(el) {
+      var gap = 12;
+      var parent = el.parentElement;
+      var hops = 0;
+      while (parent && hops < 16) {
+        hops += 1;
+        var scroller = null;
+        if (parent === document.body || parent === document.documentElement) {
+          scroller = document.scrollingElement || document.documentElement;
+        } else {
+          var oy = getComputedStyle(parent).overflowY;
+          if ((oy === "auto" || oy === "scroll" || oy === "overlay") && parent.scrollHeight > parent.clientHeight + 2) scroller = parent;
+        }
+        if (scroller) {
+          var rect = el.getBoundingClientRect();
+          var bounds = scroller.getBoundingClientRect();
+          var visibleBottom = Math.min(bounds.bottom, keyboardTop() - gap);
+          var delta = rect.bottom - visibleBottom;
+          if (delta > 1) scroller.scrollTop += delta;
+          var visibleTop = Math.max(bounds.top, 0);
+          if (rect.top < visibleTop + gap) scroller.scrollTop -= (visibleTop + gap) - rect.top;
+          if (scroller === document.scrollingElement || scroller === document.documentElement || scroller === document.body) break;
+        }
+        parent = parent.parentElement;
+      }
+    }
+    function openInset() {
+      var inset = root.offsetHeight;
+      if (!document.body || inset < 20) return;
+      if (savedBodyPad == null) savedBodyPad = document.body.style.paddingBottom || "";
+      document.body.style.paddingBottom = savedBodyPad ? "calc(" + savedBodyPad + " + " + inset + "px)" : inset + "px";
+      if (savedPad == null) savedPad = document.documentElement.style.scrollPaddingBottom || "";
+      document.documentElement.style.scrollPaddingBottom = inset + "px";
+      state.VvOpen = true;
+      state.VvInset = inset;
+    }
+    function alignField() {
+      var el = field;
+      var inset = root.offsetHeight;
+      if (!el || !document.body || inset < 20) return;
+      if (savedBodyTransform != null) document.body.style.transform = savedBodyTransform;
+      scrollField(el);
+      var overlap = Math.ceil(el.getBoundingClientRect().bottom - (keyboardTop() - 12));
+      if (overlap > 1) {
+        if (savedBodyTransform == null) savedBodyTransform = document.body.style.transform || "";
+        var base = savedBodyTransform;
+        document.body.style.transform = base ? base + " translateY(-" + overlap + "px)" : "translateY(-" + overlap + "px)";
+      } else if (savedBodyTransform != null) {
+        document.body.style.transform = savedBodyTransform;
+        savedBodyTransform = null;
+      }
+      fireViewport();
+    }
+    function closeInset() {
+      if (document.body) {
+        if (savedBodyPad != null) {
+          document.body.style.paddingBottom = savedBodyPad;
+          savedBodyPad = null;
+        }
+        if (savedBodyTransform != null) {
+          document.body.style.transform = savedBodyTransform;
+          savedBodyTransform = null;
+        }
+      }
+      if (savedPad != null) {
+        document.documentElement.style.scrollPaddingBottom = savedPad;
+        savedPad = null;
+      }
+      state.VvOpen = false;
+      state.VvInset = 0;
+      fireViewport();
+    }
+    function setNativeValue(el, value) {
+      var proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      var desc = Object.getOwnPropertyDescriptor(proto, "value");
+      if (desc && desc.set) desc.set.call(el, value);
+      else el.value = value;
+    }
+    function focusField() {
+      if (field && document.activeElement !== field) {
+        try { field.focus(); } catch (e) {}
+      }
+      return field && editable(field) ? field : editable(document.activeElement) ? document.activeElement : null;
+    }
+    function insert(text) {
+      var el = focusField();
+      if (!el) return;
+      var ok = false;
+      try { ok = document.execCommand("insertText", false, text); } catch (e) {}
+      if (!ok && typeof el.selectionStart === "number") {
+        var start = el.selectionStart;
+        var end = el.selectionEnd;
+        setNativeValue(el, el.value.slice(0, start) + text + el.value.slice(end));
+        el.selectionStart = el.selectionEnd = start + text.length;
+        el.dispatchEvent(new InputEvent("input", { bubbles: true, cancelable: true, inputType: "insertText", data: text }));
+      }
+      alignField();
+    }
+    function removeChar() {
+      var el = focusField();
+      if (!el) return;
+      if (typeof el.selectionStart === "number") {
+        var start = el.selectionStart;
+        var end = el.selectionEnd;
+        if (start === end && start > 0) start -= 1;
+        if (start === end) return;
+        setNativeValue(el, el.value.slice(0, start) + el.value.slice(end));
+        el.selectionStart = el.selectionEnd = start;
+        el.dispatchEvent(new InputEvent("input", { bubbles: true, cancelable: true, inputType: "deleteContentBackward" }));
+        return;
+      }
+      try { document.execCommand("delete"); } catch (e) {}
+    }
+    function pressReturn() {
+      var el = focusField();
+      if (!el) return;
+      if (el.tagName === "TEXTAREA" || el.isContentEditable) {
+        insert("\n");
+        return;
+      }
+      var event = new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true });
+      el.dispatchEvent(event);
+      if (event.defaultPrevented) return;
+      if (el.form && typeof el.form.requestSubmit === "function") {
+        try { el.form.requestSubmit(); return; } catch (e) {}
+      }
+      el.blur();
+    }
+    function press(id) {
+      if (id === "shift") {
+        if (shift && !caps) { caps = true; shift = false; }
+        else if (caps) { caps = false; shift = false; }
+        else shift = true;
+        paint();
+        return;
+      }
+      if (id === "back") { removeChar(); return; }
+      if (id === "space") { insert(" "); return; }
+      if (id === "return") { pressReturn(); return; }
+      if (id === "123") { layout = "number"; paint(); return; }
+      if (id === "ABC") { layout = "alpha"; paint(); return; }
+      if (id === "#+=") { layout = "symbol"; paint(); return; }
+      var text = id.length === 1 && (shift || caps) && id >= "a" && id <= "z" ? id.toUpperCase() : id;
+      insert(text);
+      if (shift && !caps) { shift = false; paint(); }
+    }
+    function stopHold() {
+      if (hold) clearTimeout(hold);
+      if (repeat) clearInterval(repeat);
+      hold = 0;
+      repeat = 0;
+    }
+    root.addEventListener("pointerdown", function (event) {
+      var key = event.target && event.target.closest ? event.target.closest("[data-key]") : null;
+      if (!key) return;
+      event.preventDefault();
+      event.stopPropagation();
+      var id = key.getAttribute("data-key");
+      press(id);
+      if (id === "back") {
+        stopHold();
+        hold = setTimeout(function () {
+          repeat = setInterval(removeChar, 45);
+        }, 350);
+      }
+    });
+    root.addEventListener("contextmenu", function (event) { event.preventDefault(); });
+    window.addEventListener("pointerup", stopHold, {capture:true, signal});
+    window.addEventListener("pointercancel", stopHold, {capture:true, signal});
+    document.addEventListener("pointerdown", function (event) {
+      var node = event.target;
+      if (node && node.closest && node.closest("#ce-ios-keyboard")) event.preventDefault();
+    }, {capture:true, signal});
+    document.addEventListener("focusin", function (event) {
+      if (!state.Keyboard) return;
+      var el = event.composedPath ? event.composedPath()[0] : event.target;
+      if (editable(el)) show(el);
+    }, {capture:true, signal});
+    document.addEventListener("focusout", function () {
+      if (!state.Keyboard) return;
+      setTimeout(function () {
+        if (!editable(document.activeElement)) hide();
+      }, 0);
+    }, {capture:true, signal});
+    window.addEventListener("resize", function () {
+      if (root.style.display === "none") return;
+      paint();
+      openInset();
+      fireViewport();
+      alignField();
+    }, {signal});
+    function show(el) {
+      field = el;
+      var next = kindFor(el);
+      if (layout === "alpha" || layout === "pad" || layout === "tel" || next !== "alpha") layout = next;
+      paint();
+      openInset();
+      fireViewport();
+      alignField();
+    }
+    function hide() {
+      root.style.display = "none";
+      field = null;
+      closeInset();
+      stopHold();
+    }
+    signal.addEventListener("abort", () => {
+      state.Keyboard = false;
+      hide();
+      root.remove();
+      restoreHeight?.();
+    });
+    return {
+      sync: function () {
+        if (!state.Keyboard) { hide(); return; }
+        if (editable(document.activeElement)) show(document.activeElement);
+        else hide();
+      }
+    };
+  })();
+  if (state.keypad) state.keypad.sync();
+  }
+})

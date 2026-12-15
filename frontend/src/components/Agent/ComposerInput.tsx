@@ -1,7 +1,7 @@
 import { createRoot, type Root } from "react-dom/client";
 import { beginInteraction, finishInteraction } from "../../lib/interaction-metrics";
 import { forwardRef, useImperativeHandle, useLayoutEffect, useRef, type ClipboardEvent as ReactClipboardEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { composerParts, mentionTokenLabel, removeMentionSpan, tidyMentionDeletion } from "../../lib/agent-mentions";
+import { composerParts, mentionTokenLabel, removeMentionSpan, tidyMentionDeletion, type MentionSpan } from "../../lib/agent-mentions";
 import { domId } from "../../lib/tree";
 import { MentionChipFace, mentionChipClass } from "./MentionChip";
 
@@ -9,6 +9,8 @@ export type ComposerInputHandle = {
   focus: () => void;
   focusAtEnd: () => void;
   caret: () => number;
+  chips: () => MentionSpan[];
+  restore: (caret: number, chips: MentionSpan[]) => void;
   placeCaret: (offset: number) => void;
   insertText: (text: string) => void;
   /** True when a chip already owns this `@token` range, so the mention menu should stay closed. */
@@ -21,7 +23,7 @@ type Props = {
   disabled: boolean;
   placeholder: string;
   spellCheck?: boolean;
-  onValue: (value: string, caret: number) => void;
+  onValue: (value: string, caret: number, inputType: string) => void;
   onCaret: (caret: number) => void;
   onKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
   /** Return true when the paste was handled, such as an image or video. */
@@ -351,7 +353,7 @@ function createChip(id: string, index: number, token: string, onRemove: (chip: H
   return chip;
 }
 
-function paintEditor(root: HTMLElement, id: string, value: string, caret: number | null, onRemove: (chip: HTMLElement) => void) {
+function paintEditor(root: HTMLElement, id: string, value: string, caret: number | null, onRemove: (chip: HTMLElement) => void, chips?: MentionSpan[]) {
   unmountChips(root);
   if (value === "") {
     const br = document.createElement("br");
@@ -361,7 +363,7 @@ function paintEditor(root: HTMLElement, id: string, value: string, caret: number
   }
   const fragment = document.createDocumentFragment();
   let mentionIndex = 0;
-  for (const part of composerParts(value, caret)) {
+  for (const part of composerParts(value, chips ? null : caret, chips)) {
     if (part.kind === "text") {
       fragment.append(document.createTextNode(part.text));
       continue;
@@ -408,6 +410,7 @@ export const ComposerInput = forwardRef<ComposerInputHandle, Props>(function Com
   const valueRef = useRef(value);
   const caretRef = useRef(0);
   const queuedCaret = useRef<number | null>(null);
+  const restoredChips = useRef<MentionSpan[] | undefined>(undefined);
   /** Caret requested by placeCaret. Kept until after paint so a mention insert lands after the chip. */
   const pendingPlace = useRef<number | null>(null);
   const placeSerial = useRef(0);
@@ -427,11 +430,11 @@ export const ComposerInput = forwardRef<ComposerInputHandle, Props>(function Com
   onKeyDownRef.current = onKeyDown;
   onPasteRef.current = onPaste;
 
-  const emit = (next: string, caret: number, place: boolean) => {
+  const emit = (next: string, caret: number, place: boolean, inputType = "") => {
     fromEditor.current = true;
     caretRef.current = caret;
     if (place) queuedCaret.current = caret;
-    onValueRef.current(next, caret);
+    onValueRef.current(next, caret, inputType);
   };
 
   const insertText = (root: HTMLElement, text: string) => {
@@ -481,6 +484,22 @@ export const ComposerInput = forwardRef<ComposerInputHandle, Props>(function Com
       const root = rootRef.current;
       return root ? caretOffset(root) : valueRef.current.length;
     },
+    chips() {
+      const root = rootRef.current;
+      const spans: MentionSpan[] = [];
+      if (!root || !root.querySelector("[data-mention-token]")) return spans;
+      let start = 0;
+      for (const item of flatten(root)) {
+        const end = start + itemLength(item);
+        if (item.kind === "chip") spans.push({ start, end, token: item.token });
+        start = end;
+      }
+      return spans;
+    },
+    restore(caret, chips) {
+      restoredChips.current = chips;
+      this.placeCaret(caret);
+    },
     placeCaret(offset: number) {
       queuedCaret.current = offset;
       pendingPlace.current = offset;
@@ -522,13 +541,15 @@ export const ComposerInput = forwardRef<ComposerInputHandle, Props>(function Com
     if (verifiedValue.current === value && queued == null) return;
     const scanned = root.dataset.painted === "1" ? scanEditor(root) : null;
     const intact = Boolean(scanned && scanned.clean && scanned.text === value && chipsHealthy(root));
-    if (intact) {
+    const chips = restoredChips.current;
+    restoredChips.current = undefined;
+    if (intact && !chips) {
       verifiedValue.current = value;
       if (queued != null) placeCaretNow(root, queued);
       return;
     }
     const caret = queued ?? (editorEdit ? caretRef.current : document.activeElement === root ? value.length : null);
-    paintEditor(root, id, value, caret, (chip) => removeRef.current(chip));
+    paintEditor(root, id, value, caret, (chip) => removeRef.current(chip), chips);
     root.dataset.painted = "1";
     verifiedValue.current = value;
     if (caret != null && (queued != null || editorEdit || document.activeElement === root)) {
@@ -545,7 +566,7 @@ export const ComposerInput = forwardRef<ComposerInputHandle, Props>(function Com
     };
   }, []);
 
-  const commitDom = () => {
+  const commitDom = (inputType = "") => {
     const root = rootRef.current;
     if (!root || composing.current) return;
     pendingPlace.current = null;
@@ -557,7 +578,7 @@ export const ComposerInput = forwardRef<ComposerInputHandle, Props>(function Com
     const dirty = !scanned.clean || tidied != null;
     verifiedValue.current = dirty ? null : next;
     const caret = tidied?.caret ?? scanned.caret;
-    emit(next, caret, dirty);
+    emit(next, caret, dirty, inserting.current ? "" : inputType);
   };
 
   return (
@@ -586,7 +607,7 @@ export const ComposerInput = forwardRef<ComposerInputHandle, Props>(function Com
         data-1p-ignore="true"
         data-lpignore="true"
         tabIndex={disabled ? -1 : 0}
-        onInput={commitDom}
+        onInput={(event) => commitDom((event.nativeEvent as InputEvent).inputType)}
         onCompositionStart={() => {
           composing.current = true;
         }}

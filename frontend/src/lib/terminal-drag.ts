@@ -11,6 +11,7 @@ export type TerminalDrag = {
   y: number;
   /** Visible pane key in TerminalPanel when joining a split group. */
   target: string | null;
+  sidebar: { key: string; after: boolean } | null;
   /** Editor group or tab strip under the pointer when dropping into EditorArea. */
   editor: RailEditorDrop | null;
 };
@@ -37,6 +38,8 @@ function same(left: TerminalDrag | null, right: TerminalDrag | null) {
     left.x === right.x &&
     left.y === right.y &&
     left.target === right.target &&
+    left.sidebar?.key === right.sidebar?.key &&
+    left.sidebar?.after === right.sidebar?.after &&
     sameEditor(left.editor, right.editor)
   );
 }

@@ -15,6 +15,23 @@ import { dropTerminalToEditor, getTerminalDrag, setTerminalDrag, useTerminalDrag
 
 const MIN_PANE = 80;
 
+function sidebarDropAt(handle: HTMLElement, x: number, y: number) {
+  const list = handle.closest("#terminal-tab-list");
+  const hit = document.elementFromPoint(x, y);
+  if (!list || !hit || !list.contains(hit)) return null;
+  const sourceGroup = handle.closest("[data-terminal-group]");
+  const group = hit.closest("[data-terminal-group]") ?? list.lastElementChild;
+  if (!group) return null;
+  const rows = group.querySelectorAll<HTMLElement>("[data-terminal-key]");
+  const within = group === sourceGroup;
+  const row = within ? hit.closest<HTMLElement>("[data-terminal-key]") : null;
+  const rect = (row ?? group).getBoundingClientRect();
+  const after = y >= rect.top + rect.height / 2;
+  const target = row ?? rows[after ? rows.length - 1 : 0];
+  const key = target?.dataset.terminalKey;
+  return key && target !== handle ? { key, after } : null;
+}
+
 /** The visible pane under the pointer, when `sourceKey` can join its split group. */
 function paneUnder(x: number, y: number, sourceKey: string) {
   const el = document.elementFromPoint(x, y);
@@ -232,12 +249,12 @@ export function TerminalPanel({ project, visible, onError }: Props) {
           <ul id="terminal-tab-list" className="terminal-tab-list min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain">
             {groups.map((group) =>
               group.tabs.length === 1 && group.tabs[0] ? (
-                <TerminalTabRow key={group.tabs[0].key} project={project} terminal={group.tabs[0]} active={group.tabs[0].key === activeKey} grouped={false} dragging={drag?.key === group.tabs[0].key} onError={onError} />
+                <TerminalTabRow key={group.tabs[0].key} project={project} terminal={group.tabs[0]} active={group.tabs[0].key === activeKey} grouped={false} onError={onError} />
               ) : (
-                <li id={domId("terminal-group", group.id)} key={group.id}>
+                <li id={domId("terminal-group", group.id)} key={group.id} data-terminal-group="">
                   <ul id={domId("terminal-group-tabs", group.id)} className="ml-2 border-l border-zinc-700">
                     {group.tabs.map((terminal) => (
-                      <TerminalTabRow key={terminal.key} project={project} terminal={terminal} active={terminal.key === activeKey} grouped dragging={drag?.key === terminal.key} onError={onError} />
+                      <TerminalTabRow key={terminal.key} project={project} terminal={terminal} active={terminal.key === activeKey} grouped onError={onError} />
                     ))}
                   </ul>
                 </li>
@@ -267,16 +284,16 @@ function TerminalTabRow({
   terminal,
   active,
   grouped,
-  dragging,
   onError,
 }: {
   project: string;
   terminal: TerminalTab;
   active: boolean;
   grouped: boolean;
-  dragging: boolean;
   onError: (message: string) => void;
 }) {
+  const drag = useTerminalDrag();
+  const drop = drag?.sidebar;
   const failed = terminal.exited && terminal.exitCode != null && terminal.exitCode !== 0;
   const swallow = useRef(false);
   const stopDrag = useRef<(() => void) | null>(null);
@@ -309,6 +326,10 @@ function TerminalTabRow({
         swallow.current = false;
       }, 0);
       if (!commit || !current) return;
+      if (current.sidebar) {
+        useTerminals.getState().reorder(terminal.key, current.sidebar.key, current.sidebar.after);
+        return;
+      }
       if (current.editor) {
         const result = dropTerminalToEditor(terminal.key, current.editor);
         if (!result.ok && result.error) onError(result.error);
@@ -329,9 +350,11 @@ function TerminalTabRow({
         }
       }
       pointer.preventDefault();
-      const editor = editorDropAt(pointer.clientX, pointer.clientY);
-      const target = editor ? null : paneUnder(pointer.clientX, pointer.clientY, terminal.key);
-      setTerminalDrag({ key: terminal.key, title: terminalLabel(terminal), x: pointer.clientX, y: pointer.clientY, target, editor });
+      const { clientX: x, clientY: y } = pointer;
+      const sidebar = sidebarDropAt(handle, x, y);
+      const editor = sidebar ? null : editorDropAt(x, y);
+      const target = sidebar || editor ? null : paneUnder(x, y, terminal.key);
+      setTerminalDrag({ key: terminal.key, title: terminalLabel(terminal), x, y, sidebar, target, editor });
     };
     const up = (pointer: PointerEvent) => {
       if (pointer.pointerId !== pointerId) return;
@@ -356,9 +379,17 @@ function TerminalTabRow({
     window.addEventListener("keydown", onKey, true);
   };
   return (
-    <li id={domId("terminal-tab", terminal.key)}>
+    <li id={domId("terminal-tab", terminal.key)} data-terminal-group={grouped ? undefined : ""} className="relative">
+      {drop?.key === terminal.key && (
+        <span
+          id={domId("terminal-drop", terminal.key)}
+          aria-hidden="true"
+          className={cn("pointer-events-none absolute inset-x-0 z-10 h-0.5 bg-sky-400", drop.after ? "bottom-0" : "top-0")}
+        />
+      )}
       <div
         id={domId("terminal-tab-row", terminal.key)}
+        data-terminal-key={terminal.key}
         role="tab"
         aria-selected={active}
         onPointerDown={onPointerDown}
@@ -370,7 +401,7 @@ function TerminalTabRow({
         className={cn(
           "group flex h-6 cursor-pointer items-center gap-1.5 px-2 text-xs select-none",
           active ? "bg-zinc-800/80 text-zinc-100" : "text-zinc-400 hover:bg-zinc-800/50",
-          dragging && "opacity-40",
+          drag?.key === terminal.key && "opacity-40",
         )}
         title={failed ? `${terminal.cwd}\nExited with code ${terminal.exitCode}` : terminal.cwd}
       >

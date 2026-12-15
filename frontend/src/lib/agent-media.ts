@@ -35,6 +35,9 @@ export type AgentMedia = AgentAttachment & {
   id: string;
   /** Object URL for a pasted or dropped image. Null for a path chosen from disk. */
   previewUrl: string | null;
+  /** Retained while undo can restore a revoked preview. */
+  previewFile?: File;
+  mentionToken?: string;
 };
 
 export function releasePreview(url: string | null) {
@@ -116,6 +119,7 @@ export async function mediaFromFile(project: string | null, file: File): Promise
     return { error: `${fileName(named)} is larger than 32 MB. Choose the file instead.` };
   }
   const previewUrl = info.kind === "image" ? URL.createObjectURL(file) : null;
+  const previewFile = previewUrl ? file : undefined;
   try {
     if (existing) {
       const found = await mediaFromPath(project, existing);
@@ -123,11 +127,11 @@ export async function mediaFromFile(project: string | null, file: File): Promise
         releasePreview(previewUrl);
         return found;
       }
-      return { media: { ...found.media, previewUrl } };
+      return { media: { ...found.media, previewUrl, previewFile } };
     }
     const bytes = new Uint8Array(await file.arrayBuffer());
     const saved = await saveAgentMedia(fileName(named) || `pasted.${info.kind === "image" ? "png" : "mp4"}`, info.mime, bytesToBase64(bytes));
-    return { media: { ...saved, previewUrl } };
+    return { media: { ...saved, previewUrl, previewFile } };
   } catch (caught) {
     releasePreview(previewUrl);
     const message = caught instanceof Error ? caught.message : String(caught);

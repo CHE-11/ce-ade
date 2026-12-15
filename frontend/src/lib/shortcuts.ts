@@ -68,6 +68,7 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
   { id: "show-scm", label: "Show Source Control", group: "View", binding: "Mod+Shift+G" },
   { id: "show-tasks", label: "Show Tasks", group: "View", binding: "" },
   { id: "show-skills", label: "Show Skills", group: "View", binding: "" },
+  { id: "show-plugins", label: "Show Plugins", group: "View", binding: "" },
   { id: "show-ai-chat", label: "Show AI Chat", group: "View", binding: "" },
   { id: "show-history", label: "Show Agent History", group: "View", binding: "" },
   { id: "show-acpx-test", label: "Show ACPX Test", group: "View", binding: "" },

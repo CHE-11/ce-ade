@@ -76,6 +76,7 @@ type TerminalStore = {
   join: (key: string, targetKey: string) => void;
   /** Moves `key` out of its split group into a group of its own. */
   unsplit: (key: string) => void;
+  reorder: (key: string, targetKey: string, after: boolean) => void;
   resizePanes: (group: string, sizes: number[]) => void;
   remove: (key: string) => void;
   activate: (project: string, key: string) => void;
@@ -240,6 +241,24 @@ export const useTerminals = create<TerminalStore>((set, get) => ({
     const lastInGroup = lastIndexOfGroup(terminals, source.group);
     terminals.splice(lastInGroup + 1, 0, { ...source, group: key });
     set({ terminals, paneSizes: withoutSizes(get().paneSizes, source.group) });
+  },
+  reorder: (key, targetKey, after) => {
+    const { terminals } = get();
+    const source = terminals.find((tab) => tab.key === key);
+    const target = terminals.find((tab) => tab.key === targetKey);
+    if (!source || !target || source === target || source.project !== target.project) return;
+
+    // Reorder individual panes within a split, or move the entire split between groups.
+    const within = source.group === target.group;
+    const moving = (tab: TerminalTab) => within ? tab === source : tab.group === source.group;
+    const rest = terminals.filter((tab) => !moving(tab));
+    const index = within
+      ? rest.indexOf(target)
+      : after
+        ? lastIndexOfGroup(rest, target.group)
+        : rest.findIndex((tab) => tab.group === target.group);
+    rest.splice(index + Number(after), 0, ...terminals.filter(moving));
+    set({ terminals: rest });
   },
   resizePanes: (group, sizes) => set({ paneSizes: { ...get().paneSizes, [group]: sizes } }),
   remove: (key) => {

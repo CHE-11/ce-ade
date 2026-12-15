@@ -1,5 +1,6 @@
 import type { AiChatAttachment } from "../../../types/git";
 import { formatChatTranscript, mentionSpans, parseChatMention } from "./agent-mentions";
+import { pluginContext } from "./git-client";
 import { slashEffects } from "./agent-slash";
 import { isAbsolutePath } from "./paths";
 import { sessionKey, useAgents } from "./stores/agents";
@@ -56,6 +57,7 @@ export async function attachmentsForChatSend(text: string, project: string, exis
   const invokedIds = new Set(invoked.map((skill) => skill.id));
   const standing = skillsForPrompt().filter((skill) => !invokedIds.has(skill.id));
   const skillText = [
+    await pluginContext(project, "aichat", text),
     standing.length > 0 ? await invokedSkillsPrompt(project || null, standing) : "",
     invoked.length > 0 ? await invokedSkillsPrompt(project || null, invoked) : "",
   ]

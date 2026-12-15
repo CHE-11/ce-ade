@@ -33,6 +33,7 @@ mod mcp_discover;
 mod mcp_stdio;
 mod project_ade;
 mod skill_market;
+mod plugins;
 mod skills;
 mod task_bridge;
 mod tasks;
@@ -1777,6 +1778,17 @@ async fn agent_session_rename(
 }
 
 #[tauri::command]
+async fn generate_chat_title(
+    project: String,
+    agent: String,
+    model: Option<String>,
+    request: String,
+    outcome: Option<String>,
+) -> Result<String, String> {
+    blocking(move || agents::generate_chat_title(&project, &agent, model, &request, outcome.as_deref())).await
+}
+
+#[tauri::command]
 async fn agent_session_summary(
     project: String,
     agent: String,
@@ -2400,6 +2412,16 @@ pub fn run() {
             lsp_detect,
             discover_mcp_servers,
             project_ade,
+            plugins::plugins_list,
+            plugins::plugin_preview,
+            plugins::plugin_install,
+            plugins::plugin_cancel,
+            plugins::services::plugin_service,
+            plugins::plugin_change,
+            plugins::plugin_context,
+            plugins::memory::plugin_memory,
+            plugins::retention::plugin_retention,
+            plugins::compression::plugin_compress,
             skills_list,
             skill_body,
             skill_move,
@@ -2427,6 +2449,7 @@ pub fn run() {
             agent_session_discard_empty,
             agent_session_rename,
             agent_session_summary,
+            generate_chat_title,
             agent_session_history,
             agent_session_truncate,
             agent_path_blocked,
@@ -2450,6 +2473,7 @@ pub fn run() {
             browser::browser_layout,
             browser::browser_navigate,
             browser::browser_reload,
+            browser::browser_clear_data,
             browser::browser_zoom,
             browser::browser_close,
             browser::browser_reply,
@@ -2474,6 +2498,7 @@ pub fn run() {
                 tasks::stop_all();
                 validation::cancel_all();
                 terminal::close_all();
+                plugins::services::shutdown();
                 lsp::stop_all();
                 #[cfg(debug_assertions)]
                 dev_feedback::clear_port_file();

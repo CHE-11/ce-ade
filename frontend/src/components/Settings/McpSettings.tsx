@@ -2,6 +2,8 @@ import { Plus, RefreshCw, Search, Trash2 } from "lucide-react";
 import { memo, useEffect, useMemo, useState } from "react";
 import type { DiscoveredMcpServer, McpAvailability, McpPair, McpServer, McpTransport } from "../../../../types/git";
 import { cn } from "../../lib/cn";
+import { usePlugins } from "@/lib/stores/plugins";
+import { useLayout } from "@/lib/stores/layout";
 import { discoverMcpServers } from "../../lib/git-client";
 import { lspDetect } from "../../lib/workbench-client";
 import { Button } from "../Button";
@@ -151,6 +153,7 @@ type McpSettingsProps = {
 };
 
 export const McpSettings = memo(function McpSettings({ busy, value, error, onChange, onSubmit }: McpSettingsProps) {
+  const plugins = usePlugins(state => state.items);
   const [listedStatus, setListedStatus] = useState<Record<string, { availability: McpAvailability; detail: string }>>({});
   const update = (key: string, patch: Partial<McpServerDraft>) => {
     onChange(value.map((server) => (server.key === key ? { ...server, ...patch } : server)));
@@ -338,6 +341,15 @@ export const McpSettings = memo(function McpSettings({ busy, value, error, onCha
       <McpDiscover busy={busy} current={value} onAdd={addDiscovered} onListedStatus={setListedStatus} />
 
       <McpImport busy={busy} onImport={importJson} />
+      {plugins.some(item=>item.config.mcp) && (
+        <section id="mcp-plugin-servers" className="space-y-2 rounded border border-zinc-800 p-3 text-xs">
+          <h3 id="mcp-plugin-title">Managed by Plugins</h3>
+          {plugins.filter(item=>item.config.mcp).map(({current},index)=>(
+            <p id={"mcp-plugin-"+index} key={current.info.id}>{current.info.id} · subject to agent and project overrides</p>
+          ))}
+          <button id="mcp-plugin-manage" type="button" className="text-sky-400" onClick={()=>useLayout.getState().toggleTool("plugins")}>Show Plugins</button>
+        </section>
+      )}
 
       {error ? (
         <p id="mcp-settings-error" className="text-sm text-red-400" role="alert">

@@ -306,10 +306,10 @@ export type ComposerPart = { kind: "text"; text: string } | { kind: "mention"; t
  * The token that contains `caret` stays text so the mention menu can keep editing it.
  * Pass null when nothing is being edited and every token should be a chip.
  */
-export function composerParts(text: string, caret: number | null): ComposerPart[] {
+export function composerParts(text: string, caret: number | null, spans = mentionSpans(text)): ComposerPart[] {
   const parts: ComposerPart[] = [];
   let cursor = 0;
-  for (const span of mentionSpans(text)) {
+  for (const span of spans) {
     if (caret != null && caret >= span.start && caret <= span.end) continue;
     if (span.start > cursor) parts.push({ kind: "text", text: text.slice(cursor, span.start) });
     parts.push({ kind: "mention", token: span.token });

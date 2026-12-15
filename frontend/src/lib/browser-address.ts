@@ -41,7 +41,7 @@ function looksLikeLoopback(value: string) {
 export function browserAddress(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return "";
-  if (trimmed.length > 2000 || /[\u0000-\u001f\s]/.test(trimmed)) return null;
+  if (/[\u0000-\u001f\s]/.test(trimmed)) return null;
   const withScheme = hasScheme(trimmed) ? trimmed : `${looksLikeLoopback(trimmed) ? "http" : "https"}://${trimmed}`;
   let parsed: URL;
   try {
@@ -56,6 +56,24 @@ export function browserAddress(raw: string): string | null {
   const loopback = host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "0.0.0.0";
   if (loopback && APP_PORTS.has(port)) return null;
   return parsed.href;
+}
+
+/** Resolve typed addresses and search terms from the browser's address bar. */
+export function browserAddressBarTarget(raw: string): string | null {
+  const input = raw.trim();
+  if (!input || hasScheme(input)) return browserAddress(input);
+
+  const authority = input.split(/[/?#]/, 1)[0];
+  const looksLikeAddress = !/\s/.test(input) && (
+    looksLikeLoopback(input) ||
+    /^(?:[^.\s:]+\.)+[^.\s:]+\.?(?::\d+)?$/.test(authority) ||
+    /^(?:\[[\da-f:.]+\](?::\d+)?|[\w-]+:\d+)$/i.test(authority)
+  );
+  if (looksLikeAddress) return browserAddress(input);
+
+  const search = new URL("https://duckduckgo.com/");
+  search.searchParams.set("q", input);
+  return search.href;
 }
 
 export function newBrowserKey() {

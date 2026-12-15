@@ -27,6 +27,8 @@ struct Tab {
     inspector: Option<String>,
     revision: u64,
     preview: Option<Preview>,
+    viewport_script: Option<String>,
+    placement: std::sync::Arc<Mutex<()>>,
 }
 impl Tab {
     fn finish_open(&mut self, id: &str, success: bool) -> bool {
@@ -205,6 +207,7 @@ fn attach(app: &AppHandle, label: &str, profile: PathBuf, id: &str) -> Result<()
     let (ready, loaded) = std::sync::mpsc::channel();
     let expected = url.clone();
     let builder = WebviewBuilder::new(id, tauri::WebviewUrl::External(url.clone()))
+        .initialization_script(browser::REMOTE_DEVTOOLS_SHORTCUT)
         .data_directory(profile.with_file_name(if cfg!(debug_assertions) {
             "browser-inspector-dev"
         } else {
@@ -319,6 +322,23 @@ pub struct Layout {
     zoom: f64,
 }
 
+// WebView2 can reset safe-area overrides on a document change. Serialize
+// refresh with layout so that closing the preview always wins over a reload.
+pub(crate) fn refresh_preview(page: tauri::Webview) {
+    let Some(lock) = tabs().get(page.label()).map(|t| t.placement.clone()) else {
+        return;
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let preview = tabs().get(page.label()).and_then(|t| t.preview.clone());
+        if let Some(p) = preview {
+            if let Err(error) = crate::browser_viewport::refresh(&page, &p) {
+                eprintln!("Could not refresh preview: {error}");
+            }
+        }
+    });
+}
+
 #[tauri::command]
 pub async fn browser_surface_layout(
     app: AppHandle,
@@ -330,7 +350,11 @@ pub async fn browser_surface_layout(
         let Some(page) = app.get_webview(&label) else {
             return Ok(());
         };
-        let (id, previous) = {
+        let Some(lock) = tabs().get(&label).map(|t| t.placement.clone()) else {
+            return Ok(());
+        };
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let (id, previous, mut script) = {
             let mut all = tabs();
             let Some(t) = all.get_mut(&label) else {
                 return Ok(());
@@ -338,7 +362,7 @@ pub async fn browser_surface_layout(
             if !t.advance(layout.revision) {
                 return Ok(());
             }
-            (t.inspector.clone(), t.preview.clone())
+            (t.inspector.clone(), t.preview.clone(), t.viewport_script.clone())
         };
         let inspector = id.and_then(|id| app.get_webview(&id));
         if let Some(view) = &inspector {
@@ -354,10 +378,16 @@ pub async fn browser_surface_layout(
         layout.page.show(&page)?;
         let next = layout.viewport.filter(|_| inspector.is_some());
         if next != previous {
-            crate::browser_viewport::apply(&page, next.as_ref(), layout.zoom, previous.is_none())?;
+            let result = crate::browser_viewport::apply(
+                &page, next.as_ref(), layout.zoom, previous.as_ref(), &mut script,
+            );
             if let Some(t) = tabs().get_mut(&label) {
-                t.preview = next;
+                t.viewport_script = script;
+                if result.is_ok() {
+                    t.preview = next;
+                }
             }
+            result?;
         }
         Ok(())
     })

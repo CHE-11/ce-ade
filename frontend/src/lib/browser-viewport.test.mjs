@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { devices, dimension, rotate, resize, frame, dragDistance } from "./browser-viewport.ts";
+import { devices, dimension, rotate, resize, frame, dragDistance, preset, environment, mobile } from "./browser-viewport.ts";
 
 test("dragging tracks the moving edge across the overflow threshold", () => {
   assert.equal(dragDistance(300, 424, 10), 20);
@@ -11,8 +11,11 @@ test("dragging tracks the moving edge across the overflow threshold", () => {
 });
 
 test("presets rotate twice, center and fit without changing dimensions", () => {
-  assert.deepEqual(devices.map(d => d.slice(2).join("x")), ["320x568","375x667","390x844","430x932","412x915","768x1024","820x1180","1024x1366","1366x768","1440x900","1920x1080"]);
-  for (const [,presetId,width,height] of devices) {
+  assert.equal(new Set(devices.map(d => d.id)).size, devices.length);
+  for (const size of ["320x568","375x667","390x844","430x932","412x915","768x1024","820x1180","1024x1366","1366x768","1440x900","1920x1080"]) {
+    assert.ok(devices.some(d => d.width+"x"+d.height === size));
+  }
+  for (const {id:presetId,width,height} of devices) {
     const p = { presetId,width,height,scale:"fit" };
     assert.deepEqual(rotate(rotate(p)),p);
     assert.equal(rotate(p).height,width);
@@ -24,9 +27,26 @@ test("presets rotate twice, center and fit without changing dimensions", () => {
     }
     for (const scale of [.25,.5,.75,1,1.25,1.5]) {
       assert.equal(frame({...p,scale},300,400).width,width*scale);
-      assert.deepEqual(resize(p,20*scale,-10*scale,scale),{...p,presetId:null,width:width+20,height:height-10});
+      const changed = resize(p,20*scale,-10*scale,scale);
+      assert.deepEqual([changed.presetId,changed.width,changed.height,changed.scale],[null,width+20,height-10,"fit"]);
     }
   }
+});
+test("mobile chrome follows orientation, resizing and device defaults", () => {
+  const phone = {...preset("iphone-16",0,0),keyboard:true,installed:true};
+  assert.deepEqual([phone.width,phone.height],[393,852]);
+  assert.equal(environment(phone).top,59);
+  assert.equal(environment(rotate(phone)).left,59);
+  assert.equal(environment({...phone,homeBar:false}).bottom,0);
+  assert.equal(environment({...phone,cutout:false,installed:false}).top,0);
+  assert.equal(environment({...phone,cutout:false}).style,"none");
+  assert.deepEqual(environment(resize(phone,10,0,1)),environment(phone));
+  assert.equal(environment(resize(phone,500,0,1)),undefined);
+  assert.equal(environment(preset("pixel-9",0,0)).style,"punch");
+  assert.equal(environment(preset("iphone-16e",0,0)).style,"notch");
+  assert.equal(mobile(preset("ipad-air",0,0)),false);
+  assert.equal(mobile(rotate(preset("responsive",767,900))),true);
+  assert.equal(environment(preset("laptop",0,0)),undefined);
 });
 test("dimensions stay within the supported integer range",()=>{
   assert.deepEqual([NaN,Infinity,-1,0,150.5,8192].map(dimension),[100,100,100,100,151,4096]);

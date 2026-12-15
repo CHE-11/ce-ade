@@ -236,20 +236,6 @@ export function startBrowserAgent() {
         return browserReply(request.id, null, message);
       });
   });
-  const popups = listen<{ label: string; url: string }>("browser-popup", (event) => {
-    const url = event.payload.url;
-    if (browserAddress(url) === null) return;
-    const key = event.payload.label?.slice("browser-".length);
-    const project = owners.get(key);
-    if (project && !isVisibleProject(project)) {
-      void runBackgroundRequest({ id: "", action: "open", project, url }).catch(console.error);
-      return;
-    }
-    if (!tabByKey(key)) return;
-    if (browserTabs().length >= BROWSER_TAB_LIMIT) return;
-    const group = preferredBrowserGroup();
-    useEditor.getState().openBrowser(url, group ? { group } : undefined);
-  });
   const locations = listen<{ label: string; url: string }>("browser-location", (event) => {
     const key = event.payload.label.startsWith("browser-") ? event.payload.label.slice("browser-".length) : "";
     const address = browserAddress(event.payload.url);
@@ -281,7 +267,6 @@ export function startBrowserAgent() {
     stopSync();
     for (const key of owners.keys()) releasePage(key);
     void requests.then((stop) => stop());
-    void popups.then((stop) => stop());
     void locations.then((stop) => stop());
     void titles.then((stop) => stop());
   };

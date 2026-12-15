@@ -8,12 +8,13 @@ import { BrowserTab } from "@/components/Editor/BrowserTab";
 import { BrowserSettings } from "@/components/Settings/BrowserSettings";
 import { fixture } from "./browser-test-services";
 import type { BrowserViewport } from "../../types/git";
+import styles from "../src/index.css?inline";
 
 function Controls() {
   const [preview, change] = useState<BrowserViewport | null>(null);
   const [ratio, setRatio] = useState(0.62);
   return <main id="controls">
-    <BrowserViewportBar id="device" preview={preview} scale={0.5} change={change} />
+    <BrowserViewportBar id="device" area={{width:600,height:700}} preview={preview} scale={0.5} change={change} />
     <BrowserDevtoolsDivider id="divider" width={1008} ratio={ratio} change={setRatio} />
     {preview && <BrowserViewportHandles id="handle" area={{ width: 600, height: 700 }}
       preview={preview} scale={0.5} change={change} />}
@@ -27,7 +28,17 @@ document.head.append(style);
 const root = createRoot(document.body);
 flushSync(() => root.render(<Controls />));
 
+export function previewHeader() {
+  const sheet = document.createElement("style");
+  sheet.id = "header-test-style";
+  sheet.textContent = styles;
+  document.head.append(sheet);
+  for (const key of ["iphone-16","installed"]) {
+    flushSync(() => document.getElementById("device-"+key)!.click());
+  }
+}
 export function check() {
+  document.getElementById("header-test-style")?.remove();
   const byId = (id: string) => document.getElementById(id) as HTMLInputElement;
   const assert = (ok: boolean, message: string) => { if (!ok) throw Error(message); };
   const select = (id: string, value: string) => {
@@ -35,7 +46,19 @@ export function check() {
     flushSync(() => byId(id).dispatchEvent(new Event("change", { bubbles: true })));
   };
   const size = () => [byId("device-width").value, byId("device-height").value].join("x");
-  select("device-preset", "Modern phone");
+  for (const [key, expected] of [["iphone-16","393x852"],["ipad-air","820x1180"],["laptop","1280x800"],["responsive","576x676"]]) {
+    flushSync(() => byId("device-"+key).click());
+    assert(size() === expected && byId("device-"+key).getAttribute("aria-pressed") === "true", key);
+  }
+  flushSync(() => byId("device-full").click());
+  assert(!byId("device-width"), "full size");
+  select("device-preset", "modern");
+  for (const key of ["cutout","homeBar","installed","keyboard"]) {
+    const button = byId("device-"+key);
+    const before = button.getAttribute("aria-pressed");
+    flushSync(() => button.click());
+    assert(button.getAttribute("aria-pressed") !== before && !!button.title, key);
+  }
   assert(size() === "390x844", "preset");
   flushSync(() => byId("device-rotate").click());
   assert(size() === "844x390", "rotate");
@@ -43,7 +66,7 @@ export function check() {
   width.focus();
   width.value = "427";
   flushSync(() => width.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
-  assert(size() === "427x390" && byId("device-preset").value === "Custom", "custom size");
+  assert(size() === "427x390" && byId("device-preset").value === "responsive", "custom size");
   select("device-scale", "0.5");
   assert(byId("device-scale").value === "0.5", "manual scale");
   for (const [id,key] of [["divider","ArrowRight"],["handle-width","ArrowRight"],["handle-height","ArrowUp"]]) {
@@ -94,6 +117,12 @@ export async function editor() {
   const toggle = () => find("settings-browser-debug-enabled");
   const tools = (i = 0) => find("browser-devtools-"+keys[i]);
   await wait("settings and browser", () => toggle() && !tools().disabled);
+  for (const target of ["cache", "site"]) {
+    const button = find("browser-clear-"+target+"-"+keys[0]);
+    await wait("clear "+target, () => !button.disabled);
+    button.click();
+    await wait("cleared "+target, () => fixture.cleared.includes([label,target,"https://fixture.invalid"].join("|")));
+  }
   if (toggle().checked || !find("settings-browser-debug-warning")) throw Error("Missing opt-in");
   tools().click();
   await wait("native fallback", () => fixture.native === 1);
@@ -107,7 +136,7 @@ export async function editor() {
   tools(1).click();
   await wait("both docks", () => layout()?.inspector && fixture.layouts.get("browser-"+keys[1])?.inspector);
   const preset = find("browser-viewport-"+label+"-preset");
-  preset.value = "Modern phone";
+  preset.value = "modern";
   preset.dispatchEvent(new Event("change",{bubbles:true}));
   await wait("phone layout", () => layout()?.viewport?.width === 390);
   if (fixture.layouts.get("browser-"+keys[1])?.viewport) throw Error("Preview leaked across tabs");

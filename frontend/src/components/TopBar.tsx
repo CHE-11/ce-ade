@@ -1,5 +1,5 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Command, Minus, PanelBottom, PanelLeft, PanelRight, Search, Square, X } from "lucide-react";
+import { Command, FolderSearch, Minus, PanelBottom, PanelLeft, PanelRight, Search, Square, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { Project } from "../../../types/git";
 import type { Command as AppCommand } from "../lib/commands";
@@ -14,13 +14,15 @@ type Props = {
   active: Project | null;
   commands: readonly AppCommand[];
   onQuickOpen: () => void;
+  onDeepSearch: () => void;
+  canDeepSearch: boolean;
   onCommands: () => void;
 };
 
 const toggleClass = "flex size-7 items-center justify-center rounded-md text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200";
 const captionClass = "flex h-10 w-11 items-center justify-center text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100";
 
-export function TopBar({ active, commands, onQuickOpen, onCommands }: Props) {
+export function TopBar({ active, commands, onQuickOpen, onDeepSearch, canDeepSearch, onCommands }: Props) {
   const keybindings = useSettings((state) => state.keybindings);
   const quickOpenLabel = shortcutLabel("quick-open", keybindings);
   const commandsLabel = shortcutLabel("command-palette", keybindings);
@@ -85,6 +87,17 @@ export function TopBar({ active, commands, onQuickOpen, onCommands }: Props) {
               {quickOpenLabel}
             </kbd>
           ) : null}
+        </button>
+        <button
+          id="top-bar-deep-search"
+          type="button"
+          title="Deep Search"
+          aria-label="Deep Search"
+          onClick={onDeepSearch}
+          disabled={!canDeepSearch}
+          className="flex h-7 items-center rounded-md border border-zinc-800 bg-zinc-900 px-2 text-zinc-500 hover:border-zinc-700 hover:text-zinc-300 disabled:opacity-40"
+        >
+          <FolderSearch id="top-bar-deep-search-icon" size={14} strokeWidth={1.75} className="shrink-0" />
         </button>
         <button
           id="top-bar-commands"

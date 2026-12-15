@@ -531,7 +531,7 @@ function isSavedTab(value: unknown): value is TabDraft {
     case "plan":
       return typeof tab.agent === "string" && typeof tab.session === "string";
     case "browser":
-      return typeof tab.key === "string" && /^b[0-9a-f]{16}$/.test(tab.key) && typeof tab.url === "string" && tab.url.length <= 2000;
+      return typeof tab.key === "string" && /^b[0-9a-f]{16}$/.test(tab.key) && typeof tab.url === "string";
     case "terminal":
       return typeof tab.key === "string" && /^t[0-9a-f]{16}$/.test(tab.key) && validTerminalCwd(tab.cwd);
     case "view":

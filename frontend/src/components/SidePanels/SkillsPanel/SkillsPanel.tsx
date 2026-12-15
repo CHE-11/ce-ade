@@ -13,6 +13,7 @@
   Pencil,
   Plus,
   RefreshCw,
+  Search,
   Sparkles,
   SquareSlash,
   Store,
@@ -20,6 +21,7 @@
   ToggleLeft,
   ToggleRight,
   Trash2,
+  X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import type { DirEntry } from "../../../../../types/git";
@@ -33,6 +35,7 @@ import { listDirectory, revealInExplorer } from "../../../lib/git-client";
 import { disposeDocument, renameDocument } from "../../../lib/monaco/documents";
 import { dirName, fileName, joinPath } from "../../../lib/paths";
 import { useEditor } from "../../../lib/stores/editor";
+import { usePlugins } from "@/lib/stores/plugins";
 import {
   createSkill,
   createSkillFolder,
@@ -112,10 +115,14 @@ export function SkillsPanel({ project, instance }: { project: string | null; ins
   const ready = useSkills((state) => state.ready);
   const roots = useSkills((state) => state.roots);
   const skills = useSkills((state) => state.skills);
+  const pluginItems = usePlugins(state=>state.items);
   const loadError = useSkills((state) => state.error);
   const loading = useSkills((state) => state.loading);
   const revision = useSkills((state) => state.revision);
+  const [searchQuery, setSearchQuery] = useState("");
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  const [focusedSkill, setFocusedSkill] = useState<string | null>(null);
   const [children, setChildren] = useState<Record<string, DirEntry[]>>({});
   const [draft, setDraft] = useState<Draft | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
@@ -137,6 +144,7 @@ export function SkillsPanel({ project, instance }: { project: string | null; ins
 
   useEffect(() => {
     setExpanded(new Set());
+    setFocusedSkill(null);
     setChildren({});
     setDraft(null);
     setMenu(null);
@@ -207,6 +215,17 @@ export function SkillsPanel({ project, instance }: { project: string | null; ins
     expand(scope, dir);
   };
 
+  const selectSkill = (skill: Skill) => {
+    if (suppressClick.current) return;
+    const key = dirKey(skill.scope, skill.folder);
+    if (focusedSkill === key && expandedRef.current.has(key)) {
+      toggle(skill.scope, skill.folder);
+      return;
+    }
+    setFocusedSkill(key);
+    if (!expandedRef.current.has(key)) expand(skill.scope, skill.folder);
+  };
+
   const openFile = (scope: SkillScope, relative: string, preview: boolean) => {
     if (suppressClick.current || !roots) return;
     if (scope === "project") useEditor.getState().openFile(`${PROJECT_SKILLS_DIR}/${relative}`, { preview });
@@ -244,8 +263,11 @@ export function SkillsPanel({ project, instance }: { project: string | null; ins
     }
   };
 
-  const forget = (scope: SkillScope, path: string) => {
-    setExpanded((current) => new Set([...current].filter((key) => !inside(key, dirKey(scope, path)))));
+  const forget = (scope: SkillScope, path: string, destination?: DropTarget) => {
+    const key = dirKey(scope, path);
+    setExpanded((current) => new Set([...current].filter((entry) => !inside(entry, key))));
+    setFocusedSkill((current) => current === key ? (destination ? dirKey(destination.scope, destination.dir) : null) : current);
+    if (destination && expandedRef.current.has(key)) expand(destination.scope, destination.dir);
   };
 
   const run = async (work: () => Promise<void>) => {
@@ -274,6 +296,7 @@ export function SkillsPanel({ project, instance }: { project: string | null; ins
     await run(async () => {
       if (current.mode === "skill") {
         const folder = await createSkill(current.scope, value);
+        setFocusedSkill(dirKey(current.scope, folder));
         expand(current.scope, folder);
         openFile(current.scope, `${folder}/${SKILL_FILE}`, false);
         return;
@@ -297,7 +320,7 @@ export function SkillsPanel({ project, instance }: { project: string | null; ins
       const from = locate(current.scope, current.target);
       await renameProjectPath(from.base, from.path, locate(current.scope, to).path);
       retargetTabs(current.scope, current.target, to);
-      forget(current.scope, current.target);
+      forget(current.scope, current.target, isTopLevel(current.target) ? { scope: current.scope, dir: to } : undefined);
       if (isTopLevel(current.target)) useSkills.getState().carryDisabled(skillKey(project, current.scope, current.target), skillKey(project, current.scope, to));
       await refresh();
     });
@@ -334,7 +357,7 @@ export function SkillsPanel({ project, instance }: { project: string | null; ins
         closeTabs(moving.scope, moving.path);
         await moveSkill(project, moving.scope, moving.path, target.scope);
         useSkills.getState().carryDisabled(skillKey(project, moving.scope, moving.path), skillKey(project, target.scope, moving.path));
-        forget(moving.scope, moving.path);
+        forget(moving.scope, moving.path, { scope: target.scope, dir: moving.path });
       } else {
         const to = joinRel(target.dir, fileName(moving.path));
         const from = locate(moving.scope, moving.path);
@@ -348,7 +371,7 @@ export function SkillsPanel({ project, instance }: { project: string | null; ins
   };
 
   const startDrag = (event: ReactPointerEvent<HTMLElement>, scope: SkillScope, path: string, folder: boolean) => {
-    if (event.button !== 0 || (event.target as HTMLElement).closest("button, input")) return;
+    if (event.button !== 0 || (event.target as HTMLElement).closest("button:not([data-skill-disclosure]), input")) return;
     endDrag.current?.();
     const startX = event.clientX;
     const startY = event.clientY;
@@ -647,8 +670,13 @@ export function SkillsPanel({ project, instance }: { project: string | null; ins
     );
   };
 
+  const searchTerm = searchQuery.trim().toLowerCase();
   const renderSection = (scope: SkillScope) => {
     const list = skills.filter((skill) => skill.scope === scope);
+    const matchingSkills = searchTerm ? list.filter((skill) => {
+      const name = skill.name.trim() || skill.folder;
+      return name.toLowerCase().includes(searchTerm) || skill.description.toLowerCase().includes(searchTerm);
+    }) : list;
     const root = scope === "always" ? roots?.always : roots?.project;
     const folderMissing = !root || (scope === "project" && list.length === 0);
     const revealTitle = !root ? "Skills are still loading." : folderMissing ? "The folder is created with the first skill." : root;
@@ -692,17 +720,18 @@ export function SkillsPanel({ project, instance }: { project: string | null; ins
           </button>
         </div>
         {creating ? nameInput(`skills-new-skill-${scope}`, 0, <Folder id={sid(`skills-new-skill-icon-${scope}`)} size={13} className="shrink-0 text-zinc-500" />, "Skill name, such as postgres-migrations") : null}
-        {list.length === 0 && !creating ? (
+        {matchingSkills.length === 0 && !creating ? (
           <p id={sid(`skills-${scope}-empty`)} className="px-3 py-1 text-xs text-zinc-600">
-            {scope === "project" ? "No skills in .ce-ade/skills yet. Use the store button to add one." : "No skills in the settings folder yet. Use the store button to add one."}
+            {searchTerm ? "No matching skills." : scope === "project" ? "No skills in .ce-ade/skills yet. Use the store button to add one." : "No skills in the settings folder yet. Use the store button to add one."}
           </p>
         ) : null}
-        {list.map((skill) => (
+        {matchingSkills.map((skill) => (
           <SkillFolderRow
             key={skill.id}
             sid={sid}
             skill={skill}
             open={expanded.has(dirKey(scope, skill.folder))}
+            focused={focusedSkill === dirKey(scope, skill.folder)}
             dragging={drag?.scope === scope && drag.path === skill.folder}
             dropHere={isDropTarget(scope, skill.folder)}
             active={menuOn({ kind: "skill", id: skill.id })}
@@ -711,8 +740,7 @@ export function SkillsPanel({ project, instance }: { project: string | null; ins
             onRenameChange={(value) => draft && setDraft({ ...draft, value })}
             onRenameSubmit={() => void submit()}
             onRenameCancel={() => setDraft(null)}
-            onToggle={() => toggle(scope, skill.folder)}
-            onEdit={() => void editSkill(skill)}
+            onToggle={() => selectSkill(skill)}
             onNewFile={() => {
               expand(scope, skill.folder);
               setDraft({ mode: "file", scope, parent: skill.folder, value: "" });
@@ -750,20 +778,39 @@ export function SkillsPanel({ project, instance }: { project: string | null; ins
         >
           <Store id={sid("skills-market-icon")} size={14} />
         </button>
-        <button
-          id={sid("skills-new")}
-          type="button"
-          title={project ? "New skill for this project" : "New skill for every project"}
-          aria-label="New skill"
-          disabled={!roots}
-          onClick={() => setDraft({ mode: "skill", scope: project ? "project" : "always", value: "" })}
-          className={cn(actionClass, "size-6 disabled:opacity-40")}
-        >
-          <Plus id={sid("skills-new-icon")} size={14} />
-        </button>
         <button id={sid("skills-refresh")} type="button" title="Reload skills from disk" aria-label="Reload skills" onClick={() => void refresh()} className={cn(actionClass, "size-6")}>
           <RefreshCw id={sid("skills-refresh-icon")} size={13} className={cn(loading && "animate-spin")} />
         </button>
+      </div>
+      <div id={sid("skills-search")} className="flex shrink-0 items-center gap-1.5 border-b border-zinc-800 px-3 py-1 focus-within:border-sky-600">
+        <Search id={sid("skills-search-icon")} size={12} className="shrink-0 text-zinc-500" />
+        <input
+          id={sid("skills-search-input")}
+          ref={searchInputRef}
+          type="text"
+          value={searchQuery}
+          autoComplete="off"
+          spellCheck={false}
+          placeholder="Search skills"
+          aria-label="Search skills by name or description"
+          onChange={(event) => setSearchQuery(event.target.value)}
+          className="h-6 min-w-0 flex-1 bg-transparent text-xs text-zinc-200 outline-none select-text placeholder:text-zinc-600"
+        />
+        {searchQuery ? (
+          <button
+            id={sid("skills-search-clear")}
+            type="button"
+            title="Clear search"
+            aria-label="Clear search"
+            onClick={() => {
+              setSearchQuery("");
+              searchInputRef.current?.focus();
+            }}
+            className={actionClass}
+          >
+            <X id={sid("skills-search-clear-icon")} size={12} />
+          </button>
+        ) : null}
       </div>
       {notice || loadError ? (
         <p id={sid("skills-notice")} className="shrink-0 px-3 pb-2 text-xs text-amber-300">
@@ -780,6 +827,14 @@ export function SkillsPanel({ project, instance }: { project: string | null; ins
           </p>
         )}
         {renderSection("always")}
+        {pluginItems.map(({current},i)=>current.selected.length ? (
+          <details id={sid("skills-plugin-"+i)} key={current.info.id} className="px-3 py-1 text-xs text-zinc-400">
+            <summary id={sid("skills-plugin-label-"+i)}>Plugin · {current.info.id}</summary>
+            {current.selected.filter(name=>name.toLowerCase().includes(searchQuery.toLowerCase())).map((name,j)=>(
+              <p id={sid("skills-plugin-item-"+i+"-"+j)} key={name} className="select-text break-all py-1">/{current.info.id}:{name.split("/").pop()||current.info.id.split("/")[1]}</p>
+            ))}
+          </details>
+        ):null)}
       </div>
       {renderMenu()}
       {market ? (
@@ -875,40 +930,36 @@ function RowButton({ id, label, onClick, children, danger }: { id: string; label
   );
 }
 
-function SkillFolderRow({ skill, onEdit, ...row }: RowActions & { skill: Skill; onEdit: () => void }) {
+function SkillFolderRow({ skill, focused, ...row }: RowActions & { skill: Skill; focused: boolean }) {
   const { sid } = row;
   const key = `${skill.scope}-${skill.folder}`;
   const label = skill.name.trim() || skill.folder;
   const sent = skillIsSent(skill);
-  const detail = skill.error ?? skill.description;
+  const description = Array.from(skill.description);
+  const detail = skill.error ?? (description.length > 200 ? `${description.slice(0, 199).join("")}…` : skill.description);
   return (
-    <div id={sid(`skill-${key}`)}>
+    <div id={sid(`skill-${key}`)} className={cn(focused && "bg-zinc-900/60")}>
       <div
         id={sid(`skill-row-${key}`)}
         data-skill-drop-scope={skill.scope}
         data-skill-drop-dir={skill.folder}
         title={skill.path}
-        onClick={row.onToggle}
         onPointerDown={row.onPointerDown}
         onContextMenu={row.onContextMenu}
         className={cn(
-          "group flex w-full cursor-pointer items-start gap-1.5 py-1 pr-2 pl-1.5 hover:bg-zinc-900/70",
-          row.active && "bg-zinc-800/70",
+          "group relative flex w-full items-start gap-1.5 py-1 pr-2 pl-[25px] hover:bg-zinc-900/70",
+          (focused || row.active) && "bg-zinc-800/70",
           row.dragging && "opacity-40",
           row.dropHere && "bg-sky-500/15 ring-1 ring-sky-500/50 ring-inset",
         )}
       >
-        <ChevronRight id={sid(`skill-chevron-${key}`)} size={13} className={cn("mt-0.5 shrink-0 text-zinc-500 transition-transform", row.open && "rotate-90")} />
         <button
           id={sid(`skill-toggle-${key}`)}
           type="button"
           aria-pressed={skill.enabled}
           aria-label={skill.enabled ? `Stop listing ${label} for the agent` : `List ${label} for the agent`}
           title={skill.enabled ? "Listed for the agent with each message" : "Not listed for the agent"}
-          onClick={(event) => {
-            event.stopPropagation();
-            useSkills.getState().setEnabled(skill, !skill.enabled);
-          }}
+          onClick={() => useSkills.getState().setEnabled(skill, !skill.enabled)}
           className={cn(
             "mt-0.5 flex size-3.5 shrink-0 items-center justify-center rounded border",
             skill.enabled ? "border-sky-500 bg-sky-600 text-white" : "border-zinc-600 text-transparent hover:border-zinc-400",
@@ -916,37 +967,50 @@ function SkillFolderRow({ skill, onEdit, ...row }: RowActions & { skill: Skill; 
         >
           <Check id={sid(`skill-toggle-icon-${key}`)} size={10} strokeWidth={3} />
         </button>
-        <span id={sid(`skill-copy-${key}`)} className="min-w-0 flex-1">
-          {row.renaming !== null ? (
-            <RenameInput id={sid(`skill-rename-${key}`)} value={row.renaming} onChange={row.onRenameChange} onSubmit={row.onRenameSubmit} onCancel={row.onRenameCancel} />
-          ) : (
-            <span id={sid(`skill-name-${key}`)} className={cn("block truncate text-xs", sent ? "text-zinc-200" : "text-zinc-500")}>
-              {label}
-              {label !== skill.folder ? <span id={sid(`skill-folder-${key}`)} className="ml-1.5 text-[10px] text-zinc-600">{skill.folder}</span> : null}
+        {row.renaming !== null ? (
+          <RenameInput id={sid(`skill-rename-${key}`)} value={row.renaming} onChange={row.onRenameChange} onSubmit={row.onRenameSubmit} onCancel={row.onRenameCancel} />
+        ) : (
+          <button
+            id={sid(`skill-select-${key}`)}
+            type="button"
+            data-skill-disclosure=""
+            aria-expanded={row.open}
+            onClick={row.onToggle}
+            className="min-w-0 flex-1 cursor-pointer rounded text-left focus-visible:outline-1 focus-visible:outline-sky-500"
+          >
+            <ChevronRight id={sid(`skill-chevron-${key}`)} size={13} className={cn("absolute top-1.5 left-1.5 text-zinc-500 transition-transform", row.open && "rotate-90")} />
+            <span id={sid(`skill-copy-${key}`)} className="block">
+              <span id={sid(`skill-name-${key}`)} className={cn("block truncate text-xs", sent ? "text-zinc-200" : "text-zinc-500")}>
+                {label}
+                {label !== skill.folder ? <span id={sid(`skill-folder-${key}`)} className="ml-1.5 text-[10px] text-zinc-600">{skill.folder}</span> : null}
+              </span>
+              {detail ? (
+                <span id={sid(`skill-description-${key}`)} className={cn("block text-[11px]", focused && row.open ? "wrap-break-word" : "truncate", skill.error ? "text-amber-300/80" : "text-zinc-500")} title={skill.error ?? skill.description}>
+                  {detail}
+                </span>
+              ) : null}
             </span>
-          )}
-          {detail ? (
-            <span id={sid(`skill-description-${key}`)} className={cn("block truncate text-[11px]", skill.error ? "text-amber-300/80" : "text-zinc-500")} title={detail}>
-              {detail}
+          </button>
+        )}
+        <span id={sid(`skill-actions-${key}`)} className={cn("flex shrink-0 flex-col justify-between gap-0.5 self-stretch group-focus-within:opacity-100 group-hover:opacity-100", !focused && "opacity-0")}>
+          <span id={sid(`skill-primary-actions-${key}`)} className="flex items-center gap-0.5">
+            <RowButton id={sid(`skill-rename-button-${key}`)} label="Rename folder" onClick={row.onRename}>
+              <TextCursorInput id={sid(`skill-rename-icon-${key}`)} size={12} />
+            </RowButton>
+            <RowButton id={sid(`skill-delete-${key}`)} label="Delete skill" onClick={row.onDelete} danger>
+              <Trash2 id={sid(`skill-delete-icon-${key}`)} size={12} />
+            </RowButton>
+          </span>
+          {row.open && focused ? (
+            <span id={sid(`skill-detail-actions-${key}`)} className="flex items-center justify-between">
+              <RowButton id={sid(`skill-new-file-${key}`)} label="New file" onClick={row.onNewFile}>
+                <FilePlus id={sid(`skill-new-file-icon-${key}`)} size={12} />
+              </RowButton>
+              <RowButton id={sid(`skill-new-folder-${key}`)} label="New folder" onClick={row.onNewFolder}>
+                <FolderPlus id={sid(`skill-new-folder-icon-${key}`)} size={12} />
+              </RowButton>
             </span>
           ) : null}
-        </span>
-        <span id={sid(`skill-actions-${key}`)} className="flex shrink-0 items-center gap-0.5 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100">
-          <RowButton id={sid(`skill-edit-${key}`)} label={skill.hasSkillFile ? "Edit SKILL.md" : "Create SKILL.md"} onClick={onEdit}>
-            <Pencil id={sid(`skill-edit-icon-${key}`)} size={12} />
-          </RowButton>
-          <RowButton id={sid(`skill-new-file-${key}`)} label="New file" onClick={row.onNewFile}>
-            <FilePlus id={sid(`skill-new-file-icon-${key}`)} size={12} />
-          </RowButton>
-          <RowButton id={sid(`skill-new-folder-${key}`)} label="New folder" onClick={row.onNewFolder}>
-            <FolderPlus id={sid(`skill-new-folder-icon-${key}`)} size={12} />
-          </RowButton>
-          <RowButton id={sid(`skill-rename-button-${key}`)} label="Rename folder" onClick={row.onRename}>
-            <TextCursorInput id={sid(`skill-rename-icon-${key}`)} size={12} />
-          </RowButton>
-          <RowButton id={sid(`skill-delete-${key}`)} label="Delete skill" onClick={row.onDelete} danger>
-            <Trash2 id={sid(`skill-delete-icon-${key}`)} size={12} />
-          </RowButton>
         </span>
       </div>
       {row.children}

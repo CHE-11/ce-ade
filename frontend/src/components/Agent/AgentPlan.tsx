@@ -22,7 +22,7 @@ type Props = {
 const action = "rounded px-2 py-1 text-zinc-300 hover:bg-zinc-700 disabled:opacity-40";
 
 export function AgentPlan({ id, project, markdown, busy, building, updating = false, planMode = false, disabled, filename, onEdit, onDiscard, onBuild }: Props) {
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(false);
   const [discard, setDiscard] = useState<Pick<SessionState, "key" | "plan">[] | null>(null);
   const { name, done, total, next } = planDetails(markdown);
   const Chevron = open ? ChevronDown : ChevronRight;

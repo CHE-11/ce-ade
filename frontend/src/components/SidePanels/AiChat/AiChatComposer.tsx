@@ -1,3 +1,5 @@
+import { usePlugins } from "@/lib/stores/plugins";
+import { pluginCommands } from "@/lib/plugins/configuration";
 import { MENTION_LIMIT, useMentionSearch, type OpenMention } from "../../../lib/use-mention-search";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -257,7 +259,8 @@ export function AiChatComposer({ sid, project, disabled, visible }: Props) {
   const wasRunning = useRef(false);
   const skills = useSkills((state) => state.skills);
   const sentSkills = useSentSkillCount();
-  const allSlashCommands = useMemo(() => slashCommands(skills).filter((command) => command.kind === "skill"), [skills]);
+  const plugins = usePlugins(state=>state.items);
+  const allSlashCommands = useMemo(() => [...slashCommands(skills).filter(command=>command.kind==="skill"), ...pluginCommands(plugins,project,"aichat")], [skills,plugins,project]);
   const slashQuery = slash?.query ?? null;
   const slashHits = useMemo(() => (slashQuery == null ? [] : filterSlashCommands(allSlashCommands, slashQuery)), [allSlashCommands, slashQuery]);
   const { openMentions, openFiles, hits, searchKind, indexReady, indexForProject } = useMentionSearch(project, mention, visible);
