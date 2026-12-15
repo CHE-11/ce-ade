@@ -26,6 +26,60 @@ export type ProjectDrop =
 
 export const PROJECT_DROP_EVENT = "ce-ade-attach-project-item";
 
+const WINDOWS_AGENT = typeof navigator !== "undefined" && /windows/i.test(navigator.userAgent);
+
+function isAbsPath(path: string) {
+  return path.startsWith("\\\\") || path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path);
+}
+
+function normalizedProjectKey(path: string) {
+  const slashed = path.replaceAll("\\", "/").replace(/\/+$/, "");
+  return WINDOWS_AGENT ? slashed.toLowerCase() : slashed;
+}
+
+function joinProjectPath(root: string, relative: string) {
+  if (!relative) return root;
+  const separator = root.includes("\\") ? "\\" : "/";
+  const tail = relative.replaceAll("/", separator).replaceAll("\\", separator);
+  return root.endsWith(separator) ? `${root}${tail}` : `${root}${separator}${tail}`;
+}
+
+function fullProjectPath(root: string, path: string) {
+  return isAbsPath(path) ? path : joinProjectPath(root, path);
+}
+
+function relativeProjectPath(root: string, path: string) {
+  const base = root.replaceAll("/", "\\").replace(/\\+$/g, "").toLowerCase();
+  const full = path.replaceAll("/", "\\").replace(/\\+$/g, "").toLowerCase();
+  if (full === base) return "";
+  if (!full.startsWith(`${base}\\`)) return null;
+  return path.slice(root.replace(/[\\/]+$/, "").length + 1).replaceAll("\\", "/");
+}
+
+/** Resolves the context chip path and optional media disk path for an attached Explorer or tab path. */
+export function resolveAttachedPath(
+  activeProject: string | null,
+  multiProject: boolean,
+  sourceProject: string | null | undefined,
+  path: string,
+): { contextPath: string; mediaPath: string } {
+  const source = sourceProject?.trim() || null;
+  const crossProject = Boolean(source && (!activeProject || normalizedProjectKey(source) !== normalizedProjectKey(activeProject)));
+  const contextPath = crossProject
+    ? fullProjectPath(source!, path)
+    : !multiProject && activeProject
+      ? (relativeProjectPath(activeProject, path) ?? path)
+      : path;
+  const mediaPath = source
+    ? fullProjectPath(source, path)
+    : multiProject
+      ? path
+      : activeProject
+        ? fullProjectPath(activeProject, path)
+        : path;
+  return { contextPath, mediaPath };
+}
+
 /** Use the same absolute location the tree offers for Copy Path and Reveal. */
 export function projectTabDrop(tab: { kind: string; path?: string | null; url?: string }, location: string | null, title: string): ProjectDrop {
   if (tab.kind === "browser" && tab.url) return { kind: "browser", url: tab.url, title };

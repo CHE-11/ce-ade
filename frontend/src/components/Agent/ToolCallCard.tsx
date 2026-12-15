@@ -10,6 +10,7 @@ import {
   FileText,
   Globe,
   Loader2,
+  MessageCircleQuestion,
   MoveRight,
   SquareTerminal,
   Trash2,
@@ -26,6 +27,7 @@ import { useAgents, type ToolItem } from "../../lib/stores/agents";
 import { useEditor } from "../../lib/stores/editor";
 import { FileChangeCard } from "./FileChangeCard";
 import { TaskProgressCard } from "./TaskProgressCard";
+import { questionSummaryFrom } from "../../lib/agent-questions";
 import { taskProgressFrom } from "../../lib/agent-task-progress";
 
 const KIND_ICONS: Record<string, LucideIcon> = {
@@ -65,14 +67,15 @@ function StatusIcon({ id, status, title }: { id: string; status: string; title?:
 export const ToolCallCard = memo(function ToolCallCard({ item, initiallyOpen = true, project, agent, session }: Props) {
   const [open, setOpen] = useState(initiallyOpen);
   const label = toolLabel(item);
-  const Icon = KIND_ICONS[item.toolKind] ?? Wrench;
-  const diffs = item.content.filter((content) => content.type === "diff" && content.path);
   const text = outputText(item.content);
+  const questionSummary = useMemo(() => questionSummaryFrom(item, text), [item.title, item.status, item.rawInput, item.rawOutput, text]);
+  const Icon = questionSummary ? MessageCircleQuestion : (KIND_ICONS[item.toolKind] ?? Wrench);
+  const diffs = item.content.filter((content) => content.type === "diff" && content.path);
   const task = useMemo(() => taskProgressFrom(item.rawOutput) ?? taskProgressFrom(text), [item.rawOutput, text]);
   const failure = item.status === "failed" ? (errorText(item.rawOutput) ?? text) || "Tool failed. Expand for available details." : null;
   const terminal = item.content.some((content) => content.type === "terminal");
   const id = `tool-${item.id.replace(/[^\w-]/g, "_")}`;
-  const hasBody = text.length > 0 || terminal || (item.rawInput !== undefined && diffs.length === 0);
+  const hasBody = !questionSummary && (text.length > 0 || terminal || (item.rawInput !== undefined && diffs.length === 0));
 
   return (
     <div id={id} className={cn("overflow-hidden rounded-lg border bg-zinc-900/20 text-xs", item.status === "failed" ? "border-red-500/30" : "border-zinc-800")}>
@@ -100,6 +103,32 @@ export const ToolCallCard = memo(function ToolCallCard({ item, initiallyOpen = t
         {item.status !== "completed" ? <StatusIcon id={`${id}-status`} status={item.status} title={failure ?? undefined} /> : null}
       </button>
       {project && task ? <TaskProgressCard id={`${id}-task`} project={project} initial={task} /> : null}
+      {questionSummary ? (
+        <div id={`${id}-questions`} className="flex flex-col gap-1.5 border-t border-zinc-800/70 px-2.5 py-2 text-[11px]">
+          {questionSummary.status === "waiting" ? (
+            <p className="text-sky-300">Waiting for your answer…</p>
+          ) : questionSummary.status === "skipped" ? (
+            <p className="text-zinc-500 italic">Skipped — agent continued with defaults</p>
+          ) : null}
+          {questionSummary.items.map((entry, index) => (
+            <div key={index} className="flex flex-col gap-0.5">
+              {entry.question ? <p className="text-zinc-300">{entry.question}</p> : null}
+              {entry.answers.length > 0 ? (
+                <div className="flex flex-wrap gap-1">
+                  {entry.answers.map((answer, aIndex) => (
+                    <span key={aIndex} className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10.5px] text-sky-200">
+                      {answer}
+                    </span>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          ))}
+          {questionSummary.note ? (
+            <p className="text-[10.5px] text-zinc-400">Note: {questionSummary.note}</p>
+          ) : null}
+        </div>
+      ) : null}
       {item.locations.length > 0 ? (
         <div id={`${id}-locations`} className="flex flex-wrap gap-1 px-2 pb-1.5 pl-7">
           {item.locations.slice(0, 8).map((location, index) => {

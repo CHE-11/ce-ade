@@ -1,5 +1,7 @@
 mod agent_cli;
 mod agent_permissions;
+mod agent_questions;
+mod agent_questions_mcp;
 mod agent_ignore;
 mod agent_models;
 mod agent_rules;
@@ -45,6 +47,8 @@ use tauri::{Emitter, Manager};
 
 use dev_feedback::{dev_feedback_probe, dev_feedback_push};
 
+pub use agent_questions::MCP_FLAG as QUESTION_MCP_FLAG;
+pub use agent_questions_mcp::serve as serve_question_mcp;
 pub use browser::MCP_FLAG as BROWSER_MCP_FLAG;
 pub use browser_mcp::serve as serve_browser_mcp;
 pub use computer::MCP_FLAG as COMPUTER_MCP_FLAG;
@@ -2166,6 +2170,7 @@ pub fn run() {
             #[cfg(debug_assertions)]
             let icon = dev_taskbar_icon(&icon);
             browser::install(app.handle());
+            agent_questions::install(app.handle());
             agents::install_emitter(app.handle().clone());
             let custom_agents = app_settings::app_settings(app.handle())
                 .map(|settings| settings.agents.custom_agents)
@@ -2402,6 +2407,7 @@ pub fn run() {
             save_agent_media,
             agent_prompt,
             agent_permission_respond,
+            agent_questions::agent_question_respond,
             agent_cancel,
             agent_set_model,
             agent_set_mode,
@@ -2425,6 +2431,7 @@ pub fn run() {
         .run(|_app, event| {
             if let tauri::RunEvent::Exit = event {
                 browser::shutdown();
+                agent_questions::shutdown();
                 agents::stop_all();
                 tasks::stop_all();
                 validation::cancel_all();

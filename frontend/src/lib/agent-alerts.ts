@@ -228,6 +228,26 @@ export async function alertAgentApproval(
   if (rule.notify) await sendAgentNotification(title, body);
 }
 
+export async function alertAgentQuestion(
+  settings: AgentSettings,
+  input: { agent: string; session: string; title?: string | null; question: string; watching: boolean },
+) {
+  const alerts = normalizeAgentAlerts(settings.alerts);
+  const rule = alerts.approval;
+  if (rule.sound === "none" && !rule.notify) return;
+  if (alertSuppressed(alerts.whenBackground, input.watching)) return;
+  const name = agentLabel(settings, input.agent);
+  const title = clip(`${name} has a question`, 100);
+  const detail = input.title?.trim() || input.question.trim() || "Waiting for your answer";
+  const body = clip(`${input.session} — ${detail}`, 180);
+  if (rule.sound !== "none") {
+    try {
+      playAgentSound(rule.sound);
+    } catch {}
+  }
+  if (rule.notify) await sendAgentNotification(title, body);
+}
+
 export async function alertAgentTurn(
   settings: AgentSettings,
   input: { agent: string; session: string; status: TurnStatus; message: string | null; prompt: string; watching: boolean },

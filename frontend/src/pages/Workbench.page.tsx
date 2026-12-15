@@ -16,6 +16,7 @@ import { GitDialogs } from "../components/Git/SourceControl/GitDialogs";
 import { ActivityRail, RailDragGhost } from "../components/ActivityRail";
 import { BottomPanel } from "../components/BottomPanel/BottomPanel";
 import { SidePanel } from "../components/SidePanels/SidePanel";
+import { ProjectsFilesPanel, resolveProjectsExplorerTarget } from "../components/SidePanels/ProjectsPanel/ProjectsFilesPanel";
 import { Splitter } from "../components/Splitter";
 import { TopBar } from "../components/TopBar";
 import { WelcomeView } from "../components/WelcomeView";
@@ -130,6 +131,8 @@ export function WorkbenchPage() {
   const zen = useLayout((state) => state.zen);
   const leftPane = useLayout(useShallow((state) => ({ open: state.left.open, active: state.left.active, width: state.left.width, count: state.left.order.length })));
   const rightPane = useLayout(useShallow((state) => ({ open: state.right.open, active: state.right.active, width: state.right.width, count: state.right.order.length })));
+  const projectsExplorerProjectId = useLayout((state) => state.projectsExplorerProjectId);
+  const projectsExplorerWidthStored = useLayout((state) => state.projectsExplorerWidth);
   const bottomOpen = useLayout((state) => state.bottomOpen);
   const bottomCollapsed = useLayout((state) => state.bottomCollapsed);
   const bottomHeightStored = useLayout((state) => state.bottomHeight);
@@ -154,6 +157,7 @@ export function WorkbenchPage() {
   const [agentFocus, setAgentFocus] = useState(0);
   const [leftWidth, setLeftWidth] = useState(leftPane.width);
   const [rightWidth, setRightWidth] = useState(rightPane.width);
+  const [projectsExplorerWidth, setProjectsExplorerWidth] = useState(projectsExplorerWidthStored);
   const [bottomHeight, setBottomHeight] = useState(bottomHeightStored);
 
   const roots = useMemo(() => multiProject ? memberProjects.filter((project) => project.localPath).map((project) => project.path) : projectPath ? [projectPath] : [], [multiProject, memberProjects, projectPath]);
@@ -199,6 +203,7 @@ export function WorkbenchPage() {
 
   useEffect(() => setLeftWidth(leftPane.width), [leftPane.width]);
   useEffect(() => setRightWidth(rightPane.width), [rightPane.width]);
+  useEffect(() => setProjectsExplorerWidth(projectsExplorerWidthStored), [projectsExplorerWidthStored]);
   useEffect(() => setBottomHeight(bottomHeightStored), [bottomHeightStored]);
 
   useEffect(() => {
@@ -784,6 +789,12 @@ export function WorkbenchPage() {
   const showsWithoutProject = (tool: typeof leftPane.active) => tool === "projects" || tool === "search" || tool === "skills" || tool === "aichat" || tool === "history" || tool === "chatstats" || tool === "acpx" || tool === "usage" ;
   const showLeft = leftPane.open && !zen && leftPane.count > 0 && (hasProject || showsWithoutProject(leftPane.active));
   const showRight = rightPane.open && rightPane.count > 0 && !zen && (hasProject || showsWithoutProject(rightPane.active));
+  const hasProjectsExplorerTarget = useMemo(
+    () => resolveProjectsExplorerTarget(projectsExplorerProjectId, projects, groups) !== null,
+    [projectsExplorerProjectId, projects, groups],
+  );
+  const showLeftProjectsExplorer = showLeft && leftPane.active === "projects" && hasProjectsExplorerTarget;
+  const showRightProjectsExplorer = showRight && rightPane.active === "projects" && hasProjectsExplorerTarget;
   const showBottom = bottomOpen && !zen;
   const bottomExpanded = showBottom && !bottomCollapsed;
   const editorBound = projectPath !== null && editorProject === projectPath;
@@ -867,6 +878,39 @@ export function WorkbenchPage() {
               onReset={() => useLayout.getState().setSideWidth("left", LAYOUT_LIMITS.side.initial)}
               label="Resize primary side bar"
             />
+            {showLeftProjectsExplorer && projectsExplorerProjectId ? (
+              <>
+                <div id="project-files-panel-container" className="flex min-h-0 min-w-0 shrink-0 flex-col overflow-hidden border-r border-zinc-800" style={{ width: projectsExplorerWidth }}>
+                  <ProjectsFilesPanel
+                    targetId={projectsExplorerProjectId}
+                    activeProjectPath={projectPath}
+                    activeMultiProject={multiProject}
+                    workspace={workspace}
+                    visible
+                    onOpenTerminal={openTerminal}
+                    onClose={() => useLayout.getState().closeProjectsExplorer()}
+                    instance="project-files"
+                  />
+                </div>
+                <Splitter
+                  id="project-files-splitter"
+                  orientation="vertical"
+                  size={projectsExplorerWidth}
+                  min={LAYOUT_LIMITS.side.min}
+                  max={LAYOUT_LIMITS.side.max}
+                  onResize={(size) => {
+                    const panel = document.getElementById("project-files-panel-container");
+                    if (panel) panel.style.width = `${size}px`;
+                  }}
+                  onCommit={(size) => {
+                    setProjectsExplorerWidth(size);
+                    useLayout.getState().setProjectsExplorerWidth(size);
+                  }}
+                  onReset={() => useLayout.getState().setProjectsExplorerWidth(LAYOUT_LIMITS.side.initial)}
+                  label="Resize project files explorer"
+                />
+              </>
+            ) : null}
           </>
         ) : null}
 
@@ -981,6 +1025,40 @@ export function WorkbenchPage() {
                 onAddProject={handleAddProject}
               />
             </div>
+            {showRightProjectsExplorer && projectsExplorerProjectId ? (
+              <>
+                <Splitter
+                  id="project-files-splitter"
+                  orientation="vertical"
+                  size={projectsExplorerWidth}
+                  min={LAYOUT_LIMITS.side.min}
+                  max={LAYOUT_LIMITS.side.max}
+                  invert
+                  onResize={(size) => {
+                    const panel = document.getElementById("project-files-panel-container");
+                    if (panel) panel.style.width = `${size}px`;
+                  }}
+                  onCommit={(size) => {
+                    setProjectsExplorerWidth(size);
+                    useLayout.getState().setProjectsExplorerWidth(size);
+                  }}
+                  onReset={() => useLayout.getState().setProjectsExplorerWidth(LAYOUT_LIMITS.side.initial)}
+                  label="Resize project files explorer"
+                />
+                <div id="project-files-panel-container" className="flex min-h-0 min-w-0 shrink-0 flex-col overflow-hidden border-l border-zinc-800" style={{ width: projectsExplorerWidth }}>
+                  <ProjectsFilesPanel
+                    targetId={projectsExplorerProjectId}
+                    activeProjectPath={projectPath}
+                    activeMultiProject={multiProject}
+                    workspace={workspace}
+                    visible
+                    onOpenTerminal={openTerminal}
+                    onClose={() => useLayout.getState().closeProjectsExplorer()}
+                    instance="project-files"
+                  />
+                </div>
+              </>
+            ) : null}
           </>
         ) : null}
         {!zen && (rightPane.count > 0 || railDrag) ? (

@@ -1,5 +1,5 @@
 import { invoke } from "./performance/ipc";
-import type { AgentAttachment, AgentPermissionDecision, AgentProcessStatus, AgentRuntimeStatus, AgentSession, PromptRequest, TurnResult } from "../../../types/agents";
+import type { AgentAttachment, AgentPermissionDecision, AgentProcessStatus, AgentQuestionAnswer, AgentRuntimeStatus, AgentSession, PromptRequest, TurnResult } from "../../../types/agents";
 
 export function agentRuntimeStatus() {
   return invoke<AgentRuntimeStatus>("agent_runtime_status");
@@ -81,6 +81,10 @@ export function cancelAgentTurn(project: string, agent: string, session: string,
 
 export function respondAgentPermission(turnId: string, requestId: string, allow: boolean, decision: AgentPermissionDecision) {
   return invoke<void>("agent_permission_respond", { turnId, requestId, allow, decision });
+}
+
+export function respondAgentQuestion(requestId: string, answers: AgentQuestionAnswer[], cancelled = false, note?: string | null) {
+  return invoke<void>("agent_question_respond", { requestId, answers, cancelled, note: note ?? null });
 }
 
 export function setAgentModel(project: string, agent: string, session: string, model: string) {

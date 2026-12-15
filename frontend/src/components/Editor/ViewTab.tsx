@@ -1,6 +1,6 @@
 import { CommandsPanel } from "../Agent/CommandsPanel";
 import { useMemo } from "react";
-import { TOOL_LABELS, type ToolId } from "../../lib/stores/layout";
+import { TOOL_LABELS, useLayout, type ToolId } from "../../lib/stores/layout";
 import { useAllProjectsActive, useProjects } from "../../lib/stores/projects";
 import type { GitUi, Workspace } from "../../lib/use-git-ui";
 import { AiChatPanel } from "../SidePanels/AiChat/AiChatPanel";
@@ -9,6 +9,7 @@ import { AgentHistoryPanel } from "../Agent/AgentHistoryPanel";
 import { ChatStatsPanel } from "../Agent/ChatStatsPanel";
 import { ExplorerPanel } from "../SidePanels/Explorer/ExplorerPanel";
 import { MultiRootExplorerPanel } from "../SidePanels/Explorer/MultiRootExplorerPanel";
+import { ProjectsFilesPanel, resolveProjectsExplorerTarget } from "../SidePanels/ProjectsPanel/ProjectsFilesPanel";
 import { ProjectsTree } from "../SidePanels/ProjectsPanel/ProjectsTree";
 import { SearchPanel } from "../SidePanels/SearchPanel/SearchPanel";
 import { SkillsPanel } from "../SidePanels/SkillsPanel/SkillsPanel";
@@ -44,9 +45,13 @@ function NeedsProject({ id, label }: { id: string; label: string }) {
 /** A second copy of a sidebar tool. The rail icon and the side panel stay as they were. */
 export function ViewTab({ id, tool, project, projectName, workspace, ui, explorerReveal, searchSeed, active, onOpenTerminal, onAddProject }: Props) {
   const projects = useProjects((state) => state.projects);
-  const group = useProjects((state) => state.groups.find((item) => item.id === state.activeId) ?? null);
+  const groups = useProjects((state) => state.groups);
+  const group = useProjects((state) => groups.find((item) => item.id === state.activeId) ?? null);
   const allProjects = useAllProjectsActive() || group !== null;
   const visibleProjects = useMemo(() => group ? projects.filter((item) => group.projectIds.includes(item.id)) : projects, [group, projects]);
+  const projectsExplorerProjectId = useLayout((state) => state.projectsExplorerProjectId);
+  const sidebarProjectsShowing = useLayout((state) => !state.zen && ((state.left.open && state.left.active === "projects") || (state.right.open && state.right.active === "projects")));
+  const showProjectsExplorer = !sidebarProjectsShowing && resolveProjectsExplorerTarget(projectsExplorerProjectId, projects, groups) !== null;
   const root = project || null;
 
   let body = null;
@@ -55,7 +60,27 @@ export function ViewTab({ id, tool, project, projectName, workspace, ui, explore
       body = <UsagePanel visible={active} instance={id} />;
       break;
     case "projects":
-      body = <ProjectsTree visible={active} onAddProject={onAddProject} />;
+      body = showProjectsExplorer && projectsExplorerProjectId ? (
+        <div id={`${id}-projects-split`} className="flex min-h-0 min-w-0 flex-1">
+          <div id={`${id}-projects-pane`} className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <ProjectsTree visible={active} onAddProject={onAddProject} />
+          </div>
+          <div id={`${id}-projects-files-pane`} className="flex min-h-0 min-w-0 flex-1 flex-col border-l border-zinc-800">
+            <ProjectsFilesPanel
+              targetId={projectsExplorerProjectId}
+              activeProjectPath={root}
+              activeMultiProject={allProjects}
+              workspace={workspace}
+              visible={active}
+              onOpenTerminal={onOpenTerminal}
+              onClose={() => useLayout.getState().closeProjectsExplorer()}
+              instance={`${id}-project-files`}
+            />
+          </div>
+        </div>
+      ) : (
+        <ProjectsTree visible={active} onAddProject={onAddProject} />
+      );
       break;
     case "explorer":
       body = allProjects ? (

@@ -1,67 +1,60 @@
-import { useEffect, useState } from "react";
+import { X } from "lucide-react";
 import type { Project } from "../../../../../types/git";
-import { cn } from "../../../lib/cn";
-import { joinPath, relativeTo } from "../../../lib/paths";
-import { activeTabOf, useEditor } from "../../../lib/stores/editor";
-import type { Workspace } from "../../../lib/use-git-ui";
 import { ExplorerPanel } from "./ExplorerPanel";
+
+import type { Workspace } from "../../../lib/use-git-ui";
 
 type Props = {
   projects: Project[];
+  title?: string;
   workspace: Workspace;
   reveal: { path: string; nonce: number } | null;
   visible?: boolean;
   onOpenTerminal: (cwd: string) => void;
+  onClose?: () => void;
+  instance?: string;
+  inactiveProject?: boolean;
 };
 
-export function MultiRootExplorerPanel({ projects, workspace, reveal, visible = true, onOpenTerminal }: Props) {
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const selected = projects.find((project) => project.id === selectedId) ?? projects[0];
-  const revealed = reveal && projects.map((project) => ({ project, path: relativeTo(project.path, reveal.path) })).find((item) => item.path !== null);
-  const activeFilePath = useEditor((state) => {
-    if (!visible) return null;
-    const tab = activeTabOf(state);
-    return tab?.kind === "file" ? tab.path : null;
-  });
+export function MultiRootExplorerPanel({ projects, title = "Projects", workspace, reveal, visible = true, onOpenTerminal, onClose, instance, inactiveProject = false }: Props) {
+  const sid = (id: string) => (instance ? `${instance}-${id}` : id);
 
-  useEffect(() => {
-    if (revealed) setSelectedId(revealed.project.id);
-  }, [reveal?.nonce]);
-
-  useEffect(() => {
-    if (!visible || !activeFilePath) return;
-    const match = projects.find((project) => relativeTo(project.path, activeFilePath) !== null);
-    if (match && match.id !== selected?.id) setSelectedId(match.id);
-  }, [visible, activeFilePath, projects, selected?.id]);
+  if (projects.length === 0) {
+    return (
+      <div id={sid("multi-root-explorer")} data-text-find="" className="flex min-h-0 flex-1 flex-col bg-chrome">
+        {onClose ? (
+          <div id={sid("multi-root-explorer-header")} className="flex h-8 shrink-0 items-center justify-between border-b border-zinc-800 px-3">
+            <span className="truncate text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">{title}</span>
+            <button
+              id={sid("multi-root-explorer-close")}
+              type="button"
+              title="Close explorer"
+              aria-label="Close explorer"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={onClose}
+              className="flex size-6 shrink-0 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
+            >
+              <X id={sid("multi-root-explorer-close-icon")} size={14} />
+            </button>
+          </div>
+        ) : null}
+        <p className="m-auto px-4 text-center text-xs text-zinc-500">No projects in this group.</p>
+      </div>
+    );
+  }
 
   return (
-    <div id="multi-root-explorer" data-text-find="" className="flex min-h-0 flex-1 flex-col bg-chrome">
-      <div className="shrink-0 border-b border-zinc-800 p-1">
-        {projects.map((project) => (
-          <button
-            key={project.id}
-            type="button"
-            title={project.path}
-            aria-pressed={project.id === selected?.id}
-            onClick={() => setSelectedId(project.id)}
-            className={cn("flex w-full items-center rounded px-2 py-1 text-left text-xs", project.id === selected?.id ? "bg-sky-500/15 text-sky-200" : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200")}
-          >
-            <span className="truncate">{project.name}</span>
-          </button>
-        ))}
-      </div>
-      {selected ? (
-        <ExplorerPanel
-          key={selected.id}
-          project={selected.path}
-          projectName={selected.name}
-          workspace={workspace}
-          reveal={revealed?.project.id === selected.id && reveal ? { path: revealed.path ?? "", nonce: reveal.nonce } : null}
-          visible={visible}
-          onOpenTerminal={onOpenTerminal}
-          onOpenFile={(path, options) => useEditor.getState().openFile(joinPath(selected.path, path), options)}
-        />
-      ) : null}
-    </div>
+    <ExplorerPanel
+      project={projects[0].path}
+      projectName={title}
+      roots={projects}
+      workspace={workspace}
+      reveal={reveal}
+      visible={visible}
+      onOpenTerminal={onOpenTerminal}
+      onClose={onClose}
+      instance={instance}
+      inactiveProject={inactiveProject}
+    />
   );
 }

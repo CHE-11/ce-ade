@@ -23,10 +23,12 @@ import { useTasks } from "../../lib/stores/tasks";
 import { useWorkspace } from "../../lib/stores/workspace";
 import { useProjectDiagnostics } from "../../lib/agent/diagnostics-store";
 import { AgentComposer } from "./AgentComposer";
+import { AgentQuestionCard } from "./AgentQuestionCard";
 import { AgentTranscript } from "./AgentTranscript";
 import { AgentValidationBanner } from "./AgentValidationBanner";
 import { AgentWorkspaceStrip, type WorkspaceDrawerTab } from "./AgentWorkspaceStrip";
 import { selectedMarkdown } from "../../lib/agent/selected-markdown";
+import { questionForSession } from "../../lib/agent-questions";
 import { FileChangeCard } from "./FileChangeCard";
 
 
@@ -810,6 +812,21 @@ const ChatBody = memo(function ChatBody({
   const transcriptSession = deferredSession?.key === session?.key ? deferredSession : session;
   const permission = useAgents((state) => session?.running ? state.pendingPermissions[session.running.turnId] : undefined);
   const [answeringPermission, setAnsweringPermission] = useState(false);
+  const activeSession = useAgents((state) => state.active);
+  const pendingQuestions = useAgents((state) => state.pendingQuestions);
+  const question = useMemo(
+    () =>
+      questionForSession(pendingQuestions, {
+        project,
+        agent,
+        sessionName,
+        turnId: session?.running?.turnId ?? null,
+        active: activeSession,
+        items: session?.items,
+      }),
+    [pendingQuestions, project, agent, sessionName, session?.running?.turnId, activeSession, session?.items],
+  );
+  const [answeringQuestion, setAnsweringQuestion] = useState(false);
   const online = useOnline();
   const preview = permission && permissionPreview(permission);
   const answerPermission = (allow: boolean, decision: "once" | "deny" | "alwaysProject" | "alwaysAny" | "never") => {
@@ -994,6 +1011,30 @@ const ChatBody = memo(function ChatBody({
             </div>
           </div>
         </div>
+      ) : null}
+      {question ? (
+        <AgentQuestionCard
+          key={question.requestId}
+          scope={scope}
+          request={question}
+          submitting={answeringQuestion}
+          onSubmit={(answers, note) => {
+            setAnsweringQuestion(true);
+            void useAgents
+              .getState()
+              .respondQuestion(question.requestId, answers, false, note)
+              .catch((caught: unknown) => useAgents.getState().showNotice(messageOf(caught)))
+              .finally(() => setAnsweringQuestion(false));
+          }}
+          onSkip={() => {
+            setAnsweringQuestion(true);
+            void useAgents
+              .getState()
+              .respondQuestion(question.requestId, [], true)
+              .catch((caught: unknown) => useAgents.getState().showNotice(messageOf(caught)))
+              .finally(() => setAnsweringQuestion(false));
+          }}
+        />
       ) : null}
       {!online ? (
         <p id={sid("agent-offline-notice")} role="status" className="mx-3 mb-2 shrink-0 rounded-md border border-amber-900/80 bg-amber-950/50 px-2.5 py-1.5 text-xs text-amber-200">

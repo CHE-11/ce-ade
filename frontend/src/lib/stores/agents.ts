@@ -15,6 +15,8 @@ import type {
   AgentAttachment,
   AgentEvent,
   AgentLog,
+  AgentQuestionAnswer,
+  AgentQuestionRequest,
   AgentRuntimeStatus,
   AgentSession,
   TurnResult,
@@ -35,6 +37,7 @@ import {
   newAgentSession,
   renameAgentSession,
   respondAgentPermission,
+  respondAgentQuestion,
   truncateAgentSession,
   sendAgentPrompt,
   setAgentSessionSummary,
@@ -52,7 +55,7 @@ import { invokedSkillsPrompt, skillsCatalog, skillsCatalogPrompt, skillsForPromp
 import { formatChatTranscript } from "../agent-mentions";
 import { copyForTextBatch } from "../agent-transcript-rows";
 import { newId, projectKey, relativeTo, sameProject } from "../paths";
-import { alertAgentApproval, alertAgentTurn } from "../agent-alerts";
+import { alertAgentApproval, alertAgentQuestion, alertAgentTurn } from "../agent-alerts";
 import { activityKey, outcomeOf, type AgentActivity, type TurnRecord } from "../agent-activity";
 import { requestSummary } from "../agent-summary";
 import { editedPaths, mergeToolEdits, reviewPath } from "../agent-edits";
@@ -153,6 +156,7 @@ type AgentStore = {
   hasChatWork: (project: string, agent: string, name: string) => boolean;
   logs: Record<string, AgentLog[]>;
   pendingPermissions: Record<string, AgentPermissionRequest>;
+  pendingQuestions: Record<string, AgentQuestionRequest>;
   setProject: (project: string | null) => void;
   refreshRuntime: () => Promise<void>;
   refreshSessions: () => Promise<void>;
@@ -202,6 +206,9 @@ type AgentStore = {
   applyEvents: (events: AgentEvent[]) => void;
   applyPermissionRequest: (request: AgentPermissionRequest) => void;
   respondPermission: (turnId: string, requestId: string, allow: boolean, decision?: import("../../../../types/agents").AgentPermissionDecision) => Promise<void>;
+  applyQuestionRequest: (request: AgentQuestionRequest) => void;
+  clearQuestionRequest: (requestId: string) => void;
+  respondQuestion: (requestId: string, answers: AgentQuestionAnswer[], cancelled?: boolean, note?: string | null) => Promise<void>;
   applyLogs: (logs: AgentLog[]) => void;
   clearLogs: () => void;
 };
@@ -786,7 +793,15 @@ export const useAgents = create<AgentStore>((set, get) => {
     set((state) => {
       const pendingPermissions = { ...state.pendingPermissions };
       delete pendingPermissions[result.turnId];
-      return { pendingPermissions };
+      const pendingQuestions = { ...state.pendingQuestions };
+      let questionsChanged = false;
+      for (const [id, question] of Object.entries(pendingQuestions)) {
+        if (question.turnId === result.turnId) {
+          delete pendingQuestions[id];
+          questionsChanged = true;
+        }
+      }
+      return questionsChanged ? { pendingPermissions, pendingQuestions } : { pendingPermissions };
     });
     projectSnapshots.delete(projectKey(project));
     const openProject = get().project;
@@ -902,12 +917,16 @@ export const useAgents = create<AgentStore>((set, get) => {
     projectSnapshots.delete(owner);
     const background = backgroundRunning.get(owner);
     const pendingPermissions = { ...get().pendingPermissions };
+    const pendingQuestions = { ...get().pendingQuestions };
     for (const name of names) {
       const turnId = sessionsFor(project)?.[sessionKey(agent, name)]?.running?.turnId;
       if (turnId) {
         useCommands.getState().finishTurn(turnId);
         turnOwners.delete(turnId);
         delete pendingPermissions[turnId];
+        for (const [id, question] of Object.entries(pendingQuestions)) {
+          if (question.turnId === turnId) delete pendingQuestions[id];
+        }
       }
       if (background) delete background[sessionKey(agent, name)];
       const id = summaryKey(project, agent, name);
@@ -919,7 +938,7 @@ export const useAgents = create<AgentStore>((set, get) => {
       writeState(chatOptionsKey(project, agent, name), null);
     }
     if (background && !Object.keys(background).length) backgroundRunning.delete(owner);
-    set({ pendingPermissions });
+    set({ pendingPermissions, pendingQuestions });
     const current = get().project;
     if (!current || !sameProject(current, project)) return;
     const closed = new Set(names);
@@ -953,6 +972,7 @@ export const useAgents = create<AgentStore>((set, get) => {
     changed: {},
     logs: {},
     pendingPermissions: {},
+    pendingQuestions: {},
     activity: {},
     summaryStamp: "",
     hasChatWork: (project, agent, name) => {
@@ -1508,6 +1528,45 @@ export const useAgents = create<AgentStore>((set, get) => {
         return { pendingPermissions };
       });
     },
+    applyQuestionRequest: (request) => {
+      const owner = request.turnId ? turnOwners.get(request.turnId) : null;
+      const agent = request.agent ?? owner?.agent ?? get().active.agent;
+      const session = request.session ?? owner?.session ?? get().active.name;
+      const enriched: AgentQuestionRequest = { ...request, agent, session };
+      set((state) => ({ pendingQuestions: { ...state.pendingQuestions, [request.requestId]: enriched } }));
+      const current = get().project;
+      const project = owner?.project ?? request.project;
+      const watching = Boolean(
+        current &&
+          (!project || sameProject(current, project)) &&
+          get().active.agent === agent &&
+          get().active.name === session,
+      );
+      void alertAgentQuestion(useSettings.getState().agents, {
+        agent,
+        session,
+        title: request.title,
+        question: request.questions[0]?.question ?? "",
+        watching,
+      }).catch(() => undefined);
+    },
+    clearQuestionRequest: (requestId) => {
+      set((state) => {
+        if (!state.pendingQuestions[requestId]) return state;
+        const pendingQuestions = { ...state.pendingQuestions };
+        delete pendingQuestions[requestId];
+        return { pendingQuestions };
+      });
+    },
+    respondQuestion: async (requestId, answers, cancelled = false, note = null) => {
+      await respondAgentQuestion(requestId, answers, cancelled, note);
+      set((state) => {
+        if (!state.pendingQuestions[requestId]) return state;
+        const pendingQuestions = { ...state.pendingQuestions };
+        delete pendingQuestions[requestId];
+        return { pendingQuestions };
+      });
+    },
     applyEvents: (events) => {
       if (events.length === 0) return;
       const before = get().states;
@@ -1676,6 +1735,13 @@ export function startAgentEventPump() {
     streams.flush(event.payload.turnId);
     useAgents.getState().applyPermissionRequest(event.payload);
   });
+  const unlistenQuestion = listen<AgentQuestionRequest>("agent-question-request", (event) => {
+    if (event.payload.turnId) streams.flush(event.payload.turnId);
+    useAgents.getState().applyQuestionRequest(event.payload);
+  });
+  const unlistenQuestionCleared = listen<{ requestId: string }>("agent-question-cleared", (event) => {
+    useAgents.getState().clearQuestionRequest(event.payload.requestId);
+  });
   return () => {
     if (flushAgentEvents === streams.flush) flushAgentEvents = undefined;
     streams.dispose();
@@ -1683,5 +1749,7 @@ export function startAgentEventPump() {
     void unlistenEvent.then((stop) => stop());
     void unlistenLog.then((stop) => stop());
     void unlistenPermission.then((stop) => stop());
+    void unlistenQuestion.then((stop) => stop());
+    void unlistenQuestionCleared.then((stop) => stop());
   };
 }

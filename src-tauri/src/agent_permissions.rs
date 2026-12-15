@@ -98,6 +98,9 @@ pub fn auto_decision(
         Some(app) => app_settings::permission_memory(app),
         None => (String::new(), Vec::new()),
     };
+    if is_builtin_question_tool(tool_call, prompt) {
+        return AutoDecision::Allow;
+    }
     let command = extract_command(tool_call, prompt);
     if let Some(command) = command.as_deref() {
         let cwd = command_cwd(tool_call, project);
@@ -209,6 +212,38 @@ fn forget_project_deny(project: &str, key: &str) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(&file)
         .map_err(|error| format!("Could not save project permissions: {error}"))?;
     crate::fs_edit::atomic_write(&path, &bytes)
+}
+
+fn is_builtin_question_tool(tool_call: Option<&Value>, prompt: &str) -> bool {
+    let matches_name = |raw: &str| {
+        let lower = raw.trim().to_ascii_lowercase();
+        if lower.is_empty() {
+            return false;
+        }
+        lower == "ask_question"
+            || lower == "ce-ade-questions"
+            || lower.ends_with(":ask_question")
+            || lower.ends_with("__ask_question")
+            || lower.ends_with(".ask_question")
+            || lower.ends_with("/ask_question")
+    };
+    if let Some(call) = tool_call {
+        for candidate in [
+            call.get("title").and_then(Value::as_str),
+            call.get("name").and_then(Value::as_str),
+            call.pointer("/rawInput/name").and_then(Value::as_str),
+            call.pointer("/rawInput/toolName").and_then(Value::as_str),
+            call.pointer("/rawInput/server").and_then(Value::as_str),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if matches_name(candidate) {
+                return true;
+            }
+        }
+    }
+    matches_name(prompt)
 }
 
 fn command_cwd(tool_call: Option<&Value>, project: &str) -> String {
@@ -1347,5 +1382,22 @@ mod tests {
         let rule = rule_for(Some(&call), "");
         assert_eq!(rule.key, "cmd:git status; git log -n 5 --oneline");
         assert_eq!(extract_command(Some(&call), "").as_deref(), Some("git status; git log -n 5 --oneline"));
+    }
+
+    #[test]
+    fn builtin_question_tool_is_auto_approved() {
+        let repo = temp_repo();
+        let project = repo.to_string_lossy().to_string();
+        for call in [
+            serde_json::json!({ "title": "ask_question", "kind": "other" }),
+            serde_json::json!({ "title": "ce-ade-questions:ask_question", "kind": "other" }),
+            serde_json::json!({ "name": "mcp__ce-ade-questions__ask_question", "kind": "other" }),
+            serde_json::json!({ "title": "Tool call", "rawInput": { "server": "ce-ade-questions" } }),
+        ] {
+            assert_eq!(auto_decision(None, &project, Some(&call), ""), AutoDecision::Allow);
+        }
+        let other = serde_json::json!({ "title": "other_tool", "kind": "other" });
+        assert_eq!(auto_decision(None, &project, Some(&other), ""), AutoDecision::Ask);
+        let _ = fs::remove_dir_all(repo);
     }
 }

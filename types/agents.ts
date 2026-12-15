@@ -236,3 +236,33 @@ export interface ChatStats {
   cost: ChatCost | null;
   updatedAt: number;
 }
+
+export interface AgentQuestionOption {
+  label: string;
+  description?: string;
+  recommended: boolean;
+}
+
+export interface AgentQuestionItem {
+  id: string;
+  question: string;
+  options: AgentQuestionOption[];
+  multiSelect: boolean;
+}
+
+export interface AgentQuestionRequest {
+  requestId: string;
+  turnId: string | null;
+  project: string;
+  agent: string | null;
+  session: string | null;
+  title?: string | null;
+  questions: AgentQuestionItem[];
+}
+
+export interface AgentQuestionAnswer {
+  id: string;
+  question: string;
+  selected: string[];
+  other?: string | null;
+}

@@ -10,5 +10,9 @@ fn main() {
         ce_ade_lib::serve_computer_mcp();
         return;
     }
+    if std::env::args().any(|arg| arg == ce_ade_lib::QUESTION_MCP_FLAG) {
+        ce_ade_lib::serve_question_mcp();
+        return;
+    }
     ce_ade_lib::run()
 }

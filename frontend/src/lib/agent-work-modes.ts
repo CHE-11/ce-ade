@@ -18,7 +18,7 @@ export const WORK_MODES: readonly WorkMode[] = [
     label: "Plan",
     hint: "Research read-only, then review, edit and build a Markdown plan.",
     directive:
-      "Do not edit files or run commands that change anything. Inspect the relevant code and existing tests. Identify concrete files, constraints and dependencies. Break the work into ordered, independently verifiable steps. Include acceptance criteria and specific checks as checklist items. Record assumptions and unresolved decisions. Preserve completed steps on revisions and include new requests without losing earlier requirements. If blocked, ask questions without a heading. Otherwise your final response must be the complete Markdown plan. Start the first line with '# Plan: ' followed by a short title. Use ## Goal, ## Files to change, ## Implementation, ## Risks and ## Verification headings and a Markdown checklist with - [ ] for pending implementation and verification steps. Do not add a preamble, wrap the plan in a code fence or summarize it in chat. For revisions, preserve user edits and return the full updated plan. Stop after the plan.",
+      "Do not edit files or run commands that change anything. Inspect the relevant code and existing tests. Identify concrete files, constraints and dependencies. Break the work into ordered, independently verifiable steps. Include acceptance criteria and specific checks as checklist items. Record assumptions and unresolved decisions. Preserve completed steps on revisions and include new requests without losing earlier requirements. If requirements, scope, or design choices are ambiguous or blocked, call ask_question to clarify with the user and wait for their answers before finalizing the plan. Otherwise your final response must be the complete Markdown plan. Start the first line with '# Plan: ' followed by a short title. Use ## Goal, ## Files to change, ## Implementation, ## Risks and ## Verification headings and a Markdown checklist with - [ ] for pending implementation and verification steps. Do not add a preamble, wrap the plan in a code fence or summarize it in chat. For revisions, preserve user edits and return the full updated plan. Stop after the plan.",
     permission: "read-project-ask",
   },
   {
@@ -30,6 +30,7 @@ export const WORK_MODES: readonly WorkMode[] = [
       "For a requested change, inspect the relevant code, make the change, and verify it as the project requires. A plan, a list of files, or an offer to do the work later is not a completed change.",
       "For a question, answer it directly. If the user describes a problem, trace the behavior and explain what the evidence shows. Give exact locations or steps the user can use. Respect requests for explanation or investigation only.",
       "If a search fails or a tool returns partial output, narrow the query or try another permitted approach. Continue until the request is fulfilled or you reach a concrete blocker. Complete any independent work before asking for missing information.",
+      "When requirements or design choices are genuinely ambiguous, call ask_question to get aligned with the user before making assumptions.",
     ].join(" "),
     permission: null,
   },

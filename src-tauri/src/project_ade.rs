@@ -589,8 +589,9 @@ const TASKS_END: &str = "\n<!-- end of ce-ade-tasks -->\n\n";
 /// Instructions that tell the agent how to run this project's tasks and reach its dev MCP.
 pub fn wrap_task_guidance(project: &str, prompt: &str) -> String {
     let guidance = agent_task_guidance(project);
+    let questions = "When requirements, scope, or design choices are genuinely ambiguous or you need alignment with the user before proceeding, call the `ask_question` tool (`ce-ade-questions`) and wait for the user's response instead of guessing. Inspect relevant files first so questions are grounded in the codebase. Put any recommended choice first prefixed with `(Recommended)`, keep choices unnumbered, and omit an `Other` option (the UI adds both).";
     let completion = "Before finishing, check that you have addressed each part of the request within the selected mode. If useful authorized work remains, continue it now. Progress updates and tool calls alone do not finish the turn. Give a visible final answer in the requested format. For changes, report what changed, which checks actually ran and their results. If blocked, identify the specific obstacle and what remains incomplete. Only claim results supported by evidence.";
-    format!("{TASKS_LEAD}{guidance}\n\n{completion}{TASKS_END}{prompt}")
+    format!("{TASKS_LEAD}{guidance}\n\n{questions}\n\n{completion}{TASKS_END}{prompt}")
 }
 
 pub fn unwrap_task_guidance(text: &str) -> &str {

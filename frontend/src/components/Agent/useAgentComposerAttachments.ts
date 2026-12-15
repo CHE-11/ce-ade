@@ -1,9 +1,9 @@
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type RefObject } from "react";
-import { PROJECT_DROP_EVENT, type ProjectDrop } from "../../lib/agent-context";
+import { PROJECT_DROP_EVENT, resolveAttachedPath, type ProjectDrop } from "../../lib/agent-context";
 import { clipboardMediaFiles, mediaFromFile, mediaFromPath, mediaInfo, pickMediaPaths, releasePreview } from "../../lib/agent-media";
 import { chatMentionToken } from "../../lib/agent-mentions";
-import { joinPath, projectKey, relativeTo, sameProject } from "../../lib/paths";
+import { relativeTo, sameProject } from "../../lib/paths";
 import { useAgents } from "../../lib/stores/agents";
 import { dragHas, isPathDrag, readPathDrag } from "../../lib/workbench-drag";
 import type { ComposerInputHandle } from "./ComposerInput";
@@ -104,14 +104,12 @@ export function useAgentComposerAttachments({ rootId, project, target, visible, 
       const dragged = readPathDrag(event.dataTransfer);
       setPathOver(false);
       if (!dragged?.path) return;
-      const sourceProject = dragged.project;
-      const crossProject = Boolean(sourceProject && (!project || projectKey(sourceProject) !== projectKey(project)));
-      const contextPath = crossProject ? joinPath(sourceProject!, dragged.path) : dragged.path;
+      const { contextPath, mediaPath } = resolveAttachedPath(project, multiProject, dragged.project, dragged.path);
       useAgents.getState().addContext({ path: contextPath, startLine: null, endLine: null, text: null, language: "", folder: dragged.folder }, undefined, target);
       if (!dragged.folder && mediaInfo(dragged.path)) {
-        const mediaPath = sourceProject ? joinPath(sourceProject, dragged.path) : multiProject ? dragged.path : project ? joinPath(project, dragged.path) : dragged.path;
         void rememberPaths([mediaPath], true);
       }
+      inputRef.current?.focus();
       return;
     }
     const files = [...event.dataTransfer.files];
@@ -135,13 +133,12 @@ export function useAgentComposerAttachments({ rootId, project, target, visible, 
     const attach = (event: Event) => {
       const detail = (event as CustomEvent<{ path: string; folder: boolean; project: string }>).detail;
       if (!detail?.path) return;
-      const crossProject = Boolean(detail.project && (!project || projectKey(detail.project) !== projectKey(project)));
-      const contextPath = crossProject ? joinPath(detail.project, detail.path) : detail.path;
+      const { contextPath, mediaPath } = resolveAttachedPath(project, multiProject, detail.project, detail.path);
       useAgents.getState().addContext({ path: contextPath, startLine: null, endLine: null, text: null, language: "", folder: detail.folder }, undefined, target);
       if (!detail.folder && mediaInfo(detail.path)) {
-        const mediaPath = detail.project ? joinPath(detail.project, detail.path) : multiProject ? detail.path : project ? joinPath(project, detail.path) : detail.path;
         void rememberPathsRef.current([mediaPath], true);
       }
+      inputRef.current?.focus();
     };
     const attachProjectItem = (event: Event) => {
       const detail = (event as CustomEvent<ProjectDrop>).detail;

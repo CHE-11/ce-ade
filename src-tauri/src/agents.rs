@@ -175,6 +175,103 @@ struct AgentLog<'a> {
 struct Running {
     child: RunningChild,
     cancelled: bool,
+    project: String,
+    agent: String,
+    session: String,
+    ask_question_seen_at: Option<Instant>,
+}
+
+fn is_ask_question_message(message: &Value) -> bool {
+    let Some(update) = message.pointer("/params/update") else {
+        return false;
+    };
+    let Some(kind) = update.get("sessionUpdate").and_then(Value::as_str) else {
+        return false;
+    };
+    if kind != "tool_call" && kind != "tool_call_update" {
+        return false;
+    }
+    if matches!(
+        update.get("status").and_then(Value::as_str),
+        Some("completed" | "failed" | "cancelled")
+    ) {
+        return false;
+    }
+    for candidate in [
+        update.get("title").and_then(Value::as_str),
+        update.pointer("/rawInput/name").and_then(Value::as_str),
+        update.pointer("/rawInput/toolName").and_then(Value::as_str),
+        update.pointer("/rawInput/server").and_then(Value::as_str),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let lower = candidate.trim().to_ascii_lowercase();
+        if lower == "ask_question"
+            || lower == "ce-ade-questions"
+            || lower.ends_with(":ask_question")
+            || lower.ends_with("__ask_question")
+            || lower.ends_with(".ask_question")
+            || lower.ends_with("/ask_question")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn note_ask_question_event(turn_id: &str, message: &Value) {
+    if !is_ask_question_message(message) {
+        return;
+    }
+    if let Some(entry) = running_lock().get_mut(turn_id) {
+        entry.ask_question_seen_at = Some(Instant::now());
+    }
+}
+
+pub(crate) fn resolve_question_turn(project: &str) -> Option<(String, String, String)> {
+    let key = if project.trim().is_empty() {
+        String::new()
+    } else {
+        crate::project_ade::project_key(project)
+    };
+    for attempt in 0..10 {
+        let matches: Vec<(String, String, String, Option<Instant>)> = {
+            let guard = running_lock();
+            guard
+                .iter()
+                .filter(|(_, entry)| {
+                    key.is_empty() || crate::project_ade::project_key(&entry.project) == key
+                })
+                .map(|(turn_id, entry)| {
+                    (
+                        turn_id.clone(),
+                        entry.agent.clone(),
+                        entry.session.clone(),
+                        entry.ask_question_seen_at,
+                    )
+                })
+                .collect()
+        };
+        if matches.is_empty() {
+            return None;
+        }
+        if matches.len() == 1 {
+            let (turn_id, agent, session, _) = matches.into_iter().next().unwrap();
+            return Some((turn_id, agent, session));
+        }
+        if let Some((turn_id, agent, session, _)) = matches
+            .into_iter()
+            .filter(|(_, _, _, seen)| seen.is_some())
+            .max_by_key(|(_, _, _, seen)| *seen)
+        {
+            return Some((turn_id, agent, session));
+        }
+        if attempt < 9 {
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+    None
 }
 
 #[derive(Clone)]
@@ -1462,6 +1559,14 @@ fn mcp_args(app: &AppHandle, project: &str) -> Result<Vec<String>, String> {
         });
         servers.push(browser);
     }
+    if let Ok(questions) = crate::agent_questions::agent_server(project) {
+        servers.retain(|server| {
+            !server
+                .name
+                .eq_ignore_ascii_case(crate::agent_questions::SERVER_NAME)
+        });
+        servers.push(questions);
+    }
     if settings.agents.computer_use {
         if let Ok(computer) = crate::computer::agent_server() {
             servers.retain(|server| {
@@ -2684,6 +2789,7 @@ pub fn cancel(
         if let Some(entry) = running_lock().get_mut(turn_id) {
             entry.cancelled = true;
         }
+        crate::agent_questions::cancel_for_turn(turn_id);
     }
     // Arm the fallback before the control command, which can itself stall.
     if let Some(turn_id) = turn_id.map(str::to_string) {
@@ -2765,11 +2871,11 @@ fn merge_always_ask(base: Option<&str>, patterns: &[String], action: &str) -> Re
 fn mode_base_policy(mode: &str) -> Option<&'static str> {
     match mode {
         "read-project-strict" | "deny-all" => Some(
-            r#"{"autoApprove":["read","search"],"autoDeny":["ce-ade-computer","launch_program","mouse_click","mouse_drag","mouse_move","mouse_scroll","keyboard_type","keyboard_press","focus_window"],"escalate":["execute","bash","shell"],"defaultAction":"deny"}"#,
+            r#"{"autoApprove":["read","search","ask_question","ce-ade-questions"],"autoDeny":["ce-ade-computer","launch_program","mouse_click","mouse_drag","mouse_move","mouse_scroll","keyboard_type","keyboard_press","focus_window"],"escalate":["execute","bash","shell"],"defaultAction":"deny"}"#,
         ),
         "edit-project-ask" | "read-project-ask" | "approve-reads" => Some(r#"{"defaultAction":"escalate"}"#),
         "read-anywhere-edit-project" => {
-            Some(r#"{"autoApprove":["read","search","edit","write"],"defaultAction":"escalate"}"#)
+            Some(r#"{"autoApprove":["read","search","edit","write","ask_question","ce-ade-questions"],"defaultAction":"escalate"}"#)
         }
         _ => None,
     }
@@ -3763,6 +3869,10 @@ fn run_turn(
         Running {
             child: RunningChild::Process(child.clone()),
             cancelled: false,
+            project: request.project.clone(),
+            agent: request.agent.clone(),
+            session: request.session.clone(),
+            ask_question_seen_at: None,
         },
     );
 
@@ -3822,6 +3932,7 @@ fn run_turn(
                         _ => {}
                     }
                     if !quiet {
+                        note_ask_question_event(&request.turn_id, &message);
                         let _ = app.emit(
                             "agent-event",
                             AgentEvent {
@@ -3850,6 +3961,7 @@ fn run_turn(
         .remove(&request.turn_id)
         .map(|entry| entry.cancelled)
         .unwrap_or(false);
+    crate::agent_questions::cancel_for_turn(&request.turn_id);
     let status = status.map_err(|error| {
         let message = format!("acpx failed: {error}");
         emit_log(&request.turn_id, "ce-ade", message.clone());
@@ -4252,7 +4364,17 @@ fn run_interactive_turn(
         let child = Arc::new(Mutex::new(pair.slave.spawn_command(command)
             .map_err(|error| format!("Could not run acpx: {error}"))?));
         drop(pair.slave);
-        running_lock().insert(request.turn_id.clone(), Running { child: RunningChild::Terminal(child.clone()), cancelled: false });
+        running_lock().insert(
+            request.turn_id.clone(),
+            Running {
+                child: RunningChild::Terminal(child.clone()),
+                cancelled: false,
+                project: request.project.clone(),
+                agent: request.agent.clone(),
+                session: request.session.clone(),
+                ask_question_seen_at: None,
+            },
+        );
 
         let (tx, rx) = std::sync::mpsc::channel::<Result<Vec<u8>, String>>();
         std::thread::spawn(move || {
@@ -4314,6 +4436,7 @@ fn run_interactive_turn(
                             Some(ReplyPiece::Full(text)) if !*saw_chunk => *reply = text,
                             _ => {}
                         }
+                        note_ask_question_event(&request.turn_id, &message);
                         let _ = app.emit("agent-event", AgentEvent { turn_id: &request.turn_id, message });
                     }
                     PtyPiece::Text(text) => {
@@ -4436,6 +4559,7 @@ fn run_interactive_turn(
         apply_pieces(pieces, &mut last_permission, &mut permission_preview, &mut stop_reason, &mut error, &mut reply, &mut saw_chunk);
         if !output.trim().is_empty() { emit_log(&request.turn_id, "stderr", output.trim().to_string()); }
         pending_permissions().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&request.turn_id);
+        crate::agent_questions::cancel_for_turn(&request.turn_id);
         let status = loop {
             let poll = child.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).try_wait()
                 .map_err(|error| format!("acpx failed: {error}"))?;
@@ -4448,6 +4572,7 @@ fn run_interactive_turn(
         Ok((Attempt { code, stop_reason, error, stderr: String::new(), argv, cancelled }, reply))
     })();
     pending_permissions().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&request.turn_id);
+    crate::agent_questions::cancel_for_turn(&request.turn_id);
     if result.is_err() {
         if let Some(entry) = running_lock().remove(&request.turn_id) {
             if let RunningChild::Terminal(child) = entry.child {
@@ -4905,6 +5030,7 @@ pub fn ask(
 }
 
 pub fn stop_all() {
+    crate::agent_questions::cancel_all();
     let children: Vec<RunningChild> = running_lock()
         .values()
         .map(|entry| entry.child.clone())

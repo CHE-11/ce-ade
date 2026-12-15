@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildErrorAgentContext, projectFolders, projectTabDrop } from "./agent-context.ts";
+import { buildErrorAgentContext, projectFolders, projectTabDrop, resolveAttachedPath } from "./agent-context.ts";
 
 test("group drops use local members in group order, including hidden rows", () => {
   const projects = [
@@ -69,4 +69,35 @@ test("buildErrorAgentContext includes trimmed surrounding lines, path, and dedup
   assert.equal(ctx.endLine, 4);
   assert.equal(ctx.text, "const header = true;\ntype Row = IOrderAuditTrailItem;\nconst tail = 1;");
   assert.deepEqual(ctx.diagnostics, ["3:12 Error ts 2304: Cannot find name 'IOrderAuditTrailItem'."]);
+});
+
+test("resolveAttachedPath avoids double-joining cross-project paths and resolves active-project paths", () => {
+  assert.deepEqual(
+    resolveAttachedPath("/repo-a", false, "/repo-b", "src/index.ts"),
+    { contextPath: "/repo-b/src/index.ts", mediaPath: "/repo-b/src/index.ts" },
+  );
+  assert.deepEqual(
+    resolveAttachedPath("/repo-a", false, "/repo-b", "/repo-b/src/index.ts"),
+    { contextPath: "/repo-b/src/index.ts", mediaPath: "/repo-b/src/index.ts" },
+  );
+  assert.deepEqual(
+    resolveAttachedPath("C:\\repo-a", false, "C:\\repo-b", "C:\\repo-b\\img.png"),
+    { contextPath: "C:\\repo-b\\img.png", mediaPath: "C:\\repo-b\\img.png" },
+  );
+  assert.deepEqual(
+    resolveAttachedPath("/repo-a", false, "/repo-a", "src/app.ts"),
+    { contextPath: "src/app.ts", mediaPath: "/repo-a/src/app.ts" },
+  );
+  assert.deepEqual(
+    resolveAttachedPath("/repo-a", false, "/repo-a", "/repo-a/src/app.ts"),
+    { contextPath: "src/app.ts", mediaPath: "/repo-a/src/app.ts" },
+  );
+  assert.deepEqual(
+    resolveAttachedPath("/repo-a", true, "/repo-a", "/repo-a/src/app.ts"),
+    { contextPath: "/repo-a/src/app.ts", mediaPath: "/repo-a/src/app.ts" },
+  );
+  assert.deepEqual(
+    resolveAttachedPath("/repo-a", false, "", "src/tab.ts"),
+    { contextPath: "src/tab.ts", mediaPath: "/repo-a/src/tab.ts" },
+  );
 });

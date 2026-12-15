@@ -1,4 +1,5 @@
 import type { TranscriptItem } from "./stores/agents";
+import { isAskQuestionTool } from "./agent-questions-match.mjs";
 
 export const TRANSCRIPT_VIRTUAL_THRESHOLD = 40;
 export const TRANSCRIPT_OVERSCAN = 6;
@@ -173,6 +174,12 @@ export function transcriptOffset(heights: readonly number[], index: number, gap 
 
 export function toolLabel(item: Extract<TranscriptItem, { kind: "tool" }>) {
   const input = item.rawInput && typeof item.rawInput === "object" ? item.rawInput as Record<string, unknown> : {};
+  if (isAskQuestionTool(item)) {
+    const rawTitle = typeof input.title === "string" && input.title.trim() ? input.title.trim() : null;
+    if (rawTitle) return rawTitle;
+    const count = Array.isArray(input.questions) ? input.questions.length : 0;
+    return count === 1 ? "Clarifying question" : "Clarifying questions";
+  }
   const title = item.title.trim();
   const name = title && !/^tool( call)?$/i.test(title)
     ? title
