@@ -2,7 +2,7 @@ import type { editor } from "monaco-editor";
 import { create } from "zustand";
 import { monaco } from "./setup";
 
-type FileErrors = { project: string; path: string; errors: editor.IMarker[] };
+export type FileErrors = { project: string; path: string; errors: editor.IMarker[] };
 export const useFileErrors = create<Record<string, FileErrors>>(() => ({}));
 const watched = new Map<string, () => void>();
 

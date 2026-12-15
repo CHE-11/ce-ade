@@ -47,7 +47,7 @@ function prefsKey(project: string) {
   return `ade-validation-prefs:${projectKey(project)}`;
 }
 
-function loadPrefs(project: string, profile?: WorkspaceProfile): ValidationPrefs {
+export function loadValidationPrefs(project: string, profile?: WorkspaceProfile): ValidationPrefs {
   const saved = readState<Partial<ValidationPrefs> | null>(prefsKey(project), null);
   return {
     autoValidate: saved?.autoValidate ?? DEFAULT_PREFS.autoValidate,
@@ -109,7 +109,7 @@ export const useWorkspace = create<WorkspaceStore>((set, get) => ({
       const profile = await workspaceDiscover(project);
       set((state) => ({
         profiles: { ...state.profiles, [key]: profile },
-        prefs: state.prefs[key] ? state.prefs : { ...state.prefs, [key]: loadPrefs(project, profile) },
+        prefs: state.prefs[key] ? state.prefs : { ...state.prefs, [key]: loadValidationPrefs(project, profile) },
         loading: { ...state.loading, [key]: false },
       }));
       return profile;
@@ -123,7 +123,7 @@ export const useWorkspace = create<WorkspaceStore>((set, get) => ({
   },
   getPrefs: (project) => {
     const key = projectKey(project);
-    return get().prefs[key] ?? loadPrefs(project, get().profiles[key]);
+    return get().prefs[key] ?? loadValidationPrefs(project, get().profiles[key]);
   },
   setPrefs: (project, patch) => {
     const key = projectKey(project);

@@ -1,19 +1,17 @@
+import { useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { useFileErrors } from "../monaco/errors";
+import { useFileErrors, type FileErrors } from "../monaco/errors";
 import { projectKey } from "../paths";
-import { useLsp } from "../stores/lsp";
+import { useLsp, type LspFileDiagnostic } from "../stores/lsp";
 import { mergeProjectDiagnostics, type DiagnosticItem } from "./diagnostics";
 
-export function collectProjectDiagnostics(project: string | null): DiagnosticItem[] {
-  if (!project) return [];
-  const prefix = `${projectKey(project)}\u0000`;
+const EMPTY_DIAGNOSTICS: DiagnosticItem[] = [];
 
-  const lspDiagMap = useLsp.getState().diagnostics;
-  const lspItems: DiagnosticItem[] = [];
-  for (const [key, list] of Object.entries(lspDiagMap)) {
-    if (!key.startsWith(prefix)) continue;
+function mapLspDiagnostics(lists: readonly LspFileDiagnostic[][]): DiagnosticItem[] {
+  const out: DiagnosticItem[] = [];
+  for (const list of lists) {
     for (const item of list) {
-      lspItems.push({
+      out.push({
         path: item.path,
         line: item.line,
         column: item.column,
@@ -24,13 +22,14 @@ export function collectProjectDiagnostics(project: string | null): DiagnosticIte
       });
     }
   }
+  return out;
+}
 
-  const fileErrorMap = useFileErrors.getState();
-  const monacoItems: DiagnosticItem[] = [];
-  for (const entry of Object.values(fileErrorMap)) {
-    if (projectKey(entry.project) !== projectKey(project)) continue;
+function mapMonacoErrors(entries: readonly FileErrors[]): DiagnosticItem[] {
+  const out: DiagnosticItem[] = [];
+  for (const entry of entries) {
     for (const marker of entry.errors) {
-      monacoItems.push({
+      out.push({
         path: entry.path,
         line: marker.startLineNumber,
         column: marker.startColumn,
@@ -41,54 +40,62 @@ export function collectProjectDiagnostics(project: string | null): DiagnosticIte
       });
     }
   }
+  return out;
+}
 
-  return mergeProjectDiagnostics(lspItems, monacoItems);
+export function collectProjectDiagnostics(project: string | null): DiagnosticItem[] {
+  if (!project) return [];
+  const targetKey = projectKey(project);
+  const prefix = `${targetKey}\u0000`;
+
+  const lspLists: LspFileDiagnostic[][] = [];
+  for (const [key, list] of Object.entries(useLsp.getState().diagnostics)) {
+    if (key.startsWith(prefix) && list.length > 0) lspLists.push(list);
+  }
+
+  const fileErrorEntries: FileErrors[] = [];
+  for (const entry of Object.values(useFileErrors.getState())) {
+    if (projectKey(entry.project) === targetKey && entry.errors.length > 0) {
+      fileErrorEntries.push(entry);
+    }
+  }
+
+  return mergeProjectDiagnostics(
+    mapLspDiagnostics(lspLists),
+    mapMonacoErrors(fileErrorEntries),
+  );
 }
 
 export function useProjectDiagnostics(project: string | null): DiagnosticItem[] {
   const targetKey = project ? projectKey(project) : "";
-  const lspDiagMap = useLsp(
+  const lspLists = useLsp(
     useShallow((state) => {
       if (!targetKey) return [];
       const prefix = `${targetKey}\u0000`;
-      const out: DiagnosticItem[] = [];
+      const out: LspFileDiagnostic[][] = [];
       for (const [key, list] of Object.entries(state.diagnostics)) {
-        if (!key.startsWith(prefix)) continue;
-        for (const item of list) {
-          out.push({
-            path: item.path,
-            line: item.line,
-            column: item.column,
-            severity: item.severity,
-            source: item.source,
-            code: item.code,
-            message: item.message,
-          });
-        }
+        if (key.startsWith(prefix) && list.length > 0) out.push(list);
       }
       return out;
     }),
   );
-  const monacoItems = useFileErrors(
+  const fileErrorEntries = useFileErrors(
     useShallow((state) => {
       if (!targetKey) return [];
-      const out: DiagnosticItem[] = [];
+      const out: FileErrors[] = [];
       for (const entry of Object.values(state)) {
-        if (projectKey(entry.project) !== targetKey) continue;
-        for (const marker of entry.errors) {
-          out.push({
-            path: entry.path,
-            line: marker.startLineNumber,
-            column: marker.startColumn,
-            severity: "error",
-            source: marker.source ?? "editor",
-            code: typeof marker.code === "string" ? marker.code : marker.code?.value ?? null,
-            message: marker.message,
-          });
-        }
+        if (projectKey(entry.project) === targetKey && entry.errors.length > 0) out.push(entry);
       }
       return out;
     }),
   );
-  return mergeProjectDiagnostics(lspDiagMap, monacoItems);
+  return useMemo(() => {
+    if (!targetKey || (lspLists.length === 0 && fileErrorEntries.length === 0)) {
+      return EMPTY_DIAGNOSTICS;
+    }
+    return mergeProjectDiagnostics(
+      mapLspDiagnostics(lspLists),
+      mapMonacoErrors(fileErrorEntries),
+    );
+  }, [targetKey, lspLists, fileErrorEntries]);
 }

@@ -33,7 +33,7 @@ import { sessionKey, useAgents } from "../../lib/stores/agents";
 import { useEditor } from "../../lib/stores/editor";
 import { useLsp } from "../../lib/stores/lsp";
 import { useTasks, type TaskRunState } from "../../lib/stores/tasks";
-import { useWorkspace } from "../../lib/stores/workspace";
+import { loadValidationPrefs, useWorkspace } from "../../lib/stores/workspace";
 import { messageOf, normalizePath } from "../../lib/tree";
 import { runDiscoveredTask } from "../../lib/workbench-client";
 
@@ -83,7 +83,11 @@ export const AgentWorkspaceStrip = memo(function AgentWorkspaceStrip({
 
   const profile = useWorkspace((state) => state.profiles[pKey]);
   const discovering = useWorkspace((state) => Boolean(state.loading[pKey]));
-  const prefs = useWorkspace((state) => state.prefs[pKey] ?? state.getPrefs(project));
+  const storedPrefs = useWorkspace((state) => state.prefs[pKey]);
+  const prefs = useMemo(
+    () => storedPrefs ?? loadValidationPrefs(project, profile),
+    [storedPrefs, project, profile],
+  );
   const verification = useWorkspace((state) => state.verifications[sKey]);
 
   const diagnostics = useProjectDiagnostics(project);
