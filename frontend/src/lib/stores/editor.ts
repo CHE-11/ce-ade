@@ -497,6 +497,7 @@ function isSavedTab(value: unknown): value is TabDraft {
     case "shortcuts":
       return true;
     case "agent":
+    case "plan":
       return typeof tab.agent === "string" && typeof tab.session === "string";
     case "browser":
       return typeof tab.key === "string" && /^b[0-9a-f]{16}$/.test(tab.key) && typeof tab.url === "string" && tab.url.length <= 2000;
@@ -578,7 +579,7 @@ function restoreUncached(saved: Saved | null) {
           pinned: draft.pinned,
         };
       }
-      if (draft.kind === "agent" || draft.kind === "settings" || draft.kind === "docs" || draft.kind === "shortcuts" || draft.kind === "skill") {
+      if (draft.kind === "agent" || draft.kind === "plan" || draft.kind === "settings" || draft.kind === "docs" || draft.kind === "shortcuts" || draft.kind === "skill") {
         const unique = tabIdentity(draft);
         if (seenUnique.has(unique)) continue;
         seenUnique.add(unique);
@@ -628,12 +629,8 @@ function persist(state: Pick<EditorStore, "project" | "tabs" | "groups" | "tree"
   if (!state.project) return;
   const saved: Saved = {
     groups: state.groups.map((group) => {
-      // Plan drafts only live in memory. Restore their chat instead.
-      const tabs = group.tabs.map((id) => state.tabs[id]).filter((tab) => tab && tab.kind !== "plan");
-      const active = group.active ? state.tabs[group.active] : null;
-      const index = active?.kind === "plan"
-        ? tabs.findIndex((tab) => tab.kind === "agent" && tab.agent === active.agent && tab.session === active.session)
-        : tabs.findIndex((tab) => tab.id === group.active);
+      const tabs = group.tabs.map((id) => state.tabs[id]).filter((tab): tab is Tab => Boolean(tab));
+      const index = tabs.findIndex((tab) => tab.id === group.active);
       return { id: group.id, tabs: tabs.map(({ id: _id, ...rest }) => rest), active: Math.max(0, index) };
     }),
     tree: state.tree,

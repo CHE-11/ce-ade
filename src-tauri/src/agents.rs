@@ -182,6 +182,7 @@ struct Running {
     agent: String,
     session: String,
     ask_question_seen_at: Option<Instant>,
+    task_tool_seen_at: Option<Instant>,
 }
 
 fn is_ask_question_update(update: &Value) -> bool {
@@ -208,35 +209,69 @@ fn is_ask_question_update(update: &Value) -> bool {
     false
 }
 
-fn is_ask_question_message(message: &Value) -> bool {
-    let Some(update) = message.pointer("/params/update") else {
-        return false;
-    };
-    let Some(kind) = update.get("sessionUpdate").and_then(Value::as_str) else {
-        return false;
-    };
+fn is_task_tool_update(update: &Value) -> bool {
+    for candidate in [
+        update.get("title").and_then(Value::as_str),
+        update.pointer("/rawInput/name").and_then(Value::as_str),
+        update.pointer("/rawInput/toolName").and_then(Value::as_str),
+        update.pointer("/rawInput/server").and_then(Value::as_str),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let lower = candidate.trim().to_ascii_lowercase();
+        if lower == "run_task"
+            || lower == "tasks"
+            || lower.ends_with(":run_task")
+            || lower.ends_with("__run_task")
+            || lower.ends_with(".run_task")
+            || lower.ends_with("/run_task")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_active_tool_message(message: &Value) -> Option<&Value> {
+    let update = message.pointer("/params/update")?;
+    let kind = update.get("sessionUpdate").and_then(Value::as_str)?;
     if kind != "tool_call" && kind != "tool_call_update" {
-        return false;
+        return None;
     }
     if matches!(
         update.get("status").and_then(Value::as_str),
         Some("completed" | "failed" | "cancelled")
     ) {
-        return false;
+        return None;
     }
-    is_ask_question_update(update)
+    Some(update)
 }
 
-fn note_ask_question_event(turn_id: &str, message: &Value) {
-    if !is_ask_question_message(message) {
+fn note_tool_events(turn_id: &str, message: &Value) {
+    let Some(update) = is_active_tool_message(message) else {
+        return;
+    };
+    let ask_question = is_ask_question_update(update);
+    let task_tool = is_task_tool_update(update);
+    if !ask_question && !task_tool {
         return;
     }
     if let Some(entry) = running_lock().get_mut(turn_id) {
-        entry.ask_question_seen_at = Some(Instant::now());
+        let now = Instant::now();
+        if ask_question {
+            entry.ask_question_seen_at = Some(now);
+        }
+        if task_tool {
+            entry.task_tool_seen_at = Some(now);
+        }
     }
 }
 
-pub(crate) fn resolve_question_turn(project: &str) -> Option<(String, String, String)> {
+fn resolve_running_turn(
+    project: &str,
+    pick_seen_at: impl Fn(&Running) -> Option<Instant>,
+) -> Option<(String, String, String)> {
     let key = if project.trim().is_empty() {
         String::new()
     } else {
@@ -255,7 +290,7 @@ pub(crate) fn resolve_question_turn(project: &str) -> Option<(String, String, St
                         turn_id.clone(),
                         entry.agent.clone(),
                         entry.session.clone(),
-                        entry.ask_question_seen_at,
+                        pick_seen_at(entry),
                     )
                 })
                 .collect()
@@ -281,6 +316,14 @@ pub(crate) fn resolve_question_turn(project: &str) -> Option<(String, String, St
     None
 }
 
+pub(crate) fn resolve_question_turn(project: &str) -> Option<(String, String, String)> {
+    resolve_running_turn(project, |entry| entry.ask_question_seen_at)
+}
+
+pub(crate) fn resolve_task_turn(project: &str) -> Option<(String, String, String)> {
+    resolve_running_turn(project, |entry| entry.task_tool_seen_at)
+}
+
 #[derive(Clone)]
 enum RunningChild {
     Process(Arc<Mutex<Child>>),
@@ -299,7 +342,11 @@ fn pending_permissions() -> &'static Mutex<HashMap<String, PendingPermission>> {
     PENDING.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-pub fn respond_permission(turn_id: &str, request_id: &str, allow: bool, decision: Option<String>) -> Result<(), String> {
+pub fn respond_permission(turn_id: Option<&str>, request_id: &str, allow: bool, decision: Option<String>) -> Result<(), String> {
+    if crate::tasks::has_pending_approval(request_id) || request_id.starts_with("task-perm-") {
+        return crate::tasks::respond_approval(request_id, allow, decision.as_deref(), emitter());
+    }
+    let turn_id = turn_id.ok_or("That permission request is no longer active.")?;
     let decision = decision.unwrap_or_else(|| if allow { "once".into() } else { "deny".into() });
     let allow = matches!(decision.as_str(), "once" | "alwaysProject" | "alwaysAny") || (decision != "deny" && decision != "never" && allow);
     let mut pending = pending_permissions().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -2847,6 +2894,7 @@ pub fn cancel(
             entry.cancelled = true;
         }
         crate::agent_questions::cancel_for_turn(turn_id);
+        crate::tasks::cancel_approvals_for_turn(turn_id);
     }
     // Arm the fallback before the control command, which can itself stall.
     if let Some(turn_id) = turn_id.map(str::to_string) {
@@ -4108,6 +4156,7 @@ fn run_turn(
             agent: request.agent.clone(),
             session: request.session.clone(),
             ask_question_seen_at: None,
+            task_tool_seen_at: None,
         },
     );
 
@@ -4145,7 +4194,7 @@ fn run_turn(
                 Ok(message) => {
                     tracker.observe(&message);
                     if !quiet {
-                        note_ask_question_event(&request.turn_id, &message);
+                        note_tool_events(&request.turn_id, &message);
                         let _ = app.emit(
                             "agent-event",
                             AgentEvent {
@@ -4175,6 +4224,7 @@ fn run_turn(
         .map(|entry| entry.cancelled)
         .unwrap_or(false);
     crate::agent_questions::cancel_for_turn(&request.turn_id);
+    crate::tasks::cancel_approvals_for_turn(&request.turn_id);
     let status = status.map_err(|error| {
         let message = format!("acpx failed: {error}");
         emit_log(&request.turn_id, "ce-ade", message.clone());
@@ -4576,6 +4626,7 @@ fn run_interactive_turn(
                 agent: request.agent.clone(),
                 session: request.session.clone(),
                 ask_question_seen_at: None,
+                task_tool_seen_at: None,
             },
         );
 
@@ -4618,7 +4669,7 @@ fn run_interactive_turn(
                             permission_preview.clear();
                         }
                         tracker.observe(&message);
-                        note_ask_question_event(&request.turn_id, &message);
+                        note_tool_events(&request.turn_id, &message);
                         let _ = app.emit("agent-event", AgentEvent { turn_id: &request.turn_id, message });
                     }
                     PtyPiece::Text(text) => {
@@ -4742,6 +4793,7 @@ fn run_interactive_turn(
         if !output.trim().is_empty() { emit_log(&request.turn_id, "stderr", output.trim().to_string()); }
         pending_permissions().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&request.turn_id);
         crate::agent_questions::cancel_for_turn(&request.turn_id);
+        crate::tasks::cancel_approvals_for_turn(&request.turn_id);
         let status = loop {
             let poll = child.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).try_wait()
                 .map_err(|error| format!("acpx failed: {error}"))?;
@@ -4755,6 +4807,7 @@ fn run_interactive_turn(
     })();
     pending_permissions().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&request.turn_id);
     crate::agent_questions::cancel_for_turn(&request.turn_id);
+    crate::tasks::cancel_approvals_for_turn(&request.turn_id);
     if result.is_err() {
         if let Some(entry) = running_lock().remove(&request.turn_id) {
             if let RunningChild::Terminal(child) = entry.child {
@@ -5428,6 +5481,7 @@ pub fn ask(
 
 pub fn stop_all() {
     crate::agent_questions::cancel_all();
+    crate::tasks::cancel_all_approvals();
     let children: Vec<RunningChild> = running_lock()
         .values()
         .map(|entry| entry.child.clone())

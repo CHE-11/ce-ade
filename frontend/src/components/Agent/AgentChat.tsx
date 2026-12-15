@@ -28,6 +28,7 @@ import { AgentTranscript } from "./AgentTranscript";
 import { AgentValidationBanner } from "./AgentValidationBanner";
 import { AgentWorkspaceStrip, type WorkspaceDrawerTab } from "./AgentWorkspaceStrip";
 import { selectedMarkdown } from "../../lib/agent/selected-markdown";
+import { permissionForSession } from "../../lib/agent-permissions";
 import { questionForSession } from "../../lib/agent-questions";
 import { FileChangeCard } from "./FileChangeCard";
 
@@ -169,25 +170,29 @@ function permissionPreview(request: AgentPermissionRequest) {
   const command = input.command ?? input.cmd ?? input.script ?? input.commandLine ?? input.command_line;
   const path = input.path ?? input.file_path ?? input.filePath ?? input.directory ?? input.folder;
   const cwd = input.cwd ?? input.workdir ?? input.workingDirectory ?? input.working_directory;
-  const execute = command != null || call?.kind === "execute";
+  const isTask = request.source === "task";
+  const execute = isTask || command != null || call?.kind === "execute";
   const kind = execute ? "execute" : call?.kind === "edit" ? "edit" : call?.kind === "read" || call?.kind === "search" ? "read" : "other";
-  const question = execute ? "Can I run this command?"
+  const question = isTask ? "Run this command in the built-in terminal?"
+    : execute ? "Can I run this command?"
     : kind === "edit" ? "Can I edit this file?"
     : kind === "read" ? "Can I read this location?"
     : "Allow this action?";
-  const kindLabel = execute ? "Command Execution"
+  const kindLabel = isTask ? "Terminal Task"
+    : execute ? "Command Execution"
     : kind === "edit" ? "File Edit"
     : kind === "read" ? "Read Access"
     : "Tool Permission";
   const value = command ?? path ?? raw;
   const detail = typeof value === "string" ? value : value == null ? "" : JSON.stringify(value, null, 2);
+  const taskName = isTask && typeof input.taskName === "string" && input.taskName.trim() ? `Task: ${input.taskName.trim()}` : undefined;
   return {
     kind,
     kindLabel,
     question,
     detail: detail || request.prompt || call?.title,
     cwd: typeof cwd === "string" ? cwd : undefined,
-    reason: typeof input.justification === "string" ? input.justification : call?.title,
+    reason: taskName ?? (typeof input.justification === "string" ? input.justification : call?.title),
     full: raw != null && value !== raw ? JSON.stringify(raw, null, 2) : undefined,
   };
 }
@@ -810,9 +815,21 @@ const ChatBody = memo(function ChatBody({
   // Streamed output renders at low priority so keystrokes in the composer are never queued behind the transcript.
   const deferredSession = useDeferredValue(session);
   const transcriptSession = deferredSession?.key === session?.key ? deferredSession : session;
-  const permission = useAgents((state) => session?.running ? state.pendingPermissions[session.running.turnId] : undefined);
+  const pendingPermissions = useAgents((state) => state.pendingPermissions);
   const [answeringPermission, setAnsweringPermission] = useState(false);
   const activeSession = useAgents((state) => state.active);
+  const permission = useMemo(
+    () =>
+      permissionForSession(pendingPermissions, {
+        project,
+        agent,
+        sessionName,
+        turnId: session?.running?.turnId ?? null,
+        active: activeSession,
+        items: session?.items,
+      }),
+    [pendingPermissions, project, agent, sessionName, session?.running?.turnId, activeSession, session?.items],
+  );
   const pendingQuestions = useAgents((state) => state.pendingQuestions);
   const question = useMemo(
     () =>

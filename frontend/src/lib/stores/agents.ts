@@ -32,12 +32,15 @@ import {
   agentPathBlocked,
   cancelAgentTurn,
   closeAgentSession,
+  deleteAgentPlan,
   discardEmptyAgentSession,
   ensureAgentSession,
+  listAgentPlans,
   newAgentSession,
   renameAgentSession,
   respondAgentPermission,
   respondAgentQuestion,
+  saveAgentPlan,
   truncateAgentSession,
   sendAgentPrompt,
   setAgentSessionSummary,
@@ -46,7 +49,7 @@ import {
 } from "../agent-client";
 import { agentEnabled, defaultThinking, isThinkingLevel } from "../agent-models";
 import { slashEffects } from "../agent-slash";
-import { planDetails, planDirective, planMarkdown, planProgress } from "../agent-plan";
+import { livePlanUpdate, planDetails, planDirective, planMarkdown, planProgress } from "../agent-plan";
 import { useEditor } from "./editor";
 import { useWorkspace } from "./workspace";
 import { extractEditedFilesForTurn, runPostTurnValidation } from "../agent/validation-coordinator";
@@ -63,7 +66,7 @@ import { statPath } from "../workbench-client";
 import type { FsChanged } from "../../../../types/workbench";
 import { useChatStats } from "./chat-stats";
 import { messageOf } from "../tree";
-import { readState, writeState } from "../workspace-state";
+import { readState, stateEntries, writeState } from "../workspace-state";
 import { useSettings } from "./settings";
 import { workspaceProjects } from "./projects";
 
@@ -83,8 +86,12 @@ export type ToolItem = {
 };
 
 export type AgentPermissionRequest = {
-  turnId: string;
+  turnId: string | null;
   requestId: string;
+  project?: string | null;
+  agent?: string | null;
+  session?: string | null;
+  source?: "acp" | "task";
   toolCall: { title?: string; kind?: string; rawInput?: unknown } | null;
   prompt: string;
 };
@@ -116,7 +123,7 @@ export type SessionState = {
   name: string;
   recordId: string | null;
   items: TranscriptItem[];
-  running: { turnId: string; startedAt: number; prompt: string; context: AgentContext[]; cancelling: boolean; buildPlan?: boolean } | null;
+  running: { turnId: string; startedAt: number; prompt: string; context: AgentContext[]; cancelling: boolean; workMode: WorkModeId; buildPlan?: boolean } | null;
   queue: Queued[];
   historyLoaded: boolean;
   error: string | null;
@@ -151,6 +158,8 @@ type AgentStore = {
   changed: Record<string, number>;
   /** Turn status by project, agent, and chat. Kept when the open project changes. */
   activity: Record<string, TurnRecord>;
+  /** `projectKey(project)` once persisted plans for the open project have hydrated from disk. */
+  plansHydratedFor: string | null;
   /** Bumps when a chat's request summary is saved or a turn ends, so the projects tree reloads that project. */
   summaryStamp: string;
   hasChatWork: (project: string, agent: string, name: string) => boolean;
@@ -205,7 +214,8 @@ type AgentStore = {
   trackFileChanges: (event: FsChanged) => Promise<void>;
   applyEvents: (events: AgentEvent[]) => void;
   applyPermissionRequest: (request: AgentPermissionRequest) => void;
-  respondPermission: (turnId: string, requestId: string, allow: boolean, decision?: import("../../../../types/agents").AgentPermissionDecision) => Promise<void>;
+  clearPermissionRequest: (requestId: string) => void;
+  respondPermission: (turnId: string | null, requestId: string, allow: boolean, decision?: import("../../../../types/agents").AgentPermissionDecision) => Promise<void>;
   applyQuestionRequest: (request: AgentQuestionRequest) => void;
   clearQuestionRequest: (requestId: string) => void;
   respondQuestion: (requestId: string, answers: AgentQuestionAnswer[], cancelled?: boolean, note?: string | null) => Promise<void>;
@@ -224,19 +234,65 @@ export function sessionKey(agent: string, name: string) {
 }
 
 type ChatPlan = NonNullable<SessionState["plan"]>;
+type SavedPlanSet = { active?: ChatPlan; completed?: ChatPlan[] };
+
+const planCache = new Map<string, SavedPlanSet>();
+const hydratedPlanProjects = new Set<string>();
+const pendingPlanWrites = new Map<string, { projectKey: string; timer: number | null; run: () => void }>();
 
 function planKey(project: string, agent: string, name: string) {
   return "agent-plan:" + workModeKey(project, agent, name);
 }
 
-export function savedPlans(project: string, agent: string, name: string) {
-  return readState<{ active?: ChatPlan; completed?: ChatPlan[] } | null>(planKey(project, agent, name), null) ?? {};
+function planCacheKey(project: string, agent: string, name: string) {
+  return `${projectKey(project)}\0${agent}\0${name}`;
 }
 
-function savePlan(project: string, agent: string, name: string, active?: ChatPlan, finished?: ChatPlan) {
+export function flushPendingPlanWrites(targetProjectKey?: string) {
+  for (const [key, entry] of [...pendingPlanWrites.entries()]) {
+    if (targetProjectKey && entry.projectKey !== targetProjectKey) continue;
+    if (entry.timer !== null) window.clearTimeout(entry.timer);
+    pendingPlanWrites.delete(key);
+    entry.run();
+  }
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("beforeunload", () => {
+    flushPendingPlanWrites();
+  });
+}
+
+export function savedPlans(project: string, agent: string, name: string): SavedPlanSet {
+  const cached = planCache.get(planCacheKey(project, agent, name));
+  if (cached) return cached;
+  const legacy = readState<SavedPlanSet | null>(planKey(project, agent, name), null);
+  return legacy ?? {};
+}
+
+function savePlan(project: string, agent: string, name: string, active?: ChatPlan, finished?: ChatPlan, options?: { debounce?: boolean }) {
+  const cacheKey = planCacheKey(project, agent, name);
   const previous = savedPlans(project, agent, name).completed ?? [];
   const completed = finished ? [finished, ...previous.filter(p => p.turnId !== finished.turnId)].slice(0, 10) : previous;
-  writeState(planKey(project, agent, name), { active, completed });
+  planCache.set(cacheKey, active || completed.length > 0 ? { active, completed } : {});
+  writeState(planKey(project, agent, name), null);
+  const existing = pendingPlanWrites.get(cacheKey);
+  if (existing?.timer !== null && existing?.timer !== undefined) {
+    window.clearTimeout(existing.timer);
+  }
+  const run = () => {
+    void saveAgentPlan(project, agent, name, active ?? null, completed).catch(() => undefined);
+  };
+  if (options?.debounce && typeof window !== "undefined") {
+    const timer = window.setTimeout(() => {
+      pendingPlanWrites.delete(cacheKey);
+      run();
+    }, 300);
+    pendingPlanWrites.set(cacheKey, { projectKey: projectKey(project), timer, run });
+    return;
+  }
+  pendingPlanWrites.delete(cacheKey);
+  run();
 }
 
 function emptySession(project: string | null, agent: string, name: string, workMode: WorkModeId, model: string, thinking: ThinkingMode | null, changed: Record<string, number>): SessionState {
@@ -639,7 +695,7 @@ export const useAgents = create<AgentStore>((set, get) => {
     patchSession(key, (current) => ({
       queue: rest,
       error: null,
-      running: { turnId: next.turnId, startedAt, prompt: next.text, context: next.context, cancelling: false, buildPlan: next.buildPlan },
+      running: { turnId: next.turnId, startedAt, prompt: next.text, context: next.context, cancelling: false, workMode: next.workMode, buildPlan: next.buildPlan },
       items: [...current.items, { kind: "user" as const, planId: next.buildPlan ? current.plan?.turnId : undefined, id: newId("user"), turnId: next.turnId, text: next.text, context: next.context, media: next.media, at: startedAt }].slice(-ITEM_LIMIT),
     }));
     remember(project, agentName, sessionName, { kind: "running", label: "Running", detail: null }, true);
@@ -702,6 +758,11 @@ export const useAgents = create<AgentStore>((set, get) => {
       // Paths and examples inside an approved plan are not slash commands.
       const slash = slashEffects(next.buildPlan ? "" : next.text, skillsCatalog());
       const modeForTurn = workModeOf(slash.mode ?? next.workMode);
+      if (modeForTurn.id !== next.workMode) {
+        patchOwnedSession(project, key, (current) => ({
+          running: current.running && current.running.turnId === next.turnId ? { ...current.running, workMode: modeForTurn.id } : current.running,
+        }));
+      }
       const invoked = new Set(slash.skills.map((skill) => skill.id));
       const standing = skillsForPrompt().filter((skill) => !invoked.has(skill.id));
       const skills = [skillsCatalogPrompt(standing), await invokedSkillsPrompt(project, slash.skills)].filter(Boolean).join("\n\n");
@@ -762,8 +823,9 @@ export const useAgents = create<AgentStore>((set, get) => {
     let finished: ChatPlan | undefined;
     if (result.status === "done") {
       if (turn.workMode === "plan") {
-        const markdown = planMarkdown(turnSession.items, result.turnId);
+        const markdown = planProgress(turnSession.items, result.turnId, "plan")?.markdown ?? planMarkdown(turnSession.items, result.turnId);
         if (markdown) planUpdate.plan = { turnId: turnSession.plan?.turnId ?? result.turnId, markdown };
+        else if (turnSession.plan) planUpdate.plan = turnSession.plan;
       } else if (turnSession.plan) {
         const progress = planProgress(turnSession.items, result.turnId, turn.workMode);
         if (progress?.complete) {
@@ -772,13 +834,23 @@ export const useAgents = create<AgentStore>((set, get) => {
           closePlanTab(project, key);
         } else if (progress) {
           planUpdate.plan = { ...turnSession.plan, markdown: progress.markdown };
+        } else {
+          planUpdate.plan = turnSession.plan;
         }
       }
+    } else if (turnSession.plan) {
+      planUpdate.plan = turnSession.plan;
     }
     if ("plan" in planUpdate) savePlan(project, agent, session, planUpdate.plan, finished);
     set((state) => {
       const pendingPermissions = { ...state.pendingPermissions };
-      delete pendingPermissions[result.turnId];
+      let permissionsChanged = false;
+      for (const [id, permission] of Object.entries(pendingPermissions)) {
+        if (permission.turnId === result.turnId) {
+          delete pendingPermissions[id];
+          permissionsChanged = true;
+        }
+      }
       const pendingQuestions = { ...state.pendingQuestions };
       let questionsChanged = false;
       for (const [id, question] of Object.entries(pendingQuestions)) {
@@ -787,7 +859,11 @@ export const useAgents = create<AgentStore>((set, get) => {
           questionsChanged = true;
         }
       }
-      return questionsChanged ? { pendingPermissions, pendingQuestions } : { pendingPermissions };
+      if (!permissionsChanged && !questionsChanged) return state;
+      return {
+        ...(permissionsChanged ? { pendingPermissions } : {}),
+        ...(questionsChanged ? { pendingQuestions } : {}),
+      };
     });
     projectSnapshots.delete(projectKey(project));
     const openProject = get().project;
@@ -909,7 +985,9 @@ export const useAgents = create<AgentStore>((set, get) => {
       if (turnId) {
         useCommands.getState().finishTurn(turnId);
         turnOwners.delete(turnId);
-        delete pendingPermissions[turnId];
+        for (const [id, permission] of Object.entries(pendingPermissions)) {
+          if (permission.turnId === turnId) delete pendingPermissions[id];
+        }
         for (const [id, question] of Object.entries(pendingQuestions)) {
           if (question.turnId === turnId) delete pendingQuestions[id];
         }
@@ -919,6 +997,12 @@ export const useAgents = create<AgentStore>((set, get) => {
       pendingSummaries.delete(id);
       summaryRecords.delete(id);
       summaryWanted.delete(id);
+      const pCacheKey = planCacheKey(project, agent, name);
+      const pendingWrite = pendingPlanWrites.get(pCacheKey);
+      if (pendingWrite?.timer !== null && pendingWrite?.timer !== undefined) window.clearTimeout(pendingWrite.timer);
+      pendingPlanWrites.delete(pCacheKey);
+      planCache.delete(pCacheKey);
+      void deleteAgentPlan(project, agent, name).catch(() => undefined);
       writeState(planKey(project, agent, name), null);
       writeState(workModeKey(project, agent, name), null);
       writeState(chatOptionsKey(project, agent, name), null);
@@ -944,6 +1028,55 @@ export const useAgents = create<AgentStore>((set, get) => {
     void get().refreshSessions();
   };
 
+  const hydrateProjectPlans = async (project: string) => {
+    const pKey = projectKey(project);
+    const records = await listAgentPlans(project).catch(() => []);
+    for (const record of records) {
+      const cKey = planCacheKey(project, record.agent, record.session);
+      if (pendingPlanWrites.has(cKey)) continue;
+      planCache.set(cKey, {
+        ...(record.active ? { active: record.active } : {}),
+        completed: record.completed ?? [],
+      });
+    }
+    const legacyPrefix = `agent-plan:${pKey}\0`;
+    for (const [key, raw] of stateEntries(legacyPrefix)) {
+      const rest = key.slice(legacyPrefix.length);
+      const sep = rest.indexOf("\0");
+      if (sep <= 0) continue;
+      const agent = rest.slice(0, sep);
+      const name = rest.slice(sep + 1);
+      if (!name) continue;
+      writeState(key, null);
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+      const legacy = raw as SavedPlanSet;
+      const cKey = planCacheKey(project, agent, name);
+      if (!planCache.has(cKey) && (legacy.active || (legacy.completed && legacy.completed.length > 0))) {
+        const active = legacy.active;
+        const completed = legacy.completed ?? [];
+        planCache.set(cKey, { active, completed });
+        void saveAgentPlan(project, agent, name, active ?? null, completed).catch(() => undefined);
+      }
+    }
+    hydratedPlanProjects.add(pKey);
+    const current = get().project;
+    if (!current || !sameProject(current, project)) return;
+    for (const tab of Object.values(useEditor.getState().tabs)) {
+      if (tab.kind === "plan") ensureState(tab.agent, tab.session);
+    }
+    const currentStates = get().states;
+    let nextStates: Record<string, SessionState> | null = null;
+    for (const [key, session] of Object.entries(currentStates)) {
+      if (session.running || session.plan) continue;
+      const cached = planCache.get(planCacheKey(project, session.agent, session.name))?.active;
+      if (cached) {
+        nextStates ??= { ...currentStates };
+        nextStates[key] = { ...session, plan: cached };
+      }
+    }
+    set(nextStates ? { states: nextStates, plansHydratedFor: pKey } : { plansHydratedFor: pKey });
+  };
+
   return {
     project: null,
     runtime: null,
@@ -960,6 +1093,7 @@ export const useAgents = create<AgentStore>((set, get) => {
     pendingPermissions: {},
     pendingQuestions: {},
     activity: {},
+    plansHydratedFor: null,
     summaryStamp: "",
     hasChatWork: (project, agent, name) => {
       const session = sessionsFor(project)?.[sessionKey(agent, name)];
@@ -970,6 +1104,7 @@ export const useAgents = create<AgentStore>((set, get) => {
       const previous = get();
       if (previous.project) {
         const prevKey = projectKey(previous.project);
+        flushPendingPlanWrites(prevKey);
         const runningEntries = Object.entries(previous.states).filter(([, state]) => state.running || state.queue.length > 0);
         if (runningEntries.length > 0) backgroundRunning.set(prevKey, Object.fromEntries(runningEntries));
         else backgroundRunning.delete(prevKey);
@@ -986,7 +1121,7 @@ export const useAgents = create<AgentStore>((set, get) => {
       useChatStats.getState().hydrate(project);
       if (!project) {
         releaseAttachments(get().attachments);
-        set({ project: null, sessions: [], states: {}, attachments: {}, notice: null, changed: {}, logs: {}, composerDraft: null });
+        set({ project: null, sessions: [], states: {}, attachments: {}, notice: null, changed: {}, logs: {}, composerDraft: null, plansHydratedFor: null });
         return;
       }
       const active = savedActive(project);
@@ -1003,6 +1138,12 @@ export const useAgents = create<AgentStore>((set, get) => {
         if (!bgStates[key]) restoredHistory.add(key);
       }
       const states: Record<string, SessionState> = { ...snapshotStates, ...bgStates };
+      for (const [key, session] of Object.entries(states)) {
+        if (!session.running && !session.plan) {
+          const cachedPlan = savedPlans(project, session.agent, session.name).active;
+          if (cachedPlan) states[key] = { ...session, plan: cachedPlan };
+        }
+      }
       const activeKey = sessionKey(active.agent, active.name);
       if (!states[activeKey]) {
         const options = savedChatOptions(project, active.agent, active.name);
@@ -1019,8 +1160,10 @@ export const useAgents = create<AgentStore>((set, get) => {
         changed: combinedChanged(states),
         logs: {},
         composerDraft: null,
+        plansHydratedFor: hydratedPlanProjects.has(nextKey) ? nextKey : null,
       });
       for (const key of Object.keys(bgStates)) runNext(key);
+      void hydrateProjectPlans(project);
       void get().refreshSessions();
       void loadHistory(active.agent, active.name);
     },
@@ -1497,26 +1640,41 @@ export const useAgents = create<AgentStore>((set, get) => {
       set({ states, changed: combinedChanged(states) });
     },
     applyPermissionRequest: (request) => {
-      const owner = turnOwners.get(request.turnId);
-      if (!owner || get().pendingPermissions[request.turnId]?.requestId === request.requestId) return;
-      set((state) => ({ pendingPermissions: { ...state.pendingPermissions, [request.turnId]: request } }));
+      const owner = request.turnId ? turnOwners.get(request.turnId) : null;
+      if (request.source !== "task" && !owner) return;
+      if (get().pendingPermissions[request.requestId]) return;
+      const agent = request.agent ?? owner?.agent ?? get().active.agent;
+      const session = request.session ?? owner?.session ?? get().active.name;
+      const project = request.project ?? owner?.project ?? null;
+      const enriched: AgentPermissionRequest = request.source === "task"
+        ? { ...request, project, agent: request.agent ?? owner?.agent ?? null, session: request.session ?? owner?.session ?? null }
+        : request;
+      set((state) => ({ pendingPermissions: { ...state.pendingPermissions, [request.requestId]: enriched } }));
       const current = get().project;
-      const watching = Boolean(current && sameProject(current, owner.project) && get().active.agent === owner.agent && get().active.name === owner.session);
+      const watching = Boolean(current && (!project || sameProject(current, project)) && get().active.agent === agent && get().active.name === session);
       void alertAgentApproval(useSettings.getState().agents, {
-        agent: owner.agent,
-        session: owner.session,
+        agent,
+        session,
         tool: request.toolCall?.title?.trim() || request.prompt.trim(),
         watching,
       }).catch(() => undefined);
+    },
+    clearPermissionRequest: (requestId) => {
+      set((state) => {
+        if (!state.pendingPermissions[requestId]) return state;
+        const pendingPermissions = { ...state.pendingPermissions };
+        delete pendingPermissions[requestId];
+        return { pendingPermissions };
+      });
     },
     respondPermission: async (turnId, requestId, allow, decision) => {
       const choice = decision ?? (allow ? "once" : "deny");
       await respondAgentPermission(turnId, requestId, allow, choice);
       if (choice === "alwaysAny") await useSettings.getState().load();
       set((state) => {
-        if (state.pendingPermissions[turnId]?.requestId !== requestId) return state;
+        if (!state.pendingPermissions[requestId]) return state;
         const pendingPermissions = { ...state.pendingPermissions };
-        delete pendingPermissions[turnId];
+        delete pendingPermissions[requestId];
         return { pendingPermissions };
       });
     },
@@ -1568,11 +1726,13 @@ export const useAgents = create<AgentStore>((set, get) => {
       let touched = false;
       const stats = useChatStats.getState();
       const toolTurns = new Map<string, string>();
+      const livePlanTurns = new Map<string, { project: string; turnId: string; bgKey?: string; bgMap?: Record<string, SessionState> }>();
       const owned = new WeakSet<TranscriptItem[]>();
       for (const event of events) {
         const target = turnOwners.get(event.turnId);
         const known = target && states[sessionKey(target.agent, target.session)];
         const owner = known?.running?.turnId === event.turnId ? known : target && target.project !== project ? null : turnIdFor(states, event.turnId);
+        const updateKind = event.message.params?.update?.sessionUpdate;
         if (!owner) {
           const bgOwner = turnOwners.get(event.turnId);
           if (bgOwner) {
@@ -1601,18 +1761,23 @@ export const useAgents = create<AgentStore>((set, get) => {
                   }
                 }
                 bgMap[bgKey] = nextSession;
+                if (updateKind === "agent_message_chunk" || updateKind === "plan") {
+                  livePlanTurns.set(`bg:${bgKey}`, { project: bgOwner.project, turnId: event.turnId, bgKey, bgMap });
+                }
               }
             }
           }
           continue;
         }
         stats.applyEvent(event);
-        const updateKind = event.message.params?.update?.sessionUpdate;
         if (updateKind === "tool_call" || updateKind === "tool_call_update" || event.message.method === "session/request_permission") toolTurns.set(event.turnId, owner.key);
         const items = applyUpdate(owner.items, event.turnId, event, owned, target);
         if (items !== owner.items || items.length > ITEM_LIMIT) {
           if (states === before) states = { ...before };
           states[owner.key] = { ...owner, items: items.length > ITEM_LIMIT ? items.slice(-ITEM_LIMIT) : items };
+          if (project && (updateKind === "agent_message_chunk" || updateKind === "plan")) {
+            livePlanTurns.set(owner.key, { project, turnId: event.turnId });
+          }
           const update = event.message.params?.update;
           if (project && update && (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update")) {
             const toolId = (update as { toolCallId: string }).toolCallId;
@@ -1632,6 +1797,22 @@ export const useAgents = create<AgentStore>((set, get) => {
             }
           }
         }
+      }
+      for (const [mapKey, info] of livePlanTurns) {
+        const session = info.bgMap && info.bgKey ? info.bgMap[info.bgKey] : states[mapKey];
+        if (!session) continue;
+        const mode = session.running?.workMode ?? session.workMode;
+        const update = livePlanUpdate(session.items, info.turnId, mode, session.plan?.markdown);
+        if (!update || update.markdown === session.plan?.markdown) continue;
+        const nextPlan: ChatPlan = { turnId: session.plan?.turnId ?? info.turnId, markdown: update.markdown };
+        const updatedSession: SessionState = { ...session, plan: nextPlan };
+        if (info.bgMap && info.bgKey) {
+          info.bgMap[info.bgKey] = updatedSession;
+        } else {
+          if (states === before) states = { ...before };
+          states[mapKey] = updatedSession;
+        }
+        savePlan(info.project, session.agent, session.name, nextPlan, undefined, { debounce: true });
       }
       if (states !== before) {
         reuseStreamSummary(before, states);
@@ -1724,8 +1905,11 @@ export function startAgentEventPump() {
     streams.push(event.payload);
   });
   const unlistenPermission = listen<AgentPermissionRequest>("agent-permission-request", (event) => {
-    streams.flush(event.payload.turnId);
+    if (event.payload.turnId) streams.flush(event.payload.turnId);
     useAgents.getState().applyPermissionRequest(event.payload);
+  });
+  const unlistenPermissionCleared = listen<{ requestId: string }>("agent-permission-cleared", (event) => {
+    useAgents.getState().clearPermissionRequest(event.payload.requestId);
   });
   const unlistenQuestion = listen<AgentQuestionRequest>("agent-question-request", (event) => {
     if (event.payload.turnId) streams.flush(event.payload.turnId);
@@ -1741,6 +1925,7 @@ export function startAgentEventPump() {
     void unlistenEvent.then((stop) => stop());
     void unlistenLog.then((stop) => stop());
     void unlistenPermission.then((stop) => stop());
+    void unlistenPermissionCleared.then((stop) => stop());
     void unlistenQuestion.then((stop) => stop());
     void unlistenQuestionCleared.then((stop) => stop());
   };

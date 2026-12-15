@@ -4,6 +4,7 @@ import { watchEditorSize } from "../../lib/monaco/layout";
 import { BASE_EDITOR_OPTIONS, editorOptions } from "../../lib/monaco/options";
 import { monaco, setupMonaco } from "../../lib/monaco/setup";
 import { MONACO_THEME } from "../../lib/monaco/theme";
+import { projectKey } from "../../lib/paths";
 import { sessionKey, useAgents } from "../../lib/stores/agents";
 import { tabTitle, useEditor, type PlanEditorTab } from "../../lib/stores/editor";
 import { useSettings } from "../../lib/stores/settings";
@@ -13,6 +14,10 @@ import { useZoomLevel } from "../../lib/zoom";
 export function PlanEditor({ tab, focused }: { tab: PlanEditorTab; focused: boolean }) {
   const key = sessionKey(tab.agent, tab.session);
   const markdown = useAgents((state) => state.states[key]?.plan?.markdown);
+  const hasPlan = markdown !== undefined;
+  const plansHydrated = useAgents((state) =>
+    Boolean(state.project && state.plansHydratedFor === projectKey(state.project)),
+  );
   const busy = useAgents((state) => Boolean(state.states[key]?.running || state.states[key]?.queue.length));
   const settings = useSettings((state) => state.editor);
   const zoom = useZoomLevel();
@@ -20,6 +25,11 @@ export function PlanEditor({ tab, focused }: { tab: PlanEditorTab; focused: bool
   const instance = useRef<editor.IStandaloneCodeEditor | null>(null);
 
   useEffect(() => {
+    void useAgents.getState().prepareSession(tab.agent, tab.session);
+  }, [tab.agent, tab.session]);
+
+  useEffect(() => {
+    if (!hasPlan) return;
     const initial = useAgents.getState().states[key]?.plan;
     if (!host.current || !initial) return;
     setupMonaco();
@@ -48,16 +58,16 @@ export function PlanEditor({ tab, focused }: { tab: PlanEditorTab; focused: bool
       model.dispose();
       instance.current = null;
     };
-  }, [key, tab.id]);
+  }, [key, tab.id, hasPlan]);
 
   useEffect(() => {
     if (markdown === undefined) {
-      useEditor.getState().closeTabs([tab.id]);
+      if (plansHydrated) useEditor.getState().closeTabs([tab.id]);
       return;
     }
     const model = instance.current?.getModel();
     if (model && model.getValue(monaco.editor.EndOfLinePreference.LF) !== markdown) model.setValue(markdown);
-  }, [markdown, tab.id]);
+  }, [markdown, plansHydrated, tab.id]);
 
   useEffect(() => {
     instance.current?.updateOptions({ ...editorOptions(settings, zoom), readOnly: busy });
@@ -75,7 +85,11 @@ export function PlanEditor({ tab, focused }: { tab: PlanEditorTab; focused: bool
           Back to chat
         </button>
       </div>
-      <div id={domId("plan-editor", tab.id)} ref={host} className="min-h-0 flex-1 overflow-hidden" />
+      {hasPlan ? (
+        <div id={domId("plan-editor", tab.id)} ref={host} className="min-h-0 flex-1 overflow-hidden" />
+      ) : (
+        <div className="flex flex-1 items-center justify-center text-xs text-zinc-500">Loading plan…</div>
+      )}
     </div>
   );
 }

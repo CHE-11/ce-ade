@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { planDetails, planDirective, planMarkdown, planProgress, planReply } from "./agent-plan.ts";
+import { livePlanUpdate, planDetails, planDirective, planMarkdown, planProgress, planReply, syncPlanFromAcpEntries } from "./agent-plan.ts";
 
 const message = (text) => ({ kind: "message", turnId: "current", text });
 const parse = (...texts) => planMarkdown(texts.map(message), "current");
@@ -75,4 +75,54 @@ test("ignores questions, progress, other turns and internal notes", () => {
     { ...message("# Plan: Old"), turnId: "old" },
     { ...message("# Plan: Internal"), kind: "thought" },
   ], "current"), undefined);
+});
+
+test("strips mid-turn plan-update blocks cleanly and picks the latest update across messages", () => {
+  const firstUpdate = "# Plan: Auth\n- [x] Inspect\n- [ ] Edit";
+  const secondUpdate = "# Plan: Auth\n- [x] Inspect\n- [x] Edit\n- [ ] Test";
+  const items = [
+    message(`Checked files.\n<!-- plan-update -->\n${firstUpdate}\n<!-- /plan-update -->\n\nApplying edits now.`),
+    message(`Edits applied.\n<!-- plan-update -->\n${secondUpdate}\n<!-- /plan-update -->`),
+  ];
+  assert.equal(planReply(items[0].text, false), "Checked files.\n\nApplying edits now.");
+  assert.equal(planReply(items[1].text, true), "Edits applied.");
+  assert.deepEqual(planProgress(items, "current", "agent"), { markdown: secondUpdate, complete: false });
+});
+
+test("livePlanUpdate streams Plan Mode drafts and syncs ACP checklist completions", () => {
+  const streamed = livePlanUpdate(
+    [message("# Plan: Refactor\n## Goal\nClean up state\n- [ ] Step one")],
+    "current",
+    "plan",
+  );
+  assert.deepEqual(streamed, {
+    markdown: "# Plan: Refactor\n## Goal\nClean up state\n- [ ] Step one",
+    source: "stream",
+  });
+
+  const basePlan = "# Plan: Build\n- [ ] Update backend router\n- [ ] Update frontend panel\n- [ ] Run test suite";
+  const synced = syncPlanFromAcpEntries(basePlan, [
+    { content: "Update backend router", status: "completed" },
+    { content: "Update frontend panel", status: "in_progress" },
+    { content: "Run test suite", status: "pending" },
+  ]);
+  assert.equal(synced, "# Plan: Build\n- [x] Update backend router\n- [ ] Update frontend panel\n- [ ] Run test suite");
+
+  const acpLive = livePlanUpdate(
+    [{ kind: "plan", turnId: "current", entries: [{ content: "Update backend router", status: "completed" }] }],
+    "current",
+    "agent",
+    basePlan,
+  );
+  assert.deepEqual(acpLive, {
+    markdown: "# Plan: Build\n- [x] Update backend router\n- [ ] Update frontend panel\n- [ ] Run test suite",
+    source: "acp",
+  });
+});
+
+test("planDirective instructs continuous mid-run updates outside plan mode", () => {
+  const md = "# Plan: Live\n- [ ] Step 1";
+  const prompt = planDirective("Base", "agent", md, true);
+  assert.match(prompt, /Continuously keep the plan up to date during the run/);
+  assert.equal(prompt.split(md).length, 2);
 });

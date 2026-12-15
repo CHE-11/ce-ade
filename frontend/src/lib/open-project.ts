@@ -16,8 +16,8 @@ let switchSequence = 0;
 export function bindProjectState(path: string | null) {
   switchDocumentsProject(path);
   const cachedDocs = path ? cachedDocsForProject(path) : {};
-  useEditor.getState().setProject(path, cachedDocs);
   useAgents.getState().setProject(path);
+  useEditor.getState().setProject(path, cachedDocs);
   const paths = path ? Object.keys(cachedDocs) : [];
   if (path && paths.length > 0) {
     runWhenIdle(() => void documentsChangedOnDisk(path, paths));

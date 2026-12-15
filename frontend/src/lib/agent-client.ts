@@ -79,7 +79,7 @@ export function cancelAgentTurn(project: string, agent: string, session: string,
   return invoke<void>("agent_cancel", { project, agent, session, turnId });
 }
 
-export function respondAgentPermission(turnId: string, requestId: string, allow: boolean, decision: AgentPermissionDecision) {
+export function respondAgentPermission(turnId: string | null, requestId: string, allow: boolean, decision: AgentPermissionDecision) {
   return invoke<void>("agent_permission_respond", { turnId, requestId, allow, decision });
 }
 
@@ -97,4 +97,37 @@ export function setAgentMode(project: string, agent: string, session: string, mo
 
 export function agentStatus(project: string, agent: string, session: string) {
   return invoke<AgentProcessStatus>("agent_status", { project, agent, session });
+}
+
+export interface StoredPlan {
+  turnId: string;
+  markdown: string;
+}
+
+export interface StoredPlanRecord {
+  project: string;
+  projectKey: string;
+  agent: string;
+  session: string;
+  updatedAtMs: number;
+  active?: StoredPlan;
+  completed: StoredPlan[];
+}
+
+export function listAgentPlans(project: string) {
+  return invoke<StoredPlanRecord[]>("agent_plans_list", { project });
+}
+
+export function saveAgentPlan(
+  project: string,
+  agent: string,
+  session: string,
+  active: StoredPlan | null,
+  completed: StoredPlan[],
+) {
+  return invoke<void>("agent_plan_save", { project, agent, session, active, completed });
+}
+
+export function deleteAgentPlan(project: string, agent: string, session: string) {
+  return invoke<void>("agent_plan_delete", { project, agent, session });
 }

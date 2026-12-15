@@ -4,17 +4,20 @@
 //! sequence. A dependency counts as done when it exits cleanly, or when a
 //! background task prints a line that matches its ready pattern.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use regex::Regex;
 use serde::Serialize;
+use serde_json::json;
 use tauri::{AppHandle, Emitter};
 
+use crate::app_settings::PermissionRule;
 use crate::project_ade::{self, ProjectTask, project_key};
 
 /// Processes, not counting compound tasks that only wait on their dependencies.
@@ -22,8 +25,172 @@ const MAX_RUNNING: usize = 16;
 const MAX_LOG_LINES: usize = 400;
 const MAX_LINE: usize = 4000;
 const POLL: Duration = Duration::from_millis(150);
+const APPROVAL_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+struct PendingTaskApproval {
+    app: Option<AppHandle>,
+    turn_id: Option<String>,
+    project: String,
+    rule: PermissionRule,
+    sender: Sender<Result<bool, String>>,
+}
+
+fn pending_approvals() -> &'static Mutex<HashMap<String, PendingTaskApproval>> {
+    static APPROVALS: OnceLock<Mutex<HashMap<String, PendingTaskApproval>>> = OnceLock::new();
+    APPROVALS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn has_pending_approval(request_id: &str) -> bool {
+    pending_approvals()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .contains_key(request_id)
+}
+
+pub fn respond_approval(
+    request_id: &str,
+    allow: bool,
+    decision: Option<&str>,
+    app: Option<&AppHandle>,
+) -> Result<(), String> {
+    let choice = decision.unwrap_or(if allow { "once" } else { "deny" });
+    let allow_final = matches!(choice, "once" | "alwaysProject" | "alwaysAny")
+        || (choice != "deny" && choice != "never" && allow);
+    let mut approvals = pending_approvals()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let pending = approvals
+        .get(request_id)
+        .ok_or_else(|| "That permission request is no longer active.".to_string())?;
+    if matches!(choice, "alwaysProject" | "alwaysAny" | "never") {
+        let host = app.or(pending.app.as_ref());
+        crate::agent_permissions::remember(host, &pending.project, &pending.rule, choice)?;
+    }
+    let pending = approvals
+        .remove(request_id)
+        .expect("checked pending approval");
+    drop(approvals);
+    if let Some(host) = app.or(pending.app.as_ref()) {
+        let _ = host.emit("agent-permission-cleared", json!({ "requestId": request_id }));
+    }
+    let _ = pending.sender.send(Ok(allow_final));
+    Ok(())
+}
+
+pub fn cancel_approvals_for_turn(turn_id: &str) {
+    let removed: Vec<(String, PendingTaskApproval)> = {
+        let mut approvals = pending_approvals()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let ids: Vec<String> = approvals
+            .iter()
+            .filter(|(_, item)| item.turn_id.as_deref() == Some(turn_id))
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.into_iter()
+            .filter_map(|id| approvals.remove(&id).map(|item| (id, item)))
+            .collect()
+    };
+    for (id, pending) in removed {
+        if let Some(host) = &pending.app {
+            let _ = host.emit("agent-permission-cleared", json!({ "requestId": id }));
+        }
+        let _ = pending
+            .sender
+            .send(Err("Terminal command approval was cancelled.".into()));
+    }
+}
+
+pub fn cancel_all_approvals() {
+    let removed: Vec<(String, PendingTaskApproval)> = {
+        let mut approvals = pending_approvals()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        approvals.drain().collect()
+    };
+    for (id, pending) in removed {
+        if let Some(host) = &pending.app {
+            let _ = host.emit("agent-permission-cleared", json!({ "requestId": id }));
+        }
+        let _ = pending
+            .sender
+            .send(Err("Terminal command approval was cancelled.".into()));
+    }
+}
+
+fn request_task_approval(app: &AppHandle, project: &str, task: &ProjectTask) -> Result<(), String> {
+    let tool_call = json!({
+        "kind": "execute",
+        "title": format!("Run terminal task: {}", task.name),
+        "rawInput": {
+            "command": task.command,
+            "cwd": task.cwd,
+            "taskName": task.name,
+        },
+    });
+    match crate::agent_permissions::auto_decision(Some(app), project, Some(&tool_call), &task.command) {
+        crate::agent_permissions::AutoDecision::Allow => return Ok(()),
+        crate::agent_permissions::AutoDecision::Deny => return Err("Terminal command declined.".into()),
+        crate::agent_permissions::AutoDecision::Ask => {}
+    }
+
+    let routed = crate::agents::resolve_task_turn(project);
+    let turn_id = routed.as_ref().map(|(turn_id, _, _)| turn_id.clone());
+    let agent = routed.as_ref().map(|(_, agent, _)| agent.clone());
+    let session = routed.as_ref().map(|(_, _, session)| session.clone());
+    let rule = crate::agent_permissions::rule_for(Some(&tool_call), &task.command);
+    let request_id = format!("task-perm-{}", NEXT_GENERATION.fetch_add(1, Ordering::Relaxed));
+    let (tx, rx) = mpsc::channel();
+    pending_approvals()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(
+            request_id.clone(),
+            PendingTaskApproval {
+                app: Some(app.clone()),
+                turn_id: turn_id.clone(),
+                project: project.to_string(),
+                rule,
+                sender: tx,
+            },
+        );
+
+    if let Err(error) = app.emit(
+        "agent-permission-request",
+        json!({
+            "turnId": turn_id,
+            "requestId": request_id,
+            "project": project,
+            "agent": agent,
+            "session": session,
+            "source": "task",
+            "toolCall": tool_call,
+            "prompt": "Run this agent command in the built-in terminal?",
+        }),
+    ) {
+        pending_approvals()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&request_id);
+        return Err(error.to_string());
+    }
+
+    match rx.recv_timeout(APPROVAL_TIMEOUT) {
+        Ok(Ok(true)) => Ok(()),
+        Ok(Ok(false)) => Err("Terminal command declined.".into()),
+        Ok(Err(reason)) => Err(reason),
+        Err(_) => {
+            pending_approvals()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .remove(&request_id);
+            let _ = app.emit("agent-permission-cleared", json!({ "requestId": request_id }));
+            Err("Timed out waiting for terminal command approval.".into())
+        }
+    }
+}
 
 #[derive(Default)]
 struct Log {
@@ -396,11 +563,14 @@ pub fn run_ui(app: &AppHandle, project: &str, name: &str, expected: Option<u64>)
     let restart = expected.or_else(|| current.map(|r| r.run_id));
     let reveal = project_ade::all_tasks(project)?.iter().find(|t| t.name == name)
         .is_none_or(|t| t.presentation.focus || t.presentation.reveal == "always");
-    run_agent(app, project, name, None, reveal, restart)
+    run_agent_with_approval(app, project, name, None, reveal, restart, false)
 }
 
 pub fn run_agent(app: &AppHandle, project: &str, name: &str, command: Option<&str>, reveal: bool, restart: Option<u64>) -> Result<(), String> {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+    run_agent_with_approval(app, project, name, command, reveal, restart, true)
+}
+
+fn run_agent_with_approval(app: &AppHandle, project: &str, name: &str, command: Option<&str>, reveal: bool, restart: Option<u64>, require_approval: bool) -> Result<(), String> {
     let mut tasks = project_ade::all_tasks(project)?;
     let temporary = !tasks.iter().any(|task| task.name.eq_ignore_ascii_case(name));
     let source = if temporary && command.is_none() {
@@ -438,12 +608,8 @@ pub fn run_agent(app: &AppHandle, project: &str, name: &str, command: Option<&st
         return Ok(());
     }
     let custom = temporary && source.is_none();
-    if custom {
-        let prompt = format!("Run this agent command in the built-in terminal?\n\nFolder: {project}\n\n{}", task.command);
-        if !app.dialog().message(prompt).title("Agent terminal task")
-            .buttons(MessageDialogButtons::OkCancel).blocking_show() {
-            return Err("Terminal command declined.".into());
-        }
+    if custom && require_approval {
+        request_task_approval(app, project, task)?;
     }
     task.presentation.focus |= custom || reveal;
     if let Some(expected) = restart {
@@ -900,6 +1066,7 @@ fn stop_run(project: &str, name: &str, expected: Option<u64>) -> Result<(), Stri
 }
 
 pub fn stop_all() {
+    cancel_all_approvals();
     let ids: Vec<u64> = lock().values().filter_map(|log| log.terminal_id).collect();
     for id in ids {
         crate::terminal::close_session(id);
@@ -1195,5 +1362,58 @@ mod tests {
         let snap = snapshots(project);
         assert_eq!(snap[0].urls, vec!["http://localhost:5173/", "http://127.0.0.1:4000/api"]);
         lock().remove(&key);
+    }
+
+    #[test]
+    fn task_approval_respond_and_cancel_by_turn() {
+        let (tx1, rx1) = mpsc::channel();
+        let (tx2, rx2) = mpsc::channel();
+        let (tx3, rx3) = mpsc::channel();
+        {
+            let mut approvals = pending_approvals().lock().unwrap();
+            approvals.insert(
+                "task-perm-test-1".into(),
+                PendingTaskApproval {
+                    app: None,
+                    turn_id: Some("turn-a".into()),
+                    project: "repo".into(),
+                    rule: PermissionRule { key: "cmd:test".into(), label: "test".into() },
+                    sender: tx1,
+                },
+            );
+            approvals.insert(
+                "task-perm-test-2".into(),
+                PendingTaskApproval {
+                    app: None,
+                    turn_id: Some("turn-a".into()),
+                    project: "repo".into(),
+                    rule: PermissionRule { key: "cmd:test2".into(), label: "test2".into() },
+                    sender: tx2,
+                },
+            );
+            approvals.insert(
+                "task-perm-test-3".into(),
+                PendingTaskApproval {
+                    app: None,
+                    turn_id: Some("turn-b".into()),
+                    project: "repo".into(),
+                    rule: PermissionRule { key: "cmd:test3".into(), label: "test3".into() },
+                    sender: tx3,
+                },
+            );
+        }
+        assert!(has_pending_approval("task-perm-test-1"));
+        respond_approval("task-perm-test-1", true, Some("once"), None).unwrap();
+        assert!(!has_pending_approval("task-perm-test-1"));
+        assert_eq!(rx1.recv().unwrap(), Ok(true));
+        assert!(respond_approval("task-perm-test-1", true, Some("once"), None).is_err());
+
+        cancel_approvals_for_turn("turn-a");
+        assert!(!has_pending_approval("task-perm-test-2"));
+        assert!(rx2.recv().unwrap().is_err());
+        assert!(has_pending_approval("task-perm-test-3"));
+
+        respond_approval("task-perm-test-3", false, Some("deny"), None).unwrap();
+        assert_eq!(rx3.recv().unwrap(), Ok(false));
     }
 }

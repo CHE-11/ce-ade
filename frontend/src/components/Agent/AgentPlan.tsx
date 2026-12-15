@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, FileText, Play, X } from "lucide-react";
+import { ChevronDown, ChevronRight, FileText, Loader2, Play, X } from "lucide-react";
 import { useState } from "react";
 import { useAgents, type SessionState } from "../../lib/stores/agents";
 import { planDetails } from "../../lib/agent-plan";
@@ -10,6 +10,8 @@ type Props = {
   markdown: string;
   busy: boolean;
   building: boolean;
+  updating?: boolean;
+  planMode?: boolean;
   disabled: boolean;
   filename: string;
   onEdit: () => void;
@@ -19,7 +21,7 @@ type Props = {
 
 const action = "rounded px-2 py-1 text-zinc-300 hover:bg-zinc-700 disabled:opacity-40";
 
-export function AgentPlan({ id, project, markdown, busy, building, disabled, filename, onEdit, onDiscard, onBuild }: Props) {
+export function AgentPlan({ id, project, markdown, busy, building, updating = false, planMode = false, disabled, filename, onEdit, onDiscard, onBuild }: Props) {
   const [open, setOpen] = useState(true);
   const [discard, setDiscard] = useState<Pick<SessionState, "key" | "plan">[] | null>(null);
   const { name, done, total, next } = planDetails(markdown);
@@ -31,6 +33,12 @@ export function AgentPlan({ id, project, markdown, busy, building, disabled, fil
           title="Expand or collapse the current plan" className="flex min-w-0 flex-1 items-center gap-1.5 text-zinc-200">
           <Chevron size={13} /><FileText size={14} className="text-yellow-400" />
           <span className="truncate" title={name + " · " + filename}>{name}</span>
+          {updating ? (
+            <span className="inline-flex shrink-0 items-center gap-1 rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
+              <Loader2 size={10} className="animate-spin" />
+              {planMode && !building ? "Updating…" : "Live"}
+            </span>
+          ) : null}
         </button>
         {discard ? (
           <>

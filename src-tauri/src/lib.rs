@@ -1,5 +1,6 @@
 mod agent_cli;
 mod agent_permissions;
+mod agent_plans;
 mod agent_questions;
 mod agent_questions_mcp;
 mod agent_ignore;
@@ -1887,8 +1888,8 @@ async fn agent_cancel(
 }
 
 #[tauri::command]
-fn agent_permission_respond(turn_id: String, request_id: String, allow: bool, decision: Option<String>) -> Result<(), String> {
-    agents::respond_permission(&turn_id, &request_id, allow, decision)
+fn agent_permission_respond(turn_id: Option<String>, request_id: String, allow: bool, decision: Option<String>) -> Result<(), String> {
+    agents::respond_permission(turn_id.as_deref(), &request_id, allow, decision)
 }
 
 #[tauri::command]
@@ -2172,6 +2173,10 @@ pub fn run() {
             browser::install(app.handle());
             agent_questions::install(app.handle());
             agents::install_emitter(app.handle().clone());
+            let plans_app = app.handle().clone();
+            std::thread::spawn(move || {
+                agent_plans::cleanup(&plans_app);
+            });
             let custom_agents = app_settings::app_settings(app.handle())
                 .map(|settings| settings.agents.custom_agents)
                 .unwrap_or_default();
@@ -2407,6 +2412,9 @@ pub fn run() {
             save_agent_media,
             agent_prompt,
             agent_permission_respond,
+            agent_plans::agent_plans_list,
+            agent_plans::agent_plan_save,
+            agent_plans::agent_plan_delete,
             agent_questions::agent_question_respond,
             agent_cancel,
             agent_set_model,

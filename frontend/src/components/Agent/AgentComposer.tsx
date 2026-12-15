@@ -316,6 +316,8 @@ export const AgentComposer = memo(function AgentComposer({ project, sessionId, d
         <AgentPlan
           key={session.plan.turnId}
           building={Boolean(session.running?.buildPlan)}
+          updating={running}
+          planMode={workMode === "plan"}
           id={sid("agent-plan")}
           project={project}
           markdown={session.plan.markdown}
