@@ -14,6 +14,15 @@ function hasScheme(value: string) {
   return ["http", "https", "file", "javascript", "data", "tauri", "asset", "about"].includes(scheme.toLowerCase());
 }
 
+function looksLikeLoopback(value: string) {
+  const hostPort = value.split("/")[0] ?? "";
+  const host = hostPort.startsWith("[")
+    ? (hostPort.slice(1).split("]")[0] ?? "")
+    : (hostPort.split(":")[0] ?? "");
+  const normalized = host.toLowerCase().replace(/\.$/, "");
+  return normalized === "localhost" || normalized === "127.0.0.1" || normalized === "::1" || normalized === "0.0.0.0";
+}
+
 /**
  * A page the in-app browser can load.
  * An empty string is a blank tab. `null` means the address is refused.
@@ -22,7 +31,7 @@ export function browserAddress(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return "";
   if (trimmed.length > 2000 || /[\u0000-\u001f\s]/.test(trimmed)) return null;
-  const withScheme = hasScheme(trimmed) ? trimmed : `https://${trimmed}`;
+  const withScheme = hasScheme(trimmed) ? trimmed : `${looksLikeLoopback(trimmed) ? "http" : "https"}://${trimmed}`;
   let parsed: URL;
   try {
     parsed = new URL(withScheme);

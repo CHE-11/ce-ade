@@ -27,7 +27,7 @@ export function AgentComposerAttachments({ sid, context, media, onRemoveContext,
           <span
             id={domId("agent-context-label", item.id)}
             className="truncate font-mono"
-            title={item.chat ? [item.chat.agent, item.chat.session, item.chat.project].filter(Boolean).join(" · ") : item.page ? `${item.page.name}\n${item.page.selector}\n${item.page.url}` : item.folder ? `${item.path}/` : item.path}
+            title={item.chat ? [item.chat.agent, item.chat.session, item.chat.project].filter(Boolean).join(" · ") : item.page ? (item.page.selector === "body" ? [item.page.title, item.page.url].filter(Boolean).join("\n") : `${item.page.name}\n${item.page.selector}\n${item.page.url}`) : item.folder ? `${item.path}/` : item.path}
           >
             {item.chat ? item.chat.title.trim() || item.chat.session : item.page ? item.page.name : fileName(item.path)}
             {item.folder ? "/" : ""}

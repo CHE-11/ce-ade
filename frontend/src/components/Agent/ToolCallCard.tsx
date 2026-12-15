@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { memo, useMemo, useState } from "react";
 import { outputText, errorText } from "../../lib/agent-commands";
+import { toolLocations } from "../../lib/agent-edits";
 import { cancelAgentFileChange } from "../../lib/agent-file-change";
 import { toolLabel } from "../../lib/agent-transcript-rows";
 import { cn } from "../../lib/cn";
@@ -52,6 +53,7 @@ type Props = {
 };
 
 function projectPath(project: string | null, path: string) {
+  if (typeof path !== "string" || !path) return "";
   if (!project) return path;
   return relativeTo(project, path) ?? path.replaceAll("\\", "/");
 }
@@ -70,7 +72,8 @@ export const ToolCallCard = memo(function ToolCallCard({ item, initiallyOpen = t
   const text = outputText(item.content);
   const questionSummary = useMemo(() => questionSummaryFrom(item, text), [item.title, item.status, item.rawInput, item.rawOutput, text]);
   const Icon = questionSummary ? MessageCircleQuestion : (KIND_ICONS[item.toolKind] ?? Wrench);
-  const diffs = item.content.filter((content) => content.type === "diff" && content.path);
+  const locations = toolLocations(item.locations);
+  const diffs = item.content.filter((content) => content?.type === "diff" && typeof content.path === "string" && content.path);
   const task = useMemo(() => taskProgressFrom(item.rawOutput) ?? taskProgressFrom(text), [item.rawOutput, text]);
   const failure = item.status === "failed" ? (errorText(item.rawOutput) ?? text) || "Tool failed. Expand for available details." : null;
   const terminal = item.content.some((content) => content.type === "terminal");
@@ -129,9 +132,9 @@ export const ToolCallCard = memo(function ToolCallCard({ item, initiallyOpen = t
           ) : null}
         </div>
       ) : null}
-      {item.locations.length > 0 ? (
+      {locations.length > 0 ? (
         <div id={`${id}-locations`} className="flex flex-wrap gap-1 px-2 pb-1.5 pl-7">
-          {item.locations.slice(0, 8).map((location, index) => {
+          {locations.slice(0, 8).map((location, index) => {
             const path = projectPath(project, location.path);
             return (
               <button

@@ -62,6 +62,7 @@ export interface PromptRequest {
   thinking: string | null;
   timeoutSecs: number;
   attachments: AgentAttachment[];
+  workMode?: string | null;
 }
 
 export type TurnStatus = "done" | "error" | "usage" | "timeout" | "noSession" | "permissionDenied" | "cancelled";

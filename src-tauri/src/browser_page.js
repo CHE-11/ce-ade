@@ -10,6 +10,7 @@ function ceAdeAct(action) {
     if (action.action === "scroll") return scrollPage(store, action);
     if (action.action === "hover") return hoverPage(store, action);
     if (action.action === "select") return selectPage(store, action);
+    if (action.action === "inspect") return inspectPage(store, action);
     if (action.action === "console") return consolePage(action);
     if (action.action === "wait_check") return waitCheckPage(action);
     if (action.action === "back") return backPage();
@@ -34,8 +35,16 @@ function readPage(store, action) {
   const elements = assign(listedControls(root, includeHidden).slice(0, maxElements), store);
   const textRoot = root === document ? document.body : root;
   const body = textRoot ? textRoot.innerText || textRoot.textContent || "" : "";
+  const cleanedText = clean(body).slice(0, maxText);
   const logs = Array.isArray(window.__ceAdeLogs) ? window.__ceAdeLogs : [];
-  const consoleErrors = logs.filter((entry) => entry && entry.level === "error").length;
+  const net = Array.isArray(window.__ceAdeNetwork) ? window.__ceAdeNetwork : [];
+  const errorLogs = logs.filter((entry) => entry && entry.level === "error");
+  const failedNet = net.filter((entry) => entry && (!entry.ok || entry.status === 0 || entry.status >= 400));
+  const recentErrors = [
+    ...errorLogs.slice(-3).map((entry) => ({ kind: "console", text: String(entry.text || "").slice(0, 300) })),
+    ...failedNet.slice(-3).map((entry) => ({ kind: "network", method: entry.method, url: entry.url, status: entry.status, error: entry.error || entry.statusText || "" })),
+  ];
+  const headings = listedHeadings(root);
   const docEl = document.documentElement;
   return {
     url: String(location.href || ""),
@@ -49,10 +58,37 @@ function readPage(store, action) {
       scrollWidth: docEl ? docEl.scrollWidth || 0 : 0,
       scrollHeight: docEl ? docEl.scrollHeight || 0 : 0,
     },
-    consoleErrors,
-    text: clean(body).slice(0, maxText),
+    consoleErrors: errorLogs.length,
+    failedRequests: failedNet.length,
+    ...(recentErrors.length > 0 ? { recentErrors } : {}),
+    ...(isEmptySpaRoot(cleanedText) ? { emptyRoot: true } : {}),
+    ...(headings.length > 0 ? { headings } : {}),
+    text: cleanedText,
     elements,
   };
+}
+
+function listedHeadings(root) {
+  const out = [];
+  for (const el of collect(root)) {
+    const tag = el.tagName.toLowerCase();
+    if (tag !== "h1" && tag !== "h2" && tag !== "h3") continue;
+    if (!visible(el)) continue;
+    const text = clean(el.innerText || el.textContent || "");
+    if (!text) continue;
+    out.push({ level: Number(tag.slice(1)), text: text.slice(0, 160) });
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
+function isEmptySpaRoot(cleanedText) {
+  if (cleanedText) return false;
+  for (const id of ["root", "app", "__next"]) {
+    const mount = queryOne(`#${id}`);
+    if (mount && (!mount.children || mount.children.length === 0)) return true;
+  }
+  return false;
 }
 
 function resolveTarget(store, action) {
@@ -241,18 +277,91 @@ function scrollPage(store, action) {
 function consolePage(action) {
   const rawLogs = Array.isArray(window.__ceAdeLogs) ? window.__ceAdeLogs : [];
   const rawNet = Array.isArray(window.__ceAdeNetwork) ? window.__ceAdeNetwork : [];
+  const onlyErrors = Boolean(action.onlyErrors);
   const level = action.level ? String(action.level).trim().toLowerCase() : "";
-  const logs = level ? rawLogs.filter((entry) => entry && entry.level === level) : rawLogs.slice();
+  const logs = level
+    ? rawLogs.filter((entry) => entry && entry.level === level)
+    : onlyErrors
+      ? rawLogs.filter((entry) => entry && (entry.level === "error" || entry.level === "warn"))
+      : rawLogs.slice();
   const includeNetwork = action.includeNetwork !== false;
-  const network = includeNetwork ? rawNet.slice() : [];
+  const network = !includeNetwork
+    ? []
+    : onlyErrors
+      ? rawNet.filter((entry) => entry && (!entry.ok || entry.status === 0 || entry.status >= 400))
+      : rawNet.slice();
+  const summary = {
+    errors: rawLogs.filter((entry) => entry && entry.level === "error").length,
+    warnings: rawLogs.filter((entry) => entry && entry.level === "warn").length,
+    totalLogs: rawLogs.length,
+    failedRequests: rawNet.filter((entry) => entry && (!entry.ok || entry.status === 0 || entry.status >= 400)).length,
+    totalRequests: rawNet.length,
+  };
   if (action.clear) {
     window.__ceAdeLogs = [];
     window.__ceAdeNetwork = [];
   }
   return {
     url: String(location.href || ""),
+    summary,
     logs,
     network,
+  };
+}
+
+function inspectPage(store, action) {
+  const found = resolveTarget(store, action);
+  if (found.error) return found;
+  const el = found.el;
+  const rect = box(el);
+  let styles = null;
+  try {
+    const cs = getComputedStyle(el);
+    styles = {
+      display: cs.display,
+      visibility: cs.visibility,
+      opacity: cs.opacity,
+      position: cs.position,
+      overflow: cs.overflow,
+      color: cs.color,
+      backgroundColor: cs.backgroundColor,
+      fontSize: cs.fontSize,
+      fontWeight: cs.fontWeight,
+      zIndex: cs.zIndex,
+      pointerEvents: cs.pointerEvents,
+    };
+  } catch {
+    styles = null;
+  }
+  const attributes = {};
+  for (const attr of ["id", "class", "type", "name", "href", "src", "role", "placeholder", "data-testid", "aria-label", "aria-expanded", "aria-selected", "aria-invalid", "aria-checked"]) {
+    const val = el.getAttribute && el.getAttribute(attr);
+    if (val != null && val !== "") attributes[attr] = String(val).slice(0, 240);
+  }
+  return {
+    tag: el.tagName.toLowerCase(),
+    role: roleOf(el),
+    name: nameOf(el),
+    selector: selectorOf(el),
+    visible: visible(el),
+    inView: inView(el),
+    disabled: disabled(el),
+    ...(rect ? {
+      rect: {
+        x: Math.round(rect.left),
+        y: Math.round(rect.top),
+        width: Math.round(rect.width),
+        height: Math.round(rect.height),
+      },
+    } : {}),
+    overflow: {
+      horizontal: Boolean(el.scrollWidth && el.clientWidth && el.scrollWidth > el.clientWidth + 1),
+      vertical: Boolean(el.scrollHeight && el.clientHeight && el.scrollHeight > el.clientHeight + 1),
+    },
+    attributes,
+    ...(styles ? { styles } : {}),
+    text: clean(el.innerText || el.textContent || "").slice(0, 1000),
+    html: String(el.outerHTML || "").slice(0, 2000),
   };
 }
 
@@ -271,10 +380,19 @@ function waitCheckPage(action) {
     const el = queryOne(String(action.selector));
     if (!el || !visible(el)) return { ready: false };
   }
+  if (action.selectorGone) {
+    const el = queryOne(String(action.selectorGone));
+    if (el && visible(el)) return { ready: false };
+  }
   if (action.text) {
     const needle = norm(action.text);
     const body = document.body ? document.body.innerText || document.body.textContent || "" : "";
     if (!norm(body).includes(needle)) return { ready: false };
+  }
+  if (action.textGone) {
+    const needle = norm(action.textGone);
+    const body = document.body ? document.body.innerText || document.body.textContent || "" : "";
+    if (norm(body).includes(needle)) return { ready: false };
   }
   return {
     ready: true,
@@ -430,6 +548,11 @@ function assign(elements, store) {
     } else if (el.getAttribute("aria-checked") != null) {
       entry.checked = el.getAttribute("aria-checked") === "true";
     }
+    for (const [attr, key] of [["aria-expanded", "expanded"], ["aria-selected", "selected"], ["aria-invalid", "invalid"]]) {
+      const val = el.getAttribute(attr);
+      if (val === "true" || val === "false") entry[key] = val === "true";
+    }
+    if (el.required) entry.required = true;
     if (tag === "a") {
       const href = el.getAttribute("href");
       if (href) entry.href = String(href).slice(0, 200);
@@ -581,7 +704,12 @@ function pressKeyCombo(target, combo) {
     cancelable: true,
   };
   if (typeof view.KeyboardEvent === "function") {
-    target.dispatchEvent(new view.KeyboardEvent("keydown", init));
+    const kd = new view.KeyboardEvent("keydown", init);
+    const notCancelled = target.dispatchEvent(kd);
+    if (notCancelled && combo.key === "Enter" && target.form) {
+      if (typeof target.form.requestSubmit === "function") target.form.requestSubmit();
+      else if (typeof target.form.submit === "function") target.form.submit();
+    }
     target.dispatchEvent(new view.KeyboardEvent("keyup", init));
   }
 }
@@ -897,6 +1025,10 @@ function ceAdeDescribe(el) {
 function selectorOf(el) {
   const id = elementId(el);
   if (id) return `#${cssEscape(id)}`;
+  const testId = el.getAttribute && el.getAttribute("data-testid");
+  if (testId && String(testId).trim()) {
+    return `[data-testid="${String(testId).trim().replace(/"/g, '\\"')}"]`;
+  }
   const parts = [];
   let node = el;
   let depth = 0;

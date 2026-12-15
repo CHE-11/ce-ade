@@ -2179,8 +2179,14 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                       maxLength={120}
                       aria-label="Chat name"
                       onClick={(event) => event.stopPropagation()}
-                      onFocus={() => {
+                      onFocus={(event) => {
                         renameArmed.current = true;
+                        const input = event.currentTarget;
+                        input.setSelectionRange(0, input.value.length, "backward");
+                        input.scrollLeft = 0;
+                        requestAnimationFrame(() => {
+                          input.scrollLeft = 0;
+                        });
                       }}
                       onChange={(event) => {
                         const next = { key: chatKey, value: event.target.value };
@@ -2188,6 +2194,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                         setRenaming(next);
                       }}
                       onKeyDown={(event) => {
+                        event.stopPropagation();
                         if (event.key === "Enter") {
                           event.preventDefault();
                           finishRename(project, agentName, session, chatKey, true);

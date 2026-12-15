@@ -10,6 +10,7 @@ import {
   ExternalLink,
   FilePlus,
   FolderPlus,
+  FolderSync,
   List,
   ListFilter,
   ListTree,
@@ -76,6 +77,8 @@ type Props = {
   onClose?: () => void;
   instance?: string;
   inactiveProject?: boolean;
+  syncActive?: boolean;
+  onToggleSync?: () => void;
 };
 
 const FLAT_VIRTUAL_THRESHOLD = 80;
@@ -101,7 +104,7 @@ function writeExplorerCache(key: string, value: Record<string, DirEntry[]>) {
   }
 }
 
-export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName, roots, workspace, reveal, visible = true, onOpenTerminal, onOpenFile, onClose, instance, inactiveProject = false }: Props) {
+export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName, roots, workspace, reveal, visible = true, onOpenTerminal, onOpenFile, onClose, instance, inactiveProject = false, syncActive = false, onToggleSync }: Props) {
   const sid = (id: string) => (instance ? `${instance}-${id}` : id);
   const isMultiRoot = Boolean(roots);
   const rootMap = useMemo(() => new Map((roots ?? []).map((item) => [item.id, item])), [roots]);
@@ -1150,6 +1153,17 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
         >
           {projectName}
         </span>
+        {onToggleSync ? (
+          <HeaderButton
+            id={sid("explorer-sync")}
+            label={syncActive ? "Sync with selected project (on)" : "Sync with selected project"}
+            pressed={syncActive}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={onToggleSync}
+          >
+            <FolderSync id={sid("explorer-sync-icon")} size={14} />
+          </HeaderButton>
+        ) : null}
         {onClose ? (
           <HeaderButton id={sid("explorer-close")} label="Close explorer" onMouseDown={(event) => event.preventDefault()} onClick={onClose}>
             <X id={sid("explorer-close-icon")} size={14} />

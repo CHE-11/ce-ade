@@ -119,6 +119,9 @@ pub struct PromptRequest {
     /// Images and videos attached to this turn. Empty keeps the prompt as plain text.
     #[serde(default)]
     pub attachments: Vec<AgentAttachment>,
+    /// Composer work mode (`agent`, `plan`, `ask`, `debug`, `swarm`).
+    #[serde(default)]
+    pub work_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -181,22 +184,7 @@ struct Running {
     ask_question_seen_at: Option<Instant>,
 }
 
-fn is_ask_question_message(message: &Value) -> bool {
-    let Some(update) = message.pointer("/params/update") else {
-        return false;
-    };
-    let Some(kind) = update.get("sessionUpdate").and_then(Value::as_str) else {
-        return false;
-    };
-    if kind != "tool_call" && kind != "tool_call_update" {
-        return false;
-    }
-    if matches!(
-        update.get("status").and_then(Value::as_str),
-        Some("completed" | "failed" | "cancelled")
-    ) {
-        return false;
-    }
+fn is_ask_question_update(update: &Value) -> bool {
     for candidate in [
         update.get("title").and_then(Value::as_str),
         update.pointer("/rawInput/name").and_then(Value::as_str),
@@ -218,6 +206,25 @@ fn is_ask_question_message(message: &Value) -> bool {
         }
     }
     false
+}
+
+fn is_ask_question_message(message: &Value) -> bool {
+    let Some(update) = message.pointer("/params/update") else {
+        return false;
+    };
+    let Some(kind) = update.get("sessionUpdate").and_then(Value::as_str) else {
+        return false;
+    };
+    if kind != "tool_call" && kind != "tool_call_update" {
+        return false;
+    }
+    if matches!(
+        update.get("status").and_then(Value::as_str),
+        Some("completed" | "failed" | "cancelled")
+    ) {
+        return false;
+    }
+    is_ask_question_update(update)
 }
 
 fn note_ask_question_event(turn_id: &str, message: &Value) {
@@ -1536,6 +1543,27 @@ fn prepare_dev_servers(app: &AppHandle, project: &str) {
     }
 }
 
+/// Resolves bare program names (such as `node`) for stdio MCP servers so ACP
+/// adapters do not fail when their child PATH omits user-local toolchains.
+fn resolve_stdio_command(command: &str) -> String {
+    let trimmed = command.trim();
+    if trimmed.is_empty() || trimmed.contains('/') || trimmed.contains('\\') {
+        return command.to_string();
+    }
+    let path = Path::new(trimmed);
+    if path.is_absolute() {
+        return command.to_string();
+    }
+    crate::editor::resolve_program(trimmed)
+        .ok()
+        .filter(|resolved| resolved.is_file())
+        .map(|resolved| {
+            let text = resolved.display().to_string();
+            text.strip_prefix(r"\\?\").unwrap_or(&text).to_string()
+        })
+        .unwrap_or_else(|| command.to_string())
+}
+
 /// Writes enabled MCP servers to the state folder's `mcp/<project>.json` and returns `--mcp-config` args.
 /// Servers in the project's `.ce-ade/mcp.json` replace global servers with the same name.
 /// A project with tasks also gets the generated `tasks` server, and the browser server is always added
@@ -1543,9 +1571,19 @@ fn prepare_dev_servers(app: &AppHandle, project: &str) {
 /// A loopback HTTP or SSE server is included only while its port accepts connections.
 fn mcp_args(app: &AppHandle, project: &str) -> Result<Vec<String>, String> {
     let settings = crate::app_settings::app_settings(app)?;
+    let mut project_servers = Vec::new();
+    for root in crate::all_projects::workspace_roots(project) {
+        if let Ok(found) = crate::project_ade::mcp_servers(&root.display().to_string()) {
+            project_servers = crate::project_ade::merge_servers(project_servers, found);
+        }
+    }
+    project_servers = crate::project_ade::merge_servers(
+        project_servers,
+        crate::project_ade::mcp_servers(project)?,
+    );
     let mut servers = crate::project_ade::merge_servers(
         settings.agents.mcp_servers,
-        crate::project_ade::mcp_servers(project)?,
+        project_servers,
     );
     if let Some(tasks) = crate::task_bridge::server(project) {
         servers.retain(|server| !server.name.eq_ignore_ascii_case("tasks"));
@@ -1578,6 +1616,11 @@ fn mcp_args(app: &AppHandle, project: &str) -> Result<Vec<String>, String> {
         }
     }
     servers.retain(mcp_endpoint_open);
+    for server in &mut servers {
+        if server.transport == "stdio" {
+            server.command = resolve_stdio_command(&server.command);
+        }
+    }
     let path = crate::project_ade::mcp_state_path(project);
     if servers.is_empty() {
         if path.is_file() {
@@ -2491,13 +2534,27 @@ fn wrap_security_scope(mode: &str, project: &str, prompt: &str) -> String {
     format!("{SECURITY_LEAD}{instruction}{approval}{SECURITY_END}{prompt}")
 }
 
+const CONTINUE_LEAD: &str = "<!-- ce-ade-continue -->\n";
+const CONTINUE_END: &str = "\n<!-- end of ce-ade-continue -->";
+
+fn is_continue_prompt(text: &str) -> bool {
+    let trimmed = text.trim();
+    trimmed.starts_with(CONTINUE_LEAD.trim_end()) && trimmed.ends_with(CONTINUE_END.trim_start())
+}
+
 /// The words the user typed. Rules, ignore lines, skills, and mode instructions stay off the bubble.
 fn display_user_text(project: &str, text: &str) -> String {
+    if is_continue_prompt(text) {
+        return String::new();
+    }
     let text = unwrap_security_scope(text);
     let text = crate::agent_ignore::unwrap_prompt(text);
     let rules = crate::agent_rules::read_rules(Path::new(project));
     let text = crate::agent_rules::unwrap_prompt(text, &rules);
     let text = crate::project_ade::unwrap_task_guidance(&text);
+    if is_continue_prompt(text) {
+        return String::new();
+    }
     strip_standing(text).trim().to_string()
 }
 
@@ -3021,6 +3078,184 @@ struct Attempt {
     stderr: String,
     argv: Vec<String>,
     cancelled: bool,
+    tool_calls: usize,
+    mutating_tool_calls: usize,
+    asked_question: bool,
+    last_message: String,
+}
+
+#[derive(Default)]
+struct AttemptTracker {
+    stop_reason: Option<String>,
+    error: Option<String>,
+    reply: String,
+    saw_chunk: bool,
+    last_message: String,
+    last_segment_saw_chunk: bool,
+    tool_calls: usize,
+    mutating_tool_calls: usize,
+    seen_tools: HashSet<String>,
+    seen_mutating_tools: HashSet<String>,
+    asked_question: bool,
+}
+
+impl AttemptTracker {
+    fn observe(&mut self, message: &Value) {
+        if let Some(reason) = message.pointer("/result/stopReason").and_then(Value::as_str) {
+            self.stop_reason = Some(reason.to_string());
+        }
+        if message.get("id").is_some() && message.get("method").is_none() {
+            if let Some(text) = error_message(message) {
+                self.error = Some(text);
+            }
+        }
+        match reply_piece(message) {
+            Some(ReplyPiece::Chunk(text)) => {
+                self.saw_chunk = true;
+                self.last_segment_saw_chunk = true;
+                self.reply.push_str(&text);
+                self.last_message.push_str(&text);
+            }
+            Some(ReplyPiece::Full(text)) => {
+                if !self.saw_chunk {
+                    self.reply = text.clone();
+                }
+                if !self.last_segment_saw_chunk {
+                    self.last_message = text;
+                }
+            }
+            _ => {}
+        }
+        if message.get("method").and_then(Value::as_str) == Some("session/request_permission") {
+            self.last_message.clear();
+            self.last_segment_saw_chunk = false;
+        }
+        let Some(update) = message.pointer("/params/update") else {
+            return;
+        };
+        let Some(kind) = update.get("sessionUpdate").and_then(Value::as_str) else {
+            return;
+        };
+        match kind {
+            "tool_call" | "tool_call_update" => {
+                self.last_message.clear();
+                self.last_segment_saw_chunk = false;
+                if is_ask_question_update(update) {
+                    self.asked_question = true;
+                }
+                let call_id = update
+                    .get("toolCallId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty());
+                match call_id {
+                    Some(id) => {
+                        if self.seen_tools.insert(id.to_string()) {
+                            self.tool_calls += 1;
+                        }
+                        if is_mutating_tool_call(update)
+                            && self.seen_mutating_tools.insert(id.to_string())
+                        {
+                            self.mutating_tool_calls += 1;
+                        }
+                    }
+                    None if kind == "tool_call" => {
+                        self.tool_calls += 1;
+                        if is_mutating_tool_call(update) {
+                            self.mutating_tool_calls += 1;
+                        }
+                    }
+                    None => {}
+                }
+            }
+            "plan" => {
+                self.last_message.clear();
+                self.last_segment_saw_chunk = false;
+            }
+            _ => {}
+        }
+    }
+
+    fn finish(
+        self,
+        code: Option<i32>,
+        stderr: String,
+        argv: Vec<String>,
+        cancelled: bool,
+    ) -> (Attempt, String) {
+        let last_message = if self.last_message.trim().is_empty() {
+            self.reply.clone()
+        } else {
+            self.last_message
+        };
+        (
+            Attempt {
+                code,
+                stop_reason: self.stop_reason,
+                error: self.error,
+                stderr,
+                argv,
+                cancelled,
+                tool_calls: self.tool_calls,
+                mutating_tool_calls: self.mutating_tool_calls,
+                asked_question: self.asked_question,
+                last_message,
+            },
+            self.reply,
+        )
+    }
+}
+
+fn is_mutating_tool_call(update: &Value) -> bool {
+    let kind = update
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if matches!(
+        kind.as_str(),
+        "edit" | "write" | "delete" | "move" | "execute"
+    ) {
+        return true;
+    }
+    if matches!(kind.as_str(), "read" | "search" | "fetch") {
+        return false;
+    }
+    if update.pointer("/rawInput/command").is_some() || update.pointer("/rawInput/cmd").is_some() {
+        return true;
+    }
+    for candidate in [
+        update.get("title").and_then(Value::as_str),
+        update.pointer("/rawInput/name").and_then(Value::as_str),
+        update.pointer("/rawInput/toolName").and_then(Value::as_str),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let lower = candidate.trim().to_ascii_lowercase();
+        if [
+            "edit",
+            "write",
+            "apply_patch",
+            "patch",
+            "replace",
+            "delete",
+            "remove",
+            "rename",
+            "move",
+            "create_file",
+            "bash",
+            "shell",
+            "exec",
+        ]
+        .iter()
+        .any(|token| lower.contains(token))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 enum ReplyPiece {
@@ -3899,10 +4134,7 @@ fn run_turn(
         collected
     });
 
-    let mut stop_reason = None;
-    let mut error = None;
-    let mut reply = String::new();
-    let mut saw_chunk = false;
+    let mut tracker = AttemptTracker::default();
     if let Some(stdout) = stdout {
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             let trimmed = line.trim();
@@ -3911,26 +4143,7 @@ fn run_turn(
             }
             match serde_json::from_str::<Value>(trimmed) {
                 Ok(message) => {
-                    if let Some(reason) = message
-                        .get("result")
-                        .and_then(|result| result.get("stopReason"))
-                        .and_then(Value::as_str)
-                    {
-                        stop_reason = Some(reason.to_string());
-                    }
-                    if message.get("id").is_some() && message.get("method").is_none() {
-                        if let Some(text) = error_message(&message) {
-                            error = Some(text);
-                        }
-                    }
-                    match reply_piece(&message) {
-                        Some(ReplyPiece::Chunk(text)) => {
-                            saw_chunk = true;
-                            reply.push_str(&text);
-                        }
-                        Some(ReplyPiece::Full(text)) if !saw_chunk => reply = text,
-                        _ => {}
-                    }
+                    tracker.observe(&message);
                     if !quiet {
                         note_ask_question_event(&request.turn_id, &message);
                         let _ = app.emit(
@@ -3968,7 +4181,7 @@ fn run_turn(
         message
     })?;
     if quiet {
-        let text = reply.trim();
+        let text = tracker.reply.trim();
         if !text.is_empty() {
             emit_log(
                 &request.turn_id,
@@ -3985,17 +4198,7 @@ fn run_turn(
             None => "← stopped".into(),
         },
     );
-    Ok((
-        Attempt {
-            code: status.code(),
-            stop_reason,
-            error,
-            stderr,
-            argv,
-            cancelled,
-        },
-        reply,
-    ))
+    Ok(tracker.finish(status.code(), stderr, argv, cancelled))
 }
 
 /// Wide enough that ordinary ACP lines stay on one row. The parser still rebuilds wrapped JSON.
@@ -4400,19 +4603,13 @@ fn run_interactive_turn(
         let mut pending_bytes = Vec::new();
         let mut last_permission: Option<Value> = None;
         let mut permission_preview = String::new();
-        let mut stop_reason = None;
-        let mut error = None;
-        let mut reply = String::new();
-        let mut saw_chunk = false;
+        let mut tracker = AttemptTracker::default();
         let mut exited_at: Option<Instant> = None;
 
         let apply_pieces = |pieces: Vec<PtyPiece>,
                             last_permission: &mut Option<Value>,
                             permission_preview: &mut String,
-                            stop_reason: &mut Option<String>,
-                            error: &mut Option<String>,
-                            reply: &mut String,
-                            saw_chunk: &mut bool| {
+                            tracker: &mut AttemptTracker| {
             for piece in pieces {
                 match piece {
                     PtyPiece::Message(message) => {
@@ -4420,22 +4617,7 @@ fn run_interactive_turn(
                             *last_permission = Some(message.clone());
                             permission_preview.clear();
                         }
-                        if let Some(reason) = message.pointer("/result/stopReason").and_then(Value::as_str) {
-                            *stop_reason = Some(reason.to_string());
-                        }
-                        if message.get("id").is_some() && message.get("method").is_none() {
-                            if let Some(text) = error_message(&message) {
-                                *error = Some(text);
-                            }
-                        }
-                        match reply_piece(&message) {
-                            Some(ReplyPiece::Chunk(text)) => {
-                                *saw_chunk = true;
-                                reply.push_str(&text);
-                            }
-                            Some(ReplyPiece::Full(text)) if !*saw_chunk => *reply = text,
-                            _ => {}
-                        }
+                        tracker.observe(&message);
                         note_ask_question_event(&request.turn_id, &message);
                         let _ = app.emit("agent-event", AgentEvent { turn_id: &request.turn_id, message });
                     }
@@ -4531,7 +4713,7 @@ fn run_interactive_turn(
                 Ok(Ok(chunk)) => {
                     ingest(&chunk, false, &mut pending_bytes, &mut pending_escape, &mut output);
                     let pieces = take_pty_pieces(&mut output, false);
-                    apply_pieces(pieces, &mut last_permission, &mut permission_preview, &mut stop_reason, &mut error, &mut reply, &mut saw_chunk);
+                    apply_pieces(pieces, &mut last_permission, &mut permission_preview, &mut tracker);
                     if output.len() > STDERR_LIMIT * 4 {
                         emit_log(&request.turn_id, "stderr", output.clone());
                         output.clear();
@@ -4556,7 +4738,7 @@ fn run_interactive_turn(
         }
         ingest(&[], true, &mut pending_bytes, &mut pending_escape, &mut output);
         let pieces = take_pty_pieces(&mut output, true);
-        apply_pieces(pieces, &mut last_permission, &mut permission_preview, &mut stop_reason, &mut error, &mut reply, &mut saw_chunk);
+        apply_pieces(pieces, &mut last_permission, &mut permission_preview, &mut tracker);
         if !output.trim().is_empty() { emit_log(&request.turn_id, "stderr", output.trim().to_string()); }
         pending_permissions().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&request.turn_id);
         crate::agent_questions::cancel_for_turn(&request.turn_id);
@@ -4569,7 +4751,7 @@ fn run_interactive_turn(
         let cancelled = running_lock().remove(&request.turn_id).map(|entry| entry.cancelled).unwrap_or(false);
         let code = Some(status.exit_code() as i32);
         emit_log(&request.turn_id, "ce-ade", format!("← exit {}", status.exit_code()));
-        Ok((Attempt { code, stop_reason, error, stderr: String::new(), argv, cancelled }, reply))
+        Ok(tracker.finish(code, String::new(), argv, cancelled))
     })();
     pending_permissions().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&request.turn_id);
     crate::agent_questions::cancel_for_turn(&request.turn_id);
@@ -4893,6 +5075,190 @@ fn base64_value(byte: u8) -> Result<u8, String> {
     }
 }
 
+const MAX_AUTO_CONTINUATIONS: usize = 2;
+
+fn is_deferred_action_reply(text: &str, require_mutation_intent: bool) -> bool {
+    let normalized = text.trim().replace(['\u{2019}', '\u{2018}'], "'").to_ascii_lowercase();
+    let flat = normalized.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.is_empty() || flat.len() > 800 || flat.contains('?') || flat.contains("```") {
+        return false;
+    }
+    const NON_DEFERRED: &[&str] = &[
+        "i inspected",
+        "i checked",
+        "i read ",
+        "i looked",
+        "i found",
+        "i updated",
+        "i edited",
+        "i changed",
+        "i fixed",
+        "i made ",
+        "i added",
+        "i removed",
+        "i've updated",
+        "i've edited",
+        "i've changed",
+        "i've fixed",
+        "i have updated",
+        "i have edited",
+        "i have changed",
+        "no changes needed",
+        "already looks like",
+        "already styled",
+        "blocked by",
+        "cannot ",
+        "can't ",
+        "unable to ",
+        "permission denied",
+        "permission was denied",
+        "not permitted",
+        "let me know",
+    ];
+    if NON_DEFERRED.iter().any(|phrase| flat.contains(phrase)) {
+        return false;
+    }
+    const LEADS: &[&str] = &[
+        "i'll ",
+        "i will ",
+        "i'm going to ",
+        "i am going to ",
+        "let me ",
+        "first, i'll ",
+        "first i'll ",
+        "first, i will ",
+        "next, i'll ",
+        "next i'll ",
+        "now i'll ",
+        "now i will ",
+    ];
+    const INSPECT_VERBS: &[&str] = &[
+        "inspect",
+        "check",
+        "read",
+        "look",
+        "examine",
+        "review",
+        "search",
+        "find",
+        "locate",
+        "open",
+        "explore",
+        "trace",
+        "investigate",
+        "analyze",
+        "see",
+        "verify",
+        "test",
+        "run",
+        "start by",
+        "begin by",
+    ];
+    const EDIT_VERBS: &[&str] = &[
+        "update",
+        "edit",
+        "modify",
+        "change",
+        "fix",
+        "make",
+        "apply",
+        "implement",
+        "refactor",
+        "style",
+        "convert",
+        "replace",
+        "add",
+        "remove",
+        "write",
+        "patch",
+    ];
+    let has_verb_after = |lead: &str, verbs: &[&str]| {
+        let mut rest = flat.as_str();
+        while let Some(pos) = rest.find(lead) {
+            let after = &rest[pos + lead.len()..];
+            if verbs.iter().any(|verb| {
+                after.starts_with(verb)
+                    && after
+                        .as_bytes()
+                        .get(verb.len())
+                        .is_none_or(|b| !b.is_ascii_alphanumeric())
+            }) {
+                return true;
+            }
+            rest = after;
+        }
+        false
+    };
+    if require_mutation_intent {
+        return LEADS.iter().any(|lead| has_verb_after(lead, EDIT_VERBS))
+            || EDIT_VERBS.iter().any(|verb| flat.contains(&format!("then {verb} ")));
+    }
+    LEADS
+        .iter()
+        .any(|lead| has_verb_after(lead, INSPECT_VERBS) || has_verb_after(lead, EDIT_VERBS))
+}
+
+fn should_auto_continue(request: &PromptRequest, attempt: &Attempt) -> bool {
+    if attempt.code != Some(0) || attempt.cancelled || attempt.error.is_some() {
+        return false;
+    }
+    if attempt
+        .stop_reason
+        .as_deref()
+        .is_some_and(|reason| reason != "end_turn")
+    {
+        return false;
+    }
+    if attempt.asked_question || attempt.mutating_tool_calls > 0 {
+        return false;
+    }
+    if matches!(request.work_mode.as_deref(), Some("ask" | "plan")) {
+        return false;
+    }
+    if matches!(
+        request.permission_mode.as_str(),
+        "read-project-strict" | "deny-all"
+    ) {
+        return false;
+    }
+    is_deferred_action_reply(&attempt.last_message, attempt.tool_calls > 0)
+}
+
+fn continue_prompt(no_tools: bool) -> String {
+    let body = if no_tools {
+        "You stopped after announcing what you plan to do without calling any tools or making any edits. Do NOT reply with another plan or status update. Call the necessary tools right now to inspect the target files, make the requested changes within your granted permissions, run any required checks, and only end the turn once the work is complete or you hit a concrete blocker."
+    } else {
+        "You stopped after announcing upcoming changes without applying any edits. Do NOT stop with a status announcement. Apply the requested changes now within your granted permissions, run any required checks, and only end the turn once the changes are complete or you hit a concrete blocker."
+    };
+    format!("{CONTINUE_LEAD}{body}{CONTINUE_END}")
+}
+
+fn run_turn_with_session(
+    app: &AppHandle,
+    request: &PromptRequest,
+    record_id: &mut Option<String>,
+) -> Result<Attempt, String> {
+    let (mut attempt, _) = run_turn(app, request, record_id.as_deref(), false)?;
+    if attempt.code == Some(4) && !attempt.cancelled {
+        let _ = app.emit(
+            "agent-log",
+            AgentLog {
+                turn_id: &request.turn_id,
+                stream: "ce-ade",
+                line: format!(
+                    "No session {} was found. Creating it and retrying.",
+                    request.session
+                ),
+            },
+        );
+        let session = ensure_session(app, &request.project, &request.agent, &request.session)?;
+        *record_id = Some(session.record_id);
+        let (retry, _) = run_turn(app, request, record_id.as_deref(), false)?;
+        attempt = retry;
+    }
+    Ok(attempt)
+}
+
 pub fn prompt(app: &AppHandle, mut request: PromptRequest) -> Result<TurnResult, String> {
     validate_token(&request.agent, "agent")?;
     validate_token(&request.session, "session name")?;
@@ -4917,23 +5283,53 @@ pub fn prompt(app: &AppHandle, mut request: PromptRequest) -> Result<TurnResult,
     );
     request.prompt = prompt_payload(&text, &request.attachments)?;
     let mut record_id = request.record_id.clone();
-    let (mut attempt, _) = run_turn(app, &request, record_id.as_deref(), false)?;
-    if attempt.code == Some(4) && !attempt.cancelled {
+    let mut attempt = run_turn_with_session(app, &request, &mut record_id)?;
+    for _ in 0..MAX_AUTO_CONTINUATIONS {
+        if !should_auto_continue(&request, &attempt) {
+            break;
+        }
+        emit_log(
+            &request.turn_id,
+            "ce-ade",
+            "Agent ended after announcing next steps without acting; continuing automatically."
+                .into(),
+        );
         let _ = app.emit(
-            "agent-log",
-            AgentLog {
+            "agent-event",
+            AgentEvent {
                 turn_id: &request.turn_id,
-                stream: "ce-ade",
-                line: format!(
-                    "No session {} was found. Creating it and retrying.",
-                    request.session
-                ),
+                message: json!({
+                    "method": "session/update",
+                    "params": {
+                        "update": {
+                            "sessionUpdate": "agent_thought_chunk",
+                            "content": {
+                                "type": "text",
+                                "text": "Agent ended after announcing next steps without acting; continuing automatically.\n"
+                            }
+                        }
+                    }
+                }),
             },
         );
-        let session = ensure_session(app, &request.project, &request.agent, &request.session)?;
-        record_id = Some(session.record_id);
-        let (retry, _) = run_turn(app, &request, record_id.as_deref(), false)?;
-        attempt = retry;
+        let follow_up = PromptRequest {
+            turn_id: request.turn_id.clone(),
+            project: request.project.clone(),
+            agent: request.agent.clone(),
+            session: request.session.clone(),
+            record_id: record_id.clone(),
+            prompt: continue_prompt(attempt.tool_calls == 0),
+            permission_mode: request.permission_mode.clone(),
+            policy_json: request.policy_json.clone(),
+            always_ask: request.always_ask.clone(),
+            policy_override: request.policy_override.clone(),
+            model: request.model.clone(),
+            thinking: request.thinking.clone(),
+            timeout_secs: request.timeout_secs,
+            attachments: Vec::new(),
+            work_mode: request.work_mode.clone(),
+        };
+        attempt = run_turn_with_session(app, &follow_up, &mut record_id)?;
     }
     let status = status_for(attempt.code, attempt.cancelled);
     let message = match status {
@@ -4991,6 +5387,7 @@ pub fn ask(
         thinking,
         timeout_secs,
         attachments: Vec::new(),
+        work_mode: Some("ask".into()),
     };
     validate_token(&request.agent, "agent")?;
     if !Path::new(project).is_dir() {
@@ -5403,6 +5800,7 @@ mod tests {
             thinking: None,
             timeout_secs: 90,
             attachments: Vec::new(),
+            work_mode: Some("agent".into()),
         }
     }
 
@@ -5693,6 +6091,16 @@ mod tests {
         assert!(super::mcp_endpoint_open(&remote));
         assert!(super::mcp_endpoint_open(&local));
         drop(listener);
+    }
+
+    #[test]
+    fn resolve_stdio_command_preserves_paths_and_unknown_commands() {
+        assert_eq!(super::resolve_stdio_command("C:/tools/node.exe"), "C:/tools/node.exe");
+        assert_eq!(super::resolve_stdio_command("./bin/server"), "./bin/server");
+        assert_eq!(
+            super::resolve_stdio_command("ce-ade-missing-binary-xyz"),
+            "ce-ade-missing-binary-xyz"
+        );
     }
 
     #[test]
@@ -6516,5 +6924,76 @@ mod tests {
         std::fs::write(&path, "not valid json").unwrap();
         assert!(super::read_cursor_models_cache(&path).is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deferred_action_replies_trigger_auto_continue_only_in_action_modes() {
+        let mut req = request();
+        let mut attempt = super::Attempt {
+            code: Some(0),
+            stop_reason: Some("end_turn".into()),
+            error: None,
+            stderr: String::new(),
+            argv: Vec::new(),
+            cancelled: false,
+            tool_calls: 0,
+            mutating_tool_calls: 0,
+            asked_question: false,
+            last_message: "I’ll inspect the mobile header and its button styles, then update these two controls to use the project’s actual button styling.".into(),
+        };
+        assert!(super::should_auto_continue(&req, &attempt));
+
+        attempt.tool_calls = 1;
+        assert!(super::should_auto_continue(&req, &attempt));
+
+        attempt.mutating_tool_calls = 1;
+        assert!(!super::should_auto_continue(&req, &attempt));
+
+        attempt.mutating_tool_calls = 0;
+        attempt.tool_calls = 0;
+        attempt.asked_question = true;
+        assert!(!super::should_auto_continue(&req, &attempt));
+
+        attempt.asked_question = false;
+        req.work_mode = Some("ask".into());
+        assert!(!super::should_auto_continue(&req, &attempt));
+        req.work_mode = Some("plan".into());
+        assert!(!super::should_auto_continue(&req, &attempt));
+
+        req.work_mode = Some("agent".into());
+        req.permission_mode = "read-project-strict".into();
+        assert!(!super::should_auto_continue(&req, &attempt));
+
+        req.permission_mode = "read-project-ask".into();
+        for reply in [
+            "I updated MobileHeader.tsx so both controls use Button.",
+            "Should these use primary or secondary styling?",
+            "I inspected MobileHeader.tsx and found no changes needed.",
+            "Here is how MobileHeader works. Let me know if you want changes.",
+        ] {
+            attempt.last_message = reply.into();
+            assert!(!super::should_auto_continue(&req, &attempt), "{reply}");
+        }
+    }
+
+    #[test]
+    fn attempt_tracker_separates_pre_tool_narration_and_counts_mutating_tools() {
+        let mut tracker = super::AttemptTracker::default();
+        tracker.observe(&json!({"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"I’ll inspect MobileHeader.tsx."}}}}));
+        tracker.observe(&json!({"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"t1","kind":"read","title":"Read file"}}}));
+        tracker.observe(&json!({"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"t2","kind":"edit","title":"Edit file"}}}));
+        tracker.observe(&json!({"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Updated both buttons."}}}}));
+        tracker.observe(&json!({"id":"1","result":{"stopReason":"end_turn"}}));
+        let (attempt, reply) = tracker.finish(Some(0), String::new(), Vec::new(), false);
+        assert_eq!(attempt.tool_calls, 2);
+        assert_eq!(attempt.mutating_tool_calls, 1);
+        assert_eq!(attempt.last_message, "Updated both buttons.");
+        assert_eq!(reply, "I’ll inspect MobileHeader.tsx.Updated both buttons.");
+    }
+
+    #[test]
+    fn continue_prompt_is_hidden_from_display_user_text() {
+        let prompt = super::continue_prompt(true);
+        assert_eq!(super::display_user_text("C:/missing-project", &prompt), "");
     }
 }

@@ -133,6 +133,8 @@ export function WorkbenchPage() {
   const rightPane = useLayout(useShallow((state) => ({ open: state.right.open, active: state.right.active, width: state.right.width, count: state.right.order.length })));
   const projectsExplorerProjectId = useLayout((state) => state.projectsExplorerProjectId);
   const projectsExplorerWidthStored = useLayout((state) => state.projectsExplorerWidth);
+  const projectsExplorerSync = useLayout((state) => state.projectsExplorerSync);
+  const activeProjectId = useProjects((state) => state.activeId);
   const bottomOpen = useLayout((state) => state.bottomOpen);
   const bottomCollapsed = useLayout((state) => state.bottomCollapsed);
   const bottomHeightStored = useLayout((state) => state.bottomHeight);
@@ -204,6 +206,11 @@ export function WorkbenchPage() {
   useEffect(() => setLeftWidth(leftPane.width), [leftPane.width]);
   useEffect(() => setRightWidth(rightPane.width), [rightPane.width]);
   useEffect(() => setProjectsExplorerWidth(projectsExplorerWidthStored), [projectsExplorerWidthStored]);
+  useEffect(() => {
+    if (!projectsExplorerSync || !projectsExplorerProjectId || !activeProjectId) return;
+    if (projectsExplorerProjectId === activeProjectId) return;
+    useLayout.getState().syncProjectsExplorer(activeProjectId);
+  }, [projectsExplorerSync, projectsExplorerProjectId, activeProjectId]);
   useEffect(() => setBottomHeight(bottomHeightStored), [bottomHeightStored]);
 
   useEffect(() => {

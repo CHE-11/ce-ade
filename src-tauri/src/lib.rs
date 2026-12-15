@@ -2424,7 +2424,8 @@ pub fn run() {
             browser::browser_open_external,
             browser::browser_devtools,
             browser::browser_pick,
-            browser::browser_pick_cancel
+            browser::browser_pick_cancel,
+            browser::browser_sync_tabs
         ])
         .build(context)
         .expect("error while building tauri application")

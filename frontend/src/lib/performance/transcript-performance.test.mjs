@@ -62,3 +62,27 @@ test("a streamed tail and measured change reuse untouched blocks without mutatin
   assert.equal(rowOffset(old, 200), 11600);
   assert.equal(rowOffset(next, 10001), 10001 * 58 + 50 - 8);
 });
+
+test("groupTranscript does not promote a pre-tool preamble into Run summary", () => {
+  const withoutFinal = [
+    { kind: "user", id: "u1", turnId: "t1", text: "Fix button", context: [], media: [], at: 0 },
+    { kind: "message", id: "m1", turnId: "t1", text: "I'll inspect MobileHeader.tsx." },
+    { kind: "tool", id: "c1", turnId: "t1", title: "Read", toolKind: "read", status: "completed", locations: [], content: [], rawInput: undefined, rawOutput: undefined },
+    { kind: "result", id: "r1", turnId: "t1", result: { turnId: "t1", status: "done", code: 0, stopReason: "end_turn", recordId: null, message: null, stderr: "", argv: [] }, prompt: "Fix button", context: [], media: [], durationMs: 10 },
+  ];
+  const rowsNoFinal = groupTranscript(withoutFinal);
+  assert.equal(rowsNoFinal[1]?.kind, "run");
+  assert.equal(rowsNoFinal[1]?.hasSummary, false);
+  assert.equal(rowsNoFinal[1]?.detailCount, 2);
+
+  const withFinal = [
+    ...withoutFinal.slice(0, 3),
+    { kind: "message", id: "m2", turnId: "t1", text: "Updated both buttons." },
+    withoutFinal[3],
+  ];
+  const rowsWithFinal = groupTranscript(withFinal);
+  assert.equal(rowsWithFinal[1]?.kind, "run");
+  assert.equal(rowsWithFinal[1]?.hasSummary, true);
+  assert.equal(rowsWithFinal[1]?.summaryIndex, 3);
+  assert.equal(rowsWithFinal[1]?.detailCount, 2);
+});

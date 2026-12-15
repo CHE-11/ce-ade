@@ -17,7 +17,7 @@ use crate::mcp_stdio::{self, ServerMeta};
 const META: ServerMeta<'_> = ServerMeta {
     name: "ce-ade-browser",
     version: "1.0.0",
-    instructions: "Open and inspect http/https pages (including local dev servers like localhost:3000) as tabs inside the ce-ade editor. Use open_browser or navigate_browser to load a page, reload_browser after code edits, read_browser to inspect DOM controls and page text, console_browser to inspect console errors and failed network requests, eval_browser to run JS or inspect app state, wait_browser to wait for async UI updates, and click_browser / hover_browser / select_browser / type_browser / press_browser / scroll_browser / screenshot_browser to interact and verify visually.",
+    instructions: "Open and inspect http/https pages (including local dev servers like localhost:3000 or localhost:5173) as tabs inside the ce-ade editor. Use list_browsers to see already-open tabs, open_browser or navigate_browser to load a local URL, reload_browser after edits, read_browser to inspect DOM controls, headings, text, and recent errors, inspect_browser to inspect element styles/bounds/HTML, console_browser to inspect console logs and failed network requests, eval_browser to run JS or inspect app state, wait_browser to wait for async UI updates or loading spinners to disappear, and click_browser / hover_browser / select_browser / type_browser / press_browser / scroll_browser / screenshot_browser to interact and verify visually.",
 };
 
 struct Endpoint {
@@ -112,7 +112,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "read_browser",
-            "description": "Read the open editor browser tab: URL, title, readyState, viewport, consoleErrors count, visible text, and interactive controls with ref, role, tag, name, selector, rect, value, checked, and href.",
+            "description": "Read the open editor browser tab: URL, title, readyState, viewport, consoleErrors, failedRequests, recentErrors, headings, emptyRoot hint, visible text, and interactive controls with ref, role, tag, name, selector, rect, value, checked, expanded/selected/invalid, and href.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -121,6 +121,19 @@ pub fn tools() -> Value {
                     "maxText": { "type": "integer", "description": "Maximum text characters (200-24000, default 6000)." },
                     "maxElements": { "type": "integer", "description": "Maximum controls returned (1-300, default 150)." },
                     "includeHidden": { "type": "boolean", "description": "Include hidden controls (default false)." }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "inspect_browser",
+            "description": "Inspect one element in the editor browser by ref or CSS selector to get its rect, computed styles, overflow flags, key attributes, text, and outerHTML snippet.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "key": { "type": "string", "description": "Browser tab key." },
+                    "ref": { "type": "string", "description": "Control ref from read_browser, such as e3." },
+                    "selector": { "type": "string", "description": "CSS selector." }
                 },
                 "additionalProperties": false
             }
@@ -224,12 +237,13 @@ pub fn tools() -> Value {
         },
         {
             "name": "console_browser",
-            "description": "Read captured console logs (log, info, warn, error, debug) and fetch/XHR network requests for the page.",
+            "description": "Read captured console logs (log, info, warn, error, debug), resource load errors, and fetch/XHR network requests with summary counts.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "key": { "type": "string" },
                     "level": { "type": "string", "description": "Optional log level filter (error, warn, log, info, debug)." },
+                    "onlyErrors": { "type": "boolean", "description": "Only return warn/error logs and failed network requests (>=400 or status 0)." },
                     "includeNetwork": { "type": "boolean", "description": "Include captured fetch/XHR requests (default true)." },
                     "clear": { "type": "boolean", "description": "Clear buffers after reading." }
                 },
@@ -252,13 +266,15 @@ pub fn tools() -> Value {
         },
         {
             "name": "wait_browser",
-            "description": "Wait until a CSS selector becomes visible, text appears, URL matches, readyState completes, or wait a fixed duration ms.",
+            "description": "Wait until a CSS selector becomes visible/hidden, text appears/disappears, URL matches, readyState completes, or wait a fixed duration ms.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "key": { "type": "string" },
                     "selector": { "type": "string" },
+                    "selectorGone": { "type": "string", "description": "Wait until this selector is gone or hidden." },
                     "text": { "type": "string" },
+                    "textGone": { "type": "string", "description": "Wait until this text disappears from the page." },
                     "urlContains": { "type": "string" },
                     "readyState": { "type": "string", "description": "interactive or complete." },
                     "timeoutMs": { "type": "integer", "description": "Condition timeout in ms (200-15000, default 8000)." },
@@ -309,6 +325,7 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
             post(&endpoint, "/browser/close", &json!({ "key": key }))
         }
         "read_browser" => post(&endpoint, "/browser/read", args),
+        "inspect_browser" => post(&endpoint, "/browser/inspect", args),
         "click_browser" => post(&endpoint, "/browser/click", args),
         "hover_browser" => post(&endpoint, "/browser/hover", args),
         "select_browser" => post(&endpoint, "/browser/select", args),
@@ -504,6 +521,7 @@ mod tests {
                 "list_browsers",
                 "close_browser",
                 "read_browser",
+                "inspect_browser",
                 "click_browser",
                 "hover_browser",
                 "select_browser",
@@ -575,7 +593,7 @@ mod tests {
         assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
         let list: Value = serde_json::from_str(lines[1]).unwrap();
         assert_eq!(list["id"], 2);
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 18);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 19);
     }
 
     #[test]

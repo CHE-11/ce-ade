@@ -1,5 +1,5 @@
 import { useViewMetrics } from "../../lib/performance/resource-tracker";
-import { ArrowLeft, ArrowRight, Bug, Crosshair, ExternalLink, RotateCw, Send, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Bug, Crosshair, ExternalLink, Paperclip, RotateCw, Send, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { browserAddress, browserLabel, consumeBrowserLocation } from "../../lib/browser-address";
 import { browserLayout, browserNavigate, browserOpen, browserOpenExternal, browserPick, browserPickCancel, browserReload, browserDevtools, releaseBrowser, retainBrowser, type BrowserBounds, type BrowserElement } from "../../lib/browser-client";
@@ -185,6 +185,14 @@ export function BrowserTab({ tab, active }: Props) {
 
   if (!active) return null;
 
+  const reload = () => {
+    if (!tab.url) return;
+    setProblem(null);
+    void browserReload(label).catch((caught) => {
+      if (mounted.current) setProblem(messageOf(caught));
+    });
+  };
+
   const go = (value: string, record: boolean) => {
     const address = browserAddress(value);
     if (address === null) {
@@ -192,6 +200,11 @@ export function BrowserTab({ tab, active }: Props) {
       return;
     }
     setProblem(null);
+    setDraft(address);
+    if (address && address === tab.url) {
+      reload();
+      return;
+    }
     if (record && address) {
       fromHistory.current = false;
     }
@@ -234,18 +247,36 @@ export function BrowserTab({ tab, active }: Props) {
     void browserPickCancel(label);
   };
 
-  const sendPicked = () => {
-    if (!picked) return;
+  const attachToOpenAgent = (element: BrowserElement) => {
     const target = openAgentTarget();
     if (!target) {
       setProblem("Open an agent chat first.");
-      return;
+      return false;
     }
     useAgents.getState().select(target.agent, target.session);
     useEditor.getState().openAgent(target.agent, target.session);
-    useAgents.getState().addPageContext(picked);
-    setPicked(null);
+    useAgents.getState().addPageContext(element);
     setProblem(null);
+    return true;
+  };
+
+  const sendPicked = () => {
+    if (!picked) return;
+    if (attachToOpenAgent(picked)) setPicked(null);
+  };
+
+  const attachCurrentPage = () => {
+    if (!tab.url) return;
+    const labelName = tab.title.trim() || tab.url.replace(/^https?:\/\//, "");
+    attachToOpenAgent({
+      name: labelName,
+      role: "page",
+      selector: "body",
+      text: "",
+      html: "",
+      url: tab.url,
+      title: tab.title,
+    });
   };
 
   return (
@@ -286,7 +317,7 @@ export function BrowserTab({ tab, active }: Props) {
           title="Reload"
           aria-label="Reload"
           disabled={!tab.url}
-          onClick={() => void browserReload(label)}
+          onClick={reload}
           className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30"
         >
           <RotateCw id={`browser-reload-icon-${tab.key}`} size={14} />
@@ -322,6 +353,17 @@ export function BrowserTab({ tab, active }: Props) {
           className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30"
         >
           <Bug id={`browser-devtools-icon-${tab.key}`} size={14} />
+        </button>
+        <button
+          id={`browser-attach-${tab.key}`}
+          type="button"
+          title="Attach this page to the agent chat"
+          aria-label="Attach this page to the agent chat"
+          disabled={!tab.url}
+          onClick={attachCurrentPage}
+          className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30"
+        >
+          <Paperclip id={`browser-attach-icon-${tab.key}`} size={14} />
         </button>
         <button
           id={`browser-select-${tab.key}`}

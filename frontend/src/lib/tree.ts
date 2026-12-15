@@ -8,6 +8,9 @@ export function collectRepos(node: TreeNode): TreeNode[] {
 }
 
 export function normalizePath(value: string) {
+  if (typeof value !== "string") {
+    return "";
+  }
   return value.replaceAll("/", "\\").replace(/\\+$/g, "").toLowerCase();
 }
 

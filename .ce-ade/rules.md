@@ -14,17 +14,20 @@ If `Run Dev` is already running, leave it running.
 
 ## See the debug window
 
-The `ce-ade` MCP server is read-only. After the debug window is up:
+The `ce-ade` stdio MCP server is connected in this session and is read-only. After the debug window is up:
 
 - `app_status` — whether it is running, and how old the snapshot is
 - `workspace` — roots, selection, active repo, dialogs, activity
 - `ui_tree` — visible elements that have an id. Pass `idPrefix` to narrow the list
 - `console` — warnings, errors, and unhandled exceptions
 
-Do not open the Vite URL, use a browser, or run `vite preview` to check the UI. These tools do not click, type, commit, or push. If `app_status` says the app is not running, first check `Run Dev` with `task_status`; if it is starting, wait for the existing run to finish booting rather than starting a duplicate. If no run is active, start `Run Dev`, then keep checking `task_status` and `task_log` until the dev profile finished message appears. Do not infer readiness from an empty log or a null exit code.
+Do not open the Vite URL, use a browser, or run `vite preview` to check the UI. These tools do not click, type, commit, or push. If `app_status` reports `running: false` (or is not ready), first check `Run Dev` with `task_status`; if it is starting, wait for the existing run to finish booting rather than starting a duplicate. If no run is active, start `Run Dev` with `run_task`, keep checking `task_status` and `task_log` until the dev profile finished message appears, and then call `app_status`, `workspace`, `ui_tree`, and `console` in the same turn. Do not infer readiness from an empty log or a null exit code.
 
 An agent session keeps the MCP servers it started with. Close it and start another after `.ce-ade/mcp.json` changes.
 
 ## Verify changes
 
-After making changes, run the `Typescript Check` task (`pnpm ts:check`) to confirm the TypeScript checks pass. Run it at most once at a time: if a check is already running, wait for that run to finish instead of starting another.
+After making changes (when editing is permitted):
+
+1. Run the `TS Check` task (`pnpm ts:check`) to confirm TypeScript checks pass. Run it at most once at a time: if a check is already running, wait for that run to finish instead of starting another.
+2. For UI or desktop app changes, automatically verify them in `ce-ade (dev)` using the `ce-ade` MCP tools (`app_status`, `workspace`, `ui_tree`, `console`) in the same turn—start `Run Dev` yourself via `run_task` if it is not already running rather than skipping UI verification or asking the user to start it.

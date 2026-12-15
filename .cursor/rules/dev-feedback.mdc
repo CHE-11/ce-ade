@@ -12,4 +12,4 @@ When ce-ade is running from `pnpm tauri dev` (the **Run Dev** task), use the `ce
 - `ui_tree` — visible elements and their ids. Pass `idPrefix` to narrow the list
 - `console` — recent warnings and errors
 
-Do not open the Vite URL, use browser tools, or run `vite preview`. These tools are read-only. They do not click, commit, push, or change settings. If `app_status` says the app is not running, ask for the Run Dev task instead of guessing what the window shows.
+Do not open the Vite URL, use browser tools, or run `vite preview`. These tools are read-only. They do not click, commit, push, or change settings. If `app_status` says the app is not running and you have the `tasks` MCP tools, check `task_status` for `Run Dev`, start `Run Dev` with `run_task` if no run is active, wait until `task_log` confirms the dev profile finished, and then re-run `app_status`, `workspace`, `ui_tree`, and `console` in the same turn. Only ask the user to start `Run Dev` if no task-runner tools are available.

@@ -58,7 +58,7 @@ import { newId, projectKey, relativeTo, sameProject } from "../paths";
 import { alertAgentApproval, alertAgentQuestion, alertAgentTurn } from "../agent-alerts";
 import { activityKey, outcomeOf, type AgentActivity, type TurnRecord } from "../agent-activity";
 import { requestSummary } from "../agent-summary";
-import { editedPaths, mergeToolEdits, reviewPath } from "../agent-edits";
+import { editedPaths, mergeToolEdits, reviewPath, toolLocations } from "../agent-edits";
 import { statPath } from "../workbench-client";
 import type { FsChanged } from "../../../../types/workbench";
 import { useChatStats } from "./chat-stats";
@@ -296,8 +296,10 @@ function applyUpdate(items: TranscriptItem[], turnId: string, event: AgentEvent,
       title: tool.title ?? previous?.title ?? "Tool call",
       toolKind: tool.kind ?? previous?.toolKind ?? "other",
       status: tool.status ?? previous?.status ?? "pending",
-      locations: tool.locations ?? previous?.locations ?? [],
-      content: tool.content ?? previous?.content ?? [],
+      locations: tool.locations !== undefined ? toolLocations(tool.locations) : previous?.locations ?? [],
+      content: tool.content !== undefined
+        ? (Array.isArray(tool.content) ? tool.content.filter((entry): entry is AcpToolContent => Boolean(entry && typeof entry === "object")) : [])
+        : previous?.content ?? [],
       rawInput: tool.rawInput ?? previous?.rawInput,
       rawOutput: tool.rawOutput ?? previous?.rawOutput,
     };
@@ -392,6 +394,10 @@ export function composePrompt(text: string, context: AgentContext[], directive =
       : `${context
           .map((item) => {
             if (item.page) {
+              if (item.page.selector === "body" && !item.text?.trim()) {
+                const title = item.page.title.trim();
+                return `Internal browser page: ${item.page.url}${title ? ` ("${title}")` : ""} — inspect with read_browser, console_browser, inspect_browser, or screenshot_browser.`;
+              }
               const label = item.page.name || item.page.selector;
               return `Browser element on ${item.page.url}\n${item.page.selector}\n\`\`\`${item.language || "html"}\n${item.text ?? label}\n\`\`\``;
             }
@@ -756,6 +762,7 @@ export const useAgents = create<AgentStore>((set, get) => {
         thinking: turnThinking,
         timeoutSecs: settings.timeoutSecs,
         attachments: keptMedia,
+        workMode: modeForTurn.id,
       });
       finish(project, agentName, sessionName, key, result, { ...next, workMode: modeForTurn.id, context: kept, media: keptMedia }, startedAt);
     })().catch((caught) => {
@@ -1151,8 +1158,14 @@ export const useAgents = create<AgentStore>((set, get) => {
       const next = title.trim();
       await renameAgentSession(project, agent, name, recordId, next);
       const current = get().project;
+      const stamp = `${projectKey(project)}\0${Date.now()}`;
       if (current && sameProject(current, project) && get().active.agent === agent) {
-        set({ sessions: get().sessions.map((item) => (item.name === name ? { ...item, title: next || null } : item)) });
+        set({
+          sessions: get().sessions.map((item) => (item.name === name ? { ...item, title: next || null } : item)),
+          summaryStamp: stamp,
+        });
+      } else {
+        set({ summaryStamp: stamp });
       }
     },
     clearRewind: (key) => {
@@ -1372,7 +1385,7 @@ export const useAgents = create<AgentStore>((set, get) => {
       const draft = attachmentsFor(key);
       const name = page.name.trim() || page.role || page.selector;
       const body = [page.html.trim(), page.text.trim()].filter(Boolean).join("\n");
-      const text = body || name;
+      const text = page.selector === "body" && !body ? "" : (body || name);
       const duplicate = draft.context.some((item) => item.page?.url === page.url && item.page?.selector === page.selector && item.text === text);
       if (duplicate) return;
       patchAttachments(key, {

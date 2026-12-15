@@ -590,7 +590,7 @@ const TASKS_END: &str = "\n<!-- end of ce-ade-tasks -->\n\n";
 pub fn wrap_task_guidance(project: &str, prompt: &str) -> String {
     let guidance = agent_task_guidance(project);
     let questions = "When requirements, scope, or design choices are genuinely ambiguous or you need alignment with the user before proceeding, call the `ask_question` tool (`ce-ade-questions`) and wait for the user's response instead of guessing. Inspect relevant files first so questions are grounded in the codebase. Put any recommended choice first prefixed with `(Recommended)`, keep choices unnumbered, and omit an `Other` option (the UI adds both).";
-    let completion = "Before finishing, check that you have addressed each part of the request within the selected mode. If useful authorized work remains, continue it now. Progress updates and tool calls alone do not finish the turn. Give a visible final answer in the requested format. For changes, report what changed, which checks actually ran and their results. If blocked, identify the specific obstacle and what remains incomplete. Only claim results supported by evidence.";
+    let completion = "Before finishing, check that you have addressed each part of the request within the selected mode. If useful authorized work remains, continue it now. Progress updates, preambles stating what you will inspect or update, and tool calls alone do not finish the turn—invoke tools instead of stopping after an announcement. Give a visible final answer in the requested format. For changes, report what changed, which checks actually ran and their results. If blocked, identify the specific obstacle and what remains incomplete. Only claim results supported by evidence.";
     format!("{TASKS_LEAD}{guidance}\n\n{questions}\n\n{completion}{TASKS_END}{prompt}")
 }
 
@@ -606,6 +606,7 @@ pub fn unwrap_task_guidance(text: &str) -> &str {
 
 fn agent_task_guidance(project: &str) -> String {
     let mut text = String::new();
+    let mut has_native_dev_app = false;
     if let Ok(files) = load(project) {
         if !files.tasks.is_empty() {
             text.push_str(
@@ -639,26 +640,56 @@ fn agent_task_guidance(project: &str) -> String {
                 .filter(|server| server.enabled && looks_like_dev_mcp(server))
                 .collect();
             if !local.is_empty() {
-                text.push_str("Project MCP servers that need the running app:\n");
-                for server in local {
+                has_native_dev_app = true;
+                text.push_str("Project MCP servers that inspect the running app:\n");
+                let mut has_loopback = false;
+                for server in &local {
+                    let is_loopback = server.transport == "http" || server.transport == "sse";
+                    if is_loopback {
+                        has_loopback = true;
+                    }
                     text.push_str("- ");
                     text.push_str(&server.name);
                     if !server.url.is_empty() {
                         text.push_str(" at ");
                         text.push_str(&server.url);
+                    } else if server.transport == "stdio" {
+                        text.push_str(" (stdio MCP, connected in this session)");
                     }
                     if let Some(task) = task_for_dev_server(&files.tasks, &server.name) {
-                        text.push_str(". Start it with run_task \"");
-                        text.push_str(&task);
-                        text.push_str("\" when those tools are missing, then wait until the server answers.");
+                        if is_loopback {
+                            text.push_str(". Start it with run_task \"");
+                            text.push_str(&task);
+                            text.push_str("\" when those tools are missing, then wait until the server answers.");
+                        } else {
+                            text.push_str(". You have access to start \"");
+                            text.push_str(&task);
+                            text.push_str("\" and review UI/app changes through this MCP automatically: after editing UI or app code (when editing is allowed), call its status tool; if the app is not running, check task_status for \"");
+                            text.push_str(&task);
+                            text.push_str("\", start it with run_task \"");
+                            text.push_str(&task);
+                            text.push_str("\" if no run is active, wait with task_status and task_log until ready, and then call the ");
+                            text.push_str(&server.name);
+                            text.push_str(" MCP tools in this same turn without asking the user.");
+                        }
                     }
                     text.push('\n');
                 }
-                text.push_str("ce-ade starts the matching task and waits for a loopback MCP before the turn when it can. If the tools are still missing, run that task, wait with task_log or task_status, and use the MCP tools on the next message.\n");
+                if has_loopback {
+                    text.push_str("ce-ade starts the matching task and waits for a loopback MCP before the turn when it can. If loopback HTTP/SSE tools are still missing, run that task, wait with task_log or task_status, and use the MCP tools on the next message.\n");
+                }
             } else if let Some(task) = task_for_dev_server(&files.tasks, "") {
-                text.push_str("To open the app under development, run_task \"");
-                text.push_str(&task);
-                text.push_str("\" and leave it running. A Tauri dev task starts the native window. Do not open the Vite URL in a browser.\n");
+                let is_tauri = files
+                    .tasks
+                    .iter()
+                    .find(|item| item.name == task)
+                    .is_some_and(|item| item.command.to_ascii_lowercase().contains("tauri"));
+                if is_tauri {
+                    has_native_dev_app = true;
+                    text.push_str("To open the app under development, run_task \"");
+                    text.push_str(&task);
+                    text.push_str("\" and leave it running. A Tauri dev task starts the native window. Do not open the Vite URL in a browser.\n");
+                }
             }
         }
     }
@@ -703,7 +734,7 @@ fn agent_task_guidance(project: &str) -> String {
         .collect();
     if !active_runs.is_empty() {
         text.push_str("Running tasks/servers (reuse instead of starting duplicates):\n");
-        for run in active_runs {
+        for run in &active_runs {
             text.push_str(&format!("- {} (state={}", run.name, run.state));
             if !run.urls.is_empty() {
                 text.push_str(", urls=");
@@ -711,6 +742,30 @@ fn agent_task_guidance(project: &str) -> String {
             }
             text.push_str(")\n");
         }
+    }
+
+    let browser_tabs = crate::browser::open_tab_snapshots();
+    if !browser_tabs.is_empty() {
+        text.push_str("Open internal browser tabs in ce-ade:\n");
+        for tab in &browser_tabs {
+            text.push_str(&format!("- [{}] {}", tab.key, tab.url));
+            if !tab.title.is_empty() {
+                text.push_str(&format!(" \"{}\"", tab.title));
+            }
+            if tab.active {
+                text.push_str(" (active)");
+            }
+            text.push('\n');
+        }
+    }
+
+    if !has_native_dev_app {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(
+            "Internal editor browser (ce-ade-browser MCP): You have access to open and inspect local web applications directly inside ce-ade's built-in browser (`list_browsers`, `open_browser`, `navigate_browser`, `reload_browser`, `read_browser`, `inspect_browser`, `console_browser`, `click_browser`, `type_browser`, `select_browser`, `hover_browser`, `press_browser`, `scroll_browser`, `wait_browser`, `eval_browser`, `screenshot_browser`, `close_browser`). When building or reviewing a web app (when editing is permitted), reuse an already-running dev server URL or open browser tab (or start the dev server task via `tasks` MCP / command and wait until its localhost URL is ready), open or reload it in `ce-ade-browser`, wait for rendering (`wait_browser`), inspect controls/errors (`read_browser`, `console_browser` with `onlyErrors: true`), test the changed UI flow, and visually verify with `screenshot_browser`.\n",
+        );
     }
 
     text
@@ -1236,6 +1291,54 @@ mod tests {
         );
         assert_eq!(super::unwrap_task_guidance(&wrapped), "hello");
         assert_eq!(super::unwrap_task_guidance("hello"), "hello");
+    }
+
+    #[test]
+    fn stdio_dev_mcp_guidance_explains_same_turn_dev_start_and_review() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("ce-ade-guidance-{nanos}"));
+        std::fs::create_dir_all(root.join(".ce-ade")).unwrap();
+        std::fs::write(
+            root.join(".ce-ade").join("tasks.yml"),
+            "\"Run Dev\":\n  command: pnpm tauri dev\n  isBackground: true\n  mcpServer: ce-ade\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join(".ce-ade").join("mcp.json"),
+            r#"{"mcpServers":{"ce-ade":{"command":"node","args":["mcp/dev-server.mjs"]}}}"#,
+        )
+        .unwrap();
+        let guided = super::wrap_task_guidance(root.to_str().unwrap(), "verify ui");
+        assert!(guided.contains("stdio MCP, connected in this session"), "{guided}");
+        assert!(guided.contains("run_task \"Run Dev\""), "{guided}");
+        assert!(guided.contains("in this same turn without asking the user"), "{guided}");
+        assert!(!guided.contains("use the MCP tools on the next message"), "{guided}");
+        assert_eq!(super::unwrap_task_guidance(&guided), "verify ui");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn web_projects_get_internal_browser_guidance() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("ce-ade-web-guidance-{nanos}"));
+        std::fs::create_dir_all(root.join(".ce-ade")).unwrap();
+        std::fs::write(
+            root.join(".ce-ade").join("tasks.yml"),
+            "\"Dev\":\n  command: pnpm dev\n  isBackground: true\n",
+        )
+        .unwrap();
+        let guided = super::wrap_task_guidance(root.to_str().unwrap(), "check the app");
+        assert!(guided.contains("ce-ade-browser MCP"), "{guided}");
+        assert!(guided.contains("open_browser"), "{guided}");
+        assert!(guided.contains("inspect_browser"), "{guided}");
+        assert!(!guided.contains("Do not open the Vite URL in a browser"), "{guided}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

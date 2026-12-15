@@ -1,43 +1,66 @@
+// Read-only stdio MCP server for the running ce-ade debug window.
+// Uses only Node.js built-ins so it works even in worktrees without mcp/node_modules.
+
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { z } from "zod";
 
-const NOT_RUNNING = "ce-ade is not running. Start it with the Run Dev task (pnpm tauri dev).";
-const NOT_PUBLISHED = "The window has not published a snapshot yet.";
+const NOT_RUNNING =
+  'ce-ade debug window is not running. Check task_status for "Run Dev", start it with run_task("Run Dev") if no run is active, wait via task_status/task_log until the dev profile finishes, then retry in this turn.';
+const NOT_PUBLISHED = "The window has not published a snapshot yet. Wait a moment and call app_status again.";
 const portFile = join(dirname(fileURLToPath(import.meta.url)), "..", "src-tauri", "target", "ce-ade-dev.json");
 
-const server = new McpServer({
-  name: "ce-ade",
-  version: "1.0.0",
-});
+const INSTRUCTIONS = `Read-only dev feedback for the ce-ade debug window ("ce-ade (dev)").
+Use app_status, workspace, ui_tree, and console to verify UI and app changes.
+If app_status reports running: false, you can start the debug window yourself using the tasks MCP: call task_status for "Run Dev", call run_task("Run Dev") if no run is active, wait with task_status (waitSeconds: 20) and task_log until "Finished ... dev ... profile" appears, and then call app_status, workspace, ui_tree, and console in the same turn.`;
 
-server.registerTool(
-  "app_status",
+const tools = [
   {
+    name: "app_status",
     title: "App status",
     description:
-      "Whether the ce-ade debug window is running, its process id, and how old the latest snapshot is. If it is not running, start the Run Dev task (pnpm tauri dev).",
+      "Reports whether the ce-ade debug window is running, its process id, and how old the latest snapshot is. If running is false and tasks MCP tools are available, start the Run Dev task and wait for readiness.",
+    inputSchema: { type: "object", properties: {} },
   },
-  async () => {
-    const loaded = await loadFeedback();
-    if (!loaded.ok) {
-      return fail(loaded.message);
-    }
-    return ok(statusOf(loaded));
-  },
-);
-
-server.registerTool(
-  "workspace",
   {
+    name: "workspace",
     title: "Workspace",
     description:
       "Roots, selection, active repository, dialogs, changed file names, and the recent activity log from the running ce-ade window.",
+    inputSchema: { type: "object", properties: {} },
   },
-  async () => {
+  {
+    name: "ui_tree",
+    title: "UI tree",
+    description:
+      "Visible elements in the ce-ade window that have an id, with tag, role, trimmed text, and disabled state.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        idPrefix: {
+          type: "string",
+          description: "Only include elements whose id starts with this string.",
+        },
+      },
+    },
+  },
+  {
+    name: "console",
+    title: "Console",
+    description: "Recent console warnings, console errors, and unhandled exceptions from the ce-ade window.",
+    inputSchema: { type: "object", properties: {} },
+  },
+];
+
+async function runTool(name, args) {
+  if (name === "app_status") {
+    const loaded = await loadFeedback();
+    if (!loaded.ok) {
+      return ok({ running: false, ready: false, message: loaded.message });
+    }
+    return ok(statusOf(loaded));
+  }
+  if (name === "workspace") {
     const loaded = await loadFeedback();
     if (!loaded.ok) {
       return fail(loaded.message);
@@ -46,48 +69,26 @@ server.registerTool(
       return fail(NOT_PUBLISHED);
     }
     return ok(loaded.body.workspace);
-  },
-);
-
-server.registerTool(
-  "ui_tree",
-  {
-    title: "UI tree",
-    description:
-      "Visible elements in the ce-ade window that have an id, with tag, role, trimmed text, and disabled state.",
-    inputSchema: {
-      idPrefix: z
-        .string()
-        .optional()
-        .describe("Only include elements whose id starts with this string."),
-    },
-  },
-  async ({ idPrefix }) => {
+  }
+  if (name === "ui_tree") {
     const loaded = await loadFeedback();
     if (!loaded.ok) {
       return fail(loaded.message);
     }
     const ui = Array.isArray(loaded.body.ui) ? loaded.body.ui : [];
-    const prefix = idPrefix ?? "";
+    const prefix = typeof args?.idPrefix === "string" ? args.idPrefix : "";
     const nodes = prefix ? ui.filter((node) => typeof node?.id === "string" && node.id.startsWith(prefix)) : ui;
     return ok({ count: nodes.length, nodes });
-  },
-);
-
-server.registerTool(
-  "console",
-  {
-    title: "Console",
-    description: "Recent console warnings, console errors, and unhandled exceptions from the ce-ade window.",
-  },
-  async () => {
+  }
+  if (name === "console") {
     const loaded = await loadFeedback();
     if (!loaded.ok) {
       return fail(loaded.message);
     }
     return ok(Array.isArray(loaded.body.console) ? loaded.body.console : []);
-  },
-);
+  }
+  return fail(`Unknown tool ${name}.`);
+}
 
 async function loadFeedback() {
   const endpoint = await readEndpoint();
@@ -178,5 +179,115 @@ function fail(message) {
   };
 }
 
-const transport = new StdioServerTransport();
-await server.connect(transport);
+function resultFor(id, payload) {
+  return { jsonrpc: "2.0", id, ...payload };
+}
+
+async function handle(message) {
+  const { id, method, params } = message;
+  if (method === "notifications/initialized" || method?.startsWith("notifications/")) {
+    return null;
+  }
+  if (method === "initialize") {
+    return resultFor(id, {
+      result: {
+        protocolVersion: params?.protocolVersion ?? "2024-11-05",
+        capabilities: { tools: {} },
+        serverInfo: { name: "ce-ade", version: "1.0.0" },
+        instructions: INSTRUCTIONS,
+      },
+    });
+  }
+  if (method === "tools/list") {
+    return resultFor(id, { result: { tools } });
+  }
+  if (method === "tools/call") {
+    return resultFor(id, { result: await runTool(params?.name, params?.arguments ?? {}) });
+  }
+  if (method === "ping") {
+    return resultFor(id, { result: {} });
+  }
+  if (id !== undefined) {
+    return resultFor(id, { error: { code: -32601, message: `Method not found: ${method}` } });
+  }
+  return null;
+}
+
+function write(message, framing) {
+  const body = JSON.stringify(message);
+  if (framing === "headers") {
+    const bytes = Buffer.byteLength(body);
+    process.stdout.write(`Content-Length: ${bytes}\r\n\r\n${body}`);
+    return;
+  }
+  process.stdout.write(`${body}\n`);
+}
+
+function contentLength(header) {
+  const match = /content-length\s*:\s*(\d+)/i.exec(header);
+  return match ? Number(match[1]) : null;
+}
+
+function takeFrame(buffer) {
+  let offset = 0;
+  while (offset < buffer.length) {
+    const newline = buffer.indexOf(0x0a, offset);
+    if (newline === -1) return null;
+    const line = buffer.subarray(offset, newline).toString("utf8").replace(/\r$/, "");
+    const trimmed = line.trim();
+    if (!trimmed) {
+      offset = newline + 1;
+      continue;
+    }
+    if (/^content-length\s*:/i.test(trimmed)) {
+      return takeHeaders(buffer, offset);
+    }
+    try {
+      return { message: JSON.parse(trimmed), framing: "lines", rest: buffer.subarray(newline + 1) };
+    } catch {
+      offset = newline + 1;
+    }
+  }
+  return { message: null, framing: "lines", rest: Buffer.alloc(0) };
+}
+
+function takeHeaders(buffer, offset) {
+  const crlf = buffer.indexOf("\r\n\r\n", offset);
+  const lf = buffer.indexOf("\n\n", offset);
+  if (crlf === -1 && lf === -1) return null;
+  const sep = crlf === -1 || (lf !== -1 && lf < crlf) ? lf : crlf;
+  const sepLength = sep === lf && lf !== -1 && (crlf === -1 || lf < crlf) ? 2 : 4;
+  const header = buffer.subarray(offset, sep).toString("utf8");
+  const length = contentLength(header);
+  if (length == null) return { message: null, framing: "headers", rest: buffer.subarray(sep + sepLength) };
+  const start = sep + sepLength;
+  if (buffer.length < start + length) return null;
+  const raw = buffer.subarray(start, start + length).toString("utf8");
+  try {
+    return { message: JSON.parse(raw), framing: "headers", rest: buffer.subarray(start + length) };
+  } catch {
+    return { message: null, framing: "headers", rest: buffer.subarray(start + length) };
+  }
+}
+
+let buffer = Buffer.alloc(0);
+let queue = Promise.resolve();
+process.stdin.on("data", (chunk) => {
+  buffer = Buffer.concat([buffer, chunk]);
+  for (;;) {
+    const frame = takeFrame(buffer);
+    if (!frame) return;
+    buffer = frame.rest;
+    if (!frame.message) {
+      if (buffer.length === 0) return;
+      continue;
+    }
+    const message = frame.message;
+    const framing = frame.framing;
+    queue = queue.then(() =>
+      handle(message).then((response) => {
+        if (response) write(response, framing);
+      }),
+    );
+  }
+});

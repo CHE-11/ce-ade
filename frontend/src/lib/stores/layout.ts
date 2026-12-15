@@ -22,6 +22,7 @@ export type LayoutState = {
   right: SideState;
   projectsExplorerProjectId: string | null;
   projectsExplorerWidth: number;
+  projectsExplorerSync: boolean;
   bottomOpen: boolean;
   /** Header stays visible; the body is hidden and the panel shrinks to the tab bar. */
   bottomCollapsed: boolean;
@@ -67,6 +68,7 @@ const DEFAULTS: LayoutState = {
   right: { open: false, width: LAYOUT_LIMITS.right.initial, active: "skills", order: [...RIGHT_DEFAULT], topCount: RIGHT_DEFAULT.length },
   projectsExplorerProjectId: null,
   projectsExplorerWidth: LAYOUT_LIMITS.side.initial,
+  projectsExplorerSync: false,
   bottomOpen: false,
   bottomCollapsed: false,
   bottomHeight: LAYOUT_LIMITS.bottom.initial,
@@ -173,6 +175,7 @@ type RawLayout = {
   right?: RawSide;
   projectsExplorerProjectId?: unknown;
   projectsExplorerWidth?: unknown;
+  projectsExplorerSync?: unknown;
   sideView?: unknown;
   sideOpen?: unknown;
   sideWidth?: unknown;
@@ -215,6 +218,7 @@ export function savedLayout(): LayoutState {
     ),
     projectsExplorerProjectId: typeof raw.projectsExplorerProjectId === "string" && raw.projectsExplorerProjectId.trim() ? raw.projectsExplorerProjectId : null,
     projectsExplorerWidth: clamp(raw.projectsExplorerWidth, LAYOUT_LIMITS.side),
+    projectsExplorerSync: typeof raw.projectsExplorerSync === "boolean" ? raw.projectsExplorerSync : DEFAULTS.projectsExplorerSync,
     bottomOpen: typeof raw.bottomOpen === "boolean" ? raw.bottomOpen : DEFAULTS.bottomOpen,
     bottomCollapsed: typeof raw.bottomCollapsed === "boolean" ? raw.bottomCollapsed : DEFAULTS.bottomCollapsed,
     bottomHeight: clamp(raw.bottomHeight, LAYOUT_LIMITS.bottom),
@@ -244,6 +248,8 @@ type LayoutStore = LayoutState & {
   toggleProjectsExplorer: (projectId: string) => void;
   closeProjectsExplorer: () => void;
   setProjectsExplorerWidth: (width: number) => void;
+  syncProjectsExplorer: (projectId: string) => void;
+  toggleProjectsExplorerSync: (activeProjectId: string | null) => void;
   /** Opens a tool, or closes it when it is already showing. A side shows one tool at a time. */
   toggleTool: (tool: ToolId) => void;
   showTool: (tool: ToolId) => void;
@@ -262,6 +268,7 @@ function save(state: LayoutState) {
     right: state.right,
     projectsExplorerProjectId: state.projectsExplorerProjectId,
     projectsExplorerWidth: state.projectsExplorerWidth,
+    projectsExplorerSync: state.projectsExplorerSync,
     bottomOpen: state.bottomOpen,
     bottomCollapsed: state.bottomCollapsed,
     bottomHeight: state.bottomHeight,
@@ -306,13 +313,27 @@ export const useLayout = create<LayoutStore>((set, get) => {
     },
     toggleProjectsExplorer: (projectId) => {
       const next = get().projectsExplorerProjectId === projectId ? null : projectId;
-      update({ projectsExplorerProjectId: next });
+      update({ projectsExplorerProjectId: next, projectsExplorerSync: false });
     },
     closeProjectsExplorer: () => {
       if (get().projectsExplorerProjectId !== null) update({ projectsExplorerProjectId: null });
     },
     setProjectsExplorerWidth: (width) => {
       update({ projectsExplorerWidth: clamp(width, LAYOUT_LIMITS.side) });
+    },
+    syncProjectsExplorer: (projectId) => {
+      const state = get();
+      if (!state.projectsExplorerSync || state.projectsExplorerProjectId === null) return;
+      if (state.projectsExplorerProjectId === projectId) return;
+      update({ projectsExplorerProjectId: projectId });
+    },
+    toggleProjectsExplorerSync: (activeProjectId) => {
+      const next = !get().projectsExplorerSync;
+      if (next && activeProjectId) {
+        update({ projectsExplorerSync: true, projectsExplorerProjectId: activeProjectId });
+        return;
+      }
+      update({ projectsExplorerSync: next });
     },
     toggleTool: (tool) => {
       const state = get();

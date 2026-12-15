@@ -48,6 +48,10 @@ export function groupTranscript(items: readonly TranscriptItem[], start = 0, end
     while (summaryIndex > index) {
       const candidate = items[summaryIndex];
       if (candidate.kind === "message" && candidate.text.trim()) break;
+      if (candidate.kind === "tool" || candidate.kind === "plan" || candidate.kind === "permission") {
+        summaryIndex = index;
+        break;
+      }
       summaryIndex -= 1;
     }
     const hasSummary = summaryIndex > index && items[summaryIndex]?.kind === "message";

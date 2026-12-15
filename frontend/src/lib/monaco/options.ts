@@ -11,6 +11,9 @@ const DEFAULT_LINE_HEIGHT = 1.6;
 export function editorOptions(settings: EditorSettings, zoom = readZoom()): editor.IEditorOptions & editor.IGlobalEditorOptions {
   const custom = settings.fontFamily.trim();
   const fontSize = scaleByZoom(settings.fontSize, zoom);
+  const suggestBase = Math.max(10, Math.min(12, Math.round(settings.fontSize * 0.85)));
+  const suggestFontSize = scaleByZoom(suggestBase, zoom);
+  const suggestLineHeight = scaleByZoom(Math.round(suggestBase * 1.65), zoom);
   // Values under 8 are multiples of the font size, so they already follow the scaled font.
   const lineHeight = settings.lineHeight >= 8 ? scaleByZoom(settings.lineHeight, zoom) : settings.lineHeight > 0 ? settings.lineHeight : DEFAULT_LINE_HEIGHT;
   return {
@@ -18,6 +21,8 @@ export function editorOptions(settings: EditorSettings, zoom = readZoom()): edit
     // The variable font reads thin on dark backgrounds at 400.
     fontWeight: custom ? "normal" : "450",
     fontSize,
+    suggestFontSize,
+    suggestLineHeight,
     lineHeight,
     letterSpacing: custom ? 0 : scaleByZoom(0.2, zoom),
     padding: { top: scaleByZoom(14, zoom), bottom: scaleByZoom(14, zoom) },

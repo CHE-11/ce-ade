@@ -22,10 +22,10 @@ function clip(text: string) {
   return `${sentence.slice(0, LIMIT - 1).trimEnd()}…`;
 }
 
-/** Name shown for a chat. The latest request summary leads, so a narrow row keeps it visible. */
+/** Name shown for a chat. A custom title leads, so a narrow row keeps it visible. */
 export function chatLabel(session: { title?: string | null; requestSummary?: string | null; name?: string | null }) {
   const title = session.title?.trim() ?? "";
   const summary = session.requestSummary?.trim() ?? "";
-  if (summary && title && summary !== title) return `${summary} · ${title}`;
-  return summary || title || session.name?.trim() || "Chat";
+  if (title && summary && title !== summary) return `${title} · ${summary}`;
+  return title || summary || session.name?.trim() || "Chat";
 }

@@ -899,24 +899,42 @@ body.resizing-rows .monaco-editor {
 }
 
 /* Editor pop-ups: rounded, lifted off the text, and in the app's UI font where they show prose. */
-/* Monaco can mount menus outside the themed editor, above its text layers. */
+/* Monaco can mount menus outside the themed editor (and inside a .shadow-root-host Shadow DOM),
+   so custom properties must also sit on .shadow-root-host to inherit across the shadow boundary. */
+.shadow-root-host,
 .context-view.monaco-menu-container,
 .context-view:has(.action-widget) {
   z-index: 10000 !important;
   --vscode-menu-background: var(--app-zinc-900);
   --vscode-menu-foreground: var(--app-zinc-100);
+  --vscode-menu-border: var(--app-zinc-700);
   --vscode-menu-selectionBackground: var(--app-zinc-700);
   --vscode-menu-selectionForeground: var(--app-zinc-50);
   --vscode-menu-selectionBorder: color-mix(in srgb, var(--app-sky-400) 45%, transparent);
   --vscode-menu-separatorBackground: var(--app-zinc-700);
   --vscode-editorWidget-background: var(--app-zinc-900);
+  --vscode-editorWidget-border: var(--app-zinc-700);
   --vscode-editorHoverWidget-border: var(--app-zinc-700);
   --vscode-list-hoverBackground: var(--app-zinc-800);
   --vscode-list-hoverForeground: var(--app-zinc-100);
   --vscode-descriptionForeground: var(--app-zinc-500);
+  --vscode-disabledForeground: var(--app-zinc-500);
   --vscode-textLink-foreground: var(--app-sky-400);
   --vscode-textLink-activeForeground: var(--app-sky-400);
   --vscode-foreground: var(--app-zinc-100);
+  --vscode-widget-shadow: rgb(0 0 0 / 0.45);
+  --vscode-shadow-lg:
+    0 10px 30px -8px rgb(0 0 0 / 0.45),
+    0 2px 6px -2px rgb(0 0 0 / 0.3);
+  --vscode-cornerRadius-large: 8px;
+  --vscode-cornerRadius-medium: 4px;
+  --vscode-strokeThickness: 1px;
+  --vscode-scrollbar-shadow: transparent;
+  --vscode-scrollbarSlider-background: color-mix(in srgb, var(--app-zinc-500) 25%, transparent);
+  --vscode-scrollbarSlider-hoverBackground: color-mix(in srgb, var(--app-zinc-500) 40%, transparent);
+  --vscode-scrollbarSlider-activeBackground: color-mix(in srgb, var(--app-zinc-500) 55%, transparent);
+  --vscode-fontSize-label2: 11px;
+  --vscode-fontWeight-regular: 400;
   color: var(--app-zinc-100);
 }
 
@@ -960,21 +978,42 @@ body.resizing-rows .monaco-editor {
   border-radius: 4px;
 }
 
+.monaco-editor .monaco-hover .monaco-hover-content,
+.monaco-editor .monaco-hover .marker.hover-contents,
+.monaco-editor .monaco-hover .marker-message span,
+.monaco-editor .monaco-hover .hover-contents .code,
+.monaco-editor .parameter-hints-widget {
+  font-size: 0.95rem !important;
+  line-height: 1.45 !important;
+}
+
+.monaco-editor .find-widget,
+.monaco-editor .rename-box,
+.monaco-editor .peekview-widget,
+.context-view .action-widget {
+  font-size: 0.95rem;
+}
+
 .monaco-editor .monaco-hover .hover-contents:not(.code-hover-contents),
 .monaco-editor .monaco-hover .markdown-hover p,
 .monaco-editor .parameter-hints-widget .docs {
   font-family: "Segoe UI", ui-sans-serif, system-ui, sans-serif;
-  line-height: 1.5;
+  line-height: 1.45;
 }
 
 .monaco-editor .monaco-hover code,
 .monaco-editor .parameter-hints-widget code {
   font-family: "JetBrains Mono Variable", "Cascadia Code", Consolas, monospace;
-  font-size: 0.95em;
+  font-size: 0.92em;
 }
 
 .monaco-editor .monaco-hover .hover-row:not(:first-child):not(.status-bar) {
   border-top: 1px solid var(--app-zinc-800);
+}
+
+.monaco-editor .monaco-hover .hover-row.status-bar {
+  font-size: 0.9rem;
+  line-height: 1.35;
 }
 
 .monaco-editor .monaco-hover .hover-row.status-bar .actions {
@@ -983,6 +1022,10 @@ body.resizing-rows .monaco-editor {
   gap: 6px;
   flex-wrap: wrap;
   align-items: center;
+}
+
+.monaco-editor .monaco-hover .hover-row.status-bar.ce-status-bar-only .actions {
+  border-top: none;
 }
 
 .monaco-editor .monaco-hover .hover-row.status-bar .actions .action-container {

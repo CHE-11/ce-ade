@@ -1,6 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { browserAddress, browserLabel, BROWSER_TAB_LIMIT, markBrowserLocation } from "./browser-address";
-import { browserReload, browserReply } from "./browser-client";
+import { browserReload, browserReply, browserSyncTabs, type BrowserTabSnapshot } from "./browser-client";
 import { activeTabOf, tabTitle, useEditor, type BrowserEditorTab } from "./stores/editor";
 
 type BrowserRequest = {
@@ -27,8 +27,50 @@ function focusedBrowser() {
   return inGroup ?? browserTabs()[0] ?? null;
 }
 
-function describe(tab: BrowserEditorTab, activeId: string | null) {
+/** Keeps an active agent chat visible when another editor pane is available for the browser. */
+function preferredBrowserGroup(): string | undefined {
+  const state = useEditor.getState();
+  if (state.groups.length <= 1) return undefined;
+  const active = activeTabOf(state);
+  if (active?.kind !== "agent") return undefined;
+  const withBrowser = state.groups.find(
+    (group) =>
+      group.id !== state.activeGroup &&
+      group.tabs.some((id) => state.tabs[id]?.kind === "browser"),
+  );
+  if (withBrowser) return withBrowser.id;
+  const other = state.groups.find((group) => group.id !== state.activeGroup);
+  return other?.id;
+}
+
+/** Focuses an open browser tab showing `url`, or opens one (preferring a non-agent pane when split). */
+export function focusOrOpenBrowser(url: string): string {
+  const address = browserAddress(url);
+  if (address === null) return "";
+  const state = useEditor.getState();
+  const normalized = address.replace(/\/+$/, "");
+  const existing = browserTabs().find(
+    (tab) => tab.url === address || tab.url.replace(/\/+$/, "") === normalized,
+  );
+  if (existing) {
+    const group = state.groups.find((item) => item.tabs.includes(existing.id));
+    state.activate(existing.id, group?.id);
+    return existing.id;
+  }
+  const group = preferredBrowserGroup();
+  return state.openBrowser(address, group ? { group } : undefined);
+}
+
+function describe(tab: BrowserEditorTab, activeId: string | null): BrowserTabSnapshot {
   return { key: tab.key, url: tab.url, title: tabTitle(tab), active: tab.id === activeId };
+}
+
+function currentTabSnapshots(): BrowserTabSnapshot[] {
+  const editor = useEditor.getState();
+  const active = activeTabOf(editor);
+  return Object.values(editor.tabs)
+    .filter((tab): tab is BrowserEditorTab => tab.kind === "browser")
+    .map((tab) => describe(tab, active?.id ?? null));
 }
 
 async function runRequest(request: BrowserRequest) {
@@ -36,14 +78,14 @@ async function runRequest(request: BrowserRequest) {
   const url = request.url?.trim() ?? "";
   const key = request.key?.trim() ?? "";
   if (request.action === "list") {
-    const active = activeTabOf(editor);
-    return { tabs: browserTabs().map((tab) => describe(tab, active?.id ?? null)) };
+    return { tabs: currentTabSnapshots() };
   }
   if (request.action === "open") {
     if (browserTabs().length >= BROWSER_TAB_LIMIT) {
       throw new Error(`Close a browser tab first. ${BROWSER_TAB_LIMIT} are already open.`);
     }
-    const id = editor.openBrowser(url);
+    const group = preferredBrowserGroup();
+    const id = editor.openBrowser(url, group ? { group } : undefined);
     const tab = id ? useEditor.getState().tabs[id] : undefined;
     if (!id || tab?.kind !== "browser") throw new Error("That address cannot be opened.");
     return describe(tab, tab.id);
@@ -54,7 +96,8 @@ async function runRequest(request: BrowserRequest) {
       if (browserTabs().length >= BROWSER_TAB_LIMIT) {
         throw new Error(`Close a browser tab first. ${BROWSER_TAB_LIMIT} are already open.`);
       }
-      const id = editor.openBrowser(url);
+      const group = preferredBrowserGroup();
+      const id = editor.openBrowser(url, group ? { group } : undefined);
       const tab = id ? useEditor.getState().tabs[id] : undefined;
       if (!id || tab?.kind !== "browser") throw new Error("That address cannot be opened.");
       return describe(tab, tab.id);
@@ -102,6 +145,17 @@ async function runRequest(request: BrowserRequest) {
 
 /** Opens, moves, and lists editor browser tabs when the agent asks. */
 export function startBrowserAgent() {
+  let lastSnapshot = "";
+  const pushTabs = () => {
+    const tabs = currentTabSnapshots();
+    const signature = JSON.stringify(tabs);
+    if (signature === lastSnapshot) return;
+    lastSnapshot = signature;
+    void browserSyncTabs(tabs);
+  };
+  pushTabs();
+  const stopSync = useEditor.subscribe(pushTabs);
+
   const requests = listen<BrowserRequest>("browser-request", (event) => {
     const request = event.payload;
     void runRequest(request)
@@ -115,7 +169,8 @@ export function startBrowserAgent() {
     const url = event.payload.url;
     if (browserAddress(url) === null) return;
     if (browserTabs().length >= BROWSER_TAB_LIMIT) return;
-    useEditor.getState().openBrowser(url);
+    const group = preferredBrowserGroup();
+    useEditor.getState().openBrowser(url, group ? { group } : undefined);
   });
   const locations = listen<{ label: string; url: string }>("browser-location", (event) => {
     const key = event.payload.label.startsWith("browser-") ? event.payload.label.slice("browser-".length) : "";
@@ -133,6 +188,7 @@ export function startBrowserAgent() {
     useEditor.getState().setBrowser(tab.id, { title: event.payload.title });
   });
   return () => {
+    stopSync();
     void requests.then((stop) => stop());
     void popups.then((stop) => stop());
     void locations.then((stop) => stop());

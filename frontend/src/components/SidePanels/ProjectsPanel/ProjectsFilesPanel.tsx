@@ -1,8 +1,9 @@
-import { memo, useEffect, useMemo, useRef } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef } from "react";
 import type { Project, ProjectGroup } from "../../../../../types/git";
 import { fileName, joinPath, projectKey, sameProject } from "../../../lib/paths";
 import { acquireProjectWatch, indexWatchedRoots } from "../../../lib/project-watch";
 import { useEditor } from "../../../lib/stores/editor";
+import { useLayout } from "../../../lib/stores/layout";
 import { ALL_PROJECTS_ID, useProjects } from "../../../lib/stores/projects";
 import { messageOf, missingFolderError } from "../../../lib/tree";
 import type { Workspace } from "../../../lib/use-git-ui";
@@ -59,6 +60,10 @@ export const ProjectsFilesPanel = memo(function ProjectsFilesPanel({
   const projects = useProjects((state) => state.projects);
   const groups = useProjects((state) => state.groups);
   const activeId = useProjects((state) => state.activeId);
+  const syncActive = useLayout((state) => state.projectsExplorerSync);
+  const onToggleSync = useCallback(() => {
+    useLayout.getState().toggleProjectsExplorerSync(useProjects.getState().activeId);
+  }, []);
   const target = useMemo(
     () => resolveProjectsExplorerTarget(targetId, projects, groups),
     [targetId, projects, groups],
@@ -117,6 +122,8 @@ export const ProjectsFilesPanel = memo(function ProjectsFilesPanel({
         onClose={onClose}
         instance={instance}
         inactiveProject={target.id !== activeId}
+        syncActive={syncActive}
+        onToggleSync={onToggleSync}
       />
     );
   }
@@ -134,6 +141,8 @@ export const ProjectsFilesPanel = memo(function ProjectsFilesPanel({
       onClose={onClose}
       instance={instance}
       inactiveProject={!isSameAsActive}
+      syncActive={syncActive}
+      onToggleSync={onToggleSync}
       onOpenFile={isSameAsActive ? undefined : (path, options) => useEditor.getState().openFile(joinPath(target.project.path, path), options)}
     />
   );

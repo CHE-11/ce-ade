@@ -101,6 +101,17 @@ export function browserPickCancel(label: string) {
   return invoke<void>("browser_pick_cancel", { label });
 }
 
+export type BrowserTabSnapshot = {
+  key: string;
+  url: string;
+  title: string;
+  active: boolean;
+};
+
+export function browserSyncTabs(tabs: BrowserTabSnapshot[]) {
+  return invoke<void>("browser_sync_tabs", { tabs }).catch(() => undefined);
+}
+
 const owners = new Map<string, number>();
 const closing = new Set<string>();
 

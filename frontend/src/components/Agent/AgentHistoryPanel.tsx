@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { beginComposerDrag } from "../../lib/composer-drag";
 import { PROJECT_DROP_EVENT, type ProjectDrop } from "../../lib/agent-context";
 import { PanelRows, usePanelScroll } from "../PanelRows";
-import { ChevronDown, ChevronRight, List, ListTree, Loader2, MessageSquare, MessageSquarePlus, RefreshCw, Search, Sparkles, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronRight, List, ListTree, Loader2, MessageSquare, MessageSquarePlus, Pencil, RefreshCw, Search, Sparkles, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AgentSession } from "../../../../types/agents";
 import { agentSessions, reopenAgentSession } from "../../lib/agent-client";
@@ -150,8 +150,14 @@ function ChatRow({
   running,
   selected,
   grouped,
+  editing,
+  renamingValue,
   onOpen,
   onMenu,
+  onStartRename,
+  onRenameFocus,
+  onRenameChange,
+  onRenameFinish,
 }: {
   project: string | null;
   agent: string;
@@ -160,8 +166,14 @@ function ChatRow({
   running: boolean;
   selected: boolean;
   grouped: boolean;
+  editing: boolean;
+  renamingValue: string;
   onOpen: () => void;
   onMenu: (x: number, y: number) => void;
+  onStartRename: () => void;
+  onRenameFocus: () => void;
+  onRenameChange: (value: string) => void;
+  onRenameFinish: (save: boolean) => void;
 }) {
   const chatId = domId("agent-history-chat", `${agent}:${session.name}`);
   const when = session.lastUsedAt ? relativeTime(session.lastUsedAt) : "";
@@ -172,12 +184,14 @@ function ChatRow({
   useEffect(() => () => cancel.current?.(), [project, agent, session.name]);
   const tip = [provider, label, session.closed ? "Closed — select to reopen" : "", session.lastUsedAt ? absoluteTime(session.lastUsedAt) : ""].filter(Boolean).join(" · ");
   return (
-    <button
+    <div
       id={chatId}
-      type="button"
-      title={`${tip} · Drag to attach to an agent chat`}
+      role="button"
+      tabIndex={editing ? -1 : 0}
+      title={editing ? undefined : `${tip} · Drag to attach to an agent chat`}
       onPointerDown={(event) => {
-        if (!project || event.button !== 0 || cancel.current) return;
+        if (editing || !project || event.button !== 0 || cancel.current) return;
+        if (event.target instanceof Element && event.target.closest("button, input")) return;
         dragged.current = false;
         cancel.current = beginComposerDrag(event, event.currentTarget, {
           move(pointer) {
@@ -200,14 +214,23 @@ function ChatRow({
         });
       }}
       onClick={(event) => {
+        if (editing) return;
+        if (event.target instanceof Element && event.target.closest("button, input")) return;
         if (!dragged.current || event.detail === 0) onOpen();
       }}
+      onKeyDown={(event) => {
+        if (!editing && (event.key === "Enter" || event.key === " ") && event.target === event.currentTarget) {
+          event.preventDefault();
+          onOpen();
+        }
+      }}
       onContextMenu={(event) => {
+        if (event.target instanceof Element && event.target.closest("input")) return;
         event.preventDefault();
-        if (!session.closed) onMenu(event.clientX, event.clientY);
+        if (!session.closed || session.recordId) onMenu(event.clientX, event.clientY);
       }}
       className={cn(
-        "flex h-[22px] w-full items-center gap-1.5 pr-3 text-left text-xs select-none",
+        "group flex h-[22px] w-full cursor-pointer items-center gap-1.5 pr-3 text-left text-xs select-none",
         grouped ? "pl-7" : "pl-2",
         selected ? "row-selected text-zinc-100" : session.closed ? "text-zinc-500 hover:bg-zinc-800/60 hover:text-zinc-200" : "text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-200",
       )}
@@ -230,16 +253,66 @@ function ChatRow({
         <Sparkles id={`${chatId}-icon`} size={12} className="shrink-0 text-violet-300" />
       )}
       {!grouped && running ? <Loader2 id={`${chatId}-running`} size={12} className="shrink-0 animate-spin text-violet-300" /> : null}
-      <span id={`${chatId}-name`} className="min-w-0 flex-1 truncate">
-        {label}
-      </span>
-      {session.closed ? <span id={`${chatId}-closed`} className="shrink-0 text-[10px] text-zinc-600">Closed</span> : null}
-      {when ? (
-        <span id={`${chatId}-time`} className="shrink-0 text-[10px] text-zinc-600">
-          {when}
-        </span>
-      ) : null}
-    </button>
+      {editing ? (
+        <input
+          id={`${chatId}-rename-input`}
+          value={renamingValue}
+          autoFocus
+          maxLength={120}
+          aria-label="Chat name"
+          onClick={(event) => event.stopPropagation()}
+          onFocus={(event) => {
+            onRenameFocus();
+            const input = event.currentTarget;
+            input.setSelectionRange(0, input.value.length, "backward");
+            input.scrollLeft = 0;
+            requestAnimationFrame(() => {
+              input.scrollLeft = 0;
+            });
+          }}
+          onChange={(event) => onRenameChange(event.target.value)}
+          onKeyDown={(event) => {
+            event.stopPropagation();
+            if (event.key === "Enter") {
+              event.preventDefault();
+              onRenameFinish(true);
+            } else if (event.key === "Escape") {
+              event.preventDefault();
+              onRenameFinish(false);
+            }
+          }}
+          onBlur={() => onRenameFinish(true)}
+          className="min-w-0 flex-1 bg-transparent text-zinc-100 outline-none select-text"
+        />
+      ) : (
+        <>
+          <span id={`${chatId}-name`} className="min-w-0 flex-1 truncate">
+            {label}
+          </span>
+          {session.recordId ? (
+            <button
+              id={`${chatId}-rename`}
+              type="button"
+              title="Rename chat"
+              aria-label="Rename chat"
+              onClick={(event) => {
+                event.stopPropagation();
+                onStartRename();
+              }}
+              className="hidden size-4 shrink-0 items-center justify-center rounded text-zinc-500 group-hover:flex group-focus-within:flex hover:bg-zinc-800 hover:text-zinc-200"
+            >
+              <Pencil id={`${chatId}-rename-icon`} size={12} />
+            </button>
+          ) : null}
+          {session.closed ? <span id={`${chatId}-closed`} className="shrink-0 text-[10px] text-zinc-600">Closed</span> : null}
+          {when ? (
+            <span id={`${chatId}-time`} className="shrink-0 text-[10px] text-zinc-600">
+              {when}
+            </span>
+          ) : null}
+        </>
+      )}
+    </div>
   );
 }
 
@@ -263,7 +336,10 @@ export function AgentHistoryPanel({ project, active }: Props) {
   const [collapsedTimes, setCollapsedTimes] = useState<Partial<Record<TimeGroup, boolean>>>({});
   const [grouped, setGrouped] = useState(readGroupedByProvider);
   const [query, setQuery] = useState("");
-  const [menu, setMenu] = useState<{ agent: string; name: string; x: number; y: number } | null>(null);
+  const [menu, setMenu] = useState<{ agent: string; session: AgentSession; x: number; y: number } | null>(null);
+  const [renaming, setRenaming] = useState<{ key: string; value: string } | null>(null);
+  const renamingRef = useRef<{ key: string; value: string } | null>(null);
+  const renameArmed = useRef(false);
   const ticket = useRef(0);
   const seenProject = useRef(project);
 
@@ -326,11 +402,17 @@ export function AgentHistoryPanel({ project, active }: Props) {
     setError(null);
     setNotice(null);
     setMenu(null);
+    renamingRef.current = null;
+    renameArmed.current = false;
+    setRenaming(null);
   }, [project]);
 
   useEffect(() => {
     if (!active) {
       setMenu(null);
+      renamingRef.current = null;
+      renameArmed.current = false;
+      setRenaming(null);
       return;
     }
     load();
@@ -437,9 +519,85 @@ export function AgentHistoryPanel({ project, active }: Props) {
     });
   };
 
+  const startRename = (chatKey: string, session: AgentSession) => {
+    if (!session.recordId) return;
+    const next = { key: chatKey, value: session.title?.trim() || session.requestSummary?.trim() || session.name || "" };
+    renameArmed.current = false;
+    renamingRef.current = next;
+    setRenaming(next);
+  };
+
+  const finishRename = (agent: string, session: AgentSession, chatKey: string, save: boolean) => {
+    const current = renamingRef.current;
+    if (!current || current.key !== chatKey) return;
+    renamingRef.current = null;
+    renameArmed.current = false;
+    setRenaming(null);
+    if (!save || !project || !session.recordId) return;
+    const title = current.value.trim();
+    const saved = session.title?.trim() ?? "";
+    if (title === saved) return;
+    const fallback = session.requestSummary?.trim() || session.name || "Chat";
+    if (!saved && (title === (session.requestSummary?.trim() ?? "") || title === fallback)) return;
+    const targetProject = project;
+    void (async () => {
+      try {
+        await useAgents.getState().renameChat(targetProject, agent, session.name, session.recordId, title);
+        if (!sameProject(seenProject.current ?? "", targetProject)) return;
+        setAgents((list) =>
+          list.map((item) =>
+            item.name === agent
+              ? { ...item, sessions: item.sessions.map((row) => (row.name === session.name ? { ...row, title: title || null } : row)) }
+              : item,
+          ),
+        );
+        setNotice(null);
+        load();
+      } catch (caught) {
+        if (!sameProject(seenProject.current ?? "", targetProject)) return;
+        setNotice(messageOf(caught));
+        load();
+      }
+    })();
+  };
+
   const scrollRef = usePanelScroll(project);
   if (!active) return null;
   const current = useAgents.getState();
+
+  const renderChatRow = (agentName: string, session: AgentSession, provider: string | null, groupedRow: boolean) => {
+    const chatKey = `${agentName}:${session.name}`;
+    const editing = renaming?.key === chatKey;
+    return (
+      <ChatRow
+        key={chatKey}
+        project={project}
+        agent={agentName}
+        session={session}
+        provider={provider}
+        running={Boolean(current.states[sessionKey(agentName, session.name)]?.running)}
+        selected={!session.closed && selectedKey === chatKey}
+        grouped={groupedRow}
+        editing={editing}
+        renamingValue={editing ? renaming.value : ""}
+        onOpen={() => void openChat(agentName, session)}
+        onMenu={(x, y) => setMenu({ agent: agentName, session, x, y })}
+        onStartRename={() => startRename(chatKey, session)}
+        onRenameFocus={() => {
+          renameArmed.current = true;
+        }}
+        onRenameChange={(value) => {
+          const next = { key: chatKey, value };
+          renamingRef.current = next;
+          setRenaming(next);
+        }}
+        onRenameFinish={(save) => {
+          if (!renameArmed.current && save) return;
+          finishRename(agentName, session, chatKey, save);
+        }}
+      />
+    );
+  };
 
   return (
     <div id="agent-history-panel" data-text-find="" className="flex min-h-0 flex-1 flex-col select-none">
@@ -577,20 +735,11 @@ export function AgentHistoryPanel({ project, active }: Props) {
                   </button>
                   {open ? (
                     <div id={`${agentId}-chats`}>
-                      <PanelRows items={agent.sessions} height="22px">{session => (
-                        <ChatRow
-                          key={session.name}
-                          project={project}
-                          agent={agent.name}
-                          session={session}
-                          provider={null}
-                          running={Boolean(current.states[sessionKey(agent.name, session.name)]?.running)}
-                          selected={!session.closed && selectedKey === `${agent.name}:${session.name}`}
-                          grouped
-                          onOpen={() => void openChat(agent.name, session)}
-                          onMenu={(x, y) => setMenu({ agent: agent.name, name: session.name, x, y })}
-                        />
-                      )}</PanelRows>
+                      <PanelRows
+                        items={agent.sessions}
+                        height="22px"
+                        pinned={renaming ? agent.sessions.findIndex((session) => renaming.key === `${agent.name}:${session.name}`) : -1}
+                      >{session => renderChatRow(agent.name, session, null, true)}</PanelRows>
                     </div>
                   ) : null}
                 </section>
@@ -618,20 +767,11 @@ export function AgentHistoryPanel({ project, active }: Props) {
                   </button>
                   {open ? (
                     <div id={`${sectionId}-chats`}>
-                      <PanelRows items={bucket.rows} height="22px">{row => (
-                        <ChatRow
-                          key={`${row.agent}:${row.session.name}`}
-                          project={project}
-                          agent={row.agent}
-                          session={row.session}
-                          provider={labelOf(row.agent)}
-                          running={Boolean(current.states[sessionKey(row.agent, row.session.name)]?.running)}
-                          selected={!row.session.closed && selectedKey === `${row.agent}:${row.session.name}`}
-                          grouped={false}
-                          onOpen={() => void openChat(row.agent, row.session)}
-                          onMenu={(x, y) => setMenu({ agent: row.agent, name: row.session.name, x, y })}
-                        />
-                      )}</PanelRows>
+                      <PanelRows
+                        items={bucket.rows}
+                        height="22px"
+                        pinned={renaming ? bucket.rows.findIndex((row) => renaming.key === `${row.agent}:${row.session.name}`) : -1}
+                      >{row => renderChatRow(row.agent, row.session, labelOf(row.agent), false)}</PanelRows>
                     </div>
                   ) : null}
                 </section>
@@ -652,19 +792,33 @@ export function AgentHistoryPanel({ project, active }: Props) {
       </div>
 
       {menu ? (
-        <ContextMenu id="agent-history-menu" label={menu.name} x={menu.x} y={menu.y} onClose={() => setMenu(null)}>
+        <ContextMenu id="agent-history-menu" label={chatLabel(menu.session)} x={menu.x} y={menu.y} onClose={() => setMenu(null)}>
           <ContextMenuItem
-            id="agent-history-menu-close"
-            icon={<Trash2 />}
-            label="Close chat"
-            danger
-            disabled={Boolean(useAgents.getState().states[sessionKey(menu.agent, menu.name)]?.running)}
+            id="agent-history-menu-rename"
+            icon={<Pencil />}
+            label="Rename"
+            disabled={!menu.session.recordId}
+            title={menu.session.recordId ? "Rename this chat" : "This chat is not saved yet"}
             onClick={() => {
               const target = menu;
               setMenu(null);
-              closeChat(target.agent, target.name);
+              startRename(`${target.agent}:${target.session.name}`, target.session);
             }}
           />
+          {!menu.session.closed ? (
+            <ContextMenuItem
+              id="agent-history-menu-close"
+              icon={<Trash2 />}
+              label="Close chat"
+              danger
+              disabled={Boolean(useAgents.getState().states[sessionKey(menu.agent, menu.session.name)]?.running)}
+              onClick={() => {
+                const target = menu;
+                setMenu(null);
+                closeChat(target.agent, target.session.name);
+              }}
+            />
+          ) : null}
         </ContextMenu>
       ) : null}
     </div>

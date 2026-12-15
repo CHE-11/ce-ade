@@ -9,6 +9,7 @@ import {
   FileCode2,
   Globe,
   Loader2,
+  Paperclip,
   Play,
   RefreshCw,
   ScrollText,
@@ -29,8 +30,9 @@ import { useProjectDiagnostics } from "../../lib/agent/diagnostics-store";
 import { selectValidationChecks } from "../../lib/agent/validation-policy";
 import { restartServers } from "../../lib/lsp/manager";
 import { fileName, projectKey } from "../../lib/paths";
+import { focusOrOpenBrowser } from "../../lib/browser-agent";
 import { sessionKey, useAgents } from "../../lib/stores/agents";
-import { useEditor } from "../../lib/stores/editor";
+import { useEditor, type BrowserEditorTab } from "../../lib/stores/editor";
 import { useLsp } from "../../lib/stores/lsp";
 import { useTasks, type TaskRunState } from "../../lib/stores/tasks";
 import { loadValidationPrefs, useWorkspace } from "../../lib/stores/workspace";
@@ -139,6 +141,27 @@ export const AgentWorkspaceStrip = memo(function AgentWorkspaceStrip({
     }
     return out;
   }, [activeRuns]);
+
+  const openBrowsers = useEditor(
+    useShallow((state) =>
+      Object.values(state.tabs).filter((tab): tab is BrowserEditorTab => tab.kind === "browser" && Boolean(tab.url)),
+    ),
+  );
+
+  const attachBrowserTab = (url: string, title = "") => {
+    useAgents.getState().addPageContext(
+      {
+        url,
+        title,
+        selector: "body",
+        name: title.trim() || url.replace(/^https?:\/\//, ""),
+        role: "page",
+        text: "",
+        html: "",
+      },
+      { agent, session: sessionName },
+    );
+  };
 
   const validationTasks = useMemo(
     () => (profile?.tasks ?? []).filter((t) => !t.persistent && (t.category === "validate" || t.category === "test" || t.inBeforeTurnComplete)),
@@ -254,19 +277,66 @@ export const AgentWorkspaceStrip = memo(function AgentWorkspaceStrip({
           </button>
         ))}
 
-        {detectedUrls.slice(0, 2).map(({ url, task }) => (
-          <button
-            key={url}
-            id={sid(`agent-ws-url-${url.replace(/[^\w-]+/g, "_")}`)}
-            type="button"
-            onClick={() => useEditor.getState().openBrowser(url)}
-            title={`Open ${url} (from ${task}) in editor browser`}
-            className="flex h-5 items-center gap-1 rounded border border-sky-500/30 bg-sky-500/10 px-1.5 font-mono text-[10px] text-sky-300 hover:bg-sky-500/20"
-          >
-            <Globe size={10} />
-            <span className="max-w-32 truncate">{url.replace(/^https?:\/\//, "")}</span>
-          </button>
-        ))}
+        {detectedUrls.slice(0, 2).map(({ url, task }) => {
+          const matchingTab = openBrowsers.find((tab) => tab.url.replace(/\/+$/, "") === url.replace(/\/+$/, ""));
+          return (
+            <div key={url} className="flex items-center">
+              <button
+                id={sid(`agent-ws-url-${url.replace(/[^\w-]+/g, "_")}`)}
+                type="button"
+                onClick={() => focusOrOpenBrowser(url)}
+                title={matchingTab ? `Focus ${url} in editor browser` : `Open ${url} (from ${task}) in editor browser`}
+                className={cn(
+                  "flex h-5 items-center gap-1 border border-sky-500/30 bg-sky-500/10 px-1.5 font-mono text-[10px] text-sky-300 hover:bg-sky-500/20",
+                  matchingTab ? "rounded-l" : "rounded",
+                )}
+              >
+                <Globe size={10} />
+                <span className="max-w-32 truncate">{url.replace(/^https?:\/\//, "")}</span>
+              </button>
+              {matchingTab ? (
+                <button
+                  id={sid(`agent-ws-attach-url-${url.replace(/[^\w-]+/g, "_")}`)}
+                  type="button"
+                  onClick={() => attachBrowserTab(matchingTab.url, matchingTab.title)}
+                  title={`Attach ${matchingTab.url} to this chat`}
+                  aria-label={`Attach ${matchingTab.url} to this chat`}
+                  className="flex h-5 items-center justify-center rounded-r border border-l-0 border-sky-500/30 bg-sky-500/10 px-1 text-sky-300 hover:bg-sky-500/20"
+                >
+                  <Paperclip size={9} />
+                </button>
+              ) : null}
+            </div>
+          );
+        })}
+
+        {openBrowsers
+          .filter((tab) => !detectedUrls.some((d) => d.url.replace(/\/+$/, "") === tab.url.replace(/\/+$/, "")))
+          .slice(0, 2)
+          .map((tab) => (
+            <div key={tab.id} className="flex items-center">
+              <button
+                id={sid(`agent-ws-browser-${tab.key}`)}
+                type="button"
+                onClick={() => focusOrOpenBrowser(tab.url)}
+                title={`Focus browser tab: ${tab.title || tab.url}`}
+                className="flex h-5 items-center gap-1 rounded-l border border-zinc-700/80 bg-zinc-900/90 px-1.5 font-mono text-[10px] text-zinc-300 hover:border-zinc-600 hover:bg-zinc-800"
+              >
+                <Globe size={10} className="text-sky-400" />
+                <span className="max-w-32 truncate">{tab.url.replace(/^https?:\/\//, "")}</span>
+              </button>
+              <button
+                id={sid(`agent-ws-attach-browser-${tab.key}`)}
+                type="button"
+                onClick={() => attachBrowserTab(tab.url, tab.title)}
+                title={`Attach ${tab.url} to this chat`}
+                aria-label={`Attach ${tab.url} to this chat`}
+                className="flex h-5 items-center justify-center rounded-r border border-l-0 border-zinc-700/80 bg-zinc-900/90 px-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+              >
+                <Paperclip size={9} />
+              </button>
+            </div>
+          ))}
 
         <div className="flex-1" />
 
@@ -525,7 +595,7 @@ export const AgentWorkspaceStrip = memo(function AgentWorkspaceStrip({
                             <button
                               key={url}
                               type="button"
-                              onClick={() => useEditor.getState().openBrowser(url)}
+                              onClick={() => focusOrOpenBrowser(url)}
                               className="flex items-center gap-1 rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] text-sky-300 hover:bg-sky-500/25"
                             >
                               <ExternalLink size={9} />

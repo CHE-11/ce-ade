@@ -4,6 +4,9 @@ const WINDOWS = typeof navigator !== "undefined" && /windows/i.test(navigator.us
 
 /** Matches the backend's `index::project_key`: forward slashes, lowercased on Windows. */
 export function projectKey(path: string) {
+  if (typeof path !== "string") {
+    return "";
+  }
   const slashed = path.replaceAll("\\", "/").replace(/\/+$/, "");
   return WINDOWS ? slashed.toLowerCase() : slashed;
 }
@@ -36,8 +39,14 @@ export function filePath(root: string, path: string) {
 
 /** Forward-slash path of `path` inside `root`, or null when it is outside. */
 export function relativeTo(root: string, path: string) {
+  if (typeof root !== "string" || typeof path !== "string" || !root || !path) {
+    return null;
+  }
   const base = normalizePath(root);
   const full = normalizePath(path);
+  if (!base || !full) {
+    return null;
+  }
   if (full === base) {
     return "";
   }

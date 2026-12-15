@@ -1,4 +1,4 @@
-import { editedPaths } from "./agent-edits";
+import { editedPaths, toolLocations } from "./agent-edits";
 import type {
   AcpMessage,
   AcpToolLocation,
@@ -140,6 +140,7 @@ export function usageFromMessage(message: AcpMessage): UsageSignal | null {
 }
 
 function shownPath(project: string | null, path: string) {
+  if (typeof path !== "string" || !path) return "";
   if (!project) return path.replaceAll("\\", "/");
   return relativeTo(project, path) ?? path.replaceAll("\\", "/");
 }
@@ -164,6 +165,7 @@ export function sourcesFromTool(item: ToolItem, project: string | null): ChatSou
   const edited = new Set<string>();
   for (const path of editedPaths(item)) {
     const shown = shownPath(project, path);
+    if (!shown) continue;
     edited.add(shown);
     sources.push({ kind: "edit", label: shown, path: shown, count: 1 });
   }
@@ -185,10 +187,11 @@ export function sourcesFromTool(item: ToolItem, project: string | null): ChatSou
   }
   if (kind === "read") {
     const inputPath = firstText(input, ["path", "file_path", "filePath", "file", "target_file"]);
-    const locations: AcpToolLocation[] = item.locations.length > 0 ? item.locations : inputPath ? [{ path: inputPath }] : [];
+    const validLocations = toolLocations(item.locations);
+    const locations: AcpToolLocation[] = validLocations.length > 0 ? validLocations : inputPath ? [{ path: inputPath }] : [];
     for (const location of locations) {
       const shown = shownPath(project, location.path);
-      if (edited.has(shown)) continue;
+      if (!shown || edited.has(shown)) continue;
       sources.push({ kind: "read", label: shown, path: shown, line: location.line ?? undefined, count: 1 });
     }
   }

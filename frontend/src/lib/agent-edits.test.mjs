@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { editedPaths, mergeToolEdits, reviewPath } from "./agent-edits.ts";
+import { editedPaths, mergeToolEdits, reviewPath, toolLocations } from "./agent-edits.ts";
+import { normalizePath } from "./tree.ts";
 
 const tool = { toolKind: "edit", content: [], locations: [] };
 
@@ -52,4 +53,21 @@ test("successful dynamic patch output supplies paths without treating shell outp
   const rawOutput = "Success. Updated the following files:\nM src/a file.ts\nA b\nD c";
   assert.deepEqual(editedPaths({ ...tool, title: "apply_patch", rawOutput }), ["src/a file.ts", "b", "c"]);
   assert.deepEqual(editedPaths({ ...tool, title: "Read log", rawOutput }), []);
+});
+
+test("malformed tool locations without string paths do not crash path normalization or edit tracking", () => {
+  assert.deepEqual(toolLocations([null, {}, { line: 4 }, { path: undefined }, { filePath: "a.ts" }, { path: "b.ts", line: 9 }]), [
+    { path: "a.ts" },
+    { path: "b.ts", line: 9 },
+  ]);
+  assert.equal(normalizePath(undefined), "");
+
+  const editWithBadLoc = { ...tool, toolKind: "edit", locations: [null, {}, { path: undefined }] };
+  assert.deepEqual(editedPaths(editWithBadLoc), []);
+
+  const prev = { ...tool, toolKind: "edit", locations: [{ path: "keep.ts" }, { path: undefined }] };
+  const next = { ...tool, toolKind: "edit", locations: [{ path: undefined }, { file_path: "added.ts" }] };
+  mergeToolEdits(prev, next);
+  assert.deepEqual(next.locations, [{ path: "keep.ts" }, { path: "added.ts" }]);
+  assert.deepEqual(editedPaths(next), ["keep.ts", "added.ts"]);
 });

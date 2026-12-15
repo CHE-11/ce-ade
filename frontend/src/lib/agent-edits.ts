@@ -1,6 +1,26 @@
+import type { AcpToolLocation } from "../../../types/agents";
 import type { ToolItem } from "./stores/agents";
 
+/** Drops malformed tool locations whose path is missing or not a string. */
+export function toolLocations(locations: unknown): AcpToolLocation[] {
+  if (!Array.isArray(locations)) return [];
+  const valid: AcpToolLocation[] = [];
+  for (const entry of locations) {
+    if (!entry || typeof entry !== "object") continue;
+    const record = entry as Record<string, unknown>;
+    const path =
+      typeof record.path === "string" ? record.path
+      : typeof record.filePath === "string" ? record.filePath
+      : typeof record.file_path === "string" ? record.file_path
+      : null;
+    if (!path) continue;
+    valid.push(typeof record.line === "number" ? { path, line: record.line } : { path });
+  }
+  return valid;
+}
+
 export function reviewPath(path: string) {
+  if (typeof path !== "string" || !path) return null;
   const normalized = path.replaceAll("\\", "/");
   if (normalized.startsWith("/") || normalized.includes(":")) return null;
   const parts = normalized.split("/").filter((part) => part && part !== ".");
@@ -24,14 +44,14 @@ function collectPatchPaths(source: string, paths: Set<string>) {
 
 export function editedPaths(item: ToolItem) {
   const paths = new Set<string>(item.editPaths);
-  for (const content of item.content) {
-    if (content.type === "diff" && content.path) paths.add(content.path);
+  for (const content of item.content ?? []) {
+    if (content?.type === "diff" && typeof content.path === "string" && content.path) paths.add(content.path);
   }
   const input = item.rawInput;
   const args = input && typeof input === "object" ? input as Record<string, unknown> : {};
   if (item.toolKind === "read" || item.toolKind === "search") return [...paths];
   if (["edit", "delete", "move", "write", "create"].includes(item.toolKind)) {
-    for (const location of item.locations) paths.add(location.path);
+    for (const location of toolLocations(item.locations)) paths.add(location.path);
     for (const key of ["path", "file_path", "filePath", "oldPath", "newPath", "destination"]) {
       const value = args[key];
       if (typeof value === "string" && value) paths.add(value);
@@ -73,10 +93,11 @@ export function mergeToolEdits(previous: ToolItem | null, next: ToolItem) {
   } else if (previous.editPaths) {
     next.editPaths = previous.editPaths;
   }
-  const paths = new Set(next.content.filter((entry) => entry.type === "diff").map((entry) => entry.path));
-  const retained = previous.content.filter((entry) => entry.type === "diff" && !paths.has(entry.path));
+  const paths = new Set(next.content.filter((entry) => entry?.type === "diff" && typeof entry.path === "string" && entry.path).map((entry) => entry.path));
+  const retained = previous.content.filter((entry) => entry?.type === "diff" && typeof entry.path === "string" && entry.path && !paths.has(entry.path));
   if (retained.length) next.content = [...retained, ...next.content];
-  const locations = new Set(next.locations.map((location) => location.path));
-  const missing = previous.locations.filter((location) => !locations.has(location.path));
-  if (missing.length) next.locations = [...missing, ...next.locations];
+  const nextLocations = toolLocations(next.locations);
+  const locationPaths = new Set(nextLocations.map((location) => location.path));
+  const missing = toolLocations(previous.locations).filter((location) => !locationPaths.has(location.path));
+  next.locations = missing.length ? [...missing, ...nextLocations] : nextLocations;
 }

@@ -135,7 +135,7 @@ type EditorStore = {
   /** Opens another copy of a sidebar tool as an editor tab. The sidebar is left alone. */
   openView: (tool: ToolId, options?: { group?: string; index?: number }) => string;
   /** Opens another browser tab. An empty address starts blank. Returns "" when the address is refused or 12 tabs are already open. */
-  openBrowser: (url: string) => string;
+  openBrowser: (url: string, options?: OpenOptions) => string;
   /** Updates the page or title of one browser tab. Returns false when the address is refused. */
   setBrowser: (tabId: string, patch: { url?: string; title?: string }) => boolean;
   /** Opens another shell in `cwd`. `shell` is a menu id or a program name. Returns "" when the folder is blank or 12 terminals are already open. */
@@ -994,12 +994,12 @@ export const useEditor = create<EditorStore>((set, get) => {
     },
     openPlan: (agent, session) => open({ kind: "plan", agent, session }),
     openAgent: (agent, session, options) => open({ kind: "agent", agent, session }, options),
-    openBrowser: (url) => {
+    openBrowser: (url, options) => {
       const address = browserAddress(url);
       if (address === null) return "";
       const openCount = Object.values(get().tabs).filter((tab) => tab.kind === "browser").length;
       if (openCount >= BROWSER_TAB_LIMIT) return "";
-      return open({ kind: "browser", key: newBrowserKey(), url: address, title: "" });
+      return open({ kind: "browser", key: newBrowserKey(), url: address, title: "" }, options);
     },
     setBrowser: (tabId, patch) => {
       const state = get();

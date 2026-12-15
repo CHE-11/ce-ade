@@ -1,10 +1,28 @@
-import type { editor, IRange } from "monaco-editor";
+import type { editor, IPosition, IRange } from "monaco-editor";
 import { attachToAgent, buildErrorAgentContext, type ErrorDiagnosticInput } from "../agent-context";
 import { editorPathForFile } from "../stores/projects";
 import { useEditor } from "../stores/editor";
 import { monaco } from "./setup";
 
 export const HOVER_ADD_TO_AGENT_COMMAND = "ce-ade.hoverAddToAgent";
+const SELECTION_HOVER_SENTINEL = "\u200B\u200B\u200B";
+const AGENT_HOVER_BUTTON_ATTR = "data-ce-agent-hover-action";
+
+type HoverWidgetLike = {
+  getPosition?: () => { position?: IPosition | null } | null;
+  handleContentsChanged?: () => void;
+};
+
+type HoverWrapperLike = {
+  widget?: HoverWidgetLike;
+  getDomNode?: () => HTMLElement;
+};
+
+type ContentHoverContributionLike = {
+  hideContentHover?: () => void;
+  onHoverContentsChanged?: (listener: () => void) => { dispose: () => void };
+  _contentWidget?: HoverWrapperLike;
+};
 
 function toDiagnosticInput(marker: editor.IMarker): ErrorDiagnosticInput {
   const code = typeof marker.code === "object" ? String(marker.code.value) : marker.code;
@@ -26,16 +44,184 @@ function toDiagnosticInput(marker: editor.IMarker): ErrorDiagnosticInput {
   };
 }
 
+let resolveProject: (model: editor.ITextModel) => string | undefined = () => undefined;
 let registered = false;
+const hookedEditors = new WeakSet<editor.ICodeEditor>();
 
-export function registerAgentHoverAction(projectFor: (model: editor.ITextModel) => string | undefined) {
+function projectForModel(model: editor.ITextModel) {
+  if (model.uri.scheme !== "file") return undefined;
+  return resolveProject(model) ?? useEditor.getState().project ?? undefined;
+}
+
+function attachHoverButton(ed: editor.ICodeEditor) {
+  if (hookedEditors.has(ed)) return;
+  const hoverController = ed.getContribution("editor.contrib.contentHover") as ContentHoverContributionLike | null;
+  if (!hoverController?.onHoverContentsChanged) return;
+  hookedEditors.add(ed);
+
+  let syncing = false;
+
+  const triggerFromHover = (hoverPos: IPosition | null) => {
+    const model = ed.getModel();
+    if (!model || model.isDisposed()) return;
+    const project = projectForModel(model);
+    if (!project) return;
+    const path = editorPathForFile(project, model.uri.fsPath) ?? model.uri.fsPath;
+    const selection = ed.getSelection();
+    const useSelection = Boolean(selection && !selection.isEmpty() && (!hoverPos || selection.containsPosition(hoverPos)));
+    const fallbackPos = hoverPos ?? ed.getPosition();
+    const range: IRange = useSelection && selection
+      ? selection
+      : fallbackPos
+        ? new monaco.Range(fallbackPos.lineNumber, fallbackPos.column, fallbackPos.lineNumber, fallbackPos.column)
+        : new monaco.Range(1, 1, 1, 1);
+
+    const allMarkers = monaco.editor.getModelMarkers({ resource: model.uri });
+    let matching = allMarkers.filter((marker) => monaco.Range.areIntersectingOrTouching(marker, range));
+    if (!matching.length && !useSelection) {
+      matching = allMarkers.filter(
+        (marker) => marker.startLineNumber <= range.endLineNumber && marker.endLineNumber >= range.startLineNumber,
+      );
+    }
+
+    const context = matching.length
+      ? buildErrorAgentContext({
+          path,
+          language: model.getLanguageId(),
+          lines: model.getLinesContent(),
+          markers: matching.map(toDiagnosticInput),
+          range,
+        })
+      : useSelection
+        ? {
+            path,
+            startLine: range.startLineNumber,
+            endLine: range.endColumn === 1 && range.endLineNumber > range.startLineNumber ? range.endLineNumber - 1 : range.endLineNumber,
+            text: model.getValueInRange(range),
+            language: model.getLanguageId(),
+          }
+        : {
+            path,
+            startLine: range.startLineNumber,
+            endLine: range.startLineNumber,
+            text: model.getLineContent(range.startLineNumber),
+            language: model.getLanguageId(),
+          };
+
+    attachToAgent([context], project);
+    hoverController.hideContentHover?.();
+  };
+
+  const syncHoverAction = () => {
+    if (syncing) return;
+    const wrapper = hoverController._contentWidget;
+    const widget = wrapper?.widget;
+    const contents = wrapper?.getDomNode?.()?.querySelector<HTMLElement>(".monaco-hover-content");
+    if (!contents || !contents.isConnected || contents.childElementCount === 0) return;
+
+    const model = ed.getModel();
+    if (!model || model.isDisposed() || !projectForModel(model)) return;
+
+    let mutated = false;
+    for (const child of Array.from(contents.children)) {
+      const row = child as HTMLElement;
+      if (row.classList.contains("status-bar")) continue;
+      if (row.textContent?.trim() === SELECTION_HOVER_SENTINEL && row.style.display !== "none") {
+        row.style.display = "none";
+        mutated = true;
+      }
+    }
+
+    let statusBar = contents.querySelector<HTMLElement>(":scope > .hover-row.status-bar");
+    if (!statusBar) {
+      statusBar = document.createElement("div");
+      statusBar.className = "hover-row status-bar";
+      statusBar.tabIndex = 0;
+      const actionsEl = document.createElement("div");
+      actionsEl.className = "actions";
+      statusBar.appendChild(actionsEl);
+      contents.appendChild(statusBar);
+      mutated = true;
+    }
+
+    let actions = statusBar.querySelector<HTMLElement>(":scope > .actions");
+    if (!actions) {
+      actions = document.createElement("div");
+      actions.className = "actions";
+      statusBar.appendChild(actions);
+      mutated = true;
+    }
+
+    let button = actions.querySelector<HTMLElement>(`[${AGENT_HOVER_BUTTON_ATTR}]`);
+    if (!button) {
+      button = document.createElement("div");
+      button.className = "action-container";
+      button.tabIndex = 0;
+      button.setAttribute(AGENT_HOVER_BUTTON_ATTR, "true");
+
+      const link = document.createElement("a");
+      link.className = "action";
+      link.setAttribute("role", "button");
+
+      const icon = document.createElement("span");
+      icon.className = "icon codicon codicon-sparkle";
+
+      const label = document.createElement("span");
+      label.textContent = "Add to Agent";
+
+      link.append(icon, label);
+      button.appendChild(link);
+
+      const activate = (event: Event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        const hoverPos = widget?.getPosition?.()?.position ?? null;
+        triggerFromHover(hoverPos);
+      };
+      button.addEventListener("click", activate);
+      button.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") activate(event);
+      });
+
+      actions.appendChild(button);
+      mutated = true;
+    } else if (actions.lastElementChild !== button) {
+      actions.appendChild(button);
+      mutated = true;
+    }
+
+    const hasVisibleContent = Array.from(contents.children).some(
+      (child) => child !== statusBar && (child as HTMLElement).style.display !== "none",
+    );
+    const onlyStatusBar = !hasVisibleContent;
+    if (statusBar.classList.contains("ce-status-bar-only") !== onlyStatusBar) {
+      statusBar.classList.toggle("ce-status-bar-only", onlyStatusBar);
+      mutated = true;
+    }
+
+    if (mutated && widget?.handleContentsChanged) {
+      syncing = true;
+      try {
+        widget.handleContentsChanged();
+      } finally {
+        syncing = false;
+      }
+    }
+  };
+
+  const subscription = hoverController.onHoverContentsChanged(syncHoverAction);
+  ed.onDidDispose(() => subscription.dispose());
+}
+
+export function registerAgentHoverAction(projectFor?: (model: editor.ITextModel) => string | undefined) {
+  if (projectFor) resolveProject = projectFor;
   if (registered) return;
   registered = true;
 
   monaco.editor.registerCommand(HOVER_ADD_TO_AGENT_COMMAND, (_accessor, uriString: string, range: IRange) => {
     const model = monaco.editor.getModel(monaco.Uri.parse(uriString));
     if (!model || model.isDisposed()) return;
-    const project = projectFor(model) ?? useEditor.getState().project;
+    const project = projectForModel(model);
     if (!project) return;
     const path = editorPathForFile(project, model.uri.fsPath) ?? model.uri.fsPath;
     const allMarkers = monaco.editor.getModelMarkers({ resource: model.uri });
@@ -60,31 +246,23 @@ export function registerAgentHoverAction(projectFor: (model: editor.ITextModel) 
     }
   });
 
-  monaco.languages.registerCodeActionProvider(
-    "*",
-    {
-      provideCodeActions(model, range, context) {
-        if (!context.markers.length) return;
-        const project = projectFor(model) ?? useEditor.getState().project;
-        if (!project) return;
-        return {
-          actions: [
-            {
-              title: "Add to Agent",
-              kind: "quickfix.agent",
-              isAI: true,
-              diagnostics: context.markers,
-              command: {
-                id: HOVER_ADD_TO_AGENT_COMMAND,
-                title: "Add to Agent",
-                arguments: [model.uri.toString(), range],
-              },
-            },
-          ],
-          dispose() {},
-        };
-      },
+  // Allow hovering over any non-empty text selection to surface the Add to Agent button.
+  monaco.languages.registerHoverProvider("*", {
+    provideHover(model, position) {
+      if (!projectForModel(model)) return null;
+      const editors = monaco.editor.getEditors().filter((ed) => ed.getModel() === model && ed.getDomNode()?.offsetParent !== null);
+      const active = editors.find((ed) => ed.hasTextFocus()) ?? editors[0];
+      const selection = active?.getSelection();
+      if (!selection || selection.isEmpty() || !selection.containsPosition(position)) return null;
+      return {
+        range: selection,
+        contents: [{ value: SELECTION_HOVER_SENTINEL }],
+      };
     },
-    { providedCodeActionKinds: ["quickfix.agent"] },
-  );
+  });
+
+  for (const ed of monaco.editor.getEditors()) {
+    attachHoverButton(ed);
+  }
+  monaco.editor.onDidCreateEditor(attachHoverButton);
 }
