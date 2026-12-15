@@ -744,7 +744,7 @@ fn agent_task_guidance(project: &str) -> String {
         }
     }
 
-    let browser_tabs = crate::browser::open_tab_snapshots();
+    let browser_tabs = crate::browser::open_tab_snapshots(project);
     if !browser_tabs.is_empty() {
         text.push_str("Open internal browser tabs in ce-ade:\n");
         for tab in &browser_tabs {

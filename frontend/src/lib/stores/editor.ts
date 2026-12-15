@@ -279,6 +279,37 @@ export function listedTabs(projectPath: string) {
   return tabs;
 }
 
+/** Read the saved layout without switching the visible editor to this project. */
+export function savedBrowsers(project: string) {
+  const state = restore(project);
+  return {
+    tabs: Object.values(state.tabs).filter((tab): tab is BrowserEditorTab => tab.kind === "browser"),
+    active: activeTabOf(state)?.id ?? null,
+  };
+}
+
+export function saveBackgroundBrowser(project: string, tab: BrowserEditorTab, select = false) {
+  const live = useEditor.getState();
+  if (live.project && sameProject(live.project, project)) throw new Error("The project is already visible.");
+  const state = restore(project, true);
+  const group = state.groups.find(item => item.tabs.includes(tab.id))
+    ?? state.groups.find(item => item.id === state.activeGroup) ?? state.groups[0];
+  if (!tab.id) {
+    tab = { ...tab, id: `${tabIdentity(tab)}@${group.id}` };
+    group.tabs.push(tab.id);
+  } else if (!state.tabs[tab.id]) {
+    throw new Error("That browser tab is not open.");
+  }
+  state.tabs[tab.id] = tab;
+  if (select) {
+    group.active = tab.id;
+    state.activeGroup = group.id;
+  }
+  persist({ project, ...state });
+  useEditor.setState({ savedRevision: live.savedRevision + 1 });
+  return tab;
+}
+
 /** Agent tabs saved for a project, in sidebar order. */
 export function listedAgentTabs(projectPath: string) {
   const state = useEditor.getState();

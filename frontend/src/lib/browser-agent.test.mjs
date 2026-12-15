@@ -1,0 +1,84 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { webcrypto } from "node:crypto";
+import test from "node:test";
+import vm from "node:vm";
+import ts from "typescript";
+import { createStore } from "zustand/vanilla";
+
+async function load(file, imports = {}) {
+  const source = await readFile(new URL(file + ".ts", import.meta.url), "utf8");
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  });
+  const exports = {};
+  vm.runInNewContext(outputText, {
+    exports, require: name => imports[name], URL, crypto: webcrypto, console,
+    window: { setTimeout: () => 1, clearTimeout() {} },
+  });
+  return exports;
+}
+
+test("background browser requests stay in the agent project while another editor has focus", async () => {
+  const address = await load("./browser-address");
+  const paths = { projectKey: path => path, sameProject: (a, b) => a === b };
+  const saved = new Map();
+  const editor = await load("./stores/editor", {
+    zustand: { create: createStore },
+    "../browser-address": address,
+    "../paths": paths,
+    "../runtime/resource-subscriptions": { resourceSubscriptions: () => () => {} },
+    "../workspace-state": {
+      beforeWorkspaceFlush() {},
+      readState: (key, fallback) => saved.get(key) ?? fallback,
+      writeState: (key, value) => saved.set(key, value),
+    },
+  });
+  const state = editor.useEditor.getState;
+  state().setProject("typing");
+  const visible = state().openBrowser("https://visible.example");
+  state().openAgent("codex", "writing");
+  const before = state();
+  const listeners = {};
+  const released = [];
+  const opened = [];
+  let reply;
+  const bridge = await load("./browser-agent", {
+    "./stores/editor": editor, "./browser-address": address, "./paths": paths,
+    "@tauri-apps/api/event": { async listen(name, fn) { listeners[name] = fn; return () => {}; } },
+    "./browser-client": {
+      browserSyncTabs() {}, retainBrowser() {}, releaseBrowser: label => released.push(label),
+      browserOpen: (label, url, bounds) => opened.push({ label, url, bounds }),
+      browserNavigate() {}, browserReload() {},
+      browserReply: (_, result, error) => error ? reply.reject(Error(error)) : reply.resolve(result),
+    },
+  });
+  const stop = bridge.startBrowserAgent();
+  const request = (action, fields = {}) => new Promise((resolve, reject) => {
+    reply = { resolve, reject };
+    listeners["browser-request"]({ payload: { project: "agent", action, ...fields } });
+  });
+  assert.equal((await request("list")).tabs.length, 0);
+  await assert.rejects(request("navigate", { key: before.tabs[visible].key, url: "https://wrong.example" }), /not open/);
+  const { key } = await request("open", { url: "https://agent.example" });
+  const label = address.browserLabel(key);
+  assert.ok(opened[0].bounds.x + opened[0].bounds.width < 0);
+  await request("show", { key });
+  await request("reload", { key });
+  await request("navigate", { url: "https://next.example" });
+  listeners["browser-location"]({ payload: { label, url: "https://redirect.example" } });
+  listeners["browser-title"]({ payload: { label, title: "Redirected" } });
+  listeners["browser-popup"]({ payload: { label, url: "https://popup.example" } });
+  const { tabs } = await request("list");
+  assert.equal(tabs.length, 2);
+  assert.equal(tabs[0].title, "Redirected");
+  assert.equal(tabs[0].url, "https://redirect.example/");
+  await request("close", { key: tabs[1].key });
+  assert.equal(released[0], address.browserLabel(tabs[1].key));
+  assert.equal(state().project, "typing");
+  assert.equal(state().groups, before.groups);
+  assert.equal(state().tabs, before.tabs);
+  state().setProject("agent");
+  assert.equal(editor.activeTabOf(state()).key, key);
+  stop();
+});

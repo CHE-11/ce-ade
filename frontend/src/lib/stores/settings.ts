@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import sqlServers from "../../../../types/sql-servers.json";
 import type { AgentSettings, AiChatSettings, AppSettings, ChatSettings, CodeRunnerSettings, EditorSettings, LanguageServerConfig, LinkTarget } from "../../../../types/git";
 import { DEFAULT_AGENT_ALERTS, normalizeAgentAlerts } from "../agent-alerts";
 import { DEFAULT_ALWAYS_ASK, normalizeAlwaysAsk, normalizePermissionMode } from "../agent-security";
@@ -14,6 +15,7 @@ export const DEFAULT_LANGUAGE_SERVERS: LanguageServerConfig[] = [
   { id: "rust", label: "Rust (rust-analyzer)", languages: ["rust"], command: ["rust-analyzer"], enabled: true },
   { id: "go", label: "Go (gopls)", languages: ["go"], command: ["gopls"], enabled: true },
   { id: "clangd", label: "C / C++ (clangd)", languages: ["c", "cpp"], command: ["clangd"], enabled: true },
+  ...sqlServers,
 ];
 
 export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {

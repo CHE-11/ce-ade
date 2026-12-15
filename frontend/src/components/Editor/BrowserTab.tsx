@@ -1,3 +1,10 @@
+import { useSyncExternalStore } from "react";
+import { browserCapabilities, browserInspector } from "@/lib/git-client";
+import { beginOpening, finishOpening, getDock, isOpening, split, subscribeDock, updateDock } from "@/lib/browser-devtools";
+import { frame } from "@/lib/browser-viewport";
+import { BrowserDevtoolsDivider } from "./BrowserDevtoolsDivider";
+import { BrowserViewportBar } from "./BrowserViewportBar";
+import { BrowserViewportHandles } from "./BrowserViewportHandles";
 import { useViewMetrics } from "../../lib/performance/resource-tracker";
 import { ArrowLeft, ArrowRight, Bug, Crosshair, ExternalLink, Minus, Paperclip, Plus, RotateCw, Send, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -43,7 +50,9 @@ function useBrowserCovered(dragging: boolean, active: boolean) {
       });
       if (relevant) update();
     });
-    observer.observe(document.body, { childList: true, subtree: true });
+    observer.observe(document.body, {
+      childList: true, subtree: true, attributes: true, attributeFilter: ["data-covers-browser"],
+    });
     document.addEventListener("visibilitychange", update);
     return () => {
       observer.disconnect();
@@ -95,6 +104,14 @@ export function BrowserTab({ tab, active }: Props) {
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
   const label = browserLabel(tab.key);
+  const dock = useSyncExternalStore(subscribeDock, () => getDock(label));
+  const docked = dock.status !== "closed";
+  const rowRef = useRef<HTMLDivElement>(null);
+  const inspectorRef = useRef<HTMLDivElement>(null);
+  const [area, setArea] = useState({ width: 0, height: 0, row: 0 });
+  const preview = dock.preview;
+  const box = preview && frame(preview, area.width, area.height);
+  const [loaded, setLoaded] = useState(false);
   const zoom = clampBrowserZoom(tab.zoom ?? DEFAULT_BROWSER_ZOOM);
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
@@ -139,8 +156,9 @@ export function BrowserTab({ tab, active }: Props) {
         await browserOpen(label, tab.url, bounds);
         if (!mounted.current) return;
         opened.current = true;
+        setLoaded(true);
         consumeBrowserLocation(tab.key, tab.url);
-        if (zoomRef.current !== DEFAULT_BROWSER_ZOOM) {
+        if (!getDock(label).preview && zoomRef.current !== DEFAULT_BROWSER_ZOOM) {
           void browserZoom(label, zoomRef.current / 100).catch((caught) => {
             if (mounted.current) setProblem(messageOf(caught));
           });
@@ -149,8 +167,7 @@ export function BrowserTab({ tab, active }: Props) {
           void browserLayout(label, HIDDEN, false);
           return;
         }
-        const placed = surfaceRef.current ? boundsOf(surfaceRef.current) : null;
-        if (placed) void browserLayout(label, placed, true);
+
         if (!cancelled) setProblem(null);
       } catch (caught) {
         if (!cancelled && mounted.current) setProblem(messageOf(caught));
@@ -180,28 +197,89 @@ export function BrowserTab({ tab, active }: Props) {
     };
   }, [label, tab.key, tab.url]);
 
+  const native = () => browserDevtools(label).catch(e => setProblem(messageOf(e)));
+  const closeDock = async () => {
+    updateDock(label, { status: "closed", preview: null, error: undefined });
+    await browserInspector(label, false).catch(e => setProblem(messageOf(e)));
+  };
+  const openDock = async () => {
+    setProblem(null);
+    const request = beginOpening(label);
+    try {
+      const capabilities = await browserCapabilities(label);
+      if (!isOpening(label, request)) return;
+      if (!capabilities.enabled) {
+        updateDock(label, { status: "closed", request: undefined });
+        return native();
+      }
+      if (capabilities.reopen) {
+        finishOpening(label, request, "Close and reopen this tab to apply your debugging preference.");
+        return;
+      }
+      await browserInspector(label, true);
+      finishOpening(label, request);
+    } catch (error) {
+      finishOpening(label, request, messageOf(error));
+    }
+  };
+  useEffect(() => {
+    const failed = (event: Event) => {
+      const detail = (event as CustomEvent).detail;
+      if (detail.label !== label) return;
+      setProblem(messageOf(detail.error));
+      if (getDock(label).preview) updateDock(label, { preview: null });
+    };
+    window.addEventListener("browser-layout-error", failed);
+    return () => window.removeEventListener("browser-layout-error", failed);
+  }, [label]);
+
   useLayoutEffect(() => {
-    const node = surfaceRef.current;
-    if (!node || !visible) return;
+    if (!visible) return;
+    return () => { void browserLayout(label, HIDDEN, false); };
+  }, [visible, label]);
+
+  useLayoutEffect(() => {
+    const node = surfaceRef.current, row = rowRef.current;
+    if (!node || !row || !visible) return;
+    let raf = 0;
     const place = () => {
+      raf = 0;
       const bounds = boundsOf(node);
-      if (bounds) setHasFrame(true);
-      if (!opened.current) return;
       if (!bounds) {
         void browserLayout(label, HIDDEN, false);
         return;
       }
-      void browserLayout(label, bounds, true);
+      setHasFrame(true);
+      const width = node.clientWidth, height = node.clientHeight;
+      if (width !== area.width || height !== area.height || row.clientWidth !== area.row) {
+        setArea({ width, height, row: row.clientWidth });
+      }
+      if (!loaded) return;
+      const inspector = inspectorRef.current && dock.status === "ready" ? boundsOf(inspectorRef.current) : null;
+      if (!preview || !inspector) {
+        void browserLayout(label, bounds, true, inspector, null, zoom/100);
+        return;
+      }
+      const f = frame(preview, width, height);
+      const x = Math.max(0, node.scrollLeft - f.left), y = Math.max(0, node.scrollTop - f.top);
+      const left = Math.max(0, f.left - node.scrollLeft), top = Math.max(0, f.top - node.scrollTop);
+      void browserLayout(label, {
+        x: bounds.x + left, y: bounds.y + top,
+        width: Math.min(width-left, f.width-x), height: Math.min(height-top, f.height-y),
+      }, true, inspector, { width: preview.width, height: preview.height, scale: f.scale, x: x/f.scale, y: y/f.scale }, zoom/100);
     };
-    place();
-    const stopResize = observeResize(node, place);
-    window.addEventListener("resize", place);
+    const schedule = () => { if (!raf) raf = requestAnimationFrame(place); };
+    schedule();
+    const stops = [observeResize(node, schedule), observeResize(row, schedule)];
+    node.addEventListener("scroll", schedule);
+    window.addEventListener("resize", schedule);
     return () => {
-      stopResize();
-      window.removeEventListener("resize", place);
-      void browserLayout(label, HIDDEN, false);
+      cancelAnimationFrame(raf);
+      stops.forEach(stop => stop());
+      node.removeEventListener("scroll", schedule);
+      window.removeEventListener("resize", schedule);
     };
-  }, [label, visible]);
+  }, [label, visible, loaded, dock, area, preview, zoom]);
 
   if (!active) return null;
 
@@ -216,7 +294,7 @@ export function BrowserTab({ tab, active }: Props) {
   const setPageZoom = (next: number) => {
     if (!tab.url) return;
     const clamped = clampBrowserZoom(next);
-    if (clamped === zoom) return;
+    if (preview || clamped === zoom) return;
     zoomRef.current = clamped;
     setProblem(null);
     useEditor.getState().setBrowser(tab.id, { zoom: clamped });
@@ -377,7 +455,7 @@ export function BrowserTab({ tab, active }: Props) {
             type="button"
             title="Zoom out"
             aria-label="Zoom out"
-            disabled={!tab.url || zoom <= MIN_BROWSER_ZOOM}
+            disabled={!!preview || !tab.url || zoom <= MIN_BROWSER_ZOOM}
             onClick={() => setPageZoom(zoom - BROWSER_ZOOM_STEP)}
             className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30"
           >
@@ -388,7 +466,7 @@ export function BrowserTab({ tab, active }: Props) {
             type="button"
             title="Reset zoom"
             aria-label={`Reset zoom (${zoom}%)`}
-            disabled={!tab.url}
+            disabled={!!preview || !tab.url}
             onClick={() => setPageZoom(DEFAULT_BROWSER_ZOOM)}
             className="min-w-10 rounded px-1 py-0.5 text-[11px] tabular-nums text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30"
           >
@@ -399,7 +477,7 @@ export function BrowserTab({ tab, active }: Props) {
             type="button"
             title="Zoom in"
             aria-label="Zoom in"
-            disabled={!tab.url || zoom >= MAX_BROWSER_ZOOM}
+            disabled={!!preview || !tab.url || zoom >= MAX_BROWSER_ZOOM}
             onClick={() => setPageZoom(zoom + BROWSER_ZOOM_STEP)}
             className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30"
           >
@@ -422,9 +500,10 @@ export function BrowserTab({ tab, active }: Props) {
           type="button"
           title="Developer tools"
           aria-label="Developer tools"
-          disabled={!tab.url}
-          onClick={() => void browserDevtools(label).catch(caught => setProblem(messageOf(caught)))}
-          className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30"
+          disabled={!loaded || !tab.url}
+          aria-pressed={docked}
+          onClick={() => void (docked ? closeDock() : openDock())}
+          className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30 aria-pressed:bg-sky-900 aria-pressed:text-sky-200"
         >
           <Bug id={`browser-devtools-icon-${tab.key}`} size={14} />
         </button>
@@ -488,12 +567,37 @@ export function BrowserTab({ tab, active }: Props) {
           {problem}
         </p>
       ) : null}
-      <div id={`browser-surface-${tab.key}`} ref={surfaceRef} className="relative min-h-0 flex-1 bg-zinc-900">
-        {tab.url ? null : (
-          <p id={`browser-empty-${tab.key}`} className="absolute inset-0 flex items-center justify-center text-xs text-zinc-600">
-            Enter an address to browse. Each browser tab keeps its own page.
-          </p>
-        )}
+      <div id={"browser-row-"+label} ref={rowRef} className="flex min-h-0 flex-1 overflow-hidden">
+        <div id={"browser-column-"+label} className="flex min-w-0 flex-col" style={{ width: docked && area.row ? split(area.row,dock.ratio) : "100%" }}>
+          {dock.status === "ready" && <BrowserViewportBar id={"browser-viewport-"+label} preview={preview} scale={box?.scale ?? 1}
+            change={value => updateDock(label, { preview: value })} />}
+          <div id={"browser-surface-"+tab.key} ref={surfaceRef} className="relative min-h-0 flex-1 overflow-auto bg-zinc-900">
+            {box && preview && <div id={"browser-canvas-"+label} style={{ width: box.width+24, height: box.height+24 }}>
+              <div id={"browser-frame-"+label} className="absolute shadow-lg ring-1 ring-zinc-700"
+                style={{ width: box.width, height: box.height, left: box.left, top: box.top }}>
+                <BrowserViewportHandles id={"browser-handle-"+label} preview={preview} scale={box.scale} area={area}
+                  change={value => updateDock(label, { preview: value })} />
+              </div>
+            </div>}
+            {!tab.url && <p id={"browser-empty-"+tab.key} className="absolute inset-0 flex items-center justify-center text-xs text-zinc-600">
+              Enter an address to browse. Each browser tab keeps its own page.
+            </p>}
+          </div>
+        </div>
+        {docked && <>
+          <BrowserDevtoolsDivider id={"browser-divider-"+label} width={area.row} ratio={dock.ratio}
+            change={ratio => updateDock(label, { ratio })} />
+          <div id={"browser-inspector-"+label} ref={inspectorRef} className="min-w-0 flex-1 overflow-auto bg-zinc-950 text-xs text-zinc-300">
+            {dock.status !== "ready" && <div id={"browser-inspector-status-"+label} role="status" className="flex flex-wrap gap-3 p-3">
+              <p id={"browser-inspector-message-"+label} className="w-full">{dock.error ?? "Opening developer tools…"}</p>
+              {dock.error && <>
+                <button id={"browser-retry-"+label} className="text-sky-300" onClick={() => void openDock()}>Retry</button>
+                <button id={"browser-native-"+label} className="text-sky-300" onClick={() => void closeDock().then(native)}>Open native DevTools</button>
+              </>}
+              <button id={"browser-close-tools-"+label} onClick={() => void closeDock()}>Close</button>
+            </div>}
+          </div>
+        </>}
       </div>
     </div>
   );

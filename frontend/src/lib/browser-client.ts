@@ -1,8 +1,12 @@
 import { invoke } from "./performance/ipc";
 
-export type BrowserBounds = { x: number; y: number; width: number; height: number };
+import { browserSurfaceLayout } from "./git-client";
+import { forgetDock } from "./browser-devtools";
+import type { BrowserSurfaceBounds as BrowserBounds, BrowserSurfaceLayout } from "../../../types/git";
+export type { BrowserBounds };
 
-type Placement = BrowserBounds & { visible: boolean };
+let revision = Date.now() * 1000;
+type Placement = Omit<BrowserSurfaceLayout, "revision">;
 type Page = {
   opened?: Promise<void>;
   applied?: Placement;
@@ -16,7 +20,7 @@ export function browserOpen(label: string, url: string, bounds: BrowserBounds) {
   if (page.opened) return page.opened;
   pages.set(label, page);
   page.opened = invoke<void>("browser_open", { label, url, ...bounds }).then(() => {
-    page.applied = { ...bounds, visible: true };
+    page.applied = { page: bounds, visible: true, inspector: null, viewport: null, zoom: 1 };
   }, error => {
     page.opened = undefined;
     throw error;
@@ -26,37 +30,32 @@ export function browserOpen(label: string, url: string, bounds: BrowserBounds) {
 
 // Native layout runs on a blocking thread pool. Serialize changes per page
 // and replace superseded positions while an earlier request is in flight.
-export function browserLayout(label: string, bounds: BrowserBounds, visible: boolean) {
+export function browserLayout(label: string, bounds: BrowserBounds, visible: boolean, inspector: BrowserBounds | null = null, viewport: Placement['viewport'] = null, zoom = 1) {
   const page = pages.get(label);
   if (!page?.opened) return Promise.resolve();
-  page.pending = { ...bounds, visible };
+  page.pending = { page: bounds, visible, inspector, viewport, zoom };
   if (!page.moving) {
     page.moving = page.opened.then(async () => {
       while (page.pending) {
         const next: Placement = page.pending;
         page.pending = undefined;
         const last = page.applied;
-        if (last?.visible === next.visible && (!visibleAtDifferentBounds(last, next))) continue;
+        if (JSON.stringify(last) === JSON.stringify(next)) continue;
         try {
-          await invoke<void>("browser_layout", { label, ...next });
+          await browserSurfaceLayout(label, { ...next, revision: ++revision });
           page.applied = next;
         } catch (error) {
           page.applied = undefined;
-          console.error(error);
+          window.dispatchEvent(new CustomEvent('browser-layout-error', { detail: { label, error } }));
         }
       }
     }).catch(() => { page.pending = undefined; }).finally(() => {
       page.moving = undefined;
       const pending = page.pending;
-      if (pending) void browserLayout(label, pending, pending.visible);
+      if (pending) void browserLayout(label, pending.page, pending.visible, pending.inspector, pending.viewport, pending.zoom);
     });
   }
   return page.moving;
-}
-
-function visibleAtDifferentBounds(last: Placement, next: Placement) {
-  return next.visible && (last.x !== next.x || last.y !== next.y ||
-    last.width !== next.width || last.height !== next.height);
 }
 
 export function browserNavigate(label: string, url: string) {
@@ -119,7 +118,7 @@ export type BrowserTabSnapshot = {
   active: boolean;
 };
 
-export function browserSyncTabs(tabs: BrowserTabSnapshot[]) {
+export function browserSyncTabs(tabs: (BrowserTabSnapshot & { project: string })[]) {
   return invoke<void>("browser_sync_tabs", { tabs }).catch(() => undefined);
 }
 
@@ -148,6 +147,7 @@ export function releaseBrowser(label: string) {
     void Promise.allSettled([page.opened, page.moving]).then(() => {
       if (owners.has(label) || pages.get(label) !== page) return;
       pages.delete(label);
+      forgetDock(label);
       return browserClose(label);
     }).catch(console.error);
   });

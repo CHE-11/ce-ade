@@ -1,0 +1,416 @@
+use crate::{app_settings, browser, browser_viewport::Preview};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{LazyLock, Mutex},
+};
+use tauri::{AppHandle, Manager, webview::WebviewBuilder};
+
+#[cfg(all(test, windows))]
+#[path = "browser_devtools_smoke.rs"]
+mod smoke;
+
+#[cfg(windows)]
+fn debug_builder(
+    builder: WebviewBuilder<tauri::Wry>,
+    profile: PathBuf,
+) -> WebviewBuilder<tauri::Wry> {
+    builder
+        .data_directory(profile)
+        .additional_browser_args("--remote-debugging-address=127.0.0.1 --remote-debugging-port=0")
+}
+
+#[derive(Default)]
+struct Tab {
+    profile: Option<PathBuf>,
+    inspector: Option<String>,
+    revision: u64,
+    preview: Option<Preview>,
+}
+impl Tab {
+    fn finish_open(&mut self, id: &str, success: bool) -> bool {
+        if self.inspector.as_deref() != Some(id) {
+            return false;
+        }
+        if !success {
+            self.inspector = None;
+        }
+        true
+    }
+
+    fn advance(&mut self, revision: u64) -> bool {
+        if revision <= self.revision {
+            return false;
+        }
+        self.revision = revision;
+        true
+    }
+}
+
+static TABS: LazyLock<Mutex<HashMap<String, Tab>>> = LazyLock::new(Default::default);
+fn tabs() -> std::sync::MutexGuard<'static, HashMap<String, Tab>> {
+    TABS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub fn configure(
+    app: &AppHandle,
+    builder: WebviewBuilder<tauri::Wry>,
+) -> Result<(WebviewBuilder<tauri::Wry>, Option<PathBuf>), String> {
+    #[cfg(windows)]
+    if app_settings::browser_debug_preference(app, None).unwrap_or(false) {
+        let profile = app
+            .path()
+            .app_local_data_dir()
+            .map_err(|e| e.to_string())?
+            .join(if cfg!(debug_assertions) {
+                "browser-debug-dev"
+            } else {
+                "browser-debug"
+            });
+        std::fs::create_dir_all(&profile).map_err(|e| e.to_string())?;
+        return Ok((debug_builder(builder, profile.clone()), Some(profile)));
+    }
+    Ok((builder, None))
+}
+pub fn register(label: String, profile: Option<PathBuf>) {
+    tabs().insert(
+        label,
+        Tab {
+            profile,
+            ..Default::default()
+        },
+    );
+}
+pub fn remove(app: &AppHandle, label: &str) {
+    let tab = tabs().remove(label);
+    if let Some(view) = tab
+        .and_then(|t| t.inspector)
+        .and_then(|id| app.get_webview(&id))
+    {
+        let _ = view.close();
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Capabilities {
+    supported: bool,
+    enabled: bool,
+    reopen: bool,
+}
+#[tauri::command]
+pub async fn browser_devtools_capabilities(
+    app: AppHandle,
+    label: Option<String>,
+) -> Result<Capabilities, String> {
+    let enabled = cfg!(windows) && app_settings::browser_debug_preference(&app, None)?;
+    let reopen = label.is_some_and(|id| {
+        tabs()
+            .get(&id)
+            .is_some_and(|t| t.profile.is_some() != enabled)
+    });
+    Ok(Capabilities {
+        supported: cfg!(windows),
+        enabled,
+        reopen,
+    })
+}
+#[tauri::command]
+pub async fn browser_debug_preference(
+    app: AppHandle,
+    webview: tauri::Webview,
+    enabled: bool,
+) -> Result<bool, String> {
+    if webview.label() != "main" || !cfg!(windows) {
+        return Err("Only the Windows settings window can change debugging.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        app_settings::browser_debug_preference(&app, Some(enabled))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[cfg(any(windows, test))]
+fn port(text: &str) -> Option<u16> {
+    text.lines().next()?.trim().parse().ok().filter(|n| *n > 0)
+}
+#[cfg(any(windows, test))]
+fn inspector_url(port: u16, response: &str) -> Result<url::Url, String> {
+    let info: serde_json::Value = serde_json::from_str(response).map_err(|e| e.to_string())?;
+    let id = info["targetInfo"]["targetId"]
+        .as_str()
+        .filter(|id| id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit()))
+        .ok_or("No unique browser target. Reload the page and retry.")?;
+    url::Url::parse(&format!("http://127.0.0.1:{port}/devtools/devtools_app.html?panel=elements&ws=127.0.0.1:{port}/devtools/page/{id}")).map_err(|e|e.to_string())
+}
+#[cfg(any(windows, test))]
+fn has_target(url: &url::Url, targets: &[serde_json::Value]) -> bool {
+    let Some(id) = url
+        .query()
+        .and_then(|q| q.rsplit_once('/'))
+        .map(|(_, id)| id)
+    else {
+        return false;
+    };
+    targets
+        .iter()
+        .filter(|t| t["id"].as_str() == Some(id) && t["type"] == "page")
+        .count()
+        == 1
+}
+
+#[cfg(windows)]
+fn attach(app: &AppHandle, label: &str, profile: PathBuf, id: &str) -> Result<(), String> {
+    use tauri::webview::{NewWindowResponse, PermissionResponse};
+    let page = app.get_webview(label).ok_or("Page closed")?;
+    let info = browser::protocol(&page, "Target.getTargetInfo", "{}".into())?;
+    let port = (0..30)
+        .find_map(|_| {
+            let n = ["EBWebView/DevToolsActivePort", "DevToolsActivePort"]
+                .iter()
+                .find_map(|p| {
+                    std::fs::read_to_string(profile.join(p))
+                        .ok()
+                        .and_then(|s| port(&s))
+                });
+            if n.is_none() {
+                std::thread::sleep(std::time::Duration::from_millis(100))
+            }
+            n
+        })
+        .ok_or("Edge debugging endpoint unavailable. Reopen this tab or use native tools.")?;
+    let url = inspector_url(port, &info)?;
+    // Only load the local inspector once this runtime advertises the exact page.
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(2))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let targets = tauri::async_runtime::block_on(async {
+        client
+            .get(format!("http://127.0.0.1:{port}/json/list"))
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Vec<serde_json::Value>>()
+            .await
+    })
+    .map_err(|e| format!("Cannot connect to the Edge inspector. {e}"))?;
+    if !has_target(&url, &targets) {
+        return Err("Edge has no matching target for this page. Reload and retry.".into());
+    }
+    let (ready, loaded) = std::sync::mpsc::channel();
+    let expected = url.clone();
+    let builder = WebviewBuilder::new(id, tauri::WebviewUrl::External(url.clone()))
+        .data_directory(profile.with_file_name(if cfg!(debug_assertions) {
+            "browser-inspector-dev"
+        } else {
+            "browser-inspector"
+        }))
+        .focused(false)
+        .on_page_load(move |_, event| {
+            if event.event() == tauri::webview::PageLoadEvent::Finished && event.url() == &expected
+            {
+                let _ = ready.send(());
+            }
+        })
+        .on_navigation(move |target| target == &url)
+        .on_new_window(|_, _| NewWindowResponse::Deny)
+        .on_download(|_, _| false)
+        .on_permission_request(|_, _| PermissionResponse::Deny);
+    let view = app
+        .get_window("main")
+        .ok_or("Window closed")?
+        .add_child(
+            builder,
+            tauri::LogicalPosition::new(-100., -100.),
+            tauri::LogicalSize::new(10., 10.),
+        )
+        .map_err(|e| e.to_string())?;
+    view.hide().map_err(|e| e.to_string())?;
+    loaded
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .map_err(|_| "Edge inspector did not load. Retry or use native DevTools.".to_string())
+}
+#[cfg(not(windows))]
+fn attach(_: &AppHandle, _: &str, _: PathBuf, _: &str) -> Result<(), String> {
+    Err("Use native DevTools on this platform.".into())
+}
+
+#[tauri::command]
+pub async fn browser_devtools_open(app: AppHandle, label: String) -> Result<(), String> {
+    browser::require_label(&label)?;
+    if !app_settings::browser_debug_preference(&app, None)? {
+        return Err("Enable embedded debugging in Browser settings.".into());
+    }
+    let id = format!("inspector-{}", {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    });
+    let profile = {
+        let mut all = tabs();
+        let tab = all.get_mut(&label).ok_or("Page unavailable")?;
+        let profile = tab
+            .profile
+            .clone()
+            .ok_or("Reopen this browser tab to enable debugging.")?;
+        if tab.inspector.is_some() {
+            return Err("Inspector already opening.".into());
+        }
+        tab.inspector = Some(id.clone());
+        profile
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = attach(&app, &label, profile, &id);
+        let current = tabs()
+            .get_mut(&label)
+            .is_some_and(|tab| tab.finish_open(&id, result.is_ok()));
+        if !current || result.is_err() {
+            if let Some(v) = app.get_webview(&id) {
+                let _ = v.close();
+            }
+        }
+        if !current {
+            return Err("Inspector closed".into());
+        }
+        result
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn browser_devtools_close(app: AppHandle, label: String) -> Result<(), String> {
+    browser::require_label(&label)?;
+    let id = tabs().get_mut(&label).and_then(|t| t.inspector.take());
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(v) = id.and_then(|id| app.get_webview(&id)) {
+            v.close().map_err(|e| e.to_string())?
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[derive(Deserialize)]
+struct Bounds {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+impl Bounds {
+    fn show(&self, v: &tauri::Webview) -> Result<(), String> {
+        let (x, y, w, h) = browser::finite_box(self.x, self.y, self.width, self.height)?;
+        browser::place(v, x, y, w, h, true)
+    }
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Layout {
+    page: Bounds,
+    inspector: Option<Bounds>,
+    viewport: Option<Preview>,
+    visible: bool,
+    revision: u64,
+    zoom: f64,
+}
+
+#[tauri::command]
+pub async fn browser_surface_layout(
+    app: AppHandle,
+    label: String,
+    layout: Layout,
+) -> Result<(), String> {
+    browser::require_label(&label)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(page) = app.get_webview(&label) else {
+            return Ok(());
+        };
+        let (id, previous) = {
+            let mut all = tabs();
+            let Some(t) = all.get_mut(&label) else {
+                return Ok(());
+            };
+            if !t.advance(layout.revision) {
+                return Ok(());
+            }
+            (t.inspector.clone(), t.preview.clone())
+        };
+        let inspector = id.and_then(|id| app.get_webview(&id));
+        if let Some(view) = &inspector {
+            if let Some(b) = layout.inspector.as_ref().filter(|_| layout.visible) {
+                b.show(view)?
+            } else {
+                view.hide().map_err(|e| e.to_string())?
+            }
+        }
+        if !layout.visible {
+            return page.hide().map_err(|e| e.to_string());
+        }
+        layout.page.show(&page)?;
+        let next = layout.viewport.filter(|_| inspector.is_some());
+        if next != previous {
+            crate::browser_viewport::apply(&page, next.as_ref(), layout.zoom, previous.is_none())?;
+            if let Some(t) = tabs().get_mut(&label) {
+                t.preview = next;
+            }
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn target_identity() {
+        let a = inspector_url(
+            1234,
+            r#"{"targetInfo":{"targetId":"1234567890abcdef1234567890abcdef"}}"#,
+        )
+        .unwrap();
+        assert_eq!(a.host_str(), Some("127.0.0.1"));
+        assert!(inspector_url(1234, r#"{"targetInfo":{"url":"https://example.com"}}"#).is_err());
+        assert!(inspector_url(1234, r#"{"targetInfo":{"targetId":"x&ws=bad"}}"#).is_err());
+        assert!(browser::require_label("main").is_err());
+        let page = serde_json::json!({"id":"1234567890abcdef1234567890abcdef","type":"page","url":"https://example.com"});
+        let other = serde_json::json!({"id":"unrelated","type":"page","url":"https://example.com"});
+        assert!(has_target(&a, &[other.clone(), page.clone()]));
+        assert!(!has_target(&a, &[other]));
+        assert!(!has_target(&a, &[page.clone(), page]));
+    }
+    #[test]
+    fn closed_inspector_cannot_complete_a_new_request() {
+        let mut tab = Tab::default();
+        assert!(!tab.finish_open("old", true));
+        tab.inspector = Some("new".into());
+        assert!(!tab.finish_open("old", false));
+        assert!(tab.finish_open("new", true));
+        assert_eq!(tab.inspector.as_deref(), Some("new"));
+        assert!(tab.finish_open("new", false));
+        assert!(tab.inspector.is_none());
+    }
+
+    #[test]
+    fn rejects_stale_layout() {
+        let mut tab = Tab::default();
+        assert!(tab.advance(7));
+        assert!(!tab.advance(6));
+        assert!(!tab.advance(7));
+        assert!(tab.advance(8));
+    }
+
+    #[test]
+    fn active_port() {
+        assert_eq!(port("1234\n/devtools/browser/x"), Some(1234));
+        for bad in ["", "0", "65536", "bad"] {
+            assert_eq!(port(bad), None)
+        }
+    }
+}

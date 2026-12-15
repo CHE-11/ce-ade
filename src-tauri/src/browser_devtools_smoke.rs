@@ -1,0 +1,457 @@
+//! Explicit Windows-only smoke test. Never use the user's browser profile.
+use super::*;
+use serde_json::{Value, json};
+use std::{
+    io::{Read, Write},
+    net::TcpListener,
+    time::Duration,
+};
+use tauri::{LogicalPosition, LogicalSize, WebviewUrl};
+
+fn evaluate(view: &tauri::Webview, expression: &str) -> Result<Value, String> {
+    let params = json!({"expression":expression,"returnByValue":true,"awaitPromise":true});
+    let reply = browser::protocol(view, "Runtime.evaluate", params.to_string())?;
+    let result: Value = serde_json::from_str(&reply).map_err(|e| e.to_string())?;
+    if let Some(error) = result.get("exceptionDetails") {
+        return Err(error["exception"]["description"].to_string());
+    }
+    Ok(result["result"]["value"].clone())
+}
+
+fn controls(host: &tauri::Webview) -> Result<(), String> {
+    let path =
+        std::env::var_os("CE_ADE_TEST_CONTROLS").ok_or("Run scripts/test-browser.mjs --smoke")?;
+    let bundle = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    evaluate(host, &format!("{bundle}\nBrowserControls.check()"))?;
+    for (id, dx, dy) in [
+        ("divider", 40., 0.),
+        ("handle-width", 10., 0.),
+        ("handle-height", 0., 5.),
+        ("handle-both", 10., 5.),
+    ] {
+        let bounds = evaluate(
+            host,
+            &format!("document.getElementById('{id}').getBoundingClientRect().toJSON()"),
+        )?;
+        let x = bounds["left"].as_f64().ok_or("Missing control")? + 10.;
+        let y = bounds["top"].as_f64().ok_or("Missing control")? + 10.;
+        for (kind, x, y, buttons) in [
+            ("mousePressed", x, y, 1),
+            ("mouseMoved", x + dx, y + dy, 1),
+            ("mouseReleased", x + dx, y + dy, 0),
+        ] {
+            let params =
+                json!({"type":kind,"x":x,"y":y,"button":"left","buttons":buttons,"clickCount":1});
+            browser::protocol(host, "Input.dispatchMouseEvent", params.to_string())?;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let result = evaluate(host, "BrowserControls.finish()")?;
+    eprintln!("Divider, width, height and reset: {result}");
+    if result != json!(["67", "508", "429", true]) {
+        return Err("Control drag or reset mismatch".into());
+    }
+    if evaluate(host, "BrowserControls.editor()")? != true {
+        return Err("Editor component integration failed".into());
+    }
+    eprintln!(
+        "BrowserTab settings, fallback, retry, overlay, move, agent handoff and close passed with fixture IPC"
+    );
+    Ok(())
+}
+
+fn exercise(app: &AppHandle, root: PathBuf) -> Result<(), String> {
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    let url = url::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    std::thread::spawn(move || {
+        for mut socket in listener.incoming().flatten() {
+            let _ = socket.set_read_timeout(Some(Duration::from_secs(1)));
+            let _ = socket.read(&mut [0; 4096]);
+            let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<!doctype html><title>Fixture</title><main>Fixture</main>");
+        }
+    });
+    let profile = root.join(if cfg!(debug_assertions) {
+        "browser-debug-dev"
+    } else {
+        "browser-debug"
+    });
+    let window = app.get_window("main").ok_or("Missing test host")?;
+    let mut ids = Vec::new();
+    for label in [
+        "main",
+        "browser-b0000000000000001",
+        "browser-b0000000000000002",
+    ] {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let builder = WebviewBuilder::new(label, WebviewUrl::External(url.clone())).on_page_load(
+            move |_, event| {
+                if event.event() == tauri::webview::PageLoadEvent::Finished {
+                    let _ = tx.send(());
+                }
+            },
+        );
+        let (builder, directory) = configure(app, builder.data_directory(root.join("ordinary")))?;
+        if label == "main" {
+            assert!(directory.is_none());
+        } else {
+            assert_eq!(directory.as_ref(), Some(&profile));
+            register(label.into(), directory);
+        }
+        let page = window
+            .add_child(
+                builder,
+                LogicalPosition::new(0., 0.),
+                LogicalSize::new(400., 500.),
+            )
+            .map_err(|e| e.to_string())?;
+        rx.recv_timeout(Duration::from_secs(10))
+            .map_err(|e| e.to_string())?;
+        if label == "main" {
+            evaluate(&page, "document.cookie = 'ordinary=fixture; path=/'")?;
+            controls(&page)?;
+            verify_preference(app, &page, &root, true)?;
+        } else {
+            assert_eq!(
+                evaluate(&page, "document.cookie.includes('ordinary=fixture')")?,
+                false
+            );
+            assert!(
+                tauri::async_runtime::block_on(browser_debug_preference(
+                    app.clone(),
+                    page.clone(),
+                    false
+                ))
+                .is_err()
+            );
+        }
+        let info = browser::protocol(&page, "Target.getTargetInfo", "{}".into())?;
+        let parsed: Value = serde_json::from_str(&info).map_err(|e| e.to_string())?;
+        ids.push(parsed["targetInfo"]["targetId"].clone());
+    }
+    let label = "browser-b0000000000000001";
+    let page = app.get_webview(label).unwrap();
+    let active = std::fs::read_to_string(profile.join("EBWebView/DevToolsActivePort"))
+        .or_else(|_| std::fs::read_to_string(profile.join("DevToolsActivePort")))
+        .map_err(|e| e.to_string())?;
+    let endpoint = port(&active).ok_or("No debugging endpoint")?;
+    let targets: Vec<Value> = tauri::async_runtime::block_on(async {
+        reqwest::Client::builder()
+            .no_proxy()
+            .build()?
+            .get(format!("http://127.0.0.1:{endpoint}/json/list"))
+            .send()
+            .await?
+            .json()
+            .await
+    })
+    .map_err(|e: reqwest::Error| e.to_string())?;
+    let exposed = |id: &Value| targets.iter().any(|t| &t["id"] == id);
+    if ids[1] == ids[2] || exposed(&ids[0]) || !exposed(&ids[1]) || !exposed(&ids[2]) {
+        return Err("Unexpected debugging target isolation".into());
+    }
+    eprintln!("Two distinct targets, host excluded");
+    let open = |key: &str| -> Result<String, String> {
+        tauri::async_runtime::block_on(browser_devtools_open(app.clone(), key.into()))?;
+        Ok(tabs()[key].inspector.clone().unwrap())
+    };
+    let first_id = open(label)?;
+    let second_id = open("browser-b0000000000000002")?;
+    assert_ne!(first_id, second_id);
+    let inspector = app.get_webview(&first_id).unwrap();
+    let other = app.get_webview(&second_id).unwrap();
+    browser::place(&other, 1020., 0., 300., 500., true)?;
+    for (view, id) in [(&inspector, &ids[1]), (&other, &ids[2])] {
+        assert!(view.url().unwrap().as_str().ends_with(id.as_str().unwrap()));
+    }
+    drop(other);
+    eprintln!("Two live inspectors connected to distinct page targets");
+    browser::place(&inspector, 410., 0., 600., 500., true)?;
+    // Edge places its tab strips inside nested shadow roots.
+    let read_panels = r#"(() => {
+        const ids = [];
+        function visit(root) {
+            for (const el of root.querySelectorAll('*')) {
+                if (el.id.startsWith('tab-')) ids.push(el.id);
+                if (el.shadowRoot) visit(el.shadowRoot);
+            }
+        }
+        visit(document);
+        return ids;
+    })()"#;
+    let mut panels = Value::Null;
+    for _ in 0..80 {
+        panels = evaluate(&inspector, read_panels)?;
+        if panels.to_string().contains("tab-elements") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    eprintln!("Inspector panels {panels}");
+    if !panels.to_string().contains("tab-elements") {
+        eprintln!(
+            "Inspector document {}",
+            evaluate(
+                &inspector,
+                "[document.title, document.body.innerText.slice(0,250),document.body.childElementCount]"
+            )?
+        );
+    }
+    for id in ["tab-elements", "tab-console", "tab-network", "tab-sources"] {
+        if !panels
+            .as_array()
+            .is_some_and(|items| items.iter().any(|v| v == id))
+        {
+            return Err(format!("Missing inspector panel {id}"));
+        }
+    }
+    evaluate(&page, "window.fixtureId = 'first-tab'")?;
+    let probe = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../frontend/tests/browser-inspector.js"),
+    )
+    .map_err(|e| e.to_string())?;
+    let checked = evaluate(&inspector, &probe)?;
+    eprintln!("Inspector checks {checked}");
+    assert_eq!(checked, json!(["first-tab", true, true]));
+    // Use the normal picker and screenshot functions on a known CSS target.
+    evaluate(&page, include_str!("browser_page.js"))?;
+    evaluate(
+        &page,
+        r#"document.body.innerHTML = '<button id="target" style="position:absolute;top:10px;left:10px;width:100px;height:100px">Pick me</button><textarea id="sample" style="position:absolute;top:160px">Selection check</textarea><div style="height:3000px"></div>'"#,
+    )?;
+    // Start the preview immediately, while the renderer may still be applying zoom.
+    tauri::async_runtime::block_on(browser::browser_zoom(app.clone(), label.into(), 1.2))?;
+    let mut revision = 0;
+    let mut layout = |w: u32, h: u32, scale: f64, visible: bool, fixed: bool| {
+        revision += 1;
+        let width = w as f64 * scale;
+        let data = json!({
+            "page":{"x":0,"y":0,"width":width,"height":h as f64 * scale},
+            "inspector":{"x":width+8.,"y":0,"width":1200.-width,"height":500},
+            "viewport":fixed.then(||json!({"width":w,"height":h,"scale":scale,"x":0,"y":0})),
+            "revision":revision,"visible":visible,"zoom":1.2
+        });
+        tauri::async_runtime::block_on(browser_surface_layout(
+            app.clone(),
+            label.into(),
+            serde_json::from_value(data).unwrap(),
+        ))
+    };
+    for (w, h, scale) in [
+        (390, 844, 0.5),
+        (390, 844, 0.35),
+        (844, 390, 0.4),
+        (1440, 900, 0.25),
+        (320, 568, 0.75),
+        (320, 568, 1.),
+        (320, 568, 1.25),
+        (320, 568, 1.5),
+        (427, 643, 0.6),
+    ] {
+        layout(w, h, scale, true, true)?;
+        std::thread::sleep(Duration::from_millis(200));
+        let size = evaluate(
+            &page,
+            "[innerWidth,innerHeight,matchMedia('(max-width: 500px)').matches]",
+        )?;
+        eprintln!("Viewport {size}");
+        if size != json!([w, h, w <= 500]) {
+            return Err("Incorrect responsive layout".into());
+        }
+        evaluate(&page, "ceAdeArmPick()")?;
+        for (kind, buttons) in [("mousePressed", 1), ("mouseReleased", 0)] {
+            let params =
+                json!({"type":kind,"x":24,"y":24,"button":"left","buttons":buttons,"clickCount":1});
+            browser::protocol(&page, "Input.dispatchMouseEvent", params.to_string())?;
+        }
+        let picked = evaluate(&page, "ceAdePickState()")?;
+        if picked["selector"] != "#target" || picked["status"] != "selected" {
+            return Err(format!("Wrong element at scale {scale}: {picked}"));
+        }
+        if !browser::capture_image(&page, "png", 100, false)?.starts_with("iVBORw0KGgo") {
+            return Err(format!("Missing PNG at scale {scale}"));
+        }
+        let interaction = evaluate(
+            &page,
+            r#"(() => {
+            const input = document.getElementById('sample');
+            input.focus();
+            input.setSelectionRange(0,9);
+            window.scrollTo(0,120);
+            const result = [input.value.slice(input.selectionStart,input.selectionEnd),Math.round(scrollY)];
+            window.scrollTo(0,0);
+            input.blur();
+            return result;
+        })()"#,
+        )?;
+        assert_eq!(interaction, json!(["Selection", 120]));
+    }
+    layout(427, 643, 0.6, false, true)?;
+    layout(427, 643, 0.6, true, true)?;
+    if evaluate(&page, "innerWidth")? != 427 {
+        return Err("Lost preview after hide".into());
+    }
+    for path in ["next", "reload"] {
+        if path == "next" {
+            tauri::async_runtime::block_on(browser::browser_navigate(
+                app.clone(),
+                label.into(),
+                url.join(path).unwrap().to_string(),
+            ))?;
+        } else {
+            tauri::async_runtime::block_on(browser::browser_reload(app.clone(), label.into()))?;
+        }
+        for _ in 0..60 {
+            std::thread::sleep(Duration::from_millis(100));
+            if evaluate(
+                &page,
+                "location.pathname === '/next' && document.readyState === 'complete'",
+            )
+            .ok()
+                == Some(json!(true))
+            {
+                break;
+            }
+        }
+        let target: Value = serde_json::from_str(&browser::protocol(
+            &page,
+            "Target.getTargetInfo",
+            "{}".into(),
+        )?)
+        .unwrap();
+        if target["targetInfo"]["targetId"] != ids[1]
+            || evaluate(&page, "[location.pathname,innerWidth,innerHeight]")?
+                != json!(["/next", 427, 643])
+        {
+            return Err(format!("Target or viewport changed after {path}"));
+        }
+    }
+    eprintln!("Target and custom viewport retained after hide, navigation and reload");
+    tauri::async_runtime::block_on(browser_devtools_close(app.clone(), label.into()))?;
+    layout(480, 600, 1., true, false)?;
+    std::thread::sleep(Duration::from_millis(300));
+    let zoomed = evaluate(&page, "[innerWidth,innerHeight]")?;
+    eprintln!("Restored 120% zoom {zoomed}");
+    if zoomed != json!([400, 500]) {
+        return Err("Closing DevTools did not restore zoom".into());
+    }
+    tauri::async_runtime::block_on(browser::browser_zoom(app.clone(), label.into(), 1.))?;
+    layout(480, 500, 1., true, false)?;
+    std::thread::sleep(Duration::from_millis(300));
+    let reset = evaluate(&page, "[innerWidth,innerHeight]")?;
+    eprintln!("Reset viewport {reset}");
+    if reset != json!([480, 500]) {
+        return Err("Viewport not reset".into());
+    }
+    drop(inspector);
+    drop(page);
+    let ordinary = app.get_webview("main").unwrap();
+    verify_preference(app, &ordinary, &root, false)?;
+    assert!(
+        tauri::async_runtime::block_on(browser_devtools_capabilities(
+            app.clone(),
+            Some(label.into())
+        ))?
+        .reopen
+    );
+    assert!(open(label).is_err());
+    assert_eq!(
+        evaluate(&ordinary, "document.cookie.includes('ordinary=fixture')")?,
+        true
+    );
+    let (_, directory) = configure(
+        app,
+        WebviewBuilder::new("disabled", WebviewUrl::External(url)),
+    )?;
+    assert!(directory.is_none());
+    for id in [label, "browser-b0000000000000002"] {
+        tauri::async_runtime::block_on(browser::browser_close(app.clone(), id.into()))?;
+    }
+    for _ in 0..80 {
+        if app.get_webview(&first_id).is_none()
+            && app.get_webview(&second_id).is_none()
+            && app.get_webview(label).is_none()
+            && !tabs().contains_key(label)
+            && std::net::TcpStream::connect_timeout(
+                &([127, 0, 0, 1], endpoint).into(),
+                Duration::from_millis(100),
+            )
+            .is_err()
+        {
+            eprintln!("Page, inspector and loopback endpoint released");
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Err("Debugging resources remained after closing both tabs".into())
+}
+
+fn verify_preference(
+    app: &AppHandle,
+    host: &tauri::Webview,
+    root: &std::path::Path,
+    enabled: bool,
+) -> Result<(), String> {
+    use tauri_plugin_store::StoreExt;
+    let store = app.store("settings.json").map_err(|e| e.to_string())?;
+    if enabled {
+        assert!(!app_settings::browser_debug_preference(app, None)?);
+        store.set("unrelated", json!("preserved"));
+    }
+    tauri::async_runtime::block_on(browser_debug_preference(app.clone(), host.clone(), enabled))?;
+    let saved: Value = serde_json::from_slice(
+        &std::fs::read(root.join("settings.json")).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    assert_eq!(saved["embeddedBrowserDebugging"], enabled);
+    assert_eq!(saved["unrelated"], "preserved");
+    store.reload().map_err(|e| e.to_string())?;
+    assert_eq!(app_settings::browser_debug_preference(app, None)?, enabled);
+    eprintln!("Production settings store saved and reloaded debugging={enabled}");
+    Ok(())
+}
+
+#[test]
+#[ignore = "opens isolated WebView2 debugging on loopback"]
+fn native_inspector() {
+    use tauri::utils::config::{AppDirectoriesOverride, AppDirectoryOverrides};
+    let mut context = tauri::generate_context!();
+    context.config_mut().app.windows.clear();
+    let root = std::env::temp_dir().join(format!("ce-ade-smoke-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    context.config_mut().app.app_directories_override =
+        Some(AppDirectoriesOverride::Directories(AppDirectoryOverrides {
+            config: Some(root.clone()),
+            data: Some(root.clone()),
+            local_data: Some(root.clone()),
+            cache: Some(root.clone()),
+            log: Some(root.clone()),
+        }));
+    let profile = root.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let app = tauri::Builder::default()
+        .any_thread()
+        .plugin(tauri_plugin_store::Builder::default().build())
+        .setup(move |app| {
+            assert_eq!(app.path().app_data_dir().unwrap(), profile);
+            assert_eq!(app.path().app_local_data_dir().unwrap(), profile);
+            tauri::window::WindowBuilder::new(app, "main")
+                .visible(false)
+                .build()?;
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    exercise(&handle, profile)
+                }))
+                .unwrap_or_else(|_| Err("Smoke test panicked".into()));
+                let _ = tx.send(result);
+                handle.exit(0);
+            });
+            Ok(())
+        })
+        .build(context)
+        .unwrap();
+    app.run_return(|_, _| {});
+    let _ = std::fs::remove_dir_all(root);
+    rx.recv().unwrap().unwrap();
+}

@@ -43,7 +43,7 @@ import {
   type ExplorerSearchItem,
 } from "../../../lib/explorer-view";
 import { statusMark } from "../../../lib/file-status";
-import { listDirectory } from "../../../lib/git-client";
+import { clipboardFilePaths, copyFilePaths, listDirectory } from "../../../lib/git-client";
 import { NEW_FILE_EVENT } from "../../../lib/editor-actions";
 import { moveExplorerPath } from "../../../lib/explorer-move";
 import { disposeDocument } from "../../../lib/monaco/documents";
@@ -733,20 +733,26 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
   };
   movePathRef.current = movePath;
 
-  const importExternal = async (folder: string, sources: string[]) => {
+  const selectSingle = (path: string) => {
+    setSelected(path);
+    setSelectedPaths([path]);
+    selectionAnchorRef.current = path;
+  };
+
+  const importExternal = async (folder: string, sources: string[], paste = false) => {
     const now = Date.now();
-    if (now - acceptedDrop.current < 400) return;
+    if (!paste && now - acceptedDrop.current < 400) return;
     const targetFolder = folder || (roots?.[0]?.id ?? "");
     const loc = resolveLocation(targetFolder);
     if (!loc.rootProject) return;
     const paths = [...new Set(sources.map((item) => item.trim()).filter(Boolean))];
     if (paths.length === 0) return;
-    acceptedDrop.current = now;
+    if (!paste) acceptedDrop.current = now;
     setCopying(true);
     setDropTarget(null);
     try {
       const created = await importPaths(loc.rootProject, loc.relativePath, paths);
-      if (created[0]) setSelected(loc.rootId ? `${loc.rootId}/${created[0]}` : created[0]);
+      if (created[0]) selectSingle(loc.rootId ? `${loc.rootId}/${created[0]}` : created[0]);
     } catch (caught) {
       workspace.reportError(messageOf(caught));
     } finally {
@@ -789,9 +795,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
   }, []);
 
   const open = (entry: DirEntry, preview: boolean) => {
-    setSelected(entry.relativePath);
-    setSelectedPaths([entry.relativePath]);
-    selectionAnchorRef.current = entry.relativePath;
+    selectSingle(entry.relativePath);
     if (entry.kind === "folder") {
       setOpen(entry.relativePath, !expanded[entry.relativePath]);
       return;
@@ -826,9 +830,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
         return;
       }
     }
-    setSelected(path);
-    setSelectedPaths([path]);
-    selectionAnchorRef.current = path;
+    selectSingle(path);
   };
 
   const scrollToRow = (path: string) => {
@@ -907,11 +909,27 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
     if (draft) return;
     const index = rows.findIndex((row) => row.entry.relativePath === selected);
     const row = index >= 0 ? rows[index] : null;
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    const key = event.key.toLowerCase();
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && (key === "c" || key === "v")) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.repeat) return;
+      const report = (error: unknown) => workspace.reportError(messageOf(error));
+      if (key === "c") {
+        const paths = selectedPaths.flatMap((path) => {
+          const { rootProject, relativePath } = resolveLocation(path);
+          return rootProject ? [joinPath(rootProject, relativePath)] : [];
+        });
+        if (paths.length) void copyFilePaths(paths).catch(report);
+      } else if (!copying) {
+        const folder = row?.entry.kind === "folder" ? row.entry.relativePath : dirName(row?.entry.relativePath ?? "");
+        void clipboardFilePaths().then((paths) => importExternal(folder, paths, true)).catch(report);
+      }
+    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       const next = rows[Math.min(rows.length - 1, Math.max(0, index + (event.key === "ArrowDown" ? 1 : -1)))];
       if (next) {
-        setSelected(next.entry.relativePath);
+        selectSingle(next.entry.relativePath);
         scrollToRow(next.entry.relativePath);
       }
     } else if (event.key === "ArrowRight" && row?.entry.kind === "folder") {
@@ -920,7 +938,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
     } else if (event.key === "ArrowLeft" && row) {
       event.preventDefault();
       if (row.entry.kind === "folder" && expanded[row.entry.relativePath]) setOpen(row.entry.relativePath, false);
-      else if (!flat && dirName(row.entry.relativePath)) setSelected(dirName(row.entry.relativePath));
+      else if (!flat && dirName(row.entry.relativePath)) selectSingle(dirName(row.entry.relativePath));
     } else if (event.key === "Enter" && row) {
       event.preventDefault();
       open(row.entry, false);
@@ -988,6 +1006,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
             });
           }}
           onClick={(event) => {
+            treeRef.current?.focus({ preventScroll: true });
             if (event.ctrlKey || event.metaKey || event.shiftKey) {
               selectRow(event, entry);
               return;
@@ -996,6 +1015,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
           }}
           onDoubleClick={() => {
             if (!folder) {
+              treeRef.current?.blur();
               if (roots) {
                 if (nodeLoc.rootProject && nodeLoc.relativePath) {
                   useEditor.getState().openFile(joinPath(nodeLoc.rootProject, nodeLoc.relativePath), { preview: false });
@@ -1291,6 +1311,14 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
         id={sid("explorer-tree")}
         ref={treeRef}
         role="tree"
+        data-explorer-tree=""
+        onClick={(event) => {
+          if (event.target === event.currentTarget) {
+            setSelected(null);
+            setSelectedPaths([]);
+            selectionAnchorRef.current = null;
+          }
+        }}
         aria-label="Files"
         tabIndex={0}
         onKeyDown={onKeyDown}

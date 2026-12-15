@@ -363,7 +363,7 @@ export function CodeEditor({ project, groupId, tab, ready, focused, visible, rep
         attachedRef.current = { project, tabId: tab.id };
         const state = readViewState(project, tab.id);
         if (state) instance.restoreViewState(state);
-        if (focusedRef.current && visibleRef.current) instance.focus();
+        if (focusedRef.current && visibleRef.current && !document.activeElement?.matches("[data-explorer-tree]")) instance.focus();
       }
       if (profiling) sample("monaco.attach", start);
       setModelPath(model ? tab.path : null);
@@ -393,7 +393,7 @@ export function CodeEditor({ project, groupId, tab, ready, focused, visible, rep
   }, [groupId, project, tab?.id, tab?.path, ready]);
 
   useEffect(() => {
-    if (focused && visible && modelPath) editorRef.current?.focus();
+    if (focused && visible && modelPath && !document.activeElement?.matches("[data-explorer-tree]")) editorRef.current?.focus();
   }, [focused, visible, modelPath]);
 
   useEffect(() => {

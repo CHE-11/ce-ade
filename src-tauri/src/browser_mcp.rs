@@ -319,7 +319,7 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
         "reload_browser" => post(&endpoint, "/browser/reload", args),
         "back_browser" => post(&endpoint, "/browser/back", args),
         "forward_browser" => post(&endpoint, "/browser/forward", args),
-        "list_browsers" => get(&endpoint, "/browser/tabs"),
+        "list_browsers" => post(&endpoint, "/browser/tabs", &json!({})),
         "close_browser" => {
             let key = required_text(args, "key")?;
             post(&endpoint, "/browser/close", &json!({ "key": key }))
@@ -408,7 +408,12 @@ fn get(endpoint: &Endpoint, path: &str) -> Result<Value, String> {
 }
 
 fn post(endpoint: &Endpoint, path: &str, body: &Value) -> Result<Value, String> {
-    let text = serde_json::to_string(body).map_err(|error| error.to_string())?;
+    let project = std::env::var("CE_ADE_PROJECT")
+        .ok().filter(|path| !path.is_empty())
+        .ok_or_else(|| "Browser project missing. Start a new agent session.".to_string())?;
+    let mut payload = body.clone();
+    payload["project"] = json!(project);
+    let text = serde_json::to_string(&payload).map_err(|error| error.to_string())?;
     exchange(endpoint, "POST", path, Some(text))
 }
 

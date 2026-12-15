@@ -20,6 +20,7 @@ import type {
   BranchDeletion,
   BulkStashResult,
   CliOpen,
+  ClipboardFilePaths,
   CommitDiff,
   CommitRequest,
   CommitVerbosity,
@@ -327,6 +328,14 @@ export function revealInExplorer(path: string) {
   return invoke<void>("reveal_in_explorer", { path });
 }
 
+export function copyFilePaths(paths: ClipboardFilePaths) {
+  return invoke<void>("copy_file_paths", { paths });
+}
+
+export function clipboardFilePaths() {
+  return invoke<ClipboardFilePaths>("clipboard_file_paths");
+}
+
 export function listDirectory(repo: string, path: string) {
   return invoke<DirEntry[]>("list_directory", { repo, path });
 }
@@ -516,4 +525,19 @@ export function revealChange(repo: string, path: string) {
 
 export function openChange(repo: string, path: string, mode: ChangeOpenMode) {
   return invoke<void>("open_change", { repo, path, mode });
+}
+
+import type { BrowserCapabilities, BrowserSurfaceLayout } from "../../../types/git";
+
+export function browserCapabilities(label?: string) {
+  return invoke<BrowserCapabilities>("browser_devtools_capabilities", { label });
+}
+export function browserDebugPreference(enabled: boolean) {
+  return invoke<boolean>("browser_debug_preference", { enabled });
+}
+export function browserInspector(label: string, open: boolean) {
+  return invoke<void>(open ? "browser_devtools_open" : "browser_devtools_close", { label });
+}
+export function browserSurfaceLayout(label: string, layout: BrowserSurfaceLayout) {
+  return invoke<void>("browser_surface_layout", { label, layout });
 }

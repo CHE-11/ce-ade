@@ -1636,7 +1636,7 @@ fn mcp_args(app: &AppHandle, project: &str) -> Result<Vec<String>, String> {
         servers.retain(|server| !server.name.eq_ignore_ascii_case("tasks"));
         servers.push(tasks);
     }
-    if let Ok(browser) = crate::browser::agent_server() {
+    if let Ok(browser) = crate::browser::agent_server(project) {
         servers.retain(|server| {
             !server
                 .name

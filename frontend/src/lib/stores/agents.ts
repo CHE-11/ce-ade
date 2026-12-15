@@ -1682,10 +1682,10 @@ export const useAgents = create<AgentStore>((set, get) => {
       const owner = request.turnId ? turnOwners.get(request.turnId) : null;
       const agent = request.agent ?? owner?.agent ?? get().active.agent;
       const session = request.session ?? owner?.session ?? get().active.name;
-      const enriched: AgentQuestionRequest = { ...request, agent, session };
+      const project = owner?.project ?? request.project;
+      const enriched: AgentQuestionRequest = { ...request, project, agent, session };
       set((state) => ({ pendingQuestions: { ...state.pendingQuestions, [request.requestId]: enriched } }));
       const current = get().project;
-      const project = owner?.project ?? request.project;
       const watching = Boolean(
         current &&
           (!project || sameProject(current, project)) &&

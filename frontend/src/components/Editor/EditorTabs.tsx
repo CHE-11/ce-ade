@@ -7,6 +7,8 @@ import { runEditorFile } from "../../lib/run-file";
 import { cn } from "../../lib/cn";
 import { filePath, sameProject } from "../../lib/paths";
 import { activityKey, chatStatus } from "../../lib/agent-activity";
+import { useQuestionChats } from "../../lib/agent/use-question-chats";
+import { AgentQuestionIcon } from "../Agent/AgentQuestionIcon";
 import { sessionKey, useAgents } from "../../lib/stores/agents";
 import { useFileErrors } from "../../lib/monaco/errors";
 import { MAX_GROUPS, tabTitle, useDocumentSlice, useEditor, type Group, type Tab } from "../../lib/stores/editor";
@@ -117,6 +119,7 @@ function addChat(group: Group) {
 }
 
 type TabItemProps = {
+  hasQuestion: boolean;
   tab: Tab;
   groupId: string;
   active: boolean;
@@ -129,6 +132,7 @@ type TabItemProps = {
 };
 
 const EditorTabItem = memo(function EditorTabItem({
+  hasQuestion,
   tab,
   groupId,
   active,
@@ -199,7 +203,7 @@ const EditorTabItem = memo(function EditorTabItem({
         dragging && "opacity-40",
       )}
     >
-      <TabIcon tab={tab} status={status} />
+      {hasQuestion ? <AgentQuestionIcon id={domId("editor-tab-icon", tab.id)} size={13} /> : <TabIcon tab={tab} status={status} />}
       <span
         id={domId("editor-tab-title", tab.id)}
         className={cn(
@@ -262,6 +266,7 @@ const EditorTabItem = memo(function EditorTabItem({
 });
 
 export const EditorTabs = memo(function EditorTabs({ group, focused, project, onReveal }: Props) {
+  const questions = useQuestionChats();
   const pickTabs = useMemo(() => {
     let source: Record<string, Tab> | undefined;
     let result: Record<string, Tab> = {};
@@ -370,6 +375,7 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
           return (
             <EditorTabItem
               key={tabId}
+              hasQuestion={tab.kind === "agent" && questions.includes(activityKey(project, tab.agent, tab.session))}
               tab={tab}
               groupId={group.id}
               active={group.active === tabId}

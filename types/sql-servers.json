@@ -1,0 +1,11 @@
+[
+  {"id": "sqlfluff-postgres", "label": "PostgreSQL", "languages": ["sql", "pgsql"], "command": ["sqlfluff-lsp", "--dialect", "postgres"], "enabled": false},
+  {"id": "sqlfluff-tsql", "label": "SQL Server (MSSQL / T-SQL)", "languages": ["sql"], "command": ["sqlfluff-lsp", "--dialect", "tsql"], "enabled": false},
+  {"id": "sqlfluff-mysql", "label": "MySQL", "languages": ["sql", "mysql"], "command": ["sqlfluff-lsp", "--dialect", "mysql"], "enabled": false},
+  {"id": "sqlfluff-sqlite", "label": "SQLite", "languages": ["sql"], "command": ["sqlfluff-lsp", "--dialect", "sqlite"], "enabled": false},
+  {"id": "sqlfluff-mariadb", "label": "MariaDB", "languages": ["sql", "mysql"], "command": ["sqlfluff-lsp", "--dialect", "mariadb"], "enabled": false},
+  {"id": "sqlfluff-oracle", "label": "Oracle SQL", "languages": ["sql"], "command": ["sqlfluff-lsp", "--dialect", "oracle"], "enabled": false},
+  {"id": "sqlfluff-duckdb", "label": "DuckDB", "languages": ["sql"], "command": ["sqlfluff-lsp", "--dialect", "duckdb"], "enabled": false},
+  {"id": "sqlfluff-snowflake", "label": "Snowflake", "languages": ["sql"], "command": ["sqlfluff-lsp", "--dialect", "snowflake"], "enabled": false},
+  {"id": "sqlfluff-bigquery", "label": "BigQuery", "languages": ["sql"], "command": ["sqlfluff-lsp", "--dialect", "bigquery"], "enabled": false}
+]

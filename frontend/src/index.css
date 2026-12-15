@@ -1,6 +1,18 @@
 @import "tailwindcss";
 @import "./themes.css";
 
+.monaco-editor .embedded-css-property { color: var(--app-syntax-property) !important; }
+.monaco-editor .embedded-css-variable { color: var(--app-syntax-variable) !important; }
+.monaco-editor .embedded-css-type { color: var(--app-syntax-type) !important; }
+.monaco-editor .embedded-css-tag { color: var(--app-syntax-tag) !important; }
+.monaco-editor .embedded-css-keyword { color: var(--app-syntax-keyword) !important; }
+.monaco-editor .embedded-css-function { color: var(--app-syntax-function) !important; }
+.monaco-editor .embedded-css-comment { color: var(--app-syntax-comment) !important; }
+.monaco-editor .embedded-css-number { color: var(--app-syntax-number) !important; }
+.monaco-editor .embedded-css-constant { color: var(--app-syntax-constant) !important; }
+.monaco-editor .embedded-css-string { color: var(--app-syntax-string) !important; }
+.monaco-editor .embedded-css-punctuation { color: var(--app-syntax-punctuation) !important; }
+
 /* ce-ade.css from the settings folder is injected after these palettes and can override them. */
 
 

@@ -19,7 +19,7 @@ use tauri::webview::{Color, NewWindowResponse, PageLoadEvent, PermissionResponse
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl};
 use url::Url;
 
-use crate::app_settings::{McpServer, state_folder};
+use crate::app_settings::{McpPair, McpServer, state_folder};
 
 pub const MCP_FLAG: &str = "--ce-ade-browser-mcp";
 pub const SERVER_NAME: &str = "ce-ade-browser";
@@ -37,6 +37,7 @@ struct PageLoadState {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BrowserTabSnapshot {
+    pub project: String,
     pub key: String,
     pub url: String,
     pub title: String,
@@ -90,7 +91,7 @@ pub fn shutdown() {
 }
 
 /// The stdio MCP server acpx starts so an agent can open editor browser tabs.
-pub fn agent_server() -> Result<McpServer, String> {
+pub fn agent_server(project: &str) -> Result<McpServer, String> {
     Ok(McpServer {
         id: SERVER_NAME.to_string(),
         name: SERVER_NAME.to_string(),
@@ -98,14 +99,18 @@ pub fn agent_server() -> Result<McpServer, String> {
         transport: "stdio".to_string(),
         command: executable()?,
         args: vec![MCP_FLAG.to_string()],
+        env: vec![McpPair {
+            name: "CE_ADE_PROJECT".into(),
+            value: project.into(),
+        }],
         ..McpServer::default()
     })
 }
 
 /// User servers keep their names. This server always replaces one with the same name.
-pub fn install_server(mut servers: Vec<McpServer>) -> Result<Vec<McpServer>, String> {
+pub fn install_server(project: &str, mut servers: Vec<McpServer>) -> Result<Vec<McpServer>, String> {
     servers.retain(|server| !server.name.eq_ignore_ascii_case(SERVER_NAME));
-    servers.push(agent_server()?);
+    servers.push(agent_server(project)?);
     Ok(servers)
 }
 
@@ -219,7 +224,7 @@ pub async fn browser_pick(app: AppHandle, label: String) -> Result<Option<Value>
         .map_err(|error| error.to_string())?
 }
 
-pub fn open_tab_snapshots() -> Vec<BrowserTabSnapshot> {
+pub fn open_tab_snapshots(project: &str) -> Vec<BrowserTabSnapshot> {
     let Ok(browser) = current() else {
         return Vec::new();
     };
@@ -227,7 +232,10 @@ pub fn open_tab_snapshots() -> Vec<BrowserTabSnapshot> {
         .tabs
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone()
+        .iter()
+        .filter(|tab| crate::project_ade::project_key(&tab.project) == crate::project_ade::project_key(project))
+        .cloned()
+        .collect()
 }
 
 #[tauri::command]
@@ -367,6 +375,7 @@ const INIT_SCRIPT: &str = r#"
     let app_for_title = app.clone();
     let label_for_title = label.clone();
     let app_for_popup = app.clone();
+    let label_for_popup = label.clone();
     let builder = WebviewBuilder::new(&label, WebviewUrl::External(parsed))
         .devtools(true)
         .focused(false)
@@ -375,7 +384,7 @@ const INIT_SCRIPT: &str = r#"
         .on_navigation(|target| public_page_url(target.as_str()).is_ok())
         .on_new_window(move |target, _features| {
             if let Ok(page) = public_page_url(target.as_str()) {
-                let _ = app_for_popup.emit("browser-popup", json!({ "url": page }));
+                let _ = app_for_popup.emit("browser-popup", json!({ "url": page, "label": label_for_popup }));
             }
             NewWindowResponse::Deny
         })
@@ -414,12 +423,16 @@ const INIT_SCRIPT: &str = r#"
         })
         .on_download(|_webview, _event| false)
         .on_permission_request(|_webview, _kind| PermissionResponse::Deny);
+    let (builder, profile) = crate::browser_devtools::configure(app, builder)?;
     match window.add_child(
         builder,
         LogicalPosition::new(x, y),
         LogicalSize::new(width, height),
     ) {
-        Ok(_) => Ok(()),
+        Ok(_) => {
+            crate::browser_devtools::register(label, profile);
+            Ok(())
+        }
         Err(error) => {
             let message = error.to_string();
             if message.contains("already exists")
@@ -516,7 +529,7 @@ fn zoom_webview(app: &AppHandle, label: &str, zoom: f64) -> Result<(), String> {
     webview.set_zoom(zoom).map_err(|error| error.to_string())
 }
 
-fn validate_zoom(zoom: f64) -> Result<(), String> {
+pub(crate) fn validate_zoom(zoom: f64) -> Result<(), String> {
     if zoom.is_finite() && (0.5..=2.0).contains(&zoom) {
         Ok(())
     } else {
@@ -529,10 +542,11 @@ fn close_webview(app: &AppHandle, label: &str) -> Result<(), String> {
     let Some(webview) = app.get_webview(&label) else {
         return Ok(());
     };
+    crate::browser_devtools::remove(app, &label);
     webview.close().map_err(|error| error.to_string())
 }
 
-fn place(
+pub(crate) fn place(
     webview: &tauri::Webview<tauri::Wry>,
     x: f64,
     y: f64,
@@ -564,7 +578,7 @@ fn webview_url(webview: &tauri::Webview<tauri::Wry>) -> Option<String> {
         .and_then(|url| public_page_url(url.as_str()).ok())
 }
 
-fn require_label(label: &str) -> Result<String, String> {
+pub(crate) fn require_label(label: &str) -> Result<String, String> {
     let Some(key) = label.strip_prefix("browser-") else {
         return Err("Unknown browser tab.".into());
     };
@@ -578,7 +592,7 @@ fn require_label(label: &str) -> Result<String, String> {
     }
 }
 
-fn finite_box(x: f64, y: f64, width: f64, height: f64) -> Result<(f64, f64, f64, f64), String> {
+pub(crate) fn finite_box(x: f64, y: f64, width: f64, height: f64) -> Result<(f64, f64, f64, f64), String> {
     if [x, y, width, height].iter().all(|value| value.is_finite())
         && width > 0.0
         && height > 0.0
@@ -702,7 +716,10 @@ impl Browser {
         self.directory.join(format!("{}.json", std::process::id()))
     }
 
-    fn ask(&self, action: &str, url: Option<&str>, key: Option<&str>) -> Result<Value, String> {
+    fn ask(&self, payload: &Value, action: &str, url: Option<&str>, key: Option<&str>) -> Result<Value, String> {
+        let project = payload.get("project").and_then(Value::as_str)
+            .filter(|path| !path.is_empty())
+            .ok_or_else(|| "Browser project missing. Start a new agent session.".to_string())?;
         let id = random_id();
         let (tx, rx) = mpsc::channel();
         self.waiters
@@ -712,7 +729,7 @@ impl Browser {
         self.app
             .emit(
                 "browser-request",
-                json!({ "id": id, "action": action, "url": url, "key": key }),
+                json!({ "project": project, "id": id, "action": action, "url": url, "key": key }),
             )
             .map_err(|error| error.to_string())?;
         match rx.recv_timeout(ASK_TIMEOUT) {
@@ -861,7 +878,8 @@ fn route(request: &HttpRequest, browser: &Browser) -> (u16, String) {
     }
     let answer = match (request.method.as_str(), request.path.as_str()) {
         ("GET", "/browser/health") => Ok(json!({ "ok": true, "pid": std::process::id() })),
-        ("GET", "/browser/tabs") => browser.ask("list", None, None),
+        ("POST", "/browser/tabs") => json_body(&request.body)
+            .and_then(|payload| browser.ask(&payload, "list", None, None)),
         ("POST", "/browser/open") => post_open(browser, &request.body),
         ("POST", "/browser/navigate") => post_navigate(browser, &request.body),
         ("POST", "/browser/reload") => post_reload(browser, &request.body),
@@ -900,7 +918,7 @@ fn post_open(browser: &Browser, body: &str) -> Result<Value, String> {
         return Err("Pass a url.".into());
     }
     let page = public_page_url(url)?;
-    let result = browser.ask("open", Some(&page), None)?;
+    let result = browser.ask(&payload, "open", Some(&page), None)?;
     if let Some(key) = result.get("key").and_then(Value::as_str) {
         let label = format!("browser-{key}");
         wait_for_webview(&browser.app, &label, Duration::from_secs(4));
@@ -926,7 +944,7 @@ fn post_navigate(browser: &Browser, body: &str) -> Result<Value, String> {
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|key| !key.is_empty());
-    let result = browser.ask("navigate", Some(&page), key)?;
+    let result = browser.ask(&payload, "navigate", Some(&page), key)?;
     if let Some(key) = result.get("key").and_then(Value::as_str) {
         let label = format!("browser-{key}");
         wait_for_webview(&browser.app, &label, Duration::from_secs(4));
@@ -937,8 +955,8 @@ fn post_navigate(browser: &Browser, body: &str) -> Result<Value, String> {
 
 fn post_reload(browser: &Browser, body: &str) -> Result<Value, String> {
     let payload = json_body(body)?;
-    let key = active_key(browser, optional_key(&payload)?)?;
-    let shown = browser.ask("reload", None, Some(&key))?;
+    let key = active_key(browser, &payload, optional_key(&payload)?)?;
+    let shown = browser.ask(&payload, "reload", None, Some(&key))?;
     let label = format!("browser-{key}");
     wait_for_webview(&browser.app, &label, Duration::from_secs(4));
     std::thread::sleep(Duration::from_millis(120));
@@ -952,8 +970,8 @@ fn drive_page(browser: &Browser, body: &str, action: &str) -> Result<Value, Stri
     let payload = json_body(body)?;
     let requested = optional_key(&payload)?;
     validate_page(&payload, action)?;
-    let key = active_key(browser, requested)?;
-    browser.ask("show", None, Some(&key))?;
+    let key = active_key(browser, &payload, requested)?;
+    browser.ask(&payload, "show", None, Some(&key))?;
     let label = format!("browser-{key}");
     wait_for_webview(&browser.app, &label, Duration::from_secs(4));
     settle_page(browser, &label);
@@ -985,8 +1003,8 @@ fn post_eval(browser: &Browser, body: &str) -> Result<Value, String> {
         .map(str::trim)
         .filter(|text| !text.is_empty())
         .ok_or_else(|| "Pass a JavaScript expression to evaluate.".to_string())?;
-    let key = active_key(browser, optional_key(&payload)?)?;
-    browser.ask("show", None, Some(&key))?;
+    let key = active_key(browser, &payload, optional_key(&payload)?)?;
+    browser.ask(&payload, "show", None, Some(&key))?;
     let label = format!("browser-{key}");
     wait_for_webview(&browser.app, &label, Duration::from_secs(4));
     settle_page(browser, &label);
@@ -1025,8 +1043,8 @@ fn post_eval(browser: &Browser, body: &str) -> Result<Value, String> {
 
 fn post_wait(browser: &Browser, body: &str) -> Result<Value, String> {
     let payload = json_body(body)?;
-    let key = active_key(browser, optional_key(&payload)?)?;
-    browser.ask("show", None, Some(&key))?;
+    let key = active_key(browser, &payload, optional_key(&payload)?)?;
+    browser.ask(&payload, "show", None, Some(&key))?;
     let label = format!("browser-{key}");
     wait_for_webview(&browser.app, &label, Duration::from_secs(4));
     let has_condition = payload.get("selector").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty())
@@ -1069,8 +1087,8 @@ fn post_wait(browser: &Browser, body: &str) -> Result<Value, String> {
 
 fn post_screenshot(browser: &Browser, body: &str) -> Result<Value, String> {
     let payload = json_body(body)?;
-    let key = active_key(browser, optional_key(&payload)?)?;
-    let shown = browser.ask("show", None, Some(&key))?;
+    let key = active_key(browser, &payload, optional_key(&payload)?)?;
+    let shown = browser.ask(&payload, "show", None, Some(&key))?;
     let label = format!("browser-{key}");
     wait_for_webview(&browser.app, &label, Duration::from_secs(4));
     settle_page(browser, &label);
@@ -1135,11 +1153,11 @@ fn checked_key(key: &str) -> Result<String, String> {
     Ok(key.to_string())
 }
 
-fn active_key(browser: &Browser, requested: Option<String>) -> Result<String, String> {
+fn active_key(browser: &Browser, payload: &Value, requested: Option<String>) -> Result<String, String> {
     if let Some(key) = requested {
         return Ok(key);
     }
-    let listed = browser.ask("list", None, None)?;
+    let listed = browser.ask(payload, "list", None, None)?;
     let tabs = listed.get("tabs").and_then(Value::as_array);
     let Some(tabs) = tabs else {
         return Err("No browser tab is open.".into());
@@ -1459,7 +1477,7 @@ fn parse_page_result(raw: &str) -> Result<Value, String> {
     }
 }
 
-fn capture_image(
+pub(crate) fn capture_image(
     webview: &tauri::Webview<tauri::Wry>,
     format: &str,
     quality: u64,
@@ -1483,12 +1501,21 @@ fn capture_image_windows(
     quality: u64,
     full_page: bool,
 ) -> Result<String, String> {
-    use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
     let params_json = if format == "png" {
         json!({ "format": "png", "captureBeyondViewport": full_page }).to_string()
     } else {
         json!({ "format": "jpeg", "quality": quality, "captureBeyondViewport": full_page }).to_string()
     };
+    decode_screenshot(&protocol(webview, "Page.captureScreenshot", params_json)?)
+}
+
+#[cfg(windows)]
+pub(crate) fn protocol(
+    webview: &tauri::Webview,
+    method: &'static str,
+    params_json: String,
+) -> Result<String, String> {
+    use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
     let (tx, rx) = mpsc::channel();
     webview
         .with_webview(move |platform| {
@@ -1500,7 +1527,7 @@ fn capture_image_windows(
                 let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
                     move |status, json| {
                         let outcome = match status {
-                            Ok(()) => decode_screenshot(&json),
+                            Ok(()) => Ok(json.to_string()),
                             Err(error) => Err(error.to_string()),
                         };
                         let _ = report.send(outcome);
@@ -1510,7 +1537,7 @@ fn capture_image_windows(
                 let params_w = windows_core::HSTRING::from(params_json);
                 unsafe {
                     core.CallDevToolsProtocolMethod(
-                        windows_core::w!("Page.captureScreenshot"),
+                        &windows_core::HSTRING::from(method),
                         &params_w,
                         &handler,
                     )
@@ -1552,7 +1579,7 @@ fn post_close(browser: &Browser, body: &str) -> Result<Value, String> {
     if key.is_empty() {
         return Err("Pass a key.".into());
     }
-    browser.ask("close", None, Some(key))
+    browser.ask(&payload, "close", None, Some(key))
 }
 
 fn bearer_matches(value: &str, token: &str) -> bool {
@@ -1738,7 +1765,8 @@ mod tests {
 
     #[test]
     fn the_agent_server_points_at_this_executable() {
-        let server = agent_server().unwrap();
+        let server = agent_server("C:/repo").unwrap();
+        assert_eq!(server.env[0].value, "C:/repo");
         assert_eq!(server.name, SERVER_NAME);
         assert_eq!(server.transport, "stdio");
         assert_eq!(server.args, vec![MCP_FLAG]);
@@ -1748,7 +1776,7 @@ mod tests {
             command: "other".into(),
             ..McpServer::default()
         }];
-        servers = install_server(servers).unwrap();
+        servers = install_server("C:/repo", servers).unwrap();
         assert_eq!(servers.len(), 1);
         assert_eq!(servers[0].args, vec![MCP_FLAG]);
     }

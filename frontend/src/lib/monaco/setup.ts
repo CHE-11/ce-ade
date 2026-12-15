@@ -57,6 +57,8 @@ export function setupMonaco() {
   monaco.typescript.javascriptDefaults.setCompilerOptions(compiler);
   monaco.json.jsonDefaults.setDiagnosticsOptions({ validate: true, allowComments: true, trailingCommas: "ignore" });
   registerGrammars();
+  monaco.languages.onLanguage("typescript", loadEmbeddedLanguages);
+  monaco.languages.onLanguage("javascript", loadEmbeddedLanguages);
   applyMonacoTheme();
   registerAgentHoverAction();
   // Monaco measures character widths once; an editor created before the font arrived would misplace the cursor.
@@ -67,3 +69,11 @@ export function setupMonaco() {
 }
 
 export { monaco };
+
+let embeddedLanguages: Promise<void> | undefined;
+function loadEmbeddedLanguages() {
+  embeddedLanguages ??= Promise.all([import("./embedded-css"), import("./styled-jsx")])
+    .then(([{ registerEmbeddedCss }, { styledJsx }]) => {
+      registerEmbeddedCss("styled-jsx", ["javascript", "typescript"], styledJsx);
+    });
+}

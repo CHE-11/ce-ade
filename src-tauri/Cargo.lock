@@ -471,8 +471,9 @@ dependencies = [
 
 [[package]]
 name = "ce-ade"
-version = "1.0.37"
+version = "1.0.38"
 dependencies = [
+ "arboard",
  "base64 0.22.1",
  "drag",
  "encoding_rs",

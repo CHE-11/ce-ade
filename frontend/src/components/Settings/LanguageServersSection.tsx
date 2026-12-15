@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import sqlServers from "../../../../types/sql-servers.json";
 import { Plus, RotateCw, Trash2 } from "lucide-react";
 import type { LanguageServerConfig, LspDetection } from "../../../../types/git";
 import { cn } from "@/lib/cn";
@@ -120,12 +121,154 @@ function newServerId(servers: LanguageServerConfig[]) {
   return `custom-${index}`;
 }
 
+const extracted = "pnpm add -g vscode-langservers-extracted";
+type Preset = { label: string; languages: string; command: string; install: string; id?: string };
+const sqlIds = new Set(sqlServers.map(server => server.id));
+const presets: Preset[] = [
+  ...sqlServers.map(server => ({
+    id: server.id, label: server.label, languages: joinList(server.languages), command: joinCommand(server.command),
+    install: "Install the standalone SQLFluff LSP and add sqlfluff-lsp to PATH",
+  })),
+  { label: "CSS / SCSS / Less", languages: "css, scss, less", command: "vscode-css-language-server --stdio", install: extracted },
+  { label: "HTML", languages: "html", command: "vscode-html-language-server --stdio", install: extracted },
+  { label: "JSON", languages: "json", command: "vscode-json-language-server --stdio", install: extracted },
+  { label: "YAML", languages: "yaml", command: "yaml-language-server --stdio", install: "pnpm add -g yaml-language-server" },
+  { label: "Bash", languages: "shell", command: "bash-language-server start", install: "pnpm add -g bash-language-server" },
+  { label: "Lua", languages: "lua", command: "lua-language-server", install: "Install LuaLS and add lua-language-server to PATH" },
+  { label: "Ruby", languages: "ruby", command: "ruby-lsp", install: "gem install ruby-lsp" },
+  { label: "PHP (Intelephense)", languages: "php", command: "intelephense --stdio", install: "pnpm add -g intelephense" },
+];
+
+function installHint(program: string) {
+  return presets.find(p => splitCommand(p.command)[0] === program)?.install;
+}
+
+const fields = [
+  ["label", "Server name", "My language server", "Choose a name for the settings list."],
+  ["command", "Command", "program --stdio", "Include arguments for stdio. Use double quotes around paths with spaces."],
+  ["languages", "Language IDs", "css, scss, less", "Separate Monaco IDs with commas. JSX uses javascript and TSX uses typescript."],
+] as const;
+
+function AddServer({ busy, servers, onServersChange }: Pick<Props, "busy" | "servers" | "onServersChange">) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [draft, setDraft] = useState<Omit<Preset, "install">>();
+  function selectPreset(preset: Preset) {
+    const existing = servers.find(server => server.id === preset.id);
+    setDraft(existing ? {
+      id: existing.id, label: existing.label, command: joinCommand(existing.command), languages: joinList(existing.languages),
+    } : preset);
+  }
+  function close(focusId = "editor-settings-lsp-add") {
+    setOpen(false);
+    setDraft(undefined);
+    setQuery("");
+    requestAnimationFrame(() => document.getElementById(focusId)?.focus());
+  }
+  const button = "rounded-md px-2 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-50";
+  if (!open) return (
+    <button id="editor-settings-lsp-add" type="button" disabled={busy} onClick={() => setOpen(true)}
+      className={cn(button, "mt-2 flex items-center gap-1.5")}>
+      <Plus id="editor-settings-lsp-add-icon" className="size-3.5" />
+      Add server
+    </button>
+  );
+
+  const matches = presets.filter(p =>
+    [p.label, p.languages, p.command].join(" ").toLowerCase().includes(query.trim().toLowerCase()));
+  const command = splitCommand(draft?.command ?? "");
+  const languages = [...new Set(splitList(draft?.languages ?? ""))];
+  const existing = servers.find(server => server.id === draft?.id);
+  const conflicts = languages.filter(id => servers.some(s => s.id !== existing?.id && s.enabled && s.languages.includes(id)));
+  const hint = installHint(command[0]);
+  const problem = !draft?.label.trim() ? "Enter a server name."
+    : !command[0]?.trim() ? "Enter a command."
+    : draft.command.split('"').length % 2 === 0 ? "Close the double quote in the command."
+    : !languages.length ? "Enter at least one language ID."
+    : languages.some(id => id.startsWith(".")) ? "Use language IDs such as python instead of file extensions."
+    : servers.some(s => s.id !== existing?.id && joinCommand(s.command) === joinCommand(command) && languages.every(id => s.languages.includes(id)))
+      ? "This command is already configured for these languages." : "";
+
+  return (
+    <form id="lsp-picker" className="mt-3 space-y-3 rounded-md border border-zinc-700 bg-zinc-900 p-3 text-xs text-zinc-400"
+      onKeyDown={event => {
+        if (event.key === "Escape") {
+          event.stopPropagation();
+          close();
+        }
+      }}
+      onSubmit={event => {
+        event.preventDefault();
+        if (!draft) {
+          if (matches.length === 1) selectPreset(matches[0]);
+          return;
+        }
+        if (busy || problem) return;
+        const id = draft.id ?? newServerId(servers);
+        const entry = { id, label: draft.label.trim(), command, languages, enabled: true };
+        onServersChange(existing ? servers.map(s => s.id === id ? entry : s) : [...servers, entry]);
+        close(`editor-settings-lsp-${id}-${draft.id ? "command" : "label"}`);
+      }}>
+      <div id="lsp-picker-heading" className="flex items-center justify-between">
+        <h4 id="lsp-picker-title" className="text-sm font-medium text-zinc-100">Add language server</h4>
+        <button id="lsp-picker-cancel" type="button" className={button} onClick={() => close()}>Cancel</button>
+      </div>
+      {!draft ? (
+        <div id="lsp-preset-picker" key="picker" className="space-y-2">
+          <input id="lsp-preset-search" type="search" autoFocus aria-label="Search server presets"
+            placeholder="Search by language or command" className={cn(inputClass, "w-full")}
+            value={query} onChange={event => setQuery(event.target.value)} />
+          <div id="lsp-preset-results" className="max-h-56 overflow-y-auto">
+            {matches.map(p => {
+              const id = "lsp-preset-" + (p.id ?? p.languages.split(",")[0]);
+              return (
+                <button id={id} key={id} type="button" onClick={() => selectPreset(p)}
+                  className="flex w-full flex-wrap items-center justify-between gap-x-2 rounded px-2 py-2 text-left hover:bg-zinc-800 focus-visible:bg-zinc-800">
+                  <span id={id + "-name"} className="text-zinc-200">{p.label}</span>
+                  <code id={id + "-command"} className="text-[11px]">{p.command}</code>
+                </button>
+              );
+            })}
+            {!matches.length && <p id="lsp-no-presets" className="p-2">No matching presets. Try a custom command below.</p>}
+          </div>
+          <button id="lsp-custom" type="button" className={cn(button, "text-sky-400")}
+            onClick={() => setDraft({ label: "", command: "", languages: "" })}>Configure a custom server</button>
+        </div>
+      ) : (
+        <div id="lsp-server-draft" key="draft" className="space-y-3">
+          {existing && <p id="lsp-draft-existing">This updates the existing {existing.label} entry. SQLFluff provides dialect-specific diagnostics for .sql files.</p>}
+          {fields.map(([key, title, placeholder, help]) => (
+            <div id={`lsp-draft-field-${key}`} key={key}>
+              <label id={`lsp-draft-label-${key}`} htmlFor={`lsp-draft-${key}`} className="mb-1 block text-zinc-200">{title}</label>
+              <input id={`lsp-draft-${key}`} autoFocus={key === "label"} spellCheck={false} placeholder={placeholder}
+                maxLength={key === "label" ? 80 : undefined} disabled={busy} value={draft[key]}
+                aria-describedby={`lsp-draft-help-${key}`} className={cn(inputClass, "w-full", key !== "label" && "font-mono text-xs")}
+                onChange={event => setDraft({ ...draft, [key]: event.target.value })} />
+              <p id={`lsp-draft-help-${key}`} className="mt-1 leading-4">{help}</p>
+            </div>
+          ))}
+          {hint && <p id="lsp-draft-install">Install separately if needed <code id="lsp-draft-install-command" className="select-text text-zinc-200">{hint}</code></p>}
+          {!!conflicts.length && <p id="lsp-draft-conflicts" className="text-amber-400">Multiple servers cover {conflicts.join(", ")}. The first enabled server in the list takes priority.</p>}
+          <div id="lsp-draft-actions" className="flex flex-wrap items-center gap-2">
+            <button id="lsp-draft-back" type="button" className={button} onClick={() => setDraft(undefined)}>Back</button>
+            <span id="lsp-draft-problem" aria-live="polite" className="flex-1">{problem}</span>
+            <button id="lsp-draft-add" type="submit" disabled={busy || !!problem}
+              className="rounded-md bg-sky-400 px-3 py-1.5 font-medium text-zinc-950 hover:bg-sky-300 disabled:opacity-40">
+              {existing ? existing.enabled ? "Update server" : "Enable server" : "Add server"}
+            </button>
+          </div>
+        </div>
+      )}
+    </form>
+  );
+}
+
 /** Language servers the editor starts for each project, with whether each program can be found. */
 export function LanguageServersSection({ busy, enabled, servers, onEnabledChange, onServersChange }: Props) {
   const project = useEditor((state) => state.project);
   const statuses = useLsp((state) => state.servers);
   const [detections, setDetections] = useState<Record<string, LspDetection>>({});
-  const programs = servers.map((server) => server.command[0] ?? "").filter(Boolean);
+  const programs = [...new Set(servers.map((server) => server.command[0] ?? "").filter(Boolean))];
   const programsKey = programs.join("\u0000");
 
   useEffect(() => {
@@ -180,6 +323,10 @@ export function LanguageServersSection({ busy, enabled, servers, onEnabledChange
           const detection = program ? detections[program] : undefined;
           const live = project ? statuses[lspKey(project, server.id)] : undefined;
           const builtIn = BUILT_IN.has(server.id);
+          const sql = sqlIds.has(server.id);
+          const priority = sql && server.enabled && server.languages.includes("sql")
+            ? servers.slice(0, index).find(s => s.enabled && s.languages.includes("sql")) : undefined;
+          const hint = installHint(program) ?? INSTALL_HINTS[server.id];
           const rowId = `editor-settings-lsp-${server.id}`;
           return (
             <div id={rowId} key={server.id} className="rounded-md border border-zinc-800 bg-zinc-900/40 px-3 py-2.5">
@@ -285,9 +432,10 @@ export function LanguageServersSection({ busy, enabled, servers, onEnabledChange
                   />
                 </div>
               </div>
-              {detection && !detection.found && INSTALL_HINTS[server.id] ? (
+              {priority && <p id={`${rowId}-priority`} className="mt-2 text-xs text-amber-400">{priority.label} takes priority for .sql files.</p>}
+              {detection && !detection.found && hint && (!sql || server.enabled) ? (
                 <p id={`${rowId}-install`} className="mt-1.5 text-[11px] text-zinc-500">
-                  Install with <code id={`${rowId}-install-command`} className="rounded bg-zinc-800 px-1 py-0.5 font-mono text-zinc-300">{INSTALL_HINTS[server.id]}</code>, then restart it here.
+                  Installation hint <code id={`${rowId}-install-command`} className="select-text rounded bg-zinc-800 px-1 py-0.5 font-mono text-zinc-300">{hint}</code>
                 </p>
               ) : null}
               {live && (live.state === "crashed" || live.state === "error") && live.message ? (
@@ -300,16 +448,7 @@ export function LanguageServersSection({ busy, enabled, servers, onEnabledChange
         })}
       </div>
 
-      <button
-        id="editor-settings-lsp-add"
-        type="button"
-        disabled={busy}
-        onClick={() => onServersChange([...servers, { id: newServerId(servers), label: "New server", languages: [], command: [], enabled: true }])}
-        className="mt-2 flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-50"
-      >
-        <Plus id="editor-settings-lsp-add-icon" className="size-3.5" />
-        Add server
-      </button>
+      <AddServer busy={busy} servers={servers} onServersChange={onServersChange} />
     </section>
   );
 }

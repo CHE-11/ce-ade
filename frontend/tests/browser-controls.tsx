@@ -1,0 +1,133 @@
+import React, { useState } from "react";
+import { createRoot } from "react-dom/client";
+import { flushSync } from "react-dom";
+import { BrowserDevtoolsDivider } from "@/components/Editor/BrowserDevtoolsDivider";
+import { BrowserViewportBar } from "@/components/Editor/BrowserViewportBar";
+import { BrowserViewportHandles } from "@/components/Editor/BrowserViewportHandles";
+import { BrowserTab } from "@/components/Editor/BrowserTab";
+import { BrowserSettings } from "@/components/Settings/BrowserSettings";
+import { fixture } from "./browser-test-services";
+import type { BrowserViewport } from "../../types/git";
+
+function Controls() {
+  const [preview, change] = useState<BrowserViewport | null>(null);
+  const [ratio, setRatio] = useState(0.62);
+  return <main id="controls">
+    <BrowserViewportBar id="device" preview={preview} scale={0.5} change={change} />
+    <BrowserDevtoolsDivider id="divider" width={1008} ratio={ratio} change={setRatio} />
+    {preview && <BrowserViewportHandles id="handle" area={{ width: 600, height: 700 }}
+      preview={preview} scale={0.5} change={change} />}
+  </main>;
+}
+
+const style = document.createElement("style");
+style.id = "fixture-style";
+style.textContent = "#divider,button[id^=handle-]{display:block;width:50px;height:30px;margin:10px}";
+document.head.append(style);
+const root = createRoot(document.body);
+flushSync(() => root.render(<Controls />));
+
+export function check() {
+  const byId = (id: string) => document.getElementById(id) as HTMLInputElement;
+  const assert = (ok: boolean, message: string) => { if (!ok) throw Error(message); };
+  const select = (id: string, value: string) => {
+    byId(id).value = value;
+    flushSync(() => byId(id).dispatchEvent(new Event("change", { bubbles: true })));
+  };
+  const size = () => [byId("device-width").value, byId("device-height").value].join("x");
+  select("device-preset", "Modern phone");
+  assert(size() === "390x844", "preset");
+  flushSync(() => byId("device-rotate").click());
+  assert(size() === "844x390", "rotate");
+  const width = byId("device-width");
+  width.focus();
+  width.value = "427";
+  flushSync(() => width.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+  assert(size() === "427x390" && byId("device-preset").value === "Custom", "custom size");
+  select("device-scale", "0.5");
+  assert(byId("device-scale").value === "0.5", "manual scale");
+  for (const [id,key] of [["divider","ArrowRight"],["handle-width","ArrowRight"],["handle-height","ArrowUp"]]) {
+    flushSync(() => byId(id).dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })));
+  }
+  assert(size() === "428x389" && byId("divider").getAttribute("aria-valuenow") === "63", "keyboard resizing");
+  return size();
+}
+
+export function finish() {
+  const ratio = document.getElementById("divider")!.getAttribute("aria-valuenow");
+  const size = ["width", "height"].map(axis => (document.getElementById("device-"+axis) as HTMLInputElement).value);
+  flushSync(() => document.getElementById("device-reset")!.click());
+  return [ratio, ...size, !document.getElementById("device-width")];
+}
+
+// Test the actual editor component against an in-memory command boundary.
+export async function editor() {
+  const keys = ["b0000000000000001", "b0000000000000002"];
+  const label = "browser-" + keys[0];
+  const layout = () => fixture.layouts.get(label);
+  const find = (id: string) => document.getElementById(id) as HTMLInputElement;
+  const wait = async (name: string, ready: () => unknown) => {
+    for (let i = 0; i < 80; i++) {
+      if (ready()) return;
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    throw Error("Timed out waiting for " + name);
+  };
+  style.textContent = `
+    .flex {display:flex} .flex-col {flex-direction:column} .flex-1 {flex:1 1 0%}
+    .min-w-0 {min-width:0} .min-h-0 {min-height:0} .flex-wrap {flex-wrap:wrap}
+    .shrink-0 {flex-shrink:0} .relative {position:relative} .absolute {position:absolute}
+    .overflow-auto {overflow:auto} .overflow-hidden {overflow:hidden}
+    [role=separator]{width:8px} form {height:36px} svg{height:14px}
+  `;
+  function render(group: string, active = true, width = 900) {
+    flushSync(() => root.render(<>
+      <BrowserSettings busy={false} value="internal" error={null} onChange={() => {}} />
+      <div id="overlay" />
+      {keys.map((key,i) => <div id={"group-"+key} key={i ? key : group} style={{display:"flex", width, height:500}}>
+        <BrowserTab active={i === 1 || active} tab={{kind:"browser", key, pinned:false,
+          id:key+"@"+group, title:"Fixture", url:"https://fixture.invalid", zoom:120}} />
+      </div>)}
+    </>));
+  }
+  render("left");
+  const toggle = () => find("settings-browser-debug-enabled");
+  const tools = (i = 0) => find("browser-devtools-"+keys[i]);
+  await wait("settings and browser", () => toggle() && !tools().disabled);
+  if (toggle().checked || !find("settings-browser-debug-warning")) throw Error("Missing opt-in");
+  tools().click();
+  await wait("native fallback", () => fixture.native === 1);
+  toggle().click();
+  await wait("debug preference", () => toggle().checked && !toggle().disabled);
+  fixture.fail = true;
+  tools().click();
+  await wait("attachment error", () => find("browser-retry-"+label));
+  fixture.fail = false;
+  find("browser-retry-"+label).click();
+  tools(1).click();
+  await wait("both docks", () => layout()?.inspector && fixture.layouts.get("browser-"+keys[1])?.inspector);
+  const preset = find("browser-viewport-"+label+"-preset");
+  preset.value = "Modern phone";
+  preset.dispatchEvent(new Event("change",{bubbles:true}));
+  await wait("phone layout", () => layout()?.viewport?.width === 390);
+  if (fixture.layouts.get("browser-"+keys[1])?.viewport) throw Error("Preview leaked across tabs");
+  find("overlay").setAttribute("data-covers-browser", "");
+  await wait("covered surfaces", () => [...fixture.layouts.values()].every(l => !l.visible));
+  find("overlay").removeAttribute("data-covers-browser");
+  await wait("restored surfaces", () => layout()?.visible);
+  render("left", false);
+  await wait("inactive browser", () => !layout()?.visible);
+  render("right", true, 540);
+  await wait("moved browser", () => layout()?.viewport?.width === 390 && layout()!.inspector!.x < 400);
+  find("browser-select-"+keys[0]).click();
+  await wait("picker", () => find("browser-send-"+keys[0]));
+  find("browser-send-"+keys[0]).click();
+  if (fixture.selected !== "fixture/test" || fixture.selector !== "#target") throw Error("Wrong agent context");
+  tools().click();
+  await wait("full width", () => layout()?.page.width === 540 && !layout()?.inspector && layout()?.zoom === 1.2);
+  tools(1).click();
+  toggle().click();
+  await wait("disabled", () => !toggle().checked && !toggle().disabled);
+  root.unmount();
+  return true;
+}

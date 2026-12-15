@@ -1,4 +1,5 @@
-import { memo } from "react";
+import { browserCapabilities, browserDebugPreference } from "@/lib/git-client";
+import { memo, useEffect, useState } from "react";
 import { cn } from "@/lib/cn";
 import type { LinkTarget } from "../../../../types/git";
 
@@ -23,6 +24,12 @@ type BrowserSettingsProps = {
 };
 
 export const BrowserSettings = memo(function BrowserSettings({ busy, value, error, onChange }: BrowserSettingsProps) {
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [issue, setIssue] = useState("");
+  useEffect(() => {
+    void browserCapabilities().then(c => { if (c.supported) setEnabled(c.enabled); }).catch(e => setIssue(String(e)));
+  }, []);
   return (
     <form
       id="settings-panel-browser"
@@ -79,6 +86,24 @@ export const BrowserSettings = memo(function BrowserSettings({ busy, value, erro
           {error}
         </p>
       ) : null}
+      {enabled !== null && (
+        <section id="settings-browser-debug" className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-3 text-xs text-zinc-400">
+          <h3 id="settings-browser-debug-heading" className="mb-2 font-semibold text-zinc-200">Embedded developer tools</h3>
+          <p id="settings-browser-debug-warning" className="mb-2 leading-5">
+            New browser tabs use a separate profile with its own logins and cookies. Other programs on this computer can inspect all pages in that profile through a local debugging port. Close all existing browser tabs and reopen them after changing this setting. Disabling takes full effect when the last debugging tab closes.
+          </p>
+          <label id="settings-browser-debug-label" className="flex items-center gap-2 text-zinc-200">
+            <input id="settings-browser-debug-enabled" type="checkbox" checked={enabled} disabled={saving || busy}
+              aria-describedby="settings-browser-debug-warning" onChange={event => {
+                setSaving(true);
+                setIssue("");
+                void browserDebugPreference(event.target.checked).then(setEnabled).catch(e => setIssue(String(e))).finally(() => setSaving(false));
+              }} />
+            Enable embedded developer tools on this computer
+          </label>
+        </section>
+      )}
+      {issue && <p id="settings-browser-debug-error" role="alert" className="text-xs text-red-300">{issue}</p>}
     </form>
   );
 });

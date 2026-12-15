@@ -13,6 +13,8 @@ mod all_projects;
 mod app_settings;
 mod batch;
 mod browser;
+mod browser_devtools;
+mod browser_viewport;
 mod browser_mcp;
 mod cli;
 mod computer;
@@ -1120,6 +1122,25 @@ async fn rename_project_path(
 #[tauri::command]
 async fn delete_project_path(project: String, path: String) -> Result<(), String> {
     blocking(move || fs_edit::delete_path(Path::new(&project), &path)).await
+}
+
+#[tauri::command]
+async fn copy_file_paths(paths: Vec<PathBuf>) -> Result<(), String> {
+    blocking(move || {
+        let mut clipboard = arboard::Clipboard::new().map_err(|e| e.to_string())?;
+        clipboard.set().file_list(&paths).map_err(|e| e.to_string())
+    }).await
+}
+
+#[tauri::command]
+async fn clipboard_file_paths() -> Result<Vec<PathBuf>, String> {
+    blocking(move || {
+        let mut clipboard = arboard::Clipboard::new().map_err(|e| e.to_string())?;
+        match clipboard.get().file_list() {
+            Err(arboard::Error::ContentNotAvailable) => Ok(Vec::new()),
+            result => result.map_err(|e| e.to_string()),
+        }
+    }).await
 }
 
 #[tauri::command]
@@ -2340,6 +2361,8 @@ pub fn run() {
             rename_project_path,
             delete_project_path,
             import_paths,
+            copy_file_paths,
+            clipboard_file_paths,
             index_project,
             index_status,
             index_ignore,
@@ -2432,6 +2455,11 @@ pub fn run() {
             browser::browser_reply,
             browser::browser_open_external,
             browser::browser_devtools,
+            browser_devtools::browser_devtools_capabilities,
+            browser_devtools::browser_debug_preference,
+            browser_devtools::browser_devtools_open,
+            browser_devtools::browser_devtools_close,
+            browser_devtools::browser_surface_layout,
             browser::browser_pick,
             browser::browser_pick_cancel,
             browser::browser_sync_tabs

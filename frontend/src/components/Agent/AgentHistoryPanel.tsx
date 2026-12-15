@@ -1,4 +1,7 @@
 import { sessionSummary } from "../../lib/agent/session-summary";
+import { useQuestionChats } from "../../lib/agent/use-question-chats";
+import { activityKey } from "../../lib/agent-activity";
+import { AgentQuestionIcon } from "./AgentQuestionIcon";
 import { createPortal } from "react-dom";
 import { beginComposerDrag } from "../../lib/composer-drag";
 import { PROJECT_DROP_EVENT, type ProjectDrop } from "../../lib/agent-context";
@@ -148,6 +151,7 @@ function ChatRow({
   session,
   provider,
   running,
+  hasQuestion,
   selected,
   grouped,
   editing,
@@ -164,6 +168,7 @@ function ChatRow({
   session: AgentSession;
   provider: string | null;
   running: boolean;
+  hasQuestion: boolean;
   selected: boolean;
   grouped: boolean;
   editing: boolean;
@@ -241,7 +246,9 @@ function ChatRow({
           {label}
         </div>, document.body,
       )}
-      {grouped ? (
+      {grouped && hasQuestion ? (
+        <AgentQuestionIcon id={`${chatId}-icon`} />
+      ) : grouped ? (
         running ? (
           <Loader2 id={`${chatId}-icon`} size={12} className="shrink-0 animate-spin text-violet-300" />
         ) : (
@@ -252,7 +259,8 @@ function ChatRow({
       ) : (
         <Sparkles id={`${chatId}-icon`} size={12} className="shrink-0 text-violet-300" />
       )}
-      {!grouped && running ? <Loader2 id={`${chatId}-running`} size={12} className="shrink-0 animate-spin text-violet-300" /> : null}
+      {!grouped && hasQuestion ? <AgentQuestionIcon id={`${chatId}-question`} /> :
+        !grouped && running ? <Loader2 id={`${chatId}-running`} size={12} className="shrink-0 animate-spin text-violet-300" /> : null}
       {editing ? (
         <input
           id={`${chatId}-rename-input`}
@@ -317,6 +325,7 @@ function ChatRow({
 }
 
 export function AgentHistoryPanel({ project, active }: Props) {
+  const questions = useQuestionChats();
   const runtime = useAgents((state) => state.runtime);
   const customAgents = useSettings((state) => state.agents.customAgents);
   const enabledAgents = useSettings((state) => state.agents.enabledAgents);
@@ -576,6 +585,7 @@ export function AgentHistoryPanel({ project, active }: Props) {
         session={session}
         provider={provider}
         running={Boolean(current.states[sessionKey(agentName, session.name)]?.running)}
+        hasQuestion={Boolean(project && questions.includes(activityKey(project, agentName, session.name)))}
         selected={!session.closed && selectedKey === chatKey}
         grouped={groupedRow}
         editing={editing}

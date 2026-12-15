@@ -9,6 +9,8 @@ export interface TreeNode {
 
 export type DirKind = "file" | "folder";
 
+export type ClipboardFilePaths = string[];
+
 export interface DirEntry {
   name: string;
   relativePath: string;
@@ -1045,3 +1047,15 @@ export interface CommitDiff {
   patch: string;
   truncated: boolean;
 }
+
+export type BrowserCapabilities = { supported: boolean; enabled: boolean; reopen: boolean };
+export type BrowserViewport = { presetId: string | null; width: number; height: number; scale: "fit" | number };
+export type BrowserSurfaceBounds = { x: number; y: number; width: number; height: number };
+export type BrowserSurfaceLayout = {
+  page: BrowserSurfaceBounds;
+  inspector: BrowserSurfaceBounds | null;
+  viewport: { width: number; height: number; scale: number; x: number; y: number } | null;
+  zoom: number;
+  visible: boolean;
+  revision: number;
+};

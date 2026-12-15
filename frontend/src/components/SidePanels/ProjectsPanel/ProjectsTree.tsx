@@ -1,4 +1,6 @@
 import { sessionSummary } from "../../../lib/agent/session-summary";
+import { useQuestionChats } from "../../../lib/agent/use-question-chats";
+import { AgentQuestionIcon } from "../../Agent/AgentQuestionIcon";
 import { reconcile } from "../../../lib/runtime/background-jobs";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open as openFolder } from "@tauri-apps/plugin-dialog";
@@ -304,6 +306,8 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
   const liveAgent = useAgents((state) => state.active.agent);
   const liveSessions = useAgents((state) => state.sessions);
   const liveProject = useAgents((state) => state.project);
+  const questions = useQuestionChats();
+  const projectHasQuestion = (path: string) => questions.some(key => key.startsWith(`${projectKey(path)}\0`));
   const activity = useAgents((state) => state.activity);
   const liveRunningKey = useAgents(state => sessionSummary(state.states).runningNames);
   const liveRunning = useMemo(() => new Set(liveRunningKey ? liveRunningKey.split("\n") : []), [liveRunningKey]);
@@ -2143,6 +2147,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
               const editing = renaming?.key === chatKey;
               const focused = focusedKey === `agent\0${key}\0${agentName}\0${session.name}`;
               const status = statusFor(project.path, agentName, session.name);
+              const hasQuestion = questions.includes(activityKey(project.path, agentName, session.name));
               return (
                 <div
                   id={domId("project-chat", chatKey)}
@@ -2217,9 +2222,10 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                       {chatLabel(session)}
                     </span>
                   )}
-                  {editing || !status ? null : (
+                  {editing || (!status && !hasQuestion) ? null : (
                     <StatusMark
                       id={domId("project-chat-status", chatKey)}
+                      hasQuestion={hasQuestion}
                       status={status}
                       stopLabel="Stop this chat"
                       stopping={Boolean(stopping[activityKey(project.path, agentName, session.name)])}
@@ -2314,7 +2320,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                   >
                     {project.name || fileName(project.path)}
                   </span>
-                  {summary ? <StatusMark id={domId("project-status", project.id)} status={summary.activity} count={summary.count} /> : null}
+                  <StatusMark id={domId("project-status", project.id)} status={summary?.activity} count={summary?.count} hasQuestion={projectHasQuestion(project.path)} />
                   {gitStatuses[key]?.dirty ? <GitBranch id={domId("project-git-dirty", project.id)} size={12} className="shrink-0 text-red-400" aria-label="Uncommitted Git changes" /> : null}
                   {project.pinned ? <Pin id={domId("project-pin", project.id)} size={11} className="shrink-0 text-zinc-500" /> : null}
                   {open && cache?.loading ? <Loader2 id={domId("project-loading", project.id)} size={12} className="shrink-0 animate-spin text-zinc-500" /> : null}
@@ -2408,6 +2414,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                     {view.agents === "provider" ? shown.map((agent) => {
                       const agentKey = `${project.id}:${agent.name}`;
                       const agentOpen = !collapsedAgents[agentKey];
+                      const agentHasQuestion = questions.some(key => key.startsWith(activityKey(project.path, agent.name, "")));
                       const agentSummary = rollupActivity(agent.sessions.flatMap((session) => {
                         const status = statusFor(project.path, agent.name, session.name);
                         return status ? [status] : [];
@@ -2443,12 +2450,13 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                             <span id={domId("project-agent-name", agentKey)} className="min-w-0 flex-1 truncate">
                               {agent.name}
                             </span>
-                            {agentSummary ? (
+                            {agentSummary || agentHasQuestion ? (
                               <StatusMark
                                 id={domId("project-agent-status", agentKey)}
-                                status={agentSummary.activity}
-                                count={agentSummary.count}
-                                stopLabel={agentSummary.count > 1 ? `Stop ${agentSummary.count} running ${agent.name} chats` : `Stop running ${agent.name} chat`}
+                                hasQuestion={agentHasQuestion}
+                                status={agentSummary?.activity}
+                                count={agentSummary?.count}
+                                stopLabel={agentSummary && agentSummary.count > 1 ? `Stop ${agentSummary.count} running ${agent.name} chats` : `Stop running ${agent.name} chat`}
                                 stopping={agent.sessions.some((session) => stopping[activityKey(project.path, agent.name, session.name)])}
                                 onStop={() => stopChats(project, agent.name, runningChats(project, agent))}
                               />
@@ -2615,7 +2623,8 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                         >
                           {members.length}
                         </span>
-                        {groupHasRunningAgent ? <Loader2 id={domId("project-group-running", group.id)} size={12} className="shrink-0 animate-spin text-violet-300" aria-label="An agent is running in this group" /> : null}
+                        {members.some(member => projectHasQuestion(member.path)) ? <AgentQuestionIcon id={domId("project-group-question", group.id)} /> :
+                          groupHasRunningAgent ? <Loader2 id={domId("project-group-running", group.id)} size={12} className="shrink-0 animate-spin text-violet-300" aria-label="An agent is running in this group" /> : null}
                         {editing ? (
                           <input
                             id={domId("project-group-rename-input", group.id)}
@@ -2769,7 +2778,8 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
 
 type StatusMarkProps = {
   id: string;
-  status: AgentActivity;
+  status: AgentActivity | null | undefined;
+  hasQuestion: boolean;
   count?: number;
   /** Makes the running spinner a stop button. */
   onStop?: () => void;
@@ -2777,11 +2787,13 @@ type StatusMarkProps = {
   stopping?: boolean;
 };
 
-function StatusMark({ id, status, count, onStop, stopLabel, stopping }: StatusMarkProps) {
+function StatusMark({ id, status, count, hasQuestion, onStop, stopLabel, stopping }: StatusMarkProps) {
+  if (hasQuestion && (!onStop || status?.kind !== "running")) return <AgentQuestionIcon id={id} />;
+  if (!status) return null;
   const title = count && count > 1 ? `${count} chats · ${status.label}` : status.detail ? `${status.label} · ${status.detail}` : status.label;
   const { Icon, tone } = statusIcon(status.kind);
   if (onStop && status.kind === "running") {
-    const label = stopping ? "Stopping…" : `${stopLabel ?? "Stop"} (${title})`;
+    const label = stopping ? "Stopping…" : `${stopLabel ?? "Stop"} (${hasQuestion ? "Waiting for your answer" : title})`;
     return (
       <button
         id={id}
@@ -2796,7 +2808,8 @@ function StatusMark({ id, status, count, onStop, stopLabel, stopping }: StatusMa
         onKeyDown={(event) => event.stopPropagation()}
         className={cn("group/stop relative z-10 flex size-4 shrink-0 items-center justify-center rounded", stopping ? "text-zinc-500" : cn(tone, "hover:bg-zinc-800 hover:text-red-300"))}
       >
-        <Loader2 id={`${id}-icon`} size={12} className={cn("animate-spin", !stopping && "group-hover/stop:hidden")} />
+        {hasQuestion && !stopping ? <AgentQuestionIcon id={`${id}-icon`} className="group-hover/stop:hidden" /> :
+          <Loader2 id={`${id}-icon`} size={12} className={cn("animate-spin", !stopping && "group-hover/stop:hidden")} />}
         {stopping ? null : <Square id={`${id}-stop-icon`} size={9} className="hidden fill-current group-hover/stop:block" />}
       </button>
     );

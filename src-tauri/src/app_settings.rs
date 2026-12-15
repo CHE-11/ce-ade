@@ -335,7 +335,7 @@ fn server(id: &str, label: &str, languages: &[&str], command: &[&str]) -> Langua
 }
 
 pub fn default_language_servers() -> Vec<LanguageServerConfig> {
-    vec![
+    let mut servers = vec![
         server(
             "typescript",
             "TypeScript / JavaScript",
@@ -356,7 +356,12 @@ pub fn default_language_servers() -> Vec<LanguageServerConfig> {
         ),
         server("go", "Go (gopls)", &["go"], &["gopls"]),
         server("clangd", "C / C++ (clangd)", &["c", "cpp"], &["clangd"]),
-    ]
+    ];
+    let sql: Vec<LanguageServerConfig> =
+        serde_json::from_str(include_str!("../../types/sql-servers.json"))
+            .expect("valid bundled SQL server defaults");
+    servers.extend(sql);
+    servers
 }
 
 impl Default for EditorSettings {
@@ -3628,7 +3633,7 @@ mod tests {
     #[test]
     fn a_folder_with_only_a_ce_git_file_is_not_read() {
         let directory = temp_folder("no-ce-ade");
-        std::fs::write(directory.join("ce-ade.json"), br#"{"theme":"nord"}"#).unwrap();
+        std::fs::write(directory.join("ce-git.json"), br#"{"theme":"nord"}"#).unwrap();
         let loaded = super::load_folder(&directory.to_string_lossy()).unwrap();
         assert!(loaded.warning.is_some());
         assert_eq!(loaded.file.theme, "zinc");
@@ -4368,4 +4373,48 @@ mod tests {
         assert_eq!(again.keybindings, loaded.keybindings);
         let _ = std::fs::remove_dir_all(&directory);
     }
+}
+
+const BROWSER_DEBUG_KEY: &str = "embeddedBrowserDebugging";
+
+fn debugging_enabled(value: Option<serde_json::Value>) -> bool {
+    value.and_then(|v| v.as_bool()).unwrap_or(false)
+}
+
+#[test]
+fn browser_debugging_requires_explicit_local_boolean() {
+    let mut local = serde_json::json!({"settingsFolder": "existing", "other": 42});
+    assert!(!debugging_enabled(local.get(BROWSER_DEBUG_KEY).cloned()));
+    for invalid in [serde_json::json!("true"), serde_json::json!(1), serde_json::Value::Null] {
+        assert!(!debugging_enabled(Some(invalid)));
+    }
+    for enabled in [true, false] {
+        local[BROWSER_DEBUG_KEY] = enabled.into();
+        let saved = serde_json::to_vec(&local).unwrap();
+        let loaded: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(debugging_enabled(loaded.get(BROWSER_DEBUG_KEY).cloned()), enabled);
+        assert_eq!(loaded["settingsFolder"], "existing");
+        assert_eq!(loaded["other"], 42);
+    }
+}
+
+pub(crate) fn browser_debug_preference(
+    app: &tauri::AppHandle,
+    change: Option<bool>,
+) -> Result<bool, String> {
+    let store = app.store(POINTER_STORE).map_err(|error| error.to_string())?;
+    let previous = store.get(BROWSER_DEBUG_KEY);
+    if let Some(value) = change {
+        store.set(BROWSER_DEBUG_KEY, serde_json::json!(value));
+        if let Err(error) = store.save() {
+            if let Some(old) = previous {
+                store.set(BROWSER_DEBUG_KEY, old);
+            } else {
+                store.delete(BROWSER_DEBUG_KEY);
+            }
+            return Err(error.to_string());
+        }
+        return Ok(value);
+    }
+    Ok(debugging_enabled(previous))
 }

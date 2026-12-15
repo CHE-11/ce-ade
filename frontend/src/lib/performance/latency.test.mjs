@@ -859,9 +859,13 @@ test("browser layout serializes native calls, skips duplicates and closes only a
   const calls = [];
   let finish;
   const client = await load("browser-client", {queueMicrotask}, {
+    "./browser-devtools": { forgetDock() {} },
+    "./git-client": {browserSurfaceLayout: async (_, layout) => {
+      calls.push(["browser_surface_layout", layout.visible]);
+      if (layout.visible) await new Promise(resolve => { finish = resolve; });
+    }},
     "./performance/ipc": {invoke: async (op, args) => {
       calls.push([op, args.visible]);
-      if (op === "browser_layout" && args.visible) await new Promise(resolve => { finish = resolve; });
     }},
   });
   const bounds = { x: 0, y: 0, width: 400, height: 200 };
@@ -878,7 +882,7 @@ test("browser layout serializes native calls, skips duplicates and closes only a
   client.releaseBrowser("a");
   client.retainBrowser("a");
   await client.browserOpen("a", "https://example.org", bounds);
-  assert.deepEqual(calls, [["browser_open", undefined], ["browser_layout", true], ["browser_layout", false]]);
+  assert.deepEqual(calls, [["browser_open", undefined], ["browser_surface_layout", true], ["browser_surface_layout", false]]);
   client.releaseBrowser("a");
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(calls.at(-1)[0], "browser_close");
