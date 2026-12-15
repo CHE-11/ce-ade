@@ -45,6 +45,8 @@ import { agentEnabled, defaultThinking, isThinkingLevel } from "../agent-models"
 import { slashEffects } from "../agent-slash";
 import { planDetails, planDirective, planMarkdown, planProgress } from "../agent-plan";
 import { useEditor } from "./editor";
+import { useWorkspace } from "./workspace";
+import { extractEditedFilesForTurn, runPostTurnValidation } from "../agent/validation-coordinator";
 import { workModeOf, type WorkModeId } from "../agent-work-modes";
 import { invokedSkillsPrompt, skillsCatalog, skillsCatalogPrompt, skillsForPrompt } from "./skills";
 import { formatChatTranscript } from "../agent-mentions";
@@ -97,7 +99,7 @@ type AgentTarget = { agent: string; session: string };
 type ComposerAttachments = { context: AgentContext[]; media: AgentMedia[] };
 const EMPTY_ATTACHMENTS: ComposerAttachments = { context: [], media: [] };
 
-type Queued = { turnId: string; text: string; context: AgentContext[]; media: AgentAttachment[]; policyOverride: string | null; workMode: WorkModeId; buildPlan?: boolean };
+type Queued = { turnId: string; text: string; context: AgentContext[]; media: AgentAttachment[]; policyOverride: string | null; workMode: WorkModeId; buildPlan?: boolean; validationAttempt?: number; isAutoFix?: boolean };
 
 let flushAgentEvents: ((turnId: string) => void) | undefined;
 
@@ -172,7 +174,7 @@ type AgentStore = {
   /** A message moved into the composer by `rewindChat`. */
   composerDraft: { key: string; text: string; nonce: number } | null;
   clearRewind: (key: string) => void;
-  send: (text: string, options?: { policyOverride?: string | null; context?: AgentContext[]; media?: AgentAttachment[]; agent?: string; session?: string; workMode?: WorkModeId; buildPlan?: boolean }) => void;
+  send: (text: string, options?: { policyOverride?: string | null; context?: AgentContext[]; media?: AgentAttachment[]; agent?: string; session?: string; workMode?: WorkModeId; buildPlan?: boolean; validationAttempt?: number; isAutoFix?: boolean }) => void;
   usePlan: (key: string, id: string, build: boolean) => void;
   editPlan: (key: string, markdown: string | null) => void;
   setWorkMode: (mode: WorkModeId, target?: { agent: string; session: string }) => void;
@@ -640,6 +642,7 @@ export const useAgents = create<AgentStore>((set, get) => {
     const [next, ...rest] = state.queue;
     const settings = useSettings.getState().agents;
     const startedAt = Date.now();
+    useWorkspace.getState().captureBaseline(project, key);
     get().clearChanged({ agent: agentName, session: sessionName });
     patchSession(key, (current) => ({
       queue: rest,
@@ -844,6 +847,42 @@ export const useAgents = create<AgentStore>((set, get) => {
     }
     void get().refreshSessions();
     runNext(key);
+    if (result.status === "done" && !hasQueuedTurns) {
+      const latestSession = get().states[key];
+      const editedFiles = latestSession
+        ? extractEditedFilesForTurn(project, result.turnId, latestSession.items, latestSession.changed)
+        : [];
+      if (editedFiles.length > 0) {
+        void runPostTurnValidation({
+          project,
+          sessionKey: key,
+          agent,
+          session,
+          turnId: result.turnId,
+          workMode: turn.workMode,
+          attempt: turn.validationAttempt ?? 0,
+          editedFiles,
+          canAutoFix: () => {
+            const currentProject = get().project;
+            const chat = get().states[key];
+            return Boolean(
+              currentProject && sameProject(currentProject, project) && chat && !chat.running && chat.queue.length === 0,
+            );
+          },
+          sendFix: (prompt, nextAttempt) => {
+            get().send(prompt, {
+              agent,
+              session,
+              workMode: "agent",
+              context: [],
+              media: [],
+              validationAttempt: nextAttempt,
+              isAutoFix: true,
+            });
+          },
+        });
+      }
+    }
   };
 
   const noteClosed = (project: string, agent: string, names: string[]) => {
@@ -1188,7 +1227,7 @@ export const useAgents = create<AgentStore>((set, get) => {
       const context = options.context ?? draft.context;
       const workMode = options.workMode ?? get().states[key]?.workMode ?? "agent";
       const turnId = newId("turn");
-      patchSession(key, (state) => ({ queue: [...state.queue, { turnId, text: trimmed, context, media, policyOverride: options.policyOverride ?? null, workMode, buildPlan: options.buildPlan }] }));
+      patchSession(key, (state) => ({ queue: [...state.queue, { turnId, text: trimmed, context, media, policyOverride: options.policyOverride ?? null, workMode, buildPlan: options.buildPlan, validationAttempt: options.validationAttempt, isAutoFix: options.isAutoFix }] }));
       const patch: Partial<ComposerAttachments> = {};
       if (!options.context) patch.context = [];
       if (!options.media) {

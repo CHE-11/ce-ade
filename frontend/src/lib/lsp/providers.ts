@@ -19,6 +19,7 @@ import type {
   LspWorkspaceEdit,
 } from "../../../../types/lsp";
 import { monaco } from "../monaco/setup";
+import { isMissingImportMarker, provideFallbackImportActions } from "../monaco/import-actions";
 import { LspRequestError, type LspClient } from "./client";
 import {
   locationUris,
@@ -399,23 +400,42 @@ export function registerLanguageProviders(languageId: string, sample: LspClient,
           for (const item of result) {
             if (typeof item.command === "string") {
               const command = item as LspCommand;
-              actions.push({ title: command.title, command: toCommand(client, command) });
+              actions.push({
+                title: command.title,
+                kind: actionContext.only ?? "quickfix",
+                diagnostics: actionContext.markers.length ? actionContext.markers : undefined,
+                command: toCommand(client, command),
+              });
               continue;
             }
             const action = item as LspCodeAction;
+            const kind = action.kind ?? actionContext.only ?? (action.diagnostics?.length ? "quickfix" : undefined);
+            const matchedDiagnostics = actionContext.markers.filter((marker) =>
+              action.diagnostics?.some((diagnostic) => diagnostic.message === marker.message && rangesTouch(diagnostic.range, toLspRange(marker))),
+            );
             actions.push({
               title: action.title,
-              kind: action.kind,
+              kind,
               isPreferred: action.isPreferred,
               disabled: action.disabled?.reason,
-              diagnostics: actionContext.markers.filter((marker) =>
-                action.diagnostics?.some((diagnostic) => diagnostic.message === marker.message && rangesTouch(diagnostic.range, toLspRange(marker))),
-              ),
+              diagnostics: matchedDiagnostics.length ? matchedDiagnostics : kind?.startsWith("quickfix") && actionContext.markers.length ? actionContext.markers : undefined,
               edit: action.edit ? await toWorkspaceEdit(client.project, action.edit) : undefined,
               command: toCommand(client, action.command),
               lspAction: action,
               lspClient: client,
             });
+          }
+          if (!actionContext.only || actionContext.only === "quickfix" || actionContext.only.startsWith("quickfix.")) {
+            const hasMissingMarker = actionContext.markers.some((marker) => isMissingImportMarker(model, marker));
+            if (hasMissingMarker) {
+              const lspHasImport = actions.some((action) => /\b(add|import|update)\b.*\b(import|from|use|using|include)\b/i.test(action.title));
+              const lspHasAllImports = actions.some((action) => /all missing imports/i.test(action.title));
+              const fallback = await provideFallbackImportActions(model, range, actionContext, token, client.project, {
+                skipSingleIfLspHasImport: lspHasImport,
+                skipBatch: lspHasAllImports,
+              });
+              actions.push(...fallback);
+            }
           }
           return { actions, dispose() {} };
         },
@@ -434,7 +454,12 @@ export function registerLanguageProviders(languageId: string, sample: LspClient,
           return codeAction;
         },
       },
-      { providedCodeActionKinds: typeof caps.codeActionProvider === "object" ? caps.codeActionProvider.codeActionKinds : undefined },
+      {
+        providedCodeActionKinds:
+          typeof caps.codeActionProvider === "object" && caps.codeActionProvider.codeActionKinds?.length
+            ? caps.codeActionProvider.codeActionKinds
+            : undefined,
+      },
     ),
   );
 

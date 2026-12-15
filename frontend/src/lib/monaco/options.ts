@@ -93,6 +93,7 @@ export const BASE_EDITOR_OPTIONS: editor.IStandaloneEditorConstructionOptions = 
   codeLens: false,
   "semanticHighlighting.enabled": true,
   suggest: { preview: true, showStatusBar: true, insertMode: "replace" },
-  hover: { delay: 350, sticky: true },
+  hover: { enabled: "on", delay: 250, sticky: true, above: true },
+  lightbulb: { enabled: "onCode" as editor.ShowLightbulbIconMode },
   inlayHints: { enabled: "offUnlessPressed" },
 };

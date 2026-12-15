@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { projectFolders, projectTabDrop } from "./agent-context.ts";
+import { buildErrorAgentContext, projectFolders, projectTabDrop } from "./agent-context.ts";
 
 test("group drops use local members in group order, including hidden rows", () => {
   const projects = [
@@ -25,4 +25,48 @@ test("tab drops distinguish files, working folders and URLs", () => {
   }
   const url = "https://example.com";
   assert.deepEqual(projectTabDrop({ kind: "browser", url }, null, "Home"), { kind: "browser", url, title: "Home" });
+});
+
+test("buildErrorAgentContext includes trimmed surrounding lines, path, and deduplicated diagnostics", () => {
+  const lines = [
+    "",
+    "const header = true;",
+    "type Row = IOrderAuditTrailItem;",
+    "const tail = 1;",
+    "",
+  ];
+  const ctx = buildErrorAgentContext({
+    path: "src/orders.ts",
+    language: "typescript",
+    lines,
+    range: { startLineNumber: 3, endLineNumber: 3 },
+    markers: [
+      {
+        startLineNumber: 3,
+        startColumn: 12,
+        endLineNumber: 3,
+        endColumn: 32,
+        severityLabel: "Error",
+        source: "ts",
+        code: "2304",
+        message: "Cannot find name 'IOrderAuditTrailItem'.",
+      },
+      {
+        startLineNumber: 3,
+        startColumn: 12,
+        endLineNumber: 3,
+        endColumn: 32,
+        severityLabel: "Error",
+        source: "ts",
+        code: "2304",
+        message: "Cannot find name 'IOrderAuditTrailItem'.",
+      },
+    ],
+  });
+  assert.equal(ctx.path, "src/orders.ts");
+  assert.equal(ctx.language, "typescript");
+  assert.equal(ctx.startLine, 2);
+  assert.equal(ctx.endLine, 4);
+  assert.equal(ctx.text, "const header = true;\ntype Row = IOrderAuditTrailItem;\nconst tail = 1;");
+  assert.deepEqual(ctx.diagnostics, ["3:12 Error ts 2304: Cannot find name 'IOrderAuditTrailItem'."]);
 });

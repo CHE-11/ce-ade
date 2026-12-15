@@ -53,6 +53,10 @@ struct Log {
     compound: bool,
     /// Dependencies of this run, and whether this run started them (stop leaves the others alone).
     children: Vec<Dependency>,
+    /// Localhost URLs discovered in task output.
+    urls: Vec<String>,
+    /// Epoch milliseconds when this run started.
+    started_at_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -68,6 +72,8 @@ pub struct TaskSnapshot {
     pub running: bool,
     pub exit_code: Option<i32>,
     pub error: Option<String>,
+    pub urls: Vec<String>,
+    pub started_at_ms: Option<u64>,
 }
 
 #[derive(Clone, Serialize)]
@@ -83,6 +89,8 @@ struct TaskStatus {
     running: bool,
     exit_code: Option<i32>,
     error: Option<String>,
+    urls: Vec<String>,
+    started_at_ms: Option<u64>,
 }
 
 fn logs() -> &'static Mutex<std::collections::HashMap<String, Log>> {
@@ -281,6 +289,8 @@ pub fn snapshots(project: &str) -> Vec<TaskSnapshot> {
             running: log.running || log.restarting || log.draining,
             exit_code: log.exit_code,
             error: log.error.clone(),
+            urls: log.urls.clone(),
+            started_at_ms: log.started_at_ms,
         })
         .collect();
     runs.sort_by(|left, right| left.name.cmp(&right.name));
@@ -333,6 +343,48 @@ pub fn run_parallel(app: &AppHandle, project: &str, source: &str, reveal: bool) 
         return Err("Another task took the terminal name. Try again.".into());
     }
     Ok(name)
+}
+
+/// Runs a discovered task from `ade.json`, `.vscode/tasks.json`, `package.json`, or `Cargo.toml`.
+/// Reuses an active run of the same name (singleton deduplication) without blocking dialogs.
+pub fn run_discovered(
+    app: &AppHandle,
+    project: &str,
+    name: &str,
+    command: &str,
+    cwd: &str,
+    background: bool,
+) -> Result<(), String> {
+    if !Path::new(project).is_dir() {
+        return Err(format!("Folder does not exist: {project}"));
+    }
+    if name.trim().is_empty() || command.trim().is_empty() {
+        return Err("Task name and command are required.".into());
+    }
+    if is_active(project, name) {
+        let _ = app.emit("task-reveal", (project, name));
+        return Ok(());
+    }
+    let mut tasks = project_ade::all_tasks(project).unwrap_or_default();
+    if let Some(saved) = tasks.iter().find(|t| t.name.eq_ignore_ascii_case(name)) {
+        let saved_name = saved.name.clone();
+        return run_ui(app, project, &saved_name, None);
+    }
+    let resolved_cwd = if Path::new(cwd).is_dir() {
+        cwd.to_string()
+    } else {
+        project.to_string()
+    };
+    tasks.push(ProjectTask {
+        name: name.to_string(),
+        command: command.to_string(),
+        cwd: resolved_cwd,
+        is_background: background,
+        detail: "Discovered workspace task".into(),
+        ..Default::default()
+    });
+    start(app, project, name, &tasks, true, None, None, None)?;
+    Ok(())
 }
 
 /// The UI replaces a running task. MCP callers retain their attach-by-default contract.
@@ -527,6 +579,11 @@ fn start(
                 ready: false,
                 compound,
                 children: Vec::new(),
+                urls: Vec::new(),
+                started_at_ms: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .ok()
+                    .and_then(|d| u64::try_from(d.as_millis()).ok()),
             },
         );
     }
@@ -904,7 +961,24 @@ fn publish(log: &Log) {
         running: log.running || log.restarting || log.draining,
         exit_code: log.exit_code,
         error: log.error.clone(),
+        urls: log.urls.clone(),
+        started_at_ms: log.started_at_ms,
     });
+}
+
+fn url_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r#"https?://(?:localhost|127\.0\.0\.1|\[::1\]):\d{2,5}(?:/[^\s"'<>)\]]*)?"#)
+            .expect("valid localhost url regex")
+    })
+}
+
+fn extract_local_urls(line: &str) -> Vec<String> {
+    url_regex()
+        .find_iter(line)
+        .map(|m| m.as_str().trim_end_matches(['.', ',', ';', ')']).to_string())
+        .collect()
 }
 
 fn push_line(key: &str, generation: u64, line: String) {
@@ -915,6 +989,13 @@ fn push_line(key: &str, generation: u64, line: String) {
     if log.generation != generation || !log.running || log.stopped {
         return;
     }
+    let mut urls_changed = false;
+    for url in extract_local_urls(&line) {
+        if log.urls.len() < 4 && !log.urls.iter().any(|existing| existing == &url) {
+            log.urls.push(url);
+            urls_changed = true;
+        }
+    }
     if log.process_started && !log.ready
         && log
             .ready_pattern
@@ -922,6 +1003,8 @@ fn push_line(key: &str, generation: u64, line: String) {
             .is_some_and(|pattern| pattern.is_match(&line))
     {
         log.ready = true;
+        publish(log);
+    } else if urls_changed {
         publish(log);
     }
     if log.lines.len() == MAX_LOG_LINES {
@@ -966,7 +1049,7 @@ mod tests {
             lines: VecDeque::new(), running: true, stopped: false, exit_code: None,
             error: None, terminal_id: None, process_started: false, background: true,
             ready_pattern: Some(Regex::new("Finished .*dev.* profile").unwrap()),
-            ready: false, compound: false, children: Vec::new(),
+            ready: false, compound: false, children: Vec::new(), urls: Vec::new(), started_at_ms: None,
         });
         attach_terminal(project, name, u64::MAX, 12).unwrap();
         assert_eq!(snapshots(project)[0].state, "starting");
@@ -1089,5 +1172,28 @@ mod tests {
     fn ansi_codes_are_stripped_for_ready_patterns() {
         assert_eq!(strip_ansi("\u{1b}[32mready\u{1b}[0m in 3s"), "ready in 3s");
         assert_eq!(strip_ansi("plain"), "plain");
+    }
+
+    #[test]
+    fn extracts_localhost_urls_from_task_output() {
+        let project = "test-url-extract";
+        let name = "vite";
+        let key = run_key(project, name);
+        lock().insert(
+            key.clone(),
+            Log {
+                name: name.into(),
+                generation: 1,
+                running: true,
+                process_started: true,
+                background: true,
+                ..Default::default()
+            },
+        );
+        terminal_line(project, name, 1, "  ➜  Local:   \x1b[36mhttp://localhost:5173/\x1b[0m");
+        terminal_line(project, name, 1, "  ➜  API:     http://127.0.0.1:4000/api");
+        let snap = snapshots(project);
+        assert_eq!(snap[0].urls, vec!["http://localhost:5173/", "http://127.0.0.1:4000/api"]);
+        lock().remove(&key);
     }
 }

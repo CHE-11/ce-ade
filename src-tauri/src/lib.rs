@@ -19,6 +19,7 @@ mod editor;
 mod files;
 mod fs_edit;
 mod git;
+mod imports;
 mod index;
 mod mention_match;
 mod lsp;
@@ -33,7 +34,9 @@ mod tasks;
 mod terminal;
 mod update;
 mod usage;
+mod validation;
 mod watcher;
+mod workspace_discovery;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -1196,6 +1199,17 @@ async fn indexed_files(project: String) -> Result<Vec<String>, String> {
 }
 
 #[tauri::command]
+async fn find_symbol_exports(
+    project: String,
+    current_path: String,
+    language: String,
+    symbols: Vec<String>,
+) -> Result<Vec<imports::SymbolExport>, String> {
+    blocking(move || imports::find_symbol_exports(Path::new(&project), &current_path, &language, &symbols))
+        .await
+}
+
+#[tauri::command]
 async fn search_text(
     app: tauri::AppHandle,
     project: String,
@@ -1586,6 +1600,40 @@ async fn skill_market_install_local(
 #[tauri::command]
 async fn task_run(app: tauri::AppHandle, project: String, name: String, restart_run_id: Option<u64>) -> Result<(), String> {
     blocking(move || tasks::run_ui(&app, &project, &name, restart_run_id)).await
+}
+
+#[tauri::command]
+async fn task_run_discovered(
+    app: tauri::AppHandle,
+    project: String,
+    name: String,
+    command: String,
+    cwd: String,
+    background: bool,
+) -> Result<(), String> {
+    blocking(move || tasks::run_discovered(&app, &project, &name, &command, &cwd, background)).await
+}
+
+#[tauri::command]
+async fn workspace_discover(project: String) -> Result<workspace_discovery::WorkspaceProfile, String> {
+    blocking(move || workspace_discovery::discover(&project)).await
+}
+
+#[tauri::command]
+async fn validation_run(
+    app: tauri::AppHandle,
+    request: validation::ValidationRunRequest,
+) -> Result<validation::ValidationRunResult, String> {
+    blocking(move || Ok(validation::run(Some(&app), request))).await
+}
+
+#[tauri::command]
+async fn validation_cancel(run_id: String) -> Result<(), String> {
+    blocking(move || {
+        validation::cancel(&run_id);
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2290,6 +2338,7 @@ pub fn run() {
             mention_search,
             mention_search_projects,
             indexed_files,
+            find_symbol_exports,
             search_text,
             search_projects,
             cancel_search,
@@ -2327,9 +2376,13 @@ pub fn run() {
             skill_market_install,
             skill_market_install_local,
             task_run,
+            task_run_discovered,
             task_stop,
             task_log,
             task_snapshot,
+            workspace_discover,
+            validation_run,
+            validation_cancel,
             agent_runtime_status,
             open_acpx_config,
             agent_sessions,
@@ -2374,6 +2427,7 @@ pub fn run() {
                 browser::shutdown();
                 agents::stop_all();
                 tasks::stop_all();
+                validation::cancel_all();
                 terminal::close_all();
                 lsp::stop_all();
                 #[cfg(debug_assertions)]

@@ -39,6 +39,10 @@ import type {
   TerminalInfo,
   TextEncoding,
   TextFile,
+  ValidationProgressEvent,
+  ValidationRunRequest,
+  ValidationRunResult,
+  WorkspaceProfile,
   WriteResult,
 } from "../../../types/workbench";
 
@@ -141,6 +145,19 @@ export function saveIndexIgnore(text: string) {
 /** Relative paths from the project index. Empty until the index is ready. */
 export function indexedFiles(project: string) {
   return invoke<string[]>("indexed_files", { project });
+}
+
+export type SymbolExport = {
+  symbol: string;
+  path: string;
+  packageSpecifier: string | null;
+  exportKind: "named" | "default" | "namespace" | "module";
+  typeOnly: boolean;
+  container: string | null;
+};
+
+export function findSymbolExports(project: string, currentPath: string, language: string, symbols: string[]) {
+  return invoke<SymbolExport[]>("find_symbol_exports", { project, currentPath, language, symbols });
 }
 
 export function quickOpen(project: string, query: string, limit: number, recent: string[]) {
@@ -277,6 +294,26 @@ export function taskLog(project: string, name: string) {
 
 export function taskSnapshot(project: string, name: string) {
   return invoke<import("../../../types/workbench").TaskProgress>("task_snapshot", { project, name });
+}
+
+export function runDiscoveredTask(project: string, name: string, command: string, cwd: string, background: boolean) {
+  return invoke<void>("task_run_discovered", { project, name, command, cwd, background });
+}
+
+export function workspaceDiscover(project: string) {
+  return invoke<WorkspaceProfile>("workspace_discover", { project });
+}
+
+export function validationRun(request: ValidationRunRequest) {
+  return invoke<ValidationRunResult>("validation_run", { request });
+}
+
+export function validationCancel(runId: string) {
+  return invoke<void>("validation_cancel", { runId });
+}
+
+export function onValidationProgress(handler: (event: ValidationProgressEvent) => void) {
+  return listen<ValidationProgressEvent>("validation-progress", (event) => handler(event.payload));
 }
 
 /** Starts the configured server for a project, or returns the one already running. */

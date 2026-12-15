@@ -1,6 +1,6 @@
 import { buildLayout, layoutBlock, rowOffset, visibleRange, type TranscriptLayout } from "../../lib/transcript-layout";
 import { profiling, sample } from "../../lib/performance/profiler";
-import { Brain, ChevronDown, ChevronRight, CircleCheck, CircleDashed, Clock, Film, Loader2, MessageCircle, RotateCcw, ShieldAlert, TriangleAlert } from "lucide-react";
+import { ArrowDown, Brain, ChevronDown, ChevronRight, CircleCheck, CircleDashed, Clock, Film, Loader2, MessageCircle, RotateCcw, ShieldAlert, Sparkles, TriangleAlert } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction, type ReactNode } from "react";
 import {
   TRANSCRIPT_VIRTUAL_THRESHOLD,
@@ -19,6 +19,9 @@ import { completionNote } from "../../lib/agent-completion";
 import { fileName } from "../../lib/paths";
 import { planDetails, planReply } from "../../lib/agent-plan";
 import { savedPlans, TURN_LABELS, useAgents, type SessionState, type TranscriptItem } from "../../lib/stores/agents";
+import { useWorkspace } from "../../lib/stores/workspace";
+import { projectKey } from "../../lib/paths";
+import { useCommandClock } from "./CommandsPanel";
 import { useEditor } from "../../lib/stores/editor";
 import { Button } from "../Button";
 import { AgentMarkdown } from "./AgentMarkdown";
@@ -29,6 +32,7 @@ type Props = {
   session: SessionState;
   project: string | null;
   onRetry: (text: string, policyOverride: string | null, context: Extract<TranscriptItem, { kind: "user" }>["context"], media: AgentAttachment[]) => void;
+  onQuickPrompt?: (text: string) => void;
   onOpenDiff: (path: string) => void;
   /** Prefix so a docked chat and an editor chat can be mounted together. */
   scope?: string;
@@ -159,13 +163,16 @@ type ViewState = {
 const views = new Map<string, ViewState>();
 
 /** The conversation for one session. Follows new output while the user is scrolled to the bottom. */
-export const AgentTranscript = memo(function AgentTranscript({ session, project, onRetry, onOpenDiff, scope = "", visible = true }: Props) {
+export const AgentTranscript = memo(function AgentTranscript({ session, project, onRetry, onQuickPrompt, onOpenDiff, scope = "", visible = true }: Props) {
   const sid = (id: string) => (scope ? `${scope}-${id}` : id);
   const scrollRef = useRef<HTMLDivElement>(null);
   const viewKey = JSON.stringify([project, scope, session.key]);
   const [saved] = useState(() => views.get(viewKey));
   const stickRef = useRef(saved?.stick ?? true);
+  const [awayFromBottom, setAwayFromBottom] = useState(false);
   const scrollSession = useRef(session.key);
+  const profile = useWorkspace((state) => (project ? state.profiles[projectKey(project)] : undefined));
+  const now = useCommandClock(Boolean(session.running) && visible);
   const [expandedLogs, setExpandedLogs] = useState<Record<string, boolean>>(saved?.logs ?? {});
   const [expandedRuns, setExpandedRuns] = useState<Record<string, boolean>>(saved?.runs ?? {});
   const [scrollTop, setScrollTop] = useState(saved?.top ?? 0);
@@ -193,6 +200,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
       setHeightTick(tick => tick + 1);
       savedScrollTopRef.current = 0;
       setScrollTop(0);
+      setAwayFromBottom(false);
     }
   }, [session.key]);
 
@@ -545,43 +553,133 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
     if (changed) setHeightTick((tick) => tick + 1);
   }, [visible, session.items, runningTurn, heightTick, expandedRuns, expandedLogs, virtual, rows, gap, session.key, windowRange.start, windowRange.end]);
 
+  const runningLabel = useMemo(() => {
+    if (!session.running) return "";
+    if (session.running.cancelling) return "Cancelling…";
+    for (let i = items.length - 1; i >= 0; i -= 1) {
+      const item = items[i];
+      if (item.turnId !== session.running.turnId) break;
+      if (item.kind === "tool" && (item.status === "pending" || item.status === "in_progress")) {
+        return item.toolKind === "edit" ? "Editing files…" : `Running ${item.title}…`;
+      }
+      if (item.kind === "thought") return `${session.agent} is thinking…`;
+      if (item.kind === "message") return `${session.agent} is writing…`;
+    }
+    return `${session.agent} is working…`;
+  }, [items, session.agent, session.running]);
+
+  const starterPrompts = useMemo(() => {
+    const prompts = [
+      "Map this codebase's architecture and key entry points.",
+      "Review uncommitted git changes for bugs or edge cases.",
+    ];
+    const checkTask = profile?.tasks.find((t) => t.inBeforeTurnComplete);
+    if (checkTask) {
+      prompts.unshift(`Run ${checkTask.name} and fix any reported issues.`);
+    } else {
+      prompts.unshift("Inspect the project setup and verify build & type checks.");
+    }
+    return prompts;
+  }, [profile]);
+
+  const jumpToBottom = () => {
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    stickRef.current = true;
+    setAwayFromBottom(false);
+    scroller.scrollTop = scroller.scrollHeight;
+    savedScrollTopRef.current = scroller.scrollTop;
+    setScrollTop(scroller.scrollTop);
+  };
+
   return (
-    <div
-      id={sid("agent-transcript")}
-      ref={scrollRef}
-      onScroll={(event) => {
-        const target = event.currentTarget;
-        if (!visible || target.clientHeight <= 0) return;
-        savedScrollTopRef.current = target.scrollTop;
-        stickRef.current = target.scrollHeight - target.scrollTop - target.clientHeight < 40;
-        setScrollTop(target.scrollTop);
-        setViewport(target.clientHeight);
-      }}
-      className="min-h-0 flex-1 overflow-y-auto px-3 py-3"
-    >
-      {items.length === 0 && !session.running ? (
-        <div id={sid("agent-transcript-empty")} className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
-          <p id={sid("agent-transcript-empty-title")} className="text-sm font-medium text-zinc-300">
-            Ask {session.agent} about this project
-          </p>
-          <p id={sid("agent-transcript-empty-copy")} className="text-xs text-zinc-500">
-            Type @ to attach files, paste or drop an image or video, or / for plan, ask, and skills. Press Ctrl+L in the editor to add a selection. Rules in .ce-ade/rules.md are sent with every message. Paths in .ce-ade/.agent_ignore or .agentignore are hidden from the agent.
-          </p>
-        </div>
-      ) : null}
+    <div className="relative flex min-h-0 flex-1 flex-col">
       <div
-        id={sid("agent-transcript-items")}
-        className="flex flex-col"
-        style={{ gap: "var(--chat-message-gap)", paddingTop: windowRange.padTop, paddingBottom: windowRange.padBottom }}
+        id={sid("agent-transcript")}
+        ref={scrollRef}
+        onScroll={(event) => {
+          const target = event.currentTarget;
+          if (!visible || target.clientHeight <= 0) return;
+          savedScrollTopRef.current = target.scrollTop;
+          const distance = target.scrollHeight - target.scrollTop - target.clientHeight;
+          stickRef.current = distance < 40;
+          setAwayFromBottom(distance > 140);
+          setScrollTop(target.scrollTop);
+          setViewport(target.clientHeight);
+        }}
+        className="min-h-0 flex-1 overflow-y-auto px-3 py-3"
       >
-        {renderedItems}
-        {session.running ? (
-          <div id={sid("agent-working")} className="flex items-center gap-2 text-xs text-violet-300">
-            <Loader2 id={sid("agent-working-icon")} size={12} className="animate-spin" />
-            <span id={sid("agent-working-label")}>{session.running.cancelling ? "Cancelling…" : `${session.agent} is working…`}</span>
+        {items.length === 0 && !session.running ? (
+          <div id={sid("agent-transcript-empty")} className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
+            <div className="flex flex-col items-center gap-1.5">
+              <p id={sid("agent-transcript-empty-title")} className="text-sm font-medium text-zinc-200">
+                Ask {session.agent} about this project
+              </p>
+              <p id={sid("agent-transcript-empty-copy")} className="max-w-md text-xs text-zinc-500">
+                Type @ to attach files, paste or drop an image or video, or / for plan, ask, and skills. Press Ctrl+L in the editor to add a selection. Rules in .ce-ade/rules.md are sent with every message. Paths in .ce-ade/.agent_ignore or .agentignore are hidden from the agent.
+              </p>
+            </div>
+            {profile && (profile.packageManager || profile.frameworks.length > 0) ? (
+              <div id={sid("agent-transcript-empty-stack")} className="flex flex-wrap items-center justify-center gap-1">
+                {profile.packageManager ? (
+                  <span className="rounded-full border border-zinc-800 bg-zinc-900 px-2 py-0.5 font-mono text-[10.5px] text-zinc-300">
+                    {profile.packageManager}
+                  </span>
+                ) : null}
+                {profile.frameworks.slice(0, 5).map((fw) => (
+                  <span key={fw} className="rounded-full border border-zinc-800 bg-zinc-900/70 px-2 py-0.5 text-[10.5px] text-zinc-400">
+                    {fw}
+                  </span>
+                ))}
+              </div>
+            ) : null}
+            {onQuickPrompt ? (
+              <div id={sid("agent-transcript-empty-starters")} className="mt-1 flex max-w-md flex-wrap items-center justify-center gap-1.5">
+                {starterPrompts.map((prompt, idx) => (
+                  <button
+                    key={idx}
+                    id={sid(`agent-starter-${idx}`)}
+                    type="button"
+                    onClick={() => onQuickPrompt(prompt)}
+                    className="flex items-center gap-1.5 rounded-full border border-zinc-800 bg-zinc-900/60 px-2.5 py-1 text-[11px] text-zinc-300 transition-colors hover:border-zinc-700 hover:bg-zinc-800 hover:text-white"
+                  >
+                    <Sparkles size={10} className="shrink-0 text-sky-400" />
+                    <span className="truncate">{prompt}</span>
+                  </button>
+                ))}
+              </div>
+            ) : null}
           </div>
         ) : null}
+        <div
+          id={sid("agent-transcript-items")}
+          className="flex flex-col"
+          style={{ gap: "var(--chat-message-gap)", paddingTop: windowRange.padTop, paddingBottom: windowRange.padBottom }}
+        >
+          {renderedItems}
+          {session.running ? (
+            <div id={sid("agent-working")} className="flex items-center gap-2 text-xs text-violet-300">
+              <Loader2 id={sid("agent-working-icon")} size={12} className="animate-spin" />
+              <span id={sid("agent-working-label")}>{runningLabel}</span>
+              <span className="text-[11px] text-zinc-500 tabular-nums">
+                {formatDuration(Math.max(0, now - session.running.startedAt))}
+              </span>
+            </div>
+          ) : null}
+        </div>
       </div>
+      {awayFromBottom ? (
+        <button
+          id={sid("agent-scroll-bottom")}
+          type="button"
+          onClick={jumpToBottom}
+          className="absolute right-4 bottom-3 z-10 flex items-center gap-1.5 rounded-full border border-zinc-700 bg-zinc-900/95 px-2.5 py-1 text-[11px] text-zinc-200 shadow-lg backdrop-blur hover:border-zinc-600 hover:bg-zinc-800"
+        >
+          {session.running ? <span className="size-1.5 animate-pulse rounded-full bg-sky-400" /> : null}
+          <ArrowDown size={11} />
+          <span>Jump to latest</span>
+        </button>
+      ) : null}
     </div>
   );
 });

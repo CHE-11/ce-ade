@@ -57,3 +57,69 @@ export function attachToAgent(context: AgentContextInput | AgentContextInput[], 
     detail: { contexts: Array.isArray(context) ? context : [context], newChatForProject },
   }));
 }
+
+export type ErrorDiagnosticInput = {
+  startLineNumber: number;
+  startColumn: number;
+  endLineNumber: number;
+  endColumn: number;
+  severityLabel: string;
+  source?: string;
+  code?: string;
+  message: string;
+  related?: Array<{ path: string; line: number; column: number; message: string }>;
+};
+
+export function buildErrorAgentContext({
+  path,
+  language,
+  lines,
+  markers,
+  range,
+}: {
+  path: string;
+  language: string;
+  lines: readonly string[];
+  markers: readonly ErrorDiagnosticInput[];
+  range: { startLineNumber: number; endLineNumber: number };
+}): AgentContextInput {
+  const maxLine = Math.max(1, lines.length);
+  const rawMinLine = markers.length
+    ? Math.min(range.startLineNumber, ...markers.map((m) => m.startLineNumber))
+    : range.startLineNumber;
+  const rawMaxLine = markers.length
+    ? Math.max(range.endLineNumber, ...markers.map((m) => m.endLineNumber))
+    : range.endLineNumber;
+  const minMarkerLine = Math.min(Math.max(1, rawMinLine), maxLine);
+  const maxMarkerLine = Math.min(Math.max(minMarkerLine, rawMaxLine), maxLine);
+
+  let startLine = Math.max(1, minMarkerLine - 2);
+  let endLine = Math.min(maxLine, maxMarkerLine + 2);
+  while (startLine < minMarkerLine && !(lines[startLine - 1] ?? "").trim()) startLine++;
+  while (endLine > maxMarkerLine && !(lines[endLine - 1] ?? "").trim()) endLine--;
+
+  const text = lines.slice(startLine - 1, endLine).join("\n");
+  const diagnostics: string[] = [];
+  const seen = new Set<string>();
+  for (const marker of markers) {
+    const label = [marker.severityLabel, marker.source, marker.code].filter(Boolean).join(" ");
+    const entryLines = [`${marker.startLineNumber}:${marker.startColumn} ${label}: ${marker.message}`];
+    for (const rel of marker.related ?? []) {
+      entryLines.push(`  at ${rel.path}:${rel.line}:${rel.column} — ${rel.message}`);
+    }
+    const formatted = entryLines.join("\n");
+    if (!seen.has(formatted)) {
+      seen.add(formatted);
+      diagnostics.push(formatted);
+    }
+  }
+
+  return {
+    path,
+    startLine,
+    endLine,
+    text,
+    language,
+    diagnostics,
+  };
+}

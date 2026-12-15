@@ -1,6 +1,6 @@
 import { sessionSummary } from "../../lib/agent/session-summary";
 import { useViewMetrics } from "../../lib/performance/resource-tracker";
-import { Check, ChevronDown, ChevronRight, ClipboardPaste, Copy, Eraser, Loader2, MessageSquarePlus, Pencil, RefreshCw, Scissors, ScrollText, Sparkles, Square, Trash2, Undo2, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, ClipboardPaste, Copy, Eraser, Eye, FileCode2, FilePen, Layers, Loader2, MessageSquarePlus, Pencil, RefreshCw, Scissors, ScrollText, ShieldAlert, ShieldCheck, Sparkles, Square, SquareTerminal, Trash2, Undo2, X } from "lucide-react";
 import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { BUILTIN_AGENTS, builtinAgentLabel, selectableAgents } from "../../lib/agent-models";
@@ -19,8 +19,13 @@ import { reviewPath } from "../../lib/agent-edits";
 import { statPath, writeTextFile } from "../../lib/workbench-client";
 import { Button } from "../Button";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "../ContextMenu";
+import { useTasks } from "../../lib/stores/tasks";
+import { useWorkspace } from "../../lib/stores/workspace";
+import { useProjectDiagnostics } from "../../lib/agent/diagnostics-store";
 import { AgentComposer } from "./AgentComposer";
 import { AgentTranscript } from "./AgentTranscript";
+import { AgentValidationBanner } from "./AgentValidationBanner";
+import { AgentWorkspaceStrip, type WorkspaceDrawerTab } from "./AgentWorkspaceStrip";
 import { selectedMarkdown } from "../../lib/agent/selected-markdown";
 import { FileChangeCard } from "./FileChangeCard";
 
@@ -163,13 +168,20 @@ function permissionPreview(request: AgentPermissionRequest) {
   const path = input.path ?? input.file_path ?? input.filePath ?? input.directory ?? input.folder;
   const cwd = input.cwd ?? input.workdir ?? input.workingDirectory ?? input.working_directory;
   const execute = command != null || call?.kind === "execute";
+  const kind = execute ? "execute" : call?.kind === "edit" ? "edit" : call?.kind === "read" || call?.kind === "search" ? "read" : "other";
   const question = execute ? "Can I run this command?"
-    : call?.kind === "edit" ? "Can I edit this file?"
-    : call?.kind === "read" || call?.kind === "search" ? "Can I read this location?"
+    : kind === "edit" ? "Can I edit this file?"
+    : kind === "read" ? "Can I read this location?"
     : "Allow this action?";
+  const kindLabel = execute ? "Command Execution"
+    : kind === "edit" ? "File Edit"
+    : kind === "read" ? "Read Access"
+    : "Tool Permission";
   const value = command ?? path ?? raw;
   const detail = typeof value === "string" ? value : value == null ? "" : JSON.stringify(value, null, 2);
   return {
+    kind,
+    kindLabel,
     question,
     detail: detail || request.prompt || call?.title,
     cwd: typeof cwd === "string" ? cwd : undefined,
@@ -214,6 +226,9 @@ export const AgentChat = memo(function AgentChat({ project, agent, sessionName, 
     return state.logs[turnId]?.find(log => log.stream === "sent" && log.line.startsWith(prefix))?.line.slice(prefix.length);
   });
   const [rename, setRename] = useState<string | null>(null);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerTab, setDrawerTab] = useState<WorkspaceDrawerTab>("checks");
+  const verificationStatus = useWorkspace((state) => state.verifications[sessionKey(agent, sessionName)]?.status ?? "idle");
   const savedEdit = useRef<SavedEdit | null>(null);
   const renameRef = useRef<HTMLInputElement>(null);
   const skipRename = useRef(false);
@@ -224,6 +239,12 @@ export const AgentChat = memo(function AgentChat({ project, agent, sessionName, 
   useEffect(() => {
     if (visible) useAgents.getState().prepareSession(agent, sessionName);
   }, [visible, agent, sessionName]);
+
+  useEffect(() => {
+    if (!visible || !project) return;
+    void useWorkspace.getState().discover(project);
+    void useTasks.getState().load(project);
+  }, [visible, project]);
 
   const knownAgents = [...new Set([...(runtime?.builtinAgents.length ? runtime.builtinAgents : BUILTIN_AGENTS), ...customAgents.map((item) => item.name)])];
   const agents = selectableAgents(knownAgents, enabledAgents, agentOrder);
@@ -416,6 +437,40 @@ export const AgentChat = memo(function AgentChat({ project, agent, sessionName, 
         )}
         <div id={sid("agent-header-spacer")} className="flex-1" />
         <HeaderButton
+          id={sid("agent-new-chat")}
+          label="Start a new chat"
+          disabled={!project}
+          onClick={createChat}
+        >
+          <MessageSquarePlus size={13} />
+        </HeaderButton>
+        <HeaderButton
+          id={sid("agent-workspace-toggle")}
+          label={drawerOpen ? "Hide workspace cockpit" : "Show workspace cockpit (checks, servers, diagnostics)"}
+          disabled={!project}
+          active={drawerOpen}
+          onClick={() => setDrawerOpen((v) => !v)}
+        >
+          <span className="relative flex items-center justify-center">
+            <Layers size={13} />
+            {verificationStatus === "failed" ? (
+              <span className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-red-400" />
+            ) : verificationStatus === "running" ? (
+              <span className="absolute -top-0.5 -right-0.5 size-1.5 animate-pulse rounded-full bg-sky-400" />
+            ) : verificationStatus === "verified" ? (
+              <span className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-emerald-400" />
+            ) : null}
+          </span>
+        </HeaderButton>
+        <HeaderButton
+          id={sid("agent-ade-config")}
+          label="Open or create .ce-ade/ade.json validation config"
+          disabled={!project}
+          onClick={() => { if (project) void useWorkspace.getState().openOrCreateAdeConfig(project); }}
+        >
+          <FileCode2 size={13} />
+        </HeaderButton>
+        <HeaderButton
           id={sid("agent-rules")}
           label="Edit .ce-ade/rules.md. Markdown files in .ce-ade/rules/ are included too."
           disabled={!project}
@@ -432,6 +487,25 @@ export const AgentChat = memo(function AgentChat({ project, agent, sessionName, 
           <Eraser size={13} />
         </HeaderButton>
       </header>
+      {project ? (
+        <AgentWorkspaceStrip
+          scope={scope}
+          project={project}
+          agent={agent}
+          sessionName={sessionName}
+          open={drawerOpen}
+          tab={drawerTab}
+          onToggleOpen={(nextTab) => {
+            if (nextTab) {
+              setDrawerTab(nextTab);
+              setDrawerOpen(true);
+            } else {
+              setDrawerOpen((v) => !v);
+            }
+          }}
+          onTabChange={setDrawerTab}
+        />
+      ) : null}
 
       <div id={sid("agent-body")} className="mx-auto flex min-h-0 w-full max-w-full flex-1 flex-col" style={{ maxWidth: "min(100%, var(--chat-width))" }}>
         {!project ? (
@@ -523,6 +597,26 @@ export const AgentChat = memo(function AgentChat({ project, agent, sessionName, 
             onClick={() => {
               closeChatMenu();
               useAgents.getState().clearTranscript(target);
+            }}
+          />
+          <ContextMenuItem
+            id={sid("agent-chat-menu-validate")}
+            icon={<ShieldCheck />}
+            label="Run validation checks"
+            disabled={!project}
+            onClick={() => {
+              closeChatMenu();
+              if (project) void useWorkspace.getState().runChecks(project, sessionKey(agent, sessionName));
+            }}
+          />
+          <ContextMenuItem
+            id={sid("agent-chat-menu-ade-config")}
+            icon={<FileCode2 />}
+            label="Edit ade.json"
+            disabled={!project}
+            onClick={() => {
+              closeChatMenu();
+              if (project) void useWorkspace.getState().openOrCreateAdeConfig(project);
             }}
           />
           <ContextMenuItem
@@ -696,6 +790,12 @@ const ChatBody = memo(function ChatBody({
   const sid = (id: string) => (scope ? `${scope}-${id}` : id);
   const session = useSessionSlice(visible ? sessionKey(agent, sessionName) : null, current => current);
   const changedCount = Object.keys(session?.changed ?? {}).length;
+  const diagnostics = useProjectDiagnostics(visible ? project : null);
+  const editedErrorCount = useMemo(() => {
+    if (!changedCount || !session) return 0;
+    const edited = new Set(Object.keys(session.changed).map((p) => normalizePath(p).toLowerCase()));
+    return diagnostics.filter((d) => d.severity === "error" && edited.has(normalizePath(d.path).toLowerCase())).length;
+  }, [changedCount, session?.changed, diagnostics]);
   const sessionIdentity = session ? `${session.agent}:${session.name}` : "";
   const [filesOpen, setFilesOpen] = useState(false);
   const [filesOpenFor, setFilesOpenFor] = useState(sessionIdentity);
@@ -738,10 +838,20 @@ const ChatBody = memo(function ChatBody({
         </div>
       ) : null}
       {transcriptSession ? (
-        <AgentTranscript key={transcriptSession.key} scope={scope} session={transcriptSession} project={project} visible={visible} onRetry={retry} onOpenDiff={openDiff} />
+        <AgentTranscript
+          key={transcriptSession.key}
+          scope={scope}
+          session={transcriptSession}
+          project={project}
+          visible={visible}
+          onRetry={retry}
+          onQuickPrompt={(text) => useAgents.getState().send(text, { agent, session: sessionName })}
+          onOpenDiff={openDiff}
+        />
       ) : (
         <div id={sid("agent-transcript-placeholder")} className="flex-1" />
       )}
+      <AgentValidationBanner scope={scope} project={project} agent={agent} sessionName={sessionName} />
       {changedCount > 0 && session ? (
         <div id={sid("agent-changes")} className="flex shrink-0 flex-col border-t border-zinc-800 bg-zinc-950/80">
           <div id={sid("agent-changes-bar")} className="flex items-center gap-1 px-2 py-1">
@@ -760,7 +870,32 @@ const ChatBody = memo(function ChatBody({
               <span id={sid("agent-changes-label")} className="min-w-0 truncate">
                 {changedCount === 1 ? "1 file edited" : `${changedCount} files edited`}
               </span>
+              {editedErrorCount > 0 ? (
+                <span id={sid("agent-changes-errors")} className="rounded bg-red-500/15 px-1.5 py-0.2 text-[10px] text-red-300 tabular-nums">
+                  {editedErrorCount} {editedErrorCount === 1 ? "error" : "errors"}
+                </span>
+              ) : null}
             </button>
+            <button
+              id={sid("agent-changes-verify")}
+              type="button"
+              onClick={() => void useWorkspace.getState().runChecks(project, session.key, { editedFiles: Object.keys(session.changed) })}
+              title="Run deterministic validation checks on edited files"
+              className="flex items-center gap-1 rounded px-1.5 py-0.5 text-xs text-emerald-300 hover:bg-zinc-800"
+            >
+              <ShieldCheck size={11} />
+              Verify
+            </button>
+            {filesOpen ? (
+              <button
+                id={sid("agent-changes-keep-all")}
+                type="button"
+                onClick={() => useAgents.getState().clearChanged({ agent: session.agent, session: session.name })}
+                className="rounded px-1.5 py-0.5 text-xs text-zinc-300 hover:bg-zinc-800"
+              >
+                Keep all
+              </button>
+            ) : null}
             <button
               id={sid("agent-changes-review")}
               type="button"
@@ -804,21 +939,59 @@ const ChatBody = memo(function ChatBody({
         </div>
       ) : null}
       {permission && preview ? (
-        <div key={permission.requestId} id={sid("agent-permission-request")} role="group" aria-labelledby={sid("agent-permission-title")} className="mx-3 mb-2 max-h-[45%] shrink-0 overflow-auto rounded-md border border-amber-500/40 bg-zinc-950 p-3 text-xs text-zinc-200">
-          <p id={sid("agent-permission-title")} role="status" className="font-medium text-amber-200">{preview.question}</p>
-          {preview.reason && preview.reason !== preview.detail && <p className="mt-1 break-words">{preview.reason}</p>}
-          <pre id={sid("agent-permission-script")} className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded bg-zinc-900 p-2 font-mono text-[11px]">{preview.detail || "The agent did not provide command details."}</pre>
-          {preview.cwd && <p className="mt-1 break-all text-zinc-400">Working directory <code>{preview.cwd}</code></p>}
+        <div key={permission.requestId} id={sid("agent-permission-request")} role="group" aria-labelledby={sid("agent-permission-title")} className="mx-3 mb-2 max-h-[45%] shrink-0 overflow-auto rounded-lg border border-amber-500/40 bg-zinc-950/95 p-3 text-xs text-zinc-200 shadow-lg">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              {preview.kind === "execute" ? (
+                <SquareTerminal size={13} className="shrink-0 text-amber-300" />
+              ) : preview.kind === "edit" ? (
+                <FilePen size={13} className="shrink-0 text-amber-300" />
+              ) : preview.kind === "read" ? (
+                <Eye size={13} className="shrink-0 text-amber-300" />
+              ) : (
+                <ShieldAlert size={13} className="shrink-0 text-amber-300" />
+              )}
+              <p id={sid("agent-permission-title")} role="status" className="font-medium text-amber-200">{preview.question}</p>
+            </div>
+            <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+              {preview.kindLabel}
+            </span>
+          </div>
+          {preview.reason && preview.reason !== preview.detail && <p className="mt-1.5 break-words text-zinc-300">{preview.reason}</p>}
+          <div className="relative mt-2">
+            <pre id={sid("agent-permission-script")} className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded border border-zinc-800 bg-zinc-900/90 p-2 pr-8 font-mono text-[11px]">{preview.detail || "The agent did not provide command details."}</pre>
+            {preview.detail ? (
+              <button
+                type="button"
+                title="Copy details"
+                aria-label="Copy permission details"
+                onClick={() => void navigator.clipboard.writeText(preview.detail || "")}
+                className="absolute top-1.5 right-1.5 rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+              >
+                <Copy size={11} />
+              </button>
+            ) : null}
+          </div>
+          {preview.cwd && (
+            <p className="mt-1.5 break-all text-[11px] text-zinc-400">
+              Working directory <code className="rounded bg-zinc-900 px-1 py-0.5 text-zinc-300">{preview.cwd}</code>
+            </p>
+          )}
           {preview.full && <details className="mt-2">
-            <summary className="cursor-pointer text-zinc-400">Full request</summary>
-            <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-all">{preview.full}</pre>
+            <summary className="cursor-pointer text-zinc-400 hover:text-zinc-200">Full request</summary>
+            <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded bg-zinc-900/70 p-2 text-[10.5px]">{preview.full}</pre>
           </details>}
-          <div id={sid("agent-permission-actions")} className="mt-2 flex flex-wrap gap-2">
-            <Button id={sid("agent-permission-approve")} size="xs" variant="primary" disabled={answeringPermission} onClick={() => answerPermission(true, "once")}>Allow Once</Button>
-            <Button id={sid("agent-permission-deny")} size="xs" disabled={answeringPermission} onClick={() => answerPermission(false, "deny")}>Deny</Button>
-            <Button id={sid("agent-permission-never")} size="xs" disabled={answeringPermission} onClick={() => answerPermission(false, "never")}>Never Allow</Button>
-            <Button id={sid("agent-permission-always-project")} size="xs" disabled={answeringPermission} onClick={() => answerPermission(true, "alwaysProject")}>Always (This Project Only)</Button>
-            <Button id={sid("agent-permission-always-any")} size="xs" disabled={answeringPermission} onClick={() => answerPermission(true, "alwaysAny")}>Always (Any Project)</Button>
+          <div id={sid("agent-permission-actions")} className="mt-2.5 flex flex-col gap-1.5">
+            <div className="flex flex-wrap gap-2">
+              <Button id={sid("agent-permission-approve")} size="xs" variant="primary" disabled={answeringPermission} onClick={() => answerPermission(true, "once")}>Allow Once</Button>
+              <Button id={sid("agent-permission-deny")} size="xs" disabled={answeringPermission} onClick={() => answerPermission(false, "deny")}>Deny</Button>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 border-t border-zinc-800/80 pt-1.5 text-[11px]">
+              <span className="text-[10px] text-zinc-500">Remember:</span>
+              <Button id={sid("agent-permission-always-project")} size="xs" variant="ghost" disabled={answeringPermission} onClick={() => answerPermission(true, "alwaysProject")}>Always (Project)</Button>
+              <Button id={sid("agent-permission-always-any")} size="xs" variant="ghost" disabled={answeringPermission} onClick={() => answerPermission(true, "alwaysAny")}>Always (All)</Button>
+              <Button id={sid("agent-permission-never")} size="xs" variant="ghost" disabled={answeringPermission} onClick={() => answerPermission(false, "never")}>Never Allow</Button>
+            </div>
           </div>
         </div>
       ) : null}
@@ -832,7 +1005,7 @@ const ChatBody = memo(function ChatBody({
   );
 });
 
-function HeaderButton({ id, label, disabled, onClick, children }: { id: string; label: string; disabled?: boolean; onClick: () => void; children: ReactNode }) {
+function HeaderButton({ id, label, disabled, active, onClick, children }: { id: string; label: string; disabled?: boolean; active?: boolean; onClick: () => void; children: ReactNode }) {
   return (
     <button
       id={id}
@@ -841,7 +1014,10 @@ function HeaderButton({ id, label, disabled, onClick, children }: { id: string; 
       aria-label={label}
       disabled={disabled}
       onClick={onClick}
-      className="flex size-6 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-30 disabled:hover:bg-transparent"
+      className={cn(
+        "flex size-6 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-30 disabled:hover:bg-transparent",
+        active && "bg-zinc-800 text-zinc-100",
+      )}
     >
       {children}
     </button>

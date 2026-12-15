@@ -19,33 +19,41 @@ pub fn prepend(root: &Path, prompt: &str) -> String {
 
 fn read(root: &Path) -> String {
     let mut files = Vec::new();
+    let agents_md = root.join("AGENTS.md");
+    if agents_md.is_file() {
+        files.push(agents_md);
+    }
     let main = root.join(".ce-ade").join("rules.md");
     if main.is_file() {
         files.push(main);
     }
-    let dir = root.join(".ce-ade").join("rules");
-    if dir.is_dir() {
-        let mut extra = Vec::new();
-        if let Ok(entries) = fs::read_dir(&dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_file() && is_markdown(&path) {
-                    extra.push(path);
+    for dir in [
+        root.join(".ce-ade").join("rules"),
+        root.join(".cursor").join("rules"),
+    ] {
+        if dir.is_dir() {
+            let mut extra = Vec::new();
+            if let Ok(entries) = fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_file() && is_rule_markdown(&path) {
+                        extra.push(path);
+                    }
                 }
             }
+            extra.sort_by(|left, right| {
+                left.file_name()
+                    .map(|name| name.to_string_lossy().to_lowercase())
+                    .unwrap_or_default()
+                    .cmp(
+                        &right
+                            .file_name()
+                            .map(|name| name.to_string_lossy().to_lowercase())
+                            .unwrap_or_default(),
+                    )
+            });
+            files.extend(extra);
         }
-        extra.sort_by(|left, right| {
-            left.file_name()
-                .map(|name| name.to_string_lossy().to_lowercase())
-                .unwrap_or_default()
-                .cmp(
-                    &right
-                        .file_name()
-                        .map(|name| name.to_string_lossy().to_lowercase())
-                        .unwrap_or_default(),
-                )
-        });
-        files.extend(extra);
     }
     let mut body = String::new();
     let mut omitted = false;
@@ -77,14 +85,17 @@ fn read(root: &Path) -> String {
     body
 }
 
-fn is_markdown(path: &Path) -> bool {
+fn is_rule_markdown(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("mdc"))
 }
 
 fn label_of(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root.join(".ce-ade"))
+    if let Ok(rel) = path.strip_prefix(root.join(".ce-ade")) {
+        return rel.to_string_lossy().replace('\\', "/");
+    }
+    path.strip_prefix(root)
         .unwrap_or(path)
         .to_string_lossy()
         .replace('\\', "/")
@@ -144,13 +155,22 @@ fn is_rules_header(line: &str) -> bool {
     else {
         return false;
     };
-    if inner == "rules.md" {
+    if inner == "rules.md" || inner == "AGENTS.md" {
         return true;
     }
-    let Some(name) = inner.strip_prefix("rules/") else {
-        return false;
-    };
-    !name.is_empty() && !name.contains('/') && name.to_ascii_lowercase().ends_with(".md")
+    if let Some(name) = inner.strip_prefix("rules/") {
+        return !name.is_empty()
+            && !name.contains('/')
+            && (name.to_ascii_lowercase().ends_with(".md")
+                || name.to_ascii_lowercase().ends_with(".mdc"));
+    }
+    if let Some(name) = inner.strip_prefix(".cursor/rules/") {
+        return !name.is_empty()
+            && !name.contains('/')
+            && (name.to_ascii_lowercase().ends_with(".md")
+                || name.to_ascii_lowercase().ends_with(".mdc"));
+    }
+    false
 }
 
 /// Byte index of the next rules block inside a block body, if one follows.
@@ -238,5 +258,25 @@ mod tests {
         let saved = "Follow these project rules from .ce-ade on every turn.\n\n--- rules.md ---\n# Rules\r\n\r\nThe agent follows these rules on every turn in this project.\r\n\r\n-\n\n\nIn that page, click the button";
         assert_eq!(unwrap_prompt(saved, ""), "In that page, click the button");
         assert_eq!(unwrap_prompt("hello", ""), "hello");
+    }
+
+    #[test]
+    fn agents_md_and_cursor_rules_are_included_and_unwrapped() {
+        let root = temp_project("portable");
+        fs::write(root.join("AGENTS.md"), "Always run typecheck.").unwrap();
+        fs::create_dir_all(root.join(".cursor").join("rules")).unwrap();
+        fs::write(
+            root.join(".cursor").join("rules").join("style.mdc"),
+            "Keep functions small.",
+        )
+        .unwrap();
+        let prompt = prepend(&root, "refactor");
+        assert!(prompt.contains("--- AGENTS.md ---"));
+        assert!(prompt.contains("Always run typecheck."));
+        assert!(prompt.contains("--- .cursor/rules/style.mdc ---"));
+        assert!(prompt.contains("Keep functions small."));
+        assert_eq!(unwrap_prompt(&prompt, &read(&root)), "refactor");
+        assert_eq!(unwrap_prompt(&prompt, ""), "refactor");
+        let _ = fs::remove_dir_all(&root);
     }
 }

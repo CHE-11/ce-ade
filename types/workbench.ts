@@ -220,6 +220,8 @@ export interface TaskRun {
   running: boolean;
   exitCode: number | null;
   error: string | null;
+  urls?: string[];
+  startedAtMs?: number | null;
 }
 
 /** `project` is `<project>/.ce-ade/skills`; `always` is `<settings folder>/skills`. */
@@ -241,6 +243,8 @@ export interface SkillEntry {
   description: string;
   hasSkillFile: boolean;
   error: string | null;
+  urls?: string[];
+  startedAtMs?: number | null;
 }
 
 export interface SkillListing {
@@ -343,3 +347,93 @@ export interface TaskProgress {
 export interface TaskStatusEvent extends TaskRun {
   project: string;
 }
+
+
+export interface WorkspacePackage {
+  name: string;
+  path: string;
+  kind: string;
+}
+
+export interface AdeHooksConfig {
+  beforeTurnComplete: string[];
+  configured: boolean;
+}
+
+export interface AdeValidationConfig {
+  maxRetries: number;
+  timeoutSecs: number;
+  autoFix: boolean;
+}
+
+export interface DiscoveredTask {
+  id: string;
+  name: string;
+  command: string;
+  cwd: string;
+  source: string;
+  category: string;
+  persistent: boolean;
+  singleton: boolean;
+  filePatterns: string[];
+  inBeforeTurnComplete: boolean;
+  detail: string;
+}
+
+export interface WorkspaceProfile {
+  root: string;
+  packageManager: string | null;
+  frameworks: string[];
+  packages: WorkspacePackage[];
+  tasks: DiscoveredTask[];
+  hooks: AdeHooksConfig;
+  validation: AdeValidationConfig;
+  ruleFiles: string[];
+  configFile: string | null;
+  warnings: string[];
+}
+
+export interface ValidationCheckSpec {
+  id: string;
+  name: string;
+  command: string;
+  cwd: string;
+  timeoutSecs?: number;
+}
+
+export type ValidationCheckStatus = "pending" | "running" | "passed" | "failed" | "cancelled" | "timedOut" | "error";
+
+export interface ValidationCheckResult {
+  id: string;
+  name: string;
+  command: string;
+  cwd: string;
+  status: ValidationCheckStatus;
+  exitCode: number | null;
+  durationMs: number;
+  output: string;
+  summary: string;
+  diagnosticCount: number;
+}
+
+export interface ValidationRunRequest {
+  runId: string;
+  project: string;
+  checks: ValidationCheckSpec[];
+  maxConcurrency?: number;
+}
+
+export interface ValidationRunResult {
+  runId: string;
+  status: "passed" | "failed" | "cancelled" | "inconclusive";
+  durationMs: number;
+  checks: ValidationCheckResult[];
+}
+
+export interface ValidationProgressEvent {
+  runId: string;
+  project: string;
+  check: ValidationCheckResult;
+}
+
+export type VerificationStatus = "idle" | "running" | "verified" | "failed" | "inconclusive" | "cancelled" | "skipped";

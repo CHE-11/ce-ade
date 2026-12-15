@@ -227,6 +227,7 @@ export function applyMonacoTheme() {
   const faint = cssColor("--app-zinc-500", "#71717a");
   const text = cssColor("--app-zinc-200", light ? "#27272a" : "#e4e4e7");
   const accent = cssColor("--app-sky-400", "#38bdf8");
+  const violet = cssColor("--app-violet-300", light ? "#6d28d9" : "#c4b5fd");
   const emerald = cssColor("--app-emerald-400", "#34d399");
   const amber = cssColor("--app-amber-300", "#fcd34d");
   const red = cssColor("--app-red-400", "#f87171");
@@ -299,6 +300,17 @@ export function applyMonacoTheme() {
       "editorHoverWidget.background": panel,
       "editorHoverWidget.border": border,
       "editorHoverWidget.statusBarBackground": page,
+      "editorHoverWidget.highlightForeground": accent,
+      "textLink.foreground": accent,
+      "textLink.activeForeground": accent,
+      "textCodeBlock.background": page,
+      "descriptionForeground": faint,
+      "problemsErrorIcon.foreground": red,
+      "problemsWarningIcon.foreground": amber,
+      "problemsInfoIcon.foreground": accent,
+      "editorLightBulb.foreground": amber,
+      "editorLightBulbAutoFix.foreground": accent,
+      "editorLightBulbAi.foreground": violet,
       "editorStickyScroll.background": page,
       "editorStickyScroll.shadow": alpha("#000000", light ? 0.08 : 0.35),
       "editorStickyScrollHover.background": panel,

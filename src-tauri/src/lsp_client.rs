@@ -635,10 +635,10 @@ fn client_capabilities() -> Value {
                 "isPreferredSupport": true,
                 "disabledSupport": true,
                 "dataSupport": true,
-                "resolveSupport": { "properties": ["edit"] },
+                "resolveSupport": { "properties": ["edit", "command"] },
                 "codeActionLiteralSupport": {
                     "codeActionKind": {
-                        "valueSet": ["", "quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite", "source", "source.organizeImports", "source.fixAll"]
+                        "valueSet": ["", "quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite", "source", "source.organizeImports", "source.fixAll", "source.addMissingImports"]
                     }
                 }
             },

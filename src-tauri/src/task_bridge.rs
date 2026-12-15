@@ -296,6 +296,7 @@ fn route(raw: &str, app: &AppHandle, token: &str) -> (u16, String) {
                             "running": run.is_some_and(|run| run.running),
                             "exitCode": run.and_then(|run| run.exit_code),
                             "error": run.and_then(|run| run.error.clone()),
+                            "urls": run.map(|run| run.urls.clone()).unwrap_or_default(),
                         })
                     })
                     .collect();
@@ -365,6 +366,7 @@ fn action(app: &AppHandle, project: &str, posted: &Option<Value>, run: bool) -> 
                     "ready": snapshot.as_ref().is_some_and(|run| run.ready),
                     "exitCode": snapshot.as_ref().and_then(|run| run.exit_code),
                     "error": snapshot.as_ref().and_then(|run| run.error.clone()),
+                    "urls": snapshot.as_ref().map(|run| run.urls.clone()).unwrap_or_default(),
                     "log": crate::tasks::log_lines(project, name).into_iter().rev().take(20).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>(),
                 })
                 .to_string(),

@@ -2,9 +2,10 @@ import type { editor, IDisposable, IPosition, IRange } from "monaco-editor";
 import type { LanguageServerConfig } from "../../../../types/git";
 import type { LspDiagnostic } from "../../../../types/lsp";
 import { configureDiagnostics, monaco } from "../monaco/setup";
+import { registerAgentHoverAction } from "../monaco/agent-hover-action";
 import { refreshMissingImports, watchMissingImports } from "../monaco/missing-imports";
 import { registerImportActions } from "../monaco/import-actions";
-import { filePath } from "../paths";
+import { filePath, relativeTo } from "../paths";
 import { useEditor } from "../stores/editor";
 import { editorPathForFile } from "../stores/projects";
 import { lspKey, useLsp, type LspServerStatus } from "../stores/lsp";
@@ -66,11 +67,33 @@ const hooks: ClientHooks = {
   diagnostics: (client, params) => {
     const entry = entryFor(client);
     if (!entry) return;
-    const uri = canonicalUri(params.uri).toString();
-    entry.diagnostics.set(uri, params.diagnostics ?? []);
+    const canonical = canonicalUri(params.uri);
+    const uri = canonical.toString();
+    const rawDiagnostics = params.diagnostics ?? [];
+    entry.diagnostics.set(uri, rawDiagnostics);
+    const rel = relativeTo(entry.project, canonical.fsPath) ?? editorPathForFile(entry.project, canonical.fsPath);
+    if (rel) {
+      useLsp.getState().setDiagnostics(
+        entry.project,
+        entry.server.id,
+        rel,
+        rawDiagnostics.map((d) => ({
+          project: entry.project,
+          serverId: entry.server.id,
+          path: rel,
+          uri,
+          severity: d.severity === 2 ? "warning" : d.severity === 3 ? "info" : d.severity === 4 ? "hint" : "error",
+          line: d.range.start.line + 1,
+          column: d.range.start.character + 1,
+          source: d.source ?? entry.server.label,
+          code: d.code != null ? String(d.code) : null,
+          message: d.message,
+        })),
+      );
+    }
     const model = modelForUri(params.uri);
     if (model && !model.isDisposed()) {
-      monaco.editor.setModelMarkers(model, owner(entry), (params.diagnostics ?? []).map(toMarker));
+      monaco.editor.setModelMarkers(model, owner(entry), rawDiagnostics.map(toMarker));
       refreshMissingImports(model);
     }
   },
@@ -89,6 +112,11 @@ function clientFor(model: editor.ITextModel) {
   return null;
 }
 
+export function hasReadyLspCodeActions(model: editor.ITextModel): boolean {
+  const client = clientFor(model);
+  return Boolean(client?.ready && client.capabilities.codeActionProvider);
+}
+
 function diagnosticsFor(client: LspClient, model: editor.ITextModel) {
   return entryFor(client)?.diagnostics.get(model.uri.toString()) ?? [];
 }
@@ -102,7 +130,8 @@ function positionOf(selection: IRange | IPosition | undefined) {
 function initialize() {
   if (initialized) return;
   initialized = true;
-  registerImportActions((model) => attached.get(model));
+  registerImportActions((model) => attached.get(model), hasReadyLspCodeActions);
+  registerAgentHoverAction((model) => attached.get(model));
   void onLspLog(({ id, line }) => {
     const entry = sessions.get(id);
     if (entry) useLsp.getState().log(entry.key, line);
@@ -176,6 +205,7 @@ function registerLanguages(client: LspClient) {
 
 function clearMarkers(entry: Entry) {
   entry.diagnostics.clear();
+  useLsp.getState().clearServerDiagnostics(entry.project, entry.server.id);
   for (const model of entry.models) {
     if (!model.isDisposed()) {
       monaco.editor.setModelMarkers(model, owner(entry), []);

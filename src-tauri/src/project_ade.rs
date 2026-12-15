@@ -604,64 +604,114 @@ pub fn unwrap_task_guidance(text: &str) -> &str {
 }
 
 fn agent_task_guidance(project: &str) -> String {
-    let Ok(files) = load(project) else {
-        return String::new();
-    };
-    if files.tasks.is_empty() {
-        return String::new();
-    }
-    let mut text = String::from(
-        "This project keeps named tasks in .ce-ade/tasks.yml. Use the tasks MCP tools to run them: list_tasks, run_task, stop_task, task_status, and task_log. Do not start the same command in a shell. A tool response may arrive before its task finishes. While a task is running or starting, keep waiting with task_status (name, runId when available, waitSeconds: 20), and keep the user informed. Read task_log after exit. Do not report completion from empty output or a null exit code. Background tasks can remain running once ready. Stop following a run if it is cancelled, replaced, or explicitly left in the background by the user.\n",
-    );
-    text.push_str("You can rerun tasks independently. Inspect task_status without a name for project task terminals. After exit or closure, run_task by name starts fresh. For an active task, attach by name, pass restartRunId to replace that run, or set parallel: true for a separate terminal when concurrent execution is safe and project rules allow it. Follow the returned name and runId for each copy.\n");
-    text.push_str("Tasks:\n");
-    for task in &files.tasks {
-        text.push_str("- ");
-        text.push_str(&task.name);
-        if !task.command.is_empty() {
-            text.push_str(": ");
-            text.push_str(task.command.lines().next().unwrap_or(&task.command));
-        }
-        if task.is_background {
-            text.push_str(" (background)");
-        }
-        if !task.mcp_server.is_empty() {
-            text.push_str(" starts MCP ");
-            text.push_str(&task.mcp_server);
-        }
-        if !task.detail.is_empty() {
-            text.push_str(" — ");
-            text.push_str(&task.detail);
-        }
-        text.push('\n');
-    }
-    let servers = mcp_servers(project).unwrap_or_default();
-    let local: Vec<_> = servers
-        .iter()
-        .filter(|server| server.enabled && looks_like_dev_mcp(server))
-        .collect();
-    if !local.is_empty() {
-        text.push_str("Project MCP servers that need the running app:\n");
-        for server in local {
-            text.push_str("- ");
-            text.push_str(&server.name);
-            if !server.url.is_empty() {
-                text.push_str(" at ");
-                text.push_str(&server.url);
+    let mut text = String::new();
+    if let Ok(files) = load(project) {
+        if !files.tasks.is_empty() {
+            text.push_str(
+                "This project keeps named tasks in .ce-ade/tasks.yml. Use the tasks MCP tools to run them: list_tasks, run_task, stop_task, task_status, and task_log. Do not start the same command in a shell. A tool response may arrive before its task finishes. While a task is running or starting, keep waiting with task_status (name, runId when available, waitSeconds: 20), and keep the user informed. Read task_log after exit. Do not report completion from empty output or a null exit code. Background tasks can remain running once ready. Stop following a run if it is cancelled, replaced, or explicitly left in the background by the user.\n",
+            );
+            text.push_str("You can rerun tasks independently. Inspect task_status without a name for project task terminals. After exit or closure, run_task by name starts fresh. For an active task, attach by name, pass restartRunId to replace that run, or set parallel: true for a separate terminal when concurrent execution is safe and project rules allow it. Follow the returned name and runId for each copy.\n");
+            text.push_str("Tasks:\n");
+            for task in &files.tasks {
+                text.push_str("- ");
+                text.push_str(&task.name);
+                if !task.command.is_empty() {
+                    text.push_str(": ");
+                    text.push_str(task.command.lines().next().unwrap_or(&task.command));
+                }
+                if task.is_background {
+                    text.push_str(" (background)");
+                }
+                if !task.mcp_server.is_empty() {
+                    text.push_str(" starts MCP ");
+                    text.push_str(&task.mcp_server);
+                }
+                if !task.detail.is_empty() {
+                    text.push_str(" — ");
+                    text.push_str(&task.detail);
+                }
+                text.push('\n');
             }
-            if let Some(task) = task_for_dev_server(&files.tasks, &server.name) {
-                text.push_str(". Start it with run_task \"");
+            let servers = mcp_servers(project).unwrap_or_default();
+            let local: Vec<_> = servers
+                .iter()
+                .filter(|server| server.enabled && looks_like_dev_mcp(server))
+                .collect();
+            if !local.is_empty() {
+                text.push_str("Project MCP servers that need the running app:\n");
+                for server in local {
+                    text.push_str("- ");
+                    text.push_str(&server.name);
+                    if !server.url.is_empty() {
+                        text.push_str(" at ");
+                        text.push_str(&server.url);
+                    }
+                    if let Some(task) = task_for_dev_server(&files.tasks, &server.name) {
+                        text.push_str(". Start it with run_task \"");
+                        text.push_str(&task);
+                        text.push_str("\" when those tools are missing, then wait until the server answers.");
+                    }
+                    text.push('\n');
+                }
+                text.push_str("ce-ade starts the matching task and waits for a loopback MCP before the turn when it can. If the tools are still missing, run that task, wait with task_log or task_status, and use the MCP tools on the next message.\n");
+            } else if let Some(task) = task_for_dev_server(&files.tasks, "") {
+                text.push_str("To open the app under development, run_task \"");
                 text.push_str(&task);
-                text.push_str("\" when those tools are missing, then wait until the server answers.");
+                text.push_str("\" and leave it running. A Tauri dev task starts the native window. Do not open the Vite URL in a browser.\n");
+            }
+        }
+    }
+
+    if let Ok(profile) = crate::workspace_discovery::discover(project) {
+        let mut meta = Vec::new();
+        if let Some(pm) = &profile.package_manager {
+            meta.push(format!("packageManager={pm}"));
+        }
+        if !profile.frameworks.is_empty() {
+            meta.push(format!("stack={}", profile.frameworks.join(", ")));
+        }
+        if !meta.is_empty() || !profile.hooks.before_turn_complete.is_empty() {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str("Workspace context:");
+            if !meta.is_empty() {
+                text.push(' ');
+                text.push_str(&meta.join(" · "));
             }
             text.push('\n');
+            if !profile.hooks.before_turn_complete.is_empty() {
+                let checks: Vec<String> = profile
+                    .tasks
+                    .iter()
+                    .filter(|t| t.in_before_turn_complete)
+                    .map(|t| format!("{} (`{}`)", t.name, t.command))
+                    .collect();
+                if !checks.is_empty() {
+                    text.push_str("Validation checks: ");
+                    text.push_str(&checks.join(", "));
+                    text.push('\n');
+                }
+            }
         }
-        text.push_str("ce-ade starts the matching task and waits for a loopback MCP before the turn when it can. If the tools are still missing, run that task, wait with task_log or task_status, and use the MCP tools on the next message.\n");
-    } else if let Some(task) = task_for_dev_server(&files.tasks, "") {
-        text.push_str("To open the app under development, run_task \"");
-        text.push_str(&task);
-        text.push_str("\" and leave it running. A Tauri dev task starts the native window. Do not open the Vite URL in a browser.\n");
     }
+
+    let active_runs: Vec<_> = crate::tasks::snapshots(project)
+        .into_iter()
+        .filter(|run| run.running)
+        .collect();
+    if !active_runs.is_empty() {
+        text.push_str("Running tasks/servers (reuse instead of starting duplicates):\n");
+        for run in active_runs {
+            text.push_str(&format!("- {} (state={}", run.name, run.state));
+            if !run.urls.is_empty() {
+                text.push_str(", urls=");
+                text.push_str(&run.urls.join(", "));
+            }
+            text.push_str(")\n");
+        }
+    }
+
     text
 }
 

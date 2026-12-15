@@ -5,7 +5,9 @@ import type { editor } from "monaco-editor";
 import { attachToAgent } from "../../lib/agent-context";
 import { runWhenIdle } from "../../lib/input-gate";
 import { GitGutter } from "../../lib/monaco/git-gutter";
-import { fixAllPaths, missingPath, touchesImport } from "../../lib/monaco/import-actions";
+import { SUPPORTED_IMPORT_LANGUAGES } from "../../lib/import-edits";
+import { hasReadyLspCodeActions } from "../../lib/lsp/manager";
+import { fixAllPaths, missingPath, missingSymbol, touchesImport } from "../../lib/monaco/import-actions";
 import { watchEditorSize } from "../../lib/monaco/layout";
 import { documentModel, loadDocument, saveAllOnBlur } from "../../lib/monaco/documents";
 import { BASE_EDITOR_OPTIONS, editorOptions } from "../../lib/monaco/options";
@@ -185,18 +187,18 @@ export function CodeEditor({ project, groupId, tab, ready, focused, visible, rep
       const names = new Set<string>();
       const paths = new Set<string>();
       missing = [];
-      if (model && ["typescript", "javascript"].includes(model.getLanguageId())) {
+      if (model && (SUPPORTED_IMPORT_LANGUAGES as readonly string[]).includes(model.getLanguageId())) {
         for (const marker of monaco.editor.getModelMarkers({ resource: model.uri })) {
-          const code = typeof marker.code === "object" ? marker.code.value : marker.code;
           const path = missingPath(model, marker);
+          const sym = path ? null : missingSymbol(model, marker);
           if (path) paths.add(path);
-          else if (code && ["2304", "2552", "2686", "18004", "2833"].includes(code)) names.add(model.getValueInRange(marker));
+          else if (sym) names.add(sym);
           else continue;
           missing.push(marker);
         }
       }
       updateImportAtCursor();
-      multiple.set(paths.size > 1 || (names.size > 1 && missing.some(marker => marker.owner.startsWith("lsp:"))));
+      multiple.set(paths.size + names.size > 1);
     };
     const disposables = [
       instance.onDidChangeModel(updateImports),
@@ -220,8 +222,10 @@ export function CodeEditor({ project, groupId, tab, ready, focused, visible, rep
         contextMenuOrder: 2,
         run: current => {
           const model = current.getModel();
-          const paths = model && new Set(missing.map(marker => missingPath(model, marker)).filter(Boolean));
-          const kind = paths && paths.size > 1 ? fixAllPaths : "source.addMissingImports.ts";
+          const hasBrokenPath = model && missing.some(marker => Boolean(missingPath(model, marker)));
+          const isTs = model && ["typescript", "javascript"].includes(model.getLanguageId());
+          const lspReady = model ? hasReadyLspCodeActions(model) : false;
+          const kind = !hasBrokenPath && isTs && lspReady ? "source.addMissingImports.ts" : fixAllPaths;
           current.trigger("ce-ade", "editor.action.codeAction", { kind, apply: "ifSingle" });
         },
       }),

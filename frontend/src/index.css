@@ -907,12 +907,27 @@ body.resizing-rows .monaco-editor {
   --vscode-menu-foreground: var(--app-zinc-100);
   --vscode-menu-selectionBackground: var(--app-zinc-700);
   --vscode-menu-selectionForeground: var(--app-zinc-50);
+  --vscode-menu-selectionBorder: color-mix(in srgb, var(--app-sky-400) 45%, transparent);
   --vscode-menu-separatorBackground: var(--app-zinc-700);
   --vscode-editorWidget-background: var(--app-zinc-900);
+  --vscode-editorHoverWidget-border: var(--app-zinc-700);
+  --vscode-list-hoverBackground: var(--app-zinc-800);
+  --vscode-list-hoverForeground: var(--app-zinc-100);
+  --vscode-descriptionForeground: var(--app-zinc-500);
+  --vscode-textLink-foreground: var(--app-sky-400);
+  --vscode-textLink-activeForeground: var(--app-sky-400);
   --vscode-foreground: var(--app-zinc-100);
   color: var(--app-zinc-100);
+}
+
+.context-view.monaco-menu-container {
   background: var(--app-zinc-900);
   box-shadow: 0 4px 18px #0005;
+}
+
+.context-view:has(.action-widget) {
+  background: transparent;
+  box-shadow: none;
 }
 
 /* Monaco renders the editor right-click menu on an inner menu surface. */
@@ -956,6 +971,45 @@ body.resizing-rows .monaco-editor {
 .monaco-editor .parameter-hints-widget code {
   font-family: "JetBrains Mono Variable", "Cascadia Code", Consolas, monospace;
   font-size: 0.95em;
+}
+
+.monaco-editor .monaco-hover .hover-row:not(:first-child):not(.status-bar) {
+  border-top: 1px solid var(--app-zinc-800);
+}
+
+.monaco-editor .monaco-hover .hover-row.status-bar .actions {
+  border-top: 1px solid var(--app-zinc-800);
+  padding: 4px 8px;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.monaco-editor .monaco-hover .hover-row.status-bar .actions .action-container {
+  margin-right: 0;
+  padding: 2px 7px;
+  border-radius: 5px;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.monaco-editor .monaco-hover .hover-row.status-bar .actions .action-container:hover {
+  background-color: var(--app-zinc-800);
+}
+
+.monaco-editor .monaco-hover .hover-row.status-bar .actions .action-container:has(.codicon-sparkle) {
+  background-color: color-mix(in srgb, var(--app-violet-600) 18%, transparent);
+  border: 1px solid color-mix(in srgb, var(--app-violet-300) 32%, transparent);
+}
+
+.monaco-editor .monaco-hover .hover-row.status-bar .actions .action-container:has(.codicon-sparkle):hover {
+  background-color: color-mix(in srgb, var(--app-violet-600) 30%, transparent);
+  border-color: color-mix(in srgb, var(--app-violet-300) 55%, transparent);
+}
+
+.monaco-editor .monaco-hover .hover-row.status-bar .actions .action-container:has(.codicon-sparkle) a,
+.monaco-editor .monaco-hover .hover-row.status-bar .actions .action-container:has(.codicon-sparkle) a .icon.codicon {
+  color: var(--app-violet-300);
+  font-weight: 500;
 }
 
 .monaco-editor .squiggly-error,

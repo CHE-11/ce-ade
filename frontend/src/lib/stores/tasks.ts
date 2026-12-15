@@ -21,6 +21,8 @@ export type TaskRunState = {
   stopped: boolean;
   state: TaskPhase;
   generation: number;
+  urls: string[];
+  startedAtMs: number | null;
 };
 
 type TasksStore = {
@@ -70,6 +72,8 @@ function runState(patch: Partial<TaskRunState>): TaskRunState {
     stopped: false,
     state: "idle",
     generation: 0,
+    urls: [],
+    startedAtMs: null,
     ...patch,
   };
 }
@@ -137,7 +141,7 @@ export const useTasks = create<TasksStore>((set, get) => ({
           item.project === key && item.task === run.name && item.taskRunId === run.runId);
         runs[id] = runState({ ...(same ? current : {}), terminalKey: tab?.key ?? null,
           state: run.state, terminalId: run.terminalId, generation: run.runId, ready: run.ready, stopped: run.stopped,
-          running: run.running, exitCode: run.exitCode, error: run.error });
+          running: run.running, exitCode: run.exitCode, error: run.error, urls: run.urls ?? [], startedAtMs: run.startedAtMs ?? null });
       }
       return {
         loaded: { ...state.loaded, [key]: { ...ade, tasksWarnings: ade.tasksWarnings ?? [] } },
@@ -237,6 +241,8 @@ export const useTasks = create<TasksStore>((set, get) => ({
             running: event.running,
             exitCode: event.exitCode,
             error: event.error,
+            urls: event.urls ?? current?.urls ?? [],
+            startedAtMs: event.startedAtMs ?? current?.startedAtMs ?? null,
           }),
         },
       };
