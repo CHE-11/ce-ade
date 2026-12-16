@@ -156,6 +156,7 @@ type TreeMenu =
   | (MenuPoint & { kind: "project"; project: Project })
   | (MenuPoint & { kind: "files"; project: Project })
   | (MenuPoint & { kind: "tabs"; project: Project })
+  | (MenuPoint & { kind: "terminals"; project: Project })
   | (MenuPoint & { kind: "tab"; project: Project; tab: Tab })
   | (MenuPoint & { kind: "agent"; project: Project; agent: string })
   | (MenuPoint & { kind: "chat"; project: Project; agent: string; session: AgentSession })
@@ -1586,6 +1587,27 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
           </ContextMenu>
         );
       }
+      case "terminals": {
+        const project = menu.project;
+        const tabs = (tabsByProject.get(project.id) ?? []).filter(tab => tab.kind === "terminal");
+        const panel = terminalsByProject.get(project.id)?.panel ?? [];
+        return (
+          <ContextMenu id={domId("project-terminals-menu", project.id)} label="Terminals" x={menu.x} y={menu.y} scrollParentId="projects-list" onClose={close}>
+            <ContextMenuItem
+              id={domId("project-terminals-menu-close", project.id)}
+              icon={<XCircle />}
+              label="Close All Terminals"
+              disabled={tabs.length === 0 && panel.length === 0}
+              onClick={async () => {
+                close();
+                if (!(await closeProjectTabs(project.path, tabs))) return;
+                const { remove } = useTerminals.getState();
+                for (const terminal of panel) remove(terminal.key);
+              }}
+            />
+          </ContextMenu>
+        );
+      }
       case "tab": {
         const project = menu.project;
         const tab = menu.tab;
@@ -2526,6 +2548,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                           role="treeitem"
                           aria-expanded={terminalsOpen}
                           onClick={() => setCollapsedAgents(current => ({ ...current, [terminalsKey]: terminalsOpen }))}
+                          onContextMenu={(event) => showMenu(event, { kind: "terminals", project, x: event.clientX, y: event.clientY })}
                           className="flex w-full items-center gap-1 text-left text-zinc-300 hover:bg-zinc-800/60"
                           style={projectsRowStyle(depth + 1)}
                         >
