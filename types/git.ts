@@ -1151,6 +1151,9 @@ export interface AppSettings {
   searchSpacing: number;
   /** Text size of a search result row, in pixels. */
   searchTextSize: number;
+  skillsRowHeight: number;
+  skillsHeaderSize: number;
+  skillsDescriptionSize: number;
   /** Text size of the integrated terminal, in pixels. */
   terminalFontSize: number;
   /** Terminal line height as a percent of the font size. 100 is normal spacing. */
@@ -1215,6 +1218,14 @@ export interface CommitDiff {
 }
 
 export type BrowserCapabilities = { supported: boolean; enabled: boolean; reopen: boolean };
+export type BrowserDownload = {
+  label: string;
+  id: number;
+  name: string;
+  path: string | null;
+  status: "downloading" | "complete" | "failed";
+};
+
 export type BrowserClearTarget = "cache" | "site" | "mediaPermissions";
 export type BrowserMobile = {
   cutout: boolean; homeBar: boolean; installed: boolean; keyboard: boolean;

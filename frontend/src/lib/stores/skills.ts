@@ -27,6 +27,7 @@ type SkillsStore = {
   project: string | null;
   roots: SkillRoots | null;
   skills: Skill[];
+  rootSkills: Skill[];
   error: string | null;
   disabled: Record<string, true>;
   /** Loads skills for a project. A repeat call for the same project does nothing. */
@@ -178,12 +179,13 @@ export const useSkills = create<SkillsStore>((set, get) => ({
   project: null,
   roots: null,
   skills: [],
+  rootSkills: [],
   error: null,
   disabled: {},
   setProject: (project) => {
     const next = project ?? null;
     if (get().ready && sameProjectScope(get().project, next)) return;
-    set({ ready: true, project: next, skills: [], roots: null, error: null, disabled: readState<Record<string, true>>(DISABLED_KEY, {}) });
+    set({ ready: true, project: next, skills: [], rootSkills: [], roots: null, error: null, disabled: readState<Record<string, true>>(DISABLED_KEY, {}) });
     void (async () => {
       const token = ++loadToken;
       try {
@@ -207,6 +209,7 @@ export const useSkills = create<SkillsStore>((set, get) => ({
         loading: false,
         roots: listing.roots,
         skills: withState(listing.skills, project, state.disabled),
+        rootSkills: withState(listing.rootSkills ?? [], project, state.disabled),
         error: null,
       }));
     } catch (caught) {
@@ -228,8 +231,10 @@ export const useSkills = create<SkillsStore>((set, get) => ({
   },
   carryDisabled: (from, to) => {
     const current = get().disabled;
-    if (!current[from] || from === to) return;
-    const disabled = { ...current, [to]: true as const };
+    if (from === to || (!current[from] && !current[to])) return;
+    const disabled = { ...current };
+    if (current[from]) disabled[to] = true;
+    else delete disabled[to];
     delete disabled[from];
     writeState(DISABLED_KEY, disabled);
     set({ disabled });

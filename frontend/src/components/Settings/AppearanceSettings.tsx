@@ -18,6 +18,7 @@ import {
   MIN_SEARCH_TEXT_SIZE,
   SearchMetrics,
 } from "@/lib/search-metrics";
+import { SKILLS_FONT_RANGE, SKILLS_ROW_RANGE, type SkillsMetrics } from "@/lib/skills-metrics";
 import {
   MAX_TERMINAL_FONT_SIZE,
   MAX_TERMINAL_LINE_HEIGHT,
@@ -67,6 +68,7 @@ type AppearanceSettingsProps = {
   treeStyle: TreeStyle;
   tree: TreeMetrics;
   search: SearchMetrics;
+  skills: SkillsMetrics;
   terminal: TerminalMetrics;
   statusBar: StatusBarMetrics;
   chat: ChatMetrics;
@@ -79,6 +81,7 @@ type AppearanceSettingsProps = {
   onTreeStyleChange: (patch: Partial<TreeStyle>) => void;
   onTreeChange: (patch: Partial<TreeMetrics>) => void;
   onSearchChange: (patch: Partial<SearchMetrics>) => void;
+  onSkillsChange: (patch: Partial<SkillsMetrics>) => void;
   onTerminalChange: (patch: Partial<TerminalMetrics>) => void;
   onStatusBarChange: (patch: Partial<StatusBarMetrics>) => void;
   onChatChange: (patch: Partial<ChatMetrics>) => void;
@@ -102,6 +105,7 @@ export const AppearanceSettings = memo(function AppearanceSettings({
   treeStyle,
   tree,
   search,
+  skills,
   terminal,
   statusBar,
   chat,
@@ -114,6 +118,7 @@ export const AppearanceSettings = memo(function AppearanceSettings({
   onTreeStyleChange,
   onTreeChange,
   onSearchChange,
+  onSkillsChange,
   onTerminalChange,
   onStatusBarChange,
   onChatChange,
@@ -142,7 +147,7 @@ export const AppearanceSettings = memo(function AppearanceSettings({
         }}
       >
         <p id="appearance-settings-intro" className="text-sm leading-5 text-zinc-400">
-          Text size, color mode, theme, the projects tree, the file explorer, search results, agent chats, the terminal, and the status bar
+          Text size, color mode, theme, the projects tree, the file explorer, search results, skills, agent chats, the terminal, and the status bar
           apply as you change them and are kept in ce-ade.json.
         </p>
 
@@ -570,6 +575,42 @@ export const AppearanceSettings = memo(function AppearanceSettings({
             disabled={busy}
             className="mt-4"
             onChange={(rowHeight) => onSearchChange({ rowHeight })}
+          />
+        </SettingsSection>
+
+        <SettingsSection
+          id="appearance-settings-skills"
+          title="Skills"
+          hint="Row height includes the description. Rows shrink when descriptions are hidden and grow to fit larger text."
+        >
+          <MetricSlider
+            id="skills-row-height"
+            label="Row height"
+            value={skills.rowHeight}
+            {...SKILLS_ROW_RANGE}
+            unit="px"
+            disabled={busy}
+            onChange={(rowHeight) => onSkillsChange({ rowHeight })}
+          />
+          <MetricSlider
+            id="skills-header-size"
+            label="Header font size"
+            value={skills.headerSize}
+            {...SKILLS_FONT_RANGE}
+            unit="px"
+            disabled={busy}
+            className="mt-4"
+            onChange={(headerSize) => onSkillsChange({ headerSize })}
+          />
+          <MetricSlider
+            id="skills-description-size"
+            label="Description font size"
+            value={skills.descriptionSize}
+            {...SKILLS_FONT_RANGE}
+            unit="px"
+            disabled={busy}
+            className="mt-4"
+            onChange={(descriptionSize) => onSkillsChange({ descriptionSize })}
           />
         </SettingsSection>
 

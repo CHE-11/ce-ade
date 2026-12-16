@@ -132,6 +132,9 @@ fn save_app_settings(
     search_row_height: u32,
     search_spacing: u32,
     search_text_size: u32,
+    skills_row_height: u32,
+    skills_header_size: u32,
+    skills_description_size: u32,
     terminal_font_size: u32,
     terminal_line_height: u32,
     status_bar_text_size: u32,
@@ -166,6 +169,9 @@ fn save_app_settings(
         search_row_height,
         search_spacing,
         search_text_size,
+        skills_row_height,
+        skills_header_size,
+        skills_description_size,
         terminal_font_size,
         terminal_line_height,
         status_bar_text_size,
@@ -1571,6 +1577,7 @@ async fn skill_move(
     from: skills::SkillScope,
     folder: String,
     to: skills::SkillScope,
+    target_folder: Option<String>,
 ) -> Result<String, String> {
     let settings = PathBuf::from(app_settings::settings_folder(&app)?);
     blocking(move || {
@@ -1581,6 +1588,7 @@ async fn skill_move(
             from,
             &folder,
             to,
+            target_folder.as_deref(),
         )
     })
     .await

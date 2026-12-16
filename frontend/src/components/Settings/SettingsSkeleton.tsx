@@ -163,6 +163,15 @@ function AppearanceSkeleton() {
         <SliderBone id="settings-skeleton-search-row-height" label="Row height" className="mt-4" />
       </SkeletonSection>
       <SkeletonSection
+        id="settings-skeleton-skills"
+        title="Skills"
+        hint="Row height includes the description. Rows shrink when descriptions are hidden and grow to fit larger text."
+      >
+        <SliderBone id="settings-skeleton-skills-row-height" label="Row height" />
+        <SliderBone id="settings-skeleton-skills-header-size" label="Header font size" className="mt-4" />
+        <SliderBone id="settings-skeleton-skills-description-size" label="Description font size" className="mt-4" />
+      </SkeletonSection>
+      <SkeletonSection
         id="settings-skeleton-chat"
         title="Chat"
         hint="Text size, line spacing, the space between messages, and the column width apply to agent chats as you change them."

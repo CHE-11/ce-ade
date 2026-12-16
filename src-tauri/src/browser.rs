@@ -28,6 +28,9 @@ use crate::app_settings::{McpPair, McpServer, state_folder};
 #[path = "browser_media.rs"]
 pub(crate) mod media;
 
+#[path = "browser_downloads.rs"]
+mod downloads;
+
 pub const MCP_FLAG: &str = "--ce-ade-browser-mcp";
 pub const SERVER_NAME: &str = "ce-ade-browser";
 const ASK_TIMEOUT: Duration = Duration::from_secs(10);
@@ -496,6 +499,8 @@ const INIT_SCRIPT: &str = r#"
     let app_for_title = app.clone();
     let label_for_title = label.clone();
     let app_for_popup = app.clone();
+    let owner = label.clone();
+    let download = downloads::handler(app, &label);
     let builder = WebviewBuilder::new(&label, WebviewUrl::External(parsed))
         .initialization_script(REMOTE_DEVTOOLS_SHORTCUT)
         .devtools(true)
@@ -504,7 +509,7 @@ const INIT_SCRIPT: &str = r#"
         .initialization_script(INIT_SCRIPT)
         .on_navigation(|target| public_page_url(target.as_str()).is_ok())
         .on_new_window(move |target, features| {
-            open_popup(&app_for_popup, target, features)
+            open_popup(&app_for_popup, &owner, target, features)
         })
         .on_page_load(move |webview, payload| {
             let loading = payload.event() != PageLoadEvent::Finished;
@@ -535,7 +540,7 @@ const INIT_SCRIPT: &str = r#"
                 json!({ "label": label_for_title, "title": title }),
             );
         })
-        .on_download(|_webview, _event| false)
+        .on_download(move |_, event| download(event))
         .on_permission_request(|_, kind| browser_permission(kind));
     let (builder, profile) = crate::browser_devtools::configure(app, builder)?;
     match window.add_child(
@@ -613,6 +618,7 @@ pub(crate) fn browser_permission(kind: PermissionKind) -> PermissionResponse {
 
 fn open_popup(
     app: &AppHandle,
+    owner: &str,
     target: Url,
     features: NewWindowFeatures,
 ) -> NewWindowResponse<tauri::Wry> {
@@ -632,6 +638,8 @@ fn open_popup(
 
     let label = format!("{PREFIX}{}", NEXT_POPUP.fetch_add(1, Ordering::Relaxed));
     let app_for_popup = app.clone();
+    let download = downloads::handler(app, owner);
+    let owner = owner.to_owned();
     // Let the engine load the requested URL so it retains the opener and request context.
     let window = WebviewWindowBuilder::new(
         app,
@@ -642,8 +650,8 @@ fn open_popup(
     .inner_size(600.0, 750.0)
     .window_features(features)
     .on_navigation(popup_navigation_allowed)
-    .on_new_window(move |target, features| open_popup(&app_for_popup, target, features))
-    .on_download(|_, _| false)
+    .on_new_window(move |target, features| open_popup(&app_for_popup, &owner, target, features))
+    .on_download(move |_, event| download(event))
     .on_permission_request(|_, kind| browser_permission(kind))
     .build();
 

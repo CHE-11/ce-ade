@@ -74,6 +74,9 @@ const MAX_SEARCH_SPACING: u32 = 16;
 const DEFAULT_SEARCH_TEXT_SIZE: u32 = 12;
 const MIN_SEARCH_TEXT_SIZE: u32 = 8;
 const MAX_SEARCH_TEXT_SIZE: u32 = 18;
+const DEFAULT_SKILLS_ROW_HEIGHT: u32 = 44;
+const DEFAULT_SKILLS_HEADER_SIZE: u32 = 13;
+const DEFAULT_SKILLS_DESCRIPTION_SIZE: u32 = 11;
 const DEFAULT_TERMINAL_FONT_SIZE: u32 = 13;
 const MIN_TERMINAL_FONT_SIZE: u32 = 8;
 const MAX_TERMINAL_FONT_SIZE: u32 = 24;
@@ -231,6 +234,9 @@ pub struct AppSettings {
     pub search_spacing: u32,
     /// Text size of a search result row, in pixels.
     pub search_text_size: u32,
+    pub skills_row_height: u32,
+    pub skills_header_size: u32,
+    pub skills_description_size: u32,
     /// Text size of the integrated terminal, in pixels.
     pub terminal_font_size: u32,
     /// Terminal line height as a percent of the font size. 100 is normal spacing.
@@ -937,6 +943,9 @@ struct PortableFile {
     search_row_height: u32,
     search_spacing: u32,
     search_text_size: u32,
+    skills_row_height: u32,
+    skills_header_size: u32,
+    skills_description_size: u32,
     terminal_font_size: u32,
     terminal_line_height: u32,
     status_bar_text_size: u32,
@@ -987,6 +996,9 @@ impl Default for PortableFile {
             search_row_height: DEFAULT_SEARCH_ROW_HEIGHT,
             search_spacing: DEFAULT_SEARCH_SPACING,
             search_text_size: DEFAULT_SEARCH_TEXT_SIZE,
+            skills_row_height: DEFAULT_SKILLS_ROW_HEIGHT,
+            skills_header_size: DEFAULT_SKILLS_HEADER_SIZE,
+            skills_description_size: DEFAULT_SKILLS_DESCRIPTION_SIZE,
             terminal_font_size: DEFAULT_TERMINAL_FONT_SIZE,
             terminal_line_height: DEFAULT_TERMINAL_LINE_HEIGHT,
             status_bar_text_size: DEFAULT_STATUS_BAR_TEXT_SIZE,
@@ -1050,6 +1062,9 @@ pub fn save_app_settings(
     search_row_height: u32,
     search_spacing: u32,
     search_text_size: u32,
+    skills_row_height: u32,
+    skills_header_size: u32,
+    skills_description_size: u32,
     terminal_font_size: u32,
     terminal_line_height: u32,
     status_bar_text_size: u32,
@@ -1128,6 +1143,9 @@ pub fn save_app_settings(
                 file.search_row_height = search_row_height;
                 file.search_spacing = search_spacing;
                 file.search_text_size = search_text_size;
+                file.skills_row_height = skills_row_height;
+                file.skills_header_size = skills_header_size;
+                file.skills_description_size = skills_description_size;
                 file.terminal_font_size = terminal_font_size;
                 file.terminal_line_height = terminal_line_height;
                 file.status_bar_text_size = status_bar_text_size;
@@ -1472,6 +1490,9 @@ fn view_of(loaded: &Loaded) -> AppSettings {
         search_row_height: file.search_row_height,
         search_spacing: file.search_spacing,
         search_text_size: file.search_text_size,
+        skills_row_height: file.skills_row_height,
+        skills_header_size: file.skills_header_size,
+        skills_description_size: file.skills_description_size,
         terminal_font_size: file.terminal_font_size,
         terminal_line_height: file.terminal_line_height,
         status_bar_text_size: file.status_bar_text_size,
@@ -2014,6 +2035,12 @@ impl PortableFile {
             MAX_SEARCH_TEXT_SIZE,
             DEFAULT_SEARCH_TEXT_SIZE,
         );
+        self.skills_row_height =
+            clamp_explorer(self.skills_row_height, 24, 80, DEFAULT_SKILLS_ROW_HEIGHT);
+        self.skills_header_size =
+            clamp_explorer(self.skills_header_size, 8, 24, DEFAULT_SKILLS_HEADER_SIZE);
+        self.skills_description_size =
+            clamp_explorer(self.skills_description_size, 8, 24, DEFAULT_SKILLS_DESCRIPTION_SIZE);
         self.terminal_font_size = clamp_explorer(
             self.terminal_font_size,
             MIN_TERMINAL_FONT_SIZE,
@@ -3364,6 +3391,9 @@ mod tests {
         assert_eq!(loaded.search_row_height, 22);
         assert_eq!(loaded.search_spacing, 4);
         assert_eq!(loaded.search_text_size, 12);
+        assert_eq!(loaded.skills_row_height, 44);
+        assert_eq!(loaded.skills_header_size, 13);
+        assert_eq!(loaded.skills_description_size, 11);
         assert_eq!(loaded.terminal_font_size, 13);
         assert_eq!(loaded.terminal_line_height, 100);
         assert_eq!(loaded.status_bar_text_size, 11);
@@ -3395,6 +3425,9 @@ mod tests {
         next.search_row_height = 99;
         next.search_spacing = 99;
         next.search_text_size = 0;
+        next.skills_row_height = 54;
+        next.skills_header_size = 99;
+        next.skills_description_size = 0;
         next.base_font_size = 99;
         next.terminal_font_size = 99;
         next.terminal_line_height = 0;
@@ -3426,6 +3459,9 @@ mod tests {
         assert_eq!(saved.search_row_height, 40);
         assert_eq!(saved.search_spacing, 16);
         assert_eq!(saved.search_text_size, 12);
+        assert_eq!(saved.skills_row_height, 54);
+        assert_eq!(saved.skills_header_size, 24);
+        assert_eq!(saved.skills_description_size, 11);
         assert_eq!(saved.base_font_size, 32);
         assert_eq!(saved.terminal_font_size, 24);
         assert_eq!(saved.terminal_line_height, 100);

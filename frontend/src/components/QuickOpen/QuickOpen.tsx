@@ -223,17 +223,32 @@ export function QuickOpen({ open, initial, nonce, picker, project, commands, onC
   }, [open, mode, project, activeTab]);
 
   const rows = useMemo<Row[]>(() => {
-    if (mode === "projects") {
-      const query = listValue.trim();
-      return orderedProjects(projects)
-        .map((item) => ({ item, score: fuzzyScore(`${item.name} ${item.path}`, query) }))
-        .filter((entry) => entry.score > 0)
-        .sort((left, right) => right.score - left.score)
-        .map(({ item }) => {
+    if (mode === "projects" || mode === "commands") {
+      const palette = mode === "commands";
+      const query = (palette ? listValue.slice(1) : listValue).trim();
+      const projectMatches = orderedProjects(projects)
+        .filter((item) => !palette || item.id !== activeProjectId)
+        .map((item) => ({ item, group: "Project" as const, score: fuzzyScore(`${item.name} ${item.path}`, query) }))
+        .filter((entry) => entry.score > 0);
+      const commandMatches = (palette ? commands : [])
+        .filter((command) => !command.disabled)
+        .map((command) => ({
+          command,
+          group: command.group,
+          score: fuzzyScore(`${command.group}: ${command.label} ${command.keywords ?? ""}`, query),
+        }))
+        .filter((entry) => entry.score > 0);
+      const matches = [...commandMatches, ...projectMatches].sort(
+        (left, right) => right.score - left.score || COMMAND_GROUPS.indexOf(left.group) - COMMAND_GROUPS.indexOf(right.group),
+      );
+      return (palette ? matches.slice(0, 80) : matches).map((match) => {
+        if ("item" in match) {
+          const { item } = match;
           const nameIndices = matchIndices(item.name, query);
           const pathIndices = matchIndices(item.path, query);
           return {
-            id: item.id,
+            id: palette ? `project:${item.id}` : item.id,
+            group: palette ? "Project" : undefined,
             label: <HighlightPath id={domId("quick-open-project-name", item.id)} text={item.name} indices={nameIndices} offset={0} />,
             detail: <HighlightPath id={domId("quick-open-project-path", item.id)} text={item.path} indices={pathIndices} offset={0} />,
             icon: <FolderGit2 id={domId("quick-open-project-icon", item.id)} size={13} className="text-sky-400" />,
@@ -251,17 +266,9 @@ export function QuickOpen({ open, initial, nonce, picker, project, commands, onC
               ) : null,
             run: () => onSelectProject(item.id),
           };
-        });
-    }
-    if (mode === "commands") {
-      const query = listValue.slice(1).trim();
-      return commands
-        .filter((command) => !command.disabled)
-        .map((command) => ({ command, score: fuzzyScore(`${command.group}: ${command.label} ${command.keywords ?? ""}`, query) }))
-        .filter((item) => item.score > 0)
-        .sort((left, right) => right.score - left.score || COMMAND_GROUPS.indexOf(left.command.group) - COMMAND_GROUPS.indexOf(right.command.group))
-        .slice(0, 80)
-        .map(({ command }) => ({
+        }
+        const { command } = match;
+        return {
           id: command.id,
           label: command.label,
           group: command.group,
@@ -272,7 +279,8 @@ export function QuickOpen({ open, initial, nonce, picker, project, commands, onC
             </kbd>
           ) : null,
           run: () => command.run(),
-        }));
+        };
+      });
     }
     if (mode === "symbols") {
       const query = listValue.slice(1).trim();
@@ -402,7 +410,7 @@ export function QuickOpen({ open, initial, nonce, picker, project, commands, onC
     mode === "projects"
       ? "Select a project by name"
       : mode === "commands"
-        ? "Type a command"
+        ? "Type a command or project name"
         : mode === "symbols"
           ? "Go to symbol in file"
           : mode === "line"

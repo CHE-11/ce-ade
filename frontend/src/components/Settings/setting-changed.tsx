@@ -5,6 +5,7 @@ import { DEFAULT_AGENT_ALERTS, normalizeAgentAlerts } from "../../lib/agent-aler
 import { DEFAULT_AI_CHAT_SETTINGS, DEFAULT_CHAT_SETTINGS, DEFAULT_EDITOR_SETTINGS } from "../../lib/stores/settings";
 import { DEFAULT_TREE_METRICS, type TreeMetrics } from "../../lib/tree-metrics";
 import { DEFAULT_SEARCH_METRICS, type SearchMetrics } from "../../lib/search-metrics";
+import { DEFAULT_SKILLS_METRICS, type SkillsMetrics } from "../../lib/skills-metrics";
 import { DEFAULT_STATUS_BAR_METRICS, type StatusBarMetrics } from "../../lib/status-bar-metrics";
 import { DEFAULT_TERMINAL_METRICS, type TerminalMetrics } from "../../lib/terminal-metrics";
 import { DEFAULT_BASE_FONT, DEFAULT_ZOOM } from "../../lib/zoom";
@@ -40,6 +41,7 @@ type ChangedInput = {
   colorMode: ColorMode;
   tree: TreeMetrics;
   search: SearchMetrics;
+  skills: SkillsMetrics;
   terminal: TerminalMetrics;
   statusBar: StatusBarMetrics;
   chat: ChatMetrics;
@@ -84,6 +86,11 @@ export function changedSettingIds(input: ChangedInput) {
   mark("search-spacing-block", input.search.spacing !== DEFAULT_SEARCH_METRICS.spacing);
   mark("search-row-height-block", input.search.rowHeight !== DEFAULT_SEARCH_METRICS.rowHeight);
   section("appearance-settings-search", "search-text-size-block", "search-spacing-block", "search-row-height-block");
+
+  mark("skills-row-height-block", input.skills.rowHeight !== DEFAULT_SKILLS_METRICS.rowHeight);
+  mark("skills-header-size-block", input.skills.headerSize !== DEFAULT_SKILLS_METRICS.headerSize);
+  mark("skills-description-size-block", input.skills.descriptionSize !== DEFAULT_SKILLS_METRICS.descriptionSize);
+  section("appearance-settings-skills", "skills-row-height-block", "skills-header-size-block", "skills-description-size-block");
 
   mark("chat-text-size-block", input.chat.textSize !== DEFAULT_CHAT_METRICS.textSize);
   mark("chat-line-height-block", input.chat.lineHeight !== DEFAULT_CHAT_METRICS.lineHeight);

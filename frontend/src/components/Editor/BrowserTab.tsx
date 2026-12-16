@@ -5,6 +5,7 @@ import { Camera, Check, Cookie, Eraser, LoaderCircle } from "lucide-react";
 import { beginOpening, finishOpening, getDock, isOpening, split, subscribeDock, updateDock } from "@/lib/browser-devtools";
 import { environment, frame } from "@/lib/browser-viewport";
 import { BrowserDevtoolsDivider } from "./BrowserDevtoolsDivider";
+import { BrowserDownloads } from "./BrowserDownloads";
 import { BrowserViewportBar } from "./BrowserViewportBar";
 import { BrowserViewportHandles } from "./BrowserViewportHandles";
 import { useViewMetrics } from "../../lib/performance/resource-tracker";
@@ -523,6 +524,7 @@ export function BrowserTab({ tab, active }: Props) {
             <Plus id={`browser-zoom-in-icon-${tab.key}`} size={14} />
           </button>
         </div>
+        <BrowserDownloads key={label} label={label} active={active} />
         <button
           id={`browser-external-${tab.key}`}
           type="button"

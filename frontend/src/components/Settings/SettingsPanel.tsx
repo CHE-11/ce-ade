@@ -88,6 +88,15 @@ import {
   searchMetricsFromSettings,
 } from "@/lib/search-metrics";
 import {
+  DEFAULT_SKILLS_METRICS,
+  SkillsMetrics,
+  applySkillsMetrics,
+  readSkillsMetrics,
+  sameSkillsMetrics,
+  skillsMetricsFrom,
+  skillsMetricsFromSettings,
+} from "@/lib/skills-metrics";
+import {
   DEFAULT_STATUS_BAR_METRICS,
   StatusBarMetrics,
   applyStatusBarMetrics,
@@ -160,6 +169,7 @@ type SettingsSnapshot = {
   projects: ProjectsMetrics;
   explorer: ExplorerMetrics;
   search: SearchMetrics;
+  skills: SkillsMetrics;
   terminal: TerminalMetrics;
   statusBar: StatusBarMetrics;
   chat: ChatMetrics;
@@ -193,6 +203,7 @@ type LiveSettings = {
   projects: ProjectsMetrics;
   explorer: ExplorerMetrics;
   search: SearchMetrics;
+  skills: SkillsMetrics;
   terminal: TerminalMetrics;
   statusBar: StatusBarMetrics;
   chat: ChatMetrics;
@@ -244,6 +255,8 @@ export function SettingsPanel({
   const [explorer, setExplorer] = useState<ExplorerMetrics>(openedExplorer.current);
   const openedSearch = useRef(readSearchMetrics());
   const [search, setSearch] = useState<SearchMetrics>(openedSearch.current);
+  const openedSkills = useRef(readSkillsMetrics());
+  const [skills, setSkills] = useState<SkillsMetrics>(openedSkills.current);
   const openedTerminal = useRef(readTerminalMetrics());
   const [terminal, setTerminal] = useState<TerminalMetrics>(openedTerminal.current);
   const openedStatusBar = useRef(readStatusBarMetrics());
@@ -350,6 +363,7 @@ export function SettingsPanel({
     projects,
     explorer,
     search,
+    skills,
     terminal,
     statusBar,
     chat,
@@ -427,6 +441,7 @@ export function SettingsPanel({
     projects,
     explorer,
     search,
+    skills,
     terminal,
     statusBar,
     chat,
@@ -582,12 +597,14 @@ export function SettingsPanel({
           const nextProjects = asProjectsMetrics(nextSharedTree);
           const nextExplorer = asExplorerMetrics(nextSharedTree);
           const nextSearch = searchMetricsFromSettings(settings);
+          const nextSkills = skillsMetricsFromSettings(settings);
           snapshot.zoom = nextZoom;
           snapshot.baseFont = nextBase;
           snapshot.toolbarLabels = settings.toolbarLabels;
           snapshot.projects = nextProjects;
           snapshot.explorer = nextExplorer;
           snapshot.search = nextSearch;
+          snapshot.skills = nextSkills;
           snapshot.treeStyle = nextTree;
           setProjects(nextProjects);
           openedProjects.current = nextProjects;
@@ -595,6 +612,8 @@ export function SettingsPanel({
           openedExplorer.current = nextExplorer;
           setSearch(nextSearch);
           openedSearch.current = nextSearch;
+          setSkills(nextSkills);
+          openedSkills.current = nextSkills;
           const nextTerminal = terminalMetricsFromSettings(settings);
           snapshot.terminal = nextTerminal;
           setTerminal(nextTerminal);
@@ -611,6 +630,7 @@ export function SettingsPanel({
           applyProjectsMetrics(nextProjects);
           applyExplorerMetrics(nextExplorer);
           applySearchMetrics(nextSearch);
+          applySkillsMetrics(nextSkills);
           applyTerminalMetrics(nextTerminal);
           applyStatusBarMetrics(nextStatusBar);
           applyChatMetrics(nextChat);
@@ -829,6 +849,15 @@ export function SettingsPanel({
     },
     [scheduleAutosave],
   );
+  const chooseSkills = useCallback(
+    (patch: Partial<SkillsMetrics>) => {
+      const next = skillsMetricsFrom({ ...liveRef.current.skills, ...patch });
+      setSkills(next);
+      applySkillsMetrics(next);
+      scheduleAutosave();
+    },
+    [scheduleAutosave],
+  );
 
   const chooseTerminal = useCallback(
     (patch: Partial<TerminalMetrics>) => {
@@ -869,6 +898,7 @@ export function SettingsPanel({
               zoom: 90,
               tree: { rowHeight: 19, padding: 6, textSize: 12 },
               search: { rowHeight: 19, spacing: 3, textSize: 11 },
+              skills: { rowHeight: 36, headerSize: 12, descriptionSize: 10 },
               terminal: { fontSize: 12, lineHeight: 100 },
               statusBar: { textSize: 10, groupGap: 0 },
               chat: { textSize: 12, lineHeight: 150, messageGap: 8, width: 720 },
@@ -879,6 +909,7 @@ export function SettingsPanel({
                 zoom: 110,
                 tree: { rowHeight: 26, padding: 10, textSize: 14 },
                 search: { rowHeight: 26, spacing: 6, textSize: 13 },
+                skills: { rowHeight: 52, headerSize: 15, descriptionSize: 13 },
                 terminal: { fontSize: 14, lineHeight: 120 },
                 statusBar: { textSize: 12, groupGap: 4 },
                 chat: { textSize: 14, lineHeight: 170, messageGap: 16, width: 840 },
@@ -888,6 +919,7 @@ export function SettingsPanel({
                 zoom: DEFAULT_ZOOM,
                 tree: DEFAULT_TREE_METRICS,
                 search: DEFAULT_SEARCH_METRICS,
+                skills: DEFAULT_SKILLS_METRICS,
                 terminal: DEFAULT_TERMINAL_METRICS,
                 statusBar: DEFAULT_STATUS_BAR_METRICS,
                 chat: DEFAULT_CHAT_METRICS,
@@ -899,6 +931,7 @@ export function SettingsPanel({
       const nextProjects = asProjectsMetrics(nextTree);
       const nextExplorer = asExplorerMetrics(nextTree);
       const nextSearch = searchMetricsFrom(config.search);
+      const nextSkills = skillsMetricsFrom(config.skills);
       const nextTerminal = terminalMetricsFrom(config.terminal);
       const nextStatusBar = statusBarMetricsFrom(config.statusBar);
       const nextChat = chatMetricsFrom(config.chat);
@@ -909,6 +942,7 @@ export function SettingsPanel({
       setProjects(nextProjects);
       setExplorer(nextExplorer);
       setSearch(nextSearch);
+      setSkills(nextSkills);
       setTerminal(nextTerminal);
       setStatusBar(nextStatusBar);
       setChat(nextChat);
@@ -916,6 +950,7 @@ export function SettingsPanel({
       applyProjectsMetrics(nextProjects);
       applyExplorerMetrics(nextExplorer);
       applySearchMetrics(nextSearch);
+      applySkillsMetrics(nextSkills);
       applyTerminalMetrics(nextTerminal);
       applyStatusBarMetrics(nextStatusBar);
       applyChatMetrics(nextChat);
@@ -1030,6 +1065,9 @@ export function SettingsPanel({
     const nextSearch = searchMetricsFromSettings(preview);
     setSearch(nextSearch);
     applySearchMetrics(nextSearch);
+    const nextSkills = skillsMetricsFromSettings(preview);
+    setSkills(nextSkills);
+    applySkillsMetrics(nextSkills);
     const nextTerminal = terminalMetricsFromSettings(preview);
     setTerminal(nextTerminal);
     applyTerminalMetrics(nextTerminal);
@@ -1123,6 +1161,9 @@ export function SettingsPanel({
         searchRowHeight: live.search.rowHeight,
         searchSpacing: live.search.spacing,
         searchTextSize: live.search.textSize,
+        skillsRowHeight: live.skills.rowHeight,
+        skillsHeaderSize: live.skills.headerSize,
+        skillsDescriptionSize: live.skills.descriptionSize,
         terminalFontSize: live.terminal.fontSize,
         terminalLineHeight: live.terminal.lineHeight,
         statusBarTextSize: live.statusBar.textSize,
@@ -1139,6 +1180,7 @@ export function SettingsPanel({
       const nextProjects = asProjectsMetrics(nextSharedTree);
       const nextExplorer = asExplorerMetrics(nextSharedTree);
       const nextSearch = searchMetricsFromSettings(saved);
+      const nextSkills = skillsMetricsFromSettings(saved);
       const nextTerminal = terminalMetricsFromSettings(saved);
       const nextStatusBar = statusBarMetricsFromSettings(saved);
       const nextChat = chatMetricsFromSettings(saved);
@@ -1153,6 +1195,10 @@ export function SettingsPanel({
       if (sameSearchMetrics(liveRef.current.search, live.search)) {
         liveRef.current = { ...liveRef.current, search: nextSearch };
         ifMounted(() => setSearch(nextSearch));
+      }
+      if (sameSkillsMetrics(liveRef.current.skills, live.skills)) {
+        liveRef.current = { ...liveRef.current, skills: nextSkills };
+        ifMounted(() => setSkills(nextSkills));
       }
       if (sameTerminalMetrics(liveRef.current.terminal, live.terminal)) {
         liveRef.current = { ...liveRef.current, terminal: nextTerminal };
@@ -1169,6 +1215,7 @@ export function SettingsPanel({
       openedProjects.current = nextProjects;
       openedExplorer.current = nextExplorer;
       openedSearch.current = nextSearch;
+      openedSkills.current = nextSkills;
       openedTerminal.current = nextTerminal;
       openedStatusBar.current = nextStatusBar;
       openedChat.current = nextChat;
@@ -1183,6 +1230,7 @@ export function SettingsPanel({
         projects: sameProjectsMetrics(liveRef.current.projects, nextProjects) ? nextProjects : live.projects,
         explorer: sameExplorerMetrics(liveRef.current.explorer, nextExplorer) ? nextExplorer : live.explorer,
         search: sameSearchMetrics(liveRef.current.search, nextSearch) ? nextSearch : live.search,
+        skills: sameSkillsMetrics(liveRef.current.skills, nextSkills) ? nextSkills : live.skills,
         terminal: sameTerminalMetrics(liveRef.current.terminal, nextTerminal) ? nextTerminal : live.terminal,
         statusBar: sameStatusBarMetrics(liveRef.current.statusBar, nextStatusBar) ? nextStatusBar : live.statusBar,
         chat: sameChatMetrics(liveRef.current.chat, nextChat) ? nextChat : live.chat,
@@ -1519,6 +1567,7 @@ export function SettingsPanel({
       applyProjectsMetrics(openedProjects.current);
       applyExplorerMetrics(openedExplorer.current);
       applySearchMetrics(openedSearch.current);
+      applySkillsMetrics(openedSkills.current);
       applyTerminalMetrics(openedTerminal.current);
       applyStatusBarMetrics(openedStatusBar.current);
       applyChatMetrics(openedChat.current);
@@ -1634,6 +1683,7 @@ export function SettingsPanel({
         colorMode,
         tree: projects,
         search,
+        skills,
         terminal,
         statusBar,
         chat,
@@ -1655,6 +1705,7 @@ export function SettingsPanel({
       colorMode,
       projects,
       search,
+      skills,
       terminal,
       statusBar,
       chat,
@@ -2154,6 +2205,7 @@ export function SettingsPanel({
                       treeStyle={treeStyle}
                       tree={projects}
                       search={search}
+                      skills={skills}
                       terminal={terminal}
                       statusBar={statusBar}
                       chat={chat}
@@ -2174,6 +2226,7 @@ export function SettingsPanel({
                       onTreeStyleChange={chooseTreeStyle}
                       onTreeChange={chooseTree}
                       onSearchChange={chooseSearch}
+                      onSkillsChange={chooseSkills}
                       onTerminalChange={chooseTerminal}
                       onStatusBarChange={chooseStatusBar}
                       onChatChange={chooseChat}
@@ -2292,6 +2345,7 @@ function openedSnapshot(theme: ThemeId, colorMode: ColorMode): SettingsSnapshot 
     projects: asProjectsMetrics(unifyTreeMetrics(readProjectsMetrics(), readExplorerMetrics())),
     explorer: asExplorerMetrics(unifyTreeMetrics(readProjectsMetrics(), readExplorerMetrics())),
     search: readSearchMetrics(),
+    skills: readSkillsMetrics(),
     terminal: readTerminalMetrics(),
     statusBar: readStatusBarMetrics(),
     chat: readChatMetrics(),
@@ -2316,6 +2370,7 @@ function snapshotFrom(live: LiveSettings): SettingsSnapshot {
     projects: live.projects,
     explorer: live.explorer,
     search: live.search,
+    skills: live.skills,
     terminal: live.terminal,
     statusBar: live.statusBar,
     chat: live.chat,
@@ -2365,6 +2420,7 @@ function tabHasChanges(tab: SettingsTab, saved: SettingsSnapshot, draft: Setting
       !sameProjectsMetrics(draft.projects, saved.projects) ||
       !sameExplorerMetrics(draft.explorer, saved.explorer) ||
       !sameSearchMetrics(draft.search, saved.search) ||
+      !sameSkillsMetrics(draft.skills, saved.skills) ||
       !sameTerminalMetrics(draft.terminal, saved.terminal) ||
       !sameStatusBarMetrics(draft.statusBar, saved.statusBar) ||
       !sameChatMetrics(draft.chat, saved.chat)

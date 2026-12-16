@@ -68,6 +68,7 @@ import { publishExplorerMetrics } from "./explorer-metrics";
 import { publishProjectsMetrics } from "./projects-metrics";
 import { asExplorerMetrics, asProjectsMetrics, sharedTreeMetricsFromSettings } from "./tree-metrics";
 import { publishSearchMetrics, searchMetricsFromSettings } from "./search-metrics";
+import { applySkillsMetrics, skillsMetricsFromSettings } from "./skills-metrics";
 import { publishChatMetrics, chatMetricsFromSettings } from "./chat-metrics";
 import { publishStatusBarMetrics, statusBarMetricsFromSettings } from "./status-bar-metrics";
 import { publishTerminalMetrics, terminalMetricsFromSettings } from "./terminal-metrics";
@@ -615,6 +616,7 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
         publishProjectsMetrics(asProjectsMetrics(sharedTree));
         publishExplorerMetrics(asExplorerMetrics(sharedTree));
         publishSearchMetrics(searchMetricsFromSettings(settings));
+        applySkillsMetrics(skillsMetricsFromSettings(settings));
         publishTerminalMetrics(terminalMetricsFromSettings(settings));
         publishStatusBarMetrics(statusBarMetricsFromSettings(settings));
         publishChatMetrics(chatMetricsFromSettings(settings));

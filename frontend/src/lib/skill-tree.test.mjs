@@ -5,7 +5,7 @@ import test from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
 import { createStore } from "zustand/vanilla";
-import { copyLibrarySkills, skillCounts, skillGroupChecked, skillTree } from "./skill-tree.ts";
+import { copyLibrarySkills, panelSkills, skillCounts, skillDropTarget, skillGroupChecked, skillTree } from "./skill-tree.ts";
 
 const hook = registerHooks({
   resolve(name, context, next) {
@@ -22,6 +22,34 @@ function skill(folder, name) {
 const board = skill("Hardware tools/boards/esp32", "ESP32");
 const second = skill("Other/esp32", "ESP32");
 const flat = skill("react", "React");
+
+test("a skill owns its entire subtree before panel search, counts and folder grouping", () => {
+  const pptx = { ...skill("pptx", "PowerPoint"), scope: "library" };
+  const nested = { ...skill("pptx/office/xml", "XML"), scope: "library" };
+  const other = { ...nested, scope: "project" };
+  const sibling = { ...skill("pptx-tools/convert", "Convert"), scope: "library" };
+  const visible = panelSkills([nested, { ...nested, folder: "pptx/assets", hasSkillFile: false }, other, pptx, sibling]);
+  assert.deepEqual(visible, [other, pptx, sibling]);
+  const library = visible.filter(item => item.scope === "library");
+  assert.equal(skillCounts(library).total, 2);
+  assert.deepEqual(skillTree(library)[0], { kind: "skill", skill: pptx });
+  const root = { ...pptx, folder: "" };
+  assert.deepEqual(panelSkills([nested, other, root, sibling]), [other, root]);
+});
+
+test("skill drops move within a section and copy from Library to a chosen group", () => {
+  const source = { ...board, scope: "library" };
+  for (const scope of ["library", "always", "project"]) {
+    const local = { ...source, scope };
+    assert.equal(skillDropTarget(local, scope, "Tools/Other"), "Tools/Other/esp32");
+    assert.equal(skillDropTarget(local, scope, ""), "esp32");
+    assert.equal(skillDropTarget(local, scope, "Hardware tools/boards"), null);
+    assert.equal(skillDropTarget(local, scope, source.folder + "/assets"), null);
+  }
+  assert.equal(skillDropTarget(source, "always", "Tools"), "Tools/esp32");
+  assert.equal(skillDropTarget(source, "project", ""), source.folder);
+  assert.equal(skillDropTarget({ ...source, scope: "project" }, "always", "Tools"), null);
+});
 
 test("folder mentions expand usable descendants with scope-specific command IDs", () => {
   const nested = { ...board, scope: "always" };

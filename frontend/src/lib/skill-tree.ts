@@ -1,7 +1,30 @@
-import type { Skill } from "./stores/skills";
+import type { Skill, SkillScope } from "./stores/skills";
 
 type SkillFolder = { kind: "folder"; name: string; path: string; children: SkillNode[]; skills: Skill[] };
 export type SkillNode = { kind: "skill"; skill: Skill } | SkillFolder;
+
+/** A SKILL.md owns every path below it, even if a filter hides the parent row. */
+export function panelSkills(skills: Skill[]) {
+  const owners = new Set(skills.filter(skill => skill.hasSkillFile).map(skill => `${skill.scope}/${skill.folder}`));
+  return skills.filter(({ scope, folder }) => {
+    if (folder && owners.has(`${scope}/`)) return false;
+    for (let end = folder.indexOf("/"); end !== -1; end = folder.indexOf("/", end + 1)) {
+      if (owners.has(`${scope}/${folder.slice(0, end)}`)) return false;
+    }
+    return true;
+  });
+}
+
+/** Section-wide Library copies keep their relative paths. Folder drops use the leaf name. */
+export function skillDropTarget(skill: Skill, scope: SkillScope, parent: string) {
+  const moving = skill.scope === scope;
+  if (!moving && skill.scope !== "library") return null;
+  if (!moving && !parent) return skill.folder;
+  const leaf = skill.folder.slice(skill.folder.lastIndexOf("/") + 1);
+  const target = parent ? `${parent}/${leaf}` : leaf;
+  if (moving && (target === skill.folder || target.startsWith(`${skill.folder}/`))) return null;
+  return target;
+}
 
 /** Build one scope before filtering so toggles include hidden descendants. */
 export function skillTree(skills: Skill[]) {

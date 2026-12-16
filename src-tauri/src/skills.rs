@@ -60,6 +60,8 @@ pub struct SkillEntry {
 pub struct SkillListing {
     pub roots: SkillRoots,
     pub skills: Vec<SkillEntry>,
+    /// Panel-only summaries. A scope root is never a movable skill directory.
+    pub root_skills: Vec<SkillEntry>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -329,54 +331,74 @@ pub(crate) fn list_root(root: &Path, prefix: &str, scope: SkillScope, skills: &m
             }
             // Keep the existing missing-file diagnostic for empty leaf folders.
         }
-        let mut entry = SkillEntry {
-            scope,
-            folder,
-            path: display_path(&path).display().to_string(),
-            name,
-            description: String::new(),
-            creator: None,
-            import_source: read_import_source(&path),
-            user_created: false,
-            has_skill_file: false,
-            error: None,
-        };
-        match file {
-            Ok(Some(text)) => {
-                entry.has_skill_file = true;
-                match parse_skill_file(&text) {
-                    Ok(parsed) => {
-                        if !parsed.name.is_empty() {
-                            entry.name = parsed.name;
-                        }
-                        entry.description = parsed.description;
-                        entry.creator = parsed.creator;
-                        entry.import_source = entry.import_source.or(parsed.import_source);
-                        entry.user_created = parsed.user_created && entry.import_source.is_none();
+        skills.push(skill_entry(&path, scope, folder, name, file));
+    }
+}
+
+fn skill_entry(
+    path: &Path,
+    scope: SkillScope,
+    folder: String,
+    name: String,
+    file: Result<Option<String>, String>,
+) -> SkillEntry {
+    let mut entry = SkillEntry {
+        scope,
+        folder,
+        path: display_path(path).display().to_string(),
+        name,
+        description: String::new(),
+        creator: None,
+        import_source: read_import_source(path),
+        user_created: false,
+        has_skill_file: false,
+        error: None,
+    };
+    match file {
+        Ok(Some(text)) => {
+            entry.has_skill_file = true;
+            match parse_skill_file(&text) {
+                Ok(parsed) => {
+                    if !parsed.name.is_empty() {
+                        entry.name = parsed.name;
                     }
-                    Err(error) => entry.error = Some(error),
+                    entry.description = parsed.description;
+                    entry.creator = parsed.creator;
+                    entry.import_source = entry.import_source.or(parsed.import_source);
+                    entry.user_created = parsed.user_created && entry.import_source.is_none();
                 }
-            }
-            Ok(None) => entry.error = Some(format!("Add a {SKILL_FILE} to use this skill.")),
-            Err(error) => {
-                entry.has_skill_file = true;
-                entry.error = Some(error);
+                Err(error) => entry.error = Some(error),
             }
         }
-        skills.push(entry);
+        Ok(None) => entry.error = Some(format!("Add a {SKILL_FILE} to use this skill.")),
+        Err(error) => {
+            entry.has_skill_file = true;
+            entry.error = Some(error);
+        }
     }
+    entry
 }
 
 /// Each scope is scanned separately, in folder-name order.
 pub fn list(settings_folder: &Path, project: Option<&Path>) -> Result<SkillListing, String> {
     let roots = roots(settings_folder, project)?;
     let mut skills = Vec::new();
-    if let Some(project) = &roots.project {
-        list_root(Path::new(project), "", SkillScope::Project, &mut skills);
+    let mut root_skills = Vec::new();
+    for (scope, root) in [
+        (SkillScope::Project, roots.project.as_deref()),
+        (SkillScope::Library, Some(roots.library.as_str())),
+        (SkillScope::Always, Some(roots.always.as_str())),
+    ] {
+        let Some(root) = root else { continue };
+        let path = Path::new(root);
+        let file = read_skill_file(path);
+        if !matches!(file, Ok(None)) {
+            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            root_skills.push(skill_entry(path, scope, String::new(), name, file));
+        }
+        list_root(path, "", scope, &mut skills);
     }
-    list_root(Path::new(&roots.library), "", SkillScope::Library, &mut skills);
-    list_root(Path::new(&roots.always), "", SkillScope::Always, &mut skills);
-    Ok(SkillListing { roots, skills })
+    Ok(SkillListing { roots, skills, root_skills })
 }
 
 pub fn body(
@@ -406,18 +428,23 @@ pub(crate) fn body_at(root: PathBuf, folder: &str) -> Result<SkillBody, String> 
     })
 }
 
-/// Moves a skill folder to the other root, keeping its name. Returns the new folder path.
+/// Library installs copy the whole skill, optionally to a different relative path.
 pub fn move_skill(
     settings_folder: &Path,
     project: Option<&Path>,
     from: SkillScope,
     folder: &str,
     to: SkillScope,
+    target_folder: Option<&str>,
 ) -> Result<String, String> {
     let roots = roots(settings_folder, project)?;
     let source = skill_path(root_for(&roots, from)?, folder)?;
     let destination = root_for(&roots, to)?;
-    let target = skill_path(destination.clone(), folder)?;
+    if target_folder.is_some() && (from != SkillScope::Library || from == to) {
+        return Err("Only Library copies can specify an install path.".into());
+    }
+    let target_folder = target_folder.unwrap_or(folder);
+    let target = skill_path(destination.clone(), target_folder)?;
     if from == SkillScope::Library {
         for parent in target.ancestors().skip(1).take_while(|path| *path != destination) {
             if parent.join(SKILL_FILE).is_file() {
@@ -437,7 +464,7 @@ pub fn move_skill(
     }
     if target.exists() {
         return Err(format!(
-            "A skill named \"{folder}\" is already in {}.",
+            "A skill named \"{target_folder}\" is already in {}.",
             display_path(&target_root).display()
         ));
     }
@@ -844,6 +871,21 @@ mod tests {
     }
 
     #[test]
+    fn a_section_root_skill_has_a_panel_summary_separate_from_installed_skills() {
+        let settings = temp("root-skill");
+        let root = settings.join("skills/library");
+        fs::create_dir_all(root.join("office/xml")).unwrap();
+        fs::write(root.join("SKILL.md"), "---\nname: pptx\ndescription: Slides\n---\n").unwrap();
+        fs::write(root.join("office/xml/SKILL.md"), "resource").unwrap();
+        let listing = list(&settings, None).unwrap();
+        assert_eq!(listing.root_skills.len(), 1);
+        assert_eq!(listing.root_skills[0].name, "pptx");
+        assert_eq!(listing.root_skills[0].description, "Slides");
+        assert_eq!(listing.skills[0].folder, "office/xml");
+        fs::remove_dir_all(settings).unwrap();
+    }
+
+    #[test]
     fn nested_skills_keep_their_paths_and_own_their_resources() {
         let settings = temp("nested");
         let project = settings.join("project");
@@ -864,7 +906,7 @@ mod tests {
         for bad in ["other/../other/esp32", "other//esp32", ".git/hidden", r"other\esp32", "/other/esp32"] {
             assert!(body(&settings, None, SkillScope::Always, bad).is_err());
         }
-        move_skill(&settings, Some(&project), SkillScope::Always, folder, SkillScope::Project).unwrap();
+        move_skill(&settings, Some(&project), SkillScope::Always, folder, SkillScope::Project, None).unwrap();
         let listing = list(&settings, Some(&project)).unwrap();
         assert_eq!(listing.skills[0].scope, SkillScope::Project);
         assert_eq!(listing.skills[0].folder, folder);
@@ -889,7 +931,7 @@ mod tests {
         assert_eq!(listing.skills[0].scope, SkillScope::Library);
         assert_eq!(listing.skills[0].folder, folder);
         for to in [SkillScope::Always, SkillScope::Project] {
-            let copy = || move_skill(&settings, Some(&project), SkillScope::Library, folder, to);
+            let copy = || move_skill(&settings, Some(&project), SkillScope::Library, folder, to, None);
             let path = PathBuf::from(copy().unwrap()).join("assets/data");
             let expected = if to == SkillScope::Always {
                 settings.join("skills/every-project")
@@ -907,6 +949,14 @@ mod tests {
         assert_eq!(listing.skills.len(), 2);
         assert_eq!(listing.skills[1].scope, SkillScope::Always);
         assert_eq!(listing.skills[1].folder, folder);
+        let copy_into = |path| {
+            move_skill(&settings, None, SkillScope::Library, folder, SkillScope::Always, Some(path))
+        };
+        let installed = PathBuf::from(copy_into("documents/slides/demo").unwrap());
+        assert_eq!(fs::read_to_string(installed.join("assets/data")).unwrap(), "original");
+        assert!(copy_into("documents/slides/demo").is_err());
+        assert!(copy_into("documents/slides/demo/inside").is_err());
+        assert!(copy_into("../escape").is_err());
         assert_eq!(fs::read_to_string(legacy.join("SKILL.md")).unwrap(), "untouched");
         fs::remove_dir_all(settings).unwrap();
     }
@@ -926,6 +976,7 @@ mod tests {
             SkillScope::Always,
             "style",
             SkillScope::Project,
+            None,
         )
         .unwrap();
         assert!(!skill.exists());
@@ -942,7 +993,8 @@ mod tests {
                 Some(&project),
                 SkillScope::Project,
                 "style",
-                SkillScope::Always
+                SkillScope::Always,
+                None,
             )
             .is_err()
         );
@@ -952,7 +1004,8 @@ mod tests {
                 None,
                 SkillScope::Always,
                 "style",
-                SkillScope::Project
+                SkillScope::Project,
+                None,
             )
             .is_err()
         );

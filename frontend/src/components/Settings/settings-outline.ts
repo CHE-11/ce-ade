@@ -162,6 +162,16 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
         controls: [metric("search-text-size", "Text size", "font"), metric("search-spacing", "Spacing"), metric("search-row-height", "Row height")],
       },
       {
+        id: "appearance-settings-skills",
+        label: "Skills",
+        keywords: "skills panel name title description",
+        controls: [
+          metric("skills-row-height", "Row height"),
+          metric("skills-header-size", "Header font size"),
+          metric("skills-description-size", "Description font size"),
+        ],
+      },
+      {
         id: "appearance-settings-chat",
         label: "Chat",
         keywords: "agent messages",

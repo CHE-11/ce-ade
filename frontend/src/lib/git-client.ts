@@ -192,6 +192,9 @@ export function saveAppSettings(settings: {
   searchRowHeight: number;
   searchSpacing: number;
   searchTextSize: number;
+  skillsRowHeight: number;
+  skillsHeaderSize: number;
+  skillsDescriptionSize: number;
   terminalFontSize: number;
   terminalLineHeight: number;
   statusBarTextSize: number;

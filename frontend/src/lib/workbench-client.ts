@@ -250,9 +250,9 @@ export function readSkillBody(project: string | null, scope: SkillScope, folder:
   return invoke<SkillBody>("skill_body", { project, scope, folder });
 }
 
-/** Moves a skill folder to the other list. Returns the new folder path. */
-export function moveSkill(project: string | null, from: SkillScope, folder: string, to: SkillScope) {
-  return invoke<string>("skill_move", { project, from, folder, to });
+/** Library copies can target a specific path relative to the destination section. */
+export function moveSkill(project: string | null, from: SkillScope, folder: string, to: SkillScope, targetFolder?: string) {
+  return invoke<string>("skill_move", { project, from, folder, to, targetFolder });
 }
 
 /** Searches the skills.sh directory. Only GitHub-backed skills are returned. */

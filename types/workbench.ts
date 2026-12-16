@@ -265,6 +265,7 @@ export interface SkillEntry {
 export interface SkillListing {
   roots: SkillRoots;
   skills: SkillEntry[];
+  rootSkills: SkillEntry[];
 }
 
 export interface SkillBody {
