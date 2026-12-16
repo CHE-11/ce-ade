@@ -114,7 +114,9 @@ export function changedSettingIds(input: ChangedInput) {
   mark("editor-settings-line-height-field", editor.lineHeight !== defaults.lineHeight);
   mark("editor-settings-ligatures-label", editor.ligatures !== defaults.ligatures);
   mark("editor-settings-word-wrap-label", editor.wordWrap !== defaults.wordWrap);
-  section("editor-settings-text", "editor-settings-font-field", "editor-settings-font-size-field", "editor-settings-line-height-field", "editor-settings-ligatures-label", "editor-settings-word-wrap-label");
+  mark("editor-wrapGlobs", editor.wrapGlobs !== defaults.wrapGlobs);
+  mark("editor-noWrapGlobs", editor.noWrapGlobs !== defaults.noWrapGlobs);
+  section("editor-settings-text", "editor-settings-font-field", "editor-settings-font-size-field", "editor-settings-line-height-field", "editor-settings-ligatures-label", "editor-settings-word-wrap-label", "editor-wrapGlobs", "editor-noWrapGlobs");
 
   mark("editor-settings-tab-size-field", editor.tabSize !== defaults.tabSize);
   mark("editor-settings-insert-spaces-field", editor.insertSpaces !== defaults.insertSpaces);

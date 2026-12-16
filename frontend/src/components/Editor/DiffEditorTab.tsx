@@ -45,7 +45,7 @@ export function DiffEditorTab({ project, tab, sideBySide, gitToken }: Props) {
     if (!host) return;
     const instance = monaco.editor.createDiffEditor(host, {
       ...BASE_EDITOR_OPTIONS,
-      ...editorOptions(useSettings.getState().editor),
+      ...editorOptions(useSettings.getState().editor, undefined, tab.path),
       theme: MONACO_THEME,
       originalEditable: false,
       renderSideBySide: sideBySide,
@@ -69,8 +69,8 @@ export function DiffEditorTab({ project, tab, sideBySide, gitToken }: Props) {
   }, []);
 
   useEffect(() => {
-    diffRef.current?.updateOptions({ ...editorOptions(settings, zoom), renderSideBySide: sideBySide });
-  }, [settings, sideBySide, zoom]);
+    diffRef.current?.updateOptions({ ...editorOptions(settings, zoom, tab.path), renderSideBySide: sideBySide });
+  }, [settings, sideBySide, zoom, tab.path]);
 
   useEffect(() => {
     const instance = diffRef.current;

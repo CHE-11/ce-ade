@@ -38,13 +38,17 @@ export function useAgentMentionItems(project: string | null, mention: ParsedMent
       const ranked: { command: SlashCommand; score: number }[] = [];
       for (const command of allSlashCommands) {
         if (command.kind !== "skill") continue;
-        const score = Math.max(localScore(command.id, mention.query) ?? -1, localScore(command.label, mention.query) ?? -1);
+        const score = Math.max(
+          localScore(command.id, mention.query) ?? -1,
+          localScore(command.label, mention.query) ?? -1,
+          command.skillFolder ? (localScore(command.skillFolder, mention.query) ?? -1) : -1,
+        );
         if (score >= 0) ranked.push({ command, score });
       }
       ranked.sort((left, right) => right.score - left.score);
       const prefix = mention.query.trim().toLowerCase();
       for (const { command } of ranked.slice(0, MENTION_LIMIT)) {
-        const startsWithQuery = prefix && (command.id.toLowerCase().startsWith(prefix) || command.label.toLowerCase().startsWith(prefix));
+        const startsWithQuery = prefix && (command.id.toLowerCase().startsWith(prefix) || command.label.toLowerCase().startsWith(prefix) || command.skillFolder?.toLowerCase().startsWith(prefix));
         const group = mention.filter === "skill" || startsWithQuery ? skills : otherSkills;
         group.push({ kind: "skill", key: `skill:${command.skillId ?? command.id}`, command });
       }

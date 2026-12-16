@@ -55,6 +55,7 @@ import { LAYOUT_LIMITS, useLayout } from "../lib/stores/layout";
 import { useSkills } from "../lib/stores/skills";
 import { useActiveProject, useAllProjectsActive, useProjects } from "../lib/stores/projects";
 import { useSettings } from "../lib/stores/settings";
+import { toggleFileWrap } from "../lib/word-wrap";
 import { dismissToast, showToast } from "../lib/stores/toasts";
 import { useTerminals } from "../lib/stores/terminals";
 import { takeCliOpen } from "../lib/git-client";
@@ -582,6 +583,10 @@ export function WorkbenchPage() {
     return tab?.kind === "file" ? tab.path : null;
   });
   const canRunFile = activeFilePath !== null;
+  const wrapPath = useEditor(state => {
+    const tab = activeTabOf(state);
+    return tab?.kind === "file" || tab?.kind === "diff" || tab?.kind === "skill" ? tab.path : null;
+  });
   const activeFileAbsolute = projectPath && activeFilePath ? filePath(projectPath, activeFilePath) : null;
   const deleteLocation = projectPath && activeFileAbsolute && repoForPath(
     roots.filter((root) => projectKey(activeFileAbsolute).startsWith(`${projectKey(root)}/`)),
@@ -654,7 +659,12 @@ export function WorkbenchPage() {
     { id: "replace-files", label: "Replace in files", group: "Edit", keybinding: "Mod+Shift+H", global: true, disabled: savedProjectCount === 0, run: () => searchInFiles() },
 
     { id: "split-editor", label: "Split editor right", group: "View", keybinding: "Mod+Backslash", disabled: !hasTabs, run: () => useEditor.getState().splitRight() },
-    { id: "toggle-word-wrap", label: "Toggle word wrap", group: "View", keywords: "wrap lines editor", run: () => { const settings = useSettings.getState(); void settings.saveEditor({ ...settings.editor, wordWrap: !settings.editor.wordWrap }); } },
+    { id: "toggle-word-wrap", label: "Toggle word wrap", group: "View", keywords: "wrap lines editor extension", disabled: !wrapPath, run: () => {
+      if (!wrapPath) return;
+      const { editor, saveEditor } = useSettings.getState();
+      void saveEditor({ ...editor, ...toggleFileWrap(editor, wrapPath) })
+        .catch(caught => workspace.reportError(messageOf(caught)));
+    } },
     { id: "open-browser", label: "Open browser", group: "View", keywords: "web url page preview site", keybinding: "Mod+Shift+B", global: true, run: () => useEditor.getState().openBrowser("") },
     { id: "open-terminal", label: "Open terminal", group: "View", keywords: "shell console pty tab", disabled: !hasProject, run: () => { if (projectPath) useEditor.getState().openTerminal(projectPath); } },
     { id: "toggle-side", label: "Toggle primary side bar", group: "View", keybinding: "Mod+B", global: true, run: () => useLayout.getState().toggleSide("left") },

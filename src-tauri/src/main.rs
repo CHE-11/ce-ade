@@ -2,6 +2,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
+    if std::env::args().any(|arg| arg == ce_ade_lib::SWARM_READER_FLAG) {
+        ce_ade_lib::serve_swarm_reader();
+        return;
+    }
     if std::env::args().any(|arg| arg == ce_ade_lib::BROWSER_MCP_FLAG) {
         ce_ade_lib::serve_browser_mcp();
         return;

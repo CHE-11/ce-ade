@@ -92,21 +92,35 @@ pub fn refresh_workspace_rules(path: &str) -> Result<(), String> {
     refresh_rules_at(&root)
 }
 
+/// Keep canonical paths for filesystem checks. In Markdown, a bare backslash
+/// before an underscore would disappear from the rendered project name.
+pub(crate) fn prompt_path(project: &Path) -> String {
+    let path = crate::files::display_path(project);
+    let text = path.to_string_lossy();
+    let mut fence = String::from("`");
+    while text.contains(&fence) {
+        fence.push('`');
+    }
+    if text.ends_with('`') || text.starts_with('`') {
+        format!("{fence} {text} {fence}")
+    } else {
+        format!("{fence}{text}{fence}")
+    }
+}
+
 fn refresh_rules_at(root: &Path) -> Result<(), String> {
     let projects = roots_at(root);
+    let labels: Vec<_> = projects.iter().map(|project| prompt_path(project)).collect();
     let mut rules = String::from(
         "This workspace contains independent project roots. Use their absolute paths when reading or changing files. Apply each project's rules and ignore patterns only to that project. The roots can change between turns.\n\n",
     );
-    for project in &projects {
-        rules.push_str(&format!("- {}\n", project.display()));
+    for label in &labels {
+        rules.push_str(&format!("- {label}\n"));
     }
-    for project in &projects {
+    for (project, label) in projects.iter().zip(labels) {
         let own_rules = crate::agent_rules::read_rules(project);
         if !own_rules.is_empty() {
-            rules.push_str(&format!(
-                "\nRules for {}:\n{own_rules}\n",
-                project.display()
-            ));
+            rules.push_str(&format!("\nRules for {label}:\n{own_rules}\n"));
         }
         for name in [".agentignore", ".agent_ignore"] {
             let ignored = project.join(".ce-ade").join(name);
@@ -117,7 +131,7 @@ fn refresh_rules_at(root: &Path) -> Result<(), String> {
                     .take(200)
                     .collect();
                 if !lines.is_empty() {
-                    rules.push_str(&format!("\nDo not read, search, list, edit, or reveal paths matching these {name} patterns under {}:\n{}\n", project.display(), lines.join("\n")));
+                    rules.push_str(&format!("\nDo not read, search, list, edit, or reveal paths matching these {name} patterns under {label}:\n{}\n", lines.join("\n")));
                 }
             }
         }
@@ -136,4 +150,48 @@ pub fn project_for_workspace(workspace: &str, path: &str) -> Option<(PathBuf, St
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn prompt_paths_preserve_windows_separators_and_unc_shares() {
+        for (input, expected) in [
+            (r"\\?\C:\Repos\_tauri_desktop_apps_\ce-ade", r"`C:\Repos\_tauri_desktop_apps_\ce-ade`"),
+            (r"\\?\C:\Repos\_embedded_\_template_", r"`C:\Repos\_embedded_\_template_`"),
+            (r"C:\Repos\ce-cms-app", r"`C:\Repos\ce-cms-app`"),
+            (r"\\?\UNC\server\share\_tools_\app", r"`\\server\share\_tools_\app`"),
+            ("/work/my `project`", "`` /work/my `project` ``"),
+        ] {
+            assert_eq!(prompt_path(Path::new(input)), expected);
+        }
+    }
+
+    #[test]
+    fn generated_rules_use_the_same_literal_root_in_every_section() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target")
+            .join(format!("workspace-rules-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let project = dir.join("Repos").join("_tools_").join("example");
+        let config = project.join(".ce-ade");
+        fs::create_dir_all(&config).unwrap();
+        fs::write(config.join("rules.md"), "Keep these rules.").unwrap();
+        fs::write(config.join(".agentignore"), "secrets/").unwrap();
+        let workspace = dir.join("all-projects");
+        sync_at(workspace.clone(), vec![project.display().to_string()]).unwrap();
+        let canonical = project.canonicalize().unwrap();
+        let roots = roots_at(&workspace);
+        let prompt = crate::agent_rules::prepend(&workspace, "Hello");
+        fs::remove_dir_all(dir).unwrap();
+
+        assert_eq!(roots, [canonical.clone()]);
+        let label = format!("`{}`", crate::files::display_path(&canonical).display());
+        assert!(prompt.contains(&format!("- {label}\n")));
+        assert!(prompt.contains(&format!("Rules for {label}:\n--- rules.md ---\nKeep these rules.")));
+        assert!(prompt.contains(&format!("patterns under {label}:\nsecrets/")));
+        assert!(!prompt.contains(r"\\?\"));
+    }
 }

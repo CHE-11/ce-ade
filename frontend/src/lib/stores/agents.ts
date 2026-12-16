@@ -63,7 +63,7 @@ import { extractEditedFilesForTurn, runPostTurnValidation } from "../agent/valid
 import { workModeOf, type WorkModeId } from "../agent-work-modes";
 import { invokedSkillsPrompt, skillsCatalog, skillsCatalogPrompt, skillsForPrompt } from "./skills";
 import { formatChatTranscript } from "../agent-mentions";
-import { copyForTextBatch } from "../agent-transcript-rows";
+import { copyForTextBatch, finalReplyIndex, savedFinalReply } from "../agent-transcript-rows";
 import { newId, projectKey, relativeTo, sameProject } from "../paths";
 import { alertAgentApproval, alertAgentQuestion, alertAgentTurn } from "../agent-alerts";
 import { activityKey, outcomeOf, type AgentActivity, type TurnRecord } from "../agent-activity";
@@ -134,7 +134,7 @@ export type SessionState = {
   name: string;
   recordId: string | null;
   items: TranscriptItem[];
-  running: { turnId: string; startedAt: number; prompt: string; context: AgentContext[]; cancelling: boolean; workMode: WorkModeId; buildPlan?: boolean } | null;
+  running: { turnId: string; startedAt: number; prompt: string; context: AgentContext[]; cancelling: boolean; awaitingSummary?: boolean; workMode: WorkModeId; buildPlan?: boolean } | null;
   queue: Queued[];
   historyLoaded: boolean;
   error: string | null;
@@ -336,17 +336,18 @@ function applyUpdate(items: TranscriptItem[], turnId: string, event: AgentEvent,
   const update = event.message.params?.update;
   if (!update || typeof update !== "object") return items;
   const kind = update.sessionUpdate;
-  if (kind === "agent_message_chunk" || kind === "agent_thought_chunk") {
-    const text = textOf((update as { content: AcpContent }).content);
+  if (kind === "agent_message" || kind === "agent_message_chunk" || kind === "agent_thought_chunk") {
+    const content = update.content as AcpContent | AcpContent[];
+    const text = Array.isArray(content) ? content.map(textOf).join("") : textOf(content);
     if (!text) return items;
-    const itemKind = kind === "agent_message_chunk" ? "message" : "thought";
+    const itemKind = kind === "agent_thought_chunk" ? "thought" : "message";
     const last = items[items.length - 1];
     // Copy at most once per session per batch. Earlier store snapshots
     // and completed rows retain their identities and contents.
     const next = owned.has(items) ? items : copyForTextBatch(items);
     owned.add(next);
     if (last && last.kind === itemKind && last.turnId === turnId) {
-      next[next.length - 1] = { ...last, text: last.text + text };
+      next[next.length - 1] = { ...last, text: kind === "agent_message" ? text : last.text + text };
     } else {
       next.push({ kind: itemKind, id: newId(itemKind), turnId, text });
     }
@@ -880,7 +881,7 @@ export const useAgents = create<AgentStore>((set, get) => {
             resumable: !next.context.length && !next.media.length && !next.buildPlan && !next.handoff && !next.policyOverride,
           })
         : sendAgentPrompt;
-      const result = await dispatch({
+      let result = await dispatch({
         turnId: next.turnId,
         project,
         agent: agentName,
@@ -897,12 +898,48 @@ export const useAgents = create<AgentStore>((set, get) => {
         attachments: keptMedia,
         workMode: modeForTurn.id,
       });
+      if (result.status === "done") {
+        result = await waitForSummary(project, agentName, sessionName, key, result);
+      }
       finish(project, agentName, sessionName, key, result, { ...next, workMode: modeForTurn.id, context: kept, media: keptMedia }, startedAt);
     })().catch((caught) => {
       finish(project, agentName, sessionName, key, {
         turnId: next.turnId, status: "error", code: null, stopReason: null, recordId: null, message: messageOf(caught), stderr: "", argv: [],
       }, next, startedAt);
     });
+  };
+
+  const waitForSummary = async (project: string, agent: string, session: string, key: string, result: TurnResult): Promise<TurnResult> => {
+    const { turnId } = result;
+    const deadline = Date.now() + 5 * 60_000;
+    let delay = 250;
+    let saved: TranscriptItem[] = [];
+    for (;;) {
+      flushAgentEvents?.(turnId);
+      const state = sessionsFor(project)?.[key];
+      if (state?.running?.turnId !== turnId || state.running.cancelling) return { ...result, status: "cancelled" };
+      if (finalReplyIndex(state.items, turnId) >= 0) return result;
+      const text = savedFinalReply(state.items, saved, turnId);
+      if (text) {
+        patchOwnedSession(project, key, current => ({
+          items: [...current.items, { kind: "message", id: newId("message"), turnId, text }],
+        }));
+        return result;
+      }
+      if (Date.now() >= deadline) return { ...result, status: "error", message: "The agent exited without a final reply. Check the chat history before retrying." };
+      if (!state.running.awaitingSummary) {
+        patchOwnedSession(project, key, () => ({ running: { ...state.running!, awaitingSummary: true } }));
+      }
+      await new Promise(resolve => setTimeout(resolve, delay));
+      delay = Math.min(delay * 2, 5000);
+      const current = sessionsFor(project)?.[key];
+      if (current?.running?.turnId !== turnId || current.running.cancelling || finalReplyIndex(current.items, turnId) >= 0) continue;
+      try {
+        saved = historyItems(await agentSessionHistory(project, agent, session, 80, result.recordId ?? current.recordId));
+      } catch {
+        // The session file can be temporarily unavailable while acpx writes it.
+      }
+    }
   };
 
   const finish = (project: string, agent: string, session: string, key: string, result: TurnResult, turn: Queued, startedAt: number) => {
@@ -974,7 +1011,8 @@ export const useAgents = create<AgentStore>((set, get) => {
     });
     projectSnapshots.delete(projectKey(project));
     const openProject = get().project;
-    const watching = Boolean(openProject && sameProject(openProject, project) && get().active.agent === agent && get().active.name === session);
+    const watching = Boolean(openProject && sameProject(openProject, project) &&
+      document.querySelector(`[data-visible-agent-turn="${CSS.escape(result.turnId)}"]`));
     const hasQueuedTurns = Boolean(
       (openProject && sameProject(openProject, project) && get().states[key]?.queue.length) ||
       backgroundRunning.get(projectKey(project))?.[key]?.queue.length,
@@ -1384,14 +1422,16 @@ export const useAgents = create<AgentStore>((set, get) => {
         return;
       }
       const activity = needsSeen && record ? { ...current.activity, [aKey]: { ...record, seen: true } } : current.activity;
+      // Session names can repeat across agents. Drop the previous list until refresh completes.
+      const sessions = agent === previousAgent ? current.sessions : [];
       if (hasSession || recordId) {
-        set({ active: { agent, name }, activity });
+        set({ active: { agent, name }, activity, sessions });
       } else {
         const options = project ? savedChatOptions(project, agent, name) : { model: "", thinking: null, changed: {} };
         const session = emptySession(project, agent, name, project ? savedWorkMode(project, agent, name) : "agent", options.model, options.thinking, options.changed);
         if (project) saveChatOptions(project, session);
         const states = { ...current.states, [sKey]: session };
-        set({ active: { agent, name }, activity, states, changed: combinedChanged(states) });
+        set({ active: { agent, name }, activity, sessions, states, changed: combinedChanged(states) });
       }
       if (project) writeState(`agent:${project}`, { agent, name });
       if (agent !== previousAgent) void get().refreshSessions();

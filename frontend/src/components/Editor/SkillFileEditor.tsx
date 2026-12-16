@@ -104,7 +104,7 @@ export function SkillFileEditor({ tab, focused }: { tab: SkillEditorTab; focused
     setFileState(START);
     const instance = monaco.editor.create(host, {
       ...BASE_EDITOR_OPTIONS,
-      ...editorOptions(useSettings.getState().editor),
+      ...editorOptions(useSettings.getState().editor, undefined, tab.path),
       model: null,
       theme: MONACO_THEME,
     });
@@ -147,8 +147,8 @@ export function SkillFileEditor({ tab, focused }: { tab: SkillEditorTab; focused
   }, [tab.root, tab.path]);
 
   useEffect(() => {
-    editorRef.current?.updateOptions(editorOptions(settings, zoom));
-  }, [settings, zoom]);
+    editorRef.current?.updateOptions(editorOptions(settings, zoom, tab.path));
+  }, [settings, zoom, tab.path]);
 
   useEffect(() => {
     if (focused && file.status === "ready") editorRef.current?.focus();

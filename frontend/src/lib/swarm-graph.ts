@@ -6,6 +6,14 @@ export const nodeHeight = 58;
 const gap = 36;
 const pitch = nodeWidth + 14;
 
+export function fitGraphZoom(graph: { width: number; height: number }, width: number, height: number) {
+  return Math.max(10, Math.min(150, Math.floor(100 * Math.min(width / graph.width, height / graph.height))));
+}
+
+export function stepGraphZoom(percent: number, direction: 1 | -1) {
+  return Math.max(10, Math.min(300, percent + direction * 25));
+}
+
 // The runtime reserves index zero for the planner. An assignment without
 // explicit prerequisites branches directly from the planner.
 export function taskGraph(workers: Workers) {

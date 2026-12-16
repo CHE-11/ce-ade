@@ -49,7 +49,7 @@ export function SwarmRunCard({id,turn,project,compact=false}:{id:string;turn:str
     </span>}
     {!!workers.length && <span id={id+"-progress"} className="text-zinc-400">{complete}/{workers.length} done</span>}
   </span>;
-  const controls=active && <div id={id+"-actions"} className="flex items-center">
+  const controls=active && <div id={id+"-actions"} className="ml-auto flex shrink-0 items-center">
     <button id={id+"-pause"} className={button} onClick={()=>act({kind:paused?"resume":"pause"})}>{paused?"Start queued work":"Pause dispatch"}</button>
     <button id={id+"-finish"} title="Cancel remaining specialists and continue with the lead" className={button} onClick={()=>act({kind:"finish"})}>Hand off now</button>
   </div>;

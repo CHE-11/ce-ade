@@ -26,12 +26,12 @@ Use a skill for a procedure or body of knowledge that is only needed for some ta
 - A procedure with steps, such as writing a migration, cutting a release, or reviewing a pull request
 - Material too long to send on every turn, such as an API's quirks, a schema, or a style guide
 - Scripts the agent should run instead of rewriting, such as a validator or a generator
-- Your own habits for every project, kept in the settings folder instead of a repository
+- Your own habits for every project, kept in the settings folder
 
 | | Rules | Skills |
 | --- | --- | --- |
 | Stored in | `.ce-ade/rules.md` and `.ce-ade/rules/*.md` | `.ce-ade/skills/<name>/` in the project, or `skills/<name>/` in the settings folder |
-| Shared through git | Yes | Project skills, yes. Settings folder skills, no |
+| Shared through the project repository | Yes | Project skills only |
 | Sent | Full text, every message | Name, description, and path while on. Full `SKILL.md` with `/name` |
 | Size limit | 48,000 characters for all rules together | `SKILL.md` up to 256 KB. `/name` sends the first 12,000 characters |
 
@@ -127,17 +127,15 @@ The `description` matters most. It is all the agent sees until it decides to ope
 The **Skills** panel is a file explorer over two folders:
 
 - **This project**: `.ce-ade/skills/` in the open project. These are files in the repository, so committing them shares them with your team. They open as normal editor tabs.
-- **Every project**: `skills/` in the settings folder, `~/.ce-ade/skills` unless you moved the settings folder. These stay on this computer and are available in every project.
+- **Every project**: `skills/` in the settings folder, `~/.ce-ade/skills` unless you moved the settings folder. When ce-ade creates this folder, it initializes a local Git repository on `main`. You can commit changes there separately from your projects. Existing folders are left alone.
 
-Each folder directly inside one of those is one skill. ce-ade reads the folder list again when the window gets focus, after every change in the panel, and when you click the reload button, so skills you add outside ce-ade show up too.
+Organize skills in subfolders under either location. For example, `skills/hardware/boards/esp32/SKILL.md` appears under **hardware → boards**. Expand a folder or search by folder, name, or description. The composer still accepts `@skill:esp32` and `/esp32`. Discovery stops at each `SKILL.md` so supporting files stay with their skill. After moving skills on disk, return to ce-ade or click **Reload skills**.
 
 ### Create and organize skills
 
 - Click **+** next to **This project** or **Every project**, type a name, and press Enter. ce-ade creates the folder with a `SKILL.md` template and opens it.
-- Click a skill to expand it. Hover over a skill or folder for **New file**, **New folder**, **Rename**, and **Delete**. The pencil on a skill opens its `SKILL.md`, and creates one if the folder has none.
-- Click a file to open it. Double-click to keep its tab open.
-- Drag a file or folder onto another folder of the same skill list to move it. Drag a whole skill onto the other list to move it between the project and the settings folder.
-- **Delete** asks first, then moves the skill, folder, or file to the Recycle Bin.
+- Click a skill to open its `SKILL.md`. Hover over a skill for **Rename** and **Delete**. Renaming keeps the skill in its current group.
+- **Delete** asks first, then moves the skill folder to the Recycle Bin.
 
 ### Add a skill from the web
 
@@ -155,6 +153,8 @@ A skill larger than 12 MB, or with more than 200 files, is left out. `SKILL.md` 
 
 The checkbox beside each skill turns it on or off. This choice is saved on this computer, not in the skill's files.
 
+Use a folder checkbox to toggle every skill inside it, including subfolders and skills hidden by filters. The checkbox beside **Every project** controls all shared skills and leaves **This project** unchanged. A dash means some skills are on. Click once to turn them all off, then again to turn them all on.
+
 - **On**: the skill is listed for the agent with every message. The panel shows how many are listed.
 - **Off**: the skill is listed only when you call it.
 
@@ -170,7 +170,7 @@ Type `/` in the composer to list commands. `/plan` and `/ask` come first, then o
 
 That message includes the skill's whole `SKILL.md`, even when the skill is off, and the agent is told you asked for it. The `/postgres-migrations` text stays in your message.
 
-The command comes from the skill's `name` in lowercase, with spaces and symbols turned into dashes. `plan` and `ask` are kept for those modes. When two skills would get the same command, the project's skill wins.
+The command comes from the skill's `name` in lowercase, with spaces and symbols turned into dashes. The modes reserve `plan`, `ask`, and `swarm`. When two skills share a name, the first one keeps the short command, with project skills taking priority. Pick the other skill by its folder in the suggestions to insert its distinct command.
 
 ### Skills from older versions
 

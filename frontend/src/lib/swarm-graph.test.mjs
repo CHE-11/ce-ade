@@ -1,10 +1,21 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { taskGraph, taskStatus, nodeWidth, nodeHeight } from "./swarm-graph.ts";
+import { taskGraph, taskStatus, nodeWidth, nodeHeight, fitGraphZoom, stepGraphZoom } from "./swarm-graph.ts";
 
 function worker(state, ...after) {
   return { state, task: { after } };
 }
+
+test("fit uses the limiting axis and zoom steps stay within bounds", () => {
+  const wide = taskGraph([worker("done"), ...Array.from({length:8}, () => worker("running"))]);
+  const tall = taskGraph([worker("done"), worker("done"), worker("done",1), worker("queued",2)]);
+  assert.equal(fitGraphZoom(wide, 660, 500), Math.floor(66000 / wide.width));
+  assert.equal(fitGraphZoom(tall, 900, 180), Math.floor(18000 / tall.height));
+  assert.equal(stepGraphZoom(100, 1), 125);
+  assert.equal(stepGraphZoom(100, -1), 75);
+  assert.equal(stepGraphZoom(290, 1), 300);
+  assert.equal(stepGraphZoom(25, -1), 10);
+});
 
 test("independent work branches from the planner and joins at a shared dependent", () => {
   const workers = [worker("done"), worker("done"), worker("running"), worker("queued", 1, 2)];

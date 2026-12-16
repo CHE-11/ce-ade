@@ -289,6 +289,8 @@ export function SettingsPanel({
   const [editorDraft, setEditorDraft] = useState<EditorData>(() => ({ ...useSettings.getState().editor }));
   const completionProjects = useSettings(state => state.editor.completionProjects);
   const completionModel = useSettings(state => state.editor.completionModel);
+  const wrapGlobs = useSettings(state => state.editor.wrapGlobs);
+  const noWrapGlobs = useSettings(state => state.editor.noWrapGlobs);
   const [editorError, setEditorError] = useState<string | null>(null);
   const [codeRunnerBaseline, setCodeRunnerBaseline] = useState(() => JSON.stringify(normalizeCodeRunner(useSettings.getState().codeRunner)));
   const [codeRunnerDraft, setCodeRunnerDraft] = useState<CodeRunnerData>(() => normalizeCodeRunner(useSettings.getState().codeRunner));
@@ -378,6 +380,13 @@ export function SettingsPanel({
     setEditorBaseline(editorBaselineRef.current);
     setEditorDraft(current => ({ ...current, completionModel }));
   }, [completionModel]);
+  useEffect(() => {
+    const baseline = JSON.parse(editorBaselineRef.current) as EditorData;
+    if (baseline.wrapGlobs === wrapGlobs && baseline.noWrapGlobs === noWrapGlobs) return;
+    editorBaselineRef.current = JSON.stringify({ ...baseline, wrapGlobs, noWrapGlobs });
+    setEditorBaseline(editorBaselineRef.current);
+    setEditorDraft(current => ({ ...current, wrapGlobs, noWrapGlobs }));
+  }, [wrapGlobs, noWrapGlobs]);
   agentDraftRef.current = agentDraft;
   useEffect(() => {
     const next = Array.isArray(savedPermissionAllow) ? savedPermissionAllow : [];

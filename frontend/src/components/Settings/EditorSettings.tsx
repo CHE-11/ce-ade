@@ -221,7 +221,25 @@ export const EditorSettings = memo(function EditorSettings({ busy, value, error,
           onChange={(lineHeight) => onChange({ lineHeight })}
         />
         <Toggle id="editor-settings-ligatures" label="Font ligatures" checked={value.ligatures} disabled={busy} onChange={(ligatures) => onChange({ ligatures })} />
-        <Toggle id="editor-settings-word-wrap" label="Wrap long lines" checked={value.wordWrap} disabled={busy} onChange={(wordWrap) => onChange({ wordWrap })} />
+        <Toggle id="editor-settings-word-wrap" label="Wrap long lines by default" checked={value.wordWrap} disabled={busy} onChange={(wordWrap) => onChange({ wordWrap })} />
+        <div id="editor-wrap-rules" className="grid gap-3 sm:col-span-2 sm:grid-cols-2">
+          {(["wrapGlobs", "noWrapGlobs"] as const).map(key => (
+            <div id={`editor-${key}`} key={key}>
+              <label id={`editor-${key}-label`} htmlFor={`editor-${key}-input`} className={labelClass}>
+                <ChangedMark id={`editor-${key}`} />{key === "wrapGlobs" ? "Wrap" : "Don’t wrap"}
+              </label>
+              <textarea id={`editor-${key}-input`} rows={3} spellCheck={false} disabled={busy}
+                aria-describedby="editor-wrap-hint" placeholder={key === "wrapGlobs" ? "*.md\n*.txt" : "*.ts\n*.json"}
+                value={value[key]} onChange={event => onChange({ [key]: event.target.value })}
+                className={cn(inputClass, "h-auto min-h-20 resize-y py-2 font-mono text-xs leading-5")} />
+            </div>
+          ))}
+        </div>
+        <p id="editor-wrap-hint" className="text-xs text-zinc-400 sm:col-span-2">
+          Enter one filename glob per line. * matches any text and ? matches one character.
+          Toggle word wrap moves the current extension between lists across all projects.
+          Extension rules like *.md take priority. Don’t wrap wins ties.
+        </p>
       </Section>
 
       <CompletionSettings busy={busy} value={value} onChange={onChange} />

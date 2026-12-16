@@ -26,6 +26,8 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   tabSize: 2,
   insertSpaces: true,
   wordWrap: true,
+  wrapGlobs: "",
+  noWrapGlobs: "",
   completionProjects: [],
   completionAlwaysIgnore: "",
   completionModel: "",

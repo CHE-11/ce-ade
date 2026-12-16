@@ -301,6 +301,22 @@ struct Report {
 }
 
 fn execute(app: &AppHandle, mut req: PromptRequest, body: String) -> Result<Report, String> {
+    // Keep the same isolated tool set on every ACP connection. The lead's
+    // task, computer and project-provided servers must never reach workers.
+    let (mcp, _config) = match crate::swarm_reader::server(&req.project, &req.always_ask)? {
+        Some(server) => {
+            let path = crate::project_ade::mcp_state_path(&format!(
+                "swarm-reader\0{}\0{}\0{}", req.project, req.agent, req.turn_id
+            ));
+            (write_mcp_config(&path, &[server])?, Some(TurnFile(path)))
+        }
+        None => (Vec::new(), None),
+    };
+    let body = if mcp.is_empty() {
+        body
+    } else {
+        format!("For local inspection use the read_project MCP tool only. Call it with no arguments for the allowed roots, then supply the matching project index and a path relative to that root. Cite the project and file in findings. Never run shell commands.\n{body}")
+    };
     let root = Path::new(&req.project);
     req.prompt = wrap_security_scope(
         "read-project-strict",
@@ -310,7 +326,7 @@ fn execute(app: &AppHandle, mut req: PromptRequest, body: String) -> Result<Repo
     req.permission_mode = "policy".into();
     req.policy_override = None;
     req.policy_json = merge_always_ask(
-        Some(r#"{"autoApprove":["read","search"],"defaultAction":"deny"}"#),
+        Some(r#"{"autoApprove":["read","search","read_project"],"defaultAction":"deny"}"#),
         &req.always_ask,
         "autoDeny",
     )?;
@@ -323,17 +339,25 @@ fn execute(app: &AppHandle, mut req: PromptRequest, body: String) -> Result<Repo
     } else {
         req.timeout_secs.min(300)
     };
-    let session = session_command(&req.project, &req.agent, "new", &req.session, &[])?;
+    let session = session_command(&req.project, &req.agent, "new", &req.session, &mcp)?;
     let outcome = (|| {
         if let Some(model) = &req.model {
-            set_model(app, &req.project, &req.agent, &req.session, model)?;
+            validate_token(model, "model")?;
+            control_with_mcp(
+                &req.project,
+                &req.agent,
+                &req.session,
+                &["set", "model", model],
+                || Ok(mcp.clone()),
+            )?;
         }
         let options = advertised_config(&req.project, &req.agent, &req.session).unwrap_or_default();
         req.thinking = req
             .thinking
             .take()
             .filter(|s| reasoning_option(&options).is_some_and(|o| o.values.contains(s)));
-        let (attempt, reply) = run_turn(app, &req, Some(&session.record_id), true)?;
+        let (attempt, reply) =
+            run_turn_with_mcp(app, &req, Some(&session.record_id), true, || Ok(mcp.clone()))?;
         if attempt.cancelled {
             return Err("Stopped".into());
         }
@@ -507,7 +531,13 @@ fn coordinate(
     let mut running = HashMap::<usize, thread::JoinHandle<Result<Report, String>>>::new();
     let limit = opts.limit.clamp(1, 6);
     let command_rules = crate::app_settings::default_always_ask();
+    let multi_project = crate::all_projects::is_workspace_root(&req.project);
+    if multi_project {
+        crate::all_projects::refresh_workspace_rules(&req.project)?;
+    }
+    // Draft paths belong to one root. Never integrate them into the synthetic workspace.
     let coding = opts.coding
+        && !multi_project
         && req.policy_override.is_none()
         && req
             .always_ask
@@ -520,7 +550,9 @@ fn coordinate(
     if !opts.repairs.is_empty() && (!coding || opts.validation_attempt == 0) {
         return Err("Swarm repair requires an authorized parallel coding turn".into());
     }
-    if opts.coding && !coding {
+    if multi_project {
+        note = "Specialists research member projects. The lead handles any edits.".into()
+    } else if opts.coding && !coding {
         note = "Drafting disabled by current permissions.".into()
     }
     let mut bases: HashMap<usize, workspace::Overlay> = HashMap::new();
@@ -927,6 +959,8 @@ fn coordinate(
                     } else if i == 0 {
                         let policy = if coding {
                             "For implementation requests only, assign independent code drafts with an optional files array of one to three exact project-relative source paths per worker. Group tightly coupled changes under one owner. Use each path once. Use exact paths supplied by the user. Inspect the project read-only to confirm uncertain paths. Only use existing parent directories. Keep shared edits for the lead. Use no file for research and questions."
+                        } else if multi_project {
+                            "Assign read-only investigations across the relevant member projects. Name the project root and relevant paths in each goal. Leave edits to the lead."
                         } else {
                             "Only assign read-only research. Do not use tools."
                         };

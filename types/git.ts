@@ -556,6 +556,8 @@ export interface EditorSettings {
   tabSize: number;
   insertSpaces: boolean;
   wordWrap: boolean;
+  wrapGlobs: string;
+  noWrapGlobs: string;
   completionProjects: string[];
   completionAlwaysIgnore: string;
   completionModel: string;

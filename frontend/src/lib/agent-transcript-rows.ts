@@ -20,6 +20,39 @@ export type TranscriptGroup =
       detailCount: number;
     };
 
+/** Use the same boundary for completion and rendering. A pre-tool update isn't a reply. */
+export function finalReplyIndex(items: readonly TranscriptItem[], turnId: string, end = items.length) {
+  for (let i = end - 1; i >= 0; i--) {
+    const item = items[i];
+    if (item.turnId !== turnId || item.kind === "user" || item.kind === "result" ||
+        item.kind === "tool" || item.kind === "plan" || item.kind === "permission") break;
+    if (item.kind === "message" && item.text.trim()) return i;
+  }
+  return -1;
+}
+
+export function savedFinalReply(live: readonly TranscriptItem[], saved: readonly TranscriptItem[], turnId: string) {
+  const reply = saved[finalReplyIndex(saved, "history")];
+  if (reply?.kind !== "message") return;
+  const history = [...saved].reverse();
+  const start = history.findIndex(item => item.kind === "user");
+  const prompt = history[start];
+  const current = live.filter(item => item.turnId === turnId).reverse();
+  const tool = current.find(item => item.kind === "tool");
+  if (tool) {
+    const tail = start < 0 ? history : history.slice(0, start);
+    if (!tail.some(item => item.kind === "tool" && item.id === tool.id)) return;
+  } else {
+    const user = current.find(item => item.kind === "user");
+    if (prompt?.kind !== "user" || user?.kind !== "user" || !user.text.trim() ||
+        (prompt.text.trim() !== user.text.trim() && !prompt.text.trim().endsWith("\n" + user.text.trim()))) return;
+    if (live.some(item => item.turnId !== turnId && (item.id === prompt.id ||
+        (item.kind === "user" && item.text.trim() === user.text.trim())))) return;
+  }
+  if (live.some(item => item.turnId === turnId && item.kind === "message" && item.text.trim() === reply.text.trim())) return;
+  return reply.text;
+}
+
 /** Groups a transcript the same way the chat view does: live turns stay open, finished turns collapse. */
 export function groupTranscript(items: readonly TranscriptItem[], start = 0, end = items.length): TranscriptGroup[] {
   const rows: TranscriptGroup[] = [];
@@ -44,16 +77,7 @@ export function groupTranscript(items: readonly TranscriptItem[], start = 0, end
     const result = items[lastIndex];
     if (lastIndex <= index || !result || (result.kind !== "result" && item.turnId !== "history")) continue;
     const hasResult = result.kind === "result";
-    let summaryIndex = hasResult ? lastIndex - 1 : lastIndex;
-    while (summaryIndex > index) {
-      const candidate = items[summaryIndex];
-      if (candidate.kind === "message" && candidate.text.trim()) break;
-      if (candidate.kind === "tool" || candidate.kind === "plan" || candidate.kind === "permission") {
-        summaryIndex = index;
-        break;
-      }
-      summaryIndex -= 1;
-    }
+    const summaryIndex = Math.max(index, finalReplyIndex(items, item.turnId, hasResult ? lastIndex : endIndex));
     const hasSummary = summaryIndex > index && items[summaryIndex]?.kind === "message";
     const detailCount = lastIndex - index - (hasResult ? 1 : 0) - (hasSummary ? 1 : 0);
     const groupKey = hasResult ? `run-${result.id}` : `run-${item.id}`;

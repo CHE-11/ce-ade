@@ -33,6 +33,7 @@ mod lsp;
 mod lsp_client;
 mod mcp_discover;
 mod mcp_stdio;
+mod swarm_reader;
 mod project_ade;
 mod skill_market;
 mod plugins;
@@ -55,6 +56,7 @@ use dev_feedback::{dev_feedback_probe, dev_feedback_push};
 
 pub use agent_questions::MCP_FLAG as QUESTION_MCP_FLAG;
 pub use agent_questions_mcp::serve as serve_question_mcp;
+pub use swarm_reader::{MCP_FLAG as SWARM_READER_FLAG, serve as serve_swarm_reader};
 pub use browser::MCP_FLAG as BROWSER_MCP_FLAG;
 pub use browser_mcp::serve as serve_browser_mcp;
 pub use computer::MCP_FLAG as COMPUTER_MCP_FLAG;
@@ -1540,7 +1542,11 @@ async fn skills_list(
     project: Option<String>,
 ) -> Result<skills::SkillListing, String> {
     let settings = PathBuf::from(app_settings::settings_folder(&app)?);
-    blocking(move || skills::list(&settings, skill_project(project).as_deref())).await
+    blocking(move || {
+        skills::ensure_shared_skills(&settings)?;
+        skills::list(&settings, skill_project(project).as_deref())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1551,8 +1557,11 @@ async fn skill_body(
     folder: String,
 ) -> Result<skills::SkillBody, String> {
     let settings = PathBuf::from(app_settings::settings_folder(&app)?);
-    blocking(move || skills::body(&settings, skill_project(project).as_deref(), scope, &folder))
-        .await
+    blocking(move || {
+        skills::ensure_shared_skills(&settings)?;
+        skills::body(&settings, skill_project(project).as_deref(), scope, &folder)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1565,6 +1574,7 @@ async fn skill_move(
 ) -> Result<String, String> {
     let settings = PathBuf::from(app_settings::settings_folder(&app)?);
     blocking(move || {
+        skills::ensure_shared_skills(&settings)?;
         skills::move_skill(
             &settings,
             skill_project(project).as_deref(),
@@ -1617,6 +1627,7 @@ async fn skill_market_install(
     let project_path = skill_project(project);
     let prepared = skill_market::prepare_remote(&source, &folders).await?;
     blocking(move || {
+        skills::ensure_shared_skills(&settings)?;
         skill_market::commit(&settings, project_path.as_deref(), scope, prepared, replace)
     })
     .await
@@ -1635,6 +1646,7 @@ async fn skill_market_install_local(
     let project_path = skill_project(project);
     blocking(move || {
         let prepared = skill_market::prepare_local(&paths)?;
+        skills::ensure_shared_skills(&settings)?;
         skill_market::commit(&settings, project_path.as_deref(), scope, prepared, replace)
     })
     .await
@@ -1878,11 +1890,11 @@ async fn mention_search_projects(
         let limit = limit.clamp(1, 500);
         let mut hits = Vec::new();
         for root in all_projects::workspace_roots(&project) {
+            let shown = files::display_path(&root);
+            let shift = shown.to_string_lossy().chars().count() as u32 + 1;
             for mut hit in index::mention_search(&root, &query, kind, limit, &[]) {
-                let prefix = root.display().to_string();
-                let shift = prefix.chars().count() as u32 + 1;
                 hit.indices = hit.indices.into_iter().map(|index| index + shift).collect();
-                hit.path = root.join(&hit.path).display().to_string();
+                hit.path = shown.join(&hit.path).display().to_string();
                 hits.push(hit);
             }
         }

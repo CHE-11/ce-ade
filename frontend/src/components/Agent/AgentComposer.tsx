@@ -566,6 +566,7 @@ export const AgentComposer = memo(function AgentComposer({ project, sessionId, d
         <AgentComposerToolbar
           sid={sid}
           project={project}
+          multiProject={multiProject}
           session={session}
           target={target}
           inputRef={inputRef}

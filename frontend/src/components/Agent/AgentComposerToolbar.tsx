@@ -26,10 +26,11 @@ const WORK_MODE_COLORS: Record<WorkModeId, string> = {
 const MemoModelCombobox = memo(ModelCombobox);
 
 export function AgentComposerToolbar({
-  sid, project, session, target, inputRef, agent, workMode, visible, running, onSummarize, sendDisabled, submitHint, send, pickMedia, toggleList,
+  sid, project, multiProject, session, target, inputRef, agent, workMode, visible, running, onSummarize, sendDisabled, submitHint, send, pickMedia, toggleList,
 }: {
   sid: (id: string) => string;
   project: string | null;
+  multiProject: boolean;
   session: Pick<SessionState, "name" | "recordId" | "model" | "thinking"> | null;
   target?: { agent: string; session: string };
   inputRef: RefObject<ComposerInputHandle | null>;
@@ -81,7 +82,7 @@ export function AgentComposerToolbar({
 
   return (
     <>
-      <SwarmControls id={sid("agent-swarm-options")} scope={JSON.stringify([project,agent,session?.name])} agent={agent} active={workMode==="swarm"} models={accessible?.filter(m=>!agentSettings.hiddenModels?.[agent]?.includes(m.id))??null} />
+      <SwarmControls id={sid("agent-swarm-options")} scope={JSON.stringify([project,agent,session?.name])} agent={agent} active={workMode==="swarm"} multiProject={multiProject} models={accessible?.filter(m=>!agentSettings.hiddenModels?.[agent]?.includes(m.id))??null} />
       <div id={sid("agent-toolbar")} className="flex items-center gap-0.5 px-1.5 pb-1.5">
         <button
           id={sid("agent-work-mode")}

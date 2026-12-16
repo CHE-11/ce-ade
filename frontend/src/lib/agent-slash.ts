@@ -11,6 +11,7 @@ export type SlashCommand = {
   label: string;
   hint: string;
   skillId?: string;
+  skillFolder?: string;
 };
 
 const SLASH_MODES: SlashModeId[] = ["plan", "ask", "swarm"];
@@ -32,17 +33,29 @@ export function slashCommands(skills: Skill[]): SlashCommand[] {
     return { kind: "mode", id, label: mode.label, hint: mode.hint };
   });
   const taken = new Set(commands.map((command) => command.id));
-  for (const skill of skills) {
-    const id = skillSlashId(skill.name) || skillSlashId(skill.folder);
-    if (!id || taken.has(id)) continue;
-    if (!skill.hasSkillFile || skill.error) continue;
+  const available = skills.filter((skill) => skill.hasSkillFile && !skill.error);
+  const names = available.map((skill) => skillSlashId(skill.name) || skillSlashId(skill.folder));
+  const reserved = new Set(names);
+  for (const [index, skill] of available.entries()) {
+    const base = names[index];
+    if (!base) continue;
+    let id = base;
+    if (taken.has(id)) {
+      // Preserve the first (project-first) binding and other skills' short names.
+      const qualified = skillSlashId(skill.folder) || base;
+      id = qualified;
+      for (let n = 2; taken.has(id) || reserved.has(id); n++) id = `${qualified}-${n}`;
+    }
     taken.add(id);
+    const nested = skill.folder.includes("/");
+    const hint = skill.description.trim() || "Included with this message.";
     commands.push({
       kind: "skill",
       id,
       skillId: skill.id,
+      skillFolder: skill.folder,
       label: skill.name.trim(),
-      hint: skill.description.trim() || "Included with this message.",
+      hint: nested || id !== base ? `${skill.folder} · ${hint}` : hint,
     });
   }
   return commands;
@@ -50,7 +63,7 @@ export function slashCommands(skills: Skill[]): SlashCommand[] {
 
 export function filterSlashCommands(commands: SlashCommand[], query: string) {
   const needle = query.trim().toLowerCase();
-  const matched = needle ? commands.filter((command) => command.id.includes(needle) || command.label.toLowerCase().includes(needle)) : commands;
+  const matched = needle ? commands.filter((command) => command.id.includes(needle) || command.label.toLowerCase().includes(needle) || command.skillFolder?.toLowerCase().includes(needle)) : commands;
   return matched.slice(0, 12);
 }
 

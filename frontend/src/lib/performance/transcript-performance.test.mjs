@@ -1,7 +1,25 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { buildLayout, layoutBlock, rowOffset, visibleRange } from "../transcript-layout.ts";
-import { copyForTextBatch, groupTranscript, indexTranscript, transcriptWindow, transcriptOffset } from "../agent-transcript-rows.ts";
+import { copyForTextBatch, finalReplyIndex, savedFinalReply, groupTranscript, indexTranscript, transcriptWindow, transcriptOffset } from "../agent-transcript-rows.ts";
+
+test("completion waits for a reply after the last action from this turn", () => {
+  const live = [
+    { kind: "user", id: "u", turnId: "t", text: "Fix" },
+    { kind: "message", turnId: "t", text: "Checking" },
+    { kind: "tool", turnId: "t", id: "call" },
+  ];
+  const saved = live.map(item => ({ ...item, turnId: "history" }));
+  const reply = { kind: "message", turnId: "history", text: "Fixed" };
+  assert.equal(finalReplyIndex(live, "t"), -1);
+  assert.equal(savedFinalReply(live, saved, "t"), undefined);
+  assert.equal(savedFinalReply(live, [...saved, reply, saved[0], reply], "t"), undefined);
+  assert.equal(savedFinalReply(live, [...saved, reply], "t"), "Fixed");
+  live.push({ ...reply, turnId: "t" });
+  assert.equal(finalReplyIndex(live, "t"), 3);
+  assert.equal(savedFinalReply(live, [...saved, reply], "t"), undefined);
+  assert.equal(finalReplyIndex(live, "other"), -1);
+});
 
 test("text batches reuse history and live rows, then regroup on completion or skipped snapshots", () => {
   const history = Array.from({ length: 600 }, (_, turnId) =>

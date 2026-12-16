@@ -37,7 +37,7 @@ pub struct SkillRoots {
 #[serde(rename_all = "camelCase")]
 pub struct SkillEntry {
     pub scope: SkillScope,
-    /// The skill's folder name under its root.
+    /// Slash-separated folder path relative to its root.
     pub folder: String,
     /// Absolute path of the skill folder.
     pub path: String,
@@ -86,6 +86,24 @@ struct FrontMatter {
 
 pub fn always_root(settings_folder: &Path) -> PathBuf {
     settings_folder.join(SKILLS_FOLDER)
+}
+
+/// Only app settings get a repository. Plugins also use roots() for private storage.
+pub fn ensure_shared_skills(settings: &Path) -> Result<(), String> {
+    let root = always_root(settings);
+    if root.is_dir() {
+        return Ok(());
+    }
+    fs::create_dir_all(settings)
+        .map_err(|error| format!("Could not create {}: {error}", settings.display()))?;
+    // Only the caller that created the directory should initialize it.
+    match fs::create_dir(&root) {
+        Ok(()) => crate::git::init_repo(&root).map_err(|error| {
+            format!("Created {}, but Git initialization failed: {error}", root.display())
+        }),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && root.is_dir() => Ok(()),
+        Err(error) => Err(format!("Could not create {}: {error}", root.display())),
+    }
 }
 
 pub fn project_root(project: &Path) -> PathBuf {
@@ -218,9 +236,14 @@ pub(crate) fn parse_skill_file(text: &str) -> Result<Parsed, String> {
 
 pub(crate) fn read_skill_file(folder: &Path) -> Result<Option<String>, String> {
     let path = folder.join(SKILL_FILE);
-    let Ok(meta) = fs::metadata(&path) else {
-        return Ok(None);
+    let meta = match fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("Could not inspect {SKILL_FILE}: {error}")),
     };
+    if meta.is_symlink() {
+        return Err(format!("{SKILL_FILE} cannot be a symbolic link."));
+    }
     if !meta.is_file() {
         return Ok(None);
     }
@@ -245,23 +268,66 @@ fn read_import_source(folder: &Path) -> Option<String> {
         .filter(|source| !source.is_empty())
 }
 
-fn list_root(root: &Path, scope: SkillScope, skills: &mut Vec<SkillEntry>) {
+fn skill_segment(name: &str) -> bool {
+    !name.starts_with('.') && check_folder(name) == Ok(name) && !reserved_windows(name)
+}
+
+fn plain_directory(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // Junctions can lead outside the root or back to an ancestor.
+        if meta.file_attributes() & 0x400 != 0 {
+            return false;
+        }
+    }
+    meta.is_dir()
+}
+
+fn skill_path(mut root: PathBuf, folder: &str) -> Result<PathBuf, String> {
+    for part in folder.split('/') {
+        if !skill_segment(part) {
+            return Err(format!("Invalid skill path: {folder}"));
+        }
+        root.push(part);
+        match fs::symlink_metadata(&root) {
+            Ok(meta) if plain_directory(&meta) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return Err(format!("Invalid skill directory: {folder}")),
+        }
+    }
+    Ok(root)
+}
+
+fn list_root(root: &Path, prefix: &str, scope: SkillScope, skills: &mut Vec<SkillEntry>) {
     let Ok(read) = fs::read_dir(root) else {
         return;
     };
     let mut folders: Vec<(String, PathBuf)> = read
         .filter_map(Result::ok)
-        .filter(|item| item.path().is_dir())
-        .map(|item| (item.file_name().to_string_lossy().into_owned(), item.path()))
-        .filter(|(name, _)| !name.starts_with('.'))
+        .filter_map(|item| Some((item.file_name().into_string().ok()?, item.path())))
+        .filter(|(name, path)| {
+            skill_segment(name) && fs::symlink_metadata(path).is_ok_and(|m| plain_directory(&m))
+        })
         .collect();
     folders.sort_by_key(|(name, _)| name.to_lowercase());
-    for (folder, path) in folders {
+    for (name, path) in folders {
+        let folder = format!("{prefix}{name}");
+        let file = read_skill_file(&path);
+        if matches!(file, Ok(None)) {
+            // A skill owns all its resources. Only descend through grouping folders.
+            let before = skills.len();
+            list_root(&path, &format!("{folder}/"), scope, skills);
+            if skills.len() != before {
+                continue;
+            }
+            // Keep the existing missing-file diagnostic for empty leaf folders.
+        }
         let mut entry = SkillEntry {
             scope,
-            folder: folder.clone(),
+            folder,
             path: display_path(&path).display().to_string(),
-            name: folder.clone(),
+            name,
             description: String::new(),
             creator: None,
             import_source: read_import_source(&path),
@@ -269,7 +335,7 @@ fn list_root(root: &Path, scope: SkillScope, skills: &mut Vec<SkillEntry>) {
             has_skill_file: false,
             error: None,
         };
-        match read_skill_file(&path) {
+        match file {
             Ok(Some(text)) => {
                 entry.has_skill_file = true;
                 match parse_skill_file(&text) {
@@ -300,9 +366,9 @@ pub fn list(settings_folder: &Path, project: Option<&Path>) -> Result<SkillListi
     let roots = roots(settings_folder, project)?;
     let mut skills = Vec::new();
     if let Some(project) = &roots.project {
-        list_root(Path::new(project), SkillScope::Project, &mut skills);
+        list_root(Path::new(project), "", SkillScope::Project, &mut skills);
     }
-    list_root(Path::new(&roots.always), SkillScope::Always, &mut skills);
+    list_root(Path::new(&roots.always), "", SkillScope::Always, &mut skills);
     Ok(SkillListing { roots, skills })
 }
 
@@ -313,14 +379,13 @@ pub fn body(
     folder: &str,
 ) -> Result<SkillBody, String> {
     let roots = roots(settings_folder, project)?;
-    let folder = check_folder(folder)?;
-    let path = root_for(&roots, scope)?.join(folder);
+    let path = skill_path(root_for(&roots, scope)?, folder)?;
     let text = read_skill_file(&path)?
         .ok_or_else(|| format!("{} has no {SKILL_FILE}.", display_path(&path).display()))?;
     let parsed = parse_skill_file(&text)?;
     Ok(SkillBody {
         name: if parsed.name.is_empty() {
-            folder.to_string()
+            folder.rsplit('/').next().unwrap_or(folder).to_string()
         } else {
             parsed.name
         },
@@ -339,10 +404,9 @@ pub fn move_skill(
     to: SkillScope,
 ) -> Result<String, String> {
     let roots = roots(settings_folder, project)?;
-    let folder = check_folder(folder)?;
-    let source = root_for(&roots, from)?.join(folder);
-    let target_root = root_for(&roots, to)?;
-    let target = target_root.join(folder);
+    let source = skill_path(root_for(&roots, from)?, folder)?;
+    let target = skill_path(root_for(&roots, to)?, folder)?;
+    let target_root = target.parent().ok_or("Missing target folder.")?;
     if from == to {
         return Ok(display_path(&source).display().to_string());
     }
@@ -358,10 +422,10 @@ pub fn move_skill(
             display_path(&target_root).display()
         ));
     }
-    fs::create_dir_all(&target_root).map_err(|error| {
+    fs::create_dir_all(target_root).map_err(|error| {
         format!(
             "Could not create {}: {error}",
-            display_path(&target_root).display()
+            display_path(target_root).display()
         )
     })?;
     if fs::rename(&source, &target).is_err() {
@@ -496,6 +560,9 @@ pub(crate) fn install_skill(
     if target.exists() && !replace {
         return Ok(InstallOne::Conflict { folder });
     }
+    if target.is_dir() && !target.join(SKILL_FILE).is_file() {
+        return Err(format!("Cannot replace the folder \"{folder}\" with a skill."));
+    }
     if target.exists() && crate::files::is_same_path(&target, &root) {
         return Err("The skills folder itself cannot be replaced.".into());
     }
@@ -624,6 +691,26 @@ mod tests {
     }
 
     #[test]
+    fn only_new_shared_skills_get_a_repository() {
+        let dir = temp("shared-git");
+        let settings = dir.join("settings");
+        super::ensure_shared_skills(&settings).unwrap();
+        let git = settings.join("skills/.git");
+        assert!(git.join("HEAD").is_file());
+        super::ensure_shared_skills(&settings).unwrap();
+        assert!(list(&settings, Some(&dir)).unwrap().skills.is_empty());
+        assert!(!dir.join(".ce-ade").exists());
+
+        let existing = dir.join("existing");
+        fs::create_dir_all(existing.join("skills")).unwrap();
+        super::ensure_shared_skills(&existing).unwrap();
+        assert!(!existing.join("skills/.git").exists());
+        fs::write(dir.join("skills"), "file").unwrap();
+        assert!(super::ensure_shared_skills(&dir).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn import_source_round_trips_without_changing_the_body() {
         let source = r"C:\Work\Skills #1\example";
         for original in [
@@ -709,6 +796,35 @@ mod tests {
         assert!(body(&settings, Some(&project), SkillScope::Project, "../x").is_err());
         let _ = fs::remove_dir_all(&settings);
         let _ = fs::remove_dir_all(&project);
+    }
+
+    #[test]
+    fn nested_skills_keep_their_paths_and_own_their_resources() {
+        let settings = temp("nested");
+        let project = settings.join("project");
+        let root = settings.join("skills");
+        for folder in ["Hardware tools/boards/esp32", "other/esp32", ".git/hidden"] {
+            let skill = root.join(folder);
+            fs::create_dir_all(skill.join("references")).unwrap();
+            fs::write(skill.join("SKILL.md"), folder).unwrap();
+            fs::write(skill.join("references/SKILL.md"), "resource").unwrap();
+        }
+        let folder = "Hardware tools/boards/esp32";
+        let listing = list(&settings, Some(&project)).unwrap();
+        assert_eq!(listing.skills.len(), 2);
+        assert_eq!(listing.skills[0].folder, folder);
+        assert_eq!(listing.skills[0].name, "esp32");
+        assert_eq!(listing.skills[1].folder, "other/esp32");
+        assert_eq!(body(&settings, None, SkillScope::Always, folder).unwrap().body, folder);
+        for bad in ["other/../other/esp32", "other//esp32", ".git/hidden", r"other\esp32", "/other/esp32"] {
+            assert!(body(&settings, None, SkillScope::Always, bad).is_err());
+        }
+        move_skill(&settings, Some(&project), SkillScope::Always, folder, SkillScope::Project).unwrap();
+        let listing = list(&settings, Some(&project)).unwrap();
+        assert_eq!(listing.skills[0].scope, SkillScope::Project);
+        assert_eq!(listing.skills[0].folder, folder);
+        assert_eq!(body(&settings, Some(&project), SkillScope::Project, folder).unwrap().body, folder);
+        fs::remove_dir_all(settings).unwrap();
     }
 
     #[test]

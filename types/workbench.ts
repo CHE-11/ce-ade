@@ -245,6 +245,7 @@ export interface SkillRoots {
 /** One skill folder. `name` and `description` come from its SKILL.md front matter. */
 export interface SkillEntry {
   scope: SkillScope;
+  /** Slash-separated path relative to this scope's skills folder. */
   folder: string;
   /** Absolute path of the skill folder. */
   path: string;

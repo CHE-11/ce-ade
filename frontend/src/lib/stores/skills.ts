@@ -32,7 +32,7 @@ type SkillsStore = {
   /** Loads skills for a project. A repeat call for the same project does nothing. */
   setProject: (project: string | null) => void;
   refresh: () => Promise<void>;
-  setEnabled: (skill: Skill, enabled: boolean) => void;
+  setEnabled: (selection: Skill | Skill[], enabled: boolean) => void;
   /** Keeps a skill turned off after its folder is renamed or moved to the other list. */
   carryDisabled: (from: string, to: string) => void;
 };
@@ -131,7 +131,7 @@ async function migrateLegacy(project: string | null, listing: { roots: SkillRoot
   for (const [key, scope] of lists) {
     if (migrated[key]) continue;
     const legacy = legacySkills(readState(key, null));
-    const taken = new Set(listing.skills.filter((skill) => skill.scope === scope).map((skill) => skill.folder));
+    const taken = new Set(listing.skills.filter((skill) => skill.scope === scope).map((skill) => skill.folder.split("/")[0]));
     for (const skill of legacy) {
       const folder = uniqueFolder(skillFolderName(skill.name), taken);
       const target = skillFileTarget(listing.roots, project, scope, `${folder}/${SKILL_FILE}`);
@@ -213,12 +213,18 @@ export const useSkills = create<SkillsStore>((set, get) => ({
       if (token === loadToken) set({ loading: false, error: messageOf(caught) });
     }
   },
-  setEnabled: (skill, enabled) => {
+  setEnabled: (selection, enabled) => {
+    const selected = Array.isArray(selection) ? selection : [selection];
     const disabled = { ...get().disabled };
-    if (enabled) delete disabled[skill.id];
-    else disabled[skill.id] = true;
+    for (const skill of selected) {
+      if (enabled) delete disabled[skill.id];
+      else disabled[skill.id] = true;
+    }
     writeState(DISABLED_KEY, disabled);
-    set((state) => ({ disabled, skills: state.skills.map((item) => (item.id === skill.id ? { ...item, enabled } : item)) }));
+    set((state) => ({
+      disabled,
+      skills: state.skills.map((item) => item.enabled === !disabled[item.id] ? item : { ...item, enabled: !disabled[item.id] }),
+    }));
   },
   carryDisabled: (from, to) => {
     const current = get().disabled;
@@ -234,7 +240,7 @@ export const useSkills = create<SkillsStore>((set, get) => ({
 export async function createSkill(scope: SkillScope, name: string) {
   const { roots, project, skills } = useSkills.getState();
   if (!roots) throw new Error("Skills are still loading.");
-  const taken = new Set(skills.filter((skill) => skill.scope === scope).map((skill) => skill.folder));
+  const taken = new Set(skills.filter((skill) => skill.scope === scope).map((skill) => skill.folder.split("/")[0]));
   const folder = uniqueFolder(skillFolderName(name), taken);
   const target = skillFileTarget(roots, project, scope, `${folder}/${SKILL_FILE}`);
   await writeTextFile({ project: target.base, path: target.path, text: newSkillMarkdown(name.trim() || folder), encoding: "utf-8", eol: "lf", expectedMtimeMs: null });

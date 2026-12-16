@@ -91,7 +91,7 @@ export function CodeEditor({ project, groupId, tab, ready, focused, visible, rep
     if (!host) return;
     const instance = monaco.editor.create(host, {
       ...BASE_EDITOR_OPTIONS,
-      ...editorOptions(useSettings.getState().editor),
+      ...editorOptions(useSettings.getState().editor, undefined, tab?.path),
       selectionHighlight: true,
       gotoLocation: { multipleDefinitions: "goto", alternativeDefinitionCommand: "" },
       model: null,
@@ -326,8 +326,8 @@ export function CodeEditor({ project, groupId, tab, ready, focused, visible, rep
   const optionStamp = `${settings.fontFamily}\0${settings.fontSize}\0${settings.lineHeight}\0${settings.tabSize}\0${settings.wordWrap}\0${settings.minimap}\0${settings.lineNumbers}\0${settings.renderWhitespace}\0${settings.stickyScroll}\0${settings.bracketPairs}\0${settings.cursorStyle}\0${settings.ligatures}\0${settings.insertSpaces}\0${settings.smoothScrolling}`;
   useEffect(() => {
     if (suspendChrome.current) return;
-    editorRef.current?.updateOptions(editorOptions(settings, zoom));
-  }, [settings, optionStamp, zoom]);
+    editorRef.current?.updateOptions(editorOptions(settings, zoom, tab?.path));
+  }, [settings, optionStamp, zoom, tab?.path]);
 
   useLayoutEffect(() => {
     const instance = editorRef.current;

@@ -542,11 +542,31 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
   };
 
   const showAllProjects = view.showAllProjects !== false;
+  const attentionIds = useMemo(() => {
+    if (!view.needsAttentionOnly) return null;
+    const ids = new Set<string>();
+    for (const project of chatProjects) {
+      const key = projectKey(project.path);
+      const sessions = (chats[key]?.agents ?? []).flatMap(agent =>
+        agent.sessions.map(session => ({ agent: agent.name, session: session.name })),
+      );
+      const statuses = projectChatStatuses(project.path, sessions, activity, processStatus, liveProject, liveRunning);
+      if (questions.some(question => question.startsWith(`${key}\0`)) ||
+          statuses.some(status => !chatIsFinished(status))) {
+        ids.add(project.id);
+      }
+    }
+    return ids;
+  }, [view.needsAttentionOnly, chatProjects, chats, activity, processStatus, liveProject, liveRunning, questions]);
+  const dirtyProjectIds = useMemo(
+    () => new Set(projects.filter(project => gitStatuses[projectKey(project.path)]?.dirty).map(project => project.id)),
+    [projects, gitStatuses],
+  );
   const visibleProjects = useMemo(
-    () => view.editedProjectsOnly
-      ? ordered.filter((project) => gitStatuses[projectKey(project.path)]?.dirty === true)
+    () => attentionIds ? ordered.filter(project => attentionIds.has(project.id)) : view.editedProjectsOnly
+      ? ordered.filter(project => dirtyProjectIds.has(project.id))
       : ordered,
-    [ordered, gitStatuses, view.editedProjectsOnly],
+    [ordered, dirtyProjectIds, view.editedProjectsOnly, attentionIds],
   );
   const projectNeedle = searchOpen ? projectQuery.trim().toLowerCase() : "";
   const visibleById = useMemo(() => new Map(visibleProjects.map(project => [project.id, project])), [visibleProjects]);
@@ -1973,9 +1993,17 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
           id="projects-show-edited"
           label={view.editedProjectsOnly ? "Show All Projects" : "Show Edited Projects"}
           pressed={view.editedProjectsOnly}
-          onClick={() => patchView({ editedProjectsOnly: !view.editedProjectsOnly })}
+          onClick={() => patchView({ editedProjectsOnly: !view.editedProjectsOnly, needsAttentionOnly: false })}
         >
           <GitBranch id="projects-show-edited-icon" size={14} />
+        </HeaderButton>
+        <HeaderButton
+          id="projects-needs-attention"
+          label="Needs Attention"
+          pressed={view.needsAttentionOnly}
+          onClick={() => patchView({ needsAttentionOnly: !view.needsAttentionOnly, editedProjectsOnly: false })}
+        >
+          <CircleAlert id="projects-needs-attention-icon" size={14} />
         </HeaderButton>
         {singleOpen ? null : (
           <HeaderButton id="projects-expand-all" label="Expand all" onClick={expandAll}>
@@ -2222,33 +2250,39 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                       {chatLabel(session)}
                     </span>
                   )}
-                  {editing || (!status && !hasQuestion) ? null : (
-                    <StatusMark
-                      id={domId("project-chat-status", chatKey)}
-                      hasQuestion={hasQuestion}
-                      status={status}
-                      stopLabel="Stop this chat"
-                      stopping={Boolean(stopping[activityKey(project.path, agentName, session.name)])}
-                      onStop={() => stopChats(project, agentName, [session.name])}
-                    />
-                  )}
-                  {view.agents === "flat" ? (
-                    hasAgentBrand(agentName) ? (
-                      <AgentBrandIcon id={domId("project-chat-icon", chatKey)} agent={agentName} className="size-3" />
-                    ) : (
-                      <Sparkles id={domId("project-chat-icon", chatKey)} size={12} className="shrink-0 text-violet-300" />
-                    )
-                  ) : null}
-                  {editing ? null : (
-                    <>
-                      <RowAction id={domId("project-chat-rename", chatKey)} label="Rename chat" onClick={() => startRename(chatKey, session)}>
-                        <Pencil id={domId("project-chat-rename-icon", chatKey)} size={12} />
-                      </RowAction>
-                      <RowAction id={domId("project-chat-close", chatKey)} label="Close chat" onClick={() => removeChat(project, agentName, session)}>
-                        <X id={domId("project-chat-close-icon", chatKey)} size={12} />
-                      </RowAction>
-                    </>
-                  )}
+                  <RowIcons id={domId("project-chat-icons", chatKey)}>
+                    <span id={domId("project-chat-status-slot", chatKey)} className="grid place-items-center">
+                      {editing || (!status && !hasQuestion) ? null : (
+                        <StatusMark
+                          id={domId("project-chat-status", chatKey)}
+                          hasQuestion={hasQuestion}
+                          status={status}
+                          stopLabel="Stop this chat"
+                          stopping={Boolean(stopping[activityKey(project.path, agentName, session.name)])}
+                          onStop={() => stopChats(project, agentName, [session.name])}
+                        />
+                      )}
+                    </span>
+                    <span id={domId("project-chat-badge-slot", chatKey)} className="grid place-items-center">
+                      {view.agents === "flat" ? (
+                        hasAgentBrand(agentName) ? (
+                          <AgentBrandIcon id={domId("project-chat-icon", chatKey)} agent={agentName} className="size-3" />
+                        ) : (
+                          <Sparkles id={domId("project-chat-icon", chatKey)} size={12} className="shrink-0 text-violet-300" />
+                        )
+                      ) : null}
+                    </span>
+                    {editing ? null : (
+                      <>
+                        <RowAction id={domId("project-chat-rename", chatKey)} label="Rename chat" onClick={() => startRename(chatKey, session)}>
+                          <Pencil id={domId("project-chat-rename-icon", chatKey)} size={12} />
+                        </RowAction>
+                        <RowAction id={domId("project-chat-close", chatKey)} label="Close chat" onClick={() => removeChat(project, agentName, session)}>
+                          <X id={domId("project-chat-close-icon", chatKey)} size={12} />
+                        </RowAction>
+                      </>
+                    )}
+                  </RowIcons>
                 </div>
               );
             };
@@ -2320,52 +2354,58 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                   >
                     {project.name || fileName(project.path)}
                   </span>
-                  <StatusMark id={domId("project-status", project.id)} status={summary?.activity} count={summary?.count} hasQuestion={projectHasQuestion(project.path)} />
-                  {gitStatuses[key]?.dirty ? <GitBranch id={domId("project-git-dirty", project.id)} size={12} className="shrink-0 text-red-400" aria-label="Uncommitted Git changes" /> : null}
                   {project.pinned ? <Pin id={domId("project-pin", project.id)} size={11} className="shrink-0 text-zinc-500" /> : null}
                   {open && cache?.loading ? <Loader2 id={domId("project-loading", project.id)} size={12} className="shrink-0 animate-spin text-zinc-500" /> : null}
-                  <button
-                    id={domId("project-focus", project.id)}
-                    type="button"
-                    aria-pressed={focusedProjectId === project.id}
-                    aria-label={focusedProjectId === project.id ? "Unfocus this project" : "Focus this project"}
-                    title={focusedProjectId === project.id ? "Unfocus this project" : "Focus this project"}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      setFocusedGroupId(null);
-                      setFocusedProjectId((current) => (current === project.id ? null : project.id));
-                    }}
-                    className={cn(
-                      "relative z-10 flex size-4 shrink-0 items-center justify-center rounded transition-opacity",
-                      focusedProjectId === project.id
-                        ? "bg-sky-500/20 text-sky-300 opacity-100"
-                        : "text-zinc-500 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-zinc-800 hover:text-zinc-200",
-                    )}
-                  >
-                    <Focus id={domId("project-focus-icon", project.id)} size={12} />
-                  </button>
-                  <button
-                    id={domId("project-files", project.id)}
-                    type="button"
-                    aria-pressed={filesProjectId === project.id}
-                    aria-label={filesProjectId === project.id ? "Hide files" : "Show files"}
-                    title={filesProjectId === project.id ? "Hide files" : "Show files"}
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      if (offerRemoveMissing(project)) return;
-                      toggleFiles(project);
-                    }}
-                    onContextMenu={(event) => showMenu(event, { kind: "files", project, x: event.clientX, y: event.clientY })}
-                    className={cn(
-                      "relative z-10 flex size-4 shrink-0 items-center justify-center rounded transition-opacity",
-                      filesProjectId === project.id
-                        ? "bg-sky-500/20 text-sky-300 opacity-100"
-                        : "text-zinc-500 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-zinc-800 hover:text-zinc-200",
-                    )}
-                  >
-                    <Files id={domId("project-files-icon", project.id)} size={13} />
-                  </button>
+                  <RowIcons id={domId("project-icons", project.id)}>
+                    <span id={domId("project-status-slot", project.id)} className="grid place-items-center">
+                      <StatusMark id={domId("project-status", project.id)} status={summary?.activity} count={summary?.count} hasQuestion={projectHasQuestion(project.path)} />
+                    </span>
+                    <span id={domId("project-badge-slot", project.id)} className="grid place-items-center">
+                      {gitStatuses[key]?.dirty ? <GitBranch id={domId("project-git-dirty", project.id)} size={12} className="shrink-0 text-red-400" aria-label="Uncommitted Git changes" /> : null}
+                    </span>
+                    <button
+                      id={domId("project-focus", project.id)}
+                      type="button"
+                      aria-pressed={focusedProjectId === project.id}
+                      aria-label={focusedProjectId === project.id ? "Unfocus this project" : "Focus this project"}
+                      title={focusedProjectId === project.id ? "Unfocus this project" : "Focus this project"}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        setFocusedGroupId(null);
+                        setFocusedProjectId((current) => (current === project.id ? null : project.id));
+                      }}
+                      className={cn(
+                        "relative z-10 flex size-4 shrink-0 items-center justify-center rounded transition-opacity",
+                        focusedProjectId === project.id
+                          ? "bg-sky-500/20 text-sky-300 opacity-100"
+                          : "text-zinc-500 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-zinc-800 hover:text-zinc-200",
+                      )}
+                    >
+                      <Focus id={domId("project-focus-icon", project.id)} size={12} />
+                    </button>
+                    <button
+                      id={domId("project-files", project.id)}
+                      type="button"
+                      aria-pressed={filesProjectId === project.id}
+                      aria-label={filesProjectId === project.id ? "Hide files" : "Show files"}
+                      title={filesProjectId === project.id ? "Hide files" : "Show files"}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        if (offerRemoveMissing(project)) return;
+                        toggleFiles(project);
+                      }}
+                      onContextMenu={(event) => showMenu(event, { kind: "files", project, x: event.clientX, y: event.clientY })}
+                      className={cn(
+                        "relative z-10 flex size-4 shrink-0 items-center justify-center rounded transition-opacity",
+                        filesProjectId === project.id
+                          ? "bg-sky-500/20 text-sky-300 opacity-100"
+                          : "text-zinc-500 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-zinc-800 hover:text-zinc-200",
+                      )}
+                    >
+                      <Files id={domId("project-files-icon", project.id)} size={13} />
+                    </button>
+                  </RowIcons>
                 </div>
                 {open ? (
                   <div id={domId("project-children", project.id)} role="group">
@@ -2450,24 +2490,29 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                             <span id={domId("project-agent-name", agentKey)} className="min-w-0 flex-1 truncate">
                               {agent.name}
                             </span>
-                            {agentSummary || agentHasQuestion ? (
-                              <StatusMark
-                                id={domId("project-agent-status", agentKey)}
-                                hasQuestion={agentHasQuestion}
-                                status={agentSummary?.activity}
-                                count={agentSummary?.count}
-                                stopLabel={agentSummary && agentSummary.count > 1 ? `Stop ${agentSummary.count} running ${agent.name} chats` : `Stop running ${agent.name} chat`}
-                                stopping={agent.sessions.some((session) => stopping[activityKey(project.path, agent.name, session.name)])}
-                                onStop={() => stopChats(project, agent.name, runningChats(project, agent))}
-                              />
-                            ) : null}
-                            <RowAction
-                              id={domId("project-agent-new-chat", agentKey)}
-                              label={`New ${agent.name} chat`}
-                              onClick={() => startAgentChat(project, agent.name)}
-                            >
-                              <MessageSquarePlus id={domId("project-agent-new-chat-icon", agentKey)} size={12} />
-                            </RowAction>
+                            <RowIcons id={domId("project-agent-icons", agentKey)}>
+                              <span id={domId("project-agent-status-slot", agentKey)} className="grid place-items-center">
+                                {agentSummary || agentHasQuestion ? (
+                                  <StatusMark
+                                    id={domId("project-agent-status", agentKey)}
+                                    hasQuestion={agentHasQuestion}
+                                    status={agentSummary?.activity}
+                                    count={agentSummary?.count}
+                                    stopLabel={agentSummary && agentSummary.count > 1 ? `Stop ${agentSummary.count} running ${agent.name} chats` : `Stop running ${agent.name} chat`}
+                                    stopping={agent.sessions.some((session) => stopping[activityKey(project.path, agent.name, session.name)])}
+                                    onStop={() => stopChats(project, agent.name, runningChats(project, agent))}
+                                  />
+                                ) : null}
+                              </span>
+                              <span id={domId("project-agent-spacer", agentKey)} className="col-span-2" aria-hidden="true" />
+                              <RowAction
+                                id={domId("project-agent-new-chat", agentKey)}
+                                label={`New ${agent.name} chat`}
+                                onClick={() => startAgentChat(project, agent.name)}
+                              >
+                                <MessageSquarePlus id={domId("project-agent-new-chat-icon", agentKey)} size={12} />
+                              </RowAction>
+                            </RowIcons>
                           </div>
                           {agentOpen ? (
                             <div id={domId("project-agent-chats", agentKey)} role="group">
@@ -2537,7 +2582,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
             };
             if (focusedProjectId) {
               const focused = chatProjects.find((project) => project.id === focusedProjectId) ?? null;
-              if (!focused || !projectMatchesQuery(focused, projectNeedle)) {
+              if (!focused || (attentionIds && !attentionIds.has(focused.id)) || !projectMatchesQuery(focused, projectNeedle)) {
                 return (
                   <p id="projects-search-empty" className="px-3 py-2 text-xs text-zinc-600">
                     No matching projects.
@@ -2548,38 +2593,41 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
             }
             const taken = new Set(groups.flatMap((group) => group.projectIds));
             const all = projectRows.find((project) => project.id === ALL_PROJECTS_ID) ?? null;
-            const showAll = Boolean(!focusedGroupId && all && !view.editedProjectsOnly && projectMatchesQuery(all, projectNeedle));
+            const showAll = Boolean(!focusedGroupId && all && !view.editedProjectsOnly &&
+              (!attentionIds || attentionIds.has(all.id)) && projectMatchesQuery(all, projectNeedle));
             const ungrouped = focusedGroupId ? [] : visibleProjects.filter((project) => !taken.has(project.id) && projectMatchesQuery(project, projectNeedle));
             const visibleGroups = groups.flatMap((group) => {
               if (focusedGroupId && group.id !== focusedGroupId) return [];
+              const groupChats = view.hideGroupChats || (attentionIds && !attentionIds.has(group.id))
+                ? null : groupChatProject(group);
               const members = group.projectIds
                 .map(id => visibleById.get(id))
                 .filter((project): project is Project => Boolean(project))
                 .sort(compareProjects);
+              if (attentionIds && !groupChats && members.length === 0) return [];
               if (!projectNeedle) {
                 if (view.editedProjectsOnly && members.length === 0) return [];
-                return [{ group, members }];
+                return [{ group, members, groupChats }];
               }
               const groupHit = group.name.toLowerCase().includes(projectNeedle);
               const shownMembers = groupHit ? members : members.filter((project) => projectMatchesQuery(project, projectNeedle));
               if (!groupHit && shownMembers.length === 0) return [];
-              return [{ group, members: shownMembers }];
+              return [{ group, members: shownMembers, groupChats }];
             });
-            if (projectNeedle && !showAll && ungrouped.length === 0 && visibleGroups.length === 0) {
+            if ((projectNeedle || attentionIds) && !showAll && ungrouped.length === 0 && visibleGroups.length === 0) {
               return (
                 <p id="projects-search-empty" className="px-3 py-2 text-xs text-zinc-600">
-                  No matching projects.
+                  {projectNeedle ? "No matching projects." : "No projects need attention."}
                 </p>
               );
             }
             return (
               <>
                 {showAll && all ? renderProject(all, 0) : null}
-                {visibleGroups.map(({ group, members }) => {
+                {visibleGroups.map(({ group, members, groupChats }) => {
                   const groupKey = `group:${group.id}`;
                   const open = projectNeedle ? true : expanded[groupKey] !== false;
                   const editing = renamingGroup?.id === group.id;
-                  const groupChats = view.hideGroupChats ? null : groupChatProject(group);
                   const children = groupChats ? [groupChats, ...members] : members;
                   const summary = rollupActivity(children.flatMap((child) => {
                     const sessions = displayedChats(child).flatChats.map((row) => ({ agent: row.agentName, session: row.session.name }));
@@ -2625,12 +2673,6 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                         >
                           {members.length}
                         </span>
-                        <StatusMark
-                          id={domId("project-group-status", group.id)}
-                          status={summary?.activity}
-                          count={summary?.count}
-                          hasQuestion={children.some(child => projectHasQuestion(child.path))}
-                        />
                         {editing ? (
                           <input
                             id={domId("project-group-rename-input", group.id)}
@@ -2664,41 +2706,56 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                             {group.name}
                           </span>
                         )}
-                        {editing ? null : (
-                          <RowAction
-                            id={domId("project-group-focus", group.id)}
-                            label="Focus this group"
-                            className={focusedGroupId === group.id ? "bg-sky-500/20 text-sky-300 opacity-100" : "opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"}
-                            onClick={() => {
-                              setFocusedProjectId(null);
-                              setFocusedGroupId(group.id);
-                            }}
-                          >
-                            <Focus id={domId("project-group-focus-icon", group.id)} size={12} />
-                          </RowAction>
-                        )}
-                        {editing ? null : (
-                          <button
-                            id={domId("project-group-files", group.id)}
-                            type="button"
-                            aria-pressed={filesProjectId === group.id}
-                            aria-label={filesProjectId === group.id ? "Hide files" : "Show files"}
-                            title={filesProjectId === group.id ? "Hide files" : "Show files"}
-                            onMouseDown={(event) => event.preventDefault()}
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              useLayout.getState().toggleProjectsExplorer(group.id);
-                            }}
-                            className={cn(
-                              "relative z-10 flex size-4 shrink-0 items-center justify-center rounded transition-opacity",
-                              filesProjectId === group.id
-                                ? "bg-sky-500/20 text-sky-300 opacity-100"
-                                : "text-zinc-500 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-zinc-800 hover:text-zinc-200",
-                            )}
-                          >
-                            <Files id={domId("project-group-files-icon", group.id)} size={13} />
-                          </button>
-                        )}
+                        <RowIcons id={domId("project-group-icons", group.id)}>
+                          <span id={domId("project-group-status-slot", group.id)} className="grid place-items-center">
+                            <StatusMark
+                              id={domId("project-group-status", group.id)}
+                              status={summary?.activity}
+                              count={summary?.count}
+                              hasQuestion={children.some(child => projectHasQuestion(child.path))}
+                            />
+                          </span>
+                          <span id={domId("project-group-badge-slot", group.id)} className="grid place-items-center">
+                            {group.projectIds.some(id => dirtyProjectIds.has(id)) ? (
+                              <GitBranch id={domId("project-group-git-dirty", group.id)} size={12} className="shrink-0 text-red-400" aria-label="At least one project has uncommitted Git changes" />
+                            ) : null}
+                          </span>
+                          {editing ? null : (
+                            <RowAction
+                              id={domId("project-group-focus", group.id)}
+                              label="Focus this group"
+                              className={focusedGroupId === group.id ? "bg-sky-500/20 text-sky-300 opacity-100" : "opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"}
+                              onClick={() => {
+                                setFocusedProjectId(null);
+                                setFocusedGroupId(group.id);
+                              }}
+                            >
+                              <Focus id={domId("project-group-focus-icon", group.id)} size={12} />
+                            </RowAction>
+                          )}
+                          {editing ? null : (
+                            <button
+                              id={domId("project-group-files", group.id)}
+                              type="button"
+                              aria-pressed={filesProjectId === group.id}
+                              aria-label={filesProjectId === group.id ? "Hide files" : "Show files"}
+                              title={filesProjectId === group.id ? "Hide files" : "Show files"}
+                              onMouseDown={(event) => event.preventDefault()}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                useLayout.getState().toggleProjectsExplorer(group.id);
+                              }}
+                              className={cn(
+                                "relative z-10 flex size-4 shrink-0 items-center justify-center rounded transition-opacity",
+                                filesProjectId === group.id
+                                  ? "bg-sky-500/20 text-sky-300 opacity-100"
+                                  : "text-zinc-500 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-zinc-800 hover:text-zinc-200",
+                              )}
+                            >
+                              <Files id={domId("project-group-files-icon", group.id)} size={13} />
+                            </button>
+                          )}
+                        </RowIcons>
                       </div>
                       {open ? (
                         <div
@@ -2781,6 +2838,14 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
     </div>
   );
 });
+
+function RowIcons({ id, children }: { id: string; children: ReactNode }) {
+  return (
+    <div id={id} className="grid shrink-0 grid-cols-[repeat(4,1rem)] place-items-center gap-1">
+      {children}
+    </div>
+  );
+}
 
 type StatusMarkProps = {
   id: string;

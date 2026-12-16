@@ -1761,7 +1761,12 @@ fn prepare_workbench_json(value: &mut JsonValue) {
         } else {
             editor.remove("completionProjects");
         }
-        for key in ["completionModel", "completionAlwaysIgnore"] {
+        for key in [
+            "completionModel",
+            "completionAlwaysIgnore",
+            "wrapGlobs",
+            "noWrapGlobs",
+        ] {
             if !editor.get(key).is_some_and(JsonValue::is_string) {
                 editor.remove(key);
             }

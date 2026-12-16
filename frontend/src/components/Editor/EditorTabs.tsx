@@ -7,6 +7,8 @@ import { runEditorFile } from "../../lib/run-file";
 import { cn } from "../../lib/cn";
 import { filePath, sameProject } from "../../lib/paths";
 import { activityKey, chatStatus } from "../../lib/agent-activity";
+import { agentSessions } from "../../lib/agent-client";
+import { chatLabel } from "../../lib/agent-summary";
 import { useQuestionChats } from "../../lib/agent/use-question-chats";
 import { AgentQuestionIcon } from "../Agent/AgentQuestionIcon";
 import { sessionKey, useAgents } from "../../lib/stores/agents";
@@ -118,7 +120,41 @@ function addChat(group: Group) {
   requestAnimationFrame(() => show(0));
 }
 
+function useChatLabels(project: string, tabs: Record<string, Tab>) {
+  const activeAgent = useAgents(state => state.project && sameProject(state.project, project) ? state.active.agent : null);
+  const sessions = useAgents(state => state.sessions);
+  const stamp = useAgents(state => state.summaryStamp);
+  // The store only lists the selected agent. Load other open agents once per group.
+  const others = new Set<string>();
+  for (const tab of Object.values(tabs)) {
+    if (tab.kind === "agent" && tab.agent !== activeAgent) others.add(tab.agent);
+  }
+  const agentsKey = JSON.stringify([...others].sort());
+  const [background, setBackground] = useState<{ project: string; labels: Map<string, string> }>();
+  useEffect(() => {
+    if (!activeAgent || agentsKey === "[]") return;
+    let cancelled = false;
+    const agents: string[] = JSON.parse(agentsKey);
+    const labels = new Map<string, string>();
+    void Promise.all(agents.map(async agent => {
+      const listed = await agentSessions(project, agent).catch(() => []);
+      for (const session of listed) labels.set(sessionKey(agent, session.name), chatLabel(session));
+    })).then(() => {
+      if (!cancelled) setBackground({ project, labels });
+    });
+    return () => { cancelled = true; };
+  }, [project, activeAgent, agentsKey, stamp]);
+
+  const live = useMemo(() => new Map(sessions.map(session => [session.name, chatLabel(session)])), [sessions]);
+  return (tab: Extract<Tab, { kind: "agent" }>) => {
+    const label = tab.agent === activeAgent ? live.get(tab.session)
+      : background?.project === project ? background.labels.get(sessionKey(tab.agent, tab.session)) : undefined;
+    return label ?? chatLabel({ name: tab.session });
+  };
+}
+
 type TabItemProps = {
+  title: string;
   hasQuestion: boolean;
   tab: Tab;
   groupId: string;
@@ -132,6 +168,7 @@ type TabItemProps = {
 };
 
 const EditorTabItem = memo(function EditorTabItem({
+  title,
   hasQuestion,
   tab,
   groupId,
@@ -149,7 +186,6 @@ const EditorTabItem = memo(function EditorTabItem({
   const dirty = mark === "dirty";
   const preview = (tab.kind === "file" || tab.kind === "diff") && tab.preview;
   const pinned = Boolean(tab.pinned);
-  const title = tabTitle(tab);
   const byAgent = useAgents((state) => (tab.kind === "file" ? Boolean(state.changed[tab.path]) : false));
   const agentProject = useAgents((state) => (tab.kind === "agent" ? state.project : null));
   const agentRecord = useAgents((state) =>
@@ -283,6 +319,7 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
     };
   }, [group.tabs]);
   const tabs = useEditor(useShallow(pickTabs));
+  const chatTitle = useChatLabels(project, tabs);
   const groupCount = useEditor((state) => state.groups.length);
   const unpinned = (ids: string[]) => ids.filter((id) => !tabs[id]?.pinned);
   const [menu, setMenu] = useState<{ tabId: string; x: number; y: number } | null>(null);
@@ -391,6 +428,7 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
           return (
             <EditorTabItem
               key={tabId}
+              title={tab.kind === "agent" ? chatTitle(tab) : tabTitle(tab)}
               hasQuestion={tab.kind === "agent" && questions.includes(activityKey(project, tab.agent, tab.session))}
               tab={tab}
               groupId={group.id}

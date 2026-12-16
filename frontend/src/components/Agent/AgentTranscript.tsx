@@ -560,6 +560,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
   const runningLabel = useMemo(() => {
     if (!session.running) return "";
     if (session.running.cancelling) return "Cancelling…";
+    if (session.running.awaitingSummary) return "Waiting for run summary…";
     for (let i = items.length - 1; i >= 0; i -= 1) {
       const item = items[i];
       if (item.turnId !== session.running.turnId) break;
@@ -600,6 +601,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
     <div className="relative flex min-h-0 flex-1 flex-col">
       <div
         id={sid("agent-transcript")}
+        data-visible-agent-turn={visible ? runningTurn : undefined}
         ref={scrollRef}
         onScroll={(event) => {
           const target = event.currentTarget;

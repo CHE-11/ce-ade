@@ -6,7 +6,7 @@ import type { SwarmOptions, AdvertisedModel } from "../../../../types/git";
 import { configure, preferences, usePreferences } from "../../lib/stores/swarm";
 
 const field = "rounded border border-zinc-700 bg-zinc-900 px-1 py-0.5 text-zinc-200 max-w-40";
-export function SwarmControls({ id, agent, scope, active, models }: { id:string; scope:string; agent:string; active:boolean; models:AdvertisedModel[] | null }) {
+export function SwarmControls({ id, agent, scope, active, multiProject, models }: { id:string; scope:string; agent:string; active:boolean; multiProject:boolean; models:AdvertisedModel[] | null }) {
   const config = usePreferences(s=>s[scope]) ?? preferences(scope);
   const available = models?.map(m=>m.id) ?? [];
   const change=(patch:Partial<SwarmOptions>)=>configure(scope,patch);
@@ -14,7 +14,7 @@ export function SwarmControls({ id, agent, scope, active, models }: { id:string;
   useEffect(()=>{
     if(JSON.stringify(config.models)!==ids) configure(scope,{ models:JSON.parse(ids) });
   },[ids,scope,config.models]);
-  const allowed = useSettings(s => allowsSwarmDrafts(s.agents));
+  const allowed = useSettings(s => allowsSwarmDrafts(s.agents)) && !multiProject;
   if(!active) return null;
   return <details id={id} className="mx-2 mb-1 rounded-md border border-violet-400/20 bg-violet-500/5 text-[11px] text-zinc-400">
     <summary id={id+"-summary"} className="cursor-pointer px-2 py-1 text-violet-200">
@@ -45,7 +45,9 @@ export function SwarmControls({ id, agent, scope, active, models }: { id:string;
         Parallel coding
       </label>
       <p id={id+"-hint"} className="w-full">
-        {allowed && config.coding
+        {multiProject
+          ? "Specialists can read across member projects. The lead handles edits. Open a single project for parallel coding."
+          : allowed && config.coding
           ? "Each worker drafts up to three files in memory. Review each before applying. Eligible chats save draft edits locally for restart recovery."
           : allowed ? "Specialists research. The lead edits and verifies." : "Parallel coding requires project edit access with no additional approval rules."}
         {" "}Thinking depends on provider support. Token targets stop work on provider usage updates and can be exceeded.

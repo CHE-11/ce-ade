@@ -21,6 +21,7 @@ export type ProjectsTreeView = {
   showAllProjects: boolean;
   hideGroupChats: boolean;
   editedProjectsOnly: boolean;
+  needsAttentionOnly: boolean;
 };
 
 const DEFAULT_PROJECTS_TREE_VIEW: ProjectsTreeView = {
@@ -35,6 +36,7 @@ const DEFAULT_PROJECTS_TREE_VIEW: ProjectsTreeView = {
   showAllProjects: true,
   hideGroupChats: false,
   editedProjectsOnly: false,
+  needsAttentionOnly: false,
 };
 
 /** Older saves and unknown values fall back to the current tree. */
@@ -52,6 +54,7 @@ export function readProjectsTreeView(): ProjectsTreeView {
     showAllProjects: saved.showAllProjects !== false,
     hideGroupChats: saved.hideGroupChats === true,
     editedProjectsOnly: saved.editedProjectsOnly === true,
+    needsAttentionOnly: saved.needsAttentionOnly === true,
   };
 }
 

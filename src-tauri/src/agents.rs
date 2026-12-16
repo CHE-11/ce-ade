@@ -1696,21 +1696,25 @@ fn mcp_args(app: &AppHandle, project: &str, agent: &str, session: &str) -> Resul
     }
     // Concurrent launches for different agents can have different plugin permissions.
     let path = crate::project_ade::mcp_state_path(&format!("{project}\0{agent}\0{session_key}"));
+    write_mcp_config(&path, &servers)
+}
+
+fn write_mcp_config(path: &Path, servers: &[McpServer]) -> Result<Vec<String>, String> {
     if servers.is_empty() {
         if path.is_file() {
-            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_file(path);
         }
         return Ok(Vec::new());
     }
     let text =
-        serde_json::to_string_pretty(&mcp_document(&servers)).map_err(|error| error.to_string())?;
+        serde_json::to_string_pretty(&mcp_document(servers)).map_err(|error| error.to_string())?;
     let next = format!("{text}\n");
-    if std::fs::read_to_string(&path).ok().as_deref() != Some(next.as_str()) {
+    if std::fs::read_to_string(path).ok().as_deref() != Some(next.as_str()) {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|error| format!("Could not create {}: {error}", parent.display()))?;
         }
-        crate::fs_edit::atomic_write(&path, next.as_bytes())?;
+        crate::fs_edit::atomic_write(path, next.as_bytes())?;
     }
     Ok(vec!["--mcp-config".to_string(), path.display().to_string()])
 }
@@ -2625,7 +2629,7 @@ fn wrap_security_scope(mode: &str, project: &str, prompt: &str) -> String {
     } else {
         let scope = roots
             .iter()
-            .map(|root| root.display().to_string())
+            .map(|root| crate::all_projects::prompt_path(root))
             .collect::<Vec<_>>()
             .join(", ");
         match mode {
@@ -2807,10 +2811,20 @@ fn control(
     session: &str,
     tail: &[&str],
 ) -> Result<Value, String> {
+    control_with_mcp(project, agent, session, tail, || mcp_args(app, project, agent, session))
+}
+
+fn control_with_mcp(
+    project: &str,
+    agent: &str,
+    session: &str,
+    tail: &[&str],
+    mcp: impl FnOnce() -> Result<Vec<String>, String>,
+) -> Result<Value, String> {
     validate_token(agent, "agent")?;
     validate_token(session, "session name")?;
     let mut args = base_args(project, true);
-    args.extend(mcp_args(app, project, agent, session)?);
+    args.extend(mcp()?);
     args.push(agent.to_string());
     args.extend(tail.iter().map(|part| part.to_string()));
     args.push("-s".into());
@@ -4119,7 +4133,7 @@ fn thinking_args(request: &PromptRequest, mcp: &[String], option: &str) -> Optio
     Some(args)
 }
 
-fn apply_thinking(app: &AppHandle, request: &PromptRequest) -> Result<(), String> {
+fn apply_thinking(request: &PromptRequest, mcp: impl FnOnce() -> Result<Vec<String>, String>) -> Result<(), String> {
     let Some(level) = request
         .thinking
         .as_deref()
@@ -4138,7 +4152,7 @@ fn apply_thinking(app: &AppHandle, request: &PromptRequest) -> Result<(), String
             option = advertised.id.clone();
         }
     }
-    let Some(args) = thinking_args(request, &mcp_args(app, &request.project, &request.agent, &request.session)?, &option) else {
+    let Some(args) = thinking_args(request, &mcp()?, &option) else {
         return Ok(());
     };
     let output = run(&request.project, &args)?;
@@ -4163,7 +4177,19 @@ fn run_turn(
     record_id: Option<&str>,
     quiet: bool,
 ) -> Result<(Attempt, String), String> {
-    apply_thinking(app, request)?;
+    run_turn_with_mcp(app, request, record_id, quiet, || {
+        mcp_args(app, &request.project, &request.agent, &request.session)
+    })
+}
+
+fn run_turn_with_mcp(
+    app: &AppHandle,
+    request: &PromptRequest,
+    record_id: Option<&str>,
+    quiet: bool,
+    mcp: impl Fn() -> Result<Vec<String>, String>,
+) -> Result<(Attempt, String), String> {
+    apply_thinking(request, &mcp)?;
     let runner = acpx()?;
     let (permission, policy_file) = if quiet && request.permission_mode == "read-project-ask"
         && request.policy_override.is_none() && request.always_ask.is_empty()
@@ -4176,8 +4202,7 @@ fn run_turn(
     if !quiet {
         prepare_dev_servers(app, &request.project);
     }
-    let mcp = if quiet && request.turn_id.starts_with("swarm-") { Vec::new() } else { mcp_args(app, &request.project, &request.agent, &request.session)? };
-    let args = prompt_args(request, record_id, &permission, &mcp);
+    let args = prompt_args(request, record_id, &permission, &mcp()?);
     let mut argv = vec![runner.program.display().to_string()];
     argv.extend(runner.prefix.iter().cloned());
     argv.extend(args.iter().cloned());

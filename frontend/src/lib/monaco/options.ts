@@ -1,6 +1,7 @@
 import type { editor } from "monaco-editor";
 import type { EditorSettings } from "../../../../types/git";
 import { readZoom, scaleByZoom } from "../zoom";
+import { wrapsFile } from "../word-wrap";
 
 /** The bundled variable font comes first, so the editor looks the same on every computer. */
 export const BUNDLED_EDITOR_FONT = "JetBrains Mono Variable";
@@ -8,7 +9,7 @@ export const DEFAULT_EDITOR_FONT = `'${BUNDLED_EDITOR_FONT}', 'Cascadia Code', '
 /** Monaco reads a line height under 8 as a multiple of the font size. */
 const DEFAULT_LINE_HEIGHT = 1.6;
 
-export function editorOptions(settings: EditorSettings, zoom = readZoom()): editor.IEditorOptions & editor.IGlobalEditorOptions {
+export function editorOptions(settings: EditorSettings, zoom = readZoom(), path?: string): editor.IEditorOptions & editor.IGlobalEditorOptions {
   const custom = settings.fontFamily.trim();
   const fontSize = scaleByZoom(settings.fontSize, zoom);
   const suggestBase = Math.max(10, Math.min(12, Math.round(settings.fontSize * 0.85)));
@@ -41,7 +42,7 @@ export function editorOptions(settings: EditorSettings, zoom = readZoom()): edit
     tabSize: settings.tabSize,
     insertSpaces: settings.insertSpaces,
     detectIndentation: true,
-    wordWrap: settings.wordWrap ? "on" : "off",
+    wordWrap: (path ? wrapsFile(settings, path) : settings.wordWrap) ? "on" : "off",
     wrappingStrategy: "advanced",
     minimap: { enabled: settings.minimap, renderCharacters: false, scale: 1, showSlider: "mouseover" },
     lineNumbers: settings.lineNumbers,

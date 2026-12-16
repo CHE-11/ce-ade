@@ -1,9 +1,10 @@
-import { Check, Copy, ExternalLink, Plus, RefreshCw, Search, Store, TextCursorInput, ToggleLeft, ToggleRight, Trash2, X } from "lucide-react";
+import { Check, ChevronRight, Copy, ExternalLink, Folder, Minus, Plus, RefreshCw, Search, Store, TextCursorInput, ToggleLeft, ToggleRight, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "../../ContextMenu";
 import { SkillMarketDialog } from "./SkillMarketDialog";
 import { ActionConfirmDialog } from "../../Dialogs/ActionConfirmDialog";
 import { cn } from "../../../lib/cn";
+import { skillGroupChecked, skillTree, type SkillNode } from "../../../lib/skill-tree";
 import { revealInExplorer } from "../../../lib/git-client";
 import { disposeDocument, renameDocument } from "../../../lib/monaco/documents";
 import { openSavedProject } from "../../../lib/open-project";
@@ -165,14 +166,15 @@ export function SkillsPanel({ project, instance }: { project: string | null; ins
         return;
       }
       const { scope, target } = current;
-      if (value === target) return;
+      const renamed = target.slice(0, target.lastIndexOf("/") + 1) + value;
+      if (renamed === target) return;
       const problem = nameError(value);
       if (problem) throw new Error(problem);
       const from = skillFileTarget(roots, project, scope, target);
-      const to = skillFileTarget(roots, project, scope, value);
+      const to = skillFileTarget(roots, project, scope, renamed);
       await renameProjectPath(from.base, from.path, to.path);
-      retargetTabs(scope, target, value);
-      useSkills.getState().carryDisabled(skillKey(project, scope, target), skillKey(project, scope, value));
+      retargetTabs(scope, target, renamed);
+      useSkills.getState().carryDisabled(skillKey(project, scope, target), skillKey(project, scope, renamed));
       await refresh();
     });
   };
@@ -250,7 +252,7 @@ export function SkillsPanel({ project, instance }: { project: string | null; ins
     );
   };
 
-  const startRename = (skill: Skill) => setDraft({ mode: "rename", scope: skill.scope, target: skill.folder, value: skill.folder });
+  const startRename = (skill: Skill) => setDraft({ mode: "rename", scope: skill.scope, target: skill.folder, value: skill.folder.slice(skill.folder.lastIndexOf("/") + 1) });
 
   const nameInput = (id: string) => draft && (
     <RenameInput
@@ -265,11 +267,11 @@ export function SkillsPanel({ project, instance }: { project: string | null; ins
   const searchTerm = searchQuery.trim().toLowerCase();
   const renderSection = (scope: SkillScope) => {
     const list = skills.filter((skill) => skill.scope === scope);
-    const matchingSkills = list.filter((skill) => {
+    const matchingSkills = new Set(list.filter((skill) => {
       if (userCreatedOnly && !skill.userCreated) return false;
       const name = skill.name.trim() || skill.folder;
-      return name.toLowerCase().includes(searchTerm) || skill.description.toLowerCase().includes(searchTerm);
-    });
+      return name.toLowerCase().includes(searchTerm) || skill.folder.toLowerCase().includes(searchTerm) || skill.description.toLowerCase().includes(searchTerm);
+    }));
     const root = scope === "always" ? roots?.always : roots?.project;
     const folderMissing = !root || (scope === "project" && list.length === 0);
     const revealTitle = !root ? "Skills are still loading." : folderMissing ? "The folder is created with the first skill." : root;
@@ -281,6 +283,7 @@ export function SkillsPanel({ project, instance }: { project: string | null; ins
         className="pb-2"
       >
         <div id={sid(`skills-${scope}-header`)} className={cn("flex h-6 items-center gap-1 px-3", menu?.kind === "section" && menu.scope === scope && "bg-zinc-800/70")}>
+          {scope === "always" && <SkillGroupToggle id={sid("skills-always-toggle")} label={SCOPE_TITLE[scope]} skills={list} />}
           <span id={sid(`skills-${scope}-title`)} className="min-w-0 flex-1 truncate text-[10px] font-semibold tracking-wide text-zinc-500 uppercase" title={root ?? undefined}>
             {SCOPE_TITLE[scope]}
           </span>
@@ -327,13 +330,36 @@ export function SkillsPanel({ project, instance }: { project: string | null; ins
             {nameInput(`skills-new-skill-${scope}`)}
           </div>
         ) : null}
-        {matchingSkills.length === 0 && !creating ? (
+        {matchingSkills.size === 0 && !creating ? (
           <p id={sid(`skills-${scope}-empty`)} className="px-3 py-1 text-xs text-zinc-600">
             {searchTerm || userCreatedOnly ? "No matching skills." : scope === "project" ? "No skills in .ce-ade/skills yet. Use the store button to add one." : "No skills in the settings folder yet. Use the store button to add one."}
           </p>
         ) : null}
-        {matchingSkills.map((skill) => {
-          const key = `${scope}-${skill.folder}`;
+        {skillTree(list).map(function renderNode(node: SkillNode): ReactNode {
+          if (node.kind === "folder") {
+            if (!node.skills.some((skill) => matchingSkills.has(skill))) return null;
+            const id = `skills-group-${scope}-${encodeURIComponent(node.path)}`;
+            return (
+              <details id={sid(id)} key={`${root}/${node.path}`} open={Boolean(searchTerm || userCreatedOnly)} className="[&[open]>summary>svg:first-child]:rotate-90">
+                <summary
+                  id={sid(`${id}-summary`)}
+                  className="flex cursor-pointer list-none items-center gap-1.5 py-1 pl-3 pr-2 text-[13px] text-zinc-300 hover:bg-zinc-900/70 focus-visible:outline-sky-500"
+                  title={node.path}
+                >
+                  <ChevronRight id={sid(`${id}-arrow`)} size={13} className="shrink-0 text-zinc-500" />
+                  <SkillGroupToggle id={sid(`${id}-toggle`)} label={node.path} skills={node.skills} />
+                  <Folder id={sid(`${id}-icon`)} size={14} className="shrink-0 text-zinc-400" />
+                  <span id={sid(`${id}-name`)} className="truncate">{node.name}</span>
+                </summary>
+                <div id={sid(`${id}-children`)} className="ml-4 border-l border-zinc-800">
+                  {node.children.map(renderNode)}
+                </div>
+              </details>
+            );
+          }
+          const { skill } = node;
+          if (!matchingSkills.has(skill)) return null;
+          const key = `${scope}-${encodeURIComponent(skill.folder)}`;
           const label = skill.name.trim() || skill.folder;
           const renaming = draft?.mode === "rename" && draft.scope === scope && draft.target === skill.folder;
           const active = menu?.kind === "skill" && menu.id === skill.id;
@@ -426,7 +452,7 @@ export function SkillsPanel({ project, instance }: { project: string | null; ins
           autoComplete="off"
           spellCheck={false}
           placeholder="Search skills"
-          aria-label="Search skills by name or description"
+          aria-label="Search skills by name, folder or description"
           onChange={(event) => setSearchQuery(event.target.value)}
           className="h-6 min-w-0 flex-1 bg-transparent text-xs text-zinc-200 outline-none select-text placeholder:text-zinc-600"
         />
@@ -500,6 +526,35 @@ export function SkillsPanel({ project, instance }: { project: string | null; ins
         onConfirm={() => void confirmDelete()}
       />
     </div>
+  );
+}
+
+function SkillGroupToggle({ id, label, skills }: { id: string; label: string; skills: Skill[] }) {
+  const checked = skillGroupChecked(skills);
+  const action = `${checked ? "Disable" : "Enable"} all skills in ${label}`;
+  const Icon = checked === "mixed" ? Minus : Check;
+  return (
+    <button
+      id={id}
+      type="button"
+      role="checkbox"
+      aria-checked={checked}
+      aria-label={action}
+      title={`${action} (including hidden skills)`}
+      disabled={!skills.length}
+      onClick={(event) => {
+        // The checkbox must not expand or collapse its parent summary.
+        event.preventDefault();
+        event.stopPropagation();
+        useSkills.getState().setEnabled(skills, !checked);
+      }}
+      className={cn(
+        "flex size-3.5 shrink-0 cursor-pointer items-center justify-center rounded border focus-visible:outline-sky-500 disabled:cursor-default disabled:opacity-40",
+        checked ? "border-sky-500 bg-sky-600 text-white" : "border-zinc-600 text-transparent hover:border-zinc-400",
+      )}
+    >
+      <Icon id={`${id}-icon`} size={10} strokeWidth={3} />
+    </button>
   );
 }
 
