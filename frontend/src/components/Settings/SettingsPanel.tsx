@@ -287,6 +287,8 @@ export function SettingsPanel({
 
   const [editorBaseline, setEditorBaseline] = useState(() => JSON.stringify(useSettings.getState().editor));
   const [editorDraft, setEditorDraft] = useState<EditorData>(() => ({ ...useSettings.getState().editor }));
+  const completionProjects = useSettings(state => state.editor.completionProjects);
+  const completionModel = useSettings(state => state.editor.completionModel);
   const [editorError, setEditorError] = useState<string | null>(null);
   const [codeRunnerBaseline, setCodeRunnerBaseline] = useState(() => JSON.stringify(normalizeCodeRunner(useSettings.getState().codeRunner)));
   const [codeRunnerDraft, setCodeRunnerDraft] = useState<CodeRunnerData>(() => normalizeCodeRunner(useSettings.getState().codeRunner));
@@ -360,6 +362,22 @@ export function SettingsPanel({
   });
 
   editorDraftRef.current = editorDraft;
+  // Keep status-bar toggles in the open settings draft without replacing other pending edits.
+  useEffect(() => {
+    const baseline = JSON.parse(editorBaselineRef.current) as EditorData;
+    const saved = JSON.stringify(completionProjects);
+    if (JSON.stringify(baseline.completionProjects) === saved || editorDraftRef.current.completionProjects === completionProjects) return;
+    editorBaselineRef.current = JSON.stringify({ ...baseline, completionProjects });
+    setEditorBaseline(editorBaselineRef.current);
+    setEditorDraft(current => ({ ...current, completionProjects }));
+  }, [completionProjects]);
+  useEffect(() => {
+    const baseline = JSON.parse(editorBaselineRef.current) as EditorData;
+    if (baseline.completionModel === completionModel || editorDraftRef.current.completionModel === completionModel) return;
+    editorBaselineRef.current = JSON.stringify({ ...baseline, completionModel });
+    setEditorBaseline(editorBaselineRef.current);
+    setEditorDraft(current => ({ ...current, completionModel }));
+  }, [completionModel]);
   agentDraftRef.current = agentDraft;
   useEffect(() => {
     const next = Array.isArray(savedPermissionAllow) ? savedPermissionAllow : [];
@@ -1185,6 +1203,9 @@ export function SettingsPanel({
       lineHeight: clamp(source.lineHeight, 0, 80, 0),
       tabSize: clamp(source.tabSize, 1, 16, DEFAULT_EDITOR_SETTINGS.tabSize),
       autoSaveDelay: clamp(source.autoSaveDelay, 200, 60000, DEFAULT_EDITOR_SETTINGS.autoSaveDelay),
+      completionDelay: clamp(source.completionDelay, 100, 3000, DEFAULT_EDITOR_SETTINGS.completionDelay),
+      completionTokens: clamp(source.completionTokens, 16, 1024, DEFAULT_EDITOR_SETTINGS.completionTokens),
+      completionModel: source.completionModel.trim(),
     };
     try {
       await useSettings.getState().saveEditor(next);

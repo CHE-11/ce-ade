@@ -189,7 +189,22 @@ For each message, ce-ade puts the parts in this order:
 
 Paths listed in `.ce-ade/.agent_ignore` or the older `.ce-ade/.agentignore` are hidden from the agent whatever the rules or skills say. `.agent_ignore` is a hard-deny list: it accepts gitignore-style patterns, but `!` exceptions are not applied.
 
-Each project can also have `.ce-ade/.index_ignore`. Its gitignore-style patterns are applied after the application-wide `index.ignore`, so `!` rules can include paths that the application-wide rules exclude. Ordinary `.gitignore` rules still apply. `.ce-ade/.suggestion_ignore` is reserved for future inline suggestion filtering and has no effect yet.
+Each project can also have `.ce-ade/.index_ignore`. Its gitignore-style patterns are applied after the application-wide `index.ignore`, so `!` rules can include paths that the application-wide rules exclude. Ordinary `.gitignore` rules still apply.
+
+### Inline AI suggestions
+
+Save gitignore-style patterns in `.ce-ade/.suggestion_ignore` to skip automatic and manual completions. Paths are relative to the project root. Use one pattern per line, `#` for comments and `!` for exceptions.
+
+```gitignore
+*.test.ts
+/fixtures/
+**/generated-code/**
+!src/example.test.ts
+```
+
+In enabled projects, suggestions apply to all editable text files, including unknown extensions and files without extensions. Use **Settings → Editor → Inline AI completion → Always ignore** to exclude files across all projects. Enter one gitignore-style pattern per line, such as `.env*` or `**/generated/**`. Project exceptions cannot override these exclusions.
+
+If the rules cannot be read or parsed, suggestions pause until you fix them. Open **Completion log** in the bottom panel to see why a suggestion was skipped.
 
 ## Troubleshooting
 

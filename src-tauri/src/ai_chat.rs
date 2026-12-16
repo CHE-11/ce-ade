@@ -9,7 +9,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
-use futures::StreamExt;
+use futures::{StreamExt, channel::oneshot, future::{select, Either}};
 use notify_debouncer_full::notify::{RecommendedWatcher, RecursiveMode};
 use notify_debouncer_full::{DebounceEventResult, Debouncer, RecommendedCache, new_debouncer};
 use serde::{Deserialize, Serialize};
@@ -37,7 +37,8 @@ static CREDENTIAL_LOCK: Mutex<()> = Mutex::new(());
 static ID_SEQ: AtomicU64 = AtomicU64::new(1);
 static TURNS: OnceLock<Mutex<HashMap<String, Turn>>> = OnceLock::new();
 static WATCHER: OnceLock<Mutex<Option<ChatWatcher>>> = OnceLock::new();
-static FETCHES: OnceLock<Mutex<HashMap<String, std::sync::Arc<AtomicBool>>>> = OnceLock::new();
+type Fetches = Mutex<HashMap<String, oneshot::Sender<()>>>;
+static FETCHES: OnceLock<Fetches> = OnceLock::new();
 const MAX_GATEWAY_BODY: usize = 48 * 1024 * 1024;
 
 type ChatWatcher = Debouncer<RecommendedWatcher, RecommendedCache>;
@@ -358,7 +359,7 @@ struct GatewayChunk {
     message: Option<String>,
 }
 
-fn fetches() -> &'static Mutex<HashMap<String, std::sync::Arc<AtomicBool>>> {
+fn fetches() -> &'static Fetches {
     FETCHES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -390,8 +391,8 @@ fn emit_chunk(app: &AppHandle, id: &str, kind: &str, data: Option<String>, messa
 }
 
 pub fn gateway_abort(id: &str) {
-    if let Some(flag) = fetches().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(id) {
-        flag.store(true, Ordering::SeqCst);
+    if let Some(cancel) = fetches().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(id) {
+        let _ = cancel.send(());
     }
 }
 
@@ -410,12 +411,6 @@ pub async fn gateway_start(app: AppHandle, request: GatewayFetchRequest) -> Resu
     if request.body.as_ref().is_some_and(|body| body.len() > MAX_GATEWAY_BODY) {
         return Err("The gateway request is too large.".into());
     }
-
-    let cancel = std::sync::Arc::new(AtomicBool::new(false));
-    fetches()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert(request.id.clone(), cancel.clone());
 
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(15))
@@ -438,9 +433,13 @@ pub async fn gateway_start(app: AppHandle, request: GatewayFetchRequest) -> Resu
         builder = builder.body(request.body.unwrap_or_default());
     }
 
-    let response = match builder.send().await {
-        Ok(response) => response,
-        Err(error) => {
+    // Interrupt both the wait for headers and a stalled stream between chunks.
+    let (stop, cancel) = oneshot::channel();
+    fetches().lock().unwrap_or_else(|p| p.into_inner()).insert(request.id.clone(), stop);
+    let (response, mut cancel) = match select(cancel, Box::pin(builder.send())).await {
+        Either::Left(_) => return Err("The reply was cancelled.".into()),
+        Either::Right((Ok(response), cancel)) => (response, cancel),
+        Either::Right((Err(error), _)) => {
             fetches().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&request.id);
             return Err(format!("Could not reach the Vercel AI Gateway: {error}"));
         }
@@ -461,12 +460,15 @@ pub async fn gateway_start(app: AppHandle, request: GatewayFetchRequest) -> Resu
     let id = request.id.clone();
     tauri::async_runtime::spawn(async move {
         let mut stream = response.bytes_stream();
-        while let Some(next) = stream.next().await {
-            if cancel.load(Ordering::SeqCst) {
-                emit_chunk(&app, &id, "error", None, Some("The reply was cancelled.".into()));
-                fetches().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&id);
-                return;
-            }
+        loop {
+            let next = match select(&mut cancel, stream.next()).await {
+                Either::Left(_) => {
+                    emit_chunk(&app, &id, "error", None, Some("The reply was cancelled.".into()));
+                    return;
+                }
+                Either::Right((Some(next), _)) => next,
+                Either::Right((None, _)) => break,
+            };
             match next {
                 Ok(bytes) => {
                     if !bytes.is_empty() {

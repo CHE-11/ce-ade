@@ -1,4 +1,4 @@
-import { buildValidationFixPrompt, shouldTriggerAutoFix } from "./validation-policy";
+import { buildValidationFixPrompt, shouldTriggerAutoFix, type SessionVerification } from "./validation-policy";
 import { useWorkspace } from "../stores/workspace";
 import type { TranscriptItem } from "../stores/agents";
 import type { WorkModeId } from "../agent-work-modes";
@@ -37,35 +37,40 @@ export async function runPostTurnValidation(params: {
   attempt: number;
   editedFiles: string[];
   canAutoFix: () => boolean;
-  sendFix: (prompt: string, nextAttempt: number) => void;
+  sendFix: (prompt: string, nextAttempt: number, verification: SessionVerification) => void;
+  onReport?: (verification: SessionVerification | null, reason?: string) => void;
 }): Promise<void> {
   if (params.workMode === "ask" || params.workMode === "plan") return;
   if (params.editedFiles.length === 0) return;
 
   const workspace = useWorkspace.getState();
   const profile = await workspace.discover(params.project);
-  if (!profile) return;
+  if (!profile) return params.onReport?.(null, "Workspace checks unavailable.");
 
   const prefs = workspace.getPrefs(params.project);
-  if (!prefs.autoValidate && !profile.hooks.configured) return;
+  if (!prefs.autoValidate && !profile.hooks.configured) return params.onReport?.(null, "Automatic checks disabled.");
 
   const verification = await workspace.runChecks(params.project, params.sessionKey, {
     editedFiles: params.editedFiles,
     turnId: params.turnId,
     attempt: params.attempt,
   });
-  if (!verification) return;
+  if (!verification) return params.onReport?.(null, "No validation checks selected.");
+  params.onReport?.(verification);
+  const current = useWorkspace.getState();
+  if (current.verifications[params.sessionKey]?.runId !== verification.runId) return;
+  const latest = current.getPrefs(params.project);
 
   if (
     shouldTriggerAutoFix({
       status: verification.status,
-      autoFix: prefs.autoFix,
+      autoFix: prefs.autoFix && latest.autoFix,
       attempt: params.attempt,
-      maxRetries: prefs.maxRetries,
+      maxRetries: Math.min(prefs.maxRetries, latest.maxRetries),
       hasQueuedUserTurns: !params.canAutoFix(),
       userCancelled: false,
     })
   ) {
-    params.sendFix(buildValidationFixPrompt(verification), params.attempt + 1);
+    params.sendFix(buildValidationFixPrompt(verification), params.attempt + 1, verification);
   }
 }

@@ -36,7 +36,7 @@ class Chunks {
   }
 }
 
-const listeners = new Map<number, Listener>();
+const listeners = new Map<number, { onBytes: Listener; processHidden?: boolean }>();
 const exitListeners = new Map<number, ExitListener>();
 const inspectors = new Map<number, Inspector>();
 const early = new Map<number, string[]>();
@@ -115,6 +115,11 @@ function removePending(id: number) {
 
 function appendHidden(id: number, chunks: Chunks | RawChunk[]) {
   if (chunks.length === 0) return;
+  const listener = listeners.get(id);
+  if (listener?.processHidden) {
+    for (const chunk of chunks) listener.onBytes(typeof chunk === "string" ? decodeChunk(chunk) : chunk);
+    return;
+  }
   let list = hiddenChunks.get(id) ?? new Chunks();
   let total = hiddenBytes.get(id) ?? 0;
   for (const chunk of chunks) {
@@ -141,7 +146,7 @@ function appendHidden(id: number, chunks: Chunks | RawChunk[]) {
 }
 
 function deliver(id: number, bytes: Uint8Array) {
-  listeners.get(id)?.(bytes);
+  listeners.get(id)?.onBytes(bytes);
 }
 
 function flushFrame() {
@@ -268,10 +273,10 @@ function ensure() {
 export function subscribeTerminalOutput(
   id: number,
   onBytes: Listener,
-  options?: { visible?: boolean; onInspect?: Inspector },
+  options?: { visible?: boolean; onInspect?: Inspector; processHidden?: boolean },
 ) {
   ensure();
-  listeners.set(id, onBytes);
+  listeners.set(id, { onBytes, processHidden: options?.processHidden });
   if (exitListeners.has(id)) cancelExpiry(id);
   if (options?.onInspect) inspectors.set(id, options.onInspect);
   const isVisible = options?.visible ?? true;
@@ -283,7 +288,7 @@ export function subscribeTerminalOutput(
     for (const data of queued) enqueue(id, data);
   }
   return () => {
-    if (listeners.get(id) === onBytes) {
+    if (listeners.get(id)?.onBytes === onBytes) {
       setTerminalVisible(id, false);
       listeners.delete(id);
     }

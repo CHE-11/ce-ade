@@ -194,6 +194,8 @@ fn request_task_approval(app: &AppHandle, project: &str, task: &ProjectTask) -> 
 
 #[derive(Default)]
 struct Log {
+    users: Vec<Caller>,
+    tab_id: Option<u64>,
     app: Option<AppHandle>,
     project: String,
     restarting: bool,
@@ -313,6 +315,7 @@ pub fn attach_terminal(project: &str, name: &str, id: u64, run_id: u64) -> Resul
         return Err(format!("{name} is no longer waiting for a terminal"));
     }
     log.terminal_id = Some(id);
+    log.tab_id = Some(id);
     publish(log);
     Ok(())
 }
@@ -448,6 +451,73 @@ fn run_key(project: &str, name: &str) -> String {
     format!("{}\n{name}", project_key(project))
 }
 
+// Running owns the only strong reference. Old turns cannot pin a service.
+pub(crate) type Caller = std::sync::Weak<()>;
+
+fn record_use(log: &mut Log, caller: &Caller) -> Result<(), String> {
+    if caller.strong_count() == 0 { return Err("Agent turn ended.".into()); }
+    if log.draining || log.restarting || log.stopped || !log.running {
+        return Err("Run unavailable. Check task_status.".into());
+    }
+    log.users.retain(|user| user.strong_count() > 0);
+    if !log.users.iter().any(|user| user.ptr_eq(caller)) {
+        log.users.push(caller.clone());
+    }
+    Ok(())
+}
+
+pub(crate) fn attach_agent(project: &str, name: &str, id: Option<u64>, caller: &Caller) -> Result<(), String> {
+    let mut logs = lock();
+    let log = logs.get_mut(&run_key(project, name)).ok_or("Task no longer exists.")?;
+    if id.is_some_and(|id| id != log.generation) { return Err("Run changed. Check task_status.".into()); }
+    record_use(log, caller)
+}
+
+// A parent using a dependency also protects it against a direct stop.
+fn other_users(logs: &HashMap<String, Log>, key: &str, caller: Option<&Caller>) -> usize {
+    let mut seen = std::collections::HashSet::new();
+    let mut users = std::collections::HashSet::new();
+    let mut pending = vec![key.to_owned()];
+    while let Some(target) = pending.pop() {
+        if !seen.insert(target.clone()) { continue; }
+        let Some(log) = logs.get(&target).filter(|l| l.running) else { continue };
+        for user in &log.users {
+            if user.strong_count() > 0 && !caller.is_some_and(|c| c.ptr_eq(user)) {
+                users.insert(user.as_ptr());
+            }
+        }
+        for (parent, run) in logs {
+            if run.running && !run.stopped && run.children.iter().any(|child|
+                child.key == target && child.generation == log.generation) {
+                pending.push(parent.clone());
+            }
+        }
+    }
+    users.len()
+}
+
+const SHARED: &str = "Another agent is using this task. Leave it running and recheck task_status later.";
+
+pub(crate) fn with_usage(project: &str, name: &str, caller: Option<&Caller>, mut data: serde_json::Value) -> serde_json::Value {
+    let logs = lock();
+    let key = run_key(project, name);
+    let current = logs.get(&key).filter(|l| Some(l.generation) == data["runId"].as_u64());
+    let count = other_users(&logs, &key, caller);
+    let reason = if current.is_none() { Some("No matching run. Check task_status.") }
+        else if caller.is_none_or(|c| c.strong_count() == 0) { Some("Reconnect the Tasks MCP in an active chat.") }
+        else if count > 0 { Some(SHARED) }
+        else if current.is_some_and(|l| l.draining || l.restarting || (l.running && l.stopped)) { Some("Task is stopping or restarting.") }
+        else { None };
+    let active = reason.is_none() && current.is_some_and(|l| l.running);
+    data["otherAgentCount"] = json!(count);
+    data["usedByOtherAgents"] = json!(count > 0);
+    data["blockedReason"] = json!(reason);
+    data["canStop"] = json!(active);
+    data["canRestart"] = json!(active);
+    data["canClose"] = json!(reason.is_none());
+    data
+}
+
 pub fn snapshots(project: &str) -> Vec<TaskSnapshot> {
     let prefix = format!("{}\n", project_key(project));
     let mut runs: Vec<TaskSnapshot> = lock()
@@ -484,7 +554,7 @@ pub fn run(app: AppHandle, project: &str, name: &str) -> Result<(), String> {
         return Err(format!("Folder does not exist: {project}"));
     }
     let tasks = project_ade::all_tasks(project)?;
-    start(&app, project, name, &tasks, TaskOrigin::Agent, false, None, None, None).map(|_| ())
+    start(&app, project, name, &tasks, TaskOrigin::Agent, false, None, None, None, None).map(|_| ())
 }
 
 pub fn append_temporary(project: &str, tasks: &mut Vec<ProjectTask>) {
@@ -499,7 +569,7 @@ pub fn append_temporary(project: &str, tasks: &mut Vec<ProjectTask>) {
 }
 
 /// Give the copy its own task key so logs, terminal events and stops stay independent.
-pub fn run_parallel(app: &AppHandle, project: &str, source: &str, reveal: bool) -> Result<String, String> {
+pub fn run_parallel(app: &AppHandle, project: &str, source: &str, reveal: bool, caller: &Caller) -> Result<String, String> {
     let mut tasks = project_ade::all_tasks(project)?;
     let mut copy = tasks.iter().find(|task| task.name == source).cloned()
         .ok_or_else(|| "Parallel runs require a saved task.".to_string())?;
@@ -514,7 +584,7 @@ pub fn run_parallel(app: &AppHandle, project: &str, source: &str, reveal: bool) 
     copy.name = name.clone();
     copy.presentation.focus = reveal;
     tasks.push(copy);
-    if !start(app, project, &name, &tasks, TaskOrigin::Agent, true, Some(source), None, None)? {
+    if !start(app, project, &name, &tasks, TaskOrigin::Agent, true, Some(source), None, None, Some(caller))? {
         return Err("Another task took the terminal name. Try again.".into());
     }
     Ok(name)
@@ -558,7 +628,7 @@ pub fn run_discovered(
         detail: "Discovered workspace task".into(),
         ..Default::default()
     });
-    start(app, project, name, &tasks, TaskOrigin::User, true, None, None, None)?;
+    start(app, project, name, &tasks, TaskOrigin::User, true, None, None, None, None)?;
     Ok(())
 }
 
@@ -571,14 +641,14 @@ pub fn run_ui(app: &AppHandle, project: &str, name: &str, expected: Option<u64>)
     let restart = expected.or_else(|| current.map(|r| r.run_id));
     let reveal = project_ade::all_tasks(project)?.iter().find(|t| t.name == name)
         .is_none_or(|t| t.presentation.focus || t.presentation.reveal == "always");
-    run_agent_with_approval(app, project, name, None, reveal, restart, TaskOrigin::User)
+    run_agent_with_approval(app, project, name, None, reveal, restart, TaskOrigin::User, None)
 }
 
-pub fn run_agent(app: &AppHandle, project: &str, name: &str, command: Option<&str>, reveal: bool, restart: Option<u64>) -> Result<(), String> {
-    run_agent_with_approval(app, project, name, command, reveal, restart, TaskOrigin::Agent)
+pub fn run_agent(app: &AppHandle, project: &str, name: &str, command: Option<&str>, reveal: bool, restart: Option<u64>, caller: &Caller) -> Result<(), String> {
+    run_agent_with_approval(app, project, name, command, reveal, restart, TaskOrigin::Agent, Some(caller))
 }
 
-fn run_agent_with_approval(app: &AppHandle, project: &str, name: &str, command: Option<&str>, reveal: bool, restart: Option<u64>, origin: TaskOrigin) -> Result<(), String> {
+fn run_agent_with_approval(app: &AppHandle, project: &str, name: &str, command: Option<&str>, reveal: bool, restart: Option<u64>, origin: TaskOrigin, caller: Option<&Caller>) -> Result<(), String> {
     let mut tasks = project_ade::all_tasks(project)?;
     let temporary = !tasks.iter().any(|task| task.name.eq_ignore_ascii_case(name));
     let source = if temporary && command.is_none() {
@@ -610,6 +680,7 @@ fn run_agent_with_approval(app: &AppHandle, project: &str, name: &str, command: 
     let task = tasks.iter_mut().find(|task| task.name == name)
         .ok_or_else(|| format!("No task named {name}"))?;
     if restart.is_none() && is_active(project, name) {
+        if let Some(caller) = caller { attach_agent(project, name, None, caller)?; }
         if reveal {
             let _ = app.emit("task-reveal", (project, name, origin));
         }
@@ -621,7 +692,7 @@ fn run_agent_with_approval(app: &AppHandle, project: &str, name: &str, command: 
     }
     task.presentation.focus |= custom || reveal;
     if let Some(expected) = restart {
-        stop_run(project, name, Some(expected))?;
+        shutdown_run(project, name, Some(expected), true, caller)?;
         if !temporary {
             match project_ade::all_tasks(project) {
                 Ok(latest) => {
@@ -640,7 +711,7 @@ fn run_agent_with_approval(app: &AppHandle, project: &str, name: &str, command: 
             }
         }
     }
-    let started = start(app, project, name, &tasks, origin, temporary, source.as_deref(), None, restart)
+    let started = start(app, project, name, &tasks, origin, temporary, source.as_deref(), None, restart, caller)
         .inspect_err(|_| {
             if let Some(old) = lock().get_mut(&run_key(project, name))
                 .filter(|l| Some(l.generation) == restart && l.restarting) {
@@ -665,6 +736,7 @@ fn start(
     source: Option<&str>,
     parent: Option<(&str, u64)>,
     replacement: Option<u64>,
+    caller: Option<&Caller>,
 ) -> Result<bool, String> {
     let mut task = tasks
         .iter()
@@ -676,6 +748,7 @@ fn start(
     let compound = !task.depends_on.is_empty();
     {
         let mut logs = lock();
+        if caller.is_some_and(|c| c.strong_count() == 0) { return Err("Agent turn ended.".into()); }
         let mut graph = generation;
         if let Some((owner, id)) = parent {
             let Some(root) = logs.get(owner).filter(|p| p.generation == id && p.running && !p.stopped) else {
@@ -694,6 +767,9 @@ fn start(
                 }
             } else if old.running || old.draining || old.restarting || old.graph == graph {
                 let existing = old.generation;
+                if let Some(caller) = caller {
+                    record_use(logs.get_mut(&key).unwrap(), caller)?;
+                }
                 if let Some((owner, _)) = parent {
                     logs.get_mut(owner).unwrap().children.push(Dependency {
                         key: key.clone(), generation: existing, owned: false,
@@ -734,6 +810,7 @@ fn start(
         logs.insert(
             key.clone(),
             Log {
+                users: caller.cloned().into_iter().collect(), tab_id: None,
                 app: Some(app.clone()), project: project.into(), restarting: false, draining: false, command_done: false,
                 graph, group, focus: task.presentation.focus,
                 temporary: temporary.then(|| task.clone()),
@@ -830,7 +907,7 @@ fn coordinate(
             let name = &task.depends_on[next];
             next += 1;
             push_line(key, generation, format!("> {name}"));
-            if let Err(reason) = start(app, project, name, tasks, origin, false, None, Some((key, generation)), None) {
+            if let Err(reason) = start(app, project, name, tasks, origin, false, None, Some((key, generation)), None, None) {
                 // A registered run reports its own failure and can be restarted independently.
                 if !lock().get(key).is_some_and(|p| p.children.iter().any(|c| c.key == run_key(project, name))) {
                     launch_error = Some(format!("Could not start {name}: {reason}"));
@@ -1006,21 +1083,40 @@ pub fn stop(project: &str, name: &str) -> Result<(), String> {
 }
 
 fn stop_run(project: &str, name: &str, expected: Option<u64>) -> Result<(), String> {
+    shutdown_run(project, name, expected, expected.is_some(), None)
+}
+
+pub(crate) fn cleanup(project: &str, name: &str, id: u64, caller: &Caller) -> Result<Option<u64>, String> {
+    shutdown_run(project, name, Some(id), false, Some(caller))?;
+    let logs = lock();
+    Ok(logs.get(&run_key(project, name)).filter(|l| l.generation == id && !l.running)
+        .ok_or("Run changed during cleanup. Check task_status.")?.tab_id)
+}
+
+fn shutdown_run(project: &str, name: &str, expected: Option<u64>, restart: bool, caller: Option<&Caller>) -> Result<(), String> {
     let key = run_key(project, name);
     let mut sessions = Vec::new();
     let mut targets = Vec::new();
     {
         let mut logs = lock();
-        let Some(root) = logs.get_mut(&key) else {
+        let Some(root) = logs.get(&key) else {
             return if expected.is_some() { Err("Task no longer exists".into()) } else { Ok(()) };
         };
         if expected.is_some_and(|id| id != root.generation) {
-            return Err("Task run changed. Check task_status before restarting.".into());
+            return Err("Task run changed. Check task_status before cleanup or restart.".into());
         }
         if expected.is_some() && (root.draining || root.restarting || (root.running && root.stopped)) {
             return Err("Task is already stopping or restarting.".into());
         }
-        root.restarting = expected.is_some();
+        if let Some(caller) = caller {
+            if caller.strong_count() == 0 { return Err("Agent turn ended.".into()); }
+            if other_users(&logs, &key, Some(caller)) > 0 { return Err(SHARED.into()); }
+            if !root.running {
+                return if restart { Err("Task exited. Omit restartRunId.".into()) } else { Ok(()) };
+            }
+        }
+        let root = logs.get_mut(&key).unwrap();
+        root.restarting = restart;
         root.draining = true;
         let mut stack = vec![(key.clone(), root.generation)];
         while let Some((target, id)) = stack.pop() {
@@ -1044,6 +1140,9 @@ fn stop_run(project: &str, name: &str, expected: Option<u64>) -> Result<(), Stri
                     .find(|other| other.key == child.key && other.generation == child.generation) {
                     shared.owned = true;
                 } else {
+                    if caller.is_some() && other_users(&logs, &child.key, caller) > 0 {
+                        continue;
+                    }
                     stack.push((child.key, child.generation));
                 }
             }
@@ -1064,7 +1163,7 @@ fn stop_run(project: &str, name: &str, expected: Option<u64>) -> Result<(), Stri
                 return Ok(());
             }
             if Instant::now() >= deadline {
-                let error = format!("Timed out waiting for {name} to shut down. Replacement blocked.");
+                let error = format!("Timed out waiting for {name} to shut down. Check task_status before retrying.");
                 if let Some(root) = logs.get_mut(&key).filter(|l| l.generation == targets[0].1) {
                     root.restarting = false;
                     root.draining = false;
@@ -1225,7 +1324,7 @@ mod tests {
         let name = "background";
         let key = run_key(project, name);
         lock().insert(key.clone(), Log {
-            app: None, project: project.into(), restarting: false, draining: false, command_done: false, graph: 0, group: String::new(), focus: false,
+            users: Vec::new(), tab_id: None, app: None, project: project.into(), restarting: false, draining: false, command_done: false, graph: 0, group: String::new(), focus: false,
             temporary: None, source: None, name: name.into(), generation: 12,
             lines: VecDeque::new(), running: true, stopped: false, exit_code: None,
             error: None, terminal_id: None, process_started: false, background: true,
@@ -1252,6 +1351,81 @@ mod tests {
         assert_eq!(lines.last().unwrap(), "Finished dev profile");
         assert!(!is_active(project, name));
         lock().remove(&key);
+    }
+
+    #[test]
+    fn cleanup_requires_current_unshared_run_and_releases_dead_turns() {
+        use std::sync::Arc;
+        let project = "test-shared-cleanup";
+        let key = run_key(project, "Dev");
+        let a = Arc::new(());
+        let b = Arc::new(());
+        let caller = Arc::downgrade(&a);
+        lock().insert(key.clone(), Log {
+            generation: 7, running: true, tab_id: Some(88), ..Default::default()
+        });
+        for turn in [&a, &b, &b] {
+            attach_agent(project, "Dev", Some(7), &Arc::downgrade(turn)).unwrap();
+        }
+        let status = || with_usage(project, "Dev", Some(&caller), json!({"runId":7}));
+        assert_eq!(status()["otherAgentCount"], 1);
+        for flag in ["canStop", "canRestart", "canClose"] { assert_eq!(status()[flag], false); }
+        assert_eq!(cleanup(project, "Dev", 7, &caller).unwrap_err(), SHARED);
+        assert_eq!(shutdown_run(project, "Dev", Some(7), true, Some(&caller)).unwrap_err(), SHARED);
+        drop(b);
+        assert_eq!(status()["canClose"], true);
+        assert!(cleanup(project, "Dev", 6, &caller).is_err());
+        assert!(lock()[&key].running);
+        assert_eq!(cleanup(project, "Dev", 7, &caller).unwrap(), Some(88));
+        assert_eq!(cleanup(project, "Dev", 7, &caller).unwrap(), Some(88));
+        assert!(lock().remove(&key).unwrap().stopped);
+    }
+
+    #[test]
+    fn cleanup_keeps_a_dependency_attached_by_another_turn() {
+        use std::sync::Arc;
+        let project = "test-attached-child";
+        let root = run_key(project, "root");
+        let child = run_key(project, "server");
+        let a = Arc::new(());
+        let b = Arc::new(());
+        lock().insert(child.clone(), Log { generation: 5, running: true, ..Default::default() });
+        lock().insert(root.clone(), Log {
+            generation: 4, running: true,
+            children: vec![Dependency { key: child.clone(), generation: 5, owned: true }],
+            ..Default::default()
+        });
+        attach_agent(project, "root", Some(4), &Arc::downgrade(&a)).unwrap();
+        assert_eq!(cleanup(project, "server", 5, &Arc::downgrade(&b)).unwrap_err(), SHARED);
+        attach_agent(project, "server", Some(5), &Arc::downgrade(&b)).unwrap();
+        cleanup(project, "root", 4, &Arc::downgrade(&a)).unwrap();
+        assert!(lock().remove(&child).unwrap().running);
+        lock().remove(&root);
+    }
+
+    #[test]
+    fn cleanup_timeout_retains_tab_and_blocks_racing_attachment() {
+        use std::sync::Arc;
+        let project = "test-cleanup-timeout";
+        let key = run_key(project, "Dev");
+        let owner = Arc::new(());
+        let caller = Arc::downgrade(&owner);
+        lock().insert(key.clone(), Log {
+            generation: 7, running: true, terminal_id: Some(u64::MAX - 99),
+            tab_id: Some(45), ..Default::default()
+        });
+        let worker = thread::spawn(move || cleanup(project, "Dev", 7, &caller));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !lock()[&key].draining {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(attach_agent(project, "Dev", Some(7), &Arc::downgrade(&owner)).is_err());
+        assert!(cleanup(project, "Dev", 7, &Arc::downgrade(&owner)).is_err());
+        assert!(worker.join().unwrap().unwrap_err().contains("Timed out"));
+        let run = lock().remove(&key).unwrap();
+        assert!(run.running && !run.draining);
+        assert_eq!(run.tab_id, Some(45));
     }
 
     #[test]

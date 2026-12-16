@@ -1,0 +1,44 @@
+import { useEffect, useState } from "react";
+import { aiChatStatus } from "@/lib/chat-client";
+import { listGatewayModels } from "@/lib/ai-chat-gateway";
+import { ModelCombobox } from "./ModelCombobox";
+import type { AgentModelQuote } from "../../../../types/git";
+
+type Props = {
+  id: string;
+  value: string;
+  disabled: boolean;
+  onChange: (model: string) => void;
+  dense?: boolean;
+};
+
+export function CompletionModelSelector({ id, value, disabled, onChange, dense }: Props) {
+  const [models, setModels] = useState<AgentModelQuote[]>([]);
+  const [status, setStatus] = useState<"loading" | "missing" | "ready" | "error">("loading");
+  useEffect(() => {
+    let disposed = false;
+    async function load() {
+      const { keys } = await aiChatStatus();
+      if (disposed) return;
+      if (!keys.some(key => key.provider === "vercel" && key.configured)) return setStatus("missing");
+      const rows = await listGatewayModels();
+      if (disposed) return;
+      setModels(rows.map(row => ({ inputPerMillion: NaN, outputPerMillion: NaN, ...row })));
+      setStatus("ready");
+    }
+    void load().catch(() => { if (!disposed) setStatus("error"); });
+    return () => { disposed = true; };
+  }, []);
+  const hint = status === "missing" ? "Add a Vercel AI Gateway key in AI Chat settings." :
+    status === "error" ? "Unable to load models. Check the gateway connection or enter a model ID." :
+    dense ? "" : !value ? "Select a model to start receiving suggestions." : "AI Chat and agent model choices are independent.";
+
+  return (
+    <>
+      <ModelCombobox id={id} value={value} models={models} loading={status === "loading"}
+        disabled={disabled || status === "missing"} emptyLabel="Choose a completion model" className="w-full"
+        dense={dense} onChange={onChange} />
+      {hint && <p id={dense ? id + "-hint" : "completion-hint"} className="mt-1 text-xs text-zinc-400">{hint}</p>}
+    </>
+  );
+}

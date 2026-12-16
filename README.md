@@ -62,6 +62,37 @@ Settings live in `~/.ce-ade/ce-ade.json`. The theme stylesheet `ce-ade.css` sits
 - `pnpm build:app` builds the macOS app.
 - `pnpm build:linux` builds the Linux app.
 
+## Live Swarm test
+
+On Windows, `node scripts/test-swarm-live.mjs --live` uses the signed-in Codex account through `acpx` and consumes provider usage. It requires the native build dependencies and Node.js with TypeScript stripping. Ordinary test runs skip it.
+
+The test gives solo and Swarm the same two-file arithmetic request under `src-tauri/target`. It compares a correct solo draft with the full Swarm workflow through independent review, integration and a read-only lead summary. Only the expected fixture edits can receive automatic test approval. The test then reintroduces one error, runs validation, routes the diagnostic to a repair worker and checks the result again.
+
+The comparison reports elapsed time and provider token totals before the repair round. It measures coordination overhead on a small task. Cache hits, provider load and retries can affect the numbers.
+
+### Multi-file benchmark
+
+Run `node scripts/test-swarm-live.mjs --live --matrix` separately on Windows. This uses up to eight live requests. It compares the default author with a second model from the same account, preferring a mini or nano model if advertised. Both use the default model for independent review. The second scenario reverses the order. The runner checks the reported model and prints per-session tokens and elapsed time. A missing second model or missing usage fails the comparison.
+
+Each author gets three files and a migration contract. The feature adds priority delivery to a checkout type, pricing and labels. The refactor renames a domain field while preserving wire keys and a CSV header. The score counts exact expected files, including formatting. The runner never executes generated code. Timings cover the author alone and the author plus review, excluding planning, integration and validation.
+
+One local Windows run with medium effort produced the following results. Each row represents one trial. Sessions ran sequentially with the development app open. Cache state and other machine activity were uncontrolled.
+
+| Scenario | Author | Reviewer | Exact files | Author tokens | Total tokens | Author time | With review |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Checkout | gpt-6.1-terra | gpt-6.1-terra | 3/3 | 14,908 | 39,251 | 49.3 s | 103.6 s |
+| Checkout | gpt-6.3-astra | gpt-6.1-terra | 3/3 | 14,784 | 39,131 | 56.7 s | 104.4 s |
+| Invoice | gpt-6.1-terra | gpt-6.1-terra | 3/3 | 14,828 | 39,241 | 39.2 s | 80.3 s |
+| Invoice | gpt-6.3-astra | gpt-6.1-terra | 3/3 | 14,701 | 39,138 | 40.1 s | 93.6 s |
+
+The pairs scored equally. Total usage differed by 223 tokens across the two scenarios. These samples are too small to pick a default model or predict savings on larger tasks.
+
+### Swarm estimates and draft decisions
+
+The composer estimates one full wave of parallel work. Enable **Review before dispatch** to see the queued assignments and expected reviews after planning. The estimate excludes the lead, retries and follow-ups. It uses median usage by role from up to 60 completed sessions per provider. Missing roles use that provider’s pooled median. With no samples, Codex uses the small arithmetic benchmark as a reference and other providers show session counts.
+
+Run `node scripts/test-swarm-review.mjs` on Windows to exercise the React controls and native decision command using disposable snapshots. The test uses fixture settings and editor buffers, makes no provider requests and never applies edits to a user project.
+
 ## MCP
 
 The debug build can show what is on screen: the workspace, the visible elements, and recent console errors. It is read-only and does not click, commit, or push. Start it with `pnpm tauri dev` (the **Run Dev** task). `pnpm dev` only starts the web page, and that page is not the app.

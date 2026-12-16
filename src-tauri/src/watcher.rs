@@ -136,6 +136,16 @@ fn handle(
     git: bool,
     overflow: bool,
 ) {
+    // Suggestion rules must invalidate ghost text even when .ce-ade is excluded from indexing.
+    if overflow || pending.keys().any(|path| path.eq_ignore_ascii_case(crate::suggestion_ignore::RULES)) {
+        let _ = app.emit("suggestion-ignore-changed", project);
+    }
+    if overflow || pending.keys().any(|path| {
+        [crate::suggestion_ignore::RULES, ".ce-ade/.agent_ignore", ".ce-ade/.agentignore"]
+            .iter().any(|file| path.eq_ignore_ascii_case(file))
+    }) {
+        let _ = app.emit("explorer-ignore-changed", project);
+    }
     let changes: Vec<(String, bool)> = pending
         .into_iter()
         .filter(|(path, _)| is_index_rule_file(path) || !crate::index::is_ignored(root, path))

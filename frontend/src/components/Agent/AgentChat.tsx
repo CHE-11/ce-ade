@@ -24,6 +24,8 @@ import { useWorkspace } from "../../lib/stores/workspace";
 import { useProjectDiagnostics } from "../../lib/agent/diagnostics-store";
 import { AgentComposer } from "./AgentComposer";
 import { AgentQuestionCard } from "./AgentQuestionCard";
+import { SwarmRecoveryBanner } from "./SwarmRecoveryBanner";
+import { SwarmRunCard } from "./SwarmRunCard";
 import { AgentTranscript } from "./AgentTranscript";
 import { AgentValidationBanner } from "./AgentValidationBanner";
 import { AgentWorkspaceStrip, type WorkspaceDrawerTab } from "./AgentWorkspaceStrip";
@@ -874,6 +876,10 @@ const ChatBody = memo(function ChatBody({
           </span>
         </div>
       ) : null}
+      {visible && session?.recordId && session.historyLoaded && !session.running && session.queue.length === 0 && (
+        <SwarmRecoveryBanner key={session.recordId} id={sid("agent-swarm-recovery")} project={project} agent={agent} session={sessionName} recordId={session.recordId} />
+      )}
+      {transcriptSession?.running?.workMode==="swarm" && <SwarmRunCard project={project} id={sid("agent-swarm-live")} turn={transcriptSession.running.turnId} compact />}
       {transcriptSession ? (
         <AgentTranscript
           key={transcriptSession.key}

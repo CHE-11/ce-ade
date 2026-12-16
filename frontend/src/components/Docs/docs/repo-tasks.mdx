@@ -115,13 +115,24 @@ When a session starts, the server tells the agent what the `.ce-ade` folder hold
 - `tasks_schema` returns the reference for writing `tasks.yml`: every key, its values, the variables, and an example.
 - `run_task` takes `name` and starts that task and its dependencies, or attaches to an existing run. It waits up to 20 seconds for exit or background readiness, then returns `state`, `runId`, and the latest log lines. A running result means the agent must keep waiting. At most 16 commands started by the task runner run at once.
 - To run another copy of a saved task, check `task_status` without a name for active task terminals and possible conflicts such as shared ports or build folders. Set `parallel: true` on `run_task` to open a separate terminal. Use the returned name (for example, `Test #8`) for status, logs, stop, or rerun. Each copy has its own `runId` and reports the original name in `sourceTask`. Copies last for the session. Active dependencies can still be shared.
-- `stop_task` takes `name` and stops the run the agent started, and the dependencies that run started.
+- `stop_task` requires `name` and `runId`. It shuts down the exact run and keeps its terminal output. Dependencies still in use stay running.
+- `close_task` takes the same arguments. It waits for shutdown and confirms the tab was removed. It also dismisses finished or failed tabs. The task definition remains available for the next run.
 - `task_status` takes an optional `name`. With a name it returns that one task; `waitSeconds` waits up to 30 seconds for exit or background readiness. Pass the previous `runId` to detect replacement: if the returned ID differs, the result belongs to another run. Without a name it returns every task.
 - `task_log` takes `name` and returns output the task has written in this app session. The log keeps the latest 400 lines. A task that has not run yet has none.
 
 The name is the name in the file, such as `Dev`. An unknown name is an error.
 
 Agents must follow ordinary tasks through completion, failure, or cancellation and read the final log. Empty output and a null exit code do not establish success. Tool cards show the task's live status separately from the completed tool request. Swarm mode can delegate independent work through native subagent tools when available; it waits for their results and otherwise works sequentially.
+
+### Cleaning up a task
+
+Agents can clean up an eligible project task even if you or another agent started it. First check `task_status` and `task_log`. Keep required services running. Status lookups and log reads do not reserve a task. Starting, attaching with `run_task` or waiting with a positive `waitSeconds` registers use until the run or agent turn ends. Attach before relying on an existing service. Use outside the Tasks MCP may be invisible.
+
+Check `usedByOtherAgents`, `otherAgentCount`, `canStop`, `canClose`, `canRestart` and `blockedReason`. While another turn uses a run, the app blocks agent stop, close and restart requests. Wait for it to finish. If the ID changed, inspect the new run before deciding what to do. A shutdown timeout leaves the tab in place. Recheck status and logs before retrying.
+
+- For a stuck Build run 17, use `stop_task({"name":"Build","runId":17})` to keep its output or `run_task({"name":"Build","restartRunId":17})` to replace it.
+- To dismiss a failed command or shut down an abandoned Dev server, use `close_task` with its current name and ID. Verify the response and status before starting a fresh run.
+- To close only the parallel copy Test #8 with run ID 9, use `close_task({"name":"Test #8","runId":9})`.
 
 ### Asking the agent
 

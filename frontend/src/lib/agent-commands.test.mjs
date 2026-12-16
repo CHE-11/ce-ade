@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { commandDirectory, commandKey, commandResult, commandText, isCommand, mergeCommandDetails } from "./agent-commands.ts";
+import { commandDetails, commandDirectory, commandKey, commandResult, commandText, isCommand, mergeCommandDetails } from "./agent-commands.ts";
 import { useCommands } from "./stores/commands.ts";
 
 const owner = { project: "one", agent: "codex", session: "alpha" };
@@ -10,6 +10,22 @@ const tool = {
 };
 const key = commandKey(owner, tool.turnId, tool.id);
 const store = useCommands.getState;
+
+test("running tasks disclose names before output and preserve custom commands and intent", () => {
+  const task = { ...tool, title: "mcp.tasks.run_task", rawInput: { name: "TS Check" } };
+  assert.equal(commandDetails(task).summary, "Run task TS Check");
+  assert.ok(isCommand({ ...task, toolKind: "other" }));
+  const args = { name: "Test", command: "node --test", justification: "Verify changes" };
+  for (const value of [args, JSON.stringify(args)]) {
+    const wrapped = { ...task, title: "mcp__tasks__run_task", rawInput: { arguments: value } };
+    assert.deepEqual(commandDetails(wrapped), {
+      summary: "Run task Test", command: args.command, purpose: args.justification, args,
+    });
+  }
+  assert.equal(commandDetails({ ...task, rawInput: undefined }).summary, task.title);
+  assert.equal(commandDetails({ ...task, title: "mcp.tasks.task_log", rawInput: { name: "Build", runId: 4 } }).summary, "Read task log Build (#4)");
+  assert.equal(commandDetails(tool).summary, tool.rawInput.command);
+});
 
 test("command identification preserves shell formatting and excludes unrelated tools", () => {
   assert.equal(commandText(tool.rawInput), tool.rawInput.command);
@@ -60,6 +76,12 @@ test("pending, concurrent chats, repeated updates, final viewer and interruption
   store().inspect(otherKey);
   store().finishTurn(other.turnId);
   assert.equal(store().selected.tool.status, "interrupted");
+  store().inspect(key);
+  assert.equal(store().selected.tool.rawOutput, "done");
+  assert.equal(store().selected.session, owner.session);
+  store().inspect(otherKey);
+  assert.equal(store().selected.project, second.project);
+  assert.equal(store().selected.tool.status, "interrupted");
   assert.deepEqual(store().running, {});
   store().inspect(null);
   assert.equal(store().selected, null);
@@ -68,4 +90,27 @@ test("pending, concurrent chats, repeated updates, final viewer and interruption
     store().update(key, owner, { ...tool, status });
     assert.deepEqual(store().running, {});
   }
+});
+
+test("history evicts the oldest completion, updates in place and clears independently of live commands", () => {
+  store().clearHistory();
+  store().update(key, owner, tool);
+  const complete = (id, rawOutput) => {
+    const k = commandKey(owner, tool.turnId, id);
+    store().update(k, owner, { ...tool, id, rawOutput, status: "completed" });
+    return k;
+  };
+  const first = complete("0", "oldest");
+  for (let i = 1; i <= 500; i++) complete(String(i), "output");
+  const last = complete("500", "updated");
+  assert.equal(Object.keys(store().history).length, 500);
+  assert.equal(store().history[first], undefined);
+  store().inspect(last);
+  assert.equal(store().selected.tool.rawOutput, "updated");
+  store().clearHistory();
+  assert.deepEqual(store().history, {});
+  assert.equal(store().selected, null);
+  assert.equal(store().running[key].tool, tool);
+  store().finishTurn(tool.turnId);
+  store().clearHistory();
 });

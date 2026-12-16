@@ -148,11 +148,18 @@ fn candidate(root: &Path, relative: &str) -> Option<PathBuf> {
 
 /// True when `relative` matches a rule in either project agent ignore file.
 pub fn is_blocked(root: &Path, relative: &str, is_dir: bool) -> bool {
-    let Some(path) = candidate(root, relative) else {
-        return relative.split(['/', '\\']).any(|part| part == "..");
-    };
-    let (_lines, sets) = load(root);
-    sets.iter().any(|set| matches!(set.matched_path_or_any_parents(&path, is_dir), Match::Ignore(_)))
+    matcher(root)(relative, is_dir)
+}
+
+/// Snapshot both rule sets once for an Explorer batch.
+pub fn matcher(root: &Path) -> impl Fn(&str, bool) -> bool + '_ {
+    let (_, sets) = load(root);
+    move |relative, is_dir| {
+        let Some(path) = candidate(root, relative) else {
+            return relative.split(['/', '\\']).any(|part| part == "..");
+        };
+        sets.iter().any(|set| set.matched_path_or_any_parents(&path, is_dir).is_ignore())
+    }
 }
 
 /// Why this path cannot be given to the agent, if it is blocked.

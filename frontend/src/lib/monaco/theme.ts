@@ -242,6 +242,7 @@ export function applyMonacoTheme() {
     colors: {
       "editor.background": page,
       "editor.foreground": text,
+      "editorGhostText.foreground": alpha(muted, 0.85),
       "editorLineNumber.foreground": alpha(muted, 0.8),
       "editorLineNumber.activeForeground": accent,
       "editorCursor.foreground": accent,

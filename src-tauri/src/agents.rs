@@ -1,3 +1,6 @@
+#[cfg(all(test, windows))]
+mod task_desktop;
+
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
@@ -183,6 +186,7 @@ struct Running {
     session: String,
     ask_question_seen_at: Option<Instant>,
     task_tool_seen_at: Option<Instant>,
+    task_usage: Arc<()>,
 }
 
 fn is_ask_question_update(update: &Value) -> bool {
@@ -1022,7 +1026,7 @@ fn local_sessions_with_closed(
         let Some(header) = listed_session_header(&entry, &path) else {
             continue;
         };
-        if header.record_id != stem || (header.closed && !include_closed) || header.name == "ce-ade-git" {
+        if header.record_id != stem || (header.closed && !include_closed) || header.name == "ce-ade-git" || header.name.starts_with("ce-ade-swarm-") {
             continue;
         }
         if !matches_owner(&header, project, agent, configured) {
@@ -1616,12 +1620,28 @@ fn resolve_stdio_command(command: &str) -> String {
         .unwrap_or_else(|| command.to_string())
 }
 
-/// Writes enabled MCP servers to the state folder's `mcp/<project>.json` and returns `--mcp-config` args.
+// The stdio process can outlive a turn. Resolve its session on each call.
+fn task_session(agent: &str, session: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    (agent, session).hash(&mut hash);
+    format!("{:016x}", hash.finish())
+}
+
+pub(crate) fn task_caller(project: &str, session: &str) -> Option<std::sync::Weak<()>> {
+    let runs = running_lock();
+    let mut matches = runs.values().filter(|run| !run.cancelled && run.project == project
+        && task_session(&run.agent, &run.session) == session);
+    let caller = Arc::downgrade(&matches.next()?.task_usage);
+    matches.next().is_none().then_some(caller)
+}
+
+/// Writes a separate MCP configuration for each agent session.
 /// Servers in the project's `.ce-ade/mcp.json` replace global servers with the same name.
 /// A project with tasks also gets the generated `tasks` server, and the browser server is always added
 /// so the agent can open editor tabs. Passing the file replaces acpx's own mcpServers for that launch.
 /// A loopback HTTP or SSE server is included only while its port accepts connections.
-fn mcp_args(app: &AppHandle, project: &str, agent: &str) -> Result<Vec<String>, String> {
+fn mcp_args(app: &AppHandle, project: &str, agent: &str, session: &str) -> Result<Vec<String>, String> {
     let settings = crate::app_settings::app_settings(app)?;
     let mut project_servers = Vec::new();
     for root in crate::all_projects::workspace_roots(project) {
@@ -1637,7 +1657,8 @@ fn mcp_args(app: &AppHandle, project: &str, agent: &str) -> Result<Vec<String>, 
         crate::project_ade::merge_servers(crate::project_ade::merge_servers(Vec::new(), crate::plugins::servers(app, project, agent)), settings.agents.mcp_servers),
         project_servers,
     );
-    if let Some(tasks) = crate::task_bridge::server(project) {
+    let session_key = task_session(agent, session);
+    if let Some(tasks) = crate::task_bridge::server(project, &session_key) {
         servers.retain(|server| !server.name.eq_ignore_ascii_case("tasks"));
         servers.push(tasks);
     }
@@ -1674,7 +1695,7 @@ fn mcp_args(app: &AppHandle, project: &str, agent: &str) -> Result<Vec<String>, 
         }
     }
     // Concurrent launches for different agents can have different plugin permissions.
-    let path = crate::project_ade::mcp_state_path(&format!("{project}\0{agent}"));
+    let path = crate::project_ade::mcp_state_path(&format!("{project}\0{agent}\0{session_key}"));
     if servers.is_empty() {
         if path.is_file() {
             let _ = std::fs::remove_file(&path);
@@ -1794,7 +1815,7 @@ pub fn ensure_session(
     agent: &str,
     name: &str,
 ) -> Result<AgentSession, String> {
-    let mcp = mcp_args(app, project, agent)?;
+    let mcp = mcp_args(app, project, agent, name)?;
     session_command(project, agent, "ensure", name, &mcp)
 }
 
@@ -1826,7 +1847,7 @@ pub fn new_session(
     agent: &str,
     name: &str,
 ) -> Result<AgentSession, String> {
-    let mcp = mcp_args(app, project, agent)?;
+    let mcp = mcp_args(app, project, agent, name)?;
     session_command(project, agent, "new", name, &mcp)
 }
 
@@ -2095,10 +2116,14 @@ fn is_user_message(message: &Value) -> bool {
 
 fn user_message_text(project: &str, message: &Value) -> String {
     let user = message.get("User").or_else(|| message.get("user"));
-    display_user_text(
+    let shown = display_user_text(
         project,
         &joined_text(user.and_then(|value| value.get("content"))),
-    )
+    );
+    if let Some((body, marker)) = shown.rsplit_once("\n<!-- ce-ade-swarm:turn-") {
+        if marker.ends_with(" -->") { return body.trim().to_string(); }
+    }
+    shown
 }
 
 /// Keeps `keep_users` user turns. The agent reply after the last kept user is dropped when `drop_last_reply` is set.
@@ -2785,7 +2810,7 @@ fn control(
     validate_token(agent, "agent")?;
     validate_token(session, "session name")?;
     let mut args = base_args(project, true);
-    args.extend(mcp_args(app, project, agent)?);
+    args.extend(mcp_args(app, project, agent, session)?);
     args.push(agent.to_string());
     args.extend(tail.iter().map(|part| part.to_string()));
     args.push("-s".into());
@@ -2940,8 +2965,10 @@ pub fn cancel(
     cooperative_only: bool,
 ) -> Result<(), String> {
     if let Some(turn_id) = turn_id {
+        swarm::stop(turn_id);
         if let Some(entry) = running_lock().get_mut(turn_id) {
             entry.cancelled = true;
+            entry.task_usage = Arc::new(());
         }
         crate::agent_questions::cancel_for_turn(turn_id);
         crate::plugins::lifecycle::cancel(turn_id);
@@ -4111,7 +4138,7 @@ fn apply_thinking(app: &AppHandle, request: &PromptRequest) -> Result<(), String
             option = advertised.id.clone();
         }
     }
-    let Some(args) = thinking_args(request, &mcp_args(app, &request.project, &request.agent)?, &option) else {
+    let Some(args) = thinking_args(request, &mcp_args(app, &request.project, &request.agent, &request.session)?, &option) else {
         return Ok(());
     };
     let output = run(&request.project, &args)?;
@@ -4149,7 +4176,7 @@ fn run_turn(
     if !quiet {
         prepare_dev_servers(app, &request.project);
     }
-    let mcp = mcp_args(app, &request.project, &request.agent)?;
+    let mcp = if quiet && request.turn_id.starts_with("swarm-") { Vec::new() } else { mcp_args(app, &request.project, &request.agent, &request.session)? };
     let args = prompt_args(request, record_id, &permission, &mcp);
     let mut argv = vec![runner.program.display().to_string()];
     argv.extend(runner.prefix.iter().cloned());
@@ -4209,6 +4236,7 @@ fn run_turn(
             session: request.session.clone(),
             ask_question_seen_at: None,
             task_tool_seen_at: None,
+            task_usage: Arc::new(()),
         },
     );
 
@@ -4245,7 +4273,7 @@ fn run_turn(
             match serde_json::from_str::<Value>(trimmed) {
                 Ok(message) => {
                     tracker.observe(&message);
-                    if !quiet {
+                    if !quiet || request.turn_id.starts_with("swarm-") {
                         note_tool_events(&request.turn_id, &message);
                         let _ = app.emit(
                             "agent-event",
@@ -4679,6 +4707,7 @@ fn run_interactive_turn(
                 session: request.session.clone(),
                 ask_question_seen_at: None,
                 task_tool_seen_at: None,
+                task_usage: Arc::new(()),
             },
         );
 
@@ -5363,6 +5392,8 @@ fn run_turn_with_session(
     }
     Ok(attempt)
 }
+
+pub mod swarm;
 
 pub fn prompt(app: &AppHandle, mut request: PromptRequest) -> Result<TurnResult, String> {
     validate_token(&request.agent, "agent")?;

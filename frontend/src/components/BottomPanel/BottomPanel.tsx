@@ -6,6 +6,7 @@ import { useFileErrors } from "../../lib/monaco/errors";
 import { useEditor } from "../../lib/stores/editor";
 import { useLayout, type BottomTab } from "../../lib/stores/layout";
 import { AgentLogView } from "../Agent/AgentLogView";
+import { CompletionLogView } from "./CompletionLogView";
 import { ActivityLog } from "../SidePanels/ActivityPanel/ActivityLog";
 import { TerminalPanel } from "./Terminal/TerminalPanel";
 
@@ -21,6 +22,7 @@ const TABS: { tab: BottomTab; label: string }[] = [
   { tab: "terminal", label: "Terminal" },
   { tab: "errors", label: "Errors" },
   { tab: "agent", label: "Agent log" },
+  { tab: "completion", label: "Completion log" },
   { tab: "activity", label: "Activity" },
 ];
 
@@ -34,7 +36,7 @@ export const BottomPanel = memo(function BottomPanel({ project, visible, logs, o
 
   return (
     <section id="bottom-panel" className={cn("min-h-0 flex-1 flex-col bg-chrome", visible ? "flex" : "hidden")}>
-      <div id="bottom-panel-header" className="flex h-8 shrink-0 select-none items-center gap-1 border-b border-zinc-800/70 px-2">
+      <div id="bottom-panel-header" className="flex h-8 shrink-0 select-none items-center gap-1 overflow-x-auto whitespace-nowrap border-b border-zinc-800/70 px-2">
         {TABS.map((item) => (
           <button
             id={`bottom-tab-${item.tab}`}
@@ -90,6 +92,7 @@ export const BottomPanel = memo(function BottomPanel({ project, visible, logs, o
         <div id="bottom-panel-agent" className={tab === "agent" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
           <AgentLogView />
         </div>
+        {bodyVisible && tab === "completion" && <CompletionLogView key={project} project={project} />}
         <div id="bottom-panel-activity" className={tab === "activity" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
           <ActivityLog logs={logs} onClear={onClearLogs} embedded />
         </div>

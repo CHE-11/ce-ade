@@ -223,7 +223,8 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
                 ) : null}
               </ul>
             </div>,
-            document.body,
+            // Keep nested menus in the native popover's top layer and dismissal boundary.
+            buttonRef.current?.closest("[popover]") ?? document.body,
           )
         : null}
     </div>

@@ -18,6 +18,7 @@ export function editorOptions(settings: EditorSettings, zoom = readZoom()): edit
   const lineHeight = settings.lineHeight >= 8 ? scaleByZoom(settings.lineHeight, zoom) : settings.lineHeight > 0 ? settings.lineHeight : DEFAULT_LINE_HEIGHT;
   return {
     fontFamily: custom || DEFAULT_EDITOR_FONT,
+    inlineSuggest: { enabled: true, showToolbar: "onHover", suppressSuggestions: false },
     // The variable font reads thin on dark backgrounds at 400.
     fontWeight: custom ? "normal" : "450",
     fontSize,

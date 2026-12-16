@@ -286,115 +286,9 @@ pub struct ProjectGroup {
     pub project_ids: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct EditorSettings {
-    pub font_family: String,
-    pub font_size: u32,
-    pub line_height: u32,
-    pub ligatures: bool,
-    pub tab_size: u32,
-    pub insert_spaces: bool,
-    pub word_wrap: bool,
-    pub fold_levels: Vec<u8>,
-    pub fold_sub_levels: bool,
-    pub minimap: bool,
-    pub line_numbers: String,
-    pub render_whitespace: String,
-    pub sticky_scroll: bool,
-    pub bracket_pairs: bool,
-    pub auto_rename_tag_languages: String,
-    pub cursor_style: String,
-    pub smooth_scrolling: bool,
-    pub auto_save: String,
-    pub auto_save_delay: u32,
-    pub format_on_save: bool,
-    pub language_servers_enabled: bool,
-    /// Built-in servers missing from a saved list are added back on load.
-    pub language_servers: Vec<LanguageServerConfig>,
-}
-
-/// A language server the editor starts over stdio. `command` is the program and its arguments.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct LanguageServerConfig {
-    pub id: String,
-    pub label: String,
-    /// Monaco language ids this server handles.
-    pub languages: Vec<String>,
-    pub command: Vec<String>,
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-}
-
-fn server(id: &str, label: &str, languages: &[&str], command: &[&str]) -> LanguageServerConfig {
-    LanguageServerConfig {
-        id: id.to_string(),
-        label: label.to_string(),
-        languages: languages.iter().map(|value| value.to_string()).collect(),
-        command: command.iter().map(|value| value.to_string()).collect(),
-        enabled: true,
-    }
-}
-
-pub fn default_language_servers() -> Vec<LanguageServerConfig> {
-    let mut servers = vec![
-        server(
-            "typescript",
-            "TypeScript / JavaScript",
-            &["typescript", "javascript"],
-            &["typescript-language-server", "--stdio"],
-        ),
-        server(
-            "python",
-            "Python (Pyright)",
-            &["python"],
-            &["pyright-langserver", "--stdio"],
-        ),
-        server(
-            "rust",
-            "Rust (rust-analyzer)",
-            &["rust"],
-            &["rust-analyzer"],
-        ),
-        server("go", "Go (gopls)", &["go"], &["gopls"]),
-        server("clangd", "C / C++ (clangd)", &["c", "cpp"], &["clangd"]),
-    ];
-    let sql: Vec<LanguageServerConfig> =
-        serde_json::from_str(include_str!("../../types/sql-servers.json"))
-            .expect("valid bundled SQL server defaults");
-    servers.extend(sql);
-    servers
-}
-
-impl Default for EditorSettings {
-    fn default() -> Self {
-        Self {
-            font_family: String::new(),
-            font_size: 14,
-            line_height: 0,
-            ligatures: true,
-            tab_size: 2,
-            insert_spaces: true,
-            word_wrap: false,
-            fold_levels: Vec::new(),
-            fold_sub_levels: false,
-            minimap: false,
-            line_numbers: "on".to_string(),
-            render_whitespace: "selection".to_string(),
-            sticky_scroll: true,
-            bracket_pairs: true,
-            auto_rename_tag_languages: "*".to_string(),
-            cursor_style: "line".to_string(),
-            smooth_scrolling: true,
-            auto_save: "off".to_string(),
-            auto_save_delay: 1000,
-            format_on_save: false,
-            language_servers_enabled: true,
-            language_servers: default_language_servers(),
-        }
-    }
-}
+#[path = "editor_settings.rs"]
+mod editor_settings;
+pub use editor_settings::{EditorSettings, LanguageServerConfig, default_language_servers};
 
 /// A named acpx agent. `argv` is the executable and its arguments, as acpx `agents.<name>.argv`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -1862,6 +1756,24 @@ fn prepare_workbench_json(value: &mut JsonValue) {
         }
     }
     if let Some(editor) = object.get_mut("editor").and_then(JsonValue::as_object_mut) {
+        if let Some(JsonValue::Array(paths)) = editor.get_mut("completionProjects") {
+            paths.retain(JsonValue::is_string);
+        } else {
+            editor.remove("completionProjects");
+        }
+        for key in ["completionModel", "completionAlwaysIgnore"] {
+            if !editor.get(key).is_some_and(JsonValue::is_string) {
+                editor.remove(key);
+            }
+        }
+        if !editor.get("completionMultiline").is_some_and(JsonValue::is_boolean) {
+            editor.remove("completionMultiline");
+        }
+        for key in ["completionDelay", "completionTokens"] {
+            if !editor.get(key).and_then(JsonValue::as_u64).is_some_and(|n| n <= u32::MAX as u64) {
+                editor.remove(key);
+            }
+        }
         if let Some(JsonValue::Array(levels)) = editor.get_mut("foldLevels") {
             levels.retain(|level| level.as_u64().is_some_and(|n| n <= 7));
         } else {
@@ -2507,6 +2419,8 @@ fn pick(value: &str, allowed: &[&str], fallback: &str) -> String {
 }
 
 fn normalize_editor_settings(editor: &mut EditorSettings) {
+    editor.completion_delay = editor.completion_delay.clamp(100, 3000);
+    editor.completion_tokens = editor.completion_tokens.clamp(16, 1024);
     let defaults = EditorSettings::default();
     editor.font_family = editor.font_family.trim().chars().take(200).collect();
     editor.font_size = if editor.font_size == 0 {

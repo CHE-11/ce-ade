@@ -11,6 +11,7 @@ const INSTRUCTIONS = `This project keeps ce-ade settings in a .ce-ade folder at 
 - .ce-ade/mcp.json: MCP servers for this project, as { "mcpServers": { "<name>": { "command", "args", "env" } or { "url", "headers" } } }.
 - .ce-ade/rules.md and .ce-ade/rules/*.md: rules sent ahead of every prompt.
 Use list_tasks, then run_task, instead of starting the same command in a shell. run_task waits up to 20 seconds for completion or background readiness. A running or starting result is not completion: call task_status with name, runId, and waitSeconds: 20 until it completes, fails, is cancelled, or a concrete blocker prevents further waiting. Read task_log after completion before reporting the outcome. An empty log or null exitCode is not success. If runId changes, report that the original run was replaced. Keep the user informed during long waits. A task such as "Run Dev" starts the development server; leave it running after readiness.
+Attach with run_task before using an existing service. Inspect task_status and task_log before cleanup. Respect shared and required services. Use exact name and runId with stop_task to keep output or close_task to stop and dismiss a tab. Verify status afterward.
 To add or change a task, edit .ce-ade/tasks.yml yourself. Its keys follow VS Code tasks.json; call tasks_schema for the full reference before writing one. ce-ade reloads the file when it is saved. After editing, call list_tasks: its "warnings" list names keys or dependencies that were ignored, so fix those. Use run_task with command for a visible temporary task without editing the file.`;
 
 const SCHEMA = `.ce-ade/tasks.yml is a YAML map. Each key is a task name (up to 40 tasks, names compared without case).
@@ -76,25 +77,29 @@ const tools = [
       properties: {
         name: { type: "string", description: "Saved or temporary task name." },
         parallel: { type: "boolean", description: "Start a saved task in a separate terminal without stopping existing runs. Check task_status first for conflicts. Use the returned name for status, logs, restart and stop. Incompatible with command and restartRunId." },
-        restartRunId: { type: "integer", minimum: 1, description: "Only to intentionally stop and replace a stuck or active run. Pass its current runId. Omit after exit." },
+        restartRunId: { type: "integer", minimum: 1, description: "Check canRestart first. Only to intentionally stop and replace a stuck or active run. Pass its current runId. Omit after exit." },
         reveal: { type: "boolean", description: "Show the Terminal panel when the user should see output." },
         command: { type: "string", minLength: 1, description: "New temporary task only. Runs in the project root. Prefer existing tasks." },
       },
       required: ["name"],
     },
   },
-  {
-    name: "stop_task",
-    description: "Stop a task that ce-ade is running, and the dependencies it started.",
+  ...["stop_task", "close_task"].map((name) => ({
+    name,
+    description: (name === "stop_task"
+      ? "Stop this run and keep its terminal output."
+      : "Stop this run if active, then dismiss its terminal. Also closes finished tabs.")
+      + " Check task_status and task_log first. Use the exact name and runId. Leave shared or required services running.",
     inputSchema: {
       type: "object",
-      properties: { name: { type: "string", description: "Task name from tasks.yml." } },
-      required: ["name"],
+      properties: { name: { type: "string" }, runId: { type: "integer", minimum: 1 } },
+      required: ["name", "runId"],
+      additionalProperties: false,
     },
-  },
+  })),
   {
     name: "task_status",
-    description: "Omit name to inspect project task terminals, including terminalId, sourceTask for parallel copies, state, runId, exit code and error. With name and waitSeconds, wait for completion or background readiness. Pass runId to detect replacement. Continue waiting while running or starting, then read task_log.",
+    description: "Inspect canStop, canClose, canRestart and otherAgentCount before cleanup. A positive wait registers use for this turn. Omit name to inspect project task terminals, including terminalId, sourceTask for parallel copies, state, runId, exit code and error. With name and waitSeconds, wait for completion or background readiness. Pass runId to detect replacement. Continue waiting while running or starting, then read task_log.",
     inputSchema: {
       type: "object",
       properties: {
@@ -131,6 +136,7 @@ async function call(path, body) {
   const response = await fetch(`http://127.0.0.1:${file.port}${path}`, {
     method: body ? "POST" : "GET",
     headers: {
+      "x-ce-ade-session": process.env.CE_ADE_TASK_SESSION ?? "",
       authorization: `Bearer ${file.token}`,
       "content-type": "application/json",
     },
@@ -167,10 +173,16 @@ async function runTool(name, args) {
     return listed;
   }
   if (name === "run_task") {
+    if (args?.restartRunId !== undefined && (!Number.isSafeInteger(args.restartRunId) || args.restartRunId < 1)) {
+      throw new Error("Pass a positive restartRunId from task_status.");
+    }
     return call("/tasks/run", { name: task, reveal: args?.reveal === true, parallel: args?.parallel, command: args?.command, restartRunId: args?.restartRunId });
   }
-  if (name === "stop_task") {
-    return call("/tasks/stop", { name: task });
+  if (name === "stop_task" || name === "close_task") {
+    if (!task.trim() || !Number.isSafeInteger(args.runId) || args.runId < 1) {
+      throw new Error("Use task_status to get the current name and positive runId.");
+    }
+    return call(name === "stop_task" ? "/tasks/stop" : "/tasks/close", { name: task, runId: args.runId });
   }
   if (name === "task_log") {
     return call(`/tasks/log?project=${encodeURIComponent(project)}&name=${encodeURIComponent(task)}`);

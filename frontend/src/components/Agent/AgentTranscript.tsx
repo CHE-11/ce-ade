@@ -1,3 +1,4 @@
+import { SwarmRunCard } from "./SwarmRunCard";
 import { buildLayout, layoutBlock, rowOffset, visibleRange, type TranscriptLayout } from "../../lib/transcript-layout";
 import { profiling, sample } from "../../lib/performance/profiler";
 import { ArrowDown, Brain, ChevronDown, ChevronRight, CircleCheck, CircleDashed, Clock, Film, Loader2, MessageCircle, RotateCcw, ShieldAlert, Sparkles, TriangleAlert } from "lucide-react";
@@ -298,6 +299,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
           return token == null || !mentioned.has(token);
         });
         return (
+          <div id={id+"-wrap"} key={item.id} className="min-w-0">
           <div id={id} key={item.id} data-chat-user={item.id} className="ml-auto flex w-fit min-w-0 max-w-[90%] flex-col items-end gap-1">
             {item.media.length > 0 ? (
               <div id={`${id}-media`} className="flex flex-wrap justify-end gap-1">
@@ -364,6 +366,8 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
             {item.text ? (
               <AgentMarkdown id={`${id}-text`} source={item.text} project={project} user />
             ) : null}
+          </div>
+          <SwarmRunCard project={project} id={id+"-swarm"} turn={item.swarmId??item.turnId} />
           </div>
         );
       }

@@ -207,6 +207,19 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
         ],
       },
       {
+        id: "editor-settings-completion",
+        label: "Inline AI completion",
+        keywords: "gateway autocomplete copilot suggestions ghost text",
+        controls: [
+          { id: "completion-project-field", label: "Enable for this project" },
+          { id: "completion-model-field", label: "Completion model" },
+          { id: "completion-delay-field", label: "Delay" },
+          { id: "completion-tokens-field", label: "Maximum output tokens" },
+          { id: "completion-multiline-label", label: "Multiline suggestions" },
+          { id: "completion-always-ignore-field", label: "Always ignore", keywords: "glob patterns exclusions .suggestion_ignore" },
+        ],
+      },
+      {
         id: "editor-settings-indent",
         label: "Indentation",
         keywords: "tabs spaces",

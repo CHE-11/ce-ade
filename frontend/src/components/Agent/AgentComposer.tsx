@@ -416,6 +416,7 @@ export const AgentComposer = memo(function AgentComposer({ project, sessionId, d
           placeholder={
             disabled ? "Set up acpx to talk to an agent"
               : running ? "Queue a follow-up…"
+              : workMode === "swarm" ? "Describe the goal. Swarm will coordinate research, changes and verification…"
               : workMode === "plan" ? (session?.plan ? "Ask for changes to the plan…" : "What should we plan?")
               : `Ask ${agent}… (@ for mentions, Ctrl/⌘+Shift+V to paste as code, /plan)`
           }

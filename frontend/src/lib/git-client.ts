@@ -1,6 +1,32 @@
 import { getVersion } from "@tauri-apps/api/app";
+import type { SwarmOptions, SwarmAction } from "../../../types/git";
+import type { PromptRequest as SwarmRequest, TurnResult as SwarmResult } from "../../../types/agents";
 import { invoke } from "./performance/ipc";
+import type { SuggestionIgnoreRequest } from "../../../types/git";
+import type { ExplorerIgnoreEntry, ExplorerIgnoreMark } from "../../../types/git";
 import type { ManagedPlugin, PluginPreview, PluginConfig, PluginCompression } from "../../../types/git";
+
+export function swarmRecovery(project: string, agent: string, session: string, recordId: string, dismiss?: string) {
+  return invoke<import("../../../types/git").SwarmRecovery | null>("swarm_recovery", {
+    project, agent, session, recordId, dismiss,
+  });
+}
+
+export function activeSwarm(project: string, agent: string, session: string) {
+  return invoke<import("../../../types/git").ActiveSwarm | null>("swarm_active", { project, agent, session });
+}
+
+export function waitForSwarm(project: string, agent: string, session: string, turnId: string) {
+  return invoke<SwarmResult | null>("swarm_wait", { project, agent, session, turnId });
+}
+
+export function swarmPrompt(request: SwarmRequest, options: SwarmOptions) {
+  return invoke<SwarmResult>("swarm_prompt", { request, options });
+}
+
+export function swarmControl(turnId: string, action: SwarmAction) {
+  return invoke<void>("swarm_control", { turnId, action });
+}
 
 export const pluginCompress = (project:string, agent:string, text:string, turnId?:string) =>
   invoke<PluginCompression|null>("plugin_compress", {project,agent,text,turnId});
@@ -106,6 +132,14 @@ export function takeCliOpen() {
 
 export function gitAvailable() {
   return invoke<boolean>("git_available");
+}
+
+export function explorerIgnoreMarks(project: string, entries: ExplorerIgnoreEntry[], alwaysIgnore: string) {
+  return invoke<ExplorerIgnoreMark[]>("explorer_ignore_marks", { project, entries, alwaysIgnore });
+}
+
+export function suggestionIgnored(request: SuggestionIgnoreRequest) {
+  return invoke<boolean>("suggestion_ignored", { ...request });
 }
 
 export function gitSettings() {

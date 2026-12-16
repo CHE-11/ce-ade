@@ -763,12 +763,14 @@ test("agent tasks reveal output without claiming keyboard focus or hiding an in-
   const { useTerminals } = await load("stores/terminals", {}, { zustand, "../paths": paths });
   const layout = { bottomOpen: false, update(patch) { Object.assign(this, patch); } };
   const document = { getElementById: () => ({ contains: () => workingInPanel }) };
+  const replies = [];
   const { useTasks, startTaskPump } = await load("stores/tasks", { document }, {
+    "../task-dismiss": await load("task-dismiss"),
     zustand, "../paths": paths,
     "../runtime/task-config": { coalesceRefresh: () => (_, run) => run() },
     "./terminals": { useTerminals },
     "./layout": { useLayout: { getState: () => layout } },
-    "@tauri-apps/api/event": { listen: async (name, fn) => {
+    "@tauri-apps/api/event": { emit: (name, ok) => replies.push([name, ok]), listen: async (name, fn) => {
       events[name] = fn;
       return () => { delete events[name]; };
     } },
@@ -805,6 +807,18 @@ test("agent tasks reveal output without claiming keyboard focus or hiding an in-
   assert.equal(state().focusNonce, 0);
   launch("manual", 4, "user");
   assert.ok(state().focusNonce > 0);
+  const manual = state().active.repo;
+  const other = state().add("other");
+  const dismiss = runId => events["task-dismiss"]({ payload: {
+    name: "check", project: "repo", runId, terminalId: null, reply: "ack",
+  } });
+  dismiss(1);
+  assert.ok(state().terminals.some(tab => tab.taskRunId === 2));
+  dismiss(2);
+  assert.ok(!state().terminals.some(tab => tab.taskRunId === 2));
+  assert.deepEqual(replies, [["ack", true], ["ack", true]]);
+  assert.equal(state().active.repo, manual);
+  assert.equal(state().active.other, other);
   stop();
 });
 

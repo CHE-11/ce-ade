@@ -1,5 +1,6 @@
 import { coalesceRefresh } from "../runtime/task-config";
-import { listen } from "@tauri-apps/api/event";
+import { dismissTaskTerminal, type TaskDismiss } from "../task-dismiss";
+import { emit, listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import type { ProjectAde, TaskOrigin, TaskPhase, ProjectTask, TaskStatusEvent, TaskTerminalRequest } from "../../../../types/workbench";
 import { projectKey } from "../paths";
@@ -288,6 +289,10 @@ let pumped = false;
 export function startTaskPump() {
   if (pumped) return () => undefined;
   pumped = true;
+  const unlistenDismiss = listen<TaskDismiss>("task-dismiss", ({ payload }) => {
+    const closed = dismissTaskTerminal(useTerminals.getState, { ...payload, project: projectKey(payload.project) });
+    void emit(payload.reply, closed);
+  });
   const unlistenStatus = listen<TaskStatusEvent>("task-status", (event) => {
     useTasks.getState().applyStatus(event.payload);
   });
@@ -329,6 +334,7 @@ export function startTaskPump() {
   });
   return () => {
     pumped = false;
+    void unlistenDismiss.then((unlisten) => unlisten());
     void unlistenStatus.then((unlisten) => unlisten());
     void unlistenReveal.then((unlisten) => unlisten());
     void unlistenRequest.then((unlisten) => unlisten());

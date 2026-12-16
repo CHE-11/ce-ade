@@ -26,6 +26,12 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   tabSize: 2,
   insertSpaces: true,
   wordWrap: true,
+  completionProjects: [],
+  completionAlwaysIgnore: "",
+  completionModel: "",
+  completionDelay: 350,
+  completionMultiline: true,
+  completionTokens: 256,
   foldLevels: [],
   foldSubLevels: false,
   minimap: false,
@@ -204,8 +210,14 @@ export const useSettings = create<SettingsStore>((set, get) => ({
     });
   },
   saveEditor: async (editor) => {
+    const previous = get().editor;
     set({ editor });
-    await patchAppSettings({ editor });
+    try {
+      await patchAppSettings({ editor });
+    } catch (error) {
+      if (get().editor === editor) set({ editor: previous });
+      throw error;
+    }
     await get().load();
   },
   saveCodeRunner: async (codeRunner) => {

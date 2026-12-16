@@ -55,6 +55,10 @@ import { slashEffects } from "../agent-slash";
 import { livePlanUpdate, planDetails, planDirective, planMarkdown, planProgress } from "../agent-plan";
 import { useEditor } from "./editor";
 import { useWorkspace } from "./workspace";
+import { allowsSwarmDrafts } from "../agent-security";
+import { appliedFiles, repairTasks, verificationReport } from "../swarm-verification";
+import { reviewRows } from "../swarm-drafts";
+import { benchmark, recordVerification, useRuns } from "./swarm";
 import { extractEditedFilesForTurn, runPostTurnValidation } from "../agent/validation-coordinator";
 import { workModeOf, type WorkModeId } from "../agent-work-modes";
 import { invokedSkillsPrompt, skillsCatalog, skillsCatalogPrompt, skillsForPrompt } from "./skills";
@@ -70,6 +74,9 @@ import { statPath } from "../workbench-client";
 import type { FsChanged } from "../../../../types/workbench";
 import { useChatStats } from "./chat-stats";
 import { messageOf } from "../tree";
+import { preferences, snapshot, dispatchSwarm, observeSwarm, reconnectSwarm, settleSwarm } from "./swarm";
+import { activeSwarm, waitForSwarm } from "../git-client";
+import type { SwarmOptions, SwarmSnapshot } from "../../../../types/git";
 import { readState, stateEntries, writeState } from "../workspace-state";
 import { useSettings } from "./settings";
 import { workspaceProjects } from "./projects";
@@ -101,7 +108,7 @@ export type AgentPermissionRequest = {
 };
 
 export type TranscriptItem =
-  | { kind: "user"; planId?: string; id: string; turnId: string; text: string; context: AgentContext[]; media: AgentAttachment[]; at: number }
+  | { kind: "user"; swarmId?: string; planId?: string; id: string; turnId: string; text: string; context: AgentContext[]; media: AgentAttachment[]; at: number }
   | { kind: "message"; id: string; turnId: string; text: string }
   | { kind: "thought"; id: string; turnId: string; text: string }
   | ToolItem
@@ -113,7 +120,7 @@ type AgentTarget = { agent: string; session: string };
 type ComposerAttachments = { context: AgentContext[]; media: AgentMedia[] };
 const EMPTY_ATTACHMENTS: ComposerAttachments = { context: [], media: [] };
 
-type Queued = { turnId: string; text: string; context: AgentContext[]; media: AgentAttachment[]; policyOverride: string | null; workMode: WorkModeId; buildPlan?: boolean; validationAttempt?: number; isAutoFix?: boolean; handoff?: { group?: string } };
+type Queued = { swarm?: SwarmOptions; validationFiles?: string[]; turnId: string; text: string; context: AgentContext[]; media: AgentAttachment[]; policyOverride: string | null; workMode: WorkModeId; buildPlan?: boolean; validationAttempt?: number; isAutoFix?: boolean; handoff?: { group?: string } };
 
 let flushAgentEvents: ((turnId: string) => void) | undefined;
 
@@ -191,7 +198,7 @@ type AgentStore = {
   /** A message moved into the composer by `rewindChat`. */
   composerDraft: { key: string; text: string; nonce: number } | null;
   clearRewind: (key: string) => void;
-  send: (text: string, options?: { policyOverride?: string | null; context?: AgentContext[]; media?: AgentAttachment[]; agent?: string; session?: string; workMode?: WorkModeId; buildPlan?: boolean; validationAttempt?: number; isAutoFix?: boolean; handoff?: { group?: string } }) => void;
+  send: (text: string, options?: { resumeSwarm?: string; repairs?: SwarmOptions['repairs']; validationFiles?: string[]; policyOverride?: string | null; context?: AgentContext[]; media?: AgentAttachment[]; agent?: string; session?: string; workMode?: WorkModeId; buildPlan?: boolean; validationAttempt?: number; isAutoFix?: boolean; handoff?: { group?: string } }) => void;
   usePlan: (key: string, id: string, build: boolean) => void;
   editPlan: (key: string, markdown: string | null) => void;
   setWorkMode: (mode: WorkModeId, target?: { agent: string; session: string }) => void;
@@ -351,7 +358,7 @@ function applyUpdate(items: TranscriptItem[], turnId: string, event: AgentEvent,
     const key = owner && commandKey(owner, turnId, tool.toolCallId);
     const commands = useCommands.getState();
     // A long-running command can outlive its original transcript row.
-    const tracked = key ? commands.running[key] ?? (commands.selected?.key === key ? commands.selected : null) : null;
+    const tracked = key ? commands.running[key] ?? commands.history[key] : null;
     const previous = index >= 0 ? (items[index] as ToolItem) : tracked?.tool;
     const next: ToolItem = {
       kind: "tool",
@@ -417,9 +424,10 @@ function historyItems(raw: unknown): TranscriptItem[] {
     const text = typeof record.text === "string" ? record.text : typeof record.textPreview === "string" ? record.textPreview : "";
     if (kind === "user" || (!kind && String(record.role ?? "").toLowerCase() === "user")) {
       const build = text.trim().match(/^Build plan: (.+)\r?\n<!-- ce-ade-build:([\w-]+) -->$/);
-      const shown = build ? "Build plan: " + build[1] : text.trim();
+      const swarmId = text.trim().match(/\n<!-- ce-ade-swarm:(turn-[\w-]+) -->$/)?.[1];
+      const shown = build ? "Build plan: " + build[1] : text.trim().replace(/\n<!-- ce-ade-swarm:turn-[\w-]+ -->$/, "");
       if (!shown) continue;
-      items.push({ kind: "user", id, planId: build?.[2], turnId: "history", text: shown, context: [], media: [], at: 0 });
+      items.push({ kind: "user", id, swarmId, planId: build?.[2], turnId: "history", text: shown, context: [], media: [], at: 0 });
       continue;
     }
     if (kind === "thought") {
@@ -586,12 +594,51 @@ export const useAgents = create<AgentStore>((set, get) => {
     const restoredCount = restoredHistory.has(key) ? get().states[key].items.length : 0;
     patchSession(key, () => ({ historyLoaded: true }));
     try {
-      const raw = await agentSessionHistory(project, agent, name, 40, recordId);
+      const [raw, active] = await Promise.all([
+        agentSessionHistory(project, agent, name, 40, recordId),
+        activeSwarm(project, agent, name).catch(() => null),
+      ]);
       if (get().project !== project || generation !== projectGeneration) return;
       if (get().states[key]?.recordId !== recordId) return;
       restoredHistory.delete(key);
       const history = historyItems(raw);
       if (history.length > 0) patchSession(key, (state) => ({ items: [...history, ...state.items.slice(restoredCount)] }));
+      if (!active || get().states[key]?.running || turnOwners.has(active.turnId)) return;
+      const { turnId, started: startedAt, brief: text } = active;
+      const turn: Queued = { turnId, text, workMode: "swarm", context: [], media: [], policyOverride: null, validationAttempt: active.validationAttempt };
+      turnOwners.set(turnId, { project, agent, session: name, title: null });
+      reconnectSwarm(active, agent);
+      // Reconcile events received while history was loading, before the run had an owner.
+      void activeSwarm(project, agent, name).then(latest => {
+        if (!latest || latest.turnId !== turnId) return;
+        const { phase, revision, note, workers } = latest;
+        snapshot({ turnId, phase, revision, note, workers });
+      }).catch(() => { /* The live subscription is still active. */ });
+      patchSession(key, state => ({
+        running: { turnId, startedAt, prompt: text, workMode: "swarm", context: [], cancelling: false },
+        items: state.items.some(item => item.kind === "user" && item.swarmId === turnId)
+          ? state.items
+          : [...state.items, { kind: "user" as const, id: newId("user"), turnId, text, context: [], media: [], at: startedAt }],
+      }));
+      // Complete through the same queue as a locally submitted turn, even after switching projects.
+      void waitForSwarm(project, agent, name, turnId).then(result => {
+        if (result) {
+          settleSwarm(turnId, result.status === "done" ? "Lead finished" : result.status === "cancelled" ? "Cancelled" : "Failed");
+          finish(project, agent, name, key, result, turn, startedAt);
+          return;
+        }
+        // The lead finished between reading the snapshot and subscribing.
+        settleSwarm(turnId, "Ended");
+        turnOwners.delete(turnId);
+        patchOwnedSession(project, key, state => state.running?.turnId === turnId
+          ? { running: null, items: [], historyLoaded: false } : {});
+        if (get().project === project) void loadHistory(agent, name).then(() => runNext(key));
+      }).catch(error => {
+        settleSwarm(turnId, "Disconnected");
+        turnOwners.delete(turnId);
+        patchOwnedSession(project, key, state => state.running?.turnId === turnId
+          ? { running: null, historyLoaded: false, error: messageOf(error) } : {});
+      });
     } catch (caught) {
       if (get().project === project && generation === projectGeneration && recordId && get().states[key]?.recordId === recordId) {
         patchSession(key, () => ({ historyLoaded: false, error: messageOf(caught) }));
@@ -805,7 +852,7 @@ export const useAgents = create<AgentStore>((set, get) => {
         : planDirective(modeForTurn.directive, modeForTurn.id, state.plan?.markdown, next.buildPlan);
       // History strips this block by its markers so directive wording can evolve independently.
       const instruction = "<!-- ce-ade-mode -->\n" + directive + "\n<!-- /ce-ade-mode -->";
-      const body = next.buildPlan && state.plan ? next.text + "\n<!-- ce-ade-build:" + state.plan.turnId + " -->" : next.text;
+      const body = next.buildPlan && state.plan ? next.text + "\n<!-- ce-ade-build:" + state.plan.turnId + " -->" : next.text + (modeForTurn.id === "swarm" ? "\n<!-- ce-ade-swarm:" + next.turnId + " -->" : "");
       const context = kept.map(formatAgentContext).join("\n\n");
       const compressed = active() ? await compressAttachments(project, agentName, context, next.turnId) : undefined;
       const prompt = composePrompt(compressed ? compressed+"\n\n"+body : body, compressed ? [] : kept, instruction, skills);
@@ -825,7 +872,15 @@ export const useAgents = create<AgentStore>((set, get) => {
       const title = chat && ("active" in chat ? chat.active.agent : chat.agent) === agentName
         ? chat.sessions.find(item => item.name === sessionName)?.title : null;
       turnOwners.set(next.turnId, { project, agent: agentName, session: sessionName, title });
-      const result = await sendAgentPrompt({
+      const dispatch: typeof sendAgentPrompt = modeForTurn.id === "swarm"
+        ? request => dispatchSwarm(request, {
+            ...(next.swarm ?? preferences(JSON.stringify([project, agentName, sessionName]))),
+            brief: next.text,
+            validationAttempt: next.validationAttempt,
+            resumable: !next.context.length && !next.media.length && !next.buildPlan && !next.handoff && !next.policyOverride,
+          })
+        : sendAgentPrompt;
+      const result = await dispatch({
         turnId: next.turnId,
         project,
         agent: agentName,
@@ -945,7 +1000,17 @@ export const useAgents = create<AgentStore>((set, get) => {
     const current = get().project;
     const turnItems = sessionsFor(project)?.[key]?.items ?? null;
     useChatStats.getState().finishTurn(result, Date.now() - startedAt, turnItems);
+    const stats = useChatStats.getState();
+    if (stats.project === project && !turn.context.length && !turn.media.length && !turn.isAutoFix &&
+        !turn.handoff && !turn.buildPlan && !turn.policyOverride && !turn.swarm?.resumeFrom) {
+      const sample = stats.chats[key]?.turns.find(t=>t.turnId === result.turnId);
+      if (sample) void benchmark(project,agent,turn.workMode,turn.text,sample).catch(()=>{ /* Optional local metrics. */ });
+    }
     window.dispatchEvent(new CustomEvent("ce-ade:usage-changed", { detail: agent }));
+    const swarmRun = turn.workMode === "swarm" ? useRuns.getState()[result.turnId] : undefined;
+    if (swarmRun && result.status === "done" && (hasQueuedTurns || !current || !sameProject(current, project) || !get().states[key])) {
+      recordVerification(result.turnId, undefined, hasQueuedTurns ? "Checks deferred for queued work." : "Checks skipped while project was inactive.");
+    }
     if (!current || !sameProject(current, project) || !get().states[key]) {
       const bgMap = backgroundRunning.get(projectKey(project));
       const bgSession = bgMap?.[key];
@@ -999,9 +1064,13 @@ export const useAgents = create<AgentStore>((set, get) => {
     }
     if (result.status === "done" && !hasQueuedTurns) {
       const latestSession = get().states[key];
-      const editedFiles = latestSession
+      const changes = latestSession
         ? extractEditedFilesForTurn(project, result.turnId, latestSession.items, latestSession.changed)
         : [];
+      const proposals = reviewRows(swarmRun?.workers ?? []).map(row => row.worker);
+      const applied = appliedFiles(proposals);
+      const editedFiles = [...new Set([...changes, ...applied, ...(turn.validationFiles ?? [])])];
+      if (swarmRun && !editedFiles.length) recordVerification(result.turnId, undefined, "No edits detected.");
       if (editedFiles.length > 0) {
         void runPostTurnValidation({
           project,
@@ -1012,14 +1081,37 @@ export const useAgents = create<AgentStore>((set, get) => {
           workMode: turn.workMode,
           attempt: turn.validationAttempt ?? 0,
           editedFiles,
+          onReport: swarmRun ? (verification, reason) => {
+            recordVerification(result.turnId, verification ? verificationReport(project, proposals, verification) : undefined, reason);
+          } : undefined,
           canAutoFix: () => {
             const currentProject = get().project;
             const chat = get().states[key];
             return Boolean(
-              currentProject && sameProject(currentProject, project) && chat && !chat.running && chat.queue.length === 0,
+              currentProject && sameProject(currentProject, project) && chat && !chat.running && chat.queue.length === 0
+              && chat.items.at(-1)?.turnId === result.turnId,
             );
           },
-          sendFix: (prompt, nextAttempt) => {
+          sendFix: (prompt, nextAttempt, verification) => {
+            if (swarmRun) {
+              const report = verificationReport(project, proposals, verification);
+              const repairs = repairTasks(report);
+              if (!repairs.length || turn.policyOverride || swarmRun.exhausted ||
+                  !allowsSwarmDrafts(useSettings.getState().agents) ||
+                  !preferences(JSON.stringify([project, agent, session])).coding) {
+                recordVerification(result.turnId, report, !repairs.length
+                  ? "No failed locations matched applied drafts. Review manually."
+                  : "Repair skipped due to permissions, budget or coding settings.");
+                return;
+              }
+              get().send(
+                "Swarm validation repair " + nextAttempt + ". Propose fixes only for these files and verify approved changes. " +
+                repairs.map(r => r.file).join(", "),
+                { agent, session, workMode:"swarm", context:[], media:[], validationAttempt:nextAttempt,
+                  validationFiles:editedFiles, repairs, isAutoFix:true },
+              );
+              return;
+            }
             get().send(prompt, {
               agent,
               session,
@@ -1455,7 +1547,7 @@ export const useAgents = create<AgentStore>((set, get) => {
       const context = options.context ?? draft.context;
       const workMode = options.workMode ?? get().states[key]?.workMode ?? "agent";
       const turnId = newId("turn");
-      patchSession(key, (state) => ({ queue: [...state.queue, { turnId, text: trimmed, context, media, policyOverride: options.policyOverride ?? null, workMode, buildPlan: options.buildPlan, validationAttempt: options.validationAttempt, isAutoFix: options.isAutoFix, handoff: options.handoff }] }));
+      patchSession(key, (state) => ({ queue: [...state.queue, { turnId, validationFiles: options.validationFiles, swarm: { ...preferences(JSON.stringify([project, agent, name])), resumeFrom: options.resumeSwarm, repairs: options.repairs }, text: trimmed, context, media, policyOverride: options.policyOverride ?? null, workMode, buildPlan: options.buildPlan, validationAttempt: options.validationAttempt, isAutoFix: options.isAutoFix, handoff: options.handoff }] }));
       const patch: Partial<ComposerAttachments> = {};
       if (!options.context) patch.context = [];
       if (!options.media) {
@@ -1988,7 +2080,9 @@ export function startAgentEventPump() {
   const unlistenFiles = listen<FsChanged>("fs-changed", (event) => {
     void useAgents.getState().trackFileChanges(event.payload);
   });
+  const unlistenSwarm = listen<SwarmSnapshot>("swarm-state", event => snapshot(event.payload));
   const unlistenEvent = listen<AgentEvent>("agent-event", (event) => {
+    if (observeSwarm(event.payload)) return;
     streams.push(event.payload);
   });
   const unlistenLog = listen<AgentLog>("agent-log", (event) => {
@@ -2012,6 +2106,7 @@ export function startAgentEventPump() {
     if (flushAgentEvents === streams.flush) flushAgentEvents = undefined;
     streams.dispose();
     void unlistenFiles.then((stop) => stop());
+    void unlistenSwarm.then(stop => stop());
     void unlistenEvent.then((stop) => stop());
     void unlistenLog.then((stop) => stop());
     void unlistenPermission.then((stop) => stop());

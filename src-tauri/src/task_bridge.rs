@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter, Listener};
 
 use crate::app_settings::{self, McpPair, McpServer};
 
@@ -44,7 +44,7 @@ pub fn start(app: AppHandle) -> Result<(), String> {
 }
 
 /// The stdio server to append for one project, including projects without saved tasks.
-pub fn server(project: &str) -> Option<McpServer> {
+pub fn server(project: &str, session: &str) -> Option<McpServer> {
     if !READY.load(Ordering::SeqCst) || !bridge_file().is_file() || !script_path().is_file() {
         return None;
     }
@@ -62,6 +62,7 @@ pub fn server(project: &str) -> Option<McpServer> {
         env: vec![
             pair("CE_ADE_TASKS_BRIDGE", &bridge_file().display().to_string()),
             pair("CE_ADE_PROJECT", project),
+            pair("CE_ADE_TASK_SESSION", session),
         ],
         url: String::new(),
         headers: Vec::new(),
@@ -227,12 +228,15 @@ fn route(raw: &str, app: &AppHandle, token: &str) -> (u16, String) {
     let target = parts.next().unwrap_or("");
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let mut authorization = "";
+    let mut session = "";
     for line in lines {
         let Some((name, value)) = line.split_once(':') else {
             continue;
         };
         if name.eq_ignore_ascii_case("authorization") {
             authorization = value.trim();
+        } else if name.eq_ignore_ascii_case("x-ce-ade-session") {
+            session = value.trim();
         }
     }
     if !bearer_matches(authorization, token) {
@@ -254,13 +258,22 @@ fn route(raw: &str, app: &AppHandle, token: &str) -> (u16, String) {
     let Some(project) = project else {
         return (400, r#"{"error":"project is required"}"#.into());
     };
+    let caller = crate::agents::task_caller(&project, session);
     if method == "GET" && path == "/tasks" {
         if let Some(name) = query_value(query, "name") {
             let expected = query_value(query, "runId").and_then(|value| value.parse::<u64>().ok());
             let current = crate::tasks::snapshots(&project).into_iter().find(|run| run.name == name);
             if expected.is_none() || current.as_ref().map(|run| run.run_id) == expected {
                 let seconds = query_value(query, "waitSeconds").and_then(|value| value.parse::<u64>().ok()).unwrap_or(0).min(30);
-                crate::tasks::wait_for_agent(&project, &name, Duration::from_secs(seconds));
+                if seconds > 0 {
+                    if let Some(run) = current.filter(|r| r.running && !r.stopped && r.state != "restarting") {
+                        let Some(caller) = caller.as_ref() else { return inactive_session() };
+                        if let Err(error) = crate::tasks::attach_agent(&project, &name, Some(run.run_id), caller) {
+                            return (400, json!({"error": error}).to_string());
+                        }
+                    }
+                    crate::tasks::wait_for_agent(&project, &name, Duration::from_secs(seconds));
+                }
             }
         }
     }
@@ -277,7 +290,7 @@ fn route(raw: &str, app: &AppHandle, token: &str) -> (u16, String) {
                     .into_iter()
                     .map(|task| {
                         let run = runs.iter().find(|run| run.name == task.name);
-                        json!({
+                        crate::tasks::with_usage(&project, &task.name, caller.as_ref(), json!({
                             "name": task.name,
                             "terminalId": run.and_then(|run| run.terminal_id),
                             "sourceTask": run.and_then(|run| run.source.as_deref()),
@@ -297,7 +310,7 @@ fn route(raw: &str, app: &AppHandle, token: &str) -> (u16, String) {
                             "exitCode": run.and_then(|run| run.exit_code),
                             "error": run.and_then(|run| run.error.clone()),
                             "urls": run.map(|run| run.urls.clone()).unwrap_or_default(),
-                        })
+                        }))
                     })
                     .collect();
                 (
@@ -314,13 +327,55 @@ fn route(raw: &str, app: &AppHandle, token: &str) -> (u16, String) {
             let lines = crate::tasks::log_lines(&project, &name);
             (200, json!({ "name": name, "lines": lines }).to_string())
         }
-        ("POST", "/tasks/run") => action(app, &project, &posted, true),
-        ("POST", "/tasks/stop") => action(app, &project, &posted, false),
+        ("POST", "/tasks/run" | "/tasks/stop" | "/tasks/close") => {
+            let Some(caller) = caller else { return inactive_session() };
+            action(app, &project, &posted, path, &caller)
+        }
         _ => (404, r#"{"error":"not found"}"#.into()),
     }
 }
 
-fn action(app: &AppHandle, project: &str, posted: &Option<Value>, run: bool) -> (u16, String) {
+fn inactive_session() -> (u16, String) {
+    (403, json!({"error": "No unique active agent turn. Reconnect the Tasks MCP in a new chat."}).to_string())
+}
+
+fn dismiss(app: &AppHandle, project: &str, name: &str, id: u64, terminal: Option<u64>) -> Result<(), String> {
+    let reply = format!("task-dismiss-{}", random_token());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let listener = app.once(reply.clone(), move |event| {
+        let _ = tx.send(event.payload() == "true");
+    });
+    let sent = app.emit_to("main", "task-dismiss", json!({
+        "project": project, "name": name, "runId": id, "terminalId": terminal, "reply": reply
+    }));
+    let result = sent.map_err(|e| e.to_string()).and_then(|_| {
+        match rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err("Terminal identity changed. Check task_status.".into()),
+            Err(_) => Err("Shutdown complete but terminal removal was not confirmed.".into()),
+        }
+    });
+    app.unlisten(listener);
+    result
+}
+
+fn cleanup_id(posted: &Option<Value>) -> Option<u64> {
+    posted.as_ref()?.get("runId")?.as_u64().filter(|id| *id > 0 && *id <= 9_007_199_254_740_991)
+}
+
+#[test]
+fn task_cleanup_requires_a_positive_exact_run_id() {
+    assert_eq!(cleanup_id(&None), None);
+    for bad in [json!({}), json!({"runId":0}), json!({"runId":"1"}), json!({"runId":1.2})] {
+        assert_eq!(cleanup_id(&Some(bad)), None);
+    }
+    assert_eq!(cleanup_id(&Some(json!({"runId":42}))), Some(42));
+}
+
+fn action(app: &AppHandle, project: &str, posted: &Option<Value>, path: &str, caller: &crate::tasks::Caller) -> (u16, String) {
+    let run = path == "/tasks/run";
+    let close = path == "/tasks/close";
+    let expected = cleanup_id(posted);
     let Some(name) = posted
         .as_ref()
         .and_then(|value| value.get("name"))
@@ -337,12 +392,18 @@ fn action(app: &AppHandle, project: &str, posted: &Option<Value>, run: bool) -> 
             return (400, json!({"error": "Use parallel without command or restartRunId."}).to_string());
         }
         if parallel {
-            crate::tasks::run_parallel(app, project, name, reveal)
+            crate::tasks::run_parallel(app, project, name, reveal, caller)
         } else {
-            crate::tasks::run_agent(app, project, name, command, reveal, restart).map(|()| name.to_owned())
+            crate::tasks::run_agent(app, project, name, command, reveal, restart, caller).map(|()| name.to_owned())
         }
     } else {
-        crate::tasks::stop(project, name).map(|()| name.to_owned())
+        let Some(id) = expected else {
+            return (400, json!({"error":"Pass the current positive runId from task_status."}).to_string());
+        };
+        crate::tasks::cleanup(project, name, id, caller).and_then(|terminal| {
+            if close { dismiss(app, project, name, id, terminal)?; }
+            Ok(name.to_owned())
+        })
     };
     match result {
         Ok(name) => {
@@ -353,10 +414,14 @@ fn action(app: &AppHandle, project: &str, posted: &Option<Value>, run: bool) -> 
             let snapshot = crate::tasks::snapshots(project)
                 .into_iter()
                 .find(|run| run.name == name);
+            if !run && snapshot.as_ref().map(|r| r.run_id) != expected {
+                return (400, json!({"error":"Run changed during cleanup. Check task_status."}).to_string());
+            }
             (
                 200,
-                json!({
+                crate::tasks::with_usage(project, name, Some(caller), json!({
                     "name": name,
+                    "closed": close,
                     "terminalId": snapshot.as_ref().and_then(|run| run.terminal_id),
                     "sourceTask": snapshot.as_ref().and_then(|run| run.source.as_deref()),
                     "runId": snapshot.as_ref().map(|run| run.run_id),
@@ -368,7 +433,7 @@ fn action(app: &AppHandle, project: &str, posted: &Option<Value>, run: bool) -> 
                     "error": snapshot.as_ref().and_then(|run| run.error.clone()),
                     "urls": snapshot.as_ref().map(|run| run.urls.clone()).unwrap_or_default(),
                     "log": crate::tasks::log_lines(project, name).into_iter().rev().take(20).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>(),
-                })
+                }))
                 .to_string(),
             )
         }

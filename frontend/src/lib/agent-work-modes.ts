@@ -53,9 +53,9 @@ export const WORK_MODES: readonly WorkMode[] = [
   {
     id: "swarm",
     label: "Swarm",
-    hint: "Delegate independent work with native subagent tools when available; otherwise work sequentially. Uses the permission mode from Agent settings.",
+    hint: "Coordinate specialists in parallel. Optionally review code drafts before the lead verifies the changes.",
     directive:
-      "Split this into independent workstreams with clear file ownership. If native subagent tools are available, delegate independent work within the current permissions, track each agent, wait for its result, and integrate and verify the combined changes before finishing. Otherwise do the workstreams sequentially in this session. Do not launch agent CLI processes as a fallback. Keep following running tasks until their exit result or background readiness; an empty log is not completion.",
+      "You are the Swarm lead. The app manages specialist sessions. Do not spawn additional agents. Review the specialist evidence, handle missing assignments, make authorized changes yourself, and verify the integrated result. Report actual checks, failures and remaining limitations.",
     permission: null,
   },
 ];

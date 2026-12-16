@@ -12,7 +12,6 @@ import { projectKey } from "../../lib/paths";
 import { indexingLabel, useProjectIndex } from "../../lib/stores/project-index";
 import { useActiveProject, useProjects } from "../../lib/stores/projects";
 import { activeTabOf, useEditor } from "../../lib/stores/editor";
-import { sessionKey, useAgents } from "../../lib/stores/agents";
 import { lspKey, useLsp } from "../../lib/stores/lsp";
 import { useSettings } from "../../lib/stores/settings";
 import { useFontZoom } from "../../lib/zoom";
@@ -21,6 +20,7 @@ import type { AppUpdates } from "../../lib/use-git-ui";
 import { checkOnline, useOnlineState } from "../../lib/use-online";
 import { indexStatus } from "../../lib/workbench-client";
 import { TaskStatusItems } from "./TaskStatusItems";
+import { CompletionModelSelector } from "../Settings/CompletionModelSelector";
 
 type Props = {
   workspace: Workspace;
@@ -60,6 +60,82 @@ function Item({ id, title, onClick, children, className }: { id: string; title?:
     <button id={id} type="button" title={title} onClick={onClick} className={cn(base, "hover:bg-zinc-800 hover:text-zinc-100")}>
       {children}
     </button>
+  );
+}
+
+function InlineCompletionItem() {
+  const project = useActiveProject();
+  const root = projectKey(project?.path ?? "");
+  const editor = useSettings(state => state.editor);
+  const loaded = useSettings(state => !!state.settings);
+  const enabled = editor.completionProjects.includes(root);
+  const panel = useRef<HTMLDivElement>(null);
+  const [openRoot, setOpenRoot] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [failedRoot, setFailedRoot] = useState<string | null>(null);
+  const title = root ? `Inline AI completion for ${project?.name} is ${enabled ? "on" : "off"}` : "Select a project to manage inline AI completion";
+
+  async function saveCompletion(patch: Partial<Pick<typeof editor, "completionModel" | "completionProjects">>) {
+    if (!root || saving || !loaded) return;
+    const { editor, saveEditor } = useSettings.getState();
+    setSaving(true);
+    setFailedRoot(null);
+    try {
+      await saveEditor({ ...editor, ...patch });
+    } catch {
+      setFailedRoot(root);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <>
+      <button id="status-completion" type="button" popoverTarget="status-completion-popover"
+        title={title} aria-label={title} aria-haspopup="dialog" disabled={!root || !loaded}
+        onClick={event => {
+          const rect = event.currentTarget.getBoundingClientRect();
+          if (!panel.current) return;
+          panel.current.style.right = `clamp(8px, ${window.innerWidth - rect.right}px, 100vw - 20rem - 8px)`;
+          panel.current.style.bottom = `${window.innerHeight - rect.top + 4}px`;
+        }}
+        className={cn("flex shrink-0 items-center gap-1 px-1.5 whitespace-nowrap hover:bg-zinc-800 disabled:opacity-50",
+          enabled && "text-sky-300")}>
+        <Sparkles id="status-completion-icon" className="size-[1.1em]" aria-hidden="true" />
+        <span id="status-completion-state">AI {enabled ? "On" : "Off"}</span>
+      </button>
+      <div id="status-completion-popover" key={root} ref={panel} popover="auto" role="dialog"
+        onToggle={event => setOpenRoot(event.currentTarget.matches(":popover-open") ? root : null)}
+        aria-labelledby="status-completion-title"
+        className="fixed inset-auto m-0 w-80 max-w-[calc(100vw-1rem)] overflow-visible rounded-lg border border-zinc-700 bg-zinc-900 p-3 text-xs leading-5 text-zinc-200 shadow-xl">
+        <div id="status-completion-row" className="flex items-center justify-between gap-3">
+          <span id="status-completion-title" className="font-medium">Inline AI completion</span>
+          <button id="status-completion-toggle" type="button" role="switch" aria-checked={enabled}
+            aria-labelledby="status-completion-title status-completion-project" disabled={saving || !loaded || !root}
+            onClick={() => saveCompletion({ completionProjects: enabled
+              ? editor.completionProjects.filter(path => path !== root)
+              : [...editor.completionProjects, root] })}
+            className={cn("flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 disabled:opacity-60",
+              enabled ? "bg-sky-600" : "bg-zinc-600")}>
+            <span id="status-completion-thumb" className={cn("size-4 rounded-full bg-white transition-transform", enabled && "translate-x-4")} />
+          </button>
+        </div>
+        <p id="status-completion-project" className="truncate text-zinc-400" title={project?.path}>{project?.name}</p>
+        <label id="status-completion-model-label" htmlFor="status-completion-model" className="mt-2 mb-1 block text-zinc-400">
+          Model for all enabled projects
+        </label>
+        {openRoot === root && <CompletionModelSelector id="status-completion-model" dense
+          value={editor.completionModel} disabled={saving || !loaded}
+          onChange={completionModel => saveCompletion({ completionModel })} />}
+        {!enabled && <p id="status-completion-hint" className="mt-1 text-zinc-400">Sends the filename and up to 32,000 characters of file text to Vercel AI Gateway. Charges may apply.</p>}
+        {failedRoot === root && <p id="status-completion-error" role="alert" className="text-red-400">Couldn’t save the setting. Try again.</p>}
+        <button id="status-completion-settings" type="button" className="mt-2 text-sky-400 hover:underline"
+          onClick={() => {
+            panel.current?.hidePopover();
+            useEditor.getState().openSettings("editor");
+          }}>Editor settings</button>
+      </div>
+    </>
   );
 }
 
@@ -229,7 +305,7 @@ function IndexStatusItem({ index }: { index: IndexStatus | null }) {
   );
 }
 
-export function WorkbenchStatusBar({ workspace, ui, updates, hasProject, allProjects, onFocusAgent }: Props) {
+export function WorkbenchStatusBar({ workspace, ui, updates, hasProject, allProjects }: Props) {
   const index = useProjectIndex((state) => state.status);
   const { online, checking } = useOnlineState();
   const zoom = useFontZoom();
@@ -241,9 +317,6 @@ export function WorkbenchStatusBar({ workspace, ui, updates, hasProject, allProj
   });
   const project = useEditor((state) => state.project);
   const editorSettings = useSettings((state) => state.editor);
-  const runtime = useAgents((state) => state.runtime);
-  const activeAgent = useAgents((state) => `${state.active.agent} · ${state.active.name}`);
-  const agentRunning = useAgents((state) => Boolean(state.states[sessionKey(state.active.agent, state.active.name)]?.running));
   const status = workspace.activeStatus;
 
   useEffect(() => {
@@ -318,21 +391,6 @@ export function WorkbenchStatusBar({ workspace, ui, updates, hasProject, allProj
             <IndexStatusItem index={index} />
           </Group>
         ) : null}
-        {hasProject ? (
-          <Group id="status-group-agent">
-            <Item
-              id="status-agent"
-              title={runtime?.ready ? `acpx ${runtime.acpxVersion ?? ""}${runtime.viaNpx ? " (through npx)" : ""}` : (runtime?.message ?? "Checking acpx…")}
-              onClick={onFocusAgent}
-              className={runtime && !runtime.ready ? "text-amber-300" : agentRunning ? "text-violet-300" : undefined}
-            >
-              <Sparkles id="status-agent-icon" className={agentRunning ? "size-[1em] agent-pulse" : "size-[1em]"} />
-              <span id="status-agent-label">
-                {runtime && !runtime.ready ? "acpx not found" : `${activeAgent}${agentRunning ? " · working" : ""}`}
-              </span>
-            </Item>
-          </Group>
-        ) : null}
       </div>
       {hasProject && !allProjects ? <TaskStatusItems /> : null}
       <div id="status-right" className="flex shrink-0 items-stretch gap-[var(--status-bar-group-gap)]">
@@ -376,6 +434,7 @@ export function WorkbenchStatusBar({ workspace, ui, updates, hasProject, allProj
             </Item>
           </Group>
         ) : null}
+        <InlineCompletionItem />
         <Group id="status-group-zoom">
           <span id="status-zoom" className="flex h-full items-center px-1">
             <button

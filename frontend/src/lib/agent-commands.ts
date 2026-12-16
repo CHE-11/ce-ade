@@ -34,8 +34,47 @@ export function commandText(input: unknown) {
   return [command, cmd].find((v): v is string => typeof v === "string" && !!v.trim());
 }
 
+function inputFields(value: unknown) {
+  if (typeof value === "string" && value.trimStart().startsWith("{")) {
+    try { return fields(JSON.parse(value)); } catch { /* Partial streamed input */ }
+  }
+  return fields(value);
+}
+
+function firstText(...values: unknown[]) {
+  return values.find((value): value is string => typeof value === "string" && !!value.trim());
+}
+
+const taskLabels: Record<string, string> = {
+  run_task: "Run task", task_status: "Check task", task_log: "Read task log",
+  stop_task: "Stop task", close_task: "Close task",
+};
+
+function taskAction(item: ToolItem, input: Record<string, unknown>) {
+  for (const value of [item.title, input.tool, input.toolName, input.name]) {
+    if (typeof value !== "string") continue;
+    const action = value.trim().toLowerCase().split(/__|[.:/]/).pop();
+    if (action && Object.hasOwn(taskLabels, action)) return action;
+  }
+}
+
+export function commandDetails(item: ToolItem) {
+  const input = inputFields(item.rawInput);
+  const args = inputFields(input.arguments ?? input.args ?? input.input ?? input.params ?? input);
+  const command = commandText(args) ?? commandText(input);
+  const purpose = firstText(args.justification, args.description, args.reason, input.justification);
+  const action = taskAction(item, input);
+  const name = action && firstText(args.name, args.taskName, fields(item.rawOutput).name);
+  const task = action && name && name !== item.title && name !== action
+    ? `${taskLabels[action]} ${name}${typeof args.runId === "number" ? ` (#${args.runId})` : ""}`
+    : undefined;
+  const summary = task ?? command ?? purpose ?? item.title;
+  return { summary, command, purpose, args };
+}
+
 export function isCommand(item: ToolItem) {
-  return item.toolKind === "execute" || (item.toolKind === "other" && !!commandText(item.rawInput));
+  return item.toolKind === "execute" || (item.toolKind === "other" &&
+    (!!commandText(item.rawInput) || taskAction(item, inputFields(item.rawInput)) === "run_task"));
 }
 
 export function commandDirectory(item: ToolItem) {

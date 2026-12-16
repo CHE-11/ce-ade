@@ -471,7 +471,7 @@ dependencies = [
 
 [[package]]
 name = "ce-ade"
-version = "1.0.43"
+version = "1.0.44"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -494,6 +494,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-clipboard-manager",

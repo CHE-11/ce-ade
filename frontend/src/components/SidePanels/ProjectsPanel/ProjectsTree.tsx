@@ -2579,10 +2579,12 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                   const groupKey = `group:${group.id}`;
                   const open = projectNeedle ? true : expanded[groupKey] !== false;
                   const editing = renamingGroup?.id === group.id;
-                  const groupHasRunningAgent = members.some((member) => {
-                    const memberSessions = (chats[projectKey(member.path)]?.agents ?? []).flatMap((agent) => agent.sessions.map((session) => ({ agent: agent.name, session: session.name })));
-                    return projectChatStatuses(member.path, memberSessions, activity, processStatus, liveProject, liveRunning).some((status) => status.kind === "running");
-                  });
+                  const groupChats = view.hideGroupChats ? null : groupChatProject(group);
+                  const children = groupChats ? [groupChats, ...members] : members;
+                  const summary = rollupActivity(children.flatMap((child) => {
+                    const sessions = displayedChats(child).flatChats.map((row) => ({ agent: row.agentName, session: row.session.name }));
+                    return projectChatStatuses(child.path, sessions, activity, processStatus, liveProject, liveRunning);
+                  }));
                   return (
                     <div id={domId("project-group", group.id)} key={group.id} data-group-id={group.id} role="none">
                       <div
@@ -2623,8 +2625,12 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                         >
                           {members.length}
                         </span>
-                        {members.some(member => projectHasQuestion(member.path)) ? <AgentQuestionIcon id={domId("project-group-question", group.id)} /> :
-                          groupHasRunningAgent ? <Loader2 id={domId("project-group-running", group.id)} size={12} className="shrink-0 animate-spin text-violet-300" aria-label="An agent is running in this group" /> : null}
+                        <StatusMark
+                          id={domId("project-group-status", group.id)}
+                          status={summary?.activity}
+                          count={summary?.count}
+                          hasQuestion={children.some(child => projectHasQuestion(child.path))}
+                        />
                         {editing ? (
                           <input
                             id={domId("project-group-rename-input", group.id)}
@@ -2699,7 +2705,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                           id={domId("project-group-projects", group.id)}
                           role="group"
                         >
-                          {!view.hideGroupChats && groupChatProject(group) ? renderProject(groupChatProject(group)!, 1) : null}
+                          {groupChats ? renderProject(groupChats, 1) : null}
                           {members.length === 0 ? (
                             <p id={domId("project-group-empty", group.id)} className="py-1 text-zinc-600" style={projectsNoteStyle(0)}>
                               Drop a project here.

@@ -1,0 +1,87 @@
+{
+  "tasks": {
+    "Run Dev": {
+      "command": "pnpm tauri dev",
+      "persistent": true,
+      "singleton": true
+    },
+    "dev": {
+      "command": "pnpm dev",
+      "persistent": true,
+      "singleton": true
+    },
+    "frontend:dev": {
+      "command": "pnpm dev",
+      "cwd": "C:\\Users\\Connor\\Documents\\MEGA\\Repos\\_tauri_desktop_apps_\\ce-ade\\frontend",
+      "persistent": true,
+      "singleton": true
+    },
+    "frontend:preview": {
+      "command": "pnpm preview",
+      "cwd": "C:\\Users\\Connor\\Documents\\MEGA\\Repos\\_tauri_desktop_apps_\\ce-ade\\frontend",
+      "persistent": true,
+      "singleton": true
+    },
+    "TS Check": {
+      "command": "pnpm ts:check",
+      "filePatterns": [
+        "*.ts",
+        "*.tsx",
+        "*.mts",
+        "*.cts",
+        "*.js",
+        "*.jsx"
+      ]
+    },
+    "Cargo Audit": {
+      "command": "cd src-tauri\ncargo audit --file \"Cargo.lock\"",
+      "filePatterns": [
+        "*.rs",
+        "Cargo.toml",
+        "Cargo.lock"
+      ]
+    },
+    "Check": {
+      "command": "pnpm ts:check",
+      "filePatterns": [
+        "*.ts",
+        "*.tsx",
+        "*.mts",
+        "*.cts",
+        "*.js",
+        "*.jsx"
+      ]
+    },
+    "ts:check": {
+      "command": "pnpm ts:check",
+      "filePatterns": [
+        "*.ts",
+        "*.tsx",
+        "*.mts",
+        "*.cts",
+        "*.js",
+        "*.jsx"
+      ]
+    },
+    "rust-check": {
+      "command": "cargo check",
+      "cwd": "C:\\Users\\Connor\\Documents\\MEGA\\Repos\\_tauri_desktop_apps_\\ce-ade\\src-tauri",
+      "filePatterns": [
+        "*.rs",
+        "Cargo.toml",
+        "Cargo.lock"
+      ]
+    }
+  },
+  "hooks": {
+    "beforeTurnComplete": [
+      "Check",
+      "rust-check"
+    ]
+  },
+  "validation": {
+    "maxRetries": 2,
+    "timeoutSecs": 120,
+    "autoFix": false
+  }
+}

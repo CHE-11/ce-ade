@@ -2,7 +2,7 @@ import { WORK_MODES } from "./agent-work-modes";
 import { fencedCodeRanges } from "./markdown-fences";
 import type { Skill } from "./stores/skills";
 
-export type SlashModeId = "plan" | "ask";
+export type SlashModeId = "plan" | "ask" | "swarm";
 
 export type SlashCommand = {
   kind: "mode" | "skill";
@@ -13,7 +13,7 @@ export type SlashCommand = {
   skillId?: string;
 };
 
-const SLASH_MODES: SlashModeId[] = ["plan", "ask"];
+const SLASH_MODES: SlashModeId[] = ["plan", "ask", "swarm"];
 
 /** Command id for a skill name. Empty when the name has no letters or digits. */
 export function skillSlashId(name: string) {
@@ -67,7 +67,7 @@ export function slashEffects(text: string, skills: Skill[]): { mode: SlashModeId
     const command = byId.get(match[2].toLowerCase());
     if (!command) continue;
     if (match[1] !== "/" && command.kind !== "skill") continue;
-    if (command.kind === "mode" && (command.id === "plan" || command.id === "ask")) mode = command.id;
+    if (command.kind === "mode" && (command.id === "plan" || command.id === "ask" || command.id === "swarm")) mode = command.id;
     else if (command.skillId && !seen.has(command.skillId)) {
       const skill = skills.find((item) => item.id === command.skillId);
       if (!skill) continue;

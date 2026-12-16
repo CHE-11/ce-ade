@@ -1,3 +1,4 @@
+import { SwarmControls } from "./SwarmControls";
 import { ArrowUp, Bot, Brain, Bug, Check, CheckSquare, FileText, Library, List, ListOrdered, ListPlus, ListTree, MessageCircle, Paperclip, Shield, Square, Users } from "lucide-react";
 import { memo, useCallback, useState, type ReactNode, type RefObject } from "react";
 import type { AgentPermissionMode, ThinkingMode } from "../../../../types/git";
@@ -80,6 +81,7 @@ export function AgentComposerToolbar({
 
   return (
     <>
+      <SwarmControls id={sid("agent-swarm-options")} scope={JSON.stringify([project,agent,session?.name])} agent={agent} active={workMode==="swarm"} models={accessible?.filter(m=>!agentSettings.hiddenModels?.[agent]?.includes(m.id))??null} />
       <div id={sid("agent-toolbar")} className="flex items-center gap-0.5 px-1.5 pb-1.5">
         <button
           id={sid("agent-work-mode")}

@@ -229,7 +229,7 @@ function TaskRow({ project, task, slug, byName, slugByName, onAction }: TaskRowP
   );
 }
 
-const TASK_TOOLS = ["list_tasks", "tasks_schema", "run_task", "stop_task", "task_status", "task_log"];
+const TASK_TOOLS = ["list_tasks", "tasks_schema", "run_task", "stop_task", "close_task", "task_status", "task_log"];
 
 function TasksMcp({ tasks, tasksError, tasksFile }: { tasks: ProjectTask[]; tasksError: string | null; tasksFile: boolean }) {
   const exposed = tasksFile && !tasksError && tasks.length > 0;

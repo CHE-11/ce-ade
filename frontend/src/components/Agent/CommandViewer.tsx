@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
-import { commandDirectory, commandResult, commandText, type Command } from "../../lib/agent-commands";
+import { commandDirectory, commandResult, commandDetails, type Command } from "../../lib/agent-commands";
 import { formatDuration } from "../../lib/chat-stats";
 import { useCommands } from "../../lib/stores/commands";
 import { Dialog } from "../Dialogs/Dialog";
@@ -27,7 +27,8 @@ function Section({ label, text, id }: { label: string; text: string; id: string 
 function Details({ command }: { command: Command }) {
   const { tool, startedAt, endedAt, agent, project, session, title } = command;
   const now = useCommandClock(endedAt === undefined);
-  const full = commandText(tool.rawInput);
+  const { summary, command: full, purpose, args } = useMemo(() => commandDetails(tool), [tool]);
+  const details = full ?? (Object.keys(args).length ? JSON.stringify(args, null, 2) : tool.title);
   const cwd = commandDirectory(tool);
   const { output, exitCode } = useMemo(() => commandResult(tool), [tool]);
   const scroll = useRef<HTMLPreElement>(null);
@@ -44,12 +45,15 @@ function Details({ command }: { command: Command }) {
         {exitCode !== null && <span>Exit code {exitCode}</span>}
       </div>
       <div className="select-text space-y-1 break-all">
-        <div>{agent} / {title || session}</div>
+        <div id="command-agent">{agent}{title && ` / ${title}`}</div>
+        <div id="command-chat">Chat ID {session}</div>
+        {summary !== full && summary !== tool.title && <div id="command-action" className="font-medium text-zinc-100">{summary}</div>}
+        {purpose && purpose !== summary && <div id="command-purpose">{purpose}</div>}
         <div>Project {project}</div>
         {cwd && <div>Working directory {cwd}</div>}
       </div>
-      <Section label={full ? "Command" : "Description (full command unavailable)"} text={full ?? tool.title} id="command-copy" />
-      <pre id="command-text" className={block + " max-h-[20vh]"}>{full ?? tool.title}</pre>
+      <Section label={full ? "Command" : details === tool.title ? "Tool (no arguments received)" : tool.title + " arguments"} text={details} id="command-copy" />
+      <pre id="command-text" className={block + " max-h-[20vh]"}>{details}</pre>
       <Section label="Output" text={output} id="command-output-copy" />
       <pre id="command-output" ref={scroll} className={block + " max-h-[34vh] min-h-24"}
         onScroll={({ currentTarget: el }) => { follow.current = el.scrollHeight - el.clientHeight - el.scrollTop < 8; }}>

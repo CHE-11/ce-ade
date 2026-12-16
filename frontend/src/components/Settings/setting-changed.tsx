@@ -101,6 +101,14 @@ export function changedSettingIds(input: ChangedInput) {
 
   const editor = input.editor;
   const defaults = DEFAULT_EDITOR_SETTINGS;
+  mark("completion-project-label", editor.completionProjects.length > 0);
+  mark("completion-model-field", !!editor.completionModel);
+  mark("completion-delay-field", editor.completionDelay !== defaults.completionDelay);
+  mark("completion-tokens-field", editor.completionTokens !== defaults.completionTokens);
+  mark("completion-multiline-label", editor.completionMultiline !== defaults.completionMultiline);
+  mark("completion-always-ignore-field", editor.completionAlwaysIgnore !== defaults.completionAlwaysIgnore);
+  section("editor-settings-completion", "completion-project-label", "completion-model-field", "completion-delay-field",
+    "completion-tokens-field", "completion-multiline-label", "completion-always-ignore-field");
   mark("editor-settings-font-field", editor.fontFamily.trim() !== defaults.fontFamily);
   mark("editor-settings-font-size-field", editor.fontSize !== defaults.fontSize);
   mark("editor-settings-line-height-field", editor.lineHeight !== defaults.lineHeight);

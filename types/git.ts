@@ -9,6 +9,18 @@ export interface TreeNode {
 
 export type DirKind = "file" | "folder";
 
+export interface ExplorerIgnoreEntry {
+  path: string;
+  folder: boolean;
+}
+
+
+export interface ExplorerIgnoreMark {
+  path: string;
+  agent: boolean;
+  suggestion: boolean;
+}
+
 export type ClipboardFilePaths = string[];
 
 export interface DirEntry {
@@ -528,6 +540,12 @@ export type EditorWhitespace = "none" | "boundary" | "selection" | "trailing" | 
 export type EditorCursorStyle = "line" | "block" | "underline";
 export type EditorAutoSave = "off" | "afterDelay" | "onFocusChange";
 
+export interface SuggestionIgnoreRequest {
+  project: string;
+  relativePath: string;
+  alwaysIgnore?: string;
+}
+
 export interface EditorSettings {
   /** Empty uses the app's monospace font. */
   fontFamily: string;
@@ -538,6 +556,12 @@ export interface EditorSettings {
   tabSize: number;
   insertSpaces: boolean;
   wordWrap: boolean;
+  completionProjects: string[];
+  completionAlwaysIgnore: string;
+  completionModel: string;
+  completionDelay: number;
+  completionMultiline: boolean;
+  completionTokens: number;
   foldLevels: number[];
   foldSubLevels: boolean;
   minimap: boolean;
@@ -624,6 +648,76 @@ export interface LspApplyEditEvent {
   id: number;
   requestId: string;
   edit: import("./lsp").LspWorkspaceEdit;
+}
+
+export interface SwarmRecovery {
+  coding?: boolean;
+  turnId: string;
+  brief: string;
+  updatedAt: number;
+  tasks: { role: string; state: "queued" | "done" | "cancelled" }[];
+}
+
+export interface SwarmOptions {
+  workerBudget?: number;
+  repairs?: { role: string; file: string; goal: string; difficulty: number }[];
+  validationAttempt?: number;
+  coding?: boolean;
+  resumable?: boolean;
+  resumeFrom?: string;
+  preset: "Economy" | "Balanced" | "Performance" | "Custom";
+  limit: number;
+  review: boolean;
+  models: string[];
+  pin: string;
+  effort: string;
+  budget: number;
+  brief: string;
+}
+
+export interface ActiveSwarm extends SwarmSnapshot {
+  brief: string;
+  started: number;
+  lead: string | null;
+  preset: string;
+  budget: number;
+}
+
+export interface SwarmSnapshot {
+  workerBudget?: number;
+  validationAttempt?: number;
+  revision: number;
+  turnId: string;
+  phase: string;
+  note: string;
+  workers: {
+    task: { role: string; file?: string | null; files?: string[]; goal: string; difficulty: number; after: number[] };
+    routingReason?: string;
+    drafts?: { id:string; file:string; status:string; isNew:boolean; edits:{before:string; after:string}[] }[];
+    reviewFor?: number | null;
+    draft?: {
+      status: string;
+      isNew: boolean;
+      edits: { before: string; after: string }[];
+    } | null;
+    id: string;
+    state: string;
+    result: string;
+    model: string | null;
+    effort: string | null;
+    attempt: number;
+    previous: string[];
+    reportedModel: string | null;
+    reportedEffort: string | null;
+  }[];
+}
+
+export interface SwarmAction {
+  kind: "pause" | "resume" | "finish" | "cancel" | "retry" | "redirect" | "budget" | "workerBudget" | "applyDrafts" | "discard" | "reviseDraft";
+  selected?: string[];
+  revision?: number;
+  index?: number;
+  text?: string;
 }
 
 export type AgentPermissionMode =

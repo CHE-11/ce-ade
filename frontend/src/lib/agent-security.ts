@@ -111,6 +111,12 @@ export const SECURITY_RULES: readonly SecurityRule[] = [
 /** Tokens applied when ce-ade.json has no alwaysAsk. Keep in sync with default_always_ask in app_settings.rs. */
 export const DEFAULT_ALWAYS_ASK: readonly string[] = SECURITY_RULES.filter((rule) => rule.defaultOn).flatMap((rule) => [...rule.tokens]);
 
+// Built-in command approvals still apply to all agents. Draft integration only writes reviewed files.
+export function allowsSwarmDrafts(settings: { permissionMode: string; alwaysAsk: string[] }) {
+  return ["edit-project-ask", "read-anywhere-edit-project", "full-access"].includes(settings.permissionMode)
+    && settings.alwaysAsk.every(token => DEFAULT_ALWAYS_ASK.includes(token));
+}
+
 const TOKEN_PATTERN = /^[a-z0-9][a-z0-9._+\-]{0,63}$/;
 const MAX_ALWAYS_ASK = 40;
 

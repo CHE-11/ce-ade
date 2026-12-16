@@ -364,15 +364,18 @@ export const TerminalView = memo(function TerminalView({
       if (exitNote) queueExit();
     };
 
-    const attachOutput = (id: number) => {
+    const attachOutput = (id: number, task: boolean) => {
       releaseOutput?.();
+      // Shells can wait for xterm's cursor position reply before running a task.
+      if (task && !view) view = createView();
       releaseOutput = subscribeTerminalOutput(id, write, {
         visible: attached,
+        processHidden: task,
         onInspect: matcher && !ready ? checkReady : undefined,
       });
     };
 
-    // The PTY may start and even finish without ever needing an emulator.
+    // Parsing can start before the screen is attached.
     // After first display, preserve its parsed screen and selection across switches.
     const createView = () => {
       const metrics = currentTerminalMetrics();
@@ -381,6 +384,8 @@ export const TerminalView = memo(function TerminalView({
         void openAppLink(url, target).catch((caught: unknown) => liveBinding.onError(messageOf(caught)));
       };
       const term = new Terminal({
+        cols: fitted.cols || 100,
+        rows: fitted.rows || 24,
         cursorBlink: liveBinding.isVisible(),
         fontFamily: "'Cascadia Mono', 'Cascadia Code', Consolas, 'SF Mono', Menlo, monospace",
         fontSize: scaleByZoom(metrics.fontSize),
@@ -671,7 +676,7 @@ export const TerminalView = memo(function TerminalView({
         sessionId = info.id;
         opened = true;
         liveBinding.setRefs({ id: sessionId, term: sessionTerm, search: sessionSearch, attach: attachToHost });
-        attachOutput(info.id);
+        attachOutput(info.id, Boolean(panelTab()?.task));
         releaseExit?.();
         // Subscribing can synchronously replay an exit for a short-lived task.
         liveBinding.onOpened(info.id, info.shell);

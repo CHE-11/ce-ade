@@ -1,10 +1,14 @@
 import { foldCommands, visibleLevels } from "../../lib/fold-level";
 import { memo, type ReactNode } from "react";
+import { useActiveProject } from "@/lib/stores/projects";
+import { projectKey } from "@/lib/paths";
+import { CompletionModelSelector } from "./CompletionModelSelector";
 import type { EditorAutoSave, EditorCursorStyle, EditorLineNumbers, EditorSettings as EditorSettingsData, EditorWhitespace } from "../../../../types/git";
 import { DEFAULT_EDITOR_FONT } from "../../lib/monaco/options";
 import { NumberInput } from "../NumberInput";
 import { LanguageServersSection } from "./LanguageServersSection";
 import { ChangedMark, useChangedClass } from "./setting-changed";
+import { cn } from "../../lib/cn";
 
 type EditorSettingsProps = {
   busy: boolean;
@@ -124,7 +128,43 @@ function SelectField<T extends string>({
   );
 }
 
-/** Editor preferences. They apply to every open editor as soon as they are saved. */
+function CompletionSettings({ value, busy, onChange }: Pick<EditorSettingsProps, "value" | "busy" | "onChange">) {
+  const project = useActiveProject();
+  const root = projectKey(project?.path ?? "");
+  const enabled = !!root && value.completionProjects.includes(root);
+  return (
+    <Section id="editor-settings-completion" title="Inline AI completion"
+      hint="Vercel AI Gateway receives the filename and up to 8,000 characters for automatic suggestions or 32,000 for manual requests. A cut-off response may retry once. Charges may apply. Alt+\ requests an edit. Tab jumps to a distant edit or accepts a nearby one. Ctrl+Right accepts a word and Escape dismisses.">
+      <div id="completion-project-field" className="sm:col-span-2">
+        <Toggle id="completion-project" label="Enable for this project" disabled={busy || !root} checked={enabled}
+          onChange={checked => onChange({ completionProjects: checked ? [...value.completionProjects, root] : value.completionProjects.filter(path => path !== root) })} />
+        <p id="completion-root" className="mt-1 break-all text-xs text-zinc-400">{project?.path ?? "Select a project to enable suggestions."}</p>
+      </div>
+      <div id="completion-model-field" className="sm:col-span-2">
+        <label id="completion-model-label" htmlFor="completion-model" className={labelClass}>Completion model for enabled projects</label>
+        <CompletionModelSelector id="completion-model" value={value.completionModel} disabled={busy}
+          onChange={completionModel => onChange({ completionModel })} />
+      </div>
+      <NumberField id="completion-delay" label="Delay (ms)" min={100} max={3000} step={50} disabled={busy} value={value.completionDelay} onChange={completionDelay => onChange({ completionDelay })} />
+      <NumberField id="completion-tokens" label="Maximum output tokens" min={16} max={1024} disabled={busy} value={value.completionTokens} onChange={completionTokens => onChange({ completionTokens })} />
+      <Toggle id="completion-multiline" label="Multiline suggestions" disabled={busy} checked={value.completionMultiline} onChange={completionMultiline => onChange({ completionMultiline })} />
+      <div id="completion-always-ignore-field" className={cn("sm:col-span-2", useChangedClass("completion-always-ignore-field"))}>
+        <label id="completion-always-ignore-label" htmlFor="completion-always-ignore" className={labelClass}>
+          <ChangedMark id="completion-always-ignore-field" />Always ignore
+        </label>
+        <textarea id="completion-always-ignore" rows={3} spellCheck={false} disabled={busy}
+          aria-describedby="completion-always-ignore-hint" placeholder={".env*\n**/generated/**"}
+          value={value.completionAlwaysIgnore}
+          onChange={event => onChange({ completionAlwaysIgnore: event.target.value })}
+          className={cn(inputClass, "h-auto min-h-20 resize-y py-2 font-mono text-xs leading-5")} />
+        <p id="completion-always-ignore-hint" className="mt-1 text-xs text-zinc-400">
+          One gitignore-style glob per line, relative to each project root. These exclusions apply across all projects and override exceptions in .ce-ade/.suggestion_ignore.
+        </p>
+      </div>
+    </Section>
+  );
+}
+
 export const EditorSettings = memo(function EditorSettings({ busy, value, error, onChange, onReset, onSubmit }: EditorSettingsProps) {
   return (
     <form
@@ -184,6 +224,7 @@ export const EditorSettings = memo(function EditorSettings({ busy, value, error,
         <Toggle id="editor-settings-word-wrap" label="Wrap long lines" checked={value.wordWrap} disabled={busy} onChange={(wordWrap) => onChange({ wordWrap })} />
       </Section>
 
+      <CompletionSettings busy={busy} value={value} onChange={onChange} />
       <Section id="editor-settings-indent" title="Indentation" hint="A file that already uses tabs or a different width keeps its own style.">
         <NumberField id="editor-settings-tab-size" label="Tab size" value={value.tabSize} min={1} max={16} disabled={busy} onChange={(tabSize) => onChange({ tabSize })} />
         <SelectField

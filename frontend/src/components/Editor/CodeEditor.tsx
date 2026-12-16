@@ -10,6 +10,7 @@ import { hasReadyLspCodeActions } from "../../lib/lsp/manager";
 import { fixAllPaths, missingPath, missingSymbol, touchesImport } from "../../lib/monaco/import-actions";
 import { installEndpointer } from "../../lib/Endpointer";
 import { watchEditorSize } from "../../lib/monaco/layout";
+import { attachCompletions } from "../../lib/monaco/inline-completion";
 import { documentModel, loadDocument, saveAllOnBlur } from "../../lib/monaco/documents";
 import { BASE_EDITOR_OPTIONS, editorOptions } from "../../lib/monaco/options";
 import { monaco, setupMonaco } from "../../lib/monaco/setup";
@@ -395,6 +396,13 @@ export function CodeEditor({ project, groupId, tab, ready, focused, visible, rep
       }
     };
   }, [groupId, project, tab?.id, tab?.path, ready]);
+
+  useLayoutEffect(() => {
+    const instance = editorRef.current;
+    if (!instance || !visible || !focused || !ready || !tab || tab.path !== modelPath ||
+        instance.getModel() !== documentModel(project, tab.path)) return;
+    return attachCompletions(instance, project, settings);
+  }, [groupId, project, tab?.id, tab?.path, modelPath, visible, focused, ready, settings]);
 
   useEffect(() => {
     if (focused && visible && modelPath && !document.activeElement?.matches("[data-explorer-tree]")) editorRef.current?.focus();

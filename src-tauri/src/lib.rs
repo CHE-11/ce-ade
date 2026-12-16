@@ -26,6 +26,8 @@ mod fs_edit;
 mod git;
 mod imports;
 mod index;
+mod suggestion_ignore;
+mod explorer_ignore;
 mod mention_match;
 mod lsp;
 mod lsp_client;
@@ -1173,6 +1175,20 @@ fn index_status(project: String) -> index::IndexStatus {
 }
 
 #[tauri::command]
+async fn explorer_ignore_marks(
+    project: String,
+    entries: Vec<explorer_ignore::Entry>,
+    always_ignore: Option<String>,
+) -> Result<Vec<explorer_ignore::Mark>, String> {
+    spawn_git(move || explorer_ignore::marks(Path::new(&project), entries, always_ignore.as_deref().unwrap_or_default())).await
+}
+
+#[tauri::command]
+async fn suggestion_ignored(project: String, relative_path: String, always_ignore: Option<String>) -> Result<bool, String> {
+    spawn_git(move || suggestion_ignore::ignored(Path::new(&project), &relative_path, always_ignore.as_deref().unwrap_or_default())).await?
+}
+
+#[tauri::command]
 fn index_ignore(app: tauri::AppHandle) -> Result<String, String> {
     index::index_ignore(&app)
 }
@@ -1902,6 +1918,37 @@ async fn save_agent_media(
 }
 
 #[tauri::command]
+async fn swarm_prompt(app: tauri::AppHandle, request: agents::PromptRequest, options: agents::swarm::Options) -> Result<agents::TurnResult, String> {
+    blocking(move || agents::swarm::start(&app, request, options)).await
+}
+
+#[tauri::command]
+async fn swarm_recovery(
+    project: String,
+    agent: String,
+    session: String,
+    record_id: String,
+    dismiss: Option<String>,
+) -> Result<Option<serde_json::Value>, String> {
+    blocking(move || agents::swarm::recovery(&project, &agent, &session, &record_id, dismiss)).await
+}
+
+#[tauri::command]
+async fn swarm_active(project:String, agent:String, session:String) -> Result<Option<serde_json::Value>,String> {
+    blocking(move || Ok(agents::swarm::active(&project,&agent,&session))).await
+}
+
+#[tauri::command]
+async fn swarm_wait(turn_id:String, project:String, agent:String, session:String) -> Result<Option<agents::TurnResult>,String> {
+    blocking(move || agents::swarm::wait(&turn_id,&project,&agent,&session)).await
+}
+
+#[tauri::command]
+fn swarm_control(turn_id: String, action: agents::swarm::Action) -> Result<(), String> {
+    agents::swarm::control(&turn_id, action)
+}
+
+#[tauri::command]
 async fn agent_prompt(
     app: tauri::AppHandle,
     request: agents::PromptRequest,
@@ -2381,6 +2428,8 @@ pub fn run() {
             index_project,
             index_status,
             index_ignore,
+            suggestion_ignored,
+            explorer_ignore_marks,
             save_index_ignore,
             quick_open,
             mention_search,
@@ -2459,6 +2508,11 @@ pub fn run() {
             all_projects_workspace,
             project_group_workspace,
             save_agent_media,
+            swarm_prompt,
+            swarm_control,
+            swarm_recovery,
+            swarm_active,
+            swarm_wait,
             agent_prompt,
             agent_permission_respond,
             agent_plans::agent_plans_list,
