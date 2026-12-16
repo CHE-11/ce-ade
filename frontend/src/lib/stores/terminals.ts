@@ -87,6 +87,19 @@ type TerminalStore = {
   focus: () => void;
 };
 
+export function terminalStatus(tab: Pick<TerminalTab, "exited" | "exitCode" | "ready" | "id">) {
+  if (tab.exited) return tab.exitCode ? `Failed (${tab.exitCode})` : "Exited";
+  if (tab.ready) return "Ready";
+  return tab.id ? "Running" : "Starting";
+}
+
+export function terminalLabel(terminal: TerminalTab) {
+  const title = terminal.title.trim() || "Terminal";
+  const name = terminal.shell ? fileName(terminal.shell).replace(/\.exe$/i, "") : "";
+  if (!name || title.toLowerCase().includes(name.toLowerCase())) return title;
+  return `${name} · ${title}`;
+}
+
 export function namedGroup(owner: string, name: string) {
   return `${owner}\ngroup:${name}`;
 }

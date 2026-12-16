@@ -1,10 +1,10 @@
 import { Columns2, Eraser, Plus, RotateCcw, SquareSplitHorizontal, SquareTerminal, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { cn } from "../../../lib/cn";
-import { fileName, projectKey } from "../../../lib/paths";
+import { projectKey } from "../../../lib/paths";
 import { LAYOUT_LIMITS, useLayout } from "../../../lib/stores/layout";
 import { useTasks } from "../../../lib/stores/tasks";
-import { MAX_SPLIT_PANES, paneFractions, terminalGroups, useTerminals, type TerminalTab } from "../../../lib/stores/terminals";
+import { MAX_SPLIT_PANES, paneFractions, terminalGroups, terminalLabel, useTerminals, type TerminalTab } from "../../../lib/stores/terminals";
 import { domId, messageOf } from "../../../lib/tree";
 import { Splitter } from "../../Splitter";
 import { TerminalShellControl } from "./TerminalShellControl";
@@ -472,13 +472,6 @@ function TerminalTabRow({
       </div>
     </li>
   );
-}
-
-function terminalLabel(terminal: TerminalTab) {
-  const title = terminal.title.trim() || "Terminal";
-  const name = terminal.shell ? fileName(terminal.shell).replace(/\.exe$/i, "") : "";
-  if (!name || title.toLowerCase().includes(name.toLowerCase())) return title;
-  return `${name} · ${title}`;
 }
 
 function IconButton({ id, label, onClick, disabled = false, children }: { id: string; label: string; onClick: () => void; disabled?: boolean; children: ReactNode }) {

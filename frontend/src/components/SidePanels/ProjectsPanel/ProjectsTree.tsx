@@ -60,6 +60,7 @@ import { fileName, filePath, joinPath, projectKey, sameProject } from "../../../
 import { useAgents } from "../../../lib/stores/agents";
 import { activeTabOf, closeAgentEditorTabs, listedAgentTabs, listedTabs, tabTitle, useEditor, type Tab } from "../../../lib/stores/editor";
 import { useLayout } from "../../../lib/stores/layout";
+import { terminalLabel, terminalStatus, useTerminals } from "../../../lib/stores/terminals";
 import { ALL_PROJECTS_ID, groupIdOf, useProjects } from "../../../lib/stores/projects";
 import { useSettings } from "../../../lib/stores/settings";
 import { domId, messageOf, pickedFolderPath } from "../../../lib/tree";
@@ -359,7 +360,11 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
       .map((doc) => doc.path)
       .join("\0"),
   );
-  const tabStamp = useEditor((state) => state.groups.map((group) => group.tabs.join("\0")).join("|"));
+  const panelTerminals = useTerminals((state) => visible && !view.hideTerminals ? state.terminals : null);
+  const tabStamp = useEditor((state) => state.groups.map((group) => group.tabs.map((id) => {
+    const tab = state.tabs[id];
+    return tab?.kind === "terminal" ? `${id}:${tab.shell}:${tab.exited}` : id;
+  }).join("\0")).join("|"));
   const savedRevision = useEditor((state) => state.savedRevision);
   const focusedKey = useEditor((state) => {
     if (!visible) return "";
@@ -1529,7 +1534,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
       }
       case "tabs": {
         const project = menu.project;
-        const tabs = tabsByProject.get(project.id) ?? [];
+        const tabs = (tabsByProject.get(project.id) ?? []).filter(item => item.kind !== "terminal");
         return (
           <ContextMenu id={domId("project-tabs-menu", project.id)} label="Open tabs" x={menu.x} y={menu.y} scrollParentId="projects-list" onClose={close}>
             <ContextMenuItem
@@ -1550,7 +1555,9 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
         const tab = menu.tab;
         const tabKey = `${project.id}:${tab.id}`;
         const places = tabLocations(project.path, tab);
-        const tabs = tabsByProject.get(project.id) ?? [];
+        const sameSection = (item: Tab) => (item.kind === "terminal") === (tab.kind === "terminal");
+        const sectionTabs = () => listedTabs(project.path).filter(sameSection);
+        const tabs = (tabsByProject.get(project.id) ?? []).filter(sameSection);
         const index = tabs.findIndex((item) => item.id === tab.id);
         const above = tabs.slice(0, Math.max(0, index)).filter((item) => !item.pinned);
         const below = (index < 0 ? [] : tabs.slice(index + 1)).filter((item) => !item.pinned);
@@ -1586,7 +1593,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
               label="Close above"
               disabled={above.length === 0}
               onClick={() => {
-                const current = listedTabs(project.path);
+                const current = sectionTabs();
                 const at = current.findIndex((item) => item.id === tab.id);
                 closeListed(current.slice(0, Math.max(0, at)).filter((item) => !item.pinned));
               }}
@@ -1597,7 +1604,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
               label="Close below"
               disabled={below.length === 0}
               onClick={() => {
-                const current = listedTabs(project.path);
+                const current = sectionTabs();
                 const at = current.findIndex((item) => item.id === tab.id);
                 closeListed((at < 0 ? [] : current.slice(at + 1)).filter((item) => !item.pinned));
               }}
@@ -1611,7 +1618,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                 const state = useEditor.getState();
                 const liveNow = Boolean(state.project && sameProject(state.project, project.path));
                 const dirtyNow = new Set(Object.values(state.docs).filter((doc) => doc.dirty).map((doc) => doc.path));
-                closeListed(listedTabs(project.path).filter((item) => tabIsFinished(project.path, item, dirtyNow, liveNow)));
+                closeListed(sectionTabs().filter((item) => tabIsFinished(project.path, item, dirtyNow, liveNow)));
               }}
             />
             <ContextMenuItem
@@ -1619,7 +1626,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
               icon={<XCircle />}
               label="Close other tabs"
               disabled={above.length + below.length === 0}
-              onClick={() => closeListed(listedTabs(project.path).filter((item) => item.id !== tab.id && !item.pinned))}
+              onClick={() => closeListed(sectionTabs().filter((item) => item.id !== tab.id && !item.pinned))}
             />
             {canPin ? (
               <>
@@ -2122,7 +2129,19 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
             const current = activeId === project.id;
             const sessions = flatChats.map((row) => ({ agent: row.agentName, session: row.session.name }));
             const summary = rollupActivity(projectChatStatuses(project.path, sessions, activity, processStatus, liveProject, liveRunning));
-            const tabs = tabsByProject.get(project.id) ?? [];
+            const listed = tabsByProject.get(project.id) ?? [];
+            const tabs = listed.filter(tab => tab.kind !== "terminal");
+            const editorTerminals = listed.filter(tab => tab.kind === "terminal");
+            const terminals = panelTerminals?.filter(tab => tab.project === key) ?? [];
+            const terminalsKey = `${project.id}:terminals`;
+            const terminalsOpen = !collapsedAgents[terminalsKey];
+            const terminalStatusLabel = (id: string, status: string) => (
+              <span id={domId("project-terminal-status", id)} className={cn(
+                "shrink-0 text-[10px] text-zinc-500",
+                (status === "Running" || status === "Ready") && "text-emerald-400",
+                status.startsWith("Failed") && "text-red-400",
+              )}>{status}</span>
+            );
             const tabsKey = `${project.id}:tabs`;
             const tabsOpen = !collapsedAgents[tabsKey];
             const tabRow = (tab: Tab, depth: number) => {
@@ -2163,6 +2182,10 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                   <span id={domId("project-tab-name", tabKey)} className={cn("min-w-0 flex-1 truncate", focused && "underline decoration-zinc-100 underline-offset-2")}>
                     {tabTitle(tab)}
                   </span>
+                  {tab.kind === "terminal" && terminalStatusLabel(tabKey,
+                    !editorProject || !sameProject(editorProject, project.path) ? "Saved"
+                      : tab.exited ? "Exited" : tab.shell ? "Running" : "Starting",
+                  )}
                   <RowAction id={domId("project-tab-close", tabKey)} label="Close tab" onClick={() => void closeProjectTabs(project.path, [tab])}>
                     <X id={domId("project-tab-close-icon", tabKey)} size={12} />
                   </RowAction>
@@ -2446,6 +2469,52 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                     {!view.agentsOnly && view.tabs === "flat" ? (
                       <PanelRows items={tabs} height="var(--projects-row-height)">{tab => tabRow(tab, depth + 1)}</PanelRows>
                     ) : null}
+                    {!view.hideTerminals && (editorTerminals.length > 0 || terminals.length > 0) && (
+                      <div id={domId("project-terminals", project.id)} role="none">
+                        <button
+                          id={domId("project-terminals-row", project.id)}
+                          type="button"
+                          role="treeitem"
+                          aria-expanded={terminalsOpen}
+                          onClick={() => setCollapsedAgents(current => ({ ...current, [terminalsKey]: terminalsOpen }))}
+                          className="flex w-full items-center gap-1 text-left text-zinc-300 hover:bg-zinc-800/60"
+                          style={projectsRowStyle(depth + 1)}
+                        >
+                          {terminalsOpen
+                            ? <ChevronDown id={domId("project-terminals-chevron", project.id)} size={13} className="w-4 text-zinc-500" />
+                            : <ChevronRight id={domId("project-terminals-chevron", project.id)} size={13} className="w-4 text-zinc-500" />}
+                          <SquareTerminal id={domId("project-terminals-icon", project.id)} size={13} className="text-zinc-400" />
+                          Terminals
+                        </button>
+                        {terminalsOpen && (
+                          <div id={domId("project-terminals-list", project.id)} role="group">
+                            {editorTerminals.map(tab => tabRow(tab, depth + 2))}
+                            {terminals.map(tab => (
+                              <button
+                                id={domId("project-terminal", tab.key)}
+                                key={tab.key}
+                                type="button"
+                                role="treeitem"
+                                title={tab.cwd}
+                                onClick={async () => {
+                                  if (!(await openSavedProject(project.id))) return;
+                                  const store = useTerminals.getState();
+                                  if (!store.terminals.some(item => item.project === key && item.key === tab.key)) return;
+                                  useLayout.getState().update({ bottomOpen: true, bottomTab: "terminal", bottomCollapsed: false, zen: false });
+                                  store.activate(project.path, tab.key);
+                                }}
+                                className="flex w-full items-center gap-1 text-left text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-200"
+                                style={projectsRowStyle(depth + 2)}
+                              >
+                                <SquareTerminal id={domId("project-terminal-icon", tab.key)} size={12} className="shrink-0" />
+                                <span id={domId("project-terminal-name", tab.key)} className="min-w-0 flex-1 truncate">{terminalLabel(tab)}</span>
+                                {terminalStatusLabel(tab.key, terminalStatus(tab))}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
                     {cache?.error && !absent ? (
                       <p id={domId("project-chats-error", project.id)} className="py-1 text-red-300" style={projectsNoteStyle(depth)}>
                         {cache.error}

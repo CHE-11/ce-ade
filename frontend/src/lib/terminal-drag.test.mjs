@@ -18,6 +18,36 @@ async function loadTs(file, imports = {}) {
   return exports;
 }
 
+test("project terminal status follows startup, readiness and exit", async () => {
+  const { useTerminals, terminalStatus } = await loadTs("./stores/terminals.ts", { zustand: { create } });
+  useTerminals.setState({ terminals: [{ key: "task", id: 0 }] });
+  const status = () => terminalStatus(useTerminals.getState().terminals[0]);
+  const { opened, ready, exited } = useTerminals.getState();
+  assert.equal(status(), "Starting");
+  opened("task", 1, "shell");
+  assert.equal(status(), "Running");
+  ready("task");
+  assert.equal(status(), "Ready");
+  exited("task", 0);
+  assert.equal(status(), "Exited");
+  exited("task", 2);
+  assert.equal(status(), "Failed (2)");
+});
+
+test("project tree terminal visibility can override legacy agents only mode", async () => {
+  let saved = {};
+  const { readProjectsTreeView, writeProjectsTreeView } = await loadTs(
+    "../components/SidePanels/ProjectsPanel/projects-tree-view.ts",
+    { "../../../lib/workspace-state": { readState: () => saved, writeState: (_, value) => { saved = value; } } },
+  );
+  assert.equal(readProjectsTreeView().hideTerminals, false);
+  saved = { agentsOnly: true };
+  assert.equal(readProjectsTreeView().hideTerminals, true);
+  writeProjectsTreeView({ ...readProjectsTreeView(), hideTerminals: false });
+  assert.equal(readProjectsTreeView().agentsOnly, true);
+  assert.equal(readProjectsTreeView().hideTerminals, false);
+});
+
 test("sidebar drops reorder panes and move intact splits without changing the active terminal", async () => {
   const { useTerminals } = await loadTs("./stores/terminals.ts", { zustand: { create } });
   const terminals = ["a", "b", "c", "d", "e"].map((key) => ({

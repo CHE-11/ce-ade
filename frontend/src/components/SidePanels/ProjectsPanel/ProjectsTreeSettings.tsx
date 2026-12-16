@@ -105,10 +105,17 @@ export function ProjectsTreeSettings({ anchor, view, singleOpen, onClose, onView
       <div id="projects-tree-settings-toggles" className="flex flex-col gap-2">
         <Toggle
           id="projects-tree-settings-agents-only"
-          label="Agents only"
+          label="Hide file tabs"
           hint="Hide file tabs in this tree. They stay open in the editor."
           checked={view.agentsOnly}
           onChange={() => onView({ agentsOnly: !view.agentsOnly })}
+        />
+        <Toggle
+          id="projects-tree-settings-hide-terminals"
+          label="Hide terminals"
+          hint="Hide terminals in this tree. They stay open in the editor and bottom panel."
+          checked={view.hideTerminals}
+          onChange={() => onView({ hideTerminals: !view.hideTerminals })}
         />
         <Toggle
           id="projects-tree-settings-single"
