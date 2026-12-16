@@ -28,7 +28,8 @@ type HoverWrapperLike = {
 
 type ContentHoverContributionLike = {
   hideContentHover?: () => void;
-  onHoverContentsChanged?: (listener: () => void) => { dispose: () => void };
+  onHoverContentsChanged?: monaco.IEvent<void>;
+  _onHoverContentsChanged?: { event: monaco.IEvent<void> };
   _contentWidget?: HoverWrapperLike;
 };
 
@@ -124,7 +125,10 @@ async function copyPromptText(text: string) {
 function attachHoverButton(ed: editor.ICodeEditor) {
   if (hookedEditors.has(ed)) return;
   const hoverController = ed.getContribution("editor.contrib.contentHover") as ContentHoverContributionLike | null;
-  if (!hoverController?.onHoverContentsChanged) return;
+  if (!hoverController) return;
+  // Monaco's standalone build retains the emitter but strips the public event.
+  const onContentsChanged = hoverController.onHoverContentsChanged ?? hoverController._onHoverContentsChanged?.event;
+  if (!onContentsChanged) return;
   hookedEditors.add(ed);
 
   let syncing = false;
@@ -289,7 +293,7 @@ function attachHoverButton(ed: editor.ICodeEditor) {
     }
   };
 
-  const subscription = hoverController.onHoverContentsChanged(syncHoverAction);
+  const subscription = onContentsChanged(syncHoverAction);
   ed.onDidDispose(() => {
     window.clearTimeout(copiedTimer);
     subscription.dispose();

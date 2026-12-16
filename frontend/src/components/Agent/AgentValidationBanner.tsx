@@ -59,8 +59,10 @@ export const AgentValidationBanner = memo(function AgentValidationBanner({ scope
   const showDetails = isFailed || verification.status === "inconclusive" || expanded;
 
   const askAgentToFix = () => {
+    const agents = useAgents.getState();
+    if (!agents.project) return;
     const prompt = buildValidationFixPrompt(verification);
-    useAgents.getState().send(prompt, {
+    agents.send(prompt, {
       agent,
       session: sessionName,
       workMode: "agent",
@@ -68,6 +70,7 @@ export const AgentValidationBanner = memo(function AgentValidationBanner({ scope
       media: [],
       validationAttempt: verification.attempt + 1,
     });
+    useWorkspace.getState().clearVerification(sKey);
   };
 
   return (

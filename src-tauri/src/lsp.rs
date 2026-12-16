@@ -237,6 +237,25 @@ fn spawn_readers(app: AppHandle, id: u64, alive: Arc<AtomicBool>, protocol: Arc<
     }
 }
 
+// A pnpm workspace may install TypeScript only in a member package. Keep
+// normal server resolution for root installs and ambiguous member versions.
+fn member_tsserver(root: &Path) -> Option<PathBuf> {
+    const SERVER: &str = "node_modules/typescript/lib/tsserver.js";
+    if root.join(SERVER).is_file() {
+        return None;
+    }
+    let mut members = std::fs::read_dir(root).ok()?.flatten().filter_map(|entry| {
+        if !entry.file_type().ok()?.is_dir() {
+            return None;
+        }
+        let dir = entry.path();
+        let server = dir.join(SERVER);
+        (dir.join("package.json").is_file() && server.is_file()).then_some(server)
+    });
+    let first = members.next()?;
+    members.next().is_none().then_some(first)
+}
+
 /// Starts the server for `project`, or returns the one already running.
 pub fn start(
     app: AppHandle,
@@ -293,7 +312,18 @@ pub fn start(
     let alive = Arc::new(AtomicBool::new(true));
     let stdin = Arc::new(Mutex::new(stdin));
     let display = server.command.join(" ");
-    let protocol = Protocol::new(id, project.to_string(), app.clone(), stdin.clone(), server.label.clone());
+    let options = if executable
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("typescript-language-server"))
+    {
+        member_tsserver(root).map(|path| serde_json::json!({ "tsserver": { "path": path } }))
+    } else {
+        None
+    };
+    let protocol = Protocol::new(
+        id, project.to_string(), app.clone(), stdin.clone(), server.label.clone(), options,
+    );
     spawn_readers(app, id, alive.clone(), protocol.clone(), &mut child);
     sessions().insert(
         id,

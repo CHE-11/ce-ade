@@ -68,6 +68,7 @@ pub struct Protocol {
     cancelled: Mutex<HashSet<u64>>,
     capabilities: Mutex<Value>,
     server_name: Mutex<String>,
+    initialization_options: Option<Value>,
     documents: Mutex<HashSet<String>>,
     progress: Mutex<HashMap<String, String>>,
     diagnostics: Mutex<HashMap<String, Value>>,
@@ -78,9 +79,17 @@ pub struct Protocol {
 }
 
 impl Protocol {
-    pub fn new(id: u64, project: String, app: AppHandle, stdin: Arc<Mutex<ChildStdin>>, label: String) -> Arc<Self> {
+    pub fn new(
+        id: u64,
+        project: String,
+        app: AppHandle,
+        stdin: Arc<Mutex<ChildStdin>>,
+        label: String,
+        initialization_options: Option<Value>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             id,
+            initialization_options,
             project,
             app,
             stdin,
@@ -359,21 +368,20 @@ impl Protocol {
             });
         }
         let root_uri = file_uri(&self.project);
-        let result = self.request_value(
-            "initialize",
-            json!({
-                "processId": null,
-                "clientInfo": { "name": "ce-ade" },
-                "locale": locale,
-                "rootPath": self.project,
-                "rootUri": root_uri,
-                "workspaceFolders": [{ "uri": root_uri, "name": folder_name(&self.project) }],
-                "capabilities": client_capabilities(),
-                "trace": "off",
-            }),
-            INITIALIZE_TIMEOUT,
-            None,
-        )?;
+        let mut params = json!({
+            "processId": null,
+            "clientInfo": { "name": "ce-ade" },
+            "locale": locale,
+            "rootPath": self.project,
+            "rootUri": root_uri,
+            "workspaceFolders": [{ "uri": root_uri, "name": folder_name(&self.project) }],
+            "capabilities": client_capabilities(),
+            "trace": "off",
+        });
+        if let Some(options) = &self.initialization_options {
+            params["initializationOptions"] = options.clone();
+        }
+        let result = self.request_value("initialize", params, INITIALIZE_TIMEOUT, None)?;
         let capabilities = result.get("capabilities").cloned().unwrap_or_else(|| json!({}));
         *Self::lock(&self.capabilities) = capabilities.clone();
         if let Some(name) = result.pointer("/serverInfo/name").and_then(Value::as_str) {
