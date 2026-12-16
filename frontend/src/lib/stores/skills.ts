@@ -257,9 +257,9 @@ export function skillsForPrompt() {
   return useSkills.getState().skills.filter(skillIsSent);
 }
 
-/** Skills a `/name` command can name, including ones turned off for ordinary messages. */
+/** Explicit mentions and slash commands can use any readable skill. */
 export function skillsCatalog() {
-  return useSkills.getState().skills.filter((skill) => skill.scope !== "library" && skill.hasSkillFile && !skill.error);
+  return useSkills.getState().skills.filter((skill) => skill.hasSkillFile && !skill.error);
 }
 
 /** Closes each group so the transcript can hide skill text that has blank lines. Matches `SKILL_GROUP_END` in agents.rs. */

@@ -47,7 +47,7 @@ export function useAgentMentionItems(project: string | null, mention: ParsedMent
       }
       ranked.sort((left, right) => right.score - left.score);
       const prefix = mention.query.trim().toLowerCase();
-      for (const { command } of ranked.slice(0, MENTION_LIMIT)) {
+      for (const { command } of ranked) {
         const startsWithQuery = prefix && (command.id.toLowerCase().startsWith(prefix) || command.label.toLowerCase().startsWith(prefix) || command.skillFolder?.toLowerCase().startsWith(prefix));
         const group = mention.filter === "skill" || startsWithQuery ? skills : otherSkills;
         group.push({ kind: "skill", key: `skill:${command.skillId ?? command.id}`, command });

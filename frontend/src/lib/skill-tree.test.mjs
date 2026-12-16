@@ -50,10 +50,13 @@ test("a failed skill copy does not block the rest of the folder", async () => {
   assert.match(result.failures[0], /boards\/esp32.*Access denied/);
 });
 
-test("library entries cannot be invoked or shadow installed skills", () => {
-  const library = { ...flat, scope: "library", id: "library/react" };
-  assert.deepEqual(slashEffects("/react @skill:react", [library]).skills, []);
+test("manual mentions include disabled Library skills without shadowing installed copies", () => {
+  const library = { ...flat, scope: "library", id: "library/react", enabled: false };
+  assert.deepEqual(slashEffects("/react @skill:react", [library]).skills, [library]);
   assert.deepEqual(slashEffects("/react", [library, flat]).skills, [flat]);
+  const command = slashCommands([library, flat]).find(item => item.skillId === library.id);
+  assert.match(command.hint, /Library/);
+  assert.deepEqual(slashEffects("@skill:" + command.id, [library, flat]).skills, [library]);
 });
 
 test("nested skill groups merge by full path and preserve skill identities", () => {
@@ -92,6 +95,10 @@ test("folder and Every project toggles update all descendants in one write witho
   const store = exports.useSkills;
   const project = { ...board, id: "project:repo/" + board.folder };
   const direct = { ...skill("Hardware tools/bom", "BOM"), enabled: false };
+  const library = { ...flat, scope: "library", id: "library/react" };
+  store.setState({ skills: [library, direct, board] });
+  assert.deepEqual(exports.skillsCatalog(), [library, direct, board]);
+  assert.deepEqual(exports.skillsForPrompt(), [board]);
   const shared = () => store.getState().skills.filter(item => item.id.startsWith("always/"));
   const toggle = items => store.getState().setEnabled(items, !skillGroupChecked(items));
   store.setState({ skills: [project, board, direct, flat], disabled: { [direct.id]: true, "project:other/react": true } });

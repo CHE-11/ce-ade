@@ -1,4 +1,4 @@
-import { Check, ChevronRight, Copy, ExternalLink, Folder, FolderOpen, Minus, Plus, RefreshCw, Search, Store, TextCursorInput, ToggleLeft, ToggleRight, Trash2, X } from "lucide-react";
+import { Check, ChevronRight, Copy, ExternalLink, Folder, FolderOpen, FolderPlus, Globe, Minus, Plus, RefreshCw, Search, Store, TextCursorInput, ToggleLeft, ToggleRight, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type HTMLAttributes, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "../../ContextMenu";
 import { SkillMarketDialog } from "./SkillMarketDialog";
@@ -187,14 +187,23 @@ export function SkillsPanel({ project, instance }: { project: string | null; ins
     });
   };
 
+  const removing = pending?.scope === "always";
+  const moveToLibrary = removing && pending.hasSkillFile && !skills.some(
+    (skill) => skill.scope === "library" && skill.folder === pending.folder && skill.hasSkillFile,
+  );
+
   const confirmDelete = async () => {
     if (!pending || !roots) return;
     const { scope, folder } = pending;
     setPending(null);
     await run(async () => {
       closeTabs(scope, folder);
-      const target = skillFileTarget(roots, project, scope, folder);
-      await deleteProjectPath(target.base, target.path);
+      if (moveToLibrary) {
+        await moveSkill(project, "always", folder, "library");
+      } else {
+        const target = skillFileTarget(roots, project, scope, folder);
+        await deleteProjectPath(target.base, target.path);
+      }
       await refresh();
     });
   };
@@ -331,7 +340,13 @@ export function SkillsPanel({ project, instance }: { project: string | null; ins
           onClick={pick(() => useSkills.getState().setEnabled(skill, !skill.enabled))}
         />}
         <ContextMenuItem id={sid("skills-menu-rename")} icon={<TextCursorInput />} label="Rename folder…" onClick={pick(() => startRename(skill))} />
-        <ContextMenuItem id={sid("skills-menu-delete")} icon={<Trash2 />} label="Delete skill" danger onClick={pick(() => setPending(skill))} />
+        <ContextMenuItem
+          id={sid("skills-menu-delete")}
+          icon={skill.scope === "always" ? <Minus /> : <Trash2 />}
+          label={skill.scope === "always" ? "Remove from Every project" : "Delete skill"}
+          danger={skill.scope !== "always"}
+          onClick={pick(() => setPending(skill))}
+        />
       </ContextMenu>
     );
   };
@@ -349,6 +364,12 @@ export function SkillsPanel({ project, instance }: { project: string | null; ins
   );
 
   const searchTerm = searchQuery.trim().toLowerCase();
+  const byId = new Map(skills.map((skill) => [skill.id, skill]));
+  const destinations = [
+    { scope: "project", badge: "TP", Icon: FolderPlus, color: "bg-sky-500/15 text-sky-300" },
+    { scope: "always", badge: "EP", Icon: Globe, color: "bg-violet-500/15 text-violet-300" },
+  ] as const;
+
   const renderSection = (scope: SkillScope) => {
     const list = skills.filter((skill) => skill.scope === scope);
     const { total, enabled } = skillCounts(list);
@@ -474,6 +495,11 @@ export function SkillsPanel({ project, instance }: { project: string | null; ins
             const label = skill.name.trim() || skill.folder;
             const renaming = draft?.mode === "rename" && draft.scope === scope && draft.target === skill.folder;
             const active = menu?.kind === "skill" && menu.id === skill.id;
+            const RemoveIcon = scope === "always" ? Minus : Trash2;
+            const targets = scope === "library" ? destinations.map((target) => ({
+              ...target,
+              existing: byId.get(skillKey(project, target.scope, skill.folder)),
+            })) : [];
             return (
               <div
                 id={sid(`skill-${key}`)}
@@ -505,8 +531,22 @@ export function SkillsPanel({ project, instance }: { project: string | null; ins
                     onClick={() => openSkill(scope, skill.folder)}
                     className="min-w-0 flex-1 cursor-pointer rounded text-left focus-visible:outline-1 focus-visible:outline-sky-500 disabled:cursor-default"
                   >
-                    <span id={sid(`skill-name-${key}`)} className={cn("block truncate text-[13px] leading-[18px]", scope === "library" || skillIsSent(skill) ? "text-zinc-200" : "text-zinc-500")}>
-                      {label}
+                    <span id={sid(`skill-heading-${key}`)} className="flex items-center gap-1">
+                      <span id={sid(`skill-name-${key}`)} className={cn("truncate text-[13px] leading-[18px]", scope === "library" || skillIsSent(skill) ? "text-zinc-200" : "text-zinc-500")}>
+                        {label}
+                      </span>
+                      {targets.map(({ scope: to, badge, color, existing }) => existing?.hasSkillFile && (
+                        <span
+                          id={sid(`skill-badge-${to}-${key}`)}
+                          key={to}
+                          title={SCOPE_TITLE[to]}
+                          role="img"
+                          aria-label={SCOPE_TITLE[to]}
+                          className={cn("flex size-4 shrink-0 items-center justify-center rounded-full text-[9px] font-semibold leading-none", color)}
+                        >
+                          {badge}
+                        </span>
+                      ))}
                     </span>
                     {skill.error || skill.description ? (
                       <span
@@ -520,11 +560,27 @@ export function SkillsPanel({ project, instance }: { project: string | null; ins
                   </button>
                 )}
                 <span id={sid(`skill-actions-${key}`)} className="flex shrink-0 gap-0.5 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100">
+                  {targets.map(({ scope: to, Icon, existing }) => (
+                    <RowButton
+                      key={to}
+                      id={sid(`skill-add-${to}-${key}`)}
+                      label={`Add to ${SCOPE_TITLE[to]}`}
+                      disabled={copying || !skill.hasSkillFile || !!existing || (to === "project" && !project)}
+                      onClick={() => void copySkills([skill], to)}
+                    >
+                      <Icon id={sid(`skill-add-${to}-icon-${key}`)} size={13} />
+                    </RowButton>
+                  ))}
                   <RowButton id={sid(`skill-rename-button-${key}`)} label="Rename folder" onClick={() => startRename(skill)}>
                     <TextCursorInput id={sid(`skill-rename-icon-${key}`)} size={12} />
                   </RowButton>
-                  <RowButton id={sid(`skill-delete-${key}`)} label="Delete skill" onClick={() => setPending(skill)} danger>
-                    <Trash2 id={sid(`skill-delete-icon-${key}`)} size={12} />
+                  <RowButton
+                    id={sid(`skill-delete-${key}`)}
+                    label={scope === "always" ? "Remove from Every project" : "Delete skill"}
+                    onClick={() => setPending(skill)}
+                    danger={scope !== "always"}
+                  >
+                    <RemoveIcon id={sid(`skill-delete-icon-${key}`)} size={12} />
                   </RowButton>
                 </span>
               </div>
@@ -641,10 +697,14 @@ export function SkillsPanel({ project, instance }: { project: string | null; ins
       ) : null}
       <ActionConfirmDialog
         id={sid("skills-delete-dialog")}
-        title="Delete skill"
-        copy={pending ? `Move the "${pending.folder}" skill and all of its files to the Recycle Bin?` : ""}
-        confirmLabel="Delete"
-        confirmTone="destructive"
+        title={removing ? "Remove from Every project" : "Delete skill"}
+        copy={!pending ? "" : removing
+          ? moveToLibrary
+            ? `Remove "${pending.folder}" from Every project and move it to the Library?`
+            : `Remove "${pending.folder}" from Every project? This copy goes to the Recycle Bin. The Library stays unchanged.`
+          : `Move the "${pending.folder}" skill and all of its files to the Recycle Bin?`}
+        confirmLabel={removing ? "Remove" : "Delete"}
+        confirmTone={removing ? "primary" : "destructive"}
         open={pending !== null}
         onClose={() => setPending(null)}
         onConfirm={() => void confirmDelete()}
@@ -703,18 +763,19 @@ function RenameInput({ id, value, onChange, onSubmit, onCancel }: { id: string; 
   );
 }
 
-function RowButton({ id, label, onClick, children, danger }: { id: string; label: string; onClick: () => void; children: ReactNode; danger?: boolean }) {
+function RowButton({ id, label, onClick, children, danger, disabled }: { id: string; label: string; onClick: () => void; children: ReactNode; danger?: boolean; disabled?: boolean }) {
   return (
     <button
       id={id}
       type="button"
       title={label}
       aria-label={label}
+      disabled={disabled}
       onClick={(event) => {
         event.stopPropagation();
         onClick();
       }}
-      className={cn(actionClass, danger && "hover:text-red-300")}
+      className={cn(actionClass, "disabled:cursor-default disabled:opacity-40", danger && "hover:text-red-300")}
     >
       {children}
     </button>

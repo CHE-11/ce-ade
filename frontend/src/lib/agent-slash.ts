@@ -33,7 +33,10 @@ export function slashCommands(skills: Skill[]): SlashCommand[] {
     return { kind: "mode", id, label: mode.label, hint: mode.hint };
   });
   const taken = new Set(commands.map((command) => command.id));
-  const available = skills.filter((skill) => skill.scope !== "library" && skill.hasSkillFile && !skill.error);
+  // Installed copies keep their short commands even if the Library is listed first.
+  const available = skills
+    .filter((skill) => skill.hasSkillFile && !skill.error)
+    .sort((a, b) => Number(a.scope === "library") - Number(b.scope === "library"));
   const names = available.map((skill) => skillSlashId(skill.name) || skillSlashId(skill.folder));
   const reserved = new Set(names);
   for (const [index, skill] of available.entries()) {
@@ -47,7 +50,7 @@ export function slashCommands(skills: Skill[]): SlashCommand[] {
       for (let n = 2; taken.has(id) || reserved.has(id); n++) id = `${qualified}-${n}`;
     }
     taken.add(id);
-    const nested = skill.folder.includes("/");
+    const folder = skill.scope === "library" ? `Library/${skill.folder}` : skill.folder;
     const hint = skill.description.trim() || "Included with this message.";
     commands.push({
       kind: "skill",
@@ -55,7 +58,7 @@ export function slashCommands(skills: Skill[]): SlashCommand[] {
       skillId: skill.id,
       skillFolder: skill.folder,
       label: skill.name.trim(),
-      hint: nested || id !== base ? `${skill.folder} · ${hint}` : hint,
+      hint: folder.includes("/") || id !== base ? `${folder} · ${hint}` : hint,
     });
   }
   return commands;
