@@ -21,14 +21,17 @@ const MAX_FIELD_CHARS: usize = 1024;
 pub enum SkillScope {
     /// `<project>/.ce-ade/skills`, shared with the repo.
     Project,
-    /// `<settings folder>/skills`, used in every project on this computer.
+    /// `<settings folder>/skills/every-project`, used in every project on this computer.
     Always,
+    Library,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SkillRoots {
+    pub shared: String,
     pub always: String,
+    pub library: String,
     /// Missing when no project is open. The folder may not exist yet.
     pub project: Option<String>,
 }
@@ -84,13 +87,13 @@ struct FrontMatter {
     metadata: Option<serde_yaml::Value>,
 }
 
-pub fn always_root(settings_folder: &Path) -> PathBuf {
+pub fn shared_root(settings_folder: &Path) -> PathBuf {
     settings_folder.join(SKILLS_FOLDER)
 }
 
-/// Only app settings get a repository. Plugins also use roots() for private storage.
+/// The shared repository contains both the library and every-project skills.
 pub fn ensure_shared_skills(settings: &Path) -> Result<(), String> {
-    let root = always_root(settings);
+    let root = shared_root(settings);
     if root.is_dir() {
         return Ok(());
     }
@@ -113,21 +116,24 @@ pub fn project_root(project: &Path) -> PathBuf {
 /// The settings root is created so it can be browsed right away. The project root is left
 /// alone until a skill is added, so a repo does not gain an empty `.ce-ade` folder.
 pub fn roots(settings_folder: &Path, project: Option<&Path>) -> Result<SkillRoots, String> {
-    let always = always_root(settings_folder);
-    fs::create_dir_all(&always).map_err(|error| {
-        format!(
-            "Could not create {}: {error}",
-            display_path(&always).display()
-        )
-    })?;
+    let shared = shared_root(settings_folder);
+    let always = skill_path(shared.clone(), "every-project")?;
+    let library = skill_path(shared.clone(), "library")?;
+    for root in [&always, &library] {
+        fs::create_dir_all(root)
+            .map_err(|error| format!("Could not create {}: {error}", display_path(root).display()))?;
+    }
     Ok(SkillRoots {
+        shared: display_path(&shared).display().to_string(),
+        library: display_path(&library).display().to_string(),
         always: display_path(&always).display().to_string(),
         project: project.map(|project| display_path(&project_root(project)).display().to_string()),
     })
 }
 
-fn root_for(roots: &SkillRoots, scope: SkillScope) -> Result<PathBuf, String> {
+pub(crate) fn root_for(roots: &SkillRoots, scope: SkillScope) -> Result<PathBuf, String> {
     match scope {
+        SkillScope::Library => Ok(PathBuf::from(&roots.library)),
         SkillScope::Always => Ok(PathBuf::from(&roots.always)),
         SkillScope::Project => roots
             .project
@@ -299,7 +305,7 @@ fn skill_path(mut root: PathBuf, folder: &str) -> Result<PathBuf, String> {
     Ok(root)
 }
 
-fn list_root(root: &Path, prefix: &str, scope: SkillScope, skills: &mut Vec<SkillEntry>) {
+pub(crate) fn list_root(root: &Path, prefix: &str, scope: SkillScope, skills: &mut Vec<SkillEntry>) {
     let Ok(read) = fs::read_dir(root) else {
         return;
     };
@@ -361,13 +367,14 @@ fn list_root(root: &Path, prefix: &str, scope: SkillScope, skills: &mut Vec<Skil
     }
 }
 
-/// Project skills first, then the ones for every project. Each list is in folder-name order.
+/// Each scope is scanned separately, in folder-name order.
 pub fn list(settings_folder: &Path, project: Option<&Path>) -> Result<SkillListing, String> {
     let roots = roots(settings_folder, project)?;
     let mut skills = Vec::new();
     if let Some(project) = &roots.project {
         list_root(Path::new(project), "", SkillScope::Project, &mut skills);
     }
+    list_root(Path::new(&roots.library), "", SkillScope::Library, &mut skills);
     list_root(Path::new(&roots.always), "", SkillScope::Always, &mut skills);
     Ok(SkillListing { roots, skills })
 }
@@ -379,7 +386,11 @@ pub fn body(
     folder: &str,
 ) -> Result<SkillBody, String> {
     let roots = roots(settings_folder, project)?;
-    let path = skill_path(root_for(&roots, scope)?, folder)?;
+    body_at(root_for(&roots, scope)?, folder)
+}
+
+pub(crate) fn body_at(root: PathBuf, folder: &str) -> Result<SkillBody, String> {
+    let path = skill_path(root, folder)?;
     let text = read_skill_file(&path)?
         .ok_or_else(|| format!("{} has no {SKILL_FILE}.", display_path(&path).display()))?;
     let parsed = parse_skill_file(&text)?;
@@ -405,7 +416,15 @@ pub fn move_skill(
 ) -> Result<String, String> {
     let roots = roots(settings_folder, project)?;
     let source = skill_path(root_for(&roots, from)?, folder)?;
-    let target = skill_path(root_for(&roots, to)?, folder)?;
+    let destination = root_for(&roots, to)?;
+    let target = skill_path(destination.clone(), folder)?;
+    if from == SkillScope::Library {
+        for parent in target.ancestors().skip(1).take_while(|path| *path != destination) {
+            if parent.join(SKILL_FILE).is_file() {
+                return Err("Cannot copy a skill inside another skill.".into());
+            }
+        }
+    }
     let target_root = target.parent().ok_or("Missing target folder.")?;
     if from == to {
         return Ok(display_path(&source).display().to_string());
@@ -428,7 +447,12 @@ pub fn move_skill(
             display_path(target_root).display()
         )
     })?;
-    if fs::rename(&source, &target).is_err() {
+    if from == SkillScope::Library {
+        if !source.join(SKILL_FILE).is_file() {
+            return Err("Choose a library skill with a SKILL.md file.".into());
+        }
+        copy_skill_tree(&source, &target)?;
+    } else if fs::rename(&source, &target).is_err() {
         crate::fs_edit::copy_folder(&source, &target)?;
         fs::remove_dir_all(&source).map_err(|error| {
             format!(
@@ -438,6 +462,31 @@ pub fn move_skill(
         })?;
     }
     Ok(display_path(&target).display().to_string())
+}
+
+// Claim the destination exclusively and never follow links out of a skill.
+fn copy_skill_tree(source: &Path, target: &Path) -> Result<(), String> {
+    fs::create_dir(target).map_err(|e| e.to_string())?;
+    let result = (|| {
+        for item in fs::read_dir(source).map_err(|e| e.to_string())? {
+            let item = item.map_err(|e| e.to_string())?;
+            let path = item.path();
+            let dest = target.join(item.file_name());
+            let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+            if plain_directory(&meta) {
+                copy_skill_tree(&path, &dest)?;
+            } else if meta.is_file() {
+                fs::copy(&path, dest).map_err(|e| e.to_string())?;
+            } else {
+                return Err("Cannot copy links or special files in a skill.".into());
+            }
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_dir_all(target);
+    }
+    result
 }
 
 pub(crate) struct NewSkillFile {
@@ -496,9 +545,7 @@ fn reserved_windows(name: &str) -> bool {
 /// Writes a skill folder. An existing folder is left in place unless `replace` is set, in which
 /// case it goes to the Recycle Bin first.
 pub(crate) fn install_skill(
-    settings_folder: &Path,
-    project: Option<&Path>,
-    scope: SkillScope,
+    root: &Path,
     folder: &str,
     files: &[NewSkillFile],
     source: &str,
@@ -548,12 +595,10 @@ pub(crate) fn install_skill(
         }
     }
 
-    let roots = roots(settings_folder, project)?;
-    let root = root_for(&roots, scope)?;
-    fs::create_dir_all(&root).map_err(|error| {
+    fs::create_dir_all(root).map_err(|error| {
         format!(
             "Could not create {}: {error}",
-            display_path(&root).display()
+            display_path(root).display()
         )
     })?;
     let target = root.join(&folder);
@@ -563,7 +608,7 @@ pub(crate) fn install_skill(
     if target.is_dir() && !target.join(SKILL_FILE).is_file() {
         return Err(format!("Cannot replace the folder \"{folder}\" with a skill."));
     }
-    if target.exists() && crate::files::is_same_path(&target, &root) {
+    if target.exists() && crate::files::is_same_path(&target, root) {
         return Err("The skills folder itself cannot be replaced.".into());
     }
 
@@ -755,10 +800,10 @@ mod tests {
             "---\nname: Postgres migrations\ndescription: Writing migrations\nmetadata:\n  author: Example author\n  ce-ade-origin: user\n---\n\nUse the template.\n",
         )
         .unwrap();
-        fs::create_dir_all(settings.join("skills/empty")).unwrap();
-        fs::create_dir_all(settings.join("skills/broken")).unwrap();
+        fs::create_dir_all(settings.join("skills/every-project/empty")).unwrap();
+        fs::create_dir_all(settings.join("skills/every-project/broken")).unwrap();
         fs::write(
-            settings.join("skills/broken/SKILL.md"),
+            settings.join("skills/every-project/broken/SKILL.md"),
             "---\nname: [\n---\n",
         )
         .unwrap();
@@ -802,7 +847,7 @@ mod tests {
     fn nested_skills_keep_their_paths_and_own_their_resources() {
         let settings = temp("nested");
         let project = settings.join("project");
-        let root = settings.join("skills");
+        let root = settings.join("skills/every-project");
         for folder in ["Hardware tools/boards/esp32", "other/esp32", ".git/hidden"] {
             let skill = root.join(folder);
             fs::create_dir_all(skill.join("references")).unwrap();
@@ -828,10 +873,49 @@ mod tests {
     }
 
     #[test]
+    fn library_skills_are_separate_and_copy_with_resources() {
+        let settings = temp("library");
+        let project = settings.join("project");
+        let folder = "tools/boards/demo";
+        let legacy = settings.join("skills/old");
+        fs::create_dir_all(&legacy).unwrap();
+        fs::write(legacy.join("SKILL.md"), "untouched").unwrap();
+        let source = settings.join("skills/library").join(folder);
+        fs::create_dir_all(source.join("assets")).unwrap();
+        fs::write(source.join("SKILL.md"), "demo").unwrap();
+        fs::write(source.join("assets/data"), "original").unwrap();
+        let listing = list(&settings, None).unwrap();
+        assert_eq!(listing.skills.len(), 1);
+        assert_eq!(listing.skills[0].scope, SkillScope::Library);
+        assert_eq!(listing.skills[0].folder, folder);
+        for to in [SkillScope::Always, SkillScope::Project] {
+            let copy = || move_skill(&settings, Some(&project), SkillScope::Library, folder, to);
+            let path = PathBuf::from(copy().unwrap()).join("assets/data");
+            let expected = if to == SkillScope::Always {
+                settings.join("skills/every-project")
+            } else {
+                project.join(".ce-ade/skills")
+            };
+            assert_eq!(fs::read_to_string(expected.join(folder).join("assets/data")).unwrap(), "original");
+            assert_eq!(fs::read_to_string(&path).unwrap(), "original");
+            fs::write(&path, "edited").unwrap();
+            assert!(copy().is_err());
+            assert_eq!(fs::read_to_string(path).unwrap(), "edited");
+            assert_eq!(fs::read_to_string(source.join("assets/data")).unwrap(), "original");
+        }
+        let listing = list(&settings, None).unwrap();
+        assert_eq!(listing.skills.len(), 2);
+        assert_eq!(listing.skills[1].scope, SkillScope::Always);
+        assert_eq!(listing.skills[1].folder, folder);
+        assert_eq!(fs::read_to_string(legacy.join("SKILL.md")).unwrap(), "untouched");
+        fs::remove_dir_all(settings).unwrap();
+    }
+
+    #[test]
     fn a_skill_moves_between_roots_with_its_files() {
         let settings = temp("move-settings");
         let project = temp("move-project");
-        let skill = settings.join("skills/style");
+        let skill = settings.join("skills/every-project/style");
         fs::create_dir_all(skill.join("references")).unwrap();
         fs::write(skill.join("SKILL.md"), "Body").unwrap();
         fs::write(skill.join("references/notes.md"), "Notes").unwrap();
@@ -851,7 +935,7 @@ mod tests {
                 .is_file()
         );
 
-        fs::create_dir_all(settings.join("skills/style")).unwrap();
+        fs::create_dir_all(settings.join("skills/every-project/style")).unwrap();
         assert!(
             move_skill(
                 &settings,
@@ -890,10 +974,9 @@ mod tests {
             },
         ];
         let source = "https://github.com/example/skills/tree/main/style";
+        let root = settings.join("skills/every-project");
         let installed = super::install_skill(
-            &settings,
-            None,
-            SkillScope::Always,
+            &root,
             "style",
             &files,
             source,
@@ -918,9 +1001,7 @@ mod tests {
         assert!(!listing.skills[0].user_created);
         assert!(matches!(
             super::install_skill(
-                &settings,
-                None,
-                SkillScope::Always,
+                &root,
                 "style",
                 &files,
                 source,
@@ -931,9 +1012,7 @@ mod tests {
         ));
         assert!(
             super::install_skill(
-                &settings,
-                None,
-                SkillScope::Always,
+                &root,
                 "style",
                 &[super::NewSkillFile {
                     path: "../SKILL.md".into(),

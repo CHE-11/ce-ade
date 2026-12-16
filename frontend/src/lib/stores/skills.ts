@@ -2,7 +2,7 @@ import { create } from "zustand";
 import type { SkillEntry, SkillRoots, SkillScope } from "../../../../types/workbench";
 import { projectKey } from "../paths";
 import { messageOf } from "../tree";
-import { listSkills, readSkillBody, writeTextFile } from "../workbench-client";
+import { moveSkill, listSkills, readSkillBody, writeTextFile } from "../workbench-client";
 import { readState, writeState } from "../workspace-state";
 
 export type { SkillScope };
@@ -48,7 +48,7 @@ function sameProjectScope(left: string | null, right: string | null) {
 
 /** On/off key for a skill folder. Project skills are keyed per project. */
 export function skillKey(project: string | null, scope: SkillScope, folder: string) {
-  return scope === "project" && project ? `project:${projectKey(project)}/${folder}` : `always/${folder}`;
+  return scope === "project" && project ? `project:${projectKey(project)}/${folder}` : `${scope}/${folder}`;
 }
 
 /** Where a file inside a skill is written: the project (for project skills) or the settings skills folder. */
@@ -58,7 +58,7 @@ export function skillFileTarget(roots: SkillRoots, project: string | null, scope
     if (!project) throw new Error("Open a project to use its skills.");
     return { base: project, path: inner ? `${PROJECT_SKILLS_DIR}/${inner}` : PROJECT_SKILLS_DIR };
   }
-  return { base: roots.always, path: inner };
+  return { base: roots[scope], path: inner };
 }
 
 /** Folder name for a skill name: lowercase letters, digits, and hyphens. */
@@ -163,7 +163,7 @@ function withState(entries: SkillEntry[], project: string | null, disabled: Reco
 
 /** True when this skill is listed for the agent with each message. */
 export function skillIsSent(skill: Skill) {
-  return skill.enabled && skill.hasSkillFile && !skill.error;
+  return skill.scope !== "library" && skill.enabled && skill.hasSkillFile && !skill.error;
 }
 
 export function useSentSkillCount() {
@@ -240,11 +240,15 @@ export const useSkills = create<SkillsStore>((set, get) => ({
 export async function createSkill(scope: SkillScope, name: string) {
   const { roots, project, skills } = useSkills.getState();
   if (!roots) throw new Error("Skills are still loading.");
-  const taken = new Set(skills.filter((skill) => skill.scope === scope).map((skill) => skill.folder.split("/")[0]));
+  const taken = new Set(skills.filter((skill) => skill.scope === scope || skill.scope === "library").map((skill) => skill.folder.split("/")[0]));
   const folder = uniqueFolder(skillFolderName(name), taken);
-  const target = skillFileTarget(roots, project, scope, `${folder}/${SKILL_FILE}`);
+  const target = skillFileTarget(roots, project, "library", `${folder}/${SKILL_FILE}`);
   await writeTextFile({ project: target.base, path: target.path, text: newSkillMarkdown(name.trim() || folder), encoding: "utf-8", eol: "lf", expectedMtimeMs: null });
-  await useSkills.getState().refresh();
+  try {
+    if (scope !== "library") await moveSkill(project, "library", folder, scope);
+  } finally {
+    await useSkills.getState().refresh();
+  }
   return folder;
 }
 
@@ -255,7 +259,7 @@ export function skillsForPrompt() {
 
 /** Skills a `/name` command can name, including ones turned off for ordinary messages. */
 export function skillsCatalog() {
-  return useSkills.getState().skills.filter((skill) => skill.hasSkillFile && !skill.error);
+  return useSkills.getState().skills.filter((skill) => skill.scope !== "library" && skill.hasSkillFile && !skill.error);
 }
 
 /** Closes each group so the transcript can hide skill text that has blank lines. Matches `SKILL_GROUP_END` in agents.rs. */

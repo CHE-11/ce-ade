@@ -5,7 +5,7 @@ import test from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
 import { createStore } from "zustand/vanilla";
-import { skillGroupChecked, skillTree } from "./skill-tree.ts";
+import { copyLibrarySkills, skillCounts, skillGroupChecked, skillTree } from "./skill-tree.ts";
 
 const hook = registerHooks({
   resolve(name, context, next) {
@@ -22,6 +22,39 @@ function skill(folder, name) {
 const board = skill("Hardware tools/boards/esp32", "ESP32");
 const second = skill("Other/esp32", "ESP32");
 const flat = skill("react", "React");
+
+test("section counts exclude empty directories and count only usable enabled skills", () => {
+  assert.deepEqual(skillCounts([]), { total: 0, enabled: 0 });
+  assert.deepEqual(skillCounts([
+    board, { ...second, enabled: false }, { ...flat, error: "Invalid" }, { ...flat, hasSkillFile: false },
+  ]), { total: 3, enabled: 1 });
+  assert.deepEqual(skillCounts([{ ...board, scope: "library" }]), { total: 1, enabled: 0 });
+});
+
+test("a Library folder copies missing descendants by full path and skips existing skills", async () => {
+  const extra = skill("Hardware tools/boards/arduino", "Arduino");
+  const direct = skill("Hardware tools/bom", "BOM");
+  const [folder] = skillTree([board, extra, direct, second].map(item => ({ ...item, scope: "library" })));
+  const copied = [];
+  const result = await copyLibrarySkills(folder.skills, [second, extra], async path => copied.push(path));
+  assert.deepEqual(copied, [board.folder, direct.folder]);
+  assert.deepEqual(result, { copied: 2, skipped: 1, failures: [] });
+});
+
+test("a failed skill copy does not block the rest of the folder", async () => {
+  const result = await copyLibrarySkills([board, { ...second, hasSkillFile: false }, flat], [], async path => {
+    if (path === board.folder) throw new Error("Access denied");
+  });
+  assert.equal(result.copied, 1);
+  assert.equal(result.skipped, 1);
+  assert.match(result.failures[0], /boards\/esp32.*Access denied/);
+});
+
+test("library entries cannot be invoked or shadow installed skills", () => {
+  const library = { ...flat, scope: "library", id: "library/react" };
+  assert.deepEqual(slashEffects("/react @skill:react", [library]).skills, []);
+  assert.deepEqual(slashEffects("/react", [library, flat]).skills, [flat]);
+});
 
 test("nested skill groups merge by full path and preserve skill identities", () => {
   const another = skill("Hardware tools/boards/arduino", "Arduino");
@@ -77,4 +110,36 @@ test("folder and Every project toggles update all descendants in one write witho
   assert.equal(skillGroupChecked(shared()), true);
   assert.equal(writes.length, 3);
   assert.deepEqual(writes[2][1], { "project:other/react": true });
+});
+
+test("new skills are saved in Library before any optional project copy", async () => {
+  const calls = [];
+  const imports = {
+    zustand: { create: createStore },
+    "../workbench-client": {
+      writeTextFile: async ({ project, path }) => calls.push([project, path]),
+      moveSkill: async (...args) => calls.push(args),
+    },
+  };
+  const source = await readFile(new URL("./stores/skills.ts", import.meta.url), "utf8");
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  });
+  const exports = {};
+  vm.runInNewContext(outputText, { exports, require: name => imports[name] });
+  const roots = { shared: "settings/skills", always: "settings/skills/every-project", library: "settings/skills/library" };
+  exports.useSkills.setState({ project: "repo", roots, refresh: async () => {} });
+  const shared = exports.skillFileTarget(roots, "repo", "always", "tools/demo/SKILL.md");
+  assert.equal(shared.base, "settings/skills/every-project");
+  assert.equal(shared.path, "tools/demo/SKILL.md");
+  await exports.createSkill("library", "One");
+  await exports.createSkill("project", "Two");
+  await exports.createSkill("always", "Three");
+  assert.deepEqual(calls, [
+    ["settings/skills/library", "one/SKILL.md"],
+    ["settings/skills/library", "two/SKILL.md"],
+    ["repo", "library", "two", "project"],
+    ["settings/skills/library", "three/SKILL.md"],
+    ["repo", "library", "three", "always"],
+  ]);
 });

@@ -233,10 +233,12 @@ export interface TaskRun {
   startedAtMs?: number | null;
 }
 
-/** `project` is `<project>/.ce-ade/skills`; `always` is `<settings folder>/skills`. */
-export type SkillScope = "project" | "always";
+/** `project` lives in `.ce-ade/skills`. The other scopes use `skills/every-project` and `skills/library` under settings. */
+export type SkillScope = "project" | "always" | "library";
 
 export interface SkillRoots {
+  shared: string;
+  library: string;
   always: string;
   /** Null when no project is open. The folder may not exist yet. */
   project: string | null;

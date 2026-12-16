@@ -350,18 +350,33 @@ pub(crate) fn commit(
     items: Vec<Result<Prepared, String>>,
     replace: bool,
 ) -> Result<SkillInstallReport, String> {
+    let roots = skills::roots(settings, project)?;
+    let dest = skills::root_for(&roots, scope)?;
+    let library = (scope != SkillScope::Library).then(|| Path::new(&roots.library));
+    commit_to(&dest, library, scope, items, replace)
+}
+
+/// Plugins keep their private package layout and never populate the user's Library.
+pub(crate) fn commit_plugin(package: &Path, items: Vec<Prepared>) -> Result<SkillInstallReport, String> {
+    commit_to(
+        &skills::shared_root(package),
+        None,
+        SkillScope::Always,
+        items.into_iter().map(Ok).collect(),
+        false,
+    )
+}
+
+fn commit_to(
+    dest: &Path,
+    library: Option<&Path>,
+    scope: SkillScope,
+    items: Vec<Result<Prepared, String>>,
+    replace: bool,
+) -> Result<SkillInstallReport, String> {
     if items.is_empty() {
         return Err("Choose a skill to add.".into());
     }
-    let roots = skills::roots(settings, project)?;
-    let dest = match scope {
-        SkillScope::Always => PathBuf::from(&roots.always),
-        SkillScope::Project => roots
-            .project
-            .as_deref()
-            .map(PathBuf::from)
-            .ok_or_else(|| "Open a project to add a skill to it.".to_string())?,
-    };
     let mut report = SkillInstallReport {
         installed: Vec::new(),
         conflicts: Vec::new(),
@@ -376,7 +391,7 @@ pub(crate) fn commit(
             }
         };
         if let Some(origin) = &prepared.origin {
-            if overlaps(origin, &dest) {
+            if overlaps(origin, dest) || library.is_some_and(|root| overlaps(origin, root)) {
                 report.errors.push(format!(
                     "\"{}\" is already in that skills folder.",
                     prepared.folder
@@ -384,10 +399,24 @@ pub(crate) fn commit(
                 continue;
             }
         }
+        if let Some(library) = library {
+            match skills::install_skill(
+                library, &prepared.folder,
+                &prepared.files, &prepared.source, replace,
+            ) {
+                Ok(InstallOne::Installed { .. }) => {}
+                Ok(InstallOne::Conflict { folder }) => {
+                    report.conflicts.push(folder);
+                    continue;
+                }
+                Err(error) => {
+                    report.errors.push(error);
+                    continue;
+                }
+            }
+        }
         match skills::install_skill(
-            settings,
-            project,
-            scope,
+            dest,
             &prepared.folder,
             &prepared.files,
             &prepared.source,
@@ -1352,7 +1381,11 @@ fn summarize(folder: &Path) -> SkillMarketSkill {
 }
 
 fn is_managed_root(path: &Path, settings: &Path, project: Option<&Path>) -> bool {
-    if same_place(path, &skills::always_root(settings)) {
+    let shared = skills::shared_root(settings);
+    if same_place(path, &shared)
+        || same_place(path, &shared.join("every-project"))
+        || same_place(path, &shared.join("library"))
+    {
         return true;
     }
     project.is_some_and(|project| same_place(path, &skills::project_root(project)))

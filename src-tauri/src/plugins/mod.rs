@@ -32,7 +32,7 @@ mod tests {
                         mutate(&root,|list|{
                             fs::create_dir_all(&path).unwrap();
                             fs::write(path.join(".ce-ade-package"),"123").unwrap();
-                            let report=skill_market::commit(&path,None,SkillScope::Always,files.into_iter().map(Ok).collect(),false)?;
+                            let report=skill_market::commit_plugin(&path,files)?;
                             assert_eq!(report.installed.len(),dirs.len());
                             list.push(Plugin{current,config,previous:None});
                             Ok(())
@@ -44,10 +44,10 @@ mod tests {
                             assert!(body.contains(&command) && body.len()>200,"Missing {command}");
                             assert_eq!(body,build_context(&root,"shared","claude",&command)?);
                             assert!(build_context(&root,"private","claude",&command)?.is_empty());
-                            assert!(skills::always_root(&path).join(name).join("SKILL.md").is_file());
+                            assert!(skills::shared_root(&path).join(name).join("SKILL.md").is_file());
                         }
                         if source=="obra/superpowers" {
-                            assert!(skills::always_root(&path).join("systematic-debugging/root-cause-tracing.md").is_file());
+                            assert!(skills::shared_root(&path).join("systematic-debugging/root-cause-tracing.md").is_file());
                         }
                         mutate(&root,|list|{list.clear();Ok(())})?;
                         assert!(!path.exists());
@@ -280,13 +280,7 @@ pub async fn plugin_install(
             created=true;
             fs::write(path.join(".ce-ade-package"),&current.directory).map_err(|e|e.to_string())?;
             if !prepared.is_empty() {
-                let report = skill_market::commit(
-                    &path,
-                    None,
-                    SkillScope::Always,
-                    prepared.into_iter().map(Ok).collect(),
-                    false,
-                )?;
+                let report = skill_market::commit_plugin(&path, prepared)?;
                 if report.installed.len() != current.selected.len() {
                     return Err(format!(
                         "Incomplete package. {} Conflicts: {}",
@@ -449,15 +443,17 @@ fn turn_context(root:&Path, project:&str, agent:&str, text:&str, session_start:b
             let dir=package(&root,&p.current)?;
             let id=&p.current.info.id;
             if p.current.selected.is_empty() { continue; }
-            let Ok(listing)=skills::list(&dir,None) else {continue};
-            for skill in listing.skills {
+            let root = skills::shared_root(&dir);
+            let mut entries = Vec::new();
+            skills::list_root(&root, "", SkillScope::Always, &mut entries);
+            for skill in entries {
                 if !skill.has_skill_file {continue;}
                 let token=format!("/{id}:{}",skill.folder);
                 let mention=format!("@skill:{id}:{}",skill.folder);
                 let invoke=text.split_whitespace().any(|s|s==token || s==mention);
                 let startup=lifecycle::include_guidance(&p.config,project,id,&skill.folder,session_start);
                 if invoke || startup {
-                    let Ok(body)=skills::body(&dir,None,SkillScope::Always,&skill.folder) else {continue};
+                    let Ok(body)=skills::body_at(root.clone(), &skill.folder) else {continue};
                     lines.push(format!("{token} ({})\n{}",body.path,body.body));
                 }else if !p.config.manual {
                     lines.push(format!("{token} — {} ({}/SKILL.md)",skill.description,skill.path));

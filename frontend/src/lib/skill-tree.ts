@@ -30,3 +30,33 @@ export function skillGroupChecked(skills: Skill[]): boolean | "mixed" {
   if (!skills.some((skill) => skill.enabled)) return false;
   return skills.every((skill) => skill.enabled) ? true : "mixed";
 }
+
+/** Count skill files, excluding the diagnostic rows for empty directories. */
+export function skillCounts(skills: Skill[]) {
+  const files = skills.filter((skill) => skill.hasSkillFile);
+  return {
+    total: files.length,
+    enabled: files.filter((skill) => skill.scope !== "library" && skill.enabled && !skill.error).length,
+  };
+}
+
+/** Copy complete skill folders in order, including descendants hidden by filters. */
+export async function copyLibrarySkills(selection: Skill[], destination: Skill[], copy: (folder: string) => Promise<unknown>) {
+  const existing = new Set(destination.map((skill) => skill.folder));
+  let copied = 0;
+  let skipped = 0;
+  const failures: string[] = [];
+  for (const skill of selection) {
+    if (!skill.hasSkillFile || existing.has(skill.folder)) {
+      skipped++;
+      continue;
+    }
+    try {
+      await copy(skill.folder);
+      copied++;
+    } catch (error) {
+      failures.push(`${skill.folder} — ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  return { copied, skipped, failures };
+}

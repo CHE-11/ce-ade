@@ -33,7 +33,7 @@ export function slashCommands(skills: Skill[]): SlashCommand[] {
     return { kind: "mode", id, label: mode.label, hint: mode.hint };
   });
   const taken = new Set(commands.map((command) => command.id));
-  const available = skills.filter((skill) => skill.hasSkillFile && !skill.error);
+  const available = skills.filter((skill) => skill.scope !== "library" && skill.hasSkillFile && !skill.error);
   const names = available.map((skill) => skillSlashId(skill.name) || skillSlashId(skill.folder));
   const reserved = new Set(names);
   for (const [index, skill] of available.entries()) {
