@@ -364,9 +364,11 @@ export function WorkbenchStatusBar({ workspace, ui, updates, hasProject, allProj
                 className="text-zinc-300"
               >
                 <GitBranch id="status-branch-icon" className="size-[1.1em]" />
-                <span id="status-branch-name" className="max-w-40 truncate">
-                  {status.detached ? `(${status.branch.slice(0, 7)})` : status.branch}
-                  {status.dirty ? "*" : ""}
+                <span id="status-branch-label" className="flex">
+                  <span id="status-branch-name" className="max-w-40 truncate">
+                    {status.detached ? `(${status.branch.slice(0, 7)})` : status.branch}
+                  </span>
+                  <span id="status-branch-dirty" className={cn(!status.dirty && "invisible")}>*</span>
                 </span>
               </Item>
             ) : null}
