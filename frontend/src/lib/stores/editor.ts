@@ -48,7 +48,18 @@ export type PlanEditorTab = TabBase & { kind: "plan"; agent: string; session: st
 export type AgentEditorTab = TabBase & { kind: "agent"; agent: string; session: string };
 export type BrowserEditorTab = TabBase & { kind: "browser"; key: string; url: string; title: string; zoom?: number };
 /** An interactive shell. `program` is the menu id or executable to start. `shell` is empty until the process starts. */
-export type TerminalEditorTab = TabBase & { kind: "terminal"; key: string; cwd: string; title: string; shell: string; program: string; exited: boolean };
+export type TerminalEditorTab = TabBase & {
+  kind: "terminal";
+  key: string;
+  cwd: string;
+  title: string;
+  shell: string;
+  program: string;
+  exited: boolean;
+  exitCode: number | null;
+  /** A task or command moved here from the terminal panel. */
+  hasCommand: boolean;
+};
 /** A sidebar tool opened beside the rail. Each open is its own tab; the side panel stays mounted. */
 export type ViewEditorTab = TabBase & { kind: "view"; tool: ToolId; key: string };
 /** A file in the settings folder's `skills` folder, outside the project. `root` is that folder; `path` is relative to it. */
@@ -140,9 +151,10 @@ type EditorStore = {
   /** Updates the page, title, or zoom of one browser tab. Returns false when the address is refused. */
   setBrowser: (tabId: string, patch: { url?: string; title?: string; zoom?: number }) => boolean;
   /** Opens another shell in `cwd`. `shell` is a menu id or a program name. Returns "" when the folder is blank or 12 terminals are already open. */
-  openTerminal: (cwd: string, options?: OpenOptions & { shell?: string; title?: string; index?: number; shellName?: string; exited?: boolean }) => string;
+  openTerminal: (cwd: string, options?: OpenOptions & { shell?: string; title?: string; index?: number; shellName?: string } & Partial<Pick<TerminalEditorTab, "exited" | "exitCode" | "hasCommand">>) => string;
   /** Records the shell that started, or that it exited. */
-  setTerminal: (tabId: string, patch: { shell?: string; exited?: boolean }) => void;
+  restartTerminal: (tabId: string) => void;
+  setTerminal: (tabId: string, patch: { shell?: string; exited?: boolean; exitCode?: number | null }) => void;
   /** Focuses the session's tab, or opens one. A session has at most one tab. */
   openPlan: (agent: string, session: string) => string;
   openAgent: (agent: string, session: string, options?: OpenOptions) => string;
@@ -607,6 +619,8 @@ function restoreUncached(saved: Saved | null) {
           shell: "",
           program: terminalProgram(savedProgram),
           exited: false,
+          exitCode: null,
+          hasCommand: false,
           pinned: draft.pinned,
         };
       }
@@ -1077,7 +1091,10 @@ export const useEditor = create<EditorStore>((set, get) => {
       const shell = options?.shellName !== undefined ? options.shellName.replace(/[\u0000-\u001f]/g, "").slice(0, 260) : "";
       const groupId = options?.group && get().groups.some((group) => group.id === options.group) ? options.group : get().activeGroup;
       const id = open(
-        { kind: "terminal", key: newTerminalKey(), cwd: directory, title, shell, program: terminalProgram(options?.shell), exited: options?.exited ?? false },
+        {
+          kind: "terminal", key: newTerminalKey(), cwd: directory, title, shell, program: terminalProgram(options?.shell),
+          exited: options?.exited ?? false, exitCode: options?.exitCode ?? null, hasCommand: options?.hasCommand ?? false,
+        },
         { ...options, group: groupId },
       );
       if (options?.index !== undefined && id) {
@@ -1087,13 +1104,30 @@ export const useEditor = create<EditorStore>((set, get) => {
       }
       return id;
     },
+    restartTerminal: (tabId) => {
+      const state = get();
+      const tab = state.tabs[tabId];
+      const group = groupOf(tabId);
+      if (tab?.kind !== "terminal" || !group) return;
+      const next = { ...tab, key: newTerminalKey(), shell: "", exited: false, exitCode: null, hasCommand: false };
+      const id = `${tabIdentity(next)}@${group.id}`;
+      const tabs = { ...state.tabs, [id]: { ...next, id } };
+      delete tabs[tabId];
+      commit({
+        tabs,
+        groups: state.groups.map((item) => item.id === group.id
+          ? { ...item, tabs: item.tabs.map((key) => key === tabId ? id : key), active: item.active === tabId ? id : item.active }
+          : item),
+      });
+    },
     setTerminal: (tabId, patch) => {
       const tab = get().tabs[tabId];
       if (!tab || tab.kind !== "terminal") return;
       const shell = patch.shell !== undefined ? patch.shell.replace(/[\u0000-\u001f]/g, "").slice(0, 260) : tab.shell;
       const exited = patch.exited ?? tab.exited;
-      if (shell === tab.shell && exited === tab.exited) return;
-      commit({ tabs: { ...get().tabs, [tabId]: { ...tab, shell, exited } } });
+      const exitCode = exited ? patch.exitCode ?? tab.exitCode : null;
+      if (shell === tab.shell && exited === tab.exited && exitCode === tab.exitCode) return;
+      commit({ tabs: { ...get().tabs, [tabId]: { ...tab, shell, exited, exitCode } } });
     },
     retargetAgent: (tabId, agent, session) => {
       const state = get();

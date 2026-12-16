@@ -101,6 +101,12 @@ export function requestAgentFocus() {
 }
 
 export type AgentContextInput = Omit<AgentContext, "id">;
+
+export function fileContext(project: string | null, multiProject: boolean, path: string): AgentContextInput {
+  const { contextPath } = resolveAttachedPath(project, multiProject, null, path);
+  return { path: contextPath, startLine: null, endLine: null, text: null, language: "" };
+}
+
 export type AgentContextRequest = {
   contexts: AgentContextInput[];
   newChatForProject?: string;

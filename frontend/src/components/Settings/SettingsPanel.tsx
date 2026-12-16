@@ -107,6 +107,8 @@ import {
 } from "@/lib/status-bar-metrics";
 import { useAgents } from "@/lib/stores/agents";
 import { useEditor } from "@/lib/stores/editor";
+import { withPreferences } from "@/lib/settings-sync";
+import { useProjects } from "@/lib/stores/projects";
 import { DEFAULT_CHAT_SETTINGS, DEFAULT_EDITOR_SETTINGS, useSettings } from "@/lib/stores/settings";
 import {
   DEFAULT_TERMINAL_METRICS,
@@ -331,6 +333,7 @@ export function SettingsPanel({
   const editorDraftRef = useRef(editorDraft);
   const agentBaselineRef = useRef(agentBaseline);
   const agentDraftRef = useRef(agentDraft);
+  const savedAgents = useSettings(state => state.agents);
   const savedPermissionAllow = useSettings((state) => state.agents.permissionAllow);
   const agentErrorRef = useRef(agentError);
   const mcpBaselineRef = useRef(mcpBaseline);
@@ -402,6 +405,14 @@ export function SettingsPanel({
     setEditorDraft(current => ({ ...current, wrapGlobs, noWrapGlobs }));
   }, [wrapGlobs, noWrapGlobs]);
   agentDraftRef.current = agentDraft;
+  useEffect(() => {
+    const baseline = JSON.parse(agentBaselineRef.current) as AgentSettingsDraft;
+    const next = withPreferences(baseline, savedAgents);
+    if (next === baseline) return;
+    agentBaselineRef.current = JSON.stringify(next);
+    setAgentBaseline(agentBaselineRef.current);
+    setAgentDraft(current => withPreferences(current, savedAgents, baseline));
+  }, [savedAgents]);
   useEffect(() => {
     const next = Array.isArray(savedPermissionAllow) ? savedPermissionAllow : [];
     setAgentDraft((current) => {
@@ -1175,6 +1186,10 @@ export function SettingsPanel({
         selectedPrompt: live.selectedPrompt,
         prompts: live.prompts,
       });
+      if (saved.settingsFolder !== useSettings.getState().settings?.settingsFolder) {
+        useSettings.getState().apply(saved);
+        useProjects.getState().reconcile(saved.projects, saved.projectGroups);
+      }
       ifMounted(() => setActiveSettingsFolder(saved.settingsFolder));
       const nextSharedTree = sharedTreeMetricsFromSettings(saved);
       const nextProjects = asProjectsMetrics(nextSharedTree);

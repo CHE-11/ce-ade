@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildErrorAgentContext, formatAgentContext, projectFolders, projectTabDrop, resolveAttachedPath } from "./agent-context.ts";
+import { buildErrorAgentContext, fileContext, formatAgentContext, projectFolders, projectTabDrop, resolveAttachedPath } from "./agent-context.ts";
+
+test("disk file context preserves external PDFs and resolves arbitrary local files", () => {
+  const pdf = "C:/Downloads/Project brief.pdf";
+  assert.equal(formatAgentContext(fileContext("C:/repo", false, pdf)), "@" + pdf);
+  assert.equal(formatAgentContext(fileContext("/repo", false, "/repo/LICENSE")), "@LICENSE");
+  assert.equal(formatAgentContext(fileContext("/repo", true, "/repo/data.xyz")), "@/repo/data.xyz");
+});
 
 test("group drops use local members in group order, including hidden rows", () => {
   const projects = [

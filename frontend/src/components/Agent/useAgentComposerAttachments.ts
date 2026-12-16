@@ -1,9 +1,9 @@
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type RefObject } from "react";
-import { PROJECT_DROP_EVENT, resolveAttachedPath, type ProjectDrop } from "../../lib/agent-context";
-import { clipboardMediaFiles, mediaFromFile, mediaFromPath, mediaInfo, pickMediaPaths, releasePreview } from "../../lib/agent-media";
+import { fileContext, PROJECT_DROP_EVENT, resolveAttachedPath, type ProjectDrop } from "../../lib/agent-context";
+import { clipboardMediaFiles, mediaFromFile, mediaFromPath, mediaInfo, pickAttachmentPaths, releasePreview } from "../../lib/agent-media";
 import { chatMentionToken } from "../../lib/agent-mentions";
-import { relativeTo, sameProject } from "../../lib/paths";
+import { sameProject } from "../../lib/paths";
 import { useAgents } from "../../lib/stores/agents";
 import { dragHas, isPathDrag, readPathDrag } from "../../lib/workbench-drag";
 import type { ComposerInputHandle } from "./ComposerInput";
@@ -19,7 +19,7 @@ export function useAgentComposerAttachments({ rootId, project, target, visible, 
   const [pathOver, setPathOver] = useState(false);
   const osDropAt = useRef(0);
   const projectRef = useRef(project);
-  const rememberPathsRef = useRef<(paths: string[], loose: boolean) => void | Promise<void>>(() => undefined);
+  const rememberPathsRef = useRef<(paths: string[]) => void | Promise<void>>(() => undefined);
   projectRef.current = project;
 
   useEffect(() => {
@@ -47,7 +47,7 @@ export function useAgentComposerAttachments({ rootId, project, target, visible, 
           setPathOver(false);
           if (!over) return;
           osDropAt.current = Date.now();
-          void rememberPathsRef.current(payload.paths, true);
+          void rememberPathsRef.current(payload.paths);
           return;
         }
         setPathOver(over);
@@ -63,17 +63,22 @@ export function useAgentComposerAttachments({ rootId, project, target, visible, 
     };
   }, [rootId, visible]);
 
-  const rememberPaths = async (paths: string[], loose: boolean, mention?: { token: string; wanted: () => boolean }) => {
+  const rememberPaths = async (paths: string[], mention?: { token: string; wanted: () => boolean }) => {
     let error: string | null = null;
     const sourceProject = projectRef.current;
     for (const path of paths) {
+      if (useAgents.getState().project !== sourceProject) return;
+      if (!mediaInfo(path)) {
+        useAgents.getState().addContext(fileContext(sourceProject, multiProject, path), mention?.wanted, target);
+        continue;
+      }
       const result = await mediaFromPath(sourceProject, path);
       if (useAgents.getState().project !== sourceProject || (mention && !mention.wanted())) {
         if ("media" in result) releasePreview(result.media.previewUrl);
         return;
       }
       if ("media" in result) useAgents.getState().addMedia({ ...result.media, mentionToken: mention?.token }, target);
-      else if (!loose || mediaInfo(path)) error = result.error;
+      else error = result.error;
     }
     if (error) useAgents.getState().showNotice(error);
   };
@@ -95,7 +100,7 @@ export function useAgentComposerAttachments({ rootId, project, target, visible, 
   };
 
   const pickMedia = () => {
-    void pickMediaPaths().then((paths) => rememberPaths(paths, false));
+    void pickAttachmentPaths().then((paths) => rememberPaths(paths));
   };
 
   const attachDroppedPath = (event: DragEvent) => {
@@ -107,7 +112,7 @@ export function useAgentComposerAttachments({ rootId, project, target, visible, 
       const { contextPath, mediaPath } = resolveAttachedPath(project, multiProject, dragged.project, dragged.path);
       useAgents.getState().addContext({ path: contextPath, startLine: null, endLine: null, text: null, language: "", folder: dragged.folder }, undefined, target);
       if (!dragged.folder && mediaInfo(dragged.path)) {
-        void rememberPaths([mediaPath], true);
+        void rememberPaths([mediaPath]);
       }
       inputRef.current?.focus();
       return;
@@ -118,7 +123,7 @@ export function useAgentComposerAttachments({ rootId, project, target, visible, 
     setPathOver(false);
     const paths = files.map((file) => (file as File & { path?: string }).path?.trim()).filter((path): path is string => Boolean(path));
     if (paths.length > 0) {
-      void rememberPaths(paths, true);
+      void rememberPaths(paths);
       return;
     }
     window.setTimeout(() => {
@@ -136,7 +141,7 @@ export function useAgentComposerAttachments({ rootId, project, target, visible, 
       const { contextPath, mediaPath } = resolveAttachedPath(project, multiProject, detail.project, detail.path);
       useAgents.getState().addContext({ path: contextPath, startLine: null, endLine: null, text: null, language: "", folder: detail.folder }, undefined, target);
       if (!detail.folder && mediaInfo(detail.path)) {
-        void rememberPathsRef.current([mediaPath], true);
+        void rememberPathsRef.current([mediaPath]);
       }
       inputRef.current?.focus();
     };
@@ -156,9 +161,8 @@ export function useAgentComposerAttachments({ rootId, project, target, visible, 
         const { url, title } = detail;
         store.addPageContext({ url, title, name: title || url, selector: "html", role: "", text: url, html: "" }, target);
       } else if (detail.kind === "file") {
-        const path = project && !multiProject ? relativeTo(project, detail.path) ?? detail.path : detail.path;
-        store.addContext({ ...base, path }, undefined, target);
-        if (mediaInfo(detail.path)) void rememberPathsRef.current([detail.path], true);
+        store.addContext(fileContext(project, multiProject, detail.path), undefined, target);
+        if (mediaInfo(detail.path)) void rememberPathsRef.current([detail.path]);
       } else {
         for (const path of detail.paths) store.addContext({ ...base, path, folder: true }, undefined, target);
       }

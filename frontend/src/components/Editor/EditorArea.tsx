@@ -307,7 +307,7 @@ const EditorGroup = memo(function EditorGroup({
               focusNonce={tab?.id === item.id ? 1 : 0}
               clearNonce={0}
               onOpened={(_key, _id, shell) => useEditor.getState().setTerminal(item.id, { shell, exited: false })}
-              onExit={() => useEditor.getState().setTerminal(item.id, { exited: true })}
+              onExit={(_key, exitCode) => useEditor.getState().setTerminal(item.id, { exited: true, exitCode })}
               onError={(message) => workspace.reportError(message)}
             />
           </div>

@@ -58,7 +58,8 @@ import { useSettings } from "../lib/stores/settings";
 import { toggleFileWrap } from "../lib/word-wrap";
 import { dismissToast, showToast } from "../lib/stores/toasts";
 import { useTerminals } from "../lib/stores/terminals";
-import { takeCliOpen } from "../lib/git-client";
+import { equalSettings, refreshQueue, withPreferences } from "../lib/settings-sync";
+import { appSettings, takeCliOpen } from "../lib/git-client";
 import { bindProjectState, openCommandFolders, openSavedProject } from "../lib/open-project";
 import { messageOf, missingFolderError } from "../lib/tree";
 import { useAppUpdate } from "../lib/use-app-update";
@@ -78,9 +79,48 @@ type DeleteFileTarget = { workspace: string; root: string; path: string; absolut
 /** The physical Control key. On Windows and Linux that is `Mod`. */
 const CTRL = /mac/i.test(navigator.platform) ? "Ctrl" : "Mod";
 
+function useSharedRefresh(ready: boolean, report: (error: string | null) => void) {
+  useEffect(() => {
+    if (!ready) return;
+    const queue = refreshQueue(appSettings, incoming => {
+      if (incoming.warning || !incoming.shared) {
+        report(incoming.warning ?? "Shared settings are unavailable.");
+        return;
+      }
+      const current = useSettings.getState();
+      const agents = withPreferences(current.agents, incoming.agents);
+      const settings = current.settings ? {
+        ...current.settings, agents, projects: incoming.projects, projectGroups: incoming.projectGroups,
+        settingsFile: incoming.settingsFile, settingsFolder: incoming.settingsFolder,
+        warning: null, shared: true,
+      } : incoming;
+      if (agents !== current.agents || !equalSettings(current.settings, settings)) {
+        useSettings.setState({ settings, agents });
+      }
+      useProjects.getState().reconcile(incoming.projects, incoming.projectGroups);
+      report(null);
+    }, error => report(messageOf(error)));
+    const stopSettings = useSettings.subscribe((current, previous) => {
+      if (current.settings !== previous.settings) queue.invalidate();
+    });
+    const stopProjects = useProjects.subscribe((current, previous) => {
+      if (current.groups !== previous.groups || current.projects !== previous.projects) queue.invalidate();
+    });
+    const focus = () => { void queue.refresh(); };
+    window.addEventListener("focus", focus);
+    return () => {
+      window.removeEventListener("focus", focus);
+      queue.invalidate();
+      stopProjects();
+      stopSettings();
+    };
+  }, [ready, report]);
+}
+
 function useBootstrap() {
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  useSharedRefresh(ready, setError);
 
   useEffect(() => {
     let cancelled = false;
@@ -89,6 +129,7 @@ function useBootstrap() {
         await loadWorkspaceState();
         useLayout.getState().hydrate();
         const settings = await useSettings.getState().load();
+        if (cancelled) return;
         useProjects.getState().hydrate(settings.projects ?? [], settings.projectGroups, settings.machineGuid);
       } catch (caught) {
         if (cancelled) return;

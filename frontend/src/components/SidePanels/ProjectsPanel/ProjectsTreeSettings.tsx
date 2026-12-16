@@ -12,10 +12,11 @@ type Props = {
   singleOpen: boolean;
   onClose: () => void;
   onView: (patch: Partial<ProjectsTreeView>) => void;
+  onToggleAllProjects: () => void;
   onSingleOpen: () => void;
 };
 
-export function ProjectsTreeSettings({ anchor, view, singleOpen, onClose, onView, onSingleOpen }: Props) {
+export function ProjectsTreeSettings({ anchor, view, singleOpen, onClose, onView, onToggleAllProjects, onSingleOpen }: Props) {
   const panelRef = useRef<HTMLDivElement>(null);
   const [point, setPoint] = useState(() => clampMenuToViewport(anchor.right - 288, anchor.y, 288, 420));
 
@@ -116,6 +117,20 @@ export function ProjectsTreeSettings({ anchor, view, singleOpen, onClose, onView
           hint="Hide terminals in this tree. They stay open in the editor and bottom panel."
           checked={view.hideTerminals}
           onChange={() => onView({ hideTerminals: !view.hideTerminals })}
+        />
+        <Toggle
+          id="projects-tree-settings-show-all-projects"
+          label="Show All Projects"
+          hint="Show the All Projects entry in this tree."
+          checked={view.showAllProjects}
+          onChange={onToggleAllProjects}
+        />
+        <Toggle
+          id="projects-tree-settings-hide-group-chats"
+          label="Hide group chats"
+          hint="Hide group chat entries in this tree."
+          checked={view.hideGroupChats}
+          onChange={() => onView({ hideGroupChats: !view.hideGroupChats })}
         />
         <Toggle
           id="projects-tree-settings-single"

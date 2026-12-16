@@ -78,6 +78,7 @@ type TerminalStore = {
   unsplit: (key: string) => void;
   reorder: (key: string, targetKey: string, after: boolean) => void;
   resizePanes: (group: string, sizes: number[]) => void;
+  restartShell: (key: string) => void;
   remove: (key: string) => void;
   activate: (project: string, key: string, focus?: boolean) => void;
   opened: (key: string, id: number, shell: string) => void;
@@ -87,10 +88,39 @@ type TerminalStore = {
   focus: () => void;
 };
 
-export function terminalStatus(tab: Pick<TerminalTab, "exited" | "exitCode" | "ready" | "id">) {
-  if (tab.exited) return tab.exitCode ? `Failed (${tab.exitCode})` : "Exited";
-  if (tab.ready) return "Ready";
-  return tab.id ? "Running" : "Starting";
+type TerminalStatusSource = Pick<TerminalTab, "exited" | "exitCode"> & (
+  | Pick<TerminalTab, "ready" | "id" | "task" | "command">
+  | { shell: string; hasCommand: boolean }
+);
+
+export function terminalStatus(tab: TerminalStatusSource) {
+  const opened = "hasCommand" in tab ? tab.shell : tab.id;
+  if (tab.exited) {
+    if (tab.exitCode == null) return opened ? "Exited" : "Failed to start";
+    return tab.exitCode === 0 ? "Complete" : `Failed (${tab.exitCode})` as const;
+  }
+  if ("ready" in tab && tab.ready) return "Ready";
+  if (!opened) return "Starting";
+  const busy = "hasCommand" in tab ? tab.hasCommand : tab.task || tab.command.trim();
+  return busy ? "Running" : "Idle";
+}
+
+export type TerminalStatus = ReturnType<typeof terminalStatus> | "Saved";
+
+const terminalPriority = ["Failed", "Running", "Starting", "Ready", "Complete", "Idle", "Exited", "Saved"] as const;
+
+export function summarizeTerminals(statuses: readonly TerminalStatus[]) {
+  if (!statuses.length) return null;
+  const counts = new Map<string, number>();
+  for (const status of statuses) {
+    const key = status.startsWith("Failed") ? "Failed" : status;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const present = terminalPriority.filter(key => counts.has(key));
+  const label = statuses.length === 1
+    ? `Terminal · ${statuses[0]}`
+    : `Terminals · ${present.map(key => `${counts.get(key)} ${key.toLowerCase()}`).join(", ")}`;
+  return { status: present[0], label };
 }
 
 export function terminalLabel(terminal: TerminalTab) {
@@ -276,6 +306,11 @@ export const useTerminals = create<TerminalStore>((set, get) => ({
     set({ terminals: rest });
   },
   resizePanes: (group, sizes) => set({ paneSizes: { ...get().paneSizes, [group]: sizes } }),
+  restartShell: (key) => set((state) => ({
+    terminals: state.terminals.map((tab) => tab.key === key && !tab.task
+      ? { ...tab, sessionKey: newId("session"), id: 0, shell: "", ready: false, exited: false, exitCode: null }
+      : tab),
+  })),
   remove: (key) => {
     const terminal = get().terminals.find((item) => item.key === key);
     if (!terminal) return;

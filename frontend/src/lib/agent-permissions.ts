@@ -96,6 +96,7 @@ export function permissionForSession<T extends RoutablePermissionRequest>(
   const unrouted = list.find(
     (item) =>
       item.turnId === null &&
+      !(item.agent && item.session) &&
       (!item.project || !params.project || sameProjectPath(item.project, params.project)) &&
       (hasPendingTaskTool || isActiveSession),
   );

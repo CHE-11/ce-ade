@@ -328,7 +328,7 @@ export const AgentComposer = memo(function AgentComposer({ project, sessionId, d
       mentionSpans(textRef.current).some((span) => span.token === label),
       target,
     );
-    if (!hit.folder && mediaInfo(hit.path)) void rememberPaths([hit.path], false, {
+    if (!hit.folder && mediaInfo(hit.path)) void rememberPaths([hit.path], {
       token: label,
       wanted: () => mentionSpans(textRef.current).some((span) => span.token === label),
     });

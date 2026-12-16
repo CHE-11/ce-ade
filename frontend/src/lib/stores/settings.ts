@@ -229,8 +229,8 @@ export const useSettings = create<SettingsStore>((set, get) => ({
     await get().load();
   },
   saveAgents: async (agents) => {
-    set({ agents });
-    await patchAppSettings({ agents });
+    const agentBaseline = get().agents;
+    await patchAppSettings({ agents, agentBaseline });
     await get().load();
   },
   saveKeybindings: async (keybindings) => {

@@ -9,6 +9,8 @@ import { filePath, sameProject } from "../../lib/paths";
 import { activityKey, chatStatus } from "../../lib/agent-activity";
 import { agentSessions } from "../../lib/agent-client";
 import { chatLabel } from "../../lib/agent-summary";
+import { useTaskApprovalChats } from "../../lib/agent/use-task-approval-chats";
+import { AgentTaskApprovalIcon } from "../Agent/AgentTaskApprovalIcon";
 import { useQuestionChats } from "../../lib/agent/use-question-chats";
 import { AgentQuestionIcon } from "../Agent/AgentQuestionIcon";
 import { sessionKey, useAgents } from "../../lib/stores/agents";
@@ -155,6 +157,7 @@ function useChatLabels(project: string, tabs: Record<string, Tab>) {
 
 type TabItemProps = {
   title: string;
+  hasApproval: boolean;
   hasQuestion: boolean;
   tab: Tab;
   groupId: string;
@@ -169,6 +172,7 @@ type TabItemProps = {
 
 const EditorTabItem = memo(function EditorTabItem({
   title,
+  hasApproval,
   hasQuestion,
   tab,
   groupId,
@@ -239,7 +243,8 @@ const EditorTabItem = memo(function EditorTabItem({
         dragging && "opacity-40",
       )}
     >
-      {hasQuestion ? <AgentQuestionIcon id={domId("editor-tab-icon", tab.id)} size={13} /> : <TabIcon tab={tab} status={status} />}
+      {hasApproval ? <AgentTaskApprovalIcon id={domId("editor-tab-icon", tab.id)} size={13} /> :
+        hasQuestion ? <AgentQuestionIcon id={domId("editor-tab-icon", tab.id)} size={13} /> : <TabIcon tab={tab} status={status} />}
       <span
         id={domId("editor-tab-title", tab.id)}
         className={cn(
@@ -303,6 +308,7 @@ const EditorTabItem = memo(function EditorTabItem({
 
 export const EditorTabs = memo(function EditorTabs({ group, focused, project, onReveal }: Props) {
   const questions = useQuestionChats();
+  const approvals = useTaskApprovalChats();
   const pickTabs = useMemo(() => {
     let source: Record<string, Tab> | undefined;
     let result: Record<string, Tab> = {};
@@ -429,6 +435,7 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
             <EditorTabItem
               key={tabId}
               title={tab.kind === "agent" ? chatTitle(tab) : tabTitle(tab)}
+              hasApproval={tab.kind === "agent" && approvals.includes(activityKey(project, tab.agent, tab.session))}
               hasQuestion={tab.kind === "agent" && questions.includes(activityKey(project, tab.agent, tab.session))}
               tab={tab}
               groupId={group.id}

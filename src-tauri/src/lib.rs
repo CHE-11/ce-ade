@@ -220,6 +220,7 @@ fn patch_app_settings(
     let custom_agents = patch
         .agents
         .as_ref()
+        .filter(|agents| patch.agent_baseline.as_ref().is_none_or(|base| base.custom_agents != agents.custom_agents))
         .map(|agents| agents.custom_agents.clone());
     app_settings::patch_app_settings(&app, patch)?;
     if let Some(custom) = custom_agents {

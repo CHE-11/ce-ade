@@ -1,7 +1,7 @@
 import { SwarmRunCard } from "./SwarmRunCard";
 import { buildLayout, layoutBlock, rowOffset, visibleRange, type TranscriptLayout } from "../../lib/transcript-layout";
 import { profiling, sample } from "../../lib/performance/profiler";
-import { ArrowDown, Brain, ChevronDown, ChevronRight, CircleCheck, CircleDashed, Clock, Film, Loader2, MessageCircle, RotateCcw, ShieldAlert, Sparkles, TriangleAlert } from "lucide-react";
+import { ArrowDown, Brain, ChevronDown, ChevronRight, CircleCheck, CircleDashed, Clock, Film, Loader2, MessageCircle, RotateCcw, ShieldAlert, TriangleAlert } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction, type ReactNode } from "react";
 import {
   TRANSCRIPT_VIRTUAL_THRESHOLD,
@@ -33,7 +33,6 @@ type Props = {
   session: SessionState;
   project: string | null;
   onRetry: (text: string, policyOverride: string | null, context: Extract<TranscriptItem, { kind: "user" }>["context"], media: AgentAttachment[]) => void;
-  onQuickPrompt?: (text: string) => void;
   onOpenDiff: (path: string) => void;
   /** Prefix so a docked chat and an editor chat can be mounted together. */
   scope?: string;
@@ -164,7 +163,7 @@ type ViewState = {
 const views = new Map<string, ViewState>();
 
 /** The conversation for one session. Follows new output while the user is scrolled to the bottom. */
-export const AgentTranscript = memo(function AgentTranscript({ session, project, onRetry, onQuickPrompt, onOpenDiff, scope = "", visible = true }: Props) {
+export const AgentTranscript = memo(function AgentTranscript({ session, project, onRetry, onOpenDiff, scope = "", visible = true }: Props) {
   const sid = (id: string) => (scope ? `${scope}-${id}` : id);
   const scrollRef = useRef<HTMLDivElement>(null);
   const viewKey = JSON.stringify([project, scope, session.key]);
@@ -573,20 +572,6 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
     return `${session.agent} is working…`;
   }, [items, session.agent, session.running]);
 
-  const starterPrompts = useMemo(() => {
-    const prompts = [
-      "Map this codebase's architecture and key entry points.",
-      "Review uncommitted git changes for bugs or edge cases.",
-    ];
-    const checkTask = profile?.tasks.find((t) => t.inBeforeTurnComplete);
-    if (checkTask) {
-      prompts.unshift(`Run ${checkTask.name} and fix any reported issues.`);
-    } else {
-      prompts.unshift("Inspect the project setup and verify build & type checks.");
-    }
-    return prompts;
-  }, [profile]);
-
   const jumpToBottom = () => {
     const scroller = scrollRef.current;
     if (!scroller) return;
@@ -636,22 +621,6 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
                   <span key={fw} className="rounded-full border border-zinc-800 bg-zinc-900/70 px-2 py-0.5 text-[10.5px] text-zinc-400">
                     {fw}
                   </span>
-                ))}
-              </div>
-            ) : null}
-            {onQuickPrompt ? (
-              <div id={sid("agent-transcript-empty-starters")} className="mt-1 flex max-w-md flex-wrap items-center justify-center gap-1.5">
-                {starterPrompts.map((prompt, idx) => (
-                  <button
-                    key={idx}
-                    id={sid(`agent-starter-${idx}`)}
-                    type="button"
-                    onClick={() => onQuickPrompt(prompt)}
-                    className="flex items-center gap-1.5 rounded-full border border-zinc-800 bg-zinc-900/60 px-2.5 py-1 text-[11px] text-zinc-300 transition-colors hover:border-zinc-700 hover:bg-zinc-800 hover:text-white"
-                  >
-                    <Sparkles size={10} className="shrink-0 text-sky-400" />
-                    <span className="truncate">{prompt}</span>
-                  </button>
                 ))}
               </div>
             ) : null}

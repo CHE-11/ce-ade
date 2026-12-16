@@ -61,6 +61,13 @@ test("permissionForSession routes by turnId, owner tuple, and unrouted task fall
     routedTaskReq,
   );
 
+  // A task with an explicit owner and no turn ID must not follow focus.
+  const owned = { ...routedTaskReq, turnId: null };
+  const active = { agent: "codex", name: "main" };
+  const context = { project: taskReq.project, active, turnId: null };
+  assert.equal(permissionForSession({ owned }, { ...context, agent: "codex", sessionName: "main" }), null);
+  assert.equal(permissionForSession({ owned }, { ...context, agent: "claude", sessionName: "side" }), owned);
+
   // Unrouted task request falls back to session with pending run_task tool or active session in same project.
   assert.equal(
     permissionForSession({ "task-perm-2": taskReq }, {

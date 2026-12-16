@@ -231,6 +231,7 @@ export function patchAppSettings(patch: {
   editor?: EditorSettings;
   codeRunner?: CodeRunnerSettings;
   agents?: AgentSettings;
+  agentBaseline?: AgentSettings;
   removedRepos?: string[];
   lastOpenedRepo?: string;
   keybindings?: Record<string, string>;

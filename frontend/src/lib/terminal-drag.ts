@@ -91,6 +91,8 @@ export function dropTerminalToEditor(terminalKey: string, drop: RailEditorDrop):
     title: terminal.title,
     shellName: terminal.shell,
     exited: terminal.exited,
+    exitCode: terminal.exitCode,
+    hasCommand: Boolean(terminal.task || terminal.command.trim()),
   });
   if (!tabId) {
     return { ok: false, error: "Could not move terminal to the editor. At most 12 terminal tabs can be open at once." };

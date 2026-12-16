@@ -874,6 +874,7 @@ pub struct AppSettingsPatch {
     pub editor: Option<EditorSettings>,
     pub code_runner: Option<CodeRunnerSettings>,
     pub agents: Option<AgentSettings>,
+    pub agent_baseline: Option<AgentSettings>,
     pub removed_repos: Option<Vec<String>>,
     pub last_opened_repo: Option<String>,
     pub keybindings: Option<BTreeMap<String, String>>,
@@ -895,6 +896,7 @@ impl Default for AppSettingsPatch {
             editor: None,
             code_runner: None,
             agents: None,
+            agent_baseline: None,
             removed_repos: None,
             last_opened_repo: None,
             keybindings: None,
@@ -1112,7 +1114,7 @@ pub fn save_app_settings(
         match plan {
             FolderPlan::Adopt => {
                 let path = settings_path(&next_folder);
-                let file = read_portable_file(&path)?.normalize();
+                let file = read_active_file(&path)?.normalize();
                 write_pointer(app, &next_folder)?;
                 cache_settings_file(&next_folder, Some(&cached_settings_path()), &file);
                 Ok(view_of(&Loaded {
@@ -1173,6 +1175,33 @@ pub fn save_app_settings(
     })
 }
 
+// Apply just the changes from this window to the latest file under the settings lock.
+fn merge_agent_edit(current: &AgentSettings, base: &AgentSettings, edit: &AgentSettings) -> Result<AgentSettings, String> {
+    fn merge(current: &mut JsonValue, base: &JsonValue, edit: &JsonValue) {
+        if base == edit {
+            return;
+        }
+        if let (Some(before), Some(after)) = (base.as_object(), edit.as_object()) {
+            if !current.is_object() {
+                *current = json!({});
+            }
+            for key in before.keys().filter(|key| !after.contains_key(*key)) {
+                current.as_object_mut().unwrap().remove(key);
+            }
+            for (key, value) in after {
+                if before.get(key) != Some(value) {
+                    merge(&mut current[key], &base[key], value);
+                }
+            }
+        } else {
+            *current = edit.clone();
+        }
+    }
+    let mut value = json!(current);
+    merge(&mut value, &json!(base), &json!(edit));
+    serde_json::from_value(value).map_err(|e| format!("Couldn't merge agent preferences: {e}"))
+}
+
 pub fn patch_app_settings(app: &AppHandle, patch: AppSettingsPatch) -> Result<(), String> {
     with_settings_lock(|| {
         let (path, mut file) = writable_file(app)?;
@@ -1189,7 +1218,10 @@ pub fn patch_app_settings(app: &AppHandle, patch: AppSettingsPatch) -> Result<()
             file.code_runner = code_runner;
         }
         if let Some(agents) = patch.agents {
-            file.agents = agents;
+            file.agents = match patch.agent_baseline {
+                Some(base) => merge_agent_edit(&file.agents, &base, &agents)?,
+                None => agents,
+            };
         }
         if let Some(paths) = patch.removed_repos {
             file.removed_repos = clean_paths(paths);
@@ -1243,7 +1275,7 @@ fn writable_file(app: &AppHandle) -> Result<(PathBuf, PortableFile), String> {
         }
         return Err(format!("Settings file not found: {}", path.display()));
     }
-    Ok((path.clone(), read_portable_file(&path)?.normalize()))
+    Ok((path.clone(), read_active_file(&path)?.normalize()))
 }
 
 pub fn write_shared_ai(app: &AppHandle, agent: &str, prompts: &[String]) -> Result<bool, String> {
@@ -1425,7 +1457,7 @@ fn load_folder(folder: &str) -> Result<Loaded, String> {
         });
     }
 
-    match read_portable_file(&path) {
+    match read_active_file(&path) {
         Ok(file) => Ok(Loaded {
             folder: folder.to_string(),
             shared: true,
@@ -1726,10 +1758,26 @@ fn read_theme_css_file(folder: &str) -> Result<String, String> {
 }
 
 fn read_portable_file(path: &Path) -> Result<PortableFile, String> {
+    read_with_legacy_groups(path, || None)
+}
+
+fn read_active_file(path: &Path) -> Result<PortableFile, String> {
+    read_with_legacy_groups(path, || read_workspace_state().ok()?.get("projectGroups").cloned())
+}
+
+// Only old files can inherit workspace groups. The next save writes an explicit list.
+fn read_with_legacy_groups(path: &Path, legacy: impl FnOnce() -> Option<JsonValue>) -> Result<PortableFile, String> {
     let bytes =
         fs::read(path).map_err(|error| format!("Couldn't read {}: {error}", path.display()))?;
     let mut value: JsonValue = serde_json::from_slice(&bytes)
         .map_err(|error| format!("{} is not valid ce-ade settings: {error}", path.display()))?;
+    if let Some(object) = value.as_object_mut()
+        && !object.contains_key("projectGroups")
+        && !object.contains_key("project_groups")
+        && let Some(groups) = legacy()
+    {
+        object.insert("projectGroups".to_owned(), groups);
+    }
     prepare_workbench_json(&mut value);
     serde_json::from_value(value)
         .map_err(|error| format!("{} is not valid ce-ade settings: {error}", path.display()))
@@ -3308,6 +3356,47 @@ mod tests {
             .normalize();
         assert_eq!(loaded.project_groups.len(), 1);
         assert_eq!(loaded.project_groups[0].name, "Work");
+    }
+
+    #[test]
+    fn legacy_groups_migrate_once_and_explicit_deletion_wins() {
+        let dir = temp_folder("group-migration");
+        let path = dir.join("ce-ade.json");
+        let legacy = || Some(serde_json::json!([{"id":"g","name":"Work","projectIds":["p"]}]));
+        std::fs::write(&path, r#"{"projects":[{"id":"p","name":"P","paths":[{"machineGuid":"a","path":"/a"},{"machineGuid":"b","path":"/b"}]}]}"#).unwrap();
+        let mut file = super::read_with_legacy_groups(&path, legacy).unwrap().normalize();
+        assert_eq!(file.project_groups[0].project_ids, ["p"]);
+        assert_eq!(file.projects[0].paths.len(), 2);
+        super::write_portable_file(&path, &file).unwrap();
+        assert_eq!(super::read_portable_file(&path).unwrap().project_groups, file.project_groups);
+        file.project_groups.clear();
+        super::write_portable_file(&path, &file).unwrap();
+        assert!(super::read_with_legacy_groups(&path, legacy).unwrap().project_groups.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn agent_patch_preserves_remote_preferences_and_unavailable_providers() {
+        let base = super::AgentSettings::default();
+        let mut remote = base.clone();
+        remote.models.insert("offline".into(), "remote".into());
+        remote.timeout_secs = 72;
+        let mut edit = base.clone();
+        edit.models.insert("codex".into(), "local".into());
+        edit.default_agent = "offline".into();
+        edit.agent_order = vec!["offline".into(), "codex".into()];
+        edit.enabled_agents = Some(edit.agent_order.clone());
+        edit.hidden_models.insert("offline".into(), vec!["hidden".into()]);
+        edit.thinking.insert("offline".into(), "high".into());
+        edit.model_thinking.insert("offline".into(), [("remote".into(), "high".into())].into());
+        let mut file = PortableFile::default();
+        file.agents = super::merge_agent_edit(&remote, &base, &edit).unwrap();
+        let saved: PortableFile = serde_json::from_value(serde_json::json!(file)).unwrap();
+        edit.models = file.agents.models.clone();
+        edit.timeout_secs = 72;
+        assert_eq!(edit.models["offline"], "remote");
+        assert_eq!(edit.models["codex"], "local");
+        assert_eq!(saved.normalize().agents, edit);
     }
 
     #[test]

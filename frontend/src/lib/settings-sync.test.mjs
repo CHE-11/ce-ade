@@ -1,0 +1,101 @@
+import test from "node:test";
+import { readFile } from "node:fs/promises";
+import vm from "node:vm";
+import ts from "typescript";
+import { create } from "zustand";
+import { equalSettings } from "./settings-sync.ts";
+import assert from "node:assert/strict";
+import { withPreferences, refreshQueue } from "./settings-sync.ts";
+
+const base = { defaultAgent: "a", models: { a: "one" }, thinking: {}, modelThinking: {},
+  hiddenModels: {}, enabledAgents: null, agentOrder: [], permissionMode: "ask" };
+
+test("only the seven shared fields refresh, preserving draft edits and explicit clears", () => {
+  const remote = { defaultAgent: "b", models: { b: "two" }, thinking: { b: "high" },
+    modelThinking: { b: { two: "high" } }, hiddenModels: { b: ["old"] },
+    enabledAgents: ["b"], agentOrder: ["b", "a"], permissionMode: "other" };
+  const synced = withPreferences(base, remote);
+  assert.deepEqual(synced, { ...remote, permissionMode: "ask" });
+  assert.equal(withPreferences(synced, remote), synced);
+  const draft = { ...base, models: { a: "mine" }, modelThinking: { b: { three: "low" } } };
+  const merged = withPreferences(draft, remote, base);
+  assert.deepEqual(merged.models, { a: "mine", b: "two" });
+  assert.deepEqual(merged.modelThinking.b, { two: "high", three: "low" });
+  assert.deepEqual(withPreferences(synced, base), base);
+});
+
+test("two isolated project stores exchange ordered groups without restoring stale workspace data", async () => {
+  const source = await readFile(new URL("./stores/projects.ts", import.meta.url), "utf8");
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  });
+  const shared = { projectGroups: [], agents: base };
+  let sequence = 0;
+  function profile(machine) {
+    const exports = {};
+    const workspace = { activeProject: "p", projectGroups: [{ id: "stale", name: "Deleted", projectIds: ["p"] }] };
+    const modules = {
+      zustand: { create },
+      "../paths": { newId: () => "group-" + ++sequence },
+      "../settings-sync": { equalSettings },
+      "../git-client": { patchAppSettings: async patch => Object.assign(shared, structuredClone(patch)) },
+      "../workspace-state": { readState: key => workspace[key], writeState: (key, v) => { workspace[key] = v; } },
+    };
+    vm.runInNewContext(outputText, { exports, require: id => modules[id] });
+    const state = exports.useProjects.getState;
+    const projects = ["p", "q"].map(id => ({ id, path: machine + "/" + id, localPath: id === "p" }));
+    state().hydrate(projects, shared.projectGroups, machine);
+    const focus = refreshQueue(async () => structuredClone(shared), next => {
+      state().reconcile(projects, next.projectGroups);
+    }, assert.fail).refresh;
+    return { state, focus };
+  }
+  const a = profile("A"), b = profile("B");
+  assert.equal(a.state().groups.length, 0);
+  const first = await a.state().createGroup("First");
+  const second = await a.state().createGroup("Second");
+  await a.state().renameGroup(second.id, "Renamed");
+  await a.state().moveToGroup("p", first.id);
+  await a.state().moveToGroup("q", second.id);
+  await a.state().moveGroup(second.id, first.id);
+  await b.focus();
+  assert.deepEqual(structuredClone(b.state().groups), [
+    { id: second.id, name: "Renamed", projectIds: ["q"] },
+    { id: first.id, name: "First", projectIds: ["p"] },
+  ]);
+  const before = b.state();
+  await b.focus();
+  assert.equal(b.state(), before);
+  await b.state().moveToGroup("p", second.id);
+  await b.state().removeGroup(first.id);
+  await a.focus();
+  assert.deepEqual(structuredClone(a.state().groups[0].projectIds), ["q", "p"]);
+  assert.equal(a.state().activeId, "p");
+  await a.state().removeGroup(second.id);
+  await b.focus();
+  assert.equal(b.state().groups.length, 0);
+  assert.equal(profile("A").state().groups.length, 0);
+  assert.equal(profile("B").state().groups.length, 0);
+  assert.equal(shared.agents, base);
+});
+
+test("coalesces focus, ignores stale reads and recovers after failure", async () => {
+  const pending = [], applied = [], errors = [];
+  const queue = refreshQueue(() => new Promise((resolve, reject) => pending.push({ resolve, reject })),
+    v => applied.push(v), e => errors.push(e));
+  const first = queue.refresh();
+  queue.invalidate();
+  queue.refresh();
+  queue.refresh();
+  pending[0].resolve("old folder");
+  await Promise.resolve();
+  assert.equal(pending.length, 2);
+  pending[1].reject("offline");
+  await first;
+  assert.deepEqual(applied, []);
+  assert.deepEqual(errors, ["offline"]);
+  const retry = queue.refresh();
+  pending[2].resolve("new folder");
+  await retry;
+  assert.deepEqual(applied, ["new folder"]);
+});

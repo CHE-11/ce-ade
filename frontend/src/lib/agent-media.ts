@@ -51,15 +51,10 @@ export function mediaInfo(path: string) {
   return MEDIA[extension] ?? null;
 }
 
-export function mediaExtensions() {
-  return Object.keys(MEDIA);
-}
-
-export async function pickMediaPaths() {
+export async function pickAttachmentPaths() {
   const picked = await open({
     multiple: true,
-    title: "Attach images or videos",
-    filters: [{ name: "Images and videos", extensions: mediaExtensions() }],
+    title: "Attach files",
   });
   if (!picked) return [];
   return (Array.isArray(picked) ? picked : [picked]).filter((path): path is string => typeof path === "string" && path.trim().length > 0);

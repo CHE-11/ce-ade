@@ -100,7 +100,10 @@ export function agentSettingsFromDraft(draft: AgentSettingsDraft, builtins: read
   } else if (draft.permissionMode === "policy") {
     return { error: "Enter a JSON policy, or pick another permission mode." };
   }
-  const known = new Set([...builtins, ...names]);
+  // The local runtime may list fewer providers than another machine.
+  const known = new Set([...builtins, ...names, draft.defaultAgent, ...Object.keys(draft.models),
+    ...Object.keys(draft.thinking ?? {}), ...Object.keys(draft.hiddenModels ?? {}),
+    ...Object.keys(draft.modelThinking ?? {}), ...(draft.enabledAgents ?? [])].filter(Boolean));
   const models = Object.fromEntries(
     Object.entries(draft.models)
       .map(([agent, model]) => [agent, model.trim()] as const)

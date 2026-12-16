@@ -18,9 +18,46 @@ async function loadTs(file, imports = {}) {
   return exports;
 }
 
+test("shell restart keeps the split and selection and leaves task sessions alone", async () => {
+  const { useTerminals } = await loadTs("./stores/terminals.ts", {
+    zustand: { create },
+    "../paths": { newId: () => "fresh" },
+  });
+  const shell = { key: "a", group: "split", project: "repo", cwd: "dir", program: "pwsh", shell: "pwsh", id: 1, exited: true, ready: true, exitCode: 1 };
+  const task = { key: "b", group: "split", task: "Build", taskRunId: 3 };
+  useTerminals.setState({ terminals: [shell, task], active: { repo: "b" } });
+  useTerminals.getState().restartShell("a");
+  useTerminals.getState().restartShell("b");
+  const { terminals, active } = useTerminals.getState();
+  assert.deepEqual({ ...terminals[0] }, { ...shell, sessionKey: "fresh", id: 0, shell: "", exited: false, ready: false, exitCode: null });
+  assert.equal(terminals[1], task);
+  assert.equal(active.repo, "b");
+});
+
+test("an open default shell is idle unless launched with a command or task", async () => {
+  const { terminalStatus } = await loadTs("./stores/terminals.ts", { zustand: { create } });
+  const shell = { id: 1, shell: "powershell", task: "", command: "" };
+  assert.equal(terminalStatus({ ...shell, id: 0 }), "Starting");
+  assert.equal(terminalStatus(shell), "Idle");
+  assert.equal(terminalStatus({ ...shell, command: "pnpm test" }), "Running");
+  assert.equal(terminalStatus({ ...shell, exited: true, exitCode: 0 }), "Complete");
+  assert.equal(terminalStatus({ ...shell, exited: true, exitCode: null }), "Exited");
+  assert.equal(terminalStatus({ ...shell, id: 0, exited: true, exitCode: null }), "Failed to start");
+});
+
+test("editor terminal status distinguishes shells, moved commands and exit codes", async () => {
+  const { terminalStatus } = await loadTs("./stores/terminals.ts", { zustand: { create } });
+  const tab = { shell: "pwsh", hasCommand: false, exited: false, exitCode: null };
+  assert.equal(terminalStatus({ ...tab, shell: "" }), "Starting");
+  assert.equal(terminalStatus(tab), "Idle");
+  assert.equal(terminalStatus({ ...tab, hasCommand: true }), "Running");
+  assert.equal(terminalStatus({ ...tab, exited: true, exitCode: 0 }), "Complete");
+  assert.equal(terminalStatus({ ...tab, exited: true, exitCode: 3 }), "Failed (3)");
+});
+
 test("project terminal status follows startup, readiness and exit", async () => {
   const { useTerminals, terminalStatus } = await loadTs("./stores/terminals.ts", { zustand: { create } });
-  useTerminals.setState({ terminals: [{ key: "task", id: 0 }] });
+  useTerminals.setState({ terminals: [{ key: "task", task: "Build", command: "", id: 0 }] });
   const status = () => terminalStatus(useTerminals.getState().terminals[0]);
   const { opened, ready, exited } = useTerminals.getState();
   assert.equal(status(), "Starting");
@@ -29,9 +66,27 @@ test("project terminal status follows startup, readiness and exit", async () => 
   ready("task");
   assert.equal(status(), "Ready");
   exited("task", 0);
-  assert.equal(status(), "Exited");
+  assert.equal(status(), "Complete");
   exited("task", 2);
   assert.equal(status(), "Failed (2)");
+});
+
+test("project and group terminal icons prioritize failures and active work and count every terminal", async () => {
+  const { summarizeTerminals } = await loadTs("./stores/terminals.ts", { zustand: { create } });
+  assert.equal(summarizeTerminals([]), null);
+  assert.equal(summarizeTerminals(["Failed (2)"]).label, "Terminal · Failed (2)");
+  assert.equal(summarizeTerminals(["Saved", "Idle"]).status, "Idle");
+  assert.equal(summarizeTerminals(["Idle", "Complete"]).status, "Complete");
+  assert.equal(summarizeTerminals(["Complete", "Ready"]).status, "Ready");
+  assert.equal(summarizeTerminals(["Idle", "Starting"]).status, "Starting");
+  const first = ["Idle", "Complete", "Running"];
+  const second = ["Failed (2)", "Idle", "Failed to start"];
+  assert.equal(summarizeTerminals(first).status, "Running");
+  for (const children of [[first, second], [second, first]]) {
+    const summary = summarizeTerminals(children.flat());
+    assert.equal(summary.status, "Failed");
+    assert.equal(summary.label, "Terminals · 2 failed, 1 running, 1 complete, 2 idle");
+  }
 });
 
 test("project tree terminal visibility can override legacy agents only mode", async () => {
@@ -69,8 +124,8 @@ test("sidebar drops reorder panes and move intact splits without changing the ac
 
 test("dropTerminalToEditor moves terminal to editor tab strip, split pane, and respects tab limit", async () => {
   const terminals = [
-    { key: "term-a", cwd: "C:/repo", program: "pwsh", title: "Build", shell: "pwsh.exe", exited: false },
-    { key: "term-b", cwd: "C:/repo/sub", program: "", title: "sub", shell: "bash", exited: true },
+    { key: "term-a", cwd: "C:/repo", program: "pwsh", title: "Build", shell: "pwsh.exe", exited: false, task: "Build", command: "", exitCode: null },
+    { key: "term-b", cwd: "C:/repo/sub", program: "", title: "sub", shell: "bash", exited: true, task: "", command: "", exitCode: 2 },
   ];
   const calls = [];
   let nextLimit = false;
@@ -116,7 +171,7 @@ test("dropTerminalToEditor moves terminal to editor tab strip, split pane, and r
   assert.equal(stripResult.ok, true);
   assert.deepEqual(JSON.parse(JSON.stringify(handoffs)), [["term-a", "t0123456789abcdef"]]);
   assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
-    ["openTerminal", "C:/repo", { group: "g1", index: 1, shell: "pwsh", title: "Build", shellName: "pwsh.exe", exited: false }],
+    ["openTerminal", "C:/repo", { group: "g1", index: 1, shell: "pwsh", title: "Build", shellName: "pwsh.exe", exited: false, exitCode: null, hasCommand: true }],
     ["remove", "term-a"],
   ]);
 
@@ -127,7 +182,7 @@ test("dropTerminalToEditor moves terminal to editor tab strip, split pane, and r
   assert.equal(splitResult.ok, true);
   assert.deepEqual(JSON.parse(JSON.stringify(handoffs)), [["term-b", "t0123456789abcdef"]]);
   assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
-    ["openTerminal", "C:/repo/sub", { group: "g1", shell: "", title: "sub", shellName: "bash", exited: true }],
+    ["openTerminal", "C:/repo/sub", { group: "g1", shell: "", title: "sub", shellName: "bash", exited: true, exitCode: 2, hasCommand: false }],
     ["splitWith", "g1", "right", "terminal:t0123456789abcdef@g1"],
     ["remove", "term-b"],
   ]);
@@ -141,7 +196,7 @@ test("dropTerminalToEditor moves terminal to editor tab strip, split pane, and r
   assert.ok(limitResult.error);
   assert.deepEqual(JSON.parse(JSON.stringify(handoffs)), []);
   assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
-    ["openTerminal", "C:/repo", { group: "g1", shell: "pwsh", title: "Build", shellName: "pwsh.exe", exited: false }],
+    ["openTerminal", "C:/repo", { group: "g1", shell: "pwsh", title: "Build", shellName: "pwsh.exe", exited: false, exitCode: null, hasCommand: true }],
   ]);
 });
 

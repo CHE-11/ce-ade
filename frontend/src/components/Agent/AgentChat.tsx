@@ -888,7 +888,6 @@ const ChatBody = memo(function ChatBody({
           project={project}
           visible={visible}
           onRetry={retry}
-          onQuickPrompt={(text) => useAgents.getState().send(text, { agent, session: sessionName })}
           onOpenDiff={openDiff}
         />
       ) : (
