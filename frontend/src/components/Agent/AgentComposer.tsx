@@ -276,8 +276,8 @@ export const AgentComposer = memo(function AgentComposer({ project, sessionId, d
       setSelected(0);
       return;
     }
-    if (item.kind === "skill") {
-      const token = `@skill:${item.command.id}`;
+    if (item.kind === "skill" || item.kind === "skillFolder") {
+      const token = item.kind === "skillFolder" ? item.tokens.join(" ") : `@skill:${item.command.id}`;
       inputRef.current?.placeCaret(mention.start + token.length + 1);
       setDraftText(`${value.slice(0, mention.start)}${token} ${value.slice(caret)}`);
       mentionRef.current = null;

@@ -21,7 +21,7 @@ export const MENTION_FILTERS: MentionFilter[] = [
   { id: "open", aliases: ["open", "tab", "tabs"], label: "Open chats and files", hint: "Chats and files open in the editor" },
   { id: "recent", aliases: ["recent"], label: "Recent files", hint: "Files you opened lately" },
   { id: "image", aliases: ["image", "images", "media"], label: "Images and videos", hint: "Attach an image or video" },
-  { id: "skill", aliases: ["skill", "skills"], label: "Skills", hint: "Use a skill for this message" },
+  { id: "skill", aliases: ["skill", "skills"], label: "Skills", hint: "Add a skill or a folder of skills" },
 ];
 
 export function mentionFilter(id: MentionFilterId) {

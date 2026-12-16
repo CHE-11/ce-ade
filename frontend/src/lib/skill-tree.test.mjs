@@ -12,7 +12,7 @@ const hook = registerHooks({
     return next(["./agent-work-modes", "./markdown-fences"].includes(name) ? name + ".ts" : name, context);
   },
 });
-const { slashCommands, filterSlashCommands, slashEffects } = await import("./agent-slash.ts");
+const { slashCommands, filterSlashCommands, slashEffects, skillFolderMentions } = await import("./agent-slash.ts");
 hook.deregister();
 
 function skill(folder, name) {
@@ -22,6 +22,23 @@ function skill(folder, name) {
 const board = skill("Hardware tools/boards/esp32", "ESP32");
 const second = skill("Other/esp32", "ESP32");
 const flat = skill("react", "React");
+
+test("folder mentions expand usable descendants with scope-specific command IDs", () => {
+  const nested = { ...board, scope: "always" };
+  const direct = { ...skill("Hardware tools/bom", "BOM"), scope: "always" };
+  const copy = { ...board, scope: "library", id: "library/" + board.folder };
+  const invalid = { ...skill("Hardware tools/bad", "Bad"), scope: "always", error: "Invalid" };
+  const skills = [nested, direct, copy, invalid, { ...flat, scope: "always" }];
+  const folders = skillFolderMentions(slashCommands(skills));
+  assert.equal(folders.length, 4);
+  const expand = (scope, path) => {
+    const folder = folders.find(item => item.scope === scope && item.path === path);
+    return slashEffects(folder.tokens.join(" "), skills).skills;
+  };
+  assert.deepEqual(expand("always", "Hardware tools"), [nested, direct]);
+  assert.deepEqual(expand("always", "Hardware tools/boards"), [nested]);
+  assert.deepEqual(expand("library", "Hardware tools"), [copy]);
+});
 
 test("section counts exclude empty directories and count only usable enabled skills", () => {
   assert.deepEqual(skillCounts([]), { total: 0, enabled: 0 });

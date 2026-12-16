@@ -1,8 +1,8 @@
-import { AtSign, Library, ListTree, Loader2, MessageCircle } from "lucide-react";
+import { AtSign, Folder, Library, ListTree, Loader2, MessageCircle } from "lucide-react";
 import { useLayoutEffect, useMemo, useRef } from "react";
 import type { MentionHit } from "../../../../types/workbench";
 import { localScore, rankPaths, suggestFilters, type MentionFilter, type ParsedMention } from "../../lib/agent-mentions";
-import type { SlashCommand } from "../../lib/agent-slash";
+import { skillFolderMentions, type SkillFolderMention, type SlashCommand } from "../../lib/agent-slash";
 import { cn } from "../../lib/cn";
 import { fileName } from "../../lib/paths";
 import { useEditor } from "../../lib/stores/editor";
@@ -11,6 +11,7 @@ import { MENTION_LIMIT, useMentionSearch, type OpenMention } from "../../lib/use
 import { FileIcon } from "../Editor/FileIcon";
 
 export type MentionItem =
+  | SkillFolderMention
   | { kind: "filter"; key: string; filter: MentionFilter }
   | { kind: "path"; key: string; hit: MentionHit }
   | { kind: "skill"; key: string; command: SlashCommand }
@@ -27,6 +28,7 @@ function pathItem(hit: MentionHit): MentionItem {
 
 export function useAgentMentionItems(project: string | null, mention: ParsedMention | null, visible: boolean, allSlashCommands: SlashCommand[]) {
   const { openMentions, openFiles, hits, searchKind, indexReady, indexForProject, multiProject } = useMentionSearch(project, mention, visible);
+  const skillFolders = useMemo(() => skillFolderMentions(allSlashCommands), [allSlashCommands]);
   const mentionItems = useMemo<MentionItem[]>(() => {
     if (!mention) return [];
     const filters: MentionItem[] = mention.filter ? [] : suggestFilters(mention.query).map((filter) => ({ kind: "filter", key: `filter:${filter.id}`, filter }));
@@ -52,7 +54,16 @@ export function useAgentMentionItems(project: string | null, mention: ParsedMent
         const group = mention.filter === "skill" || startsWithQuery ? skills : otherSkills;
         group.push({ kind: "skill", key: `skill:${command.skillId ?? command.id}`, command });
       }
-      if (mention.filter === "skill") return skills;
+      const folders = skillFolders
+        .map((folder) => ({ folder, score: localScore(folder.path, mention.query) ?? -1 }))
+        .filter(({ score }) => score >= 0)
+        .sort((a, b) => b.score - a.score)
+        .map(({ folder }) => folder);
+      if (mention.filter === "skill") return [...folders, ...skills];
+      for (const folder of folders) {
+        const group = prefix && folder.path.toLowerCase().includes(prefix) ? skills : otherSkills;
+        group.push(folder);
+      }
     }
     if (mention.filter) {
       const files = hits.filter((hit) => !hit.folder).map(pathItem);
@@ -65,7 +76,7 @@ export function useAgentMentionItems(project: string | null, mention: ParsedMent
     const openFilesFirst = openItems.filter((item) => item.kind === "path");
     const chats = openItems.filter((item) => item.kind === "chat");
     return [...skills, ...openFilesFirst, ...files, ...folders, ...chats, ...otherSkills, ...filters];
-  }, [mention, hits, openMentions, openFiles, allSlashCommands]);
+  }, [mention, hits, openMentions, openFiles, allSlashCommands, skillFolders]);
   const mentionIndexing = Boolean(mention && searchKind && !indexReady);
   const mentionLocal = Boolean(mention && !searchKind);
   return { mentionItems, mentionIndexing, mentionLocal, hits, indexForProject, multiProject };
@@ -170,6 +181,17 @@ function MentionRow({ item }: { item: MentionItem }) {
         </span>
         <span id={domId("agent-mention-path", item.key)} className="min-w-0 flex-1 truncate text-zinc-500">
           {item.filter.hint}
+        </span>
+      </>
+    );
+  }
+  if (item.kind === "skillFolder") {
+    return (
+      <>
+        <Folder id={domId("agent-mention-icon", item.key)} size={12} className="shrink-0 text-violet-300" />
+        <span id={domId("agent-mention-name", item.key)} className="truncate" title={item.path}>{item.path}</span>
+        <span id={domId("agent-mention-path", item.key)} className="shrink-0 text-zinc-400">
+          {{ project: "Project", always: "Every project", library: "Library" }[item.scope]} · Add {item.tokens.length} {item.tokens.length === 1 ? "skill" : "skills"}
         </span>
       </>
     );

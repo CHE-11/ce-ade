@@ -12,6 +12,7 @@ export type SlashCommand = {
   hint: string;
   skillId?: string;
   skillFolder?: string;
+  skillScope?: Skill["scope"];
 };
 
 const SLASH_MODES: SlashModeId[] = ["plan", "ask", "swarm"];
@@ -57,11 +58,40 @@ export function slashCommands(skills: Skill[]): SlashCommand[] {
       id,
       skillId: skill.id,
       skillFolder: skill.folder,
+      skillScope: skill.scope,
       label: skill.name.trim(),
       hint: folder.includes("/") || id !== base ? `${folder} · ${hint}` : hint,
     });
   }
   return commands;
+}
+
+export type SkillFolderMention = {
+  kind: "skillFolder";
+  key: string;
+  scope: Skill["scope"];
+  path: string;
+  tokens: string[];
+};
+
+/** Group after assigning unique command IDs across all scopes. */
+export function skillFolderMentions(commands: SlashCommand[]) {
+  const folders = new Map<string, SkillFolderMention>();
+  for (const { skillFolder, skillScope: scope, id } of commands) {
+    if (!scope || !skillFolder) continue;
+    let path = "";
+    for (const part of skillFolder.split("/").slice(0, -1)) {
+      path = path ? `${path}/${part}` : part;
+      const key = `skillFolder:${scope}:${path}`;
+      let folder = folders.get(key);
+      if (!folder) {
+        folder = { kind: "skillFolder", key, scope, path, tokens: [] };
+        folders.set(key, folder);
+      }
+      folder.tokens.push(`@skill:${id}`);
+    }
+  }
+  return [...folders.values()];
 }
 
 export function filterSlashCommands(commands: SlashCommand[], query: string) {
