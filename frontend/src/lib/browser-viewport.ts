@@ -16,8 +16,8 @@ export const devices = [
   phone("iphone-16-plus","iPhone 16 Plus",430,932,"island",59,34),
   phone("iphone-16-pro","iPhone 16 Pro",402,874,"island",62,34),
   phone("iphone-16-pro-max","iPhone 16 Pro Max",440,956,"island",62,34),
-  phone("pixel-9","Pixel 9",412,923,"punch",32,24),
-  phone("galaxy-s24","Galaxy S24",360,780,"punch",32,24),
+  phone("pixel-9","Pixel 9",412,923,"punch",58,24),
+  phone("galaxy-s24","Galaxy S24",360,780,"punch",34,15),
   phone("small","Small phone",320,568,"none",20,0),
   phone("phone","Phone",375,667,"none",20,0),
   phone("modern","Modern phone",390,844,"notch",47,34),
@@ -39,7 +39,7 @@ export function profile(p: BrowserViewport) {
     ?? devices.find(d => d.name === p.presetId && (d.width === p.width || d.width === p.height));
 }
 export function mobile(p: BrowserViewport) {
-  return Math.min(p.width, p.height) < 768 && profile(p)?.group !== "Desktop";
+  return p.width > 0 && p.height > 0 && Math.min(p.width, p.height) < 768 && profile(p)?.group !== "Desktop";
 }
 export function normalize(p: BrowserViewport): BrowserViewport {
   if (mobile(p)) return p;
@@ -62,12 +62,24 @@ export function environment(p: BrowserViewport): BrowserEnvironment | undefined 
   const cutout = options && !!p.cutout;
   const homeBar = options && !!p.homeBar;
   const landscape = p.width > p.height;
-  const inset = cutout ? d?.top || 59 : installed ? 20 : 0;
-  const side = landscape && cutout ? inset : 0;
-  return { platform, cutout, homeBar, installed, keyboard,
-    style: !cutout ? "none" : d && d.style !== "none" ? d.style : "island",
-    top: landscape ? 0 : inset, left: side, right: side,
-    bottom: homeBar ? landscape ? 21 : d?.bottom || 34 : 0,
+  // Known screens keep their physical safe area even when decorations are hidden.
+  const screen = d ?? devices.find(item => item.width === Math.min(p.width,p.height)
+    && item.height === Math.max(p.width,p.height));
+  const tablet = screen ? screen.platform === "tablet" : !cutout && homeBar;
+  const top = screen?.top ?? (tablet ? 24 : cutout ? 59 : 20);
+  const bottom = screen?.bottom ?? (tablet ? 20 : homeBar ? 34 : 0);
+  const portrait = { top, bottom, left: 0, right: 0 };
+  const zero = { top: 0, bottom: 0, left: 0, right: 0 };
+  const rotated = tablet ? portrait
+    : screen?.style === "punch" ? { top: screen.id === "galaxy-s24" ? 30 : 0, bottom, left: top, right: 0 }
+    : screen?.style === "none" || (!screen && !cutout) ? zero
+    : { top: 0, bottom: bottom ? 21 : 0, left: top, right: top };
+  return { platform, cutout, homeBar, installed, keyboard, landscape,
+    style: !cutout ? "none" : screen && screen.style !== "none" ? screen.style : "island",
+    ...(installed ? landscape ? rotated : portrait : zero),
+    topMax: installed ? Math.max(top, rotated.top) : 0,
+    bottomMax: installed ? Math.max(bottom, rotated.bottom) : 0,
+    leftMax: installed ? rotated.left : 0, rightMax: installed ? rotated.right : 0,
     pixelRatio: platform === "tablet" || d?.id === "iphone-se" ? 2 : 3 };
 }
 export function dimension(value: number) {

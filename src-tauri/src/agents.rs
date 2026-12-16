@@ -2930,13 +2930,14 @@ fn int_field(value: &Value, keys: &[&str]) -> Option<i32> {
     })
 }
 
-/// Sends a cooperative cancel, then stops the local process if it is still running after a grace period.
+/// Sends a cooperative cancel and optionally force-stops a stalled local process.
 pub fn cancel(
     app: &AppHandle,
     project: &str,
     agent: &str,
     session: &str,
     turn_id: Option<&str>,
+    cooperative_only: bool,
 ) -> Result<(), String> {
     if let Some(turn_id) = turn_id {
         if let Some(entry) = running_lock().get_mut(turn_id) {
@@ -2946,8 +2947,9 @@ pub fn cancel(
         crate::plugins::lifecycle::cancel(turn_id);
         crate::tasks::cancel_approvals_for_turn(turn_id);
     }
-    // Arm the fallback before the control command, which can itself stall.
-    if let Some(turn_id) = turn_id.map(str::to_string) {
+    // A queued replacement needs the shared owner to drain or release its lease normally.
+    // For a standalone stop, arm the fallback before the control command, which can itself stall.
+    if let Some(turn_id) = turn_id.filter(|_| !cooperative_only).map(str::to_string) {
         let child = running_lock().get(&turn_id).map(|entry| entry.child.clone());
         if let Some(child) = child {
             std::thread::spawn(move || {

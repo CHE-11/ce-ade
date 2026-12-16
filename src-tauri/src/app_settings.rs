@@ -296,11 +296,14 @@ pub struct EditorSettings {
     pub tab_size: u32,
     pub insert_spaces: bool,
     pub word_wrap: bool,
+    pub fold_levels: Vec<u8>,
+    pub fold_sub_levels: bool,
     pub minimap: bool,
     pub line_numbers: String,
     pub render_whitespace: String,
     pub sticky_scroll: bool,
     pub bracket_pairs: bool,
+    pub auto_rename_tag_languages: String,
     pub cursor_style: String,
     pub smooth_scrolling: bool,
     pub auto_save: String,
@@ -374,11 +377,14 @@ impl Default for EditorSettings {
             tab_size: 2,
             insert_spaces: true,
             word_wrap: false,
+            fold_levels: Vec::new(),
+            fold_sub_levels: false,
             minimap: false,
             line_numbers: "on".to_string(),
             render_whitespace: "selection".to_string(),
             sticky_scroll: true,
             bracket_pairs: true,
+            auto_rename_tag_languages: "*".to_string(),
             cursor_style: "line".to_string(),
             smooth_scrolling: true,
             auto_save: "off".to_string(),
@@ -1856,6 +1862,20 @@ fn prepare_workbench_json(value: &mut JsonValue) {
         }
     }
     if let Some(editor) = object.get_mut("editor").and_then(JsonValue::as_object_mut) {
+        if let Some(JsonValue::Array(levels)) = editor.get_mut("foldLevels") {
+            levels.retain(|level| level.as_u64().is_some_and(|n| n <= 7));
+        } else {
+            editor.remove("foldLevels");
+        }
+        if !editor.get("foldSubLevels").is_some_and(JsonValue::is_boolean) {
+            editor.remove("foldSubLevels");
+        }
+        if !editor
+            .get("autoRenameTagLanguages")
+            .is_some_and(JsonValue::is_string)
+        {
+            editor.remove("autoRenameTagLanguages");
+        }
         match editor.get("languageServers").and_then(JsonValue::as_array) {
             Some(items) => {
                 let kept = items

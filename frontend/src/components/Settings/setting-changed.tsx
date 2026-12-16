@@ -116,11 +116,17 @@ export function changedSettingIds(input: ChangedInput) {
   mark("editor-settings-whitespace-field", editor.renderWhitespace !== defaults.renderWhitespace);
   mark("editor-settings-cursor-field", editor.cursorStyle !== defaults.cursorStyle);
   mark("editor-settings-minimap-label", editor.minimap !== defaults.minimap);
+  mark("editor-settings-fold-levels", editor.foldLevels.length > 0);
+  mark("editor-settings-fold-sub-label", editor.foldSubLevels);
   mark("editor-settings-sticky-label", editor.stickyScroll !== defaults.stickyScroll);
   mark("editor-settings-brackets-label", editor.bracketPairs !== defaults.bracketPairs);
+  mark("editor-settings-tags-field", editor.autoRenameTagLanguages !== defaults.autoRenameTagLanguages);
   mark("editor-settings-smooth-label", editor.smoothScrolling !== defaults.smoothScrolling);
   section(
     "editor-settings-view",
+    "editor-settings-fold-levels",
+    "editor-settings-fold-sub-label",
+    "editor-settings-tags-field",
     "editor-settings-line-numbers-field",
     "editor-settings-whitespace-field",
     "editor-settings-cursor-field",

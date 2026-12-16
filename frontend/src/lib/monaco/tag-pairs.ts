@@ -1,0 +1,67 @@
+type Tag = { start: number; name: string };
+
+const voidTags = new Set("area base br col command embed hr img input keygen link menuitem meta param source track wbr".split(" "));
+
+export function tagLanguage(id: string, path: string) {
+  if (/\.tsx$/i.test(path)) return "typescriptreact";
+  if (/\.jsx$/i.test(path)) return "javascriptreact";
+  if (/\.svg$/i.test(path)) return "svg";
+  return id;
+}
+
+// Skip quoted attributes and JSX expressions, including arrows and comparisons.
+function tagEnd(text: string, start: number) {
+  let quote = "";
+  let depth = 0;
+  for (let i = start; i < text.length; i++) {
+    const char = text[i];
+    if (quote) {
+      if (char === quote) quote = "";
+      else if (char === "\\" && depth) i++;
+    } else if (char === '"' || char === "'" || char === "`") quote = char;
+    else if (char === "{") depth++;
+    else if (char === "}" && depth) depth--;
+    else if (!depth && char === ">") return i;
+    else if (!depth && char === "<") break;
+  }
+  return -1;
+}
+
+/** Offsets are UTF-16 offsets in the unmodified model, including its original line endings. */
+export function findTagPair(text: string, cursor: number, language: string): [Tag, Tag] | undefined {
+  const html = !["xml", "svg", "vue", "javascriptreact", "typescriptreact"].includes(language);
+  const stack: Tag[] = [];
+  const tokens = /<!--|<!\[CDATA\[|<\?|<%|\{\/\*|<(\/?)([\p{L}_$:][\p{L}\p{N}_$.:-]*)(?=[\s/>])/gu;
+  const skip: Record<string, string> = { "<!--": "-->", "<![CDATA[": "]]>", "<?": "?>", "<%": "%>", "{/*": "*/}" };
+  const contains = (tag: Tag) => tag.start <= cursor && cursor <= tag.start + tag.name.length;
+  let match: RegExpExecArray | null;
+  while ((match = tokens.exec(text))) {
+    const [, closing, name] = match;
+    if (!name) {
+      const terminator = skip[match[0]];
+      const end = text.indexOf(terminator, tokens.lastIndex);
+      if (end < 0) return;
+      tokens.lastIndex = end + terminator.length;
+      continue;
+    }
+    const tag = { start: tokens.lastIndex - name.length, name };
+    const end = tagEnd(text, tokens.lastIndex);
+    if (end < 0) continue;
+    tokens.lastIndex = end + 1;
+    if (closing) {
+      const open = stack.pop();
+      if (open && (contains(open) || contains(tag))) {
+        if (open.name !== name) return;
+        return contains(open) ? [open, tag] : [tag, open];
+      }
+      if (!open || open.name !== name) stack.length = 0;
+    } else if (text[end - 1] !== "/" && !(html && voidTags.has(name.toLowerCase()))) {
+      stack.push(tag);
+      if (html && (name === "script" || name === "style")) {
+        const close = text.indexOf(`</${name}>`, tokens.lastIndex);
+        if (close < 0) return;
+        tokens.lastIndex = close;
+      }
+    }
+  }
+}

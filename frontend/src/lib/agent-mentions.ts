@@ -1,5 +1,6 @@
 import type { MentionHit, MentionKind } from "../../../types/workbench";
 import { mediaInfo } from "./agent-media";
+import { fencedCodeRanges } from "./markdown-fences";
 import { fileName } from "./paths";
 
 export type MentionFilterId = "file" | "dir" | "open" | "recent" | "image" | "skill";
@@ -40,6 +41,7 @@ export function parseMention(before: string): ParsedMention | null {
   if (!match) return null;
   const raw = match[2];
   const start = before.length - raw.length - 1;
+  if (fencedCodeRanges(before).some((range) => start >= range.start && start < range.end)) return null;
   if (raw.startsWith("/")) return { start, query: raw.slice(1).replace(/\/+$/, ""), filter: "dir" };
   const prefixed = /^([a-z]+):(.*)$/i.exec(raw);
   if (prefixed) {
@@ -292,8 +294,11 @@ function mentionTokenPattern() {
 /** Completed `@path` tokens. `start` is the `@`. */
 export function mentionSpans(text: string): MentionSpan[] {
   const spans: MentionSpan[] = [];
+  if (!text.includes("@")) return spans;
+  const code = fencedCodeRanges(text);
   for (const match of text.matchAll(mentionTokenPattern())) {
     const start = (match.index ?? 0) + match[1].length;
+    if (code.some((range) => start >= range.start && start < range.end)) continue;
     spans.push({ token: match[2], start, end: start + match[2].length + 1 });
   }
   return spans;

@@ -2,60 +2,154 @@
 (options => {
   if (window !== window.top) return;
   const key = Symbol.for("ce-ade.viewport");
-  window[key]?.abort();
-  delete window[key];
-  if (!options) return;
-  const controller = new AbortController();
-  window[key] = controller;
-  const { signal } = controller;
-  const { installed, keyboard, style, homeBar, left, top } = options;
-  // Some WebView2 versions acknowledge display-mode but ignore the override.
-  if (installed && !matchMedia("(display-mode: standalone)").matches) {
-    const nativeMatch = window.matchMedia;
-    const rewrite = query => query.replace(/\(\s*display-mode\s*:\s*([\w-]+)\s*\)/gi,
-      (_, mode) => mode.toLowerCase() === "standalone" ? "(min-width: 0px)" : "(max-width: 0px)");
-    window.matchMedia = query => nativeMatch.call(window, rewrite(String(query)));
-    const changed = new Map();
-    function scan(sheet) {
-      let rules;
-      try { rules = sheet.cssRules; } catch { return; } // Cross-origin stylesheet
-      for (const rule of rules || []) {
-        if (rule.media) {
-          const original = rule.media.mediaText;
-          const next = rewrite(original);
-          if (next !== original) {
-            changed.set(rule.media, original);
-            rule.media.mediaText = next;
-          }
-        }
-        if (rule.cssRules) scan(rule);
-      }
-    }
-    function refresh() {
-      for (const sheet of document.styleSheets) scan(sheet);
-      for (const sheet of document.adoptedStyleSheets) scan(sheet);
-    }
-    const observer = new MutationObserver(records => {
-      if (records.some(r => r.target.nodeName === "STYLE" ||
-        [...r.addedNodes].some(node => node.nodeName === "STYLE"))) refresh();
-    });
-    observer.observe(document, {subtree:true, childList:true});
-    document.addEventListener("load", event => {
-      if (event.target.nodeName === "LINK") refresh();
-    }, {capture:true, signal});
-    refresh();
-    signal.addEventListener("abort", () => {
-      observer.disconnect();
-      window.matchMedia = nativeMatch;
-      for (const [media, value] of changed) media.mediaText = value;
+  const signature = JSON.stringify(options);
+  const previous = window[key];
+  if (previous?.signature === signature) return;
+  const modeChanged = !!previous?.installed !== !!options?.installed;
+  function notifyLayout() {
+    if (modeChanged) window.dispatchEvent(new Event("ce-ade-display-mode"));
+    window.dispatchEvent(new Event("resize"));
+    requestAnimationFrame(() => {
+      if (window[key]?.signature === signature || (!options && !window[key]))
+        window.dispatchEvent(new Event("resize"));
     });
   }
-  const original = Object.getOwnPropertyDescriptor(navigator, "standalone");
-  if (installed && (!original || original.configurable)) {
-    Object.defineProperty(navigator, "standalone", {configurable:true, value:true});
+  previous?.abort();
+  delete window[key];
+  if (!options) {
+    if (modeChanged) notifyLayout();
+    return;
+  }
+  const controller = new AbortController();
+  controller.signature = signature;
+  controller.installed = options.installed;
+  window[key] = controller;
+  const { signal } = controller;
+  const { installed, keyboard, style, homeBar, landscape, top } = options;
+  // WebView2 can acknowledge standalone while CSS still uses browser mode.
+  // Let the engine evaluate every other condition, including lists and negation.
+  if (installed) {
+    const rewrite = query => query.replace(/\(\s*display-mode\s*:\s*([\w-]+)\s*\)/gi,
+      (_, mode) => mode.toLowerCase() === "standalone" ? "(min-width: 0px)" : "(max-width: 0px)");
+    const nativeMatch = window.matchMedia.bind(window);
+    const proto = MediaQueryList.prototype;
+    const matches = Object.getOwnPropertyDescriptor(proto, "matches");
+    if (matches?.configurable && matches.get) {
+      // Also covers MediaQueryLists retained by the app before the toggle.
+      const get = function () {
+        const media = this.media;
+        const forced = rewrite(media);
+        return matches.get.call(forced === media ? this : nativeMatch(forced));
+      };
+      Object.defineProperty(proto, "matches", { ...matches, get });
+      signal.addEventListener("abort", () => {
+        if (Object.getOwnPropertyDescriptor(proto, "matches")?.get === get)
+          Object.defineProperty(proto, "matches", matches);
+      });
+    }
+
+    const changed = new Map();
+    function force(media) {
+      if (!media) return;
+      const original = media.mediaText;
+      const next = rewrite(original);
+      if (next === original) return;
+      media.mediaText = next;
+      changed.set(media, { original, forced: media.mediaText });
+    }
+    function scan(sheet, seen = new Set()) {
+      if (!sheet || seen.has(sheet)) return;
+      seen.add(sheet);
+      try {
+        force(sheet.media);
+        for (const rule of sheet.cssRules || []) {
+          if (rule.styleSheet) scan(rule.styleSheet, seen);
+          if (rule.media || rule.cssRules) scan(rule, seen);
+        }
+      } catch { /* Cross-origin or read-only stylesheet. */ }
+    }
+    const pending = new Set();
+    function schedule(root) {
+      if (!pending.size) queueMicrotask(() => {
+        if (!signal.aborted) for (const target of pending) refresh(target);
+        pending.clear();
+      });
+      pending.add(root);
+    }
+    function refresh(root) {
+      const seen = new Set();
+      for (const sheet of root.styleSheets) scan(sheet, seen);
+      for (const sheet of root.adoptedStyleSheets || []) scan(sheet, seen);
+    }
+    function discover(node) {
+      if (node.shadowRoot) watch(node.shadowRoot);
+      for (const child of node.querySelectorAll("*")) {
+        if (child.shadowRoot) watch(child.shadowRoot);
+      }
+    }
+    const watched = new WeakSet();
+    const observer = new MutationObserver(records => {
+      for (const record of records) {
+        const root = record.target.getRootNode();
+        if (!watched.has(root)) continue;
+        if (record.target.nodeName === "STYLE" || record.target.parentNode?.nodeName === "STYLE")
+          schedule(root);
+        for (const node of record.addedNodes) {
+          if (node.nodeType !== 1) continue;
+          if (node.matches("style,link") || node.querySelector("style,link")) schedule(root);
+          discover(node);
+        }
+      }
+    });
+    function watch(root) {
+      if (watched.has(root)) return;
+      watched.add(root);
+      observer.observe(root, { subtree:true, childList:true, characterData:true });
+      root.addEventListener("load", event => {
+        if (event.target.nodeName === "LINK") schedule(root);
+      }, {capture:true, signal});
+      refresh(root);
+      discover(root);
+    }
+    // Mutations through CSSOM don't produce DOM mutation records.
+    function hook(target, name, after) {
+      const desc = Object.getOwnPropertyDescriptor(target, name);
+      if (!desc?.configurable || !desc.value) return;
+      const value = function (...args) {
+        const result = desc.value.apply(this, args);
+        if (!signal.aborted) after(this, result);
+        return result;
+      };
+      Object.defineProperty(target, name, { ...desc, value });
+      signal.addEventListener("abort", () => {
+        if (target[name] === value) Object.defineProperty(target, name, desc);
+      });
+    }
+    hook(Element.prototype, "attachShadow", (_, root) => {
+      if (root.mode === "open") watch(root);
+    });
+    hook(CSSStyleSheet.prototype, "insertRule", (sheet, index) => scan(sheet.cssRules[index]));
+    hook(CSSStyleSheet.prototype, "replaceSync", sheet => scan(sheet));
+    hook(CSSStyleSheet.prototype, "replace", (sheet, promise) => {
+      promise.then(() => { if (!signal.aborted) scan(sheet); }, () => {});
+    });
+    watch(document);
     signal.addEventListener("abort", () => {
-      if (original) Object.defineProperty(navigator, "standalone", original);
-      else delete navigator.standalone;
+      observer.disconnect();
+      for (const [media, { original, forced }] of changed) {
+        try {
+          if (media.mediaText === forced) media.mediaText = original;
+        } catch { /* Sheet removed by the page. */ }
+      }
+      changed.clear();
+    });
+  }
+  const original = Object.getOwnPropertyDescriptor(Navigator.prototype, "standalone");
+  if (installed && options.platform !== "android" && (!original || original.configurable)) {
+    Object.defineProperty(Navigator.prototype, "standalone", {configurable:true, get: () => true});
+    signal.addEventListener("abort", () => {
+      if (original) Object.defineProperty(Navigator.prototype, "standalone", original);
+      else delete Navigator.prototype.standalone;
     });
   }
   function mount() {
@@ -68,19 +162,23 @@
       document.documentElement.appendChild(node);
       signal.addEventListener("abort", () => node.remove());
     }
-    if (installed && top) {
+    if (installed && top && !landscape) {
       const status = "top:0;background:transparent;font:600 12px/" + Math.min(42,top) + "px system-ui;mix-blend-mode:difference;color:white;";
       decorate("clock", status + "left:7%", "9:41");
-      decorate("battery", status + "right:7%", "▂▄▆  ▰");
+      const icons = "top:" + (Math.min(42,top)-12)/2 + "px;background:transparent;mix-blend-mode:difference;";
+      decorate("signal", icons + "right:calc(7% + 44px);width:16px;height:12px;background:white;clip-path:polygon(0 75%,18% 75%,18% 100%,27% 100%,27% 50%,45% 50%,45% 100%,54% 100%,54% 25%,72% 25%,72% 100%,81% 100%,81% 0,100% 0,100% 100%,0 100%)");
+      decorate("wifi", icons + "right:calc(7% + 25px);width:16px;height:12px;background:radial-gradient(circle at 50% 100%,white 2px,transparent 2px 4px,white 4px 6px,transparent 6px 8px,white 8px 10px,transparent 10px);clip-path:polygon(0 0,100% 0,50% 100%)");
+      decorate("battery", icons + "right:7%;width:18px;height:8px;border:1px solid white;border-radius:3px;padding:1px;background:white content-box;box-shadow:5px 0 0 -4px white");
     }
     if (style !== "none") {
-      const [w,h,gap] = style === "punch" ? [15,15,8] : style === "notch" ? [158,31,0] : [124,36,11];
-      const pos = left ? "top:50%;transform:translateY(-50%);left:" : "left:50%;transform:translateX(-50%);top:";
-      const radius = style !== "notch" ? "40px" : left ? "0 18px 18px 0" : "0 0 18px 18px";
-      decorate("cutout", pos + gap + "px;width:" + (left?h:w) + "px;height:" + (left?w:h) + "px;border-radius:" + radius);
+      const [w,h,gap] = style === "punch" ? [15,15,8] : style === "notch" ? [158,31,0] : [124,36,installed ? 11 : 6];
+      const pos = landscape ? "top:50%;transform:translateY(-50%);left:" : "left:50%;transform:translateX(-50%);top:";
+      const radius = style !== "notch" ? "40px" : landscape ? "0 18px 18px 0" : "0 0 18px 18px";
+      decorate("cutout", pos + gap + "px;width:" + (landscape?h:w) + "px;height:" + (landscape?w:h) + "px;border-radius:" + radius);
     }
     if (homeBar) decorate("home", "bottom:7px;left:50%;transform:translateX(-50%);width:min(36vw,150px);height:5px;border-radius:5px;background:white;mix-blend-mode:difference;z-index:2147483647");
     if (keyboard) mountKeyboard();
+    if (modeChanged || installed) notifyLayout();
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", mount, {once:true,signal});
   else mount();

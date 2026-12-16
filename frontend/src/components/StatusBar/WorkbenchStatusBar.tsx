@@ -1,3 +1,5 @@
+import { applyFoldLevel, foldCommands, visibleLevels } from "../../lib/fold-level";
+import { focusedCodeEditor } from "../Editor/CodeEditor";
 import { onSecond } from "../../lib/runtime/shared-clock";
 import { listen } from "@tauri-apps/api/event";
 import { ArrowDown, ArrowUp, Braces, CheckCircle2, Database, GitBranch, Loader2, Minus, Plus, Sparkles, TriangleAlert, WifiOff } from "lucide-react";
@@ -336,6 +338,16 @@ export function WorkbenchStatusBar({ workspace, ui, updates, hasProject, allProj
       <div id="status-right" className="flex shrink-0 items-stretch gap-[var(--status-bar-group-gap)]">
         {showDoc ? (
           <Group id="status-group-editor">
+            <div id="status-fold-levels" className="flex items-stretch tabular-nums">
+              {visibleLevels(editorSettings.foldLevels).map(level => (
+                <button id={`status-fold-${level}`} key={level} type="button" title={foldCommands[level].label}
+                  aria-label={foldCommands[level].label} className="min-w-4 px-1 hover:bg-zinc-800 hover:text-zinc-100"
+                  onMouseDown={event => event.preventDefault()}
+                  onClick={() => void applyFoldLevel(focusedCodeEditor(), level, editorSettings.foldSubLevels)}>
+                  {level || "∞"}
+                </button>
+              ))}
+            </div>
             <CursorPosition />
             <Item id="status-indent">{editorSettings.insertSpaces ? `Spaces: ${editorSettings.tabSize}` : `Tab size: ${editorSettings.tabSize}`}</Item>
             <Item id="status-encoding">{ENCODING_LABELS[doc.encoding] ?? doc.encoding}</Item>

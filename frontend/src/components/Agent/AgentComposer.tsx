@@ -1,4 +1,5 @@
 import { usePlugins } from "@/lib/stores/plugins";
+import { readText as readClipboardText } from "@tauri-apps/plugin-clipboard-manager";
 import { pluginCommands } from "@/lib/plugins/configuration";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
@@ -11,6 +12,7 @@ import { filterSlashCommands, slashCommands, type SlashCommand } from "../../lib
 import { nextWorkMode } from "../../lib/agent-work-modes";
 import { cn } from "../../lib/cn";
 import { backspaceEmptyListMarker, continueListOnEnter, indentListOnTab, toggleListOnLine } from "../../lib/composer-lists";
+import { fenceCode, fencedCodeRanges } from "../../lib/markdown-fences";
 import { usePathDragComposer } from "../../lib/path-drag";
 import { composerDraftKey, sessionKey, useAgents, useSessionSlice } from "../../lib/stores/agents";
 import { useEditor } from "../../lib/stores/editor";
@@ -241,7 +243,7 @@ export const AgentComposer = memo(function AgentComposer({ project, sessionId, d
   const updateSlash = (value: string, caret: number) => {
     const before = value.slice(0, caret);
     const match = /(^|\s)\/([^\s/]*)$/.exec(before);
-    if (!match) {
+    if (!match || fencedCodeRanges(before).some((range) => range.end === before.length)) {
       setSlash(null);
       return;
     }
@@ -415,7 +417,7 @@ export const AgentComposer = memo(function AgentComposer({ project, sessionId, d
             disabled ? "Set up acpx to talk to an agent"
               : running ? "Queue a follow-up…"
               : workMode === "plan" ? (session?.plan ? "Ask for changes to the plan…" : "What should we plan?")
-              : `Ask ${agent}… (@ file, @Folder/name, @skill:, paste an image, /plan)`
+              : `Ask ${agent}… (@ for mentions, Ctrl/⌘+Shift+V to paste as code, /plan)`
           }
           onValue={(value, caret, type) => {
             inputType.current = type;
@@ -432,6 +434,18 @@ export const AgentComposer = memo(function AgentComposer({ project, sessionId, d
           onBlur={flushDraft}
           onKeyDown={(event) => {
             const key = event.key.toLowerCase();
+            if (!event.nativeEvent.isComposing && (event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && key === "v") {
+              event.preventDefault();
+              event.stopPropagation();
+              const editor = event.currentTarget;
+              const previous = textRef.current;
+              void readClipboardText().then((clipboard) => {
+                if (!clipboard || document.activeElement !== editor || draftIdRef.current !== draftId || textRef.current !== previous) return;
+                const code = fenceCode(clipboard);
+                inputRef.current?.insertText(previous ? `\n${code}\n` : `${code}\n`);
+              }).catch(() => useAgents.getState().showNotice("Could not read clipboard text."));
+              return;
+            }
             if (!event.nativeEvent.isComposing && (event.ctrlKey || event.metaKey) && !event.altKey && (key === "z" || key === "y")) {
               event.preventDefault();
               event.stopPropagation();

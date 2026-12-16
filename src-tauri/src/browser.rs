@@ -24,6 +24,10 @@ use url::Url;
 
 use crate::app_settings::{McpPair, McpServer, state_folder};
 
+#[cfg(windows)]
+#[path = "browser_media.rs"]
+pub(crate) mod media;
+
 pub const MCP_FLAG: &str = "--ce-ade-browser-mcp";
 pub const SERVER_NAME: &str = "ce-ade-browser";
 const ASK_TIMEOUT: Duration = Duration::from_secs(10);
@@ -542,7 +546,10 @@ const INIT_SCRIPT: &str = r#"
         Ok(webview) => {
             crate::browser_devtools::register(label, profile);
             #[cfg(windows)]
-            watch_in_document_navigation(&webview);
+            {
+                media::install(&webview);
+                watch_in_document_navigation(&webview);
+            }
             #[cfg(not(windows))]
             let _ = webview;
             Ok(())
@@ -597,7 +604,7 @@ fn popup_navigation_allowed(target: &Url) -> bool {
     target.as_str() == "about:blank" || public_page_url(target.as_str()).is_ok()
 }
 
-fn browser_permission(kind: PermissionKind) -> PermissionResponse {
+pub(crate) fn browser_permission(kind: PermissionKind) -> PermissionResponse {
     match kind {
         PermissionKind::Camera | PermissionKind::Microphone => PermissionResponse::Default,
         _ => PermissionResponse::Deny,
@@ -641,7 +648,13 @@ fn open_popup(
     .build();
 
     match window {
-        Ok(window) => NewWindowResponse::Create { window },
+        Ok(window) => {
+            #[cfg(windows)]
+            if let Some(page) = app.get_webview(window.label()) {
+                media::install(&page);
+            }
+            NewWindowResponse::Create { window }
+        }
         Err(_) => NewWindowResponse::Deny,
     }
 }

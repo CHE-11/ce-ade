@@ -491,6 +491,8 @@ export function SkillMarketDialog({
               <div id={sid("skills-market-hits")} className="flex flex-col divide-y divide-zinc-800 rounded-md border border-zinc-800">
                 {hits.map((hit) => {
                   const key = `hit:${hit.id}`;
+                  const url = `https://skills.sh/${hit.id.split("/").map(encodeURIComponent).join("/")}`;
+                  const linkLabel = `Open ${hit.name} on skills.sh in the default browser`;
                   return (
                     <div id={sid(`skills-market-hit-${domKey(hit.id)}`)} key={hit.id} className="flex items-center gap-3 px-3 py-2">
                       <span id={sid(`skills-market-hit-copy-${domKey(hit.id)}`)} className="min-w-0 flex-1">
@@ -507,6 +509,19 @@ export function SkillMarketDialog({
                           </span>
                         ) : null}
                       </span>
+                      <a
+                        id={sid(`skills-market-hit-link-${domKey(hit.id)}`)}
+                        href={url}
+                        title={linkLabel}
+                        aria-label={linkLabel}
+                        onClick={(event) => {
+                          event.preventDefault();
+                          void openAppLink(url, "default").catch((caught: unknown) => setBanner({ tone: "warn", text: messageOf(caught) }));
+                        }}
+                        className="flex size-7 shrink-0 items-center justify-center rounded text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                      >
+                        <ExternalLink id={sid(`skills-market-hit-link-icon-${domKey(hit.id)}`)} size={14} aria-hidden="true" />
+                      </a>
                       <AddButton
                         id={sid(`skills-market-hit-add-${domKey(hit.id)}`)}
                         status={rowOf(key, hit.skillId)}

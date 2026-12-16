@@ -538,11 +538,14 @@ export interface EditorSettings {
   tabSize: number;
   insertSpaces: boolean;
   wordWrap: boolean;
+  foldLevels: number[];
+  foldSubLevels: boolean;
   minimap: boolean;
   lineNumbers: EditorLineNumbers;
   renderWhitespace: EditorWhitespace;
   stickyScroll: boolean;
   bracketPairs: boolean;
+  autoRenameTagLanguages: string;
   cursorStyle: EditorCursorStyle;
   smoothScrolling: boolean;
   autoSave: EditorAutoSave;
@@ -1128,6 +1131,8 @@ export type BrowserEnvironment = BrowserMobile & {
   style: "none" | "island" | "notch" | "punch";
   platform: "ios" | "android" | "tablet";
   top: number; bottom: number; left: number; right: number;
+  topMax: number; bottomMax: number; leftMax: number; rightMax: number;
+  landscape: boolean;
   pixelRatio: number;
 };
 export type BrowserSurfaceBounds = { x: number; y: number; width: number; height: number };

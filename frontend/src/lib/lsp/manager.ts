@@ -5,7 +5,8 @@ import { configureDiagnostics, monaco } from "../monaco/setup";
 import { registerAgentHoverAction } from "../monaco/agent-hover-action";
 import { refreshMissingImports, watchMissingImports } from "../monaco/missing-imports";
 import { registerImportActions } from "../monaco/import-actions";
-import { filePath, relativeTo } from "../paths";
+import { scriptDefinition } from "../monaco/script-definition";
+import { filePath, relativeTo, sameProject } from "../paths";
 import { useEditor } from "../stores/editor";
 import { editorPathForFile } from "../stores/projects";
 import { lspKey, useLsp, type LspServerStatus } from "../stores/lsp";
@@ -131,6 +132,12 @@ function initialize() {
   if (initialized) return;
   initialized = true;
   registerImportActions((model) => attached.get(model), hasReadyLspCodeActions);
+  monaco.languages.registerDefinitionProvider(["javascript", "typescript"], {
+    provideDefinition(model, position, token) {
+      if (clientFor(model)?.capabilities.definitionProvider) return null;
+      return scriptDefinition(attached.get(model), model, position, token);
+    },
+  });
   registerAgentHoverAction((model) => attached.get(model));
   void onLspLog(({ id, line }) => {
     const entry = sessions.get(id);
@@ -146,12 +153,20 @@ function initialize() {
   });
   // Go to definition, peek and references land on other files; open them as tabs.
   monaco.editor.registerEditorOpener({
-    openCodeEditor(_source, resource, selection) {
-      const project = useEditor.getState().project;
+    openCodeEditor(source, resource, selection) {
+      const { project, openFile } = useEditor.getState();
       if (!project || resource.scheme !== "file") return false;
+      const model = source.getModel();
+      if (model && selection && sameProject(model.uri.fsPath, resource.fsPath)) {
+        const range = "startLineNumber" in selection ? selection : monaco.Range.fromPositions(selection);
+        source.setSelection(range);
+        source.revealRangeInCenter(range, monaco.editor.ScrollType.Immediate);
+        source.focus();
+        return true;
+      }
       const path = editorPathForFile(project, resource.fsPath);
       if (!path) return false;
-      useEditor.getState().openFile(path, positionOf(selection));
+      openFile(path, { ...positionOf(selection), preview: false });
       return true;
     },
   });
@@ -177,7 +192,7 @@ const BUILTIN_OFF = {
   codeActions: false,
   inlayHints: false,
 };
-const BUILTIN_ON = Object.fromEntries(Object.keys(BUILTIN_OFF).map((key) => [key, true]));
+const BUILTIN_ON = { ...Object.fromEntries(Object.keys(BUILTIN_OFF).map((key) => [key, true])), definitions: false };
 
 /** Monaco's in-browser TypeScript service would answer twice next to a real server. */
 function syncBuiltinTypescript() {

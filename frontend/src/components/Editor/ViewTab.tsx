@@ -1,3 +1,4 @@
+import { EndpointerPanel } from "../SidePanels/EndpointerPanel/EndpointerPanel";
 import { CommandsPanel } from "../Agent/CommandsPanel";
 import { useMemo } from "react";
 import { TOOL_LABELS, useLayout, type ToolId } from "../../lib/stores/layout";
@@ -57,6 +58,8 @@ export function ViewTab({ id, tool, project, projectName, workspace, ui, explore
 
   let body = null;
   switch (tool) {
+    case "endpointer":
+      return <EndpointerPanel />;
     case "usage":
       body = <UsagePanel visible={active} instance={id} />;
       break;

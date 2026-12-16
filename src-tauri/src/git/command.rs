@@ -26,7 +26,14 @@ impl GitOutput {
 
 fn prepare(dir: &Path, args: &[&str], interactive: bool) -> Command {
     let mut command = Command::new("git");
+    // A timestamp-only change can make diff refresh the index even when
+    // optional locks are disabled. Keep the override local to this invocation.
+    if args.first() == Some(&"diff") {
+        command.args(["-c", "diff.autoRefreshIndex=false"]);
+    }
+    // Skip optional status refreshes. Git still takes required locks for writes.
     command
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .args(args)
         .current_dir(dir)
         .stdin(Stdio::null())

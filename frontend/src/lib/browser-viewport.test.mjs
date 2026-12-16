@@ -37,7 +37,7 @@ test("mobile chrome follows orientation, resizing and device defaults", () => {
   assert.deepEqual([phone.width,phone.height],[393,852]);
   assert.equal(environment(phone).top,59);
   assert.equal(environment(rotate(phone)).left,59);
-  assert.equal(environment({...phone,homeBar:false}).bottom,0);
+  assert.equal(environment({...phone,homeBar:false}).bottom,34);
   assert.equal(environment({...phone,cutout:false,installed:false}).top,0);
   assert.equal(environment({...phone,cutout:false}).style,"none");
   assert.deepEqual(environment(resize(phone,10,0,1)),environment(phone));
@@ -48,6 +48,29 @@ test("mobile chrome follows orientation, resizing and device defaults", () => {
   assert.equal(mobile(rotate(preset("responsive",767,900))),true);
   assert.equal(environment(preset("laptop",0,0)),undefined);
 });
+test("installed geometry follows orientation independently of decorations", () => {
+  const edges = e => [e.top,e.right,e.bottom,e.left];
+  const max = e => [e.topMax,e.rightMax,e.bottomMax,e.leftMax];
+  for (const [id, portrait, landscape] of [
+    ["iphone-se",[20,0,0,0],[0,0,0,0]],
+    ["iphone-16e",[47,0,34,0],[0,47,21,47]],
+    ["iphone-16",[59,0,34,0],[0,59,21,59]],
+    ["iphone-16-pro",[62,0,34,0],[0,62,21,62]],
+    ["pixel-9",[58,0,24,0],[0,0,24,58]],
+    ["galaxy-s24",[34,0,15,0],[30,0,15,34]],
+  ]) {
+    const p = preset(id,0,0);
+    for (const screen of [p,rotate(p)]) {
+      assert.deepEqual(edges(environment(screen)),[0,0,0,0]);
+      assert.deepEqual(max(environment(screen)),[0,0,0,0]);
+      const app = environment({...screen,installed:true,cutout:false,homeBar:false});
+      assert.deepEqual(edges(app),screen === p ? portrait : landscape);
+      assert.deepEqual(max(app),portrait.map((v,i)=>Math.max(v,landscape[i])));
+    }
+  }
+  assert.equal(mobile(preset("responsive",768,900)),false);
+});
+
 test("dimensions stay within the supported integer range",()=>{
   assert.deepEqual([NaN,Infinity,-1,0,150.5,8192].map(dimension),[100,100,100,100,151,4096]);
 });

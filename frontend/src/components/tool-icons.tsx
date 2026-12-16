@@ -1,3 +1,4 @@
+import { Route } from "lucide-react";
 import { Activity, SquareTerminal, Bug, ChartNoAxesColumn, Files, Folders, GitBranch, History, Puzzle, Library, ListTodo, MessageSquare, Search, type LucideIcon } from "lucide-react";
 import type { ToolId } from "../lib/stores/layout";
 
@@ -15,4 +16,5 @@ export const TOOL_ICONS: Record<ToolId, LucideIcon> = {
   commands: SquareTerminal,
   acpx: Bug,
   usage: Activity,
+  endpointer: Route,
 };

@@ -5,7 +5,10 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import type { FsChanged, IndexStatus } from "../../../types/workbench";
+import { ActionConfirmDialog } from "../components/Dialogs/ActionConfirmDialog";
 import { focusedCodeEditor } from "../components/Editor/CodeEditor";
+import { applyFoldLevel, foldCommands } from "../lib/fold-level";
+import { useEndpointerIndex } from "../lib/Endpointer";
 import { EditorArea, EditorDropOverlay } from "../components/Editor/EditorArea";
 import { EditorPrompts } from "../components/Editor/EditorPrompts";
 import { TextFind } from "../components/Find/TextFind";
@@ -39,9 +42,9 @@ import {
   saveActive,
   saveAll,
 } from "../lib/editor-actions";
-import { documentsChangedOnDisk } from "../lib/monaco/documents";
+import { disposeDocument, documentsChangedOnDisk } from "../lib/monaco/documents";
 import { watchMonacoTheme } from "../lib/monaco/theme";
-import { joinPath, projectKey, repoForPath, sameProject } from "../lib/paths";
+import { filePath, joinPath, projectKey, repoForPath, sameProject } from "../lib/paths";
 import { useRailDragActive } from "../lib/rail-drag";
 import { sessionKey, startAgentEventPump, useAgents } from "../lib/stores/agents";
 import { startAiChatPump } from "../lib/stores/ai-chat";
@@ -61,7 +64,7 @@ import { useAppUpdate } from "../lib/use-app-update";
 import { useOnline } from "../lib/use-online";
 import { useGitUi } from "../lib/use-git-ui";
 import { useWorkspace } from "../lib/use-workspace";
-import { allProjectsWorkspace, projectGroupWorkspace, indexProject } from "../lib/workbench-client";
+import { allProjectsWorkspace, deleteProjectPath, projectGroupWorkspace, indexProject, statPath } from "../lib/workbench-client";
 import { acquireProjectWatch, indexWatchedRoots } from "../lib/project-watch";
 import { documentChanges } from "../lib/runtime/document-changes";
 import { finishInteraction } from "../lib/interaction-metrics";
@@ -69,6 +72,7 @@ import { flushWorkspaceState, loadWorkspaceState } from "../lib/workspace-state"
 
 
 type QuickOpenState = { open: boolean; initial: string; nonce: number; picker: QuickOpenPicker };
+type DeleteFileTarget = { workspace: string; root: string; path: string; absolute: string };
 
 /** The physical Control key. On Windows and Linux that is `Mod`. */
 const CTRL = /mac/i.test(navigator.platform) ? "Ctrl" : "Mod";
@@ -124,6 +128,7 @@ export function WorkbenchPage() {
   const groupPaths = useProjects((state) => state.groupPaths);
   const groupPath = group ? groupPaths[group.id] ?? null : null;
   const projectPath = active?.path ?? groupPath ?? (allProjects ? allProjectsPath : null);
+  useEndpointerIndex(projectPath);
   const multiProject = allProjects || group !== null;
   const memberProjects = useMemo(() => group ? projects.filter((project) => group.projectIds.includes(project.id)) : projects, [group, projects]);
   const projectName = active?.name ?? group?.name ?? (allProjects ? "ALL PROJECTS" : "");
@@ -153,6 +158,8 @@ export function WorkbenchPage() {
   const terminalCount = useTerminals((state) => state.terminals.length);
   const [gitToken, setGitToken] = useState("0");
   const [quick, setQuick] = useState<QuickOpenState>({ open: false, initial: "", nonce: 0, picker: null });
+  const [pendingDelete, setPendingDelete] = useState<DeleteFileTarget | null>(null);
+  const [deletingFile, setDeletingFile] = useState(false);
   const [explorerReveal, setExplorerReveal] = useState<{ path: string; nonce: number } | null>(null);
   const [searchSeed, setSearchSeed] = useState<{ text: string; nonce: number } | null>(null);
   const [agentFocus, setAgentFocus] = useState(0);
@@ -570,10 +577,54 @@ export function WorkbenchPage() {
   const hasActive = !multiProject && workspace.activePath !== null;
   const hasRepos = !multiProject && workspace.repos.length > 0;
   const hasTabs = useEditor((state) => Object.keys(state.tabs).length > 0);
-  const canRunFile = useEditor((state) => activeTabOf(state)?.kind === "file");
+  const activeFilePath = useEditor((state) => {
+    const tab = activeTabOf(state);
+    return tab?.kind === "file" ? tab.path : null;
+  });
+  const canRunFile = activeFilePath !== null;
+  const activeFileAbsolute = projectPath && activeFilePath ? filePath(projectPath, activeFilePath) : null;
+  const deleteLocation = projectPath && activeFileAbsolute && repoForPath(
+    roots.filter((root) => projectKey(activeFileAbsolute).startsWith(`${projectKey(root)}/`)),
+    projectPath,
+    activeFileAbsolute,
+  );
+  const deleteTarget = pendingDelete && pendingDelete.workspace === projectPath ? pendingDelete : null;
+  const deleteHasEdits = useEditor((state) => Boolean(deleteTarget && state.project === deleteTarget.workspace &&
+    Object.values(state.docs).some((doc) => doc.dirty && sameProject(filePath(deleteTarget.workspace, doc.path), deleteTarget.absolute))));
   const keybindings = useSettings((state) => state.keybindings);
 
+  const confirmDeleteFile = async () => {
+    if (!deleteTarget || deletingFile || useEditor.getState().project !== deleteTarget.workspace) return;
+    setPendingDelete(null);
+    setDeletingFile(true);
+    try {
+      const stat = await statPath(deleteTarget.root, deleteTarget.path);
+      if (stat.folder) throw new Error("The selected path is now a folder.");
+      await deleteProjectPath(deleteTarget.root, deleteTarget.path);
+      const editor = useEditor.getState();
+      if (editor.project !== deleteTarget.workspace) return;
+      const matchesFile = (path: string) => sameProject(filePath(deleteTarget.workspace, path), deleteTarget.absolute);
+      const tabs = Object.values(editor.tabs).filter((tab) =>
+        (tab.kind === "file" && matchesFile(tab.path)) ||
+        (tab.kind === "diff" && matchesFile(joinPath(tab.repo, tab.path))),
+      );
+      editor.closeTabs(tabs.map((tab) => tab.id));
+      for (const path of Object.keys(editor.docs)) {
+        if (matchesFile(path)) disposeDocument(deleteTarget.workspace, path);
+      }
+    } catch (caught) {
+      workspace.reportError(messageOf(caught));
+    } finally {
+      setDeletingFile(false);
+    }
+  };
+
   const commands: Command[] = ([
+    ...foldCommands.map(({ id, label, group, level }) => ({
+      id, label, group, disabled: !canRunFile,
+      run: () => void applyFoldLevel(focusedCodeEditor(), level, useSettings.getState().editor.foldSubLevels),
+    })),
+    { id: "show-endpointer", label: "Show Endpointer", group: "View", keywords: "routes api endpoints", run: () => useLayout.getState().toggleTool("endpointer") },
     { id: "quick-open", label: "Go to file", group: "Go", keybinding: "Mod+P", global: true, disabled: !hasProject, run: () => openQuick("") },
     { id: "command-palette", label: "Show all commands", group: "View", keybinding: "Mod+Shift+P", global: true, run: () => openQuick(">") },
     { id: "go-to-line", label: "Go to line", group: "Go", keybinding: "Mod+G", disabled: !hasTabs, run: () => openQuick(":") },
@@ -585,6 +636,10 @@ export function WorkbenchPage() {
 
     { id: "new-file", label: "New file", group: "File", keybinding: "Mod+Shift+N", global: true, disabled: !hasSingleProject, run: () => requestNewFile(false) },
     { id: "new-folder", label: "New folder", group: "File", disabled: !hasSingleProject, run: () => requestNewFile(true) },
+    { id: "delete-file", label: "Delete file", group: "File", keywords: "remove trash recycle bin", disabled: !deleteLocation || deletingFile, run: () => {
+      if (!projectPath || !activeFileAbsolute || !deleteLocation || useEditor.getState().project !== projectPath) return;
+      setPendingDelete({ workspace: projectPath, root: deleteLocation.repo, path: deleteLocation.path, absolute: activeFileAbsolute });
+    } },
     { id: "save", label: "Save", group: "File", keybinding: "Mod+S", global: true, disabled: !hasTabs, run: () => void saveActive() },
     { id: "save-all", label: "Save all", group: "File", keybinding: "Mod+K S", global: true, disabled: !hasTabs, run: () => void saveAll() },
     { id: "revert", label: "Revert file", group: "File", keywords: "discard reload undo changes", disabled: !hasTabs, run: () => void revertActive() },
@@ -1078,6 +1133,18 @@ export function WorkbenchPage() {
       {!zen ? <WorkbenchStatusBar workspace={workspace} ui={ui} updates={updates} hasProject={hasProject} allProjects={multiProject} onFocusAgent={focusAgent} /> : null}
 
       <EditorPrompts />
+      <ActionConfirmDialog
+        id="delete-file-dialog"
+        title="Delete file"
+        copy={deleteTarget
+          ? `Move ${deleteTarget.absolute} to the Recycle Bin?${deleteHasEdits ? " Unsaved edits will be lost." : ""}`
+          : ""}
+        confirmLabel="Delete"
+        confirmTone="destructive"
+        open={deleteTarget !== null}
+        onClose={() => setPendingDelete(null)}
+        onConfirm={() => void confirmDeleteFile()}
+      />
       <CommandViewer />
       <GitDialogs workspace={workspace} ui={ui} updates={updates} defaultParent={projectPath ?? ""} />
       <QuickOpen

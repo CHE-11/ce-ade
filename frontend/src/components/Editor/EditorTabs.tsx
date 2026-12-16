@@ -361,6 +361,22 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
     if (group.active) revealTab(group.id, group.active);
   }, [group.id, group.active]);
 
+  const scrollRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const strip = scrollRef.current;
+    if (!strip) return;
+    const onWheel = (event: WheelEvent) => {
+      if (event.shiftKey || event.ctrlKey || event.metaKey || Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return;
+      if (strip.scrollWidth <= strip.clientWidth) return;
+      event.preventDefault();
+      const unit = event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? strip.clientWidth
+        : event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1;
+      strip.scrollLeft += event.deltaY * unit;
+    };
+    strip.addEventListener("wheel", onWheel, { passive: false });
+    return () => strip.removeEventListener("wheel", onWheel);
+  }, []);
+
   return (
     <div
       id={`editor-tabs-${group.id}`}
@@ -368,7 +384,7 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
       role="tablist"
       className={cn("editor-tabs relative flex h-9 shrink-0 items-stretch border-b border-zinc-800 bg-zinc-950", focused && "editor-tabs-focused")}
     >
-      <div id={`editor-tabs-scroll-${group.id}`} className="editor-tabs-scroll flex min-w-0 flex-1 items-stretch overflow-x-auto overflow-y-hidden">
+      <div id={`editor-tabs-scroll-${group.id}`} ref={scrollRef} className="editor-tabs-scroll flex min-w-0 flex-1 items-stretch overflow-x-auto overflow-y-hidden">
         {group.tabs.map((tabId, index) => {
           const tab = tabs[tabId];
           if (!tab) return null;

@@ -17,6 +17,7 @@ fn debug_builder(
     profile: PathBuf,
 ) -> WebviewBuilder<tauri::Wry> {
     builder
+        .initialization_script(include_str!("browser_display_mode.js"))
         .data_directory(profile)
         .additional_browser_args("--remote-debugging-address=127.0.0.1 --remote-debugging-port=0")
 }

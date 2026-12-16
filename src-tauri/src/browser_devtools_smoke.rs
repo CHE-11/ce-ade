@@ -74,6 +74,41 @@ fn controls(host: &tauri::Webview) -> Result<(), String> {
     Ok(())
 }
 
+// Only interact with the isolated harness's own native dialog. Never send
+// keystrokes to the desktop or act on a window belonging to another process.
+fn answer_camera_prompt(allow: bool) -> Result<(), String> {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn FindWindowExW(parent: isize, after: isize, class: *const u16, title: *const u16) -> isize;
+        fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+        fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
+    }
+    let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<_>>();
+    let class = wide("#32770");
+    let title = wide("ce-ade Browser");
+    // RFD's common-controls v6 TaskDialog uses custom OK and Cancel IDs.
+    const TDM_CLICK_BUTTON: u32 = 0x0400 + 102;
+    let button = if allow { 1000 } else { 1001 };
+    for _ in 0..150 {
+        std::thread::sleep(Duration::from_millis(30));
+        let mut dialog = 0;
+        unsafe {
+            loop {
+                dialog = FindWindowExW(0, dialog, class.as_ptr(), title.as_ptr());
+                if dialog == 0 { break; }
+                let mut pid = 0;
+                GetWindowThreadProcessId(dialog, &mut pid);
+                if pid != std::process::id() { continue; }
+                eprintln!("Found native permission dialog, selecting button {button}");
+                if PostMessageW(dialog, TDM_CLICK_BUTTON, button, 0) != 0 {
+                    return Ok(());
+                }
+            }
+        }
+    }
+    Err("Missing native camera permission dialog".into())
+}
+
 fn exercise(app: &AppHandle, root: PathBuf) -> Result<(), String> {
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let url = url::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
@@ -105,8 +140,13 @@ fn exercise(app: &AppHandle, root: PathBuf) -> Result<(), String> {
                 }
             },
         );
-        let builder = builder.initialization_script(browser::REMOTE_DEVTOOLS_SHORTCUT);
+        let builder = builder.initialization_script(browser::REMOTE_DEVTOOLS_SHORTCUT)
+            .on_permission_request(|_, kind| browser::browser_permission(kind));
         let (builder, directory) = configure(app, builder.data_directory(root.join("ordinary")))?;
+        let builder = if directory.is_some() {
+            // Fake capture devices only. Keep the actual permission flow enabled.
+            builder.additional_browser_args("--remote-debugging-address=127.0.0.1 --remote-debugging-port=0 --use-fake-device-for-media-stream")
+        } else { builder };
         if label == "main" {
             assert!(directory.is_none());
         } else {
@@ -159,6 +199,25 @@ fn exercise(app: &AppHandle, root: PathBuf) -> Result<(), String> {
     assert_eq!(evaluate(&page, media_state)?, "denied");
     browser::clear_data(&page, browser::ClearTarget::MediaPermissions, url.as_str())?;
     assert_eq!(evaluate(&page, media_state)?, "prompt");
+
+    browser::media::install(&page);
+    let capture = r#"navigator.mediaDevices.getUserMedia({video:true}).then(stream => {
+        const name = stream.getVideoTracks()[0].label;
+        stream.getTracks().forEach(track => track.stop());
+        return name;
+    }, error => error.name)"#;
+    for allowed in [false, true] {
+        let answer = std::thread::spawn(move || answer_camera_prompt(allowed));
+        let result = evaluate(&page, capture);
+        answer.join().unwrap()?;
+        let result = result?;
+        eprintln!("Simulated camera request: {result}");
+        if allowed {
+            assert!(result.as_str().unwrap_or_default().to_lowercase().contains("fake"));
+        } else {
+            assert_eq!(result, "NotAllowedError");
+        }
+    }
 
     browser::watch_in_document_navigation(&page);
     let (location_tx, location_rx) = std::sync::mpsc::channel();
@@ -279,6 +338,7 @@ fn exercise(app: &AppHandle, root: PathBuf) -> Result<(), String> {
     // Start the preview immediately, while the renderer may still be applying zoom.
     tauri::async_runtime::block_on(browser::browser_zoom(app.clone(), label.into(), 1.2))?;
     let mut revision = 0;
+    let installed = std::cell::Cell::new(true);
     let mut layout = |w: u32, h: u32, scale: f64, visible: bool, fixed: bool| {
         revision += 1;
         let width = w as f64 * scale;
@@ -287,8 +347,10 @@ fn exercise(app: &AppHandle, root: PathBuf) -> Result<(), String> {
             "inspector":{"x":width+8.,"y":0,"width":1200.-width,"height":500},
             "viewport":fixed.then(||json!({"width":w,"height":h,"scale":scale,"x":0,"y":0,
                 "environment":(w == 393).then(||json!({"platform":"ios","style":"island",
-                    "cutout":true,"homeBar":true,"installed":true,"keyboard":true,
-                    "top":59,"bottom":34,"left":0,"right":0,"pixelRatio":3}))})),
+                    "cutout":true,"homeBar":true,"installed":installed.get(),"keyboard":true,
+                    "top":59*u32::from(installed.get()),"bottom":34*u32::from(installed.get()),"left":0,"right":0,"pixelRatio":3,"landscape":false,
+                "topMax":59*u32::from(installed.get()),"bottomMax":34*u32::from(installed.get()),
+                    "leftMax":59*u32::from(installed.get()),"rightMax":59*u32::from(installed.get())}))})),
             "revision":revision,"visible":visible,"zoom":1.2
         });
         tauri::async_runtime::block_on(browser_surface_layout(
@@ -387,9 +449,58 @@ fn exercise(app: &AppHandle, root: PathBuf) -> Result<(), String> {
         }
     }
     eprintln!("Target and custom viewport retained after hide, navigation and reload");
-    evaluate(&page, "document.head.insertAdjacentHTML('beforeend','<style id=mode>@media (display-mode: standalone) { body { --mode: app } }</style>')")?;
+    // Toggle in place, without a coincidental change of size or viewport-fit.
+    installed.set(false);
     layout(393, 852, 0.5, true, true)?;
+    evaluate(&page, r#"window.savedQuery = matchMedia('(display-mode: standalone)');
+        document.querySelector('meta[name=viewport]').content = 'width=device-width,initial-scale=1';
+        savedQuery.addEventListener('change', event => {
+            document.body.classList.toggle('app', event.matches && navigator.standalone === true);
+        });
+        document.head.insertAdjacentHTML('beforeend', `<style>
+            body.app { padding-top: env(safe-area-inset-top, 0px) }
+            @media (display-mode: standalone) and (max-width:600px) {
+                body { padding-bottom: env(safe-area-inset-bottom, 0px) }
+            }
+        </style>`);
+        window.addEventListener('resize', () => {
+            const css = getComputedStyle(document.body);
+            window.cachedPadding = [css.paddingTop, css.paddingBottom];
+        });
+        window.insertBeforePreview = CSSStyleSheet.prototype.insertRule;
+        document.head.insertAdjacentHTML('beforeend','<style>@media (display-mode: browser){body{--ordinary:yes}}</style>'); true"#)?;
+    evaluate(&page, "document.head.insertAdjacentHTML('beforeend','<style id=mode>@media (display-mode: standalone) { body { --mode: app } }</style>')")?;
+    installed.set(true);
+    layout(393, 852, 0.5, true, true)?;
+    assert_eq!(evaluate(&page, "window.cachedPadding")?, json!(["59px","34px"]));
     assert_eq!(evaluate(&page, "getComputedStyle(document.body).getPropertyValue('--mode').trim()")?, "app");
+    evaluate(&page, r#"(() => {
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync('@media (display-mode: standalone) and (max-width:600px){body{--dynamic:yes}}');
+        document.adoptedStyleSheets = [sheet];
+        sheet.insertRule('@media (display-mode: fullscreen), (display-mode: standalone){body{--list:yes}}');
+        sheet.insertRule('body{--keep:yes}');
+        const root = document.querySelector('main').attachShadow({mode:'open'});
+        root.innerHTML = '<style>@media (display-mode: standalone){:host{--shadow:yes}}</style>';
+        return true;
+    })()"#)?;
+    let styles = r#"(() => {
+        const css = getComputedStyle(document.body);
+        return [savedQuery.matches, matchMedia('not all and (display-mode: browser)').matches,
+            matchMedia('(display-mode: standalone) and (min-width:900px)').matches,
+            ...['mode','ordinary','dynamic','list','keep'].map(k=>css.getPropertyValue('--'+k).trim()),
+            getComputedStyle(document.querySelector('main')).getPropertyValue('--shadow').trim(),
+            !!document.getElementById('ce-ade-clock'), CSSStyleSheet.prototype.insertRule === insertBeforePreview];
+    })()"#;
+    assert_eq!(evaluate(&page, styles)?, json!([true,true,false,"app","","yes","yes","yes","yes",true,false]));
+    installed.set(false);
+    layout(393, 852, 0.5, true, true)?;
+    assert_eq!(evaluate(&page, "window.cachedPadding")?, json!(["0px","0px"]));
+    assert_eq!(evaluate(&page, styles)?, json!([false,false,false,"","yes","","","yes","",false,true]));
+    installed.set(true);
+    layout(393, 852, 0.5, true, true)?;
+    assert_eq!(evaluate(&page, "window.cachedPadding")?, json!(["59px","34px"]));
+    eprintln!("Live Installed toggle updated cached header and footer padding (59/34 -> 0/0 -> 59/34)");
     for reload in [false, true] {
         if reload {
             tauri::async_runtime::block_on(browser::browser_reload(app.clone(), label.into()))?;
@@ -518,6 +629,7 @@ fn native_inspector() {
     let (tx, rx) = std::sync::mpsc::channel();
     let app = tauri::Builder::default()
         .any_thread()
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_store::Builder::default().build())
         .setup(move |app| {
             assert_eq!(app.path().app_data_dir().unwrap(), profile);

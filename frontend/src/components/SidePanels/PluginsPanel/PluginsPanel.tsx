@@ -13,14 +13,7 @@ import { PluginManifests } from "./PluginManifests";
 import { PluginRetention } from "./PluginRetention";
 import { cn } from "../../../lib/cn";
 
-const catalog = [
-  ["obra/superpowers", "Superpowers", "Plan, debug and verify changes with guided workflows.", "Skills · Claude · Codex"],
-  ["DietrichGebert/ponytail", "Ponytail", "Simplify implementation and reuse existing code.", "Skills · Claude · Codex"],
-  ["headroomlabs-ai/headroom", "Headroom", "Compress and retrieve context with MCP tools.", "MCP · uvx"],
-  ["HindsightAI/hindsight", "Hindsight", "Connect a project memory bank for retention and recall.", "Memory · MCP"],
-  ["thedotmack/claude-mem", "Claude-Mem", "Search observations from an existing memory service.", "Memory · MCP"],
-  ["microsoft/FreeHand", "FreeHand", "Launch an independent coding agent in the terminal.", "Runtime · uvx"],
-].map(([source,name,description,tags])=>({source,name,description,tags,id:source.toLowerCase()}));
+const tabs = ["Installed", "Updates"] as const;
 
 const button = "rounded px-2 py-1 text-xs text-zinc-200 bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40";
 const input = "w-full min-w-0 rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-xs text-zinc-100 focus:border-sky-500";
@@ -156,23 +149,26 @@ export function PluginsPanel({project,instance}:{instance?:string;project:string
   const {items,run,busy,error}=usePlugins();
   const activeAgent=useAgents(state=>state.active.agent);
   const [onlyActive,setOnlyActive]=useState(false);
-  const [tab,setTab]=useState("Discover");
-  const [query,setQuery]=useState("");
+  const [tab,setTab]=useState<(typeof tabs)[number]>("Installed");
+  const [link,setLink]=useState("");
   const [preview,setPreview]=useState<PluginPreview>();
   const [selected,setSelected]=useState<string[]>([]);
   const [updates,setUpdates]=useState<Record<string,PluginPreview>>({});
   useEffect(()=>{void run("Loading");},[run]);
   const installed=items.find(p=>p.current.info.id===preview?.id);
-  const featured=catalog.find(p=>p.id===preview?.id);
   const show=(info:PluginPreview)=>{
     setPreview(info);
     const saved=items.find(p=>p.current.info.id===info.id);
     setSelected(saved?saved.current.selected.filter(s=>info.skills.includes(s)):info.skills.filter(s=>s.startsWith("skills/")||!s).slice(0,40));
   };
   const changes=installed&&preview?preview.detected.filter(path=>!installed.current.info.detected.includes(path)):[];
-  const inspect=(source:string)=>run("Inspecting GitHub",async()=>show(await pluginPreview(source)));
-  const entries=[...catalog,...items.filter(p=>!catalog.some(c=>c.id===p.current.info.id)).map(({current:{info}})=>({id:info.id,source:info.source,name:info.id,description:"Imported from GitHub",tags:"Custom"}))];
-  const visible=entries.filter(e=>(!onlyActive||items.some(p=>p.current.info.id===e.id&&pluginEnabled(p.config,project??"",activeAgent)))&&(tab==="Discover"||items.some(p=>p.current.info.id===e.id))&&(tab!=="Updates"||updates[e.id])&&Object.values(e).join(" ").toLowerCase().includes(query.trim().toLowerCase()));
+  const inspect=(source:string)=>run("Inspecting plugin",async()=>show(await pluginPreview(source)));
+  const source=link.trim();
+  const url=/^(?:www\.)?(?:github\.com|skills\.sh)\//i.test(source)?`https://${source}`:source;
+  const canInspect=/^https:\/\//i.test(url)&&URL.canParse(url);
+  const visible=items.filter(({current:{info},config})=>tab==="Updates"
+    ? Boolean(updates[info.id])
+    : !onlyActive||pluginEnabled(config,project??"",activeAgent));
   return <section id={prefix+"plugins-panel"} className="flex min-h-0 flex-1 flex-col text-xs text-zinc-300">
     <header id={prefix+"plugins-header"} className="flex h-9 shrink-0 items-center gap-2 px-3">
       {preview&&<button id={prefix+"plugins-back"} aria-label="Back to plugins" disabled={!!busy} onClick={()=>setPreview(undefined)}><ArrowLeft size={15}/></button>}
@@ -184,29 +180,27 @@ export function PluginsPanel({project,instance}:{instance?:string;project:string
     {error&&<p id={prefix+"plugins-error"} role="alert" className="break-words px-3 py-2 text-red-300">{error}</p>}
     <fieldset id={prefix+"plugins-body"} disabled={!!busy} className="min-h-0 min-w-0 flex-1 space-y-3 overflow-y-auto px-3 pb-5">
       {!preview ? <>
-        <form id={prefix+"plugins-search"} className="flex gap-1" onSubmit={e=>{e.preventDefault();if(query.includes("/"))void inspect(query.trim());}}>
-          <input id={prefix+"plugins-query"} className={input} value={query} aria-label="Search plugins or paste GitHub URL" placeholder="Search or paste GitHub URL" onChange={e=>setQuery(e.target.value)}/>
-          {query.includes("/")&&<button id={prefix+"plugins-inspect"} className={primary}>Inspect</button>}
+        <form id={prefix+"plugins-link-form"} className="flex gap-1" onSubmit={e=>{e.preventDefault();if(canInspect)void inspect(url);}}>
+          <input id={prefix+"plugins-link"} className={input} inputMode="url" value={link} aria-label="Plugin URL" placeholder="Paste a GitHub or skills.sh link" onChange={e=>setLink(e.target.value)}/>
+          <button id={prefix+"plugins-inspect"} type="submit" className={primary} disabled={!canInspect}>Inspect</button>
         </form>
-        <div id={prefix+"plugins-tabs"} className="flex flex-wrap gap-1">{["Discover","Installed","Updates"].map(t=><button id={prefix+"plugins-tab-"+t} key={t} aria-pressed={t===tab} className={cn("rounded px-2 py-1",t===tab?"bg-zinc-800 text-sky-300":"text-zinc-400")} onClick={()=>{setTab(t);setQuery("");setOnlyActive(false);}}>{t}</button>)}</div>
+        <div id={prefix+"plugins-tabs"} className="flex flex-wrap gap-1">{tabs.map(t=><button id={prefix+"plugins-tab-"+t} key={t} aria-pressed={t===tab} className={cn("rounded px-2 py-1",t===tab?"bg-zinc-800 text-sky-300":"text-zinc-400")} onClick={()=>{setTab(t);setOnlyActive(false);}}>{t}</button>)}</div>
         {tab==="Installed"&&<label id={prefix+"plugins-filter-label"} className="flex gap-2"><input id={prefix+"plugins-filter"} type="checkbox" checked={onlyActive} onChange={e=>setOnlyActive(e.target.checked)}/>Enabled for {activeAgent}</label>}
         {tab==="Updates"&&<button id={prefix+"plugins-check"} className={button} onClick={()=>run("Checking updates",async()=>{
           const found:Record<string,PluginPreview>={};
           for(const {current} of items){const next=await pluginPreview(current.info.source);if(next.revision!==current.info.revision)found[next.id]=next;}
           setUpdates(found);
         })}>Check for updates</button>}
-        {!visible.length&&<p id={prefix+"plugins-empty"} className="text-zinc-400">{tab==="Updates"?"No updates listed.":tab==="Installed"?"No matching installations.":"No matches. Enter owner/repo to inspect GitHub."}</p>}
-        {visible.map(({name,id,source,description,tags},i)=>{
-          const local=items.find(p=>p.current.info.id===id);
-          return <button id={prefix+"plugins-card-"+i} key={id} className="block w-full space-y-1 border-b border-zinc-800 pb-3 text-left hover:text-white" onClick={()=>local?show(updates[id]??local.current.info):inspect(source)}>
-            <span id={prefix+"plugins-name-"+i} className="flex items-center gap-1 font-semibold text-zinc-100">{local&&<Check size={13} className="text-sky-400"/>}{name}<ChevronRight size={13} className="ml-auto"/></span>
-            <span id={prefix+"plugins-source-"+i} className="block break-all text-[11px] text-zinc-500">{id}</span>
-            <span id={prefix+"plugins-summary-"+i} className="block">{description}</span>
-            <span id={prefix+"plugins-tags-"+i} className="block text-[11px] text-sky-300">{tags} {local&&(local.config.enabled?"· Enabled by default":"· Off by default")}</span>
+        {!visible.length&&<p id={prefix+"plugins-empty"} className="text-zinc-400">{tab==="Updates"?"No updates listed.":onlyActive?`No plugins enabled for ${activeAgent}.`:"No installed plugins."}</p>}
+        {visible.map(({current:{info},config},i)=>{
+          const {id}=info;
+          return <button id={prefix+"plugins-card-"+i} key={id} className="block w-full space-y-1 border-b border-zinc-800 pb-3 text-left hover:text-white" onClick={()=>show(updates[id]??info)}>
+            <span id={prefix+"plugins-name-"+i} className="flex items-center gap-1 break-all font-semibold text-zinc-100"><Check size={13} className="shrink-0 text-sky-400"/>{id}<ChevronRight size={13} className="ml-auto shrink-0"/></span>
+            <span id={prefix+"plugins-tags-"+i} className="block text-[11px] text-sky-300">{config.enabled?"Enabled by default":"Off by default"}</span>
           </button>;
         })}
       </> : <>
-        <h3 id={prefix+"plugins-detail-name"} className="break-all text-sm font-semibold text-white">{featured?.name??preview.id}</h3>
+        <h3 id={prefix+"plugins-detail-name"} className="break-all text-sm font-semibold text-white">{preview.id}</h3>
         <p id={prefix+"plugins-detail-source"} className="select-text break-all text-zinc-400">{preview.id} @ {preview.revision.slice(0,10)}</p>
         <div id={prefix+"plugins-support"} className="space-y-1 rounded border border-zinc-800 p-2 text-zinc-400">
           <p id={prefix+"plugins-agents"}>Agent chat · {preview.skills.length?"Skills and mentions":"No portable skills detected"}</p>

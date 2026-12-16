@@ -58,6 +58,7 @@ import { createFile, createFolder, deleteProjectPath, importPaths, indexedFiles,
 import { readState, writeState } from "../../../lib/workspace-state";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "../../ContextMenu";
 import { ActionConfirmDialog } from "../../Dialogs/ActionConfirmDialog";
+import { BatchRenameDialog, type BatchFile } from "./BatchRenameDialog";
 import { FileIcon } from "../../Editor/FileIcon";
 
 const HIDDEN = new Set([".git"]);
@@ -133,6 +134,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [selectedPaths, setSelectedPaths] = useState<string[]>([]);
+  const [batch, setBatch] = useState<BatchFile[] | null>(null);
   const selectionAnchorRef = useRef<string | null>(null);
   const [menu, setMenu] = useState<{ path: string; folder: boolean; x: number; y: number } | null>(null);
   const [filterMenu, setFilterMenu] = useState<{ x: number; y: number; right: number } | null>(null);
@@ -269,6 +271,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
     setSelected(null);
     setSelectedPaths([]);
     selectionAnchorRef.current = null;
+    setBatch(null);
     setDraft(null);
     setFlatFiles(null);
     setFlatReady(false);
@@ -847,9 +850,8 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
     });
   };
 
-  useEffect(() => {
-    if (!visible || !activePath) return;
-    let normalized: string | null = null;
+  const activeRowPath = useMemo(() => {
+    if (!activePath) return null;
     if (roots) {
       for (const item of roots) {
         const inner = isAbsolutePath(activePath)
@@ -857,22 +859,22 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
           : editorProject && sameProject(editorProject, item.path)
             ? activePath
             : null;
-        if (inner) {
-          normalized = `${item.id}/${inner}`;
-          break;
-        }
+        if (inner) return `${item.id}/${inner}`;
       }
-    } else {
-      normalized = isAbsolutePath(activePath)
-        ? relativeTo(project, activePath)
-        : editorProject && sameProject(editorProject, project)
-          ? activePath
-          : null;
+      return null;
     }
-    if (!normalized) return;
+    return isAbsolutePath(activePath)
+      ? relativeTo(project, activePath)
+      : editorProject && sameProject(editorProject, project)
+        ? activePath
+        : null;
+  }, [activePath, editorProject, project, roots]);
+
+  useEffect(() => {
+    if (!visible || !activeRowPath) return;
     const frame = requestAnimationFrame(() => {
-      setSelected((current) => (current === normalized ? current : normalized));
-      const missingParents = parentFolders(normalized).filter((parent) => !expandedRef.current[parent]);
+      setSelected(activeRowPath);
+      const missingParents = parentFolders(activeRowPath).filter((parent) => !expandedRef.current[parent]);
       if (missingParents.length > 0) {
         setExpanded((current) => {
           const next = { ...current };
@@ -889,12 +891,12 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
           return next;
         });
       }
-      pendingAutoRevealRef.current = normalized;
-      scrollToRow(normalized);
+      pendingAutoRevealRef.current = activeRowPath;
+      scrollToRow(activeRowPath);
     });
     return () => cancelAnimationFrame(frame);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible, activePath, editorProject, project, roots, stateKey]);
+  }, [visible, activeRowPath, stateKey]);
 
   useEffect(() => {
     const target = pendingAutoRevealRef.current;
@@ -966,6 +968,8 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
   const renderNode = (entry: DirEntry, depth: number, showPath: boolean, nested = true) => {
     const path = entry.relativePath;
     const folder = entry.kind === "folder";
+    const currentFile = !folder && path === activeRowPath;
+    const rowSelected = selectedPaths.includes(path);
     const isRootFolder = Boolean(roots && !path.includes("/"));
     const isOpen = folder && !showPath && (nested ? folderOpen(path, expanded, changedOnly, filterMarks.folders, collapsedWhileFiltered.current) : true);
     const status = folder ? gitMarks.folders.get(path) : gitMarks.marks.get(path);
@@ -989,8 +993,9 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
           data-explorer-drop={path}
           data-explorer-folder={folder ? "true" : "false"}
           role="treeitem"
+          aria-current={currentFile || undefined}
           aria-expanded={folder ? isOpen : undefined}
-          aria-selected={selectedPaths.includes(path)}
+          aria-selected={rowSelected}
           onPointerDown={(event) => {
             if (renaming) return;
             startPathDrag(event, {
@@ -1034,7 +1039,8 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
           }}
           className={cn(
             "group flex cursor-pointer items-center gap-1 select-none",
-            selectedPaths.includes(path) ? "row-selected text-zinc-100" : "text-zinc-300 hover:bg-zinc-800/60",
+            currentFile || rowSelected ? "row-selected text-zinc-100" : "text-zinc-300 hover:bg-zinc-800/60",
+            currentFile && "outline -outline-offset-1 outline-sky-400/60",
             draggedRelative === path && "opacity-40",
             shownDrop === path && "bg-sky-500/20",
           )}
@@ -1483,6 +1489,18 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
               <ContextMenuItem id={sid("explorer-menu-copy-relative")} icon={<Copy />} label="Copy relative path" onClick={run(() => void navigator.clipboard.writeText(menuRel))} />
               <ContextMenuSeparator id={sid("explorer-menu-separator-3")} />
               <ContextMenuItem id={sid("explorer-menu-rename")} icon={<Pencil />} label="Rename…" trailing={<span id={sid("explorer-menu-rename-key")} className="text-[0.85em] text-zinc-500">F2</span>} onClick={() => startDraft("rename", menu.path, menu.folder)} />
+              {!menu.folder && (
+                <ContextMenuItem
+                  id={sid("explorer-menu-batch-rename")}
+                  icon={<Pencil />}
+                  label="Batch Rename…"
+                  onClick={run(() => {
+                    const paths = selectedPaths.includes(menu.path) ? selectedPaths : [menu.path];
+                    const files = new Set(rows.filter(({ entry }) => entry.kind === "file").map(({ entry }) => entry.relativePath));
+                    setBatch(paths.filter((path) => files.has(path)).map(resolveLocation));
+                  })}
+                />
+              )}
               <ContextMenuItem
                 id={sid("explorer-menu-delete")}
                 icon={<Trash2 />}
@@ -1502,6 +1520,20 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
         </ContextMenu>
         );
       })() : null}
+      {batch && (
+        <BatchRenameDialog
+          id={sid("explorer-batch-rename")}
+          files={batch}
+          onClose={() => setBatch(null)}
+          onApplied={() => {
+            setBatch(null);
+            setSelected(null);
+            setSelectedPaths([]);
+            selectionAnchorRef.current = null;
+            reloadOpen();
+          }}
+        />
+      )}
       <ActionConfirmDialog
         id={sid("explorer-delete-dialog")}
         title={pendingDelete?.folder ? "Delete folder" : "Delete file"}

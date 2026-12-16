@@ -13,6 +13,11 @@ struct Environment {
     bottom: u32,
     left: u32,
     right: u32,
+    top_max: u32,
+    bottom_max: u32,
+    left_max: u32,
+    right_max: u32,
+    landscape: bool,
     pixel_ratio: u32,
 }
 
@@ -22,12 +27,14 @@ impl Environment {
             && matches!(self.style.as_str(), "none" | "island" | "notch" | "punch")
             && self.cutout == (self.style != "none")
             && (1..=4).contains(&self.pixel_ratio)
-            && [self.top, self.bottom, self.left, self.right].into_iter().all(|v| v <= 100)
+            && [(self.top, self.top_max), (self.bottom, self.bottom_max),
+                (self.left, self.left_max), (self.right, self.right_max)]
+                .into_iter().all(|(value, max)| value <= max && max <= 100 && (self.installed || max == 0))
     }
     fn insets(&self) -> serde_json::Value {
         serde_json::json!({"top": self.top, "bottom": self.bottom, "left": self.left,
-            "right": self.right, "topMax": self.top, "bottomMax": self.bottom,
-            "leftMax": self.left, "rightMax": self.right})
+            "right": self.right, "topMax": self.top_max, "bottomMax": self.bottom_max,
+            "leftMax": self.left_max, "rightMax": self.right_max})
     }
 }
 
@@ -228,11 +235,16 @@ mod tests {
         assert!(original.environment.is_none());
         data["environment"] = serde_json::json!({"platform":"ios","style":"island","cutout":true,
             "homeBar":true,"installed":true,"keyboard":true,"top":59,"bottom":34,
-            "left":0,"right":0,"pixelRatio":3});
+            "left":0,"right":0,"pixelRatio":3,"landscape":false,
+                "topMax":59,"bottomMax":34,"leftMax":59,"rightMax":59});
         let mut mobile: Preview = serde_json::from_value(data).unwrap();
         assert!(mobile.valid() && original != mobile);
         let env = mobile.environment.as_mut().unwrap();
         assert_eq!(env.insets()["top"],59);
+        assert_eq!(env.insets()["leftMax"], 59);
+        env.left_max = 101;
+        assert!(!env.valid());
+        env.left_max = 59;
         env.pixel_ratio = 0;
         assert!(!mobile.valid());
     }

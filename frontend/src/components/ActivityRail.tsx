@@ -34,6 +34,7 @@ const BINDING_IDS: Partial<Record<ToolId, string>> = {
   commands: "show-commands",
   acpx: "show-acpx-test",
   usage: "show-usage",
+  endpointer: "show-endpointer",
 };
 
 const railCaption = "line-clamp-2 w-full min-w-0 px-1 py-0.5 text-center text-[8px] leading-[1.15] [overflow-wrap:anywhere]";

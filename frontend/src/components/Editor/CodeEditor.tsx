@@ -8,6 +8,7 @@ import { GitGutter } from "../../lib/monaco/git-gutter";
 import { SUPPORTED_IMPORT_LANGUAGES } from "../../lib/import-edits";
 import { hasReadyLspCodeActions } from "../../lib/lsp/manager";
 import { fixAllPaths, missingPath, missingSymbol, touchesImport } from "../../lib/monaco/import-actions";
+import { installEndpointer } from "../../lib/Endpointer";
 import { watchEditorSize } from "../../lib/monaco/layout";
 import { documentModel, loadDocument, saveAllOnBlur } from "../../lib/monaco/documents";
 import { BASE_EDITOR_OPTIONS, editorOptions } from "../../lib/monaco/options";
@@ -90,6 +91,8 @@ export function CodeEditor({ project, groupId, tab, ready, focused, visible, rep
     const instance = monaco.editor.create(host, {
       ...BASE_EDITOR_OPTIONS,
       ...editorOptions(useSettings.getState().editor),
+      selectionHighlight: true,
+      gotoLocation: { multipleDefinitions: "goto", alternativeDefinitionCommand: "" },
       model: null,
       theme: MONACO_THEME,
     });
@@ -201,6 +204,7 @@ export function CodeEditor({ project, groupId, tab, ready, focused, visible, rep
       multiple.set(paths.size + names.size > 1);
     };
     const disposables = [
+      installEndpointer(instance),
       instance.onDidChangeModel(updateImports),
       instance.onDidChangeCursorSelection(updateImportAtCursor),
       monaco.editor.onDidChangeMarkers(resources => {

@@ -1,3 +1,4 @@
+import { foldCommands, visibleLevels } from "../../lib/fold-level";
 import { memo, type ReactNode } from "react";
 import type { EditorAutoSave, EditorCursorStyle, EditorLineNumbers, EditorSettings as EditorSettingsData, EditorWhitespace } from "../../../../types/git";
 import { DEFAULT_EDITOR_FONT } from "../../lib/monaco/options";
@@ -199,6 +200,27 @@ export const EditorSettings = memo(function EditorSettings({ busy, value, error,
       </Section>
 
       <Section id="editor-settings-view" title="View">
+        <div id="editor-settings-fold-levels" className={useChangedClass("editor-settings-fold-levels")}>
+          <span id="editor-fold-title" className={labelClass}><ChangedMark id="editor-settings-fold-levels" />Status bar fold levels</span>
+          <div id="editor-fold-options" className="flex flex-wrap gap-1">
+            {foldCommands.map(({ level, label }) => {
+              const visible = visibleLevels(value.foldLevels);
+              const selected = visible.includes(level);
+              return (
+                <button id={`editor-fold-${level}`} key={level} type="button" title={label} aria-label={label}
+                  aria-pressed={selected} disabled={busy}
+                  className="size-7 rounded border border-zinc-700 text-xs text-zinc-400 hover:border-sky-500 aria-pressed:bg-sky-900 aria-pressed:text-white"
+                  onClick={() => {
+                    const next = selected ? visible.filter(n => n !== level) : [...visible, level].sort();
+                    onChange({ foldLevels: next.length === foldCommands.length ? [] : next });
+                  }}>
+                  {level || "∞"}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+        <Toggle id="editor-settings-fold-sub" label="Also fold deeper levels" checked={value.foldSubLevels} disabled={busy} onChange={(foldSubLevels) => onChange({ foldSubLevels })} />
         <SelectField<EditorLineNumbers>
           id="editor-settings-line-numbers"
           label="Line numbers"
@@ -241,6 +263,24 @@ export const EditorSettings = memo(function EditorSettings({ busy, value, error,
         <Toggle id="editor-settings-minimap" label="Minimap" checked={value.minimap} disabled={busy} onChange={(minimap) => onChange({ minimap })} />
         <Toggle id="editor-settings-sticky" label="Sticky scroll headers" checked={value.stickyScroll} disabled={busy} onChange={(stickyScroll) => onChange({ stickyScroll })} />
         <Toggle id="editor-settings-brackets" label="Color bracket pairs" checked={value.bracketPairs} disabled={busy} onChange={(bracketPairs) => onChange({ bracketPairs })} />
+        <div id="editor-settings-tags-field" className={useChangedClass("editor-settings-tags-field")}>
+          <label id="editor-settings-tags-label" htmlFor="editor-settings-tags" className={labelClass}>
+            <ChangedMark id="editor-settings-tags-field" />
+            Auto rename paired tags
+          </label>
+          <input
+            id="editor-settings-tags"
+            value={value.autoRenameTagLanguages}
+            disabled={busy}
+            spellCheck={false}
+            placeholder="Off"
+            onChange={(event) => onChange({ autoRenameTagLanguages: event.target.value })}
+            className={inputClass}
+          />
+          <p id="editor-settings-tags-hint" className="mt-1 text-[11px] text-zinc-500">
+            Use * for all languages or list language IDs such as html, xml, typescriptreact. Clear to disable.
+          </p>
+        </div>
         <Toggle id="editor-settings-smooth" label="Smooth scrolling" checked={value.smoothScrolling} disabled={busy} onChange={(smoothScrolling) => onChange({ smoothScrolling })} />
       </Section>
 

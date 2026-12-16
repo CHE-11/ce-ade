@@ -75,8 +75,8 @@ export function sendAgentPrompt(request: PromptRequest) {
   return invoke<TurnResult>("agent_prompt", { request });
 }
 
-export function cancelAgentTurn(project: string, agent: string, session: string, turnId: string | null) {
-  return invoke<void>("agent_cancel", { project, agent, session, turnId });
+export function cancelAgentTurn(project: string, agent: string, session: string, turnId: string | null, cooperativeOnly = false) {
+  return invoke<void>("agent_cancel", { project, agent, session, turnId, cooperativeOnly });
 }
 
 export function respondAgentPermission(turnId: string | null, requestId: string, allow: boolean, decision: AgentPermissionDecision) {

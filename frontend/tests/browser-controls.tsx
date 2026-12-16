@@ -136,9 +136,32 @@ export async function editor() {
   tools(1).click();
   await wait("both docks", () => layout()?.inspector && fixture.layouts.get("browser-"+keys[1])?.inspector);
   const preset = find("browser-viewport-"+label+"-preset");
+  const bar = "browser-viewport-"+label+"-";
+  if (find(bar+"mobile")) throw Error("Mobile actions in full size");
+  preset.value = "laptop";
+  preset.dispatchEvent(new Event("change",{bubbles:true}));
+  await wait("laptop layout", () => layout()?.viewport?.width === 1280);
+  if (find(bar+"mobile")) throw Error("Mobile actions on desktop");
   preset.value = "modern";
   preset.dispatchEvent(new Event("change",{bubbles:true}));
   await wait("phone layout", () => layout()?.viewport?.width === 390);
+  const checkRows = () => {
+    const row = find(bar+"mobile");
+    if (row.querySelectorAll("button").length !== 4 ||
+        row.getBoundingClientRect().top < find(bar+"sizing").getBoundingClientRect().bottom ||
+        layout()!.page.y + 1 < row.getBoundingClientRect().bottom) throw Error("Viewport rows overlap");
+  };
+  checkRows();
+  for (const key of ["installed","cutout","homeBar","keyboard"] as const) {
+    find(bar+key).click();
+    await wait(key, () => layout()?.viewport?.environment?.[key] === (key === "installed" || key === "keyboard"));
+  }
+  if (layout()?.viewport?.environment?.top !== 47 || find(bar+"installed").ariaPressed !== "true")
+    throw Error("Installed geometry changed with decorations");
+  find(bar+"rotate").click();
+  await wait("landscape", () => layout()?.viewport?.environment?.left === 47);
+  find(bar+"rotate").click();
+  await wait("portrait", () => layout()?.viewport?.width === 390);
   if (fixture.layouts.get("browser-"+keys[1])?.viewport) throw Error("Preview leaked across tabs");
   find("overlay").setAttribute("data-covers-browser", "");
   await wait("covered surfaces", () => [...fixture.layouts.values()].every(l => !l.visible));
@@ -148,6 +171,7 @@ export async function editor() {
   await wait("inactive browser", () => !layout()?.visible);
   render("right", true, 540);
   await wait("moved browser", () => layout()?.viewport?.width === 390 && layout()!.inspector!.x < 400);
+  checkRows();
   find("browser-select-"+keys[0]).click();
   await wait("picker", () => find("browser-send-"+keys[0]));
   find("browser-send-"+keys[0]).click();

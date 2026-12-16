@@ -66,7 +66,7 @@ function replacements(from: string, files: string[], specifier: string) {
   return [...matches];
 }
 
-function resolveProjectLocation(project: string, model: editor.ITextModel) {
+export function resolveProjectLocation(project: string, model: editor.ITextModel) {
   const roots = workspaceProjects(project)?.map((item) => item.path) ?? [project];
   const root = roots.find((path) => relativeTo(path, model.uri.fsPath) !== null);
   if (!root) return null;

@@ -247,7 +247,8 @@ export function applyMonacoTheme() {
       "editorCursor.foreground": accent,
       "editor.selectionBackground": alpha(accent, light ? 0.22 : 0.26),
       "editor.inactiveSelectionBackground": alpha(accent, 0.12),
-      "editor.selectionHighlightBackground": alpha(accent, 0.12),
+      // Monaco halves this opacity when drawing matches behind the text.
+      "editor.selectionHighlightBackground": alpha(accent, light ? 0.28 : 0.34),
       "editor.selectionHighlightBorder": "#00000000",
       "editor.wordHighlightBackground": alpha(faint, 0.18),
       "editor.wordHighlightStrongBackground": alpha(accent, 0.16),

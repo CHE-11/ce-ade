@@ -19,6 +19,7 @@ import type {
   LspWorkspaceEdit,
 } from "../../../../types/lsp";
 import { monaco } from "../monaco/setup";
+import { scriptDefinition } from "../monaco/script-definition";
 import { isMissingImportMarker, provideFallbackImportActions } from "../monaco/import-actions";
 import { LspRequestError, type LspClient } from "./client";
 import {
@@ -241,9 +242,17 @@ export function registerLanguageProviders(languageId: string, sample: LspClient,
     return toLocations(result);
   };
 
+  const definition = locations("textDocument/definition", (client) => client.capabilities.definitionProvider);
   disposables.push(
     monaco.languages.registerDefinitionProvider(languageId, {
-      provideDefinition: locations("textDocument/definition", (client) => client.capabilities.definitionProvider),
+      async provideDefinition(model, position, token) {
+        const client = clientFor(model);
+        if (!client?.capabilities.definitionProvider) return null;
+        const targets = await definition(model, position, token);
+        if (targets?.length || token.isCancellationRequested || model.isDisposed()) return targets;
+        if (languageId !== "typescript" && languageId !== "javascript") return null;
+        return scriptDefinition(client.project, model, position, token);
+      },
     }),
     monaco.languages.registerTypeDefinitionProvider(languageId, {
       provideTypeDefinition: locations("textDocument/typeDefinition", (client) => client.capabilities.typeDefinitionProvider),

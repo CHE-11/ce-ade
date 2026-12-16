@@ -10,6 +10,7 @@ import { registerAgentHoverAction } from "./agent-hover-action";
 import { registerGrammars } from "./grammars";
 import { BUNDLED_EDITOR_FONT } from "./options";
 import { applyMonacoTheme } from "./theme";
+import { registerTagRenaming } from "./tag-renaming";
 
 let ready = false;
 
@@ -55,8 +56,13 @@ export function setupMonaco() {
   };
   monaco.typescript.typescriptDefaults.setCompilerOptions(compiler);
   monaco.typescript.javascriptDefaults.setCompilerOptions(compiler);
+  // The workbench definition provider also resolves imports outside the worker's loaded models.
+  for (const defaults of [monaco.typescript.typescriptDefaults, monaco.typescript.javascriptDefaults]) {
+    defaults.setModeConfiguration({ ...defaults.modeConfiguration, definitions: false });
+  }
   monaco.json.jsonDefaults.setDiagnosticsOptions({ validate: true, allowComments: true, trailingCommas: "ignore" });
   registerGrammars();
+  registerTagRenaming();
   monaco.languages.onLanguage("typescript", loadEmbeddedLanguages);
   monaco.languages.onLanguage("javascript", loadEmbeddedLanguages);
   applyMonacoTheme();

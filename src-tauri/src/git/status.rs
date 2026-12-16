@@ -82,11 +82,9 @@ fn read_status(path: &Path) -> Result<RepoStatus, String> {
     }
 
     // One process carries branch, upstream, ahead/behind, and the change counts.
-    // `--no-optional-locks` is a git option, so it has to precede the subcommand.
     let porcelain = git(
         path,
         &[
-            "--no-optional-locks",
             "status",
             "--porcelain=v2",
             "--branch",

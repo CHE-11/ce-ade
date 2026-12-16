@@ -1,6 +1,13 @@
 @import "tailwindcss";
 @import "./themes.css";
 
+.monaco-editor .endpointer-link {
+  color: var(--color-sky-400) !important;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
 .monaco-editor .embedded-css-property { color: var(--app-syntax-property) !important; }
 .monaco-editor .embedded-css-variable { color: var(--app-syntax-variable) !important; }
 .monaco-editor .embedded-css-type { color: var(--app-syntax-type) !important; }

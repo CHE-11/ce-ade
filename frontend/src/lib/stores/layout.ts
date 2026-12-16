@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { flushWorkspaceState, readState, writeState } from "../workspace-state";
 
-export type ToolId = "projects" | "explorer" | "search" | "scm" | "tasks" | "skills" | "plugins" | "history" | "chatstats" | "commands" | "acpx" | "aichat" | "usage";
+export type ToolId = "projects" | "explorer" | "search" | "scm" | "tasks" | "skills" | "plugins" | "history" | "chatstats" | "commands" | "acpx" | "aichat" | "usage" | "endpointer";
 export type SideId = "left" | "right";
 /** Where an activity-rail icon sits on its side. */
 export type RailBand = "top" | "bottom";
@@ -36,9 +36,9 @@ export type LayoutState = {
 const KEY = "layout";
 /** Activity-rail captions. Stored beside the shared layout. */
 const RAIL_LABELS_KEY = "railLabels";
-const TOOLS: ToolId[] = ["projects", "explorer", "search", "scm", "tasks", "skills", "plugins", "aichat", "history", "chatstats", "commands", "acpx", "usage"];
-const LEFT_DEFAULT: ToolId[] = ["projects", "explorer", "search", "scm", "tasks"];
+const LEFT_DEFAULT: ToolId[] = ["projects", "explorer", "search", "scm", "tasks", "endpointer"];
 const RIGHT_DEFAULT: ToolId[] = ["aichat", "skills", "plugins", "history", "chatstats", "commands", "acpx", "usage"];
+const TOOLS = [...LEFT_DEFAULT, ...RIGHT_DEFAULT];
 const BOTTOM_TABS: BottomTab[] = ["terminal", "errors", "agent", "activity"];
 
 export const TOOL_LABELS: Record<ToolId, string> = {
@@ -55,6 +55,7 @@ export const TOOL_LABELS: Record<ToolId, string> = {
   commands: "Commands",
   acpx: "ACPX Test",
   usage: "Usage",
+  endpointer: "Endpointer",
 };
 
 export const LAYOUT_LIMITS = {

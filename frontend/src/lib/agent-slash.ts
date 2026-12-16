@@ -1,4 +1,5 @@
 import { WORK_MODES } from "./agent-work-modes";
+import { fencedCodeRanges } from "./markdown-fences";
 import type { Skill } from "./stores/skills";
 
 export type SlashModeId = "plan" | "ask";
@@ -59,7 +60,10 @@ export function slashEffects(text: string, skills: Skill[]): { mode: SlashModeId
   let mode: SlashModeId | null = null;
   const picked: Skill[] = [];
   const seen = new Set<string>();
+  const code = fencedCodeRanges(text);
   for (const match of text.matchAll(/(?:^|\s)(\/|@skills?:)([a-z0-9-]+)/gi)) {
+    const start = match.index + match[0].length - match[1].length - match[2].length;
+    if (code.some((range) => start >= range.start && start < range.end)) continue;
     const command = byId.get(match[2].toLowerCase());
     if (!command) continue;
     if (match[1] !== "/" && command.kind !== "skill") continue;

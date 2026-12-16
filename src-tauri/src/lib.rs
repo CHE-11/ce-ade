@@ -1916,8 +1916,11 @@ async fn agent_cancel(
     agent: String,
     session: String,
     turn_id: Option<String>,
+    cooperative_only: Option<bool>,
 ) -> Result<(), String> {
-    blocking(move || agents::cancel(&app, &project, &agent, &session, turn_id.as_deref())).await
+    blocking(move || {
+        agents::cancel(&app, &project, &agent, &session, turn_id.as_deref(), cooperative_only.unwrap_or_default())
+    }).await
 }
 
 #[tauri::command]

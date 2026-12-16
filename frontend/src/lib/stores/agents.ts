@@ -195,7 +195,7 @@ type AgentStore = {
   usePlan: (key: string, id: string, build: boolean) => void;
   editPlan: (key: string, markdown: string | null) => void;
   setWorkMode: (mode: WorkModeId, target?: { agent: string; session: string }) => void;
-  cancel: (target?: { agent: string; session: string }) => Promise<void>;
+  cancel: (target?: { agent: string; session: string }, cooperativeOnly?: boolean) => Promise<void>;
   /** Stops a chat's turn in any project, not only the open one. */
   stopChat: (project: string, agent: string, name: string) => Promise<void>;
   removeQueued: (turnId: string, target?: { agent: string; session: string }) => void;
@@ -527,6 +527,7 @@ export const useAgents = create<AgentStore>((set, get) => {
     return state.project && sameProject(state.project, project) ? state.states : backgroundRunning.get(projectKey(project));
   };
   const turnOwners = new Map<string, CommandOwner>();
+  const pendingQueueCancels = new Set<string>();
   const restoredHistory = new Set<string>();
   let projectGeneration = 0;
   const patchSession = (key: string, patch: (state: SessionState) => Partial<SessionState>) => {
@@ -710,6 +711,7 @@ export const useAgents = create<AgentStore>((set, get) => {
     if (!state || state.running || state.queue.length === 0 || !project) return;
     const agentName = state.agent;
     const sessionName = state.name;
+    if (pendingQueueCancels.has(activityKey(project, agentName, sessionName))) return;
     const [next, ...rest] = state.queue;
     const settings = useSettings.getState().agents;
     const startedAt = Date.now();
@@ -1463,18 +1465,35 @@ export const useAgents = create<AgentStore>((set, get) => {
       if (patch.context || patch.media) patchAttachments(key, patch);
       runNext(key);
     },
-    cancel: async (target) => {
+    cancel: async (target, cooperativeOnly = false) => {
       const project = get().project;
       const agent = target?.agent ?? get().active.agent;
       const name = target?.session ?? get().active.name;
       const key = sessionKey(agent, name);
       const running = get().states[key]?.running;
       if (!project || !running) return;
+      const pendingKey = activityKey(project, agent, name);
+      if (cooperativeOnly) {
+        if (pendingQueueCancels.has(pendingKey)) return;
+        pendingQueueCancels.add(pendingKey);
+      }
       patchSession(key, (state) => ({ running: state.running ? { ...state.running, cancelling: true } : null }));
       try {
-        await cancelAgentTurn(project, agent, name, running.turnId);
+        await cancelAgentTurn(project, agent, name, running.turnId, cooperativeOnly);
       } catch (caught) {
-        patchSession(key, () => ({ error: messageOf(caught) }));
+        patchOwnedSession(project, key, (state) => {
+          if (state.running?.turnId !== running.turnId) return {};
+          return {
+            error: messageOf(caught),
+            ...(cooperativeOnly ? { running: { ...state.running, cancelling: false } } : {}),
+          };
+        });
+      } finally {
+        if (cooperativeOnly) {
+          pendingQueueCancels.delete(pendingKey);
+          const current = get().project;
+          if (current && sameProject(current, project)) runNext(key);
+        }
       }
     },
     stopChat: async (project, agent, name) => {
@@ -1532,7 +1551,7 @@ export const useAgents = create<AgentStore>((set, get) => {
         patchSession(key, () => ({ queue: next }));
       }
       if (get().states[key]?.running) {
-        if (!get().states[key]?.running?.cancelling) void get().cancel({ agent, session: name });
+        if (!get().states[key]?.running?.cancelling) void get().cancel({ agent, session: name }, true);
         return;
       }
       runNext(key);
