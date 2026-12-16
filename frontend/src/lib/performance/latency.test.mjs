@@ -622,7 +622,7 @@ test("profile reset rejects old callbacks and reports truncated traces", async (
 });
 
 test("task panel offers distinct restart, cancel and stop actions for parents and dependencies", async () => {
-  const source = await readFile(new URL("../../components/Tasks/TasksPanel.tsx", import.meta.url), "utf8");
+  const source = await readFile(new URL("../../components/SidePanels/TasksPanel/TasksPanel.tsx", import.meta.url), "utf8");
   const { outputText } = ts.transpileModule(source + "\nexport { TaskControls, runFailure };", {
     fileName: "TasksPanel.tsx",
     compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
@@ -651,7 +651,7 @@ test("task panel offers distinct restart, cancel and stop actions for parents an
 });
 
 test("taskbar keeps partial failures visible and separates restart from stop", async () => {
-  const source = await readFile(new URL("../../components/Tasks/TaskStatusItems.tsx", import.meta.url), "utf8");
+  const source = await readFile(new URL("../../components/StatusBar/TaskStatusItems.tsx", import.meta.url), "utf8");
   const { outputText } = ts.transpileModule(source, {
     fileName: "TaskStatusItems.tsx",
     compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
@@ -753,6 +753,59 @@ test("task restart preserves split panes and resets only the replaced session", 
   assert.notEqual(replace("backend", 25), a.key);
   assert.equal(useTerminals.getState().terminals[0], frontend);
   assert.equal(useTerminals.getState().terminals[1].group, frontend.group);
+});
+
+test("agent tasks reveal output without claiming keyboard focus or hiding an in-use terminal", async () => {
+  let seq = 0, workingInPanel = false;
+  const events = {};
+  const zustand = { create: (await import("zustand/vanilla")).createStore };
+  const paths = { projectKey: p => p, newId: () => String(++seq), fileName: p => p };
+  const { useTerminals } = await load("stores/terminals", {}, { zustand, "../paths": paths });
+  const layout = { bottomOpen: false, update(patch) { Object.assign(this, patch); } };
+  const document = { getElementById: () => ({ contains: () => workingInPanel }) };
+  const { useTasks, startTaskPump } = await load("stores/tasks", { document }, {
+    zustand, "../paths": paths,
+    "../runtime/task-config": { coalesceRefresh: () => (_, run) => run() },
+    "./terminals": { useTerminals },
+    "./layout": { useLayout: { getState: () => layout } },
+    "@tauri-apps/api/event": { listen: async (name, fn) => {
+      events[name] = fn;
+      return () => { delete events[name]; };
+    } },
+  });
+  const stop = startTaskPump();
+  const state = useTerminals.getState;
+  const launch = (name, runId, origin, focus = true) => events["task-terminal-request"]({
+    payload: { project: "repo", task: { name, presentation: { focus } }, runId, origin },
+  });
+  const shell = state().add("repo");
+  launch("check", 1, "agent");
+  const check = state().active.repo;
+  assert.notEqual(check, shell);
+  assert.equal(layout.bottomOpen, true);
+  assert.equal(state().focusNonce, 0);
+
+  useTasks.getState().show("repo", "check");
+  assert.ok(state().focusNonce > 0);
+  launch("check", 2, "agent", false);
+  assert.equal(state().active.repo, check);
+  assert.equal(state().focusNonce, 0);
+
+  state().activate("repo", shell);
+  const before = state().focusNonce;
+  workingInPanel = true;
+  launch("build", 3, "agent");
+  assert.equal(state().terminals.length, 3);
+  assert.equal(state().active.repo, shell);
+  assert.equal(state().focusNonce, before);
+
+  workingInPanel = false;
+  events["task-reveal"]({ payload: ["repo", "check", "agent"] });
+  assert.equal(state().active.repo, check);
+  assert.equal(state().focusNonce, 0);
+  launch("manual", 4, "user");
+  assert.ok(state().focusNonce > 0);
+  stop();
 });
 
 test("task pump rejects stale terminal requests and exits without a mounted renderer", async () => {

@@ -2,7 +2,7 @@ import { create } from "zustand";
 import type { SkillEntry, SkillRoots, SkillScope } from "../../../../types/workbench";
 import { projectKey } from "../paths";
 import { messageOf } from "../tree";
-import { createFolder, listSkills, readSkillBody, statPath, writeTextFile } from "../workbench-client";
+import { listSkills, readSkillBody, writeTextFile } from "../workbench-client";
 import { readState, writeState } from "../workspace-state";
 
 export type { SkillScope };
@@ -29,8 +29,6 @@ type SkillsStore = {
   skills: Skill[];
   error: string | null;
   disabled: Record<string, true>;
-  /** Bumps after every listing so the explorer reloads open folders. */
-  revision: number;
   /** Loads skills for a project. A repeat call for the same project does nothing. */
   setProject: (project: string | null) => void;
   refresh: () => Promise<void>;
@@ -89,10 +87,10 @@ function yamlValue(value: string) {
   return /^[A-Za-z0-9][\w .,()/'-]*$/.test(flat) && !/:\s/.test(flat) ? flat : JSON.stringify(flat);
 }
 
-/** SKILL.md text with `name` and `description` front matter. */
+/** SKILL.md text for a skill created in ce-ade. */
 export function skillMarkdown(name: string, description: string, body: string) {
   const text = body.trim();
-  return `---\nname: ${yamlValue(name)}\ndescription: ${yamlValue(description)}\n---\n\n${text ? `${text}\n` : ""}`;
+  return `---\nname: ${yamlValue(name)}\ndescription: ${yamlValue(description)}\nmetadata:\n  ce-ade-origin: user\n---\n\n${text ? `${text}\n` : ""}`;
 }
 
 export function newSkillMarkdown(name: string) {
@@ -182,7 +180,6 @@ export const useSkills = create<SkillsStore>((set, get) => ({
   skills: [],
   error: null,
   disabled: {},
-  revision: 0,
   setProject: (project) => {
     const next = project ?? null;
     if (get().ready && sameProjectScope(get().project, next)) return;
@@ -211,7 +208,6 @@ export const useSkills = create<SkillsStore>((set, get) => ({
         roots: listing.roots,
         skills: withState(listing.skills, project, state.disabled),
         error: null,
-        revision: state.revision + 1,
       }));
     } catch (caught) {
       if (token === loadToken) set({ loading: false, error: messageOf(caught) });
@@ -244,16 +240,6 @@ export async function createSkill(scope: SkillScope, name: string) {
   await writeTextFile({ project: target.base, path: target.path, text: newSkillMarkdown(name.trim() || folder), encoding: "utf-8", eol: "lf", expectedMtimeMs: null });
   await useSkills.getState().refresh();
   return folder;
-}
-
-/** Creates an empty folder inside a skill, such as `references`. */
-export async function createSkillFolder(scope: SkillScope, relative: string) {
-  const { roots, project } = useSkills.getState();
-  if (!roots) throw new Error("Skills are still loading.");
-  const target = skillFileTarget(roots, project, scope, relative);
-  const stat = await statPath(target.base, target.path);
-  if (stat.exists) throw new Error(`${relative} already exists.`);
-  await createFolder(target.base, target.path);
 }
 
 /** Skills the agent can be told about with each message. */

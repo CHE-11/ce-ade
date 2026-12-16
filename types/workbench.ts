@@ -208,6 +208,15 @@ export interface ProjectMcp {
   enabled: boolean;
 }
 
+export type TaskOrigin = "user" | "agent";
+
+export interface TaskTerminalRequest {
+  project: string;
+  task: ProjectTask;
+  runId: number;
+  origin: TaskOrigin;
+}
+
 export type TaskPhase = "idle" | "starting" | "running" | "ready" | "stopping" | "restarting" | "completed" | "failed" | "stopped" | "partial";
 
 export interface TaskRun {
@@ -241,6 +250,9 @@ export interface SkillEntry {
   path: string;
   name: string;
   description: string;
+  creator: string | null;
+  importSource: string | null;
+  userCreated: boolean;
   hasSkillFile: boolean;
   error: string | null;
   urls?: string[];

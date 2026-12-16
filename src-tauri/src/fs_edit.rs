@@ -224,7 +224,7 @@ pub(crate) fn encode(text: &str, encoding: &str, eol: &str) -> Vec<u8> {
     encode_verbatim(&normalized, encoding)
 }
 
-fn encode_verbatim(normalized: &str, encoding: &str) -> Vec<u8> {
+pub(crate) fn encode_verbatim(normalized: &str, encoding: &str) -> Vec<u8> {
     match encoding {
         "utf-8-bom" => {
             let mut bytes = vec![0xEF, 0xBB, 0xBF];

@@ -112,8 +112,13 @@ export function TerminalPanel({ project, visible, onError }: Props) {
   }, []);
   const paneWidth = Math.max(0, viewsWidth - (panes.length - 1));
 
+  const visibleProject = useRef<string | null>(null);
   useEffect(() => {
-    if (visible && project && mine.length === 0) useTerminals.getState().add(project);
+    // Replacing the last auto-closed task with an empty shell isn't a focus request.
+    if (visible && project && mine.length === 0) {
+      useTerminals.getState().add(project, undefined, { background: visibleProject.current === project });
+    }
+    visibleProject.current = visible ? project : null;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, project, mine.length]);
 

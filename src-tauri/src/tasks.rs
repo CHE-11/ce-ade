@@ -289,9 +289,17 @@ pub fn is_active(project: &str, name: &str) -> bool {
     run_state(project, name).is_some_and(|(running, _, _)| running)
 }
 
+#[derive(Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum TaskOrigin {
+    User,
+    Agent,
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct TaskTerminalRequest {
+    origin: TaskOrigin,
     project: String,
     task: ProjectTask,
     run_id: u64,
@@ -476,7 +484,7 @@ pub fn run(app: AppHandle, project: &str, name: &str) -> Result<(), String> {
         return Err(format!("Folder does not exist: {project}"));
     }
     let tasks = project_ade::all_tasks(project)?;
-    start(&app, project, name, &tasks, false, None, None, None).map(|_| ())
+    start(&app, project, name, &tasks, TaskOrigin::Agent, false, None, None, None).map(|_| ())
 }
 
 pub fn append_temporary(project: &str, tasks: &mut Vec<ProjectTask>) {
@@ -506,7 +514,7 @@ pub fn run_parallel(app: &AppHandle, project: &str, source: &str, reveal: bool) 
     copy.name = name.clone();
     copy.presentation.focus = reveal;
     tasks.push(copy);
-    if !start(app, project, &name, &tasks, true, Some(source), None, None)? {
+    if !start(app, project, &name, &tasks, TaskOrigin::Agent, true, Some(source), None, None)? {
         return Err("Another task took the terminal name. Try again.".into());
     }
     Ok(name)
@@ -529,7 +537,7 @@ pub fn run_discovered(
         return Err("Task name and command are required.".into());
     }
     if is_active(project, name) {
-        let _ = app.emit("task-reveal", (project, name));
+        let _ = app.emit("task-reveal", (project, name, TaskOrigin::User));
         return Ok(());
     }
     let mut tasks = project_ade::all_tasks(project).unwrap_or_default();
@@ -550,7 +558,7 @@ pub fn run_discovered(
         detail: "Discovered workspace task".into(),
         ..Default::default()
     });
-    start(app, project, name, &tasks, true, None, None, None)?;
+    start(app, project, name, &tasks, TaskOrigin::User, true, None, None, None)?;
     Ok(())
 }
 
@@ -563,14 +571,14 @@ pub fn run_ui(app: &AppHandle, project: &str, name: &str, expected: Option<u64>)
     let restart = expected.or_else(|| current.map(|r| r.run_id));
     let reveal = project_ade::all_tasks(project)?.iter().find(|t| t.name == name)
         .is_none_or(|t| t.presentation.focus || t.presentation.reveal == "always");
-    run_agent_with_approval(app, project, name, None, reveal, restart, false)
+    run_agent_with_approval(app, project, name, None, reveal, restart, TaskOrigin::User)
 }
 
 pub fn run_agent(app: &AppHandle, project: &str, name: &str, command: Option<&str>, reveal: bool, restart: Option<u64>) -> Result<(), String> {
-    run_agent_with_approval(app, project, name, command, reveal, restart, true)
+    run_agent_with_approval(app, project, name, command, reveal, restart, TaskOrigin::Agent)
 }
 
-fn run_agent_with_approval(app: &AppHandle, project: &str, name: &str, command: Option<&str>, reveal: bool, restart: Option<u64>, require_approval: bool) -> Result<(), String> {
+fn run_agent_with_approval(app: &AppHandle, project: &str, name: &str, command: Option<&str>, reveal: bool, restart: Option<u64>, origin: TaskOrigin) -> Result<(), String> {
     let mut tasks = project_ade::all_tasks(project)?;
     let temporary = !tasks.iter().any(|task| task.name.eq_ignore_ascii_case(name));
     let source = if temporary && command.is_none() {
@@ -603,12 +611,12 @@ fn run_agent_with_approval(app: &AppHandle, project: &str, name: &str, command: 
         .ok_or_else(|| format!("No task named {name}"))?;
     if restart.is_none() && is_active(project, name) {
         if reveal {
-            let _ = app.emit("task-reveal", (project, name));
+            let _ = app.emit("task-reveal", (project, name, origin));
         }
         return Ok(());
     }
     let custom = temporary && source.is_none();
-    if custom && require_approval {
+    if custom && origin == TaskOrigin::Agent {
         request_task_approval(app, project, task)?;
     }
     task.presentation.focus |= custom || reveal;
@@ -632,7 +640,7 @@ fn run_agent_with_approval(app: &AppHandle, project: &str, name: &str, command: 
             }
         }
     }
-    let started = start(app, project, name, &tasks, temporary, source.as_deref(), None, restart)
+    let started = start(app, project, name, &tasks, origin, temporary, source.as_deref(), None, restart)
         .inspect_err(|_| {
             if let Some(old) = lock().get_mut(&run_key(project, name))
                 .filter(|l| Some(l.generation) == restart && l.restarting) {
@@ -641,7 +649,7 @@ fn run_agent_with_approval(app: &AppHandle, project: &str, name: &str, command: 
             }
         })?;
     if !started && reveal {
-        let _ = app.emit("task-reveal", (project, name));
+        let _ = app.emit("task-reveal", (project, name, origin));
     }
     Ok(())
 }
@@ -652,6 +660,7 @@ fn start(
     project: &str,
     name: &str,
     tasks: &[ProjectTask],
+    origin: TaskOrigin,
     temporary: bool,
     source: Option<&str>,
     parent: Option<(&str, u64)>,
@@ -756,7 +765,7 @@ fn start(
     if let Some(log) = lock().get(&key) { publish(log); }
 
     if !compound {
-        spawn_process(app, project, &task, &key, generation)?;
+        spawn_process(app, project, &task, &key, generation, origin)?;
         return Ok(true);
     }
     let app_thread = app.clone();
@@ -774,6 +783,7 @@ fn start(
                 &tasks_thread,
                 &key_thread,
                 generation,
+                origin,
             )
         });
     if let Err(error) = spawned {
@@ -802,6 +812,7 @@ fn coordinate(
     tasks: &[ProjectTask],
     key: &str,
     generation: u64,
+    origin: TaskOrigin,
 ) {
     let sequence = task.depends_order == "sequence";
     let mut next = 0;
@@ -819,7 +830,7 @@ fn coordinate(
             let name = &task.depends_on[next];
             next += 1;
             push_line(key, generation, format!("> {name}"));
-            if let Err(reason) = start(app, project, name, tasks, false, None, Some((key, generation)), None) {
+            if let Err(reason) = start(app, project, name, tasks, origin, false, None, Some((key, generation)), None) {
                 // A registered run reports its own failure and can be restarted independently.
                 if !lock().get(key).is_some_and(|p| p.children.iter().any(|c| c.key == run_key(project, name))) {
                     launch_error = Some(format!("Could not start {name}: {reason}"));
@@ -831,7 +842,7 @@ fn coordinate(
         let ready = satisfied && error.is_none() && next == task.depends_on.len();
         if ready && !task.command.is_empty() && !own_started {
             own_started = true;
-            let _ = spawn_process(app, project, task, key, generation);
+            let _ = spawn_process(app, project, task, key, generation, origin);
         }
         {
             let mut logs = lock();
@@ -913,6 +924,7 @@ fn spawn_process(
     task: &ProjectTask,
     key: &str,
     generation: u64,
+    origin: TaskOrigin,
 ) -> Result<(), String> {
     if is_stopped(key, generation) { return Err("Stopped.".into()); }
     let cwd = Path::new(&task.cwd);
@@ -931,6 +943,7 @@ fn spawn_process(
         return Err(message);
     }
     if let Err(error) = app.emit("task-terminal-request", TaskTerminalRequest {
+        origin,
         project: project.to_string(),
         task: task.clone(),
         run_id: generation,
@@ -955,6 +968,7 @@ fn spawn_process(
             drop(state);
             if attempt % 10 == 9 {
                 let _ = app_wait.emit("task-terminal-request", TaskTerminalRequest {
+                    origin,
                     project: project_wait.clone(),
                     task: task_wait.clone(),
                     run_id: generation,

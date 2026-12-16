@@ -79,7 +79,7 @@ type TerminalStore = {
   reorder: (key: string, targetKey: string, after: boolean) => void;
   resizePanes: (group: string, sizes: number[]) => void;
   remove: (key: string) => void;
-  activate: (project: string, key: string) => void;
+  activate: (project: string, key: string, focus?: boolean) => void;
   opened: (key: string, id: number, shell: string) => void;
   exited: (key: string, code?: number | null) => void;
   ready: (key: string) => void;
@@ -181,11 +181,13 @@ export const useTerminals = create<TerminalStore>((set, get) => ({
     if (previous) terminals[terminals.indexOf(previous)] = terminal;
     else if (lastInGroup >= 0) terminals.splice(lastInGroup + 1, 0, terminal);
     else terminals.push(terminal);
-    const background = options?.background && get().active[owner];
+    const keepActive = options?.background && get().active[owner] && get().active[owner] !== key;
+    // A replacement session mounts a fresh view. Don't replay the old tab's focus request.
+    const focusNonce = options?.background ? 0 : get().focusNonce + 1;
     set({
       terminals,
-      active: background ? get().active : { ...get().active, [owner]: key },
-      focusNonce: options?.background ? (background ? get().focusNonce : 0) : get().focusNonce + 1,
+      active: keepActive ? get().active : { ...get().active, [owner]: key },
+      focusNonce: keepActive ? get().focusNonce : focusNonce,
       paneSizes: previous ? get().paneSizes : withoutSizes(get().paneSizes, group),
     });
     return key;
@@ -274,7 +276,10 @@ export const useTerminals = create<TerminalStore>((set, get) => ({
     }
     set({ terminals, active, paneSizes: withoutSizes(get().paneSizes, terminal.group) });
   },
-  activate: (project, key) => set({ active: { ...get().active, [projectKey(project)]: key }, focusNonce: get().focusNonce + 1 }),
+  activate: (project, key, focus = true) => set({
+    active: { ...get().active, [projectKey(project)]: key },
+    focusNonce: focus ? get().focusNonce + 1 : 0,
+  }),
   opened: (key, id, shell) =>
     set({
       terminals: get().terminals.map((item) => (item.key === key ? { ...item, id, shell, exited: false, exitCode: null } : item)),

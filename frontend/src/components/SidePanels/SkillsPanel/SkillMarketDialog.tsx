@@ -91,13 +91,11 @@ export function SkillMarketDialog({
   skills,
   sid,
   onClose,
-  onInstalled,
 }: {
   project: string | null;
   skills: { scope: SkillScope; folder: string }[];
   sid: (id: string) => string;
   onClose: () => void;
-  onInstalled: (scope: SkillScope, folders: string[]) => void;
 }) {
   const online = useOnline();
   const [scope, setScope] = useState<SkillScope>("always");
@@ -245,7 +243,6 @@ export function SkillMarketDialog({
     setBanner(parts.length ? { tone: installed && report.errors.length === 0 && report.conflicts.length === 0 ? "ok" : "warn", text: parts.join(" ") } : null);
     if (installed) {
       void useSkills.getState().refresh();
-      onInstalled(scope, report.installed.map((item) => item.folder));
     }
   };
 

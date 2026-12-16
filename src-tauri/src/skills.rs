@@ -8,6 +8,8 @@ use crate::files::display_path;
 /// The folder under the settings folder and under `.ce-ade` that holds one folder per skill.
 pub const SKILLS_FOLDER: &str = "skills";
 pub const SKILL_FILE: &str = "SKILL.md";
+const IMPORT_SOURCE_KEY: &str = "ce-ade-source";
+const IMPORT_SOURCE_FILE: &str = ".ce-ade-source";
 pub(crate) const MAX_SKILL_FILE_BYTES: u64 = 256 * 1024;
 pub(crate) const MAX_INSTALL_FILES: usize = 200;
 pub(crate) const MAX_INSTALL_FILE_BYTES: u64 = 2 * 1024 * 1024;
@@ -42,6 +44,9 @@ pub struct SkillEntry {
     /// `name` from the front matter, or the folder name.
     pub name: String,
     pub description: String,
+    pub creator: Option<String>,
+    pub import_source: Option<String>,
+    pub user_created: bool,
     pub has_skill_file: bool,
     /// Why SKILL.md could not be read or parsed. The skill is still listed.
     pub error: Option<String>,
@@ -71,6 +76,12 @@ struct FrontMatter {
     name: Option<serde_yaml::Value>,
     #[serde(default)]
     description: Option<serde_yaml::Value>,
+    creator: Option<serde_yaml::Value>,
+    author: Option<serde_yaml::Value>,
+    #[serde(rename = "ce-ade-source")]
+    import_source: Option<serde_yaml::Value>,
+    github: Option<serde_yaml::Value>,
+    metadata: Option<serde_yaml::Value>,
 }
 
 pub fn always_root(settings_folder: &Path) -> PathBuf {
@@ -159,6 +170,9 @@ pub fn split_front_matter(text: &str) -> (Option<&str>, &str) {
 pub(crate) struct Parsed {
     pub(crate) name: String,
     pub(crate) description: String,
+    creator: Option<String>,
+    import_source: Option<String>,
+    user_created: bool,
     pub(crate) body: String,
 }
 
@@ -171,9 +185,33 @@ pub(crate) fn parse_skill_file(text: &str) -> Result<Parsed, String> {
             })?,
         _ => FrontMatter::default(),
     };
+    let metadata_field = |key: &str| {
+        matter
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get(key))
+            .cloned()
+    };
+    let import_source = [matter.import_source, matter.github, metadata_field("github")]
+        .into_iter()
+        .map(field)
+        .find(|value| !value.is_empty());
+    let user_created = field(metadata_field("ce-ade-origin")) == "user";
+    let creator = [
+        matter.creator,
+        matter.author,
+        metadata_field("creator"),
+        metadata_field("author"),
+    ]
+    .into_iter()
+    .map(field)
+    .find(|value| !value.is_empty());
     Ok(Parsed {
         name: field(matter.name),
         description: field(matter.description),
+        creator,
+        import_source,
+        user_created,
         body: body.trim().to_string(),
     })
 }
@@ -196,6 +234,17 @@ pub(crate) fn read_skill_file(folder: &Path) -> Result<Option<String>, String> {
     Ok(Some(text))
 }
 
+fn read_import_source(folder: &Path) -> Option<String> {
+    let path = folder.join(IMPORT_SOURCE_FILE);
+    let metadata = fs::symlink_metadata(&path).ok()?;
+    if !metadata.is_file() || metadata.len() > (MAX_FIELD_CHARS * 4) as u64 {
+        return None;
+    }
+    fs::read_to_string(path)
+        .ok()
+        .filter(|source| !source.is_empty())
+}
+
 fn list_root(root: &Path, scope: SkillScope, skills: &mut Vec<SkillEntry>) {
     let Ok(read) = fs::read_dir(root) else {
         return;
@@ -214,6 +263,9 @@ fn list_root(root: &Path, scope: SkillScope, skills: &mut Vec<SkillEntry>) {
             path: display_path(&path).display().to_string(),
             name: folder.clone(),
             description: String::new(),
+            creator: None,
+            import_source: read_import_source(&path),
+            user_created: false,
             has_skill_file: false,
             error: None,
         };
@@ -226,6 +278,9 @@ fn list_root(root: &Path, scope: SkillScope, skills: &mut Vec<SkillEntry>) {
                             entry.name = parsed.name;
                         }
                         entry.description = parsed.description;
+                        entry.creator = parsed.creator;
+                        entry.import_source = entry.import_source.or(parsed.import_source);
+                        entry.user_created = parsed.user_created && entry.import_source.is_none();
                     }
                     Err(error) => entry.error = Some(error),
                 }
@@ -382,6 +437,7 @@ pub(crate) fn install_skill(
     scope: SkillScope,
     folder: &str,
     files: &[NewSkillFile],
+    source: &str,
     replace: bool,
 ) -> Result<InstallOne, String> {
     let folder = check_folder(folder)?.to_string();
@@ -453,7 +509,7 @@ pub(crate) fn install_skill(
             )
         })?;
     }
-    if let Err(error) = write_staging(&staging, files) {
+    if let Err(error) = write_staging(&staging, files, source) {
         let _ = fs::remove_dir_all(&staging);
         return Err(error);
     }
@@ -482,7 +538,26 @@ pub(crate) fn install_skill(
     })
 }
 
-fn write_staging(staging: &Path, files: &[NewSkillFile]) -> Result<(), String> {
+/// Add the source to the installed copy. Preserve comments and formatting for ordinary
+/// block mappings, and merge existing source keys or flow mappings through the YAML parser.
+fn with_import_source(bytes: &[u8], source: &str) -> Option<Vec<u8>> {
+    let (text, encoding) = crate::fs_edit::decode(bytes)?;
+    let (front, body) = split_front_matter(&text);
+    let newline = if crate::fs_edit::detect_eol(&text) == "crlf" { "\r\n" } else { "\n" };
+    let front = front.unwrap_or_default();
+    let quoted = serde_json::to_string(source).ok()?;
+    let mut header = format!("{IMPORT_SOURCE_KEY}: {quoted}{newline}{front}");
+    if serde_yaml::from_str::<serde_yaml::Mapping>(&header).is_err() {
+        let mut fields = serde_yaml::from_str::<serde_yaml::Mapping>(front).ok()?;
+        fields.insert(IMPORT_SOURCE_KEY.into(), source.into());
+        header = serde_yaml::to_string(&fields).ok()?.replace('\n', newline);
+    }
+    let updated = format!("---{newline}{header}---{newline}{body}");
+    let encoded = crate::fs_edit::encode_verbatim(&updated, encoding);
+    (encoded.len() as u64 <= MAX_SKILL_FILE_BYTES).then_some(encoded)
+}
+
+fn write_staging(staging: &Path, files: &[NewSkillFile], source: &str) -> Result<(), String> {
     fs::create_dir_all(staging).map_err(|error| {
         format!(
             "Could not create {}: {error}",
@@ -491,6 +566,14 @@ fn write_staging(staging: &Path, files: &[NewSkillFile]) -> Result<(), String> {
     })?;
     for file in files {
         let relative = skill_relative(&file.path)?;
+        if file
+            .path
+            .split(['/', '\\'])
+            .next()
+            .is_some_and(|part| part.eq_ignore_ascii_case(IMPORT_SOURCE_FILE))
+        {
+            continue;
+        }
         let target = staging.join(&relative);
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).map_err(|error| {
@@ -500,7 +583,19 @@ fn write_staging(staging: &Path, files: &[NewSkillFile]) -> Result<(), String> {
                 )
             })?;
         }
-        fs::write(&target, &file.bytes).map_err(|error| {
+        let mut content = file.bytes.as_slice();
+        let updated;
+        if file.path == SKILL_FILE {
+            updated = with_import_source(content, source);
+            if let Some(bytes) = &updated {
+                content = bytes;
+            } else {
+                // Keep malformed or size-limited skills importable in their original form.
+                fs::write(staging.join(IMPORT_SOURCE_FILE), source)
+                    .map_err(|error| format!("Could not record the skill's import source: {error}"))?;
+            }
+        }
+        fs::write(&target, content).map_err(|error| {
             format!(
                 "Could not write {}: {error}",
                 display_path(&target).display()
@@ -529,6 +624,28 @@ mod tests {
     }
 
     #[test]
+    fn import_source_round_trips_without_changing_the_body() {
+        let source = r"C:\Work\Skills #1\example";
+        for original in [
+            "Instructions",
+            "---\r\nauthor: Ada # keep\r\n---\r\nInstructions",
+            "---\n{author: Ada, ce-ade-source: old}\n---\nInstructions",
+        ] {
+            let bytes = super::with_import_source(original.as_bytes(), source).unwrap();
+            let text = String::from_utf8(bytes).unwrap();
+            let parsed = super::parse_skill_file(&text).unwrap();
+            assert_eq!(parsed.import_source.as_deref(), Some(source));
+            assert_eq!(parsed.body, "Instructions");
+            if original.contains("Ada") {
+                assert_eq!(parsed.creator.as_deref(), Some("Ada"));
+            }
+            if original.contains("# keep") {
+                assert!(text.contains("author: Ada # keep\r\n"));
+            }
+        }
+    }
+
+    #[test]
     fn front_matter_is_split_from_the_body() {
         let (front, body) = split_front_matter("---\nname: a\n---\nHello\n");
         assert_eq!(front, Some("name: a\n"));
@@ -548,7 +665,7 @@ mod tests {
         fs::create_dir_all(migrations.join("scripts")).unwrap();
         fs::write(
             migrations.join("SKILL.md"),
-            "---\nname: Postgres migrations\ndescription: Writing migrations\n---\n\nUse the template.\n",
+            "---\nname: Postgres migrations\ndescription: Writing migrations\nmetadata:\n  author: Example author\n  ce-ade-origin: user\n---\n\nUse the template.\n",
         )
         .unwrap();
         fs::create_dir_all(settings.join("skills/empty")).unwrap();
@@ -565,6 +682,8 @@ mod tests {
         assert_eq!(first.scope, SkillScope::Project);
         assert_eq!(first.name, "Postgres migrations");
         assert_eq!(first.description, "Writing migrations");
+        assert_eq!(first.creator.as_deref(), Some("Example author"));
+        assert!(first.user_created);
         assert!(first.error.is_none());
         let broken = listing
             .skills
@@ -647,16 +766,24 @@ mod tests {
         let files = vec![
             super::NewSkillFile {
                 path: "SKILL.md".into(),
-                bytes: b"---\nname: Style\ndescription: Formatting\n---\n\nUse tabs.\n".to_vec(),
+                bytes: b"---\nname: Style\ndescription: Formatting\nmetadata:\n  ce-ade-origin: user\n---\n\nUse tabs.\n".to_vec(),
             },
             super::NewSkillFile {
                 path: "scripts/check.py".into(),
                 bytes: b"print(1)\n".to_vec(),
             },
         ];
-        let installed =
-            super::install_skill(&settings, None, SkillScope::Always, "style", &files, false)
-                .unwrap();
+        let source = "https://github.com/example/skills/tree/main/style";
+        let installed = super::install_skill(
+            &settings,
+            None,
+            SkillScope::Always,
+            "style",
+            &files,
+            source,
+            false,
+        )
+        .unwrap();
         let super::InstallOne::Installed {
             name,
             replaced,
@@ -669,9 +796,21 @@ mod tests {
         assert_eq!(name, "Style");
         assert!(!replaced);
         assert!(PathBuf::from(&path).join("scripts/check.py").is_file());
+        assert!(!PathBuf::from(&path).join(super::IMPORT_SOURCE_FILE).exists());
+        let listing = list(&settings, None).unwrap();
+        assert_eq!(listing.skills[0].import_source.as_deref(), Some(source));
+        assert!(!listing.skills[0].user_created);
         assert!(matches!(
-            super::install_skill(&settings, None, SkillScope::Always, "style", &files, false)
-                .unwrap(),
+            super::install_skill(
+                &settings,
+                None,
+                SkillScope::Always,
+                "style",
+                &files,
+                source,
+                false
+            )
+            .unwrap(),
             super::InstallOne::Conflict { .. }
         ));
         assert!(
@@ -684,6 +823,7 @@ mod tests {
                     path: "../SKILL.md".into(),
                     bytes: b"x".to_vec()
                 }],
+                source,
                 true,
             )
             .is_err()

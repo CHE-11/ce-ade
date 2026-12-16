@@ -1,5 +1,5 @@
 import { ChevronDown, Cpu } from "lucide-react";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { AgentModelQuote } from "../../../../types/git";
 import { priceTone, tokenPrice } from "../../lib/agent-models";
@@ -35,13 +35,13 @@ type ModelComboboxProps = {
   dense?: boolean;
 };
 
-type Anchor = { left: number; width: number; top: number | null; bottom: number | null };
+type Anchor = { left: number; width: number } & ({ top: number } | { bottom: number });
 
 export function ModelCombobox({ id, value, models, loading, disabled, onChange, compact = false, title, className, allowCustom = true, emptyLabel, dense = false }: ModelComboboxProps) {
   const listId = useId();
-  const [open, setOpen] = useState(false);
+  const [box, setBox] = useState<Anchor | null>(null);
+  const open = box !== null;
   const [query, setQuery] = useState("");
-  const [box, setBox] = useState<Anchor>({ left: 8, width: 320, top: 0, bottom: null });
   const buttonRef = useRef<HTMLButtonElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const selected = models.find((model) => model.id === value);
@@ -63,27 +63,26 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
     const spaceBelow = window.innerHeight - rect.bottom;
     const spaceAbove = rect.top;
     if (spaceBelow < MENU_HEIGHT && spaceAbove > spaceBelow) {
-      setBox({ left, width, top: null, bottom: window.innerHeight - rect.top + 4 });
+      setBox({ left, width, bottom: window.innerHeight - rect.top + 4 });
       return;
     }
-    setBox({ left, width, top: rect.bottom + 4, bottom: null });
+    setBox({ left, width, top: rect.bottom + 4 });
   };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
-    place();
-    searchRef.current?.focus();
+    searchRef.current?.focus({ preventScroll: true });
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.preventDefault();
       event.stopPropagation();
-      setOpen(false);
+      setBox(null);
     };
     const onPointer = (event: MouseEvent) => {
       const target = event.target;
       if (!(target instanceof Node)) return;
       if (buttonRef.current?.contains(target) || document.getElementById(`${id}-menu`)?.contains(target)) return;
-      setOpen(false);
+      setBox(null);
     };
     window.addEventListener("keydown", onKey, true);
     window.addEventListener("resize", place);
@@ -99,7 +98,7 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
 
   const choose = (model: string) => {
     onChange(model);
-    setOpen(false);
+    setBox(null);
     setQuery("");
   };
 
@@ -116,7 +115,8 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
         disabled={disabled}
         onClick={() => {
           setQuery("");
-          setOpen((current) => !current);
+          if (open) setBox(null);
+          else place();
         }}
         className={
           compact
@@ -137,7 +137,7 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
         ? createPortal(
             <div
               id={`${id}-menu`}
-              style={{ position: "fixed", left: box.left, width: box.width, ...(box.bottom !== null ? { bottom: box.bottom } : { top: box.top ?? 0 }) }}
+              style={{ position: "fixed", ...box }}
               className="z-50 overflow-hidden rounded-md border border-zinc-700 bg-zinc-950 shadow-xl"
             >
               <div id={`${id}-search-row`} className="border-b border-zinc-800 p-2">

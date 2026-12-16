@@ -103,6 +103,7 @@ pub(crate) struct Prepared {
     folder: String,
     files: Vec<NewSkillFile>,
     origin: Option<PathBuf>,
+    source: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -389,6 +390,7 @@ pub(crate) fn commit(
             scope,
             &prepared.folder,
             &prepared.files,
+            &prepared.source,
             replace,
         ) {
             Ok(InstallOne::Installed {
@@ -622,10 +624,20 @@ async fn download_one(
             files.push(file?);
         }
     }
+    let source = format!(
+        "https://github.com/{}/{}/tree/{rev}",
+        locator.owner, locator.repo
+    );
+    let source = if dir.is_empty() {
+        source
+    } else {
+        format!("{source}/{dir}")
+    };
     Ok(Prepared {
         folder,
         files,
         origin: None,
+        source,
     })
 }
 
@@ -1147,6 +1159,7 @@ fn read_local_skill(path: &Path) -> Result<Prepared, String> {
     Ok(Prepared {
         folder,
         files,
+        source: display_path(&path).display().to_string(),
         origin: Some(path),
     })
 }

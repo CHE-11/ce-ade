@@ -32,7 +32,9 @@ export function useAgentMentionItems(project: string | null, mention: ParsedMent
     const filters: MentionItem[] = mention.filter ? [] : suggestFilters(mention.query).map((filter) => ({ kind: "filter", key: `filter:${filter.id}`, filter }));
     if (mention.filter === "open") return openMentions.map(openMentionItem);
     if (mention.filter === "recent") return rankPaths(useEditor.getState().recent, mention.query, MENTION_LIMIT).map(pathItem);
-    if (mention.filter === "skill") {
+    const skills: MentionItem[] = [];
+    const otherSkills: MentionItem[] = [];
+    if (!mention.filter || mention.filter === "skill") {
       const ranked: { command: SlashCommand; score: number }[] = [];
       for (const command of allSlashCommands) {
         if (command.kind !== "skill") continue;
@@ -40,7 +42,13 @@ export function useAgentMentionItems(project: string | null, mention: ParsedMent
         if (score >= 0) ranked.push({ command, score });
       }
       ranked.sort((left, right) => right.score - left.score);
-      return ranked.slice(0, MENTION_LIMIT).map(({ command }) => ({ kind: "skill", key: `skill:${command.skillId ?? command.id}`, command }));
+      const prefix = mention.query.trim().toLowerCase();
+      for (const { command } of ranked.slice(0, MENTION_LIMIT)) {
+        const startsWithQuery = prefix && (command.id.toLowerCase().startsWith(prefix) || command.label.toLowerCase().startsWith(prefix));
+        const group = mention.filter === "skill" || startsWithQuery ? skills : otherSkills;
+        group.push({ kind: "skill", key: `skill:${command.skillId ?? command.id}`, command });
+      }
+      if (mention.filter === "skill") return skills;
     }
     if (mention.filter) {
       const files = hits.filter((hit) => !hit.folder).map(pathItem);
@@ -52,7 +60,7 @@ export function useAgentMentionItems(project: string | null, mention: ParsedMent
     const folders = hits.filter((hit) => hit.folder).map(pathItem);
     const openFilesFirst = openItems.filter((item) => item.kind === "path");
     const chats = openItems.filter((item) => item.kind === "chat");
-    return [...openFilesFirst, ...files, ...folders, ...chats, ...filters];
+    return [...skills, ...openFilesFirst, ...files, ...folders, ...chats, ...otherSkills, ...filters];
   }, [mention, hits, openMentions, openFiles, allSlashCommands]);
   const mentionIndexing = Boolean(mention && searchKind && !indexReady);
   const mentionLocal = Boolean(mention && !searchKind);

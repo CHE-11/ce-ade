@@ -1,7 +1,7 @@
 import { coalesceRefresh } from "../runtime/task-config";
 import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
-import type { ProjectAde, TaskPhase, ProjectTask, TaskStatusEvent } from "../../../../types/workbench";
+import type { ProjectAde, TaskOrigin, TaskPhase, ProjectTask, TaskStatusEvent, TaskTerminalRequest } from "../../../../types/workbench";
 import { projectKey } from "../paths";
 import { projectAde, runTask, stopTask, taskLog } from "../workbench-client";
 import { useLayout } from "./layout";
@@ -43,8 +43,6 @@ type TasksStore = {
   select: (project: string, name: string) => Promise<void>;
   applyStatus: (event: TaskStatusEvent) => void;
 };
-
-type TaskTerminalRequest = { project: string; task: ProjectTask; runId: number };
 
 const rerunning = new Set<string>();
 
@@ -183,7 +181,7 @@ export const useTasks = create<TasksStore>((set, get) => ({
       }
     };
     const key = find(name);
-    if (key) revealTerminal(project, key);
+    if (key) revealTerminal(project, key, true);
   },
   terminalEnded: (terminalKey, code, removed) => {
     const owner = taskForTerminal(terminalKey);
@@ -191,14 +189,14 @@ export const useTasks = create<TasksStore>((set, get) => ({
     const run = get().runs[owner.key];
     if (!run || run.stopped || run.running) return;
     const failed = Boolean(run.error) || (code != null && code !== 0);
-    if (failed && owner.task.presentation.reveal === "silent") revealTerminal(owner.project, terminalKey);
+    if (failed && owner.task.presentation.reveal === "silent") revealTerminal(owner.project, terminalKey, false);
     if (!failed && run.state === "completed" && owner.task.presentation.close) {
       const terminals = useTerminals.getState();
       const wasActive = terminals.active[owner.project] === terminalKey;
       const returnTerminalKey = get().runs[owner.key]?.returnTerminalKey;
       terminals.remove(terminalKey);
       if (wasActive && returnTerminalKey && useTerminals.getState().terminals.some((item) => item.key === returnTerminalKey)) {
-        useTerminals.getState().activate(owner.project, returnTerminalKey);
+        useTerminals.getState().activate(owner.project, returnTerminalKey, false);
       }
       return;
     }
@@ -250,12 +248,14 @@ export const useTasks = create<TasksStore>((set, get) => ({
   },
 }));
 
-function revealTerminal(project: string, terminalKey: string) {
+function revealTerminal(project: string, terminalKey: string, focus: boolean) {
   const layout = useLayout.getState();
+  // Switching panes would hide the user's input even without calling focus().
+  if (!focus && (layout.zen || document.getElementById("bottom-panel")?.contains(document.activeElement))) return;
+  useTerminals.getState().activate(project, terminalKey, focus);
   if (!layout.bottomOpen || layout.bottomTab !== "terminal" || layout.bottomCollapsed || layout.zen) {
     layout.update({ bottomOpen: true, bottomTab: "terminal", bottomCollapsed: false, zen: false });
   }
-  useTerminals.getState().activate(project, terminalKey);
 }
 
 let watchingTerminals = false;
@@ -291,13 +291,13 @@ export function startTaskPump() {
   const unlistenStatus = listen<TaskStatusEvent>("task-status", (event) => {
     useTasks.getState().applyStatus(event.payload);
   });
-  const unlistenReveal = listen<[string, string]>("task-reveal", ({ payload: [project, name] }) => {
+  const unlistenReveal = listen<[string, string, TaskOrigin]>("task-reveal", ({ payload: [project, name, origin] }) => {
     const owner = projectKey(project);
     const tab = useTerminals.getState().terminals.find((item) => item.project === owner && item.task === name && !item.exited);
-    if (tab) revealTerminal(project, tab.key);
+    if (tab) revealTerminal(project, tab.key, origin === "user");
   });
   const unlistenRequest = listen<TaskTerminalRequest>("task-terminal-request", (event) => {
-    const { project, task, runId } = event.payload;
+    const { project, task, runId, origin } = event.payload;
     const key = taskRunKey(project, task.name);
     const current = useTasks.getState().runs[key];
     if (current && (current.generation > runId ||
@@ -317,10 +317,10 @@ export function startTaskPump() {
       readyPattern: task.readyPattern,
       color: task.color,
       longRunning: task.isBackground,
-      background: existing.length > 0 || !task.presentation.focus,
+      background: true,
     });
     if (task.presentation.focus && !existing.some(item => item.group === useTerminals.getState().terminals.find(t => t.key === returnTerminalKey)?.group)) {
-      revealTerminal(project, terminalKey);
+      revealTerminal(project, terminalKey, origin === "user");
     }
     useTasks.setState((state) => ({
       logs: { ...state.logs, [key]: [] },
