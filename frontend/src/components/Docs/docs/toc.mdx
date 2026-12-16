@@ -7,6 +7,14 @@ order: 2
 
 ce-ade is a desktop editor built around coding agents. Add the folders you work in as projects, open one, and you get an editor, a file index, terminals, Source Control, and an agent panel in the same window. Agents run through [acpx](https://acpx.sh), so Codex, Claude, Gemini, Copilot, Cursor, and any other ACP agent work the same way.
 
+## Open one file
+
+Choose **Open File…** or press **Ctrl+O** (**Cmd+O** on Mac). You can also drop a file onto the editor or launch ce-ade with its path. Each file has a separate AI Chat history. Use **Projects** to return to your folders. Removing a recent file leaves it on disk.
+
+Configure a Vercel AI Gateway key in AI Chat settings. Each message includes the current file, including unsaved text, up to 80,000 characters. PDFs and supported images require a compatible model and are limited to 20 MB. File chat has no agent tools or access to adjacent files. Switching files cancels a running reply.
+
+For edits, ask for the complete replacement in one code block. **Review diff** compares it with your draft. **Apply to draft** updates the editor. Check the result before saving. If a file moves, open its new path and remove the old entry.
+
 ## Projects
 
 A project is a folder on disk. **Open project** adds it to the list, and the project switcher in the top bar moves between them. Each project remembers its open tabs, layout, and agent sessions. Pin the ones you use most so they stay at the top.

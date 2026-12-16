@@ -193,13 +193,13 @@ export function AiChatPanel({ project, visible, instance, onOpenSettings }: Prop
             </div>
           )}
           <div id={sid("ai-chat-main")} className="flex min-h-0 min-w-0 flex-1 flex-col">
-            <AiChatTranscript sid={sid} project={project} visible={visible} />
+            <AiChatTranscript sid={sid} project={project?.startsWith("standalone:") ? null : project} visible={visible} />
             {offlineBlocked ? (
               <p id={sid("ai-chat-offline")} role="status" className="mx-2 mb-1.5 rounded border border-amber-900/80 bg-amber-950/50 px-2.5 py-1.5 text-xs text-amber-200">
                 Offline — past conversations stay readable. Connect to the internet to send messages.
               </p>
             ) : null}
-            <AiChatComposer sid={sid} project={project} disabled={!configured || offlineBlocked} visible={visible} />
+            <AiChatComposer sid={sid} project={project?.startsWith("standalone:") ? null : project} disabled={!configured || offlineBlocked} visible={visible} />
           </div>
         </div>
       )}

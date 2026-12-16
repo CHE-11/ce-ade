@@ -1,5 +1,5 @@
 import { getVersion } from "@tauri-apps/api/app";
-import type { SwarmOptions, SwarmAction } from "../../../types/git";
+import type { FreeHandSetup, FreeHandTarget, SwarmOptions, SwarmAction } from "../../../types/git";
 import type { PromptRequest as SwarmRequest, TurnResult as SwarmResult } from "../../../types/agents";
 import { invoke } from "./performance/ipc";
 import type { SuggestionIgnoreRequest } from "../../../types/git";
@@ -124,6 +124,10 @@ export function appVersion() {
 
 export function appRelease() {
   return invoke<AppRelease>("app_release");
+}
+
+export function standaloneDocument(path: string, change?: { previous: string; mtimeMs: number; text: string }) {
+  return invoke<import("../../../types/git").StandaloneDocument>("standalone_document", { path, change });
 }
 
 export function takeCliOpen() {
@@ -615,4 +619,8 @@ export function browserInspector(label: string, open: boolean) {
 }
 export function browserSurfaceLayout(label: string, layout: BrowserSurfaceLayout) {
   return invoke<void>("browser_surface_layout", { label, layout });
+}
+
+export function freeHandSetup(target: FreeHandTarget | null = null, disconnect: string | null = null, inspect = target?.distro ?? null) {
+  return invoke<FreeHandSetup>("freehand_setup", { target, disconnect, inspect });
 }

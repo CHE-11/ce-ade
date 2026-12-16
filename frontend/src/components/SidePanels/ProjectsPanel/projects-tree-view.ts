@@ -14,6 +14,10 @@ export type ProjectsTreeView = {
   /** Hide file tabs in the projects tree. Editor tabs stay open. */
   agentsOnly: boolean;
   hideTerminals: boolean;
+  showFocus: boolean;
+  focusCollapsed: boolean;
+  focusHeight: number;
+  focusModel: string;
   chatDetails: boolean;
   pinnedFirst: boolean;
   recentFirst: boolean;
@@ -31,6 +35,10 @@ const DEFAULT_PROJECTS_TREE_VIEW: ProjectsTreeView = {
   chatAge: "all",
   agentsOnly: false,
   hideTerminals: false,
+  showFocus: true,
+  focusCollapsed: true,
+  focusHeight: 150,
+  focusModel: "",
   chatDetails: false,
   pinnedFirst: false,
   recentFirst: false,
@@ -50,6 +58,11 @@ export function readProjectsTreeView(): ProjectsTreeView {
     chatAge: saved.chatAge === "30" || saved.chatAge === "90" ? saved.chatAge : "all",
     agentsOnly: saved.agentsOnly === true,
     hideTerminals: saved.hideTerminals ?? saved.agentsOnly === true,
+    showFocus: saved.showFocus !== false,
+    focusCollapsed: saved.focusCollapsed !== false,
+    focusModel: typeof saved.focusModel === "string" ? saved.focusModel.trim() : "",
+    focusHeight: typeof saved.focusHeight === "number" && Number.isFinite(saved.focusHeight)
+      ? Math.max(72, saved.focusHeight) : DEFAULT_PROJECTS_TREE_VIEW.focusHeight,
     chatDetails: saved.chatDetails === true,
     pinnedFirst: saved.pinnedFirst === true,
     recentFirst: saved.recentFirst === true,

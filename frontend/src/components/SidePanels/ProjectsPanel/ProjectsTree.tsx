@@ -73,8 +73,12 @@ import { readState, writeState } from "../../../lib/workspace-state";
 import { AgentBrandIcon, hasAgentBrand } from "../../Agent/AgentBrandIcon";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator, contextMenuPanelClass } from "../../ContextMenu";
 import { ActionConfirmDialog } from "../../Dialogs/ActionConfirmDialog";
+import { chooseFile } from "@/lib/standalone";
+import { RecentFiles } from "../../StandaloneFiles";
 import { FileIcon } from "../../Editor/FileIcon";
 import { ProjectsTreeSettings } from "./ProjectsTreeSettings";
+import { ProjectsFocus } from "./ProjectsFocus";
+import { focusCandidates, focusChatStatus, focusTerminalStatus, type FocusItem } from "../../../lib/projects-focus";
 import { PanelRows, usePanelScroll } from "../../PanelRows";
 import { beginComposerDrag } from "../../../lib/composer-drag";
 import { PROJECT_DROP_EVENT, projectFolders, projectTabDrop, requestAgentFocus, type ProjectDrop } from "../../../lib/agent-context";
@@ -367,10 +371,11 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
       .map((doc) => doc.path)
       .join("\0"),
   );
-  const panelTerminals = useTerminals((state) => visible && !view.hideTerminals ? state.terminals : null);
+  const focusActive = visible && view.showFocus && !view.focusCollapsed;
+  const panelTerminals = useTerminals((state) => focusActive || (visible && !view.hideTerminals) ? state.terminals : null);
   const tabStamp = useEditor((state) => state.groups.map((group) => group.tabs.map((id) => {
     const tab = state.tabs[id];
-    return tab?.kind === "terminal" ? `${id}:${tab.shell}:${terminalStatus(tab)}` : id;
+    return tab?.kind === "terminal" ? `${id}:${tab.key}:${tab.shell}:${terminalStatus(tab)}` : id;
   }).join("\0")).join("|"));
   const savedRevision = useEditor((state) => state.savedRevision);
   const focusedKey = useEditor((state) => {
@@ -923,6 +928,68 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
       notice(messageOf(caught));
     }
   };
+
+  const [reviewed, setReviewed] = useState<Set<string>>(() => new Set());
+  const openPanelTerminal = async (project: Project, tab: TerminalTab) => {
+    if (!(await openSavedProject(project.id))) return false;
+    const store = useTerminals.getState();
+    if (!store.terminals.some(item => item.project === projectKey(project.path) && item.key === tab.key && item.sessionKey === tab.sessionKey)) return false;
+    useLayout.getState().update({ bottomOpen: true, bottomTab: "terminal", bottomCollapsed: false, zen: false });
+    store.activate(project.path, tab.key);
+    return true;
+  };
+
+  const focusItems = useMemo(() => {
+    if (!focusActive) return [];
+    const items: FocusItem[] = [];
+    for (const project of chatProjects) {
+      const path = projectKey(project.path);
+      const name = groups.find(group => group.id === project.id)?.name || project.name || fileName(project.path);
+      for (const agent of chats[path]?.agents ?? []) {
+        for (const session of agent.sessions) {
+          const key = activityKey(project.path, agent.name, session.name);
+          const status = focusChatStatus(approvals.includes(key), questions.includes(key),
+            statusFor(project.path, agent.name, session.name)?.kind, activity[key]?.activity.kind === "done");
+          if (!status) continue;
+          items.push({
+            key, project: name, title: session.title?.trim() || session.name, kind: "chat", status,
+            open: () => openChat(project, agent.name, session.name),
+          });
+        }
+      }
+      for (const tab of terminalsByProject.get(project.id)?.panel ?? []) {
+        const status = focusTerminalStatus(terminalStatus(tab), Boolean(tab.task || tab.command));
+        const key = JSON.stringify([path, "panel", tab.key, tab.sessionKey, tab.taskRunId, tab.id]);
+        if (!status || (status === "complete" && reviewed.has(key))) continue;
+        items.push({
+          key, project: name, title: tab.task || (tab.command ? "Terminal" : tab.title), kind: "terminal", status,
+          open: async () => {
+            if (await openPanelTerminal(project, tab) && status === "complete") {
+              setReviewed(previous => new Set(previous).add(key));
+            }
+          },
+        });
+      }
+      if (!editorProject || !sameProject(editorProject, project.path)) continue;
+      for (const tab of tabsByProject.get(project.id) ?? []) {
+        if (tab.kind !== "terminal") continue;
+        const status = focusTerminalStatus(terminalStatus(tab), tab.hasCommand);
+        const key = JSON.stringify([path, "editor", tab.key, tab.id]);
+        if (!status || (status === "complete" && reviewed.has(key))) continue;
+        items.push({
+          key, project: name, title: tab.hasCommand ? "Editor terminal" : tab.title, kind: "terminal", status,
+          open: async () => {
+            const current = useEditor.getState().tabs[tab.id];
+            if (current?.kind !== "terminal" || current.key !== tab.key) return;
+            await openSavedProjectTab(project, current);
+            if (status === "complete") setReviewed(previous => new Set(previous).add(key));
+          },
+        });
+      }
+    }
+    return focusCandidates(items);
+  }, [focusActive, chatProjects, groups, chats, approvals, questions, activity, processStatus, liveProject, liveRunning,
+    terminalsByProject, editorProject, tabsByProject, reviewed]);
 
   const stopChats = (project: Project, agent: string, sessions: string[]) => {
     const keys = sessions.map((session) => activityKey(project.path, agent, session));
@@ -2081,6 +2148,9 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
         <HeaderButton id="projects-add-group" label="New group" onClick={() => addGroup()}>
           <Group id="projects-add-group-icon" size={14} />
         </HeaderButton>
+        <HeaderButton id="projects-open-file" label="Open File…" onClick={() => void chooseFile()}>
+          <Files id="projects-open-file-icon" size={14}/>
+        </HeaderButton>
         <HeaderButton id="projects-add" label="Add project folder" onClick={onAddProject}>
           <FolderPlus id="projects-add-icon" size={14} />
         </HeaderButton>
@@ -2103,6 +2173,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
           <Ellipsis id="projects-tree-settings-icon" size={14} />
         </button>
       </div>
+      {!focusedGroupId && <RecentFiles/>}
       {focusedGroupId ? (
         <button
           id="projects-unfocus-group"
@@ -2574,13 +2645,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                                   }
                                 }}
                                 title={tab.cwd}
-                                onClick={async () => {
-                                  if (!(await openSavedProject(project.id))) return;
-                                  const store = useTerminals.getState();
-                                  if (!store.terminals.some(item => item.project === key && item.key === tab.key)) return;
-                                  useLayout.getState().update({ bottomOpen: true, bottomTab: "terminal", bottomCollapsed: false, zen: false });
-                                  store.activate(project.path, tab.key);
-                                }}
+                                onClick={() => void openPanelTerminal(project, tab)}
                                 className="flex w-full cursor-pointer items-center gap-1 text-left text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-200"
                                 style={projectsRowStyle(depth + 2)}
                               >
@@ -2953,6 +3018,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
           })()
         )}
       </div>}
+      <ProjectsFocus visible={visible && view.showFocus} items={focusItems} view={view} onView={patchView} />
       {settingsMenu ? (
         <ProjectsTreeSettings
           anchor={settingsMenu}

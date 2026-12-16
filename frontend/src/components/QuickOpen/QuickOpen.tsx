@@ -14,6 +14,7 @@ import { useAgents } from "../../lib/stores/agents";
 import { createDeepSearch, type DeepHit } from "../../lib/deep-search";
 import { acquireProjectWatch } from "../../lib/project-watch";
 import { openSavedProjectFile } from "../../lib/open-project";
+import { openFiles, useFiles } from "@/lib/standalone";
 import { FileIcon } from "../Editor/FileIcon";
 
 export type QuickOpenPicker = "projects" | "deep-search" | null;
@@ -125,6 +126,7 @@ export function QuickOpen({ open, initial, nonce, picker, project, commands, onC
   const recent = useEditor((state) => state.recent);
   const activeTab = useEditor((state) => activeTabOf(state));
   const projects = useProjects((state) => state.projects);
+  const recentFiles = useFiles(state => state.recent);
   const activeProjectId = useProjects((state) => state.activeId);
   const activeGroup = useProjects((state) => state.groups.find((group) => group.id === state.activeId) ?? null);
 
@@ -226,7 +228,7 @@ export function QuickOpen({ open, initial, nonce, picker, project, commands, onC
     if (mode === "projects" || mode === "commands") {
       const palette = mode === "commands";
       const query = (palette ? listValue.slice(1) : listValue).trim();
-      const projectMatches = orderedProjects(projects)
+      const projectMatches = [...orderedProjects(projects), ...recentFiles.map(path => ({ path, id: "standalone:" + path, name: fileName(path), pinned: false }))]
         .filter((item) => !palette || item.id !== activeProjectId)
         .map((item) => ({ item, group: "Project" as const, score: fuzzyScore(`${item.name} ${item.path}`, query) }))
         .filter((entry) => entry.score > 0);
@@ -251,7 +253,7 @@ export function QuickOpen({ open, initial, nonce, picker, project, commands, onC
             group: palette ? "Project" : undefined,
             label: <HighlightPath id={domId("quick-open-project-name", item.id)} text={item.name} indices={nameIndices} offset={0} />,
             detail: <HighlightPath id={domId("quick-open-project-path", item.id)} text={item.path} indices={pathIndices} offset={0} />,
-            icon: <FolderGit2 id={domId("quick-open-project-icon", item.id)} size={13} className="text-sky-400" />,
+            icon: item.id.startsWith("standalone:") ? <FileIcon id={domId("quick-open-file-project", item.id)} path={item.path}/> : <FolderGit2 id={domId("quick-open-project-icon", item.id)} size={13} className="text-sky-400" />,
             trailing:
               item.id === activeProjectId || item.pinned ? (
                 <span id={domId("quick-open-project-marks", item.id)} className="flex items-center gap-1.5 text-[10px] text-zinc-500">
@@ -264,7 +266,7 @@ export function QuickOpen({ open, initial, nonce, picker, project, commands, onC
                   {item.pinned ? <Pin id={domId("quick-open-project-pin", item.id)} size={11} /> : null}
                 </span>
               ) : null,
-            run: () => onSelectProject(item.id),
+            run: () => item.id.startsWith("standalone:") ? void openFiles([item.path]) : onSelectProject(item.id),
           };
         }
         const { command } = match;
@@ -369,7 +371,7 @@ export function QuickOpen({ open, initial, nonce, picker, project, commands, onC
         },
       };
     });
-  }, [mode, deep, current, listValue, commands, symbols, activeTab, hits, linePart, project, projects, activeProjectId, onSearchInFiles, onSelectProject]);
+  }, [recentFiles, mode, deep, current, listValue, commands, symbols, activeTab, hits, linePart, project, projects, activeProjectId, onSearchInFiles, onSelectProject]);
 
   useEffect(() => {
     setSelected(0);

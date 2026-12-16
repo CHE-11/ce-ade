@@ -507,7 +507,13 @@ export interface AiCommitDraft {
 }
 
 /** Folders passed to `ce-ade <folder>`. `errors` are arguments that are not folders. */
+export interface StandaloneDocument {
+  path: string;
+  file: import("./workbench").TextFile;
+}
+
 export interface CliOpen {
+  files: string[];
   folders: string[];
   errors: string[];
 }
@@ -1090,6 +1096,21 @@ export interface CodeRunnerSettings {
   executorMap: Record<string, string>;
   /** Extension, including the dot, used when the language has no command. */
   executorMapByFileExtension: Record<string, string>;
+}
+
+export interface FreeHandTarget {
+  distro: string;
+  acpx: string;
+  freehand: string;
+  model: string;
+  provider: string;
+}
+
+export interface FreeHandSetup {
+  state: "authenticated" | "configured" | "unavailable" | null;
+  error: string | null;
+  distributions: string[];
+  targets: FreeHandTarget[];
 }
 
 export interface AppSettings {

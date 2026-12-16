@@ -1,3 +1,4 @@
+import { FreeHandSettings } from "./FreeHandSettings";
 import {
   AlertCircle,
   ArrowUpCircle,
@@ -689,6 +690,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
           }}
         >
           {/* Overview */}
+          {navigator.userAgent.includes("Windows") && <FreeHandSettings isEnabled={agentOn} onEnabledChange={setAgentEnabled} />}
           <section id="agent-providers-overview" className="flex flex-col gap-2.5">
             <div id="agent-providers-runtime" className="flex w-full items-center justify-between gap-3 rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2.5">
               <div id="agent-providers-runtime-text" className="min-w-0 flex-1">
@@ -961,7 +963,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                                 {cli.latest ? <span className="text-amber-300"> → {cli.latest}</span> : null}
                               </>
                             ) : (
-                              "CLI not detected"
+                              agent.startsWith("freehand-wsl-") ? "WSL2 configured" : "CLI not detected"
                             )}
                           </p>
                         </div>
@@ -990,6 +992,11 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                       </div>
                     </div>
 
+                    {agent.startsWith("freehand-wsl-") ? (
+                      <p id={`agent-providers-${agent}-help`} className="text-xs text-zinc-400">
+                        Set defaults in Microsoft FreeHand above. Run freehand login inside WSL to sign in.
+                      </p>
+                    ) : (
                     <div className="flex flex-col gap-1.5 rounded-md border border-zinc-800/80 bg-zinc-900/50 px-2.5 py-2 text-xs">
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-zinc-500">Default model</span>
@@ -1033,6 +1040,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                         )}
                       </div>
                     </div>
+                    )}
 
                     <div className="flex items-center justify-between gap-2 pt-0.5">
                       {!isDefault ? (
@@ -1047,6 +1055,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                       ) : (
                         <span />
                       )}
+                      {!agent.startsWith("freehand-wsl-") && (
                       <Button
                         id={`agent-providers-card-${agent}-configure`}
                         size="xs"
@@ -1060,6 +1069,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                         Configure models
                         <ChevronRight size={12} />
                       </Button>
+                      )}
                     </div>
                   </div>
                   );

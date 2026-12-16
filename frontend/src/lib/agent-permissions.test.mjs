@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { fileAttachment } from "./standalone-context.ts";
+
+test("standalone chat rejects siblings and folder attachments", () => {
+  assert.throws(() => fileAttachment("/a/x", "", [{path:"/a/y", folder:false}]));
+  assert.throws(() => fileAttachment("/a/x", "", [{path:"/a", folder:true}]));
+});
 import { isTaskRunTool, permissionForSession } from "./agent-permissions.ts";
 
 test("isTaskRunTool matches built-in tasks run_task variants", () => {

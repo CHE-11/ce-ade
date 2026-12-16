@@ -259,6 +259,13 @@ pub(crate) fn encode_verbatim(normalized: &str, encoding: &str) -> Vec<u8> {
 
 /// Writes through a temporary file in the same folder, then renames it over the target.
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    atomic_write_from(path, |file| file.write_all(bytes))
+}
+
+fn atomic_write_from(
+    path: &Path,
+    write: impl FnOnce(&mut fs::File) -> std::io::Result<()>,
+) -> Result<(), String> {
     let shown = display_path(path).display().to_string();
     let parent = path
         .parent()
@@ -281,7 +288,7 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     }
     let result = (|| -> std::io::Result<()> {
         let mut file = fs::File::create(&temp)?;
-        file.write_all(bytes)?;
+        write(&mut file)?;
         file.sync_all()?;
         drop(file);
         if let Some(permissions) = permissions {
@@ -492,7 +499,17 @@ pub fn rename_with_imports(
     to: &str,
     updates: Vec<ImportUpdate>,
 ) -> Result<FileStat, String> {
-    let (source, target) = rename_paths(project, from, to)?;
+    rename_explorer_path(project, from, to, updates, false)
+}
+
+pub fn rename_explorer_path(
+    project: &Path,
+    from: &str,
+    to: &str,
+    updates: Vec<ImportUpdate>,
+    replace: bool,
+) -> Result<FileStat, String> {
+    let (source, target) = rename_paths(project, from, to, replace)?;
     let mut written = Vec::new();
     let result: Result<FileStat, String> = (|| {
         for update in updates {
@@ -511,7 +528,7 @@ pub fn rename_with_imports(
         // Take the stat before committing so a failed post-rename read cannot
         // trigger rollback against the old paths.
         let info = stat(project, from)?;
-        if !info.exists || (target.exists() && !is_same_path(&source, &target)) {
+        if !info.exists || (!replace && target.exists() && !is_same_path(&source, &target)) {
             return Err("The source or destination changed during the move.".into());
         }
         fs::rename(&source, &target).map_err(|error| {
@@ -539,7 +556,14 @@ pub fn rename_path(project: &Path, from: &str, to: &str) -> Result<FileStat, Str
     rename_with_imports(project, from, to, Vec::new())
 }
 
-fn rename_paths(project: &Path, from: &str, to: &str) -> Result<(PathBuf, PathBuf), String> {
+fn check_replacement(source: &Path, target: &Path, requested: &Path) -> Result<(), String> {
+    if !source.is_file() || !target.is_file() || requested.is_symlink() {
+        return Err("Only regular files can be replaced.".into());
+    }
+    Ok(())
+}
+
+fn rename_paths(project: &Path, from: &str, to: &str, replace: bool) -> Result<(PathBuf, PathBuf), String> {
     let root = project_root(project)?;
     let to_relative = check_name(to)?;
     let source = resolve(project, from)?;
@@ -558,7 +582,9 @@ fn rename_paths(project: &Path, from: &str, to: &str) -> Result<(PathBuf, PathBu
         target = root.join(&to_relative);
     }
     let case_only = is_same_path(&source, &target) && source != target;
-    if target.exists() && !case_only {
+    if replace {
+        check_replacement(&source, &target, &root.join(&to_relative))?;
+    } else if target.exists() && !case_only {
         return Err(format!(
             "{} already exists.",
             display_path(&target).display()
@@ -585,6 +611,19 @@ pub fn import_paths(
     folder: &str,
     sources: &[String],
 ) -> Result<Vec<String>, String> {
+    import_explorer_paths(project, folder, sources, None, false)
+}
+
+pub fn import_explorer_paths(
+    project: &Path,
+    folder: &str,
+    sources: &[String],
+    new_name: Option<&str>,
+    replace: bool,
+) -> Result<Vec<String>, String> {
+    if (new_name.is_some() || replace) && sources.len() != 1 {
+        return Err("Choose a destination for one file at a time.".into());
+    }
     let folder = normalize_relative(folder)?;
     let dest = resolve(project, &folder)?;
     if !dest.is_dir() {
@@ -596,7 +635,7 @@ pub fn import_paths(
     let mut created = Vec::new();
     let mut errors = Vec::new();
     for source in sources {
-        match import_one(project, &folder, &dest, source) {
+        match import_one(project, &folder, &dest, source, new_name, replace) {
             Ok(relative) => created.push(relative),
             Err(error) => errors.push(error),
         }
@@ -622,7 +661,14 @@ fn copied_count(count: usize) -> String {
     }
 }
 
-fn import_one(project: &Path, folder: &str, dest: &Path, source: &str) -> Result<String, String> {
+fn import_one(
+    project: &Path,
+    folder: &str,
+    dest: &Path,
+    source: &str,
+    new_name: Option<&str>,
+    replace: bool,
+) -> Result<String, String> {
     let source_path = PathBuf::from(source.trim());
     if source_path.as_os_str().is_empty() || !source_path.exists() {
         return Err(format!("Could not find {}.", source_path.display()));
@@ -644,14 +690,29 @@ fn import_one(project: &Path, folder: &str, dest: &Path, source: &str) -> Result
         .map(|value| value.to_string_lossy().into_owned())
         .filter(|value| !value.is_empty())
         .ok_or_else(|| format!("Cannot copy {}.", source_path.display()))?;
+    let name = new_name.unwrap_or(&name);
+    if name.contains(['/', '\\']) || name == "." || name == ".." {
+        return Err("Invalid destination name.".into());
+    }
     let relative = if folder.is_empty() {
-        name
+        name.to_owned()
     } else {
         format!("{folder}/{name}")
     };
     let relative = check_name(&relative)?;
     let target = resolve(project, &relative)?;
-    if target.exists() {
+    let requested = dest.join(name);
+    if replace {
+        check_replacement(&source_canon, &target, &requested)?;
+        if !is_same_path(&source_canon, &target) {
+            atomic_write_from(&target, |file| {
+                std::io::copy(&mut fs::File::open(&source_canon)?, file)?;
+                Ok(())
+            })?;
+        }
+        return Ok(relative);
+    }
+    if target.exists() || requested.is_symlink() {
         return Err(format!(
             "{} already exists.",
             display_path(&target).display()
@@ -879,6 +940,30 @@ mod tests {
         assert!(rename_path(&project, "src", "src/inner").is_err());
         assert!(delete_path(&project, "").is_err());
         let _ = fs::remove_dir_all(&project);
+    }
+
+    #[test]
+    fn explorer_conflicts_require_explicit_replacement() {
+        let project = temp_project("explorer-conflicts");
+        create_folder(&project, "dest").unwrap();
+        fs::write(project.join("note.txt"), b"new").unwrap();
+        fs::write(project.join("dest/note.txt"), b"old").unwrap();
+        let sources = [project.join("note.txt").to_string_lossy().into_owned()];
+        let copy = |name, replace| {
+            super::import_explorer_paths(&project, "dest", &sources, name, replace)
+        };
+        assert!(copy(None, false).is_err());
+        assert!(copy(Some("../escape"), false).is_err());
+        assert_eq!(copy(Some("note - Copy.txt"), false).unwrap(), ["dest/note - Copy.txt"]);
+        assert_eq!(fs::read(project.join("dest/note.txt")).unwrap(), b"old");
+        copy(None, true).unwrap();
+        assert_eq!(fs::read(project.join("dest/note.txt")).unwrap(), b"new");
+        assert!(super::rename_explorer_path(&project, "note.txt", "dest", vec![], true).is_err());
+        fs::write(project.join("note.txt"), b"moved").unwrap();
+        super::rename_explorer_path(&project, "note.txt", "dest/note.txt", vec![], true).unwrap();
+        assert!(!project.join("note.txt").exists());
+        assert_eq!(fs::read(project.join("dest/note.txt")).unwrap(), b"moved");
+        let _ = fs::remove_dir_all(project);
     }
 
     #[test]

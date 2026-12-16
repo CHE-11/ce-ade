@@ -6,7 +6,7 @@ import { useFileErrors } from "../../lib/monaco/errors";
 import { useEditor } from "../../lib/stores/editor";
 import { useLayout, type BottomTab } from "../../lib/stores/layout";
 import { AgentLogView } from "../Agent/AgentLogView";
-import { CompletionLogView } from "./CompletionLogView";
+import { CompletionLogView, FocusLogView } from "./CompletionLogView";
 import { ActivityLog } from "../SidePanels/ActivityPanel/ActivityLog";
 import { TerminalPanel } from "./Terminal/TerminalPanel";
 
@@ -23,6 +23,7 @@ const TABS: { tab: BottomTab; label: string }[] = [
   { tab: "errors", label: "Errors" },
   { tab: "agent", label: "Agent log" },
   { tab: "completion", label: "Completion log" },
+  { tab: "focus", label: "Focus Logs" },
   { tab: "activity", label: "Activity" },
 ];
 
@@ -93,6 +94,7 @@ export const BottomPanel = memo(function BottomPanel({ project, visible, logs, o
           <AgentLogView />
         </div>
         {bodyVisible && tab === "completion" && <CompletionLogView key={project} project={project} />}
+        {bodyVisible && tab === "focus" && <FocusLogView />}
         <div id="bottom-panel-activity" className={tab === "activity" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
           <ActivityLog logs={logs} onClear={onClearLogs} embedded />
         </div>

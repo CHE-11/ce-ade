@@ -68,6 +68,26 @@ Some agents run through an adapter package, such as `codex-acp` or `claude-agent
 
 The small line under each agent's name in **Providers/Models** shows its installed CLI version. When a newer release is published, it shows the new version in amber after an arrow. Click the update icon to open the update command in a native terminal. The command runs only if you confirm it there; press **Refresh** afterward to check the installed version.
 
+## Microsoft FreeHand on Windows
+
+FreeHand runs Bash without asking ce-ade for approval. WSL can read and change mounted Windows files. Only open trusted projects.
+
+1. Install a WSL2 distribution such as Ubuntu. Install uv and Linux Node.js with npm inside it.
+2. In that distribution, run the following commands.
+
+```bash
+uv tool install freehand-ai
+freehand login
+npm install -g acpx
+command -v freehand
+command -v acpx
+```
+
+3. Open Agent settings and expand **Microsoft FreeHand ? WSL2**. Select the distribution. Leave both paths blank for detection or paste the absolute Linux paths from the commands above. Avoid Windows launchers under /mnt/c.
+4. Optionally enter a provider and model for new sessions. Keep keys in the FreeHand CLI. Choose **Verify and save**, check **Show Microsoft FreeHand** if needed, then select Microsoft FreeHand in chat.
+
+Refresh distributions to check credentials. If a prompt fails, run `freehand status` and `freehand login` in the same distribution. Check that the project drive is mounted and both commands work there. The setup check does not send a model prompt.
+
 ## Built-in agents
 
 | Agent | Install | Sign in |

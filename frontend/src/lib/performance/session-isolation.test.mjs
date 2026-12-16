@@ -1,5 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { ownsTurn } from "../standalone-context.ts";
+
+test("late file reply does not update another workspace or idle chat", () => {
+  assert.equal(ownsTurn("file-b", "file-a"), false);
+  assert.equal(ownsTurn(null, "file-a"), false);
+  assert.equal(ownsTurn("file-a", "file-a"), true);
+});
 import { resourceSubscriptions } from "../runtime/resource-subscriptions.ts";
 
 test("single document edits skip unrelated tabs and bulk renames update both paths", () => {

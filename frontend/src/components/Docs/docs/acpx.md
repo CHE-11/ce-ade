@@ -65,3 +65,11 @@ On startup, and when you save agent settings, ce-ade updates `~/.acpx/config.jso
 ## After you edit
 
 Save the file, then start a new chat for that agent. An already running session keeps the command it started with. If a launch fails, the agent log shows the command acpx tried to run.
+
+## FreeHand on WSL2
+
+Each distribution has its own Linux `~/.acpx/config.json` and `~/.acpx/sessions/`. Verify and save registers FreeHand there and stores machine-specific paths in `%USERPROFILE%\.ce-ade\freehand-wsl.json`. Check the Linux file for invalid JSON or a conflicting FreeHand command if registration fails. Keep unrelated agent entries intact.
+
+Reopen chats with the same distribution and mounted project. Provider and model defaults apply to new sessions. FreeHand Bash runs without ACP approval, including on Windows mounts. Windows MCP commands are unavailable in these sessions.
+
+Stop active turns before disconnecting. Disconnect removes the local connection and preserves Linux credentials, ACPX configuration and history. Reconnect the same distribution to access the records.

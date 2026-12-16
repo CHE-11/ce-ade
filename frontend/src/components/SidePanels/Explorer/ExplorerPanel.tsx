@@ -60,7 +60,10 @@ import { domId, messageOf, missingFolderError } from "../../../lib/tree";
 import type { Workspace } from "../../../lib/use-git-ui";
 import { cancelPathDrag, startPathDrag, usePathDragHover, usePathDragPoint } from "../../../lib/path-drag";
 import { dragHas, isPathDrag, readPathDrag } from "../../../lib/workbench-drag";
-import { createFile, createFolder, deleteProjectPath, importPaths, indexedFiles, indexStatus } from "../../../lib/workbench-client";
+import { createFile, createFolder, deleteProjectPath, importPaths, indexedFiles, indexStatus, statPath } from "../../../lib/workbench-client";
+import { explorerDestination, type ConflictChoice as Choice } from "../../../lib/explorer-conflict";
+import { Button } from "../../Button";
+import { Dialog } from "../../Dialogs/Dialog";
 import { readState, writeState } from "../../../lib/workspace-state";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "../../ContextMenu";
 import { ActionConfirmDialog } from "../../Dialogs/ActionConfirmDialog";
@@ -157,6 +160,23 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
   const [cutPaths, setCutPaths] = useState<string[]>([]);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [copying, setCopying] = useState(false);
+  const transferActive = useRef(false);
+  const [conflict, setConflict] = useState<{ path: string; folder: boolean } | null>(null);
+  const pendingChoice = useRef<((choice: Choice) => void) | null>(null);
+  const choose = (choice: Choice) => {
+    pendingChoice.current?.(choice);
+    pendingChoice.current = null;
+    setConflict(null);
+  };
+  useEffect(() => {
+    transferActive.current = visible;
+    setConflict(null);
+    return () => {
+      transferActive.current = false;
+      pendingChoice.current?.("skip");
+      pendingChoice.current = null;
+    };
+  }, [currentProjectKey, visible]);
   const [moving, setMoving] = useState(false);
   const [flatFiles, setFlatFiles] = useState<string[] | null>(null);
   const [flatReady, setFlatReady] = useState(false);
@@ -661,7 +681,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
     return () => window.removeEventListener(NEW_FILE_EVENT, onNew);
   }, [entries, onClose]);
 
-  const relocate = async (from: string, to: string) => {
+  const relocate = async (from: string, to: string, replace = false) => {
     if (moving) return;
     const fromLoc = resolveLocation(from);
     const toLoc = resolveLocation(to);
@@ -669,7 +689,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
     if (roots && fromLoc.rootId !== toLoc.rootId) return;
     setMoving(true);
     try {
-      await moveExplorerPath(fromLoc.rootProject, fromLoc.relativePath, toLoc.relativePath);
+      await moveExplorerPath(fromLoc.rootProject, fromLoc.relativePath, toLoc.relativePath, replace);
       if (prevProjectKeyRef.current !== currentProjectKey) return;
       const destination = dirName(to);
       await load(dirName(from));
@@ -772,12 +792,29 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
     if (errors.length) workspace.reportError(errors.join("\n"));
   };
 
+  const transferCurrent = () => transferActive.current && prevProjectKeyRef.current === currentProjectKey;
+  const destinationFor = (root: string, folder: string, name: string) => {
+    const path = (item: string) => folder ? folder + "/" + item : item;
+    return explorerDestination(name, (item) => statPath(root, path(item)), async (isFolder) => {
+      if (!transferCurrent()) return "skip";
+      if (pendingChoice.current) throw new Error("Finish the current file transfer first.");
+      return new Promise<Choice>((resolve) => {
+        pendingChoice.current = resolve;
+        setConflict({ path: path(name), folder: isFolder });
+      });
+    });
+  };
+
   const movePath = async (from: string, toFolder: string) => {
     if (roots && !from.includes("/")) return;
     const to = toFolder ? `${toFolder}/${fileName(from)}` : fileName(from);
     if (to === from || toFolder === from || toFolder.startsWith(`${from}/`)) return;
     try {
-      await relocate(from, to);
+      const loc = resolveLocation(toFolder);
+      if (!loc.rootProject || resolveLocation(from).rootId !== loc.rootId) return;
+      const dest = await destinationFor(loc.rootProject, loc.relativePath, fileName(from));
+      if (!dest || !transferCurrent()) return;
+      await relocate(from, toFolder ? toFolder + "/" + dest.name : dest.name, dest.replace);
     } catch (caught) {
       workspace.reportError(messageOf(caught));
     }
@@ -792,7 +829,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
 
   const importExternal = async (folder: string, sources: string[], paste = false) => {
     const now = Date.now();
-    if (!paste && now - acceptedDrop.current < 400) return;
+    if (copying || moving || pendingChoice.current || (!paste && now - acceptedDrop.current < 400)) return;
     const targetFolder = folder || (roots?.[0]?.id ?? "");
     const loc = resolveLocation(targetFolder);
     if (!loc.rootProject) return;
@@ -802,14 +839,30 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
     setCopying(true);
     setDropTarget(null);
     try {
-      const created = await importPaths(loc.rootProject, loc.relativePath, paths);
-      if (created[0]) selectSingle(loc.rootId ? `${loc.rootId}/${created[0]}` : created[0]);
-    } catch (caught) {
-      workspace.reportError(messageOf(caught));
+      const errors: string[] = [];
+      let first: string | undefined;
+      for (const source of paths) {
+        if (!transferCurrent()) return;
+        try {
+          const name = fileName(source);
+          const dest = await destinationFor(loc.rootProject, loc.relativePath, name);
+          if (!dest || !transferCurrent()) continue;
+          const [created] = await importPaths(loc.rootProject, loc.relativePath, [source],
+            dest.name === name ? undefined : dest.name, dest.replace);
+          first ??= created;
+        } catch (error) {
+          errors.push(messageOf(error));
+        }
+      }
+      if (prevProjectKeyRef.current !== currentProjectKey) return;
+      if (first) selectSingle(loc.rootId ? `${loc.rootId}/${first}` : first);
+      if (errors.length) workspace.reportError(errors.join("\n"));
     } finally {
       setCopying(false);
-      if (targetFolder) setOpen(targetFolder, true);
-      await load(targetFolder);
+      if (prevProjectKeyRef.current === currentProjectKey) {
+        if (targetFolder) setOpen(targetFolder, true);
+        await load(targetFolder);
+      }
     }
   };
   const importExternalRef = useRef(importExternal);
@@ -1648,6 +1701,20 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
             reloadOpen();
           }}
         />
+      )}
+      {conflict && (
+        <Dialog id={sid("explorer-conflict")} open title="Name already in use" onClose={() => choose("skip")}>
+          <p id={sid("explorer-conflict-message")} className="wrap-break-word text-sm text-zinc-300">
+            “{conflict.path}” already exists. {conflict.folder ? "Folders cannot be replaced." : "Replacing it overwrites the existing file."}
+          </p>
+          <div id={sid("explorer-conflict-actions")} className="mt-4 flex justify-end gap-2">
+            <Button id={sid("explorer-conflict-skip")} variant="ghost" onClick={() => choose("skip")}>Skip</Button>
+            <Button id={sid("explorer-conflict-copy")} variant="primary" autoFocus onClick={() => choose("copy")}>Append “ - Copy”</Button>
+            {!conflict.folder && (
+              <Button id={sid("explorer-conflict-replace")} variant="destructive" onClick={() => choose("replace")}>Replace</Button>
+            )}
+          </div>
+        </Dialog>
       )}
       <ActionConfirmDialog
         id={sid("explorer-delete-dialog")}

@@ -1,16 +1,18 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-/// Folders from a `ce-ade <folder>` launch. `errors` are arguments that are not folders.
+/// Local files and folders queued by initial and single-instance launches.
 #[derive(Default, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CliOpen {
     pub folders: Vec<String>,
+    pub files: Vec<String>,
     pub errors: Vec<String>,
 }
 
 static PENDING: Mutex<CliOpen> = Mutex::new(CliOpen {
     folders: Vec::new(),
+    files: Vec::new(),
     errors: Vec::new(),
 });
 
@@ -30,7 +32,7 @@ pub fn accept_current() {
 /// Queues folders from a command line. Relative paths resolve against `cwd`.
 pub fn accept(args: &[String], cwd: &Path) {
     let open = cli_open_from_args(args, cwd);
-    if open.folders.is_empty() && open.errors.is_empty() {
+    if open.folders.is_empty() && open.files.is_empty() && open.errors.is_empty() {
         return;
     }
     let mut pending = pending_lock();
@@ -43,6 +45,11 @@ pub fn accept(args: &[String], cwd: &Path) {
             continue;
         }
         pending.folders.push(folder);
+    }
+    for file in open.files {
+        if !pending.files.iter().any(|existing| same_folder(existing, &file)) {
+            pending.files.push(file);
+        }
     }
     pending.errors.extend(open.errors);
 }
@@ -63,8 +70,15 @@ fn cli_open_from_args(args: &[String], cwd: &Path) -> CliOpen {
         if !positional && arg.starts_with('-') {
             continue;
         }
-        match resolve_folder(arg, cwd) {
+        match resolve_target(arg, cwd) {
             Ok(path) => {
+                if path.is_file() {
+                    let text = path.to_string_lossy().into_owned();
+                    if !open.files.iter().any(|existing| same_folder(existing, &text)) {
+                        open.files.push(text);
+                    }
+                    continue;
+                }
                 let text = path.to_string_lossy().into_owned();
                 if open
                     .folders
@@ -81,7 +95,7 @@ fn cli_open_from_args(args: &[String], cwd: &Path) -> CliOpen {
     open
 }
 
-fn resolve_folder(arg: &str, cwd: &Path) -> Result<PathBuf, String> {
+fn resolve_target(arg: &str, cwd: &Path) -> Result<PathBuf, String> {
     let raw = PathBuf::from(unquote(arg));
     if raw.as_os_str().is_empty() {
         return Err("Folder path is empty.".into());
@@ -102,8 +116,8 @@ fn resolve_folder(arg: &str, cwd: &Path) -> Result<PathBuf, String> {
     if !full.exists() {
         return Err(format!("{} does not exist.", full.display()));
     }
-    if !full.is_dir() {
-        return Err(format!("{} is not a folder.", full.display()));
+    if !full.is_dir() && !full.is_file() {
+        return Err(format!("{} is not a regular file or folder.", full.display()));
     }
     Ok(full)
 }
@@ -140,6 +154,46 @@ fn same_folder(left: &str, right: &str) -> bool {
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentChange {
+    previous: String,
+    mtime_ms: u64,
+    text: String,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Document {
+    pub path: String,
+    pub file: crate::fs_edit::TextFile,
+}
+
+pub fn document(path: &str, change: Option<DocumentChange>) -> Result<Document, String> {
+    use crate::fs_edit::{read_text_file, write_text_file};
+    let input = Path::new(path);
+    if !input.is_absolute() || !input.is_file() {
+        return Err(format!("Cannot open {path}. Locate the file or remove it from recent files."));
+    }
+    let full = plain_path(input.canonicalize().map_err(|e| e.to_string())?);
+    let parent = full.parent().ok_or("Missing parent")?;
+    let name = full.file_name().and_then(|n| n.to_str()).ok_or("Invalid file name")?;
+    let mut file = read_text_file(parent, name)?;
+    if let Some(change) = change {
+        if full != input || file.binary || file.too_large || file.text != change.previous
+            || file.mtime_ms != change.mtime_ms || change.text.len() > 10 * 1024 * 1024
+        {
+            return Err("File changed or cannot be saved safely. Review the disk version.".into());
+        }
+        let saved = write_text_file(parent, name, &change.text, &file.encoding, &file.eol, Some(change.mtime_ms))?;
+        if saved.conflict {
+            return Err("File changed during save. Review the disk version.".into());
+        }
+        file = read_text_file(parent, name)?;
+    }
+    Ok(Document { path: full.to_string_lossy().into_owned(), file })
+}
+
 #[cfg(test)]
 mod tests {
     use super::cli_open_from_args;
@@ -154,13 +208,32 @@ mod tests {
     }
 
     #[test]
+    fn standalone_save_checks_disk_and_preserves_sibling() {
+        let root = scratch("save");
+        let path = root.join("notes.md");
+        let sibling = root.join("other.md");
+        fs::write(&path, "initial").unwrap();
+        fs::write(&sibling, "private").unwrap();
+        let doc = super::document(path.to_str().unwrap(), None).unwrap();
+        let change = || super::DocumentChange {
+            previous: "initial".into(), text: "reviewed".into(), mtime_ms: doc.file.mtime_ms,
+        };
+        assert_eq!(super::document(&doc.path, Some(change())).unwrap().file.text, "reviewed");
+        fs::write(&path, "external").unwrap();
+        assert!(super::document(&doc.path, Some(change())).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "external");
+        assert_eq!(fs::read_to_string(&sibling).unwrap(), "private");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn folder_arguments_resolve_and_skip_flags() {
         let root = scratch("folders");
         let project = root.join("project");
         let odd = root.join("-odd");
         fs::create_dir_all(&project).unwrap();
         fs::create_dir_all(&odd).unwrap();
-        fs::write(root.join("notes.txt"), "x").unwrap();
+        fs::write(root.join("my notes.txt"), "x").unwrap();
 
         let ignored = cli_open_from_args(
             &[
@@ -178,7 +251,8 @@ mod tests {
                 "ce-ade.exe".into(),
                 "project".into(),
                 "project".into(),
-                "notes.txt".into(),
+                "my notes.txt".into(),
+                "\"my notes.txt\"".into(),
                 "missing".into(),
                 "--".into(),
                 "-odd".into(),
@@ -198,9 +272,10 @@ mod tests {
             "odd: {}",
             open.folders[1]
         );
-        assert_eq!(open.errors.len(), 2);
-        assert!(open.errors[0].contains("is not a folder"));
-        assert!(open.errors[1].contains("does not exist"));
+        assert_eq!(open.files.len(), 1);
+        assert!(open.files[0].ends_with("my notes.txt"));
+        assert_eq!(open.errors.len(), 1);
+        assert!(open.errors[0].contains("does not exist"));
 
         let dot = cli_open_from_args(&["ce-ade".into(), ".".into()], &project);
         assert_eq!(dot.errors, Vec::<String>::new());

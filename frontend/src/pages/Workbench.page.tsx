@@ -26,6 +26,9 @@ import { WelcomeView } from "../components/WelcomeView";
 import { WorkbenchStatusBar } from "../components/StatusBar/WorkbenchStatusBar";
 import { AGENT_CONTEXT_EVENT, AGENT_FOCUS_EVENT, type AgentContextRequest } from "../lib/agent-context";
 import { startBrowserAgent } from "../lib/browser-agent";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { StandaloneFiles } from "../components/StandaloneFiles";
+import { chooseFile, confirmFileExit, dirtyFile, leaveFile, openFiles, restoreFiles, saveFile, useFiles } from "../lib/standalone";
 import { useKeybindings, type Command } from "../lib/commands";
 import { applyShortcut } from "../lib/shortcuts";
 import { useDevFeedback } from "../lib/dev-feedback";
@@ -131,6 +134,7 @@ function useBootstrap() {
         const settings = await useSettings.getState().load();
         if (cancelled) return;
         useProjects.getState().hydrate(settings.projects ?? [], settings.projectGroups, settings.machineGuid);
+        restoreFiles();
       } catch (caught) {
         if (cancelled) return;
         setError(messageOf(caught));
@@ -221,6 +225,18 @@ export function WorkbenchPage() {
     await useProjects.getState().add(path);
   }, []);
   const workspace = useWorkspace({ roots, onAddProject: addProject });
+  const standalone = useFiles(s => s.active);
+  useEffect(() => {
+    let disposed = false;
+    const stop = getCurrentWebview().onDragDropEvent(({payload}) => {
+      if (disposed || payload.type !== "drop" || document.querySelector("[aria-modal=true]")) return;
+      const target = document.elementFromPoint(payload.position.x / window.devicePixelRatio, payload.position.y / window.devicePixelRatio);
+      if (target?.closest("#single-editor, #welcome-view, #editor-area") && !target.closest("[id*='composer'],[id*='chat-panel'],[id*='projects-tree'],[id*='explorer-panel']")) {
+        void openFiles(payload.paths);
+      }
+    });
+    return () => { disposed = true; void stop.then(fn => fn()); };
+  }, []);
   const ui = useGitUi(workspace);
   const updates = useAppUpdate();
 
@@ -278,7 +294,11 @@ export function WorkbenchPage() {
       if (cancel) return;
       if (request.errors.length > 0) workspaceRef.current.reportError(request.errors.join(" "));
       try {
-        await openCommandFolders(request.folders);
+        if (request.folders.length) {
+          leaveFile();
+          await openCommandFolders(request.folders);
+        }
+        if (request.files?.length) await openFiles(request.files);
       } catch (caught) {
         if (!cancel) workspaceRef.current.reportError(messageOf(caught));
       }
@@ -306,8 +326,9 @@ export function WorkbenchPage() {
   useEffect(() => {
     const appWindow = getCurrentWindow();
     const stop = appWindow.onCloseRequested(async (event) => {
-      if (dirtyPaths(useEditor.getState().docs).length > 0) {
+      if ([...useFiles.getState().docs.values()].some(doc => dirtyFile(doc) || doc.saving) || dirtyPaths(useEditor.getState().docs).length > 0) {
         event.preventDefault();
+        if (!await confirmFileExit()) return;
         if (!(await confirmLeaveProject("quit ce-ade"))) return;
         await flushWorkspaceState();
         await appWindow.destroy();
@@ -733,6 +754,7 @@ export function WorkbenchPage() {
     } },
 
     { id: "select-project", label: "Select a project by name", group: "Project", keywords: "switch open recent workspace folder", disabled: savedProjectCount === 0, run: () => openQuick("", "projects") },
+    { id: "open-standalone", label: "Open File…", group: "File", global: true, keybinding: "Mod+O", run: () => void chooseFile() },
     { id: "add-project", label: "Add project folder", group: "Project", keywords: "open folder", disabled: busy, run: () => void workspace.chooseFolder() },
     { id: "clone-project", label: "Clone repository", group: "Project", keywords: "git clone", disabled: busy || !online, run: () => ui.setCloneRepoOpen(true) },
     { id: "clone-gist", label: "Clone gist", group: "Project", disabled: busy || !online, run: () => ui.setCloneGistOpen(true) },
@@ -829,7 +851,10 @@ export function WorkbenchPage() {
   }));
 
   commandsRef.current = commands;
-  useKeybindings(commands, boot.ready);
+  useKeybindings(standalone ? [
+    ...commands.filter(c => c.id === "open-standalone"),
+    { id: "save-single", label: "Save", group: "File", keybinding: "Mod+S", global: true, run: () => void saveFile(standalone) },
+  ] : commands, boot.ready);
 
   const reportErrorRef = useRef(workspace.reportError);
   reportErrorRef.current = workspace.reportError;
@@ -936,6 +961,8 @@ export function WorkbenchPage() {
   if (!boot.ready) {
     return <div id="app-shell" className="flex h-full items-center justify-center bg-zinc-950 text-sm text-zinc-500" />;
   }
+
+  if (standalone) return <StandaloneFiles path={standalone} settings={() => ui.openSettings("aichat")} />;
 
   return (
     <div id="app-shell" className="flex h-full flex-col bg-zinc-950 text-zinc-100">

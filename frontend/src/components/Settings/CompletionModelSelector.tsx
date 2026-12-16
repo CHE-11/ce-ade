@@ -10,9 +10,10 @@ type Props = {
   disabled: boolean;
   onChange: (model: string) => void;
   dense?: boolean;
+  emptyLabel?: string;
 };
 
-export function CompletionModelSelector({ id, value, disabled, onChange, dense }: Props) {
+export function CompletionModelSelector({ id, value, disabled, onChange, dense, emptyLabel }: Props) {
   const [models, setModels] = useState<AgentModelQuote[]>([]);
   const [status, setStatus] = useState<"loading" | "missing" | "ready" | "error">("loading");
   useEffect(() => {
@@ -36,7 +37,7 @@ export function CompletionModelSelector({ id, value, disabled, onChange, dense }
   return (
     <>
       <ModelCombobox id={id} value={value} models={models} loading={status === "loading"}
-        disabled={disabled || status === "missing"} emptyLabel="Choose a completion model" className="w-full"
+        disabled={disabled || status === "missing"} emptyLabel={emptyLabel ?? "Choose a completion model"} className="w-full"
         dense={dense} onChange={onChange} />
       {hint && <p id={dense ? id + "-hint" : "completion-hint"} className="mt-1 text-xs text-zinc-400">{hint}</p>}
     </>

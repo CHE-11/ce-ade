@@ -244,6 +244,11 @@ async fn save_workspace_state(state: serde_json::Value) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn standalone_document(path: String, change: Option<cli::DocumentChange>) -> Result<cli::Document, String> {
+    spawn_git(move || cli::document(&path, change)).await?
+}
+
+#[tauri::command]
 fn take_cli_open() -> cli::CliOpen {
     cli::take()
 }
@@ -1124,8 +1129,10 @@ async fn rename_project_path(
     from: String,
     to: String,
     updates: Option<Vec<fs_edit::ImportUpdate>>,
+    replace: Option<bool>,
 ) -> Result<fs_edit::FileStat, String> {
     blocking(move || match updates {
+        Some(edits) if replace == Some(true) => fs_edit::rename_explorer_path(Path::new(&project), &from, &to, edits, true),
         Some(edits) => fs_edit::rename_with_imports(Path::new(&project), &from, &to, edits),
         None => fs_edit::rename_path(Path::new(&project), &from, &to),
     }).await
@@ -1160,8 +1167,17 @@ async fn import_paths(
     project: String,
     folder: String,
     sources: Vec<String>,
+    new_name: Option<String>,
+    replace: Option<bool>,
 ) -> Result<Vec<String>, String> {
-    blocking(move || fs_edit::import_paths(Path::new(&project), &folder, &sources)).await
+    blocking(move || {
+        if new_name.is_none() && replace != Some(true) {
+            return fs_edit::import_paths(Path::new(&project), &folder, &sources);
+        }
+        fs_edit::import_explorer_paths(
+            Path::new(&project), &folder, &sources, new_name.as_deref(), replace.unwrap_or(false),
+        )
+    }).await
 }
 
 #[tauri::command]
@@ -1721,6 +1737,27 @@ async fn task_snapshot(project: String, name: String) -> Result<serde_json::Valu
             "exitCode": snapshot.as_ref().and_then(|run| run.exit_code),
             "error": snapshot.as_ref().and_then(|run| run.error.clone()),
             "log": tasks::log_lines(&project, &name),
+        }))
+    }).await
+}
+
+#[tauri::command]
+async fn freehand_setup(target: Option<agents::freehand::Target>, disconnect: Option<String>, inspect: Option<String>) -> Result<serde_json::Value, String> {
+    blocking(move || {
+        if let Some(distro) = disconnect {
+            agents::freehand::disconnect(&distro)?;
+        } else if let Some(target) = target {
+            agents::freehand::connect(target)?;
+        }
+        let targets = agents::freehand::targets()?;
+        let distributions = agents::freehand::distributions();
+        let state = inspect.as_deref().and_then(|name| targets.iter().find(|t| t.id() == format!("freehand-wsl-{}", name.to_ascii_lowercase())))
+            .map(|t| t.status());
+        Ok(serde_json::json!({
+            "state": state,
+            "error": distributions.as_ref().err(),
+            "distributions": distributions.as_ref().ok().cloned().unwrap_or_default(),
+            "targets": targets,
         }))
     }).await
 }
@@ -2335,6 +2372,7 @@ pub fn run() {
             patch_app_settings,
             workspace_state,
             save_workspace_state,
+            standalone_document,
             take_cli_open,
             openai_configured,
             ai_settings,
@@ -2511,6 +2549,7 @@ pub fn run() {
             workspace_discover,
             validation_run,
             validation_cancel,
+            freehand_setup,
             agent_runtime_status,
             open_acpx_config,
             agent_sessions,

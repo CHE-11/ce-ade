@@ -11,6 +11,7 @@ import { dirName, fileName } from "../lib/paths";
 import { domId } from "../lib/tree";
 import { AppLogo } from "./AppLogo";
 import { Button } from "./Button";
+import { chooseFile } from "../lib/standalone";
 import { FileIcon } from "./Editor/FileIcon";
 
 const SHORTCUTS: [string, string][] = [
@@ -59,6 +60,7 @@ export function WelcomeView({ project, onOpenProject, onAddProject, onCloneProje
         </div>
 
         <div id="welcome-actions" className="flex flex-wrap items-center gap-2">
+          <Button id="welcome-open-file" onClick={() => void chooseFile()}>Open File…</Button>
           <Button
             id="welcome-new-agent"
             variant="primary"

@@ -1385,8 +1385,8 @@ export const useAgents = create<AgentStore>((set, get) => {
     },
     refreshSessions: async () => {
       const project = get().project;
-      if (!project || !get().runtime?.ready) return;
       const agent = get().active.agent;
+      if (!project || (!get().runtime?.ready && !agent.startsWith("freehand-wsl-"))) return;
       if (!agentEnabled(agent, useSettings.getState().agents.enabledAgents)) {
         if (get().project === project && get().active.agent === agent) set({ sessions: [], sessionsLoading: false });
         return;
@@ -1559,7 +1559,7 @@ export const useAgents = create<AgentStore>((set, get) => {
         savePlan(project, agent, session, plan);
       }
       if (!build) return useEditor.getState().openPlan(agent, session);
-      if (!plan.markdown.trim() || !get().runtime?.ready) return;
+      if (!plan.markdown.trim() || (!get().runtime?.ready && !agent.startsWith("freehand-wsl-"))) return;
       const target = { agent, session };
       get().setWorkMode("agent", target);
       get().send("Build plan: " + planDetails(plan.markdown).name, {

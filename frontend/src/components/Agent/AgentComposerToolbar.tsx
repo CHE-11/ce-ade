@@ -54,8 +54,9 @@ export function AgentComposerToolbar({
   const permission = AGENT_PERMISSIONS.find((item) => item.mode === agentSettings.permissionMode) ?? AGENT_PERMISSIONS[1];
   const model = session?.model ?? agentSettings.models[agent] ?? "";
   const { accessible, catalog, modelsLoading, modelsError, modelUnavailable } = useAgentComposerModels({
-    agent, project, session, model, hiddenModels: agentSettings.hiddenModels?.[agent], running, visible,
+    agent, project, session, model, hiddenModels: agentSettings.hiddenModels?.[agent], running, visible: visible && !agent.startsWith("freehand-wsl-"),
   });
+  const freeHand = agent.startsWith("freehand-wsl-");
   const savedThinking = defaultThinking(agentSettings, agent, model);
   const savedThinkingLevel = savedThinking ? THINKING_LEVELS.find((level) => level.id === savedThinking) : undefined;
   const thinkingOverride = session?.thinking ?? null;
@@ -99,6 +100,7 @@ export function AgentComposerToolbar({
             {work.label}
           </span>
         </button>
+        {!freeHand && <>
         <MemoModelCombobox
           id={sid("agent-model")}
           value={model}
@@ -144,6 +146,7 @@ export function AgentComposerToolbar({
         >
           <Shield id={sid("agent-permission-icon")} size={13} />
         </button>
+        </>}
         <div id={sid("agent-toolbar-spacer")} className="flex-1" />
         <button
           id={sid("agent-summarize")}

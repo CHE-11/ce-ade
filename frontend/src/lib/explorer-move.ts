@@ -23,7 +23,7 @@ function planMove(request: MoveRequest) {
 let moving = false;
 
 /** One move at a time so a second drop cannot plan against a half-moved tree. */
-export async function moveExplorerPath(project: string, from: string, to: string) {
+export async function moveExplorerPath(project: string, from: string, to: string, replace = false) {
   if (moving) throw new Error("Wait for the current move to finish.");
   const workspace = useEditor.getState().project;
   if (!workspace) throw new Error("The project has closed.");
@@ -37,6 +37,7 @@ export async function moveExplorerPath(project: string, from: string, to: string
     const { files, sources } = await moveSources(project, from);
     if (workspace !== useEditor.getState().project) throw new Error("The project changed before the move.");
     const documents = new Map(sources);
+    if (replace) documents.delete(to);
     const unsaved = new Map<string, string>();
     for (const doc of Object.values(useEditor.getState().docs)) {
       if (!doc.dirty) continue;
@@ -65,7 +66,7 @@ export async function moveExplorerPath(project: string, from: string, to: string
       if (!editor.docs[editorPath(path)]?.dirty) throw new Error(`${path} was saved or closed. Try the move again.`);
     }
     const saved = updates.filter(({ path }) => !unsaved.has(path));
-    await renameProjectPath(project, from, to, saved);
+    await renameProjectPath(project, from, to, saved, replace);
     if (workspace !== useEditor.getState().project) return;
     const skipped = [];
     for (const { path, before, after } of updates) {

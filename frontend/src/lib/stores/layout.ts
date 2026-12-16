@@ -5,7 +5,7 @@ export type ToolId = "projects" | "explorer" | "search" | "scm" | "tasks" | "ski
 export type SideId = "left" | "right";
 /** Where an activity-rail icon sits on its side. */
 export type RailBand = "top" | "bottom";
-export type BottomTab = "terminal" | "errors" | "agent" | "completion" | "activity";
+export type BottomTab = "terminal" | "errors" | "agent" | "completion" | "focus" | "activity";
 
 export type SideState = {
   open: boolean;
@@ -39,7 +39,7 @@ const RAIL_LABELS_KEY = "railLabels";
 const LEFT_DEFAULT: ToolId[] = ["projects", "explorer", "search", "scm", "tasks", "endpointer"];
 const RIGHT_DEFAULT: ToolId[] = ["aichat", "skills", "plugins", "history", "chatstats", "commands", "acpx", "usage"];
 const TOOLS = [...LEFT_DEFAULT, ...RIGHT_DEFAULT];
-const BOTTOM_TABS: BottomTab[] = ["terminal", "errors", "agent", "completion", "activity"];
+const BOTTOM_TABS: BottomTab[] = ["terminal", "errors", "agent", "completion", "focus", "activity"];
 
 export const TOOL_LABELS: Record<ToolId, string> = {
   projects: "Projects",

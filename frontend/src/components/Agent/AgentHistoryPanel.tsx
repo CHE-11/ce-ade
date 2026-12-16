@@ -343,8 +343,10 @@ export function AgentHistoryPanel({ project, active }: Props) {
     for (const agent of customAgents) {
       if (agent.name.trim()) names.add(agent.name);
     }
-    return selectableAgents([...names], enabledAgents, agentOrder);
+    const enabled = selectableAgents([...names], enabledAgents, agentOrder);
+    return runtime && !runtime.ready ? enabled.filter(name => name.startsWith("freehand-wsl-")) : enabled;
   }, [runtime, customAgents, enabledAgents, agentOrder]);
+  const historyReady = runtime?.ready || agentNames.some(name => name.startsWith("freehand-wsl-"));
   const [agents, setAgents] = useState<AgentChats[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -384,7 +386,7 @@ export function AgentHistoryPanel({ project, active }: Props) {
       setError(null);
       return;
     }
-    if (!runtime?.ready) {
+    if (!runtime || !historyReady) {
       setLoading(false);
       return;
     }
@@ -410,7 +412,7 @@ export function AgentHistoryPanel({ project, active }: Props) {
       setAgents(next);
       setLoading(false);
     })();
-  }, [project, runtime, agentNames]);
+  }, [project, runtime, agentNames, historyReady]);
 
   useEffect(() => {
     if (seenProject.current === project) return;
@@ -486,7 +488,7 @@ export function AgentHistoryPanel({ project, active }: Props) {
   }, [filteredGroups, grouped, runningStamp]);
   const failed = displayed.filter((agent) => agent.error && agent.sessions.length === 0);
   const allFailed = displayed.length > 0 && groups.length === 0 && failed.length === displayed.length;
-  const canStart = Boolean(project && runtime?.ready && agentNames.length > 0);
+  const canStart = Boolean(project && historyReady && agentNames.length > 0);
 
   const startChat = (agent?: string) => {
     if (!project) return;
@@ -638,7 +640,7 @@ export function AgentHistoryPanel({ project, active }: Props) {
         >
           {grouped ? <ListTree id="agent-history-group-icon" size={13} /> : <List id="agent-history-group-icon" size={13} />}
         </HeaderButton>
-        <HeaderButton id="agent-history-refresh" label="Refresh chats" disabled={!project || !runtime?.ready} onClick={load}>
+        <HeaderButton id="agent-history-refresh" label="Refresh chats" disabled={!project || !historyReady} onClick={load}>
           <RefreshCw id="agent-history-refresh-icon" size={13} className={loading ? "animate-spin" : undefined} />
         </HeaderButton>
         <HeaderButton id="agent-history-new" label="New chat" disabled={!canStart} onClick={() => startChat()}>
@@ -667,7 +669,7 @@ export function AgentHistoryPanel({ project, active }: Props) {
         </p>
       ) : null}
 
-      {project && runtime && !runtime.ready ? (
+      {project && runtime && !historyReady ? (
         <p id="agent-history-runtime" className="px-3 pb-2 text-xs leading-5 text-amber-200">
           {runtime.message ?? "acpx is not ready. Chats load once it is available."}
         </p>
@@ -697,7 +699,7 @@ export function AgentHistoryPanel({ project, active }: Props) {
         </p>
       ) : null}
 
-      {project && !loading && groups.length === 0 && !error && !allFailed && runtime?.ready ? (
+      {project && !loading && groups.length === 0 && !error && !allFailed && historyReady ? (
         <div id="agent-history-empty" className="flex flex-col gap-2 px-3 py-2">
           <p id="agent-history-empty-copy" className="text-xs leading-5 text-zinc-500">
             No chats yet. A new chat is kept with this project.

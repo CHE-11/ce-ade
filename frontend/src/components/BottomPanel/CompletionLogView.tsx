@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { aiChatStatus } from "../../lib/chat-client";
 import { cn } from "../../lib/cn";
-import { clearCompletionLog, useCompletionLog, type CompletionExchange } from "../../lib/completion-log";
+import { clearCompletionLog, useCompletionLog, type CompletionExchange, focusLog, type LogEntry } from "../../lib/completion-log";
 import { projectKey } from "../../lib/paths";
 import { useSettings } from "../../lib/stores/settings";
 
@@ -36,22 +36,23 @@ function CopyLogButton({ id, getMarkdown }: { id: string; getMarkdown: () => str
   );
 }
 
-function ExchangeDetails({ id, exchange, summary }: { id: string; exchange: CompletionExchange; summary: string }) {
+function ExchangeDetails({ id, exchange, summary, focus }: { focus: boolean; id: string; exchange: CompletionExchange; summary: string }) {
   const prompt = JSON.parse(exchange.prompt);
-  const metadata = `${prompt.filename} · ${prompt.language} · ${exchange.maxOutputTokens} output tokens`;
+  const metadata = focus ? `${prompt.length} items · ${exchange.maxOutputTokens} output tokens` : `${prompt.filename} · ${prompt.language} · ${exchange.maxOutputTokens} output tokens`;
   const sections: [string, string | undefined, string?][] = [
     ["Instructions", exchange.instructions],
-    ["Before cursor", prompt.before],
-    ["After cursor", prompt.after],
+
     ["Raw response", exchange.response ?? exchange.outcome, exchange.response === undefined ? "Waiting for the model…" : "(empty)"],
   ];
+  if (focus) sections.splice(1, 0, ["Request items", JSON.stringify(prompt, null, 2)]);
+  else sections.splice(1, 0, ["Before cursor", prompt.before], ["After cursor", prompt.after]);
   if (exchange.removed) sections.push(["Text to remove", exchange.removed]);
   if (exchange.insertion !== undefined) {
     sections.push(["Editor suggestion", exchange.insertion, exchange.removed ? "Delete highlighted text" : "No usable edit"]);
   }
   function getMarkdown() {
     const blocks = [...sections, ["Raw request prompt", exchange.prompt, undefined] as const];
-    return ["# Completion log", summary, metadata, ...blocks.map(([title, value, placeholder]) => {
+    return [focus ? "# Focus log" : "# Completion log", summary, metadata, ...blocks.map(([title, value, placeholder]) => {
       const content = value || placeholder || "(empty)";
       const fenceLength = (content.match(/`+/g) ?? []).reduce((length, run) => Math.max(length, run.length + 1), 3);
       const fence = "`".repeat(fenceLength);
@@ -82,10 +83,6 @@ export function CompletionLogView({ project }: { project: string | null }) {
   const root = projectKey(project ?? "");
   const editor = useSettings(state => state.editor);
   const entries = useCompletionLog().filter(entry => entry.root === root);
-  const scroller = useRef<HTMLDivElement>(null);
-  const follow = useRef(true);
-  const [expanded, setExpanded] = useState<number | null>(null);
-  const inspecting = entries.some(entry => entry.id === expanded);
   const [missingKey, setMissingKey] = useState(false);
   useEffect(() => {
     let active = true;
@@ -94,36 +91,62 @@ export function CompletionLogView({ project }: { project: string | null }) {
     }).catch(() => {});
     return () => { active = false; };
   }, [editor]);
-  useLayoutEffect(() => {
-    const node = scroller.current;
-    if (node && follow.current && !inspecting) node.scrollTop = node.scrollHeight;
-  }, [entries, inspecting]);
   const issue = !root ? "Select a project." :
     !editor.completionProjects.includes(root) ? "Disabled for this project. Enable inline AI completion in Settings → Editor." :
     missingKey ? "Add a Vercel AI Gateway key in Settings → AI Chat." :
     !editor.completionModel ? "Select a completion model in Settings → Editor." : "";
   const status = issue || `${editor.completionModel} · ${editor.completionDelay} ms delay · ${editor.completionMultiline ? "Multiline" : "Single line"} · ${editor.completionTokens} tokens`;
+  return <ExchangeLog kind="completion" entries={entries} status={status} issue={Boolean(issue)}
+    empty={"Type for suggestions or press Alt+\\ to request a broader edit. Tab jumps to a distant edit or accepts a nearby one. Escape dismisses it."} onClear={() => clearCompletionLog(root)} />;
+}
+
+export function FocusLogView() {
+  const entries = focusLog.useEntries();
+  const model = useSettings(state => state.aiChat.models.vercel || state.editor.completionModel);
+  const status = model ? `${model} · All projects · This session` : "Local ranking only. Select a model in AI Chat settings.";
+  return <ExchangeLog kind="focus" entries={entries} status={status} issue={!model}
+    empty="No Focus requests yet. Expand Focus in Projects while a chat or terminal needs attention."
+    onClear={() => focusLog.clear("")} />;
+}
+
+function ExchangeLog({ kind, entries, status, issue, empty, onClear }: {
+  kind: "completion" | "focus";
+  entries: LogEntry[];
+  status: string;
+  issue: boolean;
+  empty: string;
+  onClear: () => void;
+}) {
+  const prefix = `${kind}-log`;
+  const scroller = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
+  const [expanded, setExpanded] = useState<number | null>(null);
+  const inspecting = entries.some(entry => entry.id === expanded);
+  useLayoutEffect(() => {
+    const node = scroller.current;
+    if (node && follow.current && !inspecting) node.scrollTop = node.scrollHeight;
+  }, [entries, inspecting]);
   return (
-    <div id="completion-log" data-text-find="" className="flex min-h-0 flex-1 flex-col">
-      <div id="completion-log-toolbar" className="flex h-7 shrink-0 items-center gap-2 border-b border-zinc-800/60 px-3 text-[11px]">
-        <span id="completion-log-status" title={status} className={cn("flex-1 truncate", issue ? "text-amber-400" : "text-zinc-400")}>{status}</span>
-        <button id="completion-log-clear" type="button" disabled={!entries.length} onClick={() => { follow.current = true; clearCompletionLog(root); }}
+    <div id={prefix} data-text-find="" className="flex min-h-0 flex-1 flex-col">
+      <div id={`${prefix}-toolbar`} className="flex h-7 shrink-0 items-center gap-2 border-b border-zinc-800/60 px-3 text-[11px]">
+        <span id={`${prefix}-status`} title={status} className={cn("flex-1 truncate", issue ? "text-amber-400" : "text-zinc-400")}>{status}</span>
+        <button id={`${prefix}-clear`} type="button" disabled={!entries.length} onClick={() => { follow.current = true; onClear(); }}
           className="rounded px-1.5 py-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-40">Clear</button>
       </div>
-      <div id="completion-log-scroll" ref={scroller} className="min-h-0 flex-1 overflow-auto px-3 py-2 font-mono text-[11px] leading-5"
+      <div id={`${prefix}-scroll`} ref={scroller} className="min-h-0 flex-1 overflow-auto px-3 py-2 font-mono text-[11px] leading-5"
         onScroll={event => {
           const node = event.currentTarget;
           follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 24;
         }}>
-        {!entries.length && <p id="completion-log-empty" className="text-zinc-400">Type for suggestions or press Alt+\ to request a broader edit. Tab jumps to a distant edit or accepts a nearby one. Escape dismisses it.</p>}
+        {!entries.length && <p id={`${prefix}-empty`} className="text-zinc-400">{empty}</p>}
         {entries.map(entry => {
-          const id = `completion-log-line-${entry.id}`;
+          const id = `${prefix}-line-${entry.id}`;
           const open = expanded === entry.id;
           const time = new Date(entry.time).toLocaleTimeString();
           const message = entry.message + (entry.repeats > 1 ? ` ×${entry.repeats}` : "");
           const summary = (
             <>
-              <time id={`completion-log-time-${entry.id}`} className="mr-3 text-zinc-500">{time}</time>
+              <time id={`${prefix}-time-${entry.id}`} className="mr-3 text-zinc-500">{time}</time>
               {message}
             </>
           );
@@ -137,7 +160,7 @@ export function CompletionLogView({ project }: { project: string | null }) {
                 <span id={`${id}-arrow`} aria-hidden="true" className="inline-block w-4 text-zinc-400">{open ? "▾" : "▸"}</span>
                 {summary} · {outcome}
               </button>
-              {open && <ExchangeDetails id={`${id}-details`} exchange={entry.exchange} summary={`${time} · ${message} · ${outcome}`} />}
+              {open && <ExchangeDetails focus={kind === "focus"} id={`${id}-details`} exchange={entry.exchange} summary={`${time} · ${message} · ${outcome}`} />}
             </div>
           );
         })}

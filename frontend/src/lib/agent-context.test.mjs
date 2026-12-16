@@ -1,5 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { fileAttachment, fileHistory } from "./standalone-context.ts";
+
+test("standalone chat includes one current snapshot and permits media", () => {
+  const path = "/a/notes.md";
+  assert.deepEqual(fileAttachment(path, "draft", [{path, folder:false}]), [{path, folder:false, absolute:true, selection:"draft"}]);
+  assert.equal(fileAttachment("/a/file.pdf", null, [])[0].selection, null);
+});
+
+test("older state and distinct same-name files restore safely", () => {
+  assert.deepEqual(fileHistory(null), {active:"", recent:[]});
+  const recent = ["/a/x", "/b/x"];
+  assert.deepEqual(fileHistory({active:recent[1], recent:[...recent, recent[0]]}), {active:recent[1], recent});
+  assert.equal(fileHistory({active:"missing", recent}).active, "");
+});
 import { buildErrorAgentContext, fileContext, formatAgentContext, projectFolders, projectTabDrop, resolveAttachedPath } from "./agent-context.ts";
 
 test("disk file context preserves external PDFs and resolves arbitrary local files", () => {

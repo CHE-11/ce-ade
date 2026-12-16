@@ -44,6 +44,7 @@ const BUILTIN_AGENT_LABELS: Record<string, string> = {
 /** Display name for a built-in agent. Custom labels stay with the caller. */
 export function builtinAgentLabel(name: string) {
   const key = name.trim().toLowerCase();
+  if (key.startsWith("freehand-wsl-")) return `Microsoft FreeHand (${name.slice(13)})`;
   return BUILTIN_AGENT_LABELS[key] ?? name;
 }
 

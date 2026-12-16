@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { proposedText } from "./standalone-context.ts";
+
+test("file review rejects stale drafts and ambiguous replacements", () => {
+  const block = "```txt\nnew\n```";
+  assert.equal(proposedText(block, "old", "old"), "new");
+  assert.equal(proposedText(block, "old", "changed"), null);
+  assert.equal(proposedText(block + "\n" + block, "old", "old"), null);
+});
 import { editedPaths, mergeToolEdits, reviewPath, toolLocations } from "./agent-edits.ts";
 import { normalizePath } from "./tree.ts";
 

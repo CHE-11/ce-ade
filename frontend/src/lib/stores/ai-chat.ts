@@ -16,6 +16,8 @@ import {
   listenAiChatChanged,
   listenAiChatEvents,
 } from "../chat-client";
+import { ownsTurn, proposedText } from "../standalone-context";
+import { useFiles, updateFile, standaloneAttachments } from "../standalone";
 import { attachmentsForChatSend } from "../ai-chat-mentions";
 import { chosenAiChatModel, hiddenAiChatModels } from "../ai-chat-models";
 import { readState, writeState } from "../workspace-state";
@@ -251,13 +253,13 @@ function flushDelta() {
   pendingDelta = "";
   pendingTurn = null;
   const state = useAiChat.getState();
-  if (turnId && state.turnId && state.turnId !== turnId) return;
+  if (turnId && !ownsTurn(state.turnId, turnId)) return;
   useAiChat.setState({ streaming: state.streaming + text, turnId: turnId ?? state.turnId });
 }
 
 function applyEvent(event: AiChatEvent) {
   const state = useAiChat.getState();
-  if (state.turnId && event.turnId !== state.turnId) return;
+  if (!ownsTurn(state.turnId, event.turnId)) return;
   if (event.kind === "delta") {
     pendingDelta += event.text;
     pendingTurn = event.turnId;
@@ -287,6 +289,7 @@ function applyEvent(event: AiChatEvent) {
 }
 
 export function aiChatIsShowing() {
+  if (useAiChat.getState().project.startsWith("standalone:")) return true;
   const layout = useLayout.getState();
   return toolIsShowing(layout.left, "aichat") || toolIsShowing(layout.right, "aichat");
 }
@@ -329,7 +332,7 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
       if (turnId) void aiChatCancel(turnId).catch(() => undefined);
     }
     clearStreamQueue();
-    set({ project: next, conversation: null, draft: "", draftNonce: get().draftNonce + 1, attachments: [], streaming: "", reasoning: "", phase: "idle", startedAt: null, turnId: null, turnConversationId: null, error: null });
+    set({ project: next, history: [], openingId: null, sendingDraft: "", conversation: null, draft: "", draftNonce: get().draftNonce + 1, attachments: [], streaming: "", reasoning: "", phase: "idle", startedAt: null, turnId: null, turnConversationId: null, error: null });
     void get().refresh();
   },
   setVisible: (panelId, shown) => {
@@ -362,6 +365,7 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
     set({ historyLoading: get().history.length === 0 });
     try {
       const [status, history] = await Promise.all([aiChatStatus(), aiChatList(project)]);
+      if (get().project !== project) return;
       set({ status, history, historyLoading: false });
       const vercelReady = status.keys.find((item) => item.provider === "vercel")?.configured === true;
       if (vercelReady && isOnline()) {
@@ -375,6 +379,7 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
       } else {
         set({ modelsLoading: false });
       }
+      if (get().project !== project) return;
       const remembered = readState<string>(stateKey(project), "");
       if (!get().conversation && remembered) {
         await get().openConversation(remembered).catch(() => undefined);
@@ -383,6 +388,7 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
         if (fresh && !get().turnId && get().phase === "idle") await get().openConversation(fresh.id).catch(() => undefined);
       }
     } catch (caught) {
+      if (get().project !== project) return;
       set({ historyLoading: false, modelsLoading: false, error: caught instanceof Error ? caught.message : String(caught) });
     }
   },
@@ -397,9 +403,11 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
     }
   },
   openConversation: async (id) => {
+    const project = get().project;
     set({ openingId: id });
     try {
       const conversation = await aiChatLoad(id);
+      if (get().project !== project || get().openingId !== id) return;
       const keepDraft = get().conversation?.id === id;
       set({
         conversation,
@@ -411,12 +419,14 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
       writeState(stateKey(get().project), id);
       if (get().visible) {
         await aiChatMarkRead(id).catch(() => undefined);
+        if (get().project !== project || get().conversation?.id !== id) return;
         set({
           conversation: { ...conversation, unread: false },
           history: get().history.map((item) => (item.id === id ? { ...item, unread: false } : item)),
         });
       }
     } catch (caught) {
+      if (get().project !== project) return;
       set({ openingId: null, error: caught instanceof Error ? caught.message : String(caught) });
     }
   },
@@ -447,11 +457,15 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
     const abort = new AbortController();
     activeAbort = abort;
     let prepared: AiChatPrepared | null = null;
-    const stillOnOrigin = () => (get().conversation?.id ?? "") === originId;
+    const stillOnOrigin = () => get().project === state.project && (get().conversation?.id ?? "") === originId;
     let attachments = state.attachments;
     try {
-      attachments = await attachmentsForChatSend(state.draft, state.project, state.attachments);
+      attachments = state.project.startsWith("standalone:")
+        ? await standaloneAttachments(state.project, state.attachments)
+        : await attachmentsForChatSend(state.draft, state.project, state.attachments);
+      if (get().project !== state.project || activeAbort !== abort) return;
     } catch (caught) {
+      if (get().project !== state.project || activeAbort !== abort) return;
       set({ error: caught instanceof Error ? caught.message : String(caught), phase: "idle", startedAt: null, streaming: "", reasoning: "", turnConversationId: null });
       if (activeAbort === abort) activeAbort = null;
       return;
@@ -465,6 +479,10 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
         thinking: settings.thinking || "",
         attachments,
       });
+      if (get().project !== state.project || activeAbort !== abort) {
+        await aiChatComplete({ turnId: prepared.turnId, conversationId: prepared.conversation.id, kind: "cancelled", text: "" });
+        return;
+      }
       set({
         ...(stillOnOrigin() ? { conversation: prepared.conversation, draft: "", sendingDraft: submitted, attachments: [] } : {}),
         turnId: prepared.turnId,
@@ -490,17 +508,28 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
       const reply = await streamGatewayReply(prepared, abort.signal, {
         onText: (delta) => {
           const current = get();
-          if (current.turnId && current.turnId !== turnId) return;
+          if (current.turnId !== turnId) return;
           queueStream("text", delta);
         },
         onReasoning: (delta) => {
           const current = get();
-          if (current.turnId && current.turnId !== turnId) return;
+          if (current.turnId !== turnId) return;
           queueStream("reason", delta);
         },
       });
       await waitForReveal();
+      if (get().project !== state.project || activeAbort !== abort) {
+        await aiChatComplete({ turnId, conversationId: prepared.conversation.id, kind: "cancelled", text: "" });
+        return;
+      }
       const replyText = reply.trim() ? reply : get().streaming;
+      if (state.project.startsWith("standalone:")) {
+        const path = state.project.slice("standalone:".length);
+        const snapshot = attachments[0]?.selection;
+        const doc = useFiles.getState().docs.get(path);
+        const text = doc && snapshot != null ? proposedText(replyText, snapshot, doc.draft) : null;
+        updateFile(path, { proposal: text && snapshot != null ? { text, snapshot, conversation: prepared.conversation.id } : undefined });
+      }
       if (!replyText.trim()) {
         await aiChatComplete({
           turnId: prepared.turnId,
@@ -519,6 +548,10 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
       }
       void get().refresh();
     } catch (caught) {
+      if (get().project !== state.project || activeAbort !== abort) {
+        if (prepared) await aiChatComplete({ turnId: prepared.turnId, conversationId: prepared.conversation.id, kind: "cancelled", text: "" });
+        return;
+      }
       flushStreamNow();
       if (!(abort.signal.aborted || isAbort(caught))) await waitForReveal();
       if (!prepared) {
@@ -539,7 +572,7 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
       }
     } finally {
       if (activeAbort === abort) activeAbort = null;
-      if (get().phase !== "idle" && !get().turnId) set({ phase: "idle", startedAt: null, turnConversationId: null });
+      if (get().project === state.project && get().phase !== "idle" && !get().turnId) set({ phase: "idle", startedAt: null, turnConversationId: null });
     }
   },
   sendText: async (text) => {

@@ -109,8 +109,8 @@ export function moveSources(project: string, from: string) {
   return invoke<MoveSources>("move_sources", { project, from });
 }
 
-export function renameProjectPath(project: string, from: string, to: string, updates?: ImportUpdate[]) {
-  return invoke<FileStat>("rename_project_path", { project, from, to, updates });
+export function renameProjectPath(project: string, from: string, to: string, updates?: ImportUpdate[], replace = false) {
+  return invoke<FileStat>("rename_project_path", { project, from, to, updates, replace });
 }
 
 export function deleteProjectPath(project: string, path: string) {
@@ -118,8 +118,8 @@ export function deleteProjectPath(project: string, path: string) {
 }
 
 /** Copies dropped files and folders into a project folder. An empty `folder` is the project root. */
-export function importPaths(project: string, folder: string, sources: string[]) {
-  return invoke<string[]>("import_paths", { project, folder, sources });
+export function importPaths(project: string, folder: string, sources: string[], newName?: string, replace = false) {
+  return invoke<string[]>("import_paths", { project, folder, sources, newName, replace });
 }
 
 export function headFile(repo: string, path: string, previousPath: string | null = null) {

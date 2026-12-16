@@ -10,37 +10,48 @@ export type CompletionExchange = {
   insertion?: string;
   removed?: string;
 };
-type Entry = { id: number; root: string; time: number; message: string; level: Level; repeats: number; exchange?: CompletionExchange };
-let sequence = 0;
+export type LogEntry = { id: number; root: string; time: number; message: string; level: Level; repeats: number; exchange?: CompletionExchange };
+// Separate bounded, session-only histories. Clearing one never affects the other.
+function createExchangeLog() {
+  let sequence = 0;
 
-// Session only. Keep this bounded even when the panel is closed.
-export const useCompletionLog = create<Entry[]>(() => []);
+  const useEntries = create<LogEntry[]>(() => []);
 
-export function logCompletion(root: string, message: string, level: Level = "info", exchange?: CompletionExchange) {
-  const id = ++sequence;
-  useCompletionLog.setState(lines => {
-    const last = lines.at(-1);
-    const time = Date.now();
-    if (level === "skip" && last?.root === root && last.message === message && time - last.time < 2000) {
-      return [...lines.slice(0, -1), { ...last, time, repeats: last.repeats + 1 }];
-    }
-    return [...lines.slice(-199), { id, root, time, message, level, repeats: 1, exchange }];
-  }, true);
-  return id;
+  function start(root: string, message: string, level: Level = "info", exchange?: CompletionExchange) {
+    const id = ++sequence;
+    useEntries.setState(lines => {
+      const last = lines.at(-1);
+      const time = Date.now();
+      if (level === "skip" && last?.root === root && last.message === message && time - last.time < 2000) {
+        return [...lines.slice(0, -1), { ...last, time, repeats: last.repeats + 1 }];
+      }
+      return [...lines.slice(-199), { id, root, time, message, level, repeats: 1, exchange }];
+    }, true);
+    return id;
+  }
+
+  // Update only the original row. A late response must never restore a cleared prompt.
+  function finish(id: number, outcome: string, level: Level, response?: string, insertion?: string, removed?: string) {
+    useEntries.setState(lines => lines.map(line =>
+      line.id === id && line.exchange && !line.exchange.outcome
+        ? { ...line, level, exchange: { ...line.exchange, outcome, response, insertion, removed } }
+        : line
+    ), true);
+  }
+
+  function clear(root: string) {
+    useEntries.setState(lines => lines.filter(line => line.root !== root), true);
+  }
+
+  return { useEntries, start, finish, clear };
 }
 
-// Update only the original row. A late response must never restore a cleared prompt.
-export function finishCompletion(id: number, outcome: string, level: Level, response?: string, insertion?: string, removed?: string) {
-  useCompletionLog.setState(lines => lines.map(line =>
-    line.id === id && line.exchange && !line.exchange.outcome
-      ? { ...line, level, exchange: { ...line.exchange, outcome, response, insertion, removed } }
-      : line
-  ), true);
-}
+export const {
+  useEntries: useCompletionLog, start: logCompletion, finish: finishCompletion, clear: clearCompletionLog,
+} = createExchangeLog();
 
-export function clearCompletionLog(root: string) {
-  useCompletionLog.setState(lines => lines.filter(line => line.root !== root), true);
-}
+// Focus ranks all projects in one request, so it has no active-project filter.
+export const focusLog = createExchangeLog();
 
 // SDK errors can include the entire request body. Only expose known categories.
 export function completionFailure(error: unknown) {

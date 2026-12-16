@@ -90,6 +90,7 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
   { id: "previous-tab-page", label: "Previous tab (page)", group: "Go", binding: "Mod+PageUp" },
 
   { id: "select-project", label: "Select a project by name", group: "Project", binding: "" },
+  { id: "open-standalone", label: "Open File…", group: "File", binding: "Mod+O" },
   { id: "add-project", label: "Add project folder", group: "Project", binding: "" },
   { id: "clone-project", label: "Clone repository", group: "Project", binding: "" },
   { id: "clone-gist", label: "Clone gist", group: "Project", binding: "" },

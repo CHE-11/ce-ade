@@ -1,0 +1,122 @@
+import { create } from "zustand";
+import { open, confirm, message } from "@tauri-apps/plugin-dialog";
+import type { StandaloneDocument } from "../../../types/git";
+import { standaloneDocument } from "./git-client";
+import { sameProject, fileName, isPdfPath, isImagePath } from "./paths";
+import { readState, writeState } from "./workspace-state";
+import { fileHistory, fileAttachment } from "./standalone-context";
+
+type Session = StandaloneDocument & {
+  draft: string;
+  error?: string;
+  saving?: boolean;
+  proposal?: { text: string; snapshot: string; conversation: string };
+};
+type Files = { active: string; recent: string[]; docs: Map<string, Session> };
+export const useFiles = create<Files>(() => ({ active: "", recent: [], docs: new Map() }));
+const key = "standalone-files";
+let sequence = 0;
+
+function select(active: string, recent = useFiles.getState().recent) {
+  writeState(key, { active, recent });
+  useFiles.setState({ active, recent });
+}
+export function leaveFile() {
+  sequence++;
+  select("");
+}
+export function updateFile(path: string, change: Partial<Session>) {
+  const docs = new Map(useFiles.getState().docs);
+  const doc = docs.get(path);
+  if (!doc) return;
+  docs.set(path, { ...doc, ...change });
+  useFiles.setState({ docs });
+}
+export function dirtyFile(doc: Session) {
+  return doc.draft !== doc.file.text;
+}
+export async function confirmFileExit() {
+  const docs = [...useFiles.getState().docs.values()];
+  if (docs.some(doc => doc.saving)) return false;
+  return !docs.some(dirtyFile) || confirm("Discard unsaved standalone file changes and quit?", { kind: "warning" });
+}
+export async function saveFile(path: string) {
+  const doc = useFiles.getState().docs.get(path);
+  if (!doc || doc.saving || !dirtyFile(doc)) return;
+  updateFile(path, { saving: true });
+  try {
+    const saved = await standaloneDocument(path, { previous: doc.file.text, mtimeMs: doc.file.mtimeMs, text: doc.draft });
+    const current = useFiles.getState().docs.get(path);
+    updateFile(path, { ...saved, draft: current?.draft === doc.draft ? saved.file.text : current?.draft ?? saved.file.text, error: undefined });
+  } catch (e) {
+    updateFile(path, { error: String(e) });
+  } finally {
+    updateFile(path, { saving: false });
+  }
+}
+export async function refreshFile(path: string, discard = false) {
+  const doc = useFiles.getState().docs.get(path);
+  if (!doc || doc.saving) return;
+  if (discard && dirtyFile(doc) && !await confirm("Discard edits and reload from disk?")) return;
+  try {
+    const next = await standaloneDocument(path);
+    if (useFiles.getState().docs.get(path) !== doc) return;
+    if (path !== next.path) throw Error("The file target changed. Reopen the file.");
+    if (!discard && dirtyFile(doc)) {
+      if (doc.file.mtimeMs !== next.file.mtimeMs || doc.file.text !== next.file.text) throw Error("File changed on disk. Copy your edits before reloading.");
+      return;
+    }
+    updateFile(path, { ...next, draft: next.file.text, error: undefined });
+  } catch (e) {
+    if (useFiles.getState().docs.get(path) === doc) updateFile(path, { error: String(e) });
+  }
+}
+export async function openFiles(paths: string[]) {
+  const ticket = ++sequence;
+  for (const input of paths) {
+    try {
+      const result = await standaloneDocument(input);
+      if (ticket !== sequence) return;
+      const { recent, docs } = useFiles.getState();
+      const path = result.path;
+      if (!docs.has(path)) {
+        useFiles.setState({ docs: new Map(docs).set(path, { ...result, draft: result.file.text }) });
+      } else void refreshFile(path);
+      select(path, [path, ...recent.filter(p => !sameProject(p, path))]);
+    } catch (e) {
+      if (ticket === sequence) await message(String(e), { kind: "error", title: "Open File" });
+    }
+  }
+}
+export async function chooseFile() {
+  try {
+    const picked = await open({ directory: false, multiple: false, title: "Open File" });
+    if (picked) await openFiles([picked]);
+  } catch (e) {
+    await message(String(e), { kind: "error" });
+  }
+}
+export function restoreFiles() {
+  const saved = fileHistory(readState(key, null));
+  useFiles.setState({ recent: saved.recent });
+  if (saved.active) void openFiles([saved.active]);
+}
+export async function forgetFile(path: string) {
+  const doc = useFiles.getState().docs.get(path);
+  if (doc?.saving || (doc && dirtyFile(doc) && !await confirm("Discard edits to " + fileName(path) + "?"))) return;
+  const { docs, active, recent } = useFiles.getState();
+  if (doc !== docs.get(path)) return;
+  const next = new Map(docs);
+  next.delete(path);
+  select(active === path ? "" : active, recent.filter(p => p !== path));
+  useFiles.setState({ docs: next });
+}
+export async function standaloneAttachments(project: string, extras: {path: string; folder: boolean}[]) {
+  const path = project.slice("standalone:".length);
+  await refreshFile(path);
+  const doc = useFiles.getState().docs.get(path);
+  if (!doc || doc.error || doc.saving) throw Error(doc?.error ?? "Reopen the file or wait for saving to finish.");
+  const media = isPdfPath(path) || isImagePath(path);
+  if (!media && (doc.file.binary || doc.file.tooLarge)) throw Error("Unsupported binary or oversized text file.");
+  return fileAttachment(path, media ? null : doc.draft, extras);
+}

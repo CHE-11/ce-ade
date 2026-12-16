@@ -1,0 +1,176 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+import vm from "node:vm";
+import * as React from "react";
+import * as runtime from "react/jsx-runtime";
+import { renderToStaticMarkup } from "react-dom/server";
+import ts from "../../node_modules/typescript/lib/typescript.js";
+import * as logs from "./completion-log.ts";
+
+async function load(file, imports = {}) {
+  const source = await readFile(new URL(file, import.meta.url), "utf8");
+  const { outputText } = ts.transpileModule(source, {
+    fileName: file,
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+  });
+  const exports = {};
+  vm.runInNewContext(outputText, { exports, require: key => imports[key], AbortController, setTimeout, clearTimeout });
+  return exports;
+}
+
+const { focusCandidates, focusChatStatus, focusTerminalStatus, focusPrompt, focusRows, focusDelay, scheduleFocus } =
+  await load("./projects-focus.ts");
+
+test("Focus logs match SDK exchanges, isolate completion logs and never revive cleared requests", async () => {
+  const requests = [];
+  const { generateFocus } = await load("./ai-chat-gateway.ts", {
+    "./completion-log": logs,
+    "./chat-client": { aiChatGatewayKey: async () => "secret-token" },
+    ai: {
+      createGateway: () => model => model,
+      generateText: request => {
+        const result = Promise.withResolvers();
+        requests.push({ request, result });
+        return result.promise;
+      },
+    },
+  });
+  const rows = logs.focusLog.useEntries.getState;
+  const controller = new AbortController();
+  const prompt = '[{"id":0,"title":"Build"}]';
+  const pending = generateFocus("test/model", prompt, controller.signal);
+  await new Promise(resolve => setImmediate(resolve));
+  const { request, result } = requests[0];
+  assert.equal(rows()[0].message, request.model);
+  assert.equal(rows()[0].exchange.prompt, request.prompt);
+  assert.equal(rows()[0].exchange.instructions, request.system);
+  assert.equal(rows()[0].exchange.maxOutputTokens, request.maxOutputTokens);
+  assert.equal(rows()[0].exchange.outcome, undefined);
+  const failed = generateFocus("test/model", prompt, controller.signal);
+  await new Promise(resolve => setImmediate(resolve));
+  requests[1].result.reject({ statusCode: 429, body: "secret-token" });
+  await assert.rejects(failed);
+  result.resolve({ text: "malformed raw reply" });
+  await pending;
+  assert.equal(rows()[0].exchange.response, "malformed raw reply");
+  assert.equal(rows()[1].exchange.outcome, "Rate limited (429)");
+  assert.doesNotMatch(JSON.stringify(rows()), /secret-token/);
+  const cancelled = generateFocus("test/model", prompt, controller.signal);
+  controller.abort();
+  await assert.rejects(cancelled);
+  assert.equal(rows()[2].exchange.outcome, "Cancelled");
+  assert.equal(logs.useCompletionLog.getState().length, 0);
+  logs.logCompletion("repo", "keep");
+  const late = generateFocus("test/model", prompt, new AbortController().signal);
+  logs.focusLog.clear("");
+  await new Promise(resolve => setImmediate(resolve));
+  requests[2].result.resolve({ text: "late" });
+  await late;
+  assert.equal(rows().length, 0);
+  assert.equal(logs.useCompletionLog.getState()[0].message, "keep");
+  logs.clearCompletionLog("repo");
+});
+
+test("cross-project links survive duplicate names, ranking and local fallback", async () => {
+  const opened = [];
+  const make = (key, status, kind = "chat") => ({
+    key, status, kind, project: "Repo", title: "Build", open: () => opened.push(key), command: "PRIVATE",
+  });
+  const items = focusCandidates([
+    make("A", focusTerminalStatus("Complete", true), "terminal"),
+    make("B", focusChatStatus(false, true)),
+    make("C", focusChatStatus(true, false)),
+    make("D", focusTerminalStatus("Failed (1)", true), "terminal"),
+    make("E", focusChatStatus(false, false, "attention", true)),
+    make("B", "question"),
+  ]);
+  assert.equal(items.length, 5);
+  const prompt = JSON.parse(focusPrompt(items));
+  assert.deepEqual(Object.keys(prompt[0]), ["id", "project", "title", "kind", "status", "action"]);
+  const { rows, local } = focusRows(items, JSON.stringify([prompt[3], prompt[1], prompt[1], prompt[0]]));
+  assert.equal(local, false);
+  assert.deepEqual(Array.from(rows, row => row.item.key), ["C", "B", "D", "A", "E"]);
+  for (const row of rows) await row.item.open();
+  assert.deepEqual(opened, ["C", "B", "D", "A", "E"]);
+  for (const reply of ["", "{", "null", '[{"id":99}]', '[{"id":1,"action":"Run"}]']) {
+    const fallback = focusRows(items, reply);
+    assert.equal(fallback.local, true);
+    assert.equal(fallback.rows[0].item.key, "B");
+  }
+});
+
+test("no recommendations for saved, running, idle, reviewed or cancelled work", () => {
+  for (const state of ["Saved", "Running", "Ready", "Idle", "Starting", "Exited"]) {
+    assert.equal(focusTerminalStatus(state, true), null);
+  }
+  assert.equal(focusTerminalStatus("Complete", false), null);
+  for (const kind of ["running", "idle", "cancelled", "done"]) assert.equal(focusChatStatus(false, false, kind), null);
+  assert.equal(focusChatStatus(false, false, "failure"), "failure");
+  assert.equal(focusRows([]).rows.length, 0);
+});
+
+test("automatic refresh skips identical or empty inputs and respects debounce and cooldown", () => {
+  assert.equal(focusDelay("", "A", false, 1), null);
+  assert.equal(focusDelay("A", "A", false, 1), null);
+  assert.equal(focusDelay("B", "A", false, 1000, 3000), 28000);
+  assert.equal(focusDelay("B", "A", false, 1000, 50000), 5000);
+  assert.equal(focusDelay("A", "A", true, 1000, 3000), 0);
+});
+
+test("hidden or collapsed cleanup cancels timers and suppresses late gateway results", async () => {
+  let calls = 0;
+  const cancel = scheduleFocus(async () => "unexpected", 0, () => calls++, () => calls++);
+  cancel();
+  const started = Promise.withResolvers();
+  const reply = Promise.withResolvers();
+  const stop = scheduleFocus(signal => { started.resolve(signal); return reply.promise; }, 0, () => {}, () => calls++);
+  const signal = await started.promise;
+  stop();
+  assert.equal(signal.aborted, true);
+  reply.resolve("stale");
+  const fallback = await new Promise(resolve => scheduleFocus(async () => { throw Error("offline"); }, 0, () => {}, resolve));
+  assert.equal(fallback, "");
+  assert.equal(calls, 0);
+});
+
+test("older view preferences retain their values and Focus settings round trip", async () => {
+  let saved = { pinnedFirst: true, agentsOnly: true };
+  const view = await load("../components/SidePanels/ProjectsPanel/projects-tree-view.ts", {
+    "../../../lib/workspace-state": { readState: () => saved, writeState: (_, value) => { saved = value; } },
+  });
+  const initial = view.readProjectsTreeView();
+  assert.equal(initial.pinnedFirst, true);
+  assert.equal(initial.focusCollapsed, true);
+  assert.equal(initial.focusHeight, 150);
+  assert.equal(initial.focusModel, "");
+  view.writeProjectsTreeView({ ...initial, focusModel: "provider/model", focusHeight: 184, focusCollapsed: false, showFocus: false });
+  assert.deepEqual({ ...view.readProjectsTreeView() }, { ...saved });
+});
+
+test("Focus renders linked chat and build controls in local mode and hides them when collapsed", async () => {
+  const { ProjectsFocus } = await load("../components/SidePanels/ProjectsPanel/ProjectsFocus.tsx", {
+    react: React,
+    "react/jsx-runtime": runtime,
+    "lucide-react": await import("lucide-react"),
+    "../../../lib/cn": { cn: (...classes) => classes.filter(Boolean).join(" ") },
+    "../../../lib/stores/settings": { useSettings: () => "" },
+    "../../../lib/projects-focus": { focusPrompt, focusRows },
+    "../../Splitter": { Splitter: () => null },
+    "../../Settings/CompletionModelSelector": { CompletionModelSelector: () => null },
+  });
+  const items = focusCandidates([
+    { key: "A", project: "Repo 1", title: "Build", kind: "terminal", status: "complete" },
+    { key: "B", project: "Repo 2", title: "Build New Feature", kind: "chat", status: "question" },
+  ]);
+  const render = (visible, focusCollapsed, focusModel = "") => renderToStaticMarkup(React.createElement(ProjectsFocus, {
+    items, visible, view: { focusCollapsed, focusHeight: 150, focusModel },
+  }));
+  const expanded = render(true, false);
+  assert.match(expanded, /Local/);
+  assert.match(expanded, /Choose Focus model/);
+  assert.match(render(true, true, "provider/ranker"), /Focus model: provider\/ranker/);
+  assert.match(expanded, /Repo 2 · Build New Feature — Reply.*Repo 1 · Build complete — Review/);
+  assert.doesNotMatch(render(true, true), /projects-focus-list/);
+  assert.equal(render(false, false), "");
+});

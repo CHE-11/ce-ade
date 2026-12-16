@@ -530,7 +530,7 @@ export const AgentChat = memo(function AgentChat({ project, agent, sessionName, 
             visible={visible}
             focusNonce={focusNonce}
             groupId={groupId}
-            runtimeReady={Boolean(runtime?.ready)}
+            runtimeReady={Boolean(runtime?.ready || (agent.startsWith("freehand-wsl-") && runtime?.builtinAgents.includes(agent)))}
             onOpenDiff={onOpenDiff}
             onOpenSettings={onOpenSettings}
             onRetry={(text, policyOverride, context, media) => useAgents.getState().send(text, { policyOverride, context, media, agent, session: sessionName })}
@@ -868,7 +868,7 @@ const ChatBody = memo(function ChatBody({
   const openDiff = useCallback((path: string) => openDiffRef.current(path), []);
   return (
     <>
-      <RuntimeNotice scope={scope} onOpenSettings={onOpenSettings} />
+      {!agent.startsWith("freehand-wsl-") && <RuntimeNotice scope={scope} onOpenSettings={onOpenSettings} />}
       {session?.error && !session.running ? (
         <div id={sid("agent-error")} className="mx-3 mt-2 flex items-start gap-2 rounded border border-red-500/30 bg-red-500/10 px-2 py-1.5 text-xs text-red-200">
           <span id={sid("agent-error-text")} className="min-w-0 flex-1 whitespace-pre-wrap">
@@ -1066,6 +1066,11 @@ const ChatBody = memo(function ChatBody({
           You're offline. Past chats stay readable here, and file editing still works. Cloud agents need an internet connection.
         </p>
       ) : null}
+      {agent.startsWith("freehand-wsl-") && (
+        <p id={sid("freehand-warning")} className="mx-3 mb-2 text-xs text-amber-300">
+          FreeHand runs Bash without ACP approval. WSL can access mounted Windows files. Set model and provider in Agent settings.
+        </p>
+      )}
       <AgentComposer
         scope={scope}
         project={project}

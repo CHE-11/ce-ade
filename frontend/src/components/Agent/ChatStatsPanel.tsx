@@ -162,8 +162,10 @@ export function ChatStatsPanel({ project, visible, instance }: Props) {
                 {agentLabel} has not sent token counts for this chat. Some agents only report the context window, and some report nothing.
               </p>
             ) : null}
+            {(!active.agent.startsWith("freehand-wsl-") || reportsUsage) && <>
             <TokenCards sid={sid} usage={totals.usage} live={liveTurn?.usage ?? null} agentLabel={agentLabel} />
             <CostRow sid={sid} total={totals.cost} last={liveTurn?.cost ?? lastFinished?.cost ?? null} />
+            </>}
           </Section>
 
           <Section sid={sid} id="context" title="Context window">

@@ -119,6 +119,13 @@ export function ProjectsTreeSettings({ anchor, view, singleOpen, onClose, onView
           onChange={() => onView({ hideTerminals: !view.hideTerminals })}
         />
         <Toggle
+          id="projects-tree-settings-show-focus"
+          label="Show Focus"
+          hint="Rank chat and terminal activity using AI Gateway while expanded."
+          checked={view.showFocus}
+          onChange={() => onView({ showFocus: !view.showFocus })}
+        />
+        <Toggle
           id="projects-tree-settings-show-all-projects"
           label="Show All Projects"
           hint="Show the All Projects entry in this tree."
