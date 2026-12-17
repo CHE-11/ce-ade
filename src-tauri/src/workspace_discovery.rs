@@ -913,18 +913,35 @@ fn discover_rule_files(root: &Path) -> Vec<String> {
     if root.join("AGENTS.md").is_file() {
         files.push("AGENTS.md".to_string());
     }
-    if root.join(".ce-ade").join("rules.md").is_file() {
-        files.push(".ce-ade/rules.md".to_string());
-    }
-    for (dir_path, rel_prefix) in [
-        (root.join(".ce-ade").join("rules"), ".ce-ade/rules"),
-        (root.join(".cursor").join("rules"), ".cursor/rules"),
-    ] {
-        if !dir_path.is_dir() {
-            continue;
-        }
+    let ce_ade_dir = root.join(".ce-ade").join("rules");
+    if ce_ade_dir.is_dir() {
         let mut items = Vec::new();
-        if let Ok(entries) = fs::read_dir(&dir_path) {
+        if let Ok(entries) = fs::read_dir(&ce_ade_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_file() {
+                    let ext = p
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.to_ascii_lowercase())
+                        .unwrap_or_default();
+                    if ext == "mdc" {
+                        if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                            items.push((name.to_ascii_lowercase(), format!(".ce-ade/rules/{name}")));
+                        }
+                    }
+                }
+            }
+        }
+        items.sort_by(|left, right| {
+            (left.0 != "rules.mdc", &left.0).cmp(&(right.0 != "rules.mdc", &right.0))
+        });
+        files.extend(items.into_iter().map(|(_, path)| path));
+    }
+    let cursor_dir = root.join(".cursor").join("rules");
+    if cursor_dir.is_dir() {
+        let mut items = Vec::new();
+        if let Ok(entries) = fs::read_dir(&cursor_dir) {
             for entry in entries.flatten() {
                 let p = entry.path();
                 if p.is_file() {
@@ -935,7 +952,7 @@ fn discover_rule_files(root: &Path) -> Vec<String> {
                         .unwrap_or_default();
                     if ext == "md" || ext == "mdc" {
                         if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
-                            items.push(format!("{rel_prefix}/{name}"));
+                            items.push(format!(".cursor/rules/{name}"));
                         }
                     }
                 }
@@ -1240,6 +1257,29 @@ mod tests {
         assert!(profile.validation.auto_fix);
         assert!(profile.tasks.iter().any(|t| t.name == "Lint" && t.source == "vscode"));
         assert!(profile.tasks.iter().any(|t| t.name == "dev" && t.persistent && t.singleton));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn discovers_ce_ade_mdc_rules_with_rules_mdc_first_and_ignores_md() {
+        let root = temp_workspace("rules-mdc");
+        fs::create_dir_all(root.join(".ce-ade").join("rules")).unwrap();
+        fs::write(root.join(".ce-ade").join("rules.md"), "# Legacy\n").unwrap();
+        fs::write(root.join(".ce-ade").join("rules").join("legacy.md"), "# Legacy\n").unwrap();
+        fs::write(root.join(".ce-ade").join("rules").join("z-last.mdc"), "# Last\n").unwrap();
+        fs::write(root.join(".ce-ade").join("rules").join("a-first.mdc"), "# First\n").unwrap();
+        fs::write(root.join(".ce-ade").join("rules").join("rules.mdc"), "# Main\n").unwrap();
+
+        let files = super::discover_rule_files(&root);
+        assert_eq!(
+            files,
+            vec![
+                ".ce-ade/rules/rules.mdc",
+                ".ce-ade/rules/a-first.mdc",
+                ".ce-ade/rules/z-last.mdc",
+            ]
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

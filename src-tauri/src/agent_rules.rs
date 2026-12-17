@@ -1,4 +1,4 @@
-//! Standing instructions from `<project>/.ce-ade/rules.md` and `<project>/.ce-ade/rules/*.md`.
+//! Standing instructions from `<project>/.ce-ade/rules/*.mdc`.
 //!
 //! A missing file adds nothing. Empty files are skipped. The text is placed
 //! ahead of the user's message so the agent follows it on every turn.
@@ -23,37 +23,53 @@ fn read(root: &Path) -> String {
     if agents_md.is_file() {
         files.push(agents_md);
     }
-    let main = root.join(".ce-ade").join("rules.md");
-    if main.is_file() {
-        files.push(main);
-    }
-    for dir in [
-        root.join(".ce-ade").join("rules"),
-        root.join(".cursor").join("rules"),
-    ] {
-        if dir.is_dir() {
-            let mut extra = Vec::new();
-            if let Ok(entries) = fs::read_dir(&dir) {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.is_file() && is_rule_markdown(&path) {
-                        extra.push(path);
-                    }
+    let ce_ade_dir = root.join(".ce-ade").join("rules");
+    if ce_ade_dir.is_dir() {
+        let mut extra = Vec::new();
+        if let Ok(entries) = fs::read_dir(&ce_ade_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_file() && is_ce_ade_rule(&path) {
+                    extra.push(path);
                 }
             }
-            extra.sort_by(|left, right| {
-                left.file_name()
-                    .map(|name| name.to_string_lossy().to_lowercase())
-                    .unwrap_or_default()
-                    .cmp(
-                        &right
-                            .file_name()
-                            .map(|name| name.to_string_lossy().to_lowercase())
-                            .unwrap_or_default(),
-                    )
-            });
-            files.extend(extra);
         }
+        extra.sort_by(|left, right| {
+            let left_name = left
+                .file_name()
+                .map(|name| name.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            let right_name = right
+                .file_name()
+                .map(|name| name.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            (left_name != "rules.mdc", left_name).cmp(&(right_name != "rules.mdc", right_name))
+        });
+        files.extend(extra);
+    }
+    let cursor_dir = root.join(".cursor").join("rules");
+    if cursor_dir.is_dir() {
+        let mut extra = Vec::new();
+        if let Ok(entries) = fs::read_dir(&cursor_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_file() && is_cursor_rule(&path) {
+                    extra.push(path);
+                }
+            }
+        }
+        extra.sort_by(|left, right| {
+            left.file_name()
+                .map(|name| name.to_string_lossy().to_lowercase())
+                .unwrap_or_default()
+                .cmp(
+                    &right
+                        .file_name()
+                        .map(|name| name.to_string_lossy().to_lowercase())
+                        .unwrap_or_default(),
+                )
+        });
+        files.extend(extra);
     }
     let mut body = String::new();
     let mut omitted = false;
@@ -85,7 +101,13 @@ fn read(root: &Path) -> String {
     body
 }
 
-fn is_rule_markdown(path: &Path) -> bool {
+fn is_ce_ade_rule(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("mdc"))
+}
+
+fn is_cursor_rule(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("mdc"))
@@ -155,6 +177,7 @@ fn is_rules_header(line: &str) -> bool {
     else {
         return false;
     };
+    // Keep `rules.md` and `rules/*.md` strictly to unwrap historical saved transcripts.
     if inner == "rules.md" || inner == "AGENTS.md" {
         return true;
     }
@@ -215,21 +238,31 @@ mod tests {
     }
 
     #[test]
-    fn rules_md_and_extra_files_are_sent_in_order() {
+    fn rules_mdc_files_are_sent_in_order_and_legacy_md_is_ignored() {
         let root = temp_project("files");
         fs::write(
             root.join(".ce-ade").join("rules.md"),
-            "  Prefer small diffs.\n",
+            "Ignore legacy rules.md.\n",
         )
         .unwrap();
         fs::write(
-            root.join(".ce-ade").join("rules").join("b-tests.md"),
+            root.join(".ce-ade").join("rules").join("rules.mdc"),
+            "---\ndescription: Main rules\nalwaysApply: true\n---\n\n  Prefer small diffs.\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join(".ce-ade").join("rules").join("b-tests.mdc"),
             "Add a test.\n",
         )
         .unwrap();
         fs::write(
-            root.join(".ce-ade").join("rules").join("a-style.md"),
-            "Use the existing names.\n",
+            root.join(".ce-ade").join("rules").join("a-style.mdc"),
+            "---\ndescription: Style\nalwaysApply: false\n---\n\nUse the existing names.\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join(".ce-ade").join("rules").join("legacy.md"),
+            "Ignore legacy .md.\n",
         )
         .unwrap();
         fs::write(
@@ -237,15 +270,21 @@ mod tests {
             "skip me\n",
         )
         .unwrap();
-        fs::write(root.join(".ce-ade").join("rules").join("empty.md"), "  \n").unwrap();
+        fs::write(
+            root.join(".ce-ade").join("rules").join("empty.mdc"),
+            "  \n",
+        )
+        .unwrap();
         let prompt = prepend(&root, "fix the bug");
-        let rules = prompt.find("--- rules.md ---").expect(&prompt);
-        let style = prompt.find("--- rules/a-style.md ---").expect(&prompt);
-        let tests = prompt.find("--- rules/b-tests.md ---").expect(&prompt);
+        let rules = prompt.find("--- rules/rules.mdc ---").expect(&prompt);
+        let style = prompt.find("--- rules/a-style.mdc ---").expect(&prompt);
+        let tests = prompt.find("--- rules/b-tests.mdc ---").expect(&prompt);
         assert!(rules < style && style < tests, "{prompt}");
         assert!(prompt.contains("Prefer small diffs."), "{prompt}");
         assert!(prompt.contains("Use the existing names."), "{prompt}");
         assert!(prompt.contains("Add a test."), "{prompt}");
+        assert!(!prompt.contains("Ignore legacy rules.md."), "{prompt}");
+        assert!(!prompt.contains("Ignore legacy .md."), "{prompt}");
         assert!(!prompt.contains("skip me"), "{prompt}");
         assert!(prompt.ends_with("fix the bug"), "{prompt}");
         assert_eq!(unwrap_prompt(&prompt, &read(&root)), "fix the bug");
@@ -257,6 +296,8 @@ mod tests {
     fn a_saved_turn_drops_crlf_rules_and_keeps_the_typed_message() {
         let saved = "Follow these project rules from .ce-ade on every turn.\n\n--- rules.md ---\n# Rules\r\n\r\nThe agent follows these rules on every turn in this project.\r\n\r\n-\n\n\nIn that page, click the button";
         assert_eq!(unwrap_prompt(saved, ""), "In that page, click the button");
+        let saved_mdc = "Follow these project rules from .ce-ade on every turn.\n\n--- rules/rules.mdc ---\r\n---\r\ndescription: Project rules\r\nalwaysApply: true\r\n---\r\n\r\n# Rules\r\n\r\nThe agent follows these rules on every turn in this project.\r\n\r\n-\n\n\nIn that page, click the button";
+        assert_eq!(unwrap_prompt(saved_mdc, ""), "In that page, click the button");
         assert_eq!(unwrap_prompt("hello", ""), "hello");
     }
 

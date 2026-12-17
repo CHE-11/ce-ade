@@ -28,6 +28,7 @@ const PREVIEW_LEAD: usize = 60;
 const ALWAYS_SKIPPED: &[&str] = &[".git", "node_modules", ".hg", ".svn"];
 const MAX_INDEX_IGNORE_BYTES: usize = 256 * 1024;
 const INDEX_IGNORE_FILE: &str = "index.ignore";
+pub(crate) const PROJECT_INDEX_IGNORE: &str = ".ce-ade/ignore/index.ignore";
 
 /// In-flight content searches. Cancelling a token stops that walk and leaves the others running.
 static SEARCH_TOKENS: LazyLock<Mutex<HashSet<u64>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
@@ -66,7 +67,7 @@ struct ProjectIndex {
     allowed_files: Vec<String>,
     allowed_folders: Vec<String>,
     allowed_ready: bool,
-    allowed_stamp: [Option<(std::time::SystemTime, u64)>; 2],
+    allowed_stamp: Option<(std::time::SystemTime, u64)>,
     ready: bool,
     truncated: bool,
     started_at_ms: Option<u64>,
@@ -245,7 +246,7 @@ fn build_index_ignore(root: &Path, text: &str, project_text: &str) -> Result<Git
 }
 
 fn project_index_ignore(project: &Path) -> Result<String, String> {
-    let path = project.join(".ce-ade").join(".index_ignore");
+    let path = project.join(PROJECT_INDEX_IGNORE);
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
@@ -604,11 +605,9 @@ fn invalidate_folders(entry: &mut ProjectIndex) {
     entry.allowed_ready = false;
 }
 
-fn ignore_stamp(project: &Path) -> [Option<(std::time::SystemTime, u64)>; 2] {
-    [".agentignore", ".agent_ignore"].map(|name| {
-        let meta = std::fs::metadata(project.join(".ce-ade").join(name)).ok()?;
-        meta.is_file().then(|| (meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH), meta.len()))
-    })
+fn ignore_stamp(project: &Path) -> Option<(std::time::SystemTime, u64)> {
+    let meta = std::fs::metadata(project.join(crate::agent_ignore::RULES)).ok()?;
+    meta.is_file().then(|| (meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH), meta.len()))
 }
 
 fn ensure_allowed(project: &Path, entry: &mut ProjectIndex) {
@@ -1928,6 +1927,17 @@ mod tests {
             Some(rules),
         );
         assert_eq!(files, vec!["keep.log".to_string()]);
+        fs::remove_dir_all(project).unwrap();
+    }
+
+    #[test]
+    fn project_index_ignore_reads_new_folder_and_skips_legacy_file() {
+        let project = temp_project("project-ignore-file");
+        fs::create_dir_all(project.join(".ce-ade").join("ignore")).unwrap();
+        fs::write(project.join(".ce-ade").join(".index_ignore"), "legacy.log\n").unwrap();
+        assert_eq!(super::project_index_ignore(&project).unwrap(), "");
+        fs::write(project.join(super::PROJECT_INDEX_IGNORE), "new.log\n").unwrap();
+        assert_eq!(super::project_index_ignore(&project).unwrap(), "new.log\n");
         fs::remove_dir_all(project).unwrap();
     }
 

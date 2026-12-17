@@ -612,7 +612,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
                 Ask {session.agent} about this project
               </p>
               <p id={sid("agent-transcript-empty-copy")} className="max-w-md text-xs text-zinc-500">
-                Type @ to attach files, paste or drop an image or video, or / for plan, ask, and skills. Press Ctrl+L in the editor to add a selection. Rules in .ce-ade/rules.md are sent with every message. Paths in .ce-ade/.agent_ignore or .agentignore are hidden from the agent.
+                Type @ to attach files, paste or drop an image or video, or / for plan, ask, and skills. Press Ctrl+L in the editor to add a selection. Rules in .ce-ade/rules/*.mdc are sent with every message. Paths in .ce-ade/ignore/agent.ignore are hidden from the agent.
               </p>
             </div>
             {profile && (profile.packageManager || profile.frameworks.length > 0) ? (

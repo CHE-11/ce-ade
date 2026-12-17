@@ -159,7 +159,7 @@ function CompletionSettings({ value, busy, onChange }: Pick<EditorSettingsProps,
           onChange={event => onChange({ completionAlwaysIgnore: event.target.value })}
           className={cn(inputClass, "h-auto min-h-20 resize-y py-2 font-mono text-xs leading-5")} />
         <p id="completion-always-ignore-hint" className="mt-1 text-xs text-zinc-400">
-          One gitignore-style glob per line, relative to each project root. These exclusions apply across all projects and override exceptions in .ce-ade/.suggestion_ignore.
+          One gitignore-style glob per line, relative to each project root. These exclusions apply across all projects and override exceptions in .ce-ade/ignore/suggestion.ignore.
         </p>
       </div>
     </Section>

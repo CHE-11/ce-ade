@@ -107,7 +107,7 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
           { id: "app-settings-chat-details-label", label: "Wrap long chat titles", keywords: "chat details multiline" },
         ],
       },
-      { id: "app-settings-indexing", label: "Indexing", keywords: "index ignore file gitignore patterns exclude search" },
+      { id: "app-settings-indexing", label: "Indexing", keywords: "index ignore index.ignore file gitignore patterns exclude search" },
       { id: "app-settings-shortcuts", label: "Keyboard shortcuts", keywords: "keybindings hotkeys remapping shortcuts" },
     ],
   },
@@ -226,7 +226,7 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
           { id: "completion-delay-field", label: "Delay" },
           { id: "completion-tokens-field", label: "Maximum output tokens" },
           { id: "completion-multiline-label", label: "Multiline suggestions" },
-          { id: "completion-always-ignore-field", label: "Always ignore", keywords: "glob patterns exclusions .suggestion_ignore" },
+          { id: "completion-always-ignore-field", label: "Always ignore", keywords: "glob patterns exclusions suggestion.ignore" },
         ],
       },
       {

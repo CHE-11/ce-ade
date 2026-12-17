@@ -217,9 +217,9 @@ mod tests {
     fn listings_and_direct_reads_respect_member_ignores_and_boundaries() {
         let temp = Fixture::new("scope");
         let root = temp.0.join("member");
-        fs::create_dir_all(root.join(".ce-ade")).unwrap();
+        fs::create_dir_all(root.join(".ce-ade").join("ignore")).unwrap();
         fs::create_dir(root.join(".git")).unwrap();
-        fs::write(root.join(".ce-ade").join(".agentignore"), "hidden.txt\n").unwrap();
+        fs::write(root.join(crate::agent_ignore::RULES), "hidden.txt\n").unwrap();
         fs::write(root.join("hidden.txt"), "private").unwrap();
         fs::write(root.join("data.bin"), [0, 1, 0, 2]).unwrap();
         fs::write(temp.0.join("outside.txt"), "outside").unwrap();

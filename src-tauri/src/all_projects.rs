@@ -122,23 +122,28 @@ fn refresh_rules_at(root: &Path) -> Result<(), String> {
         if !own_rules.is_empty() {
             rules.push_str(&format!("\nRules for {label}:\n{own_rules}\n"));
         }
-        for name in [".agentignore", ".agent_ignore"] {
-            let ignored = project.join(".ce-ade").join(name);
-            if let Ok(lines) = std::fs::read_to_string(ignored) {
-                let lines: Vec<&str> = lines
-                    .lines()
-                    .filter(|line| !line.trim().is_empty() && !line.trim().starts_with('#') && (name != ".agent_ignore" || !line.trim_start().starts_with('!')))
-                    .take(200)
-                    .collect();
-                if !lines.is_empty() {
-                    rules.push_str(&format!("\nDo not read, search, list, edit, or reveal paths matching these {name} patterns under {label}:\n{}\n", lines.join("\n")));
-                }
+        let ignored = project.join(crate::agent_ignore::RULES);
+        if let Ok(lines) = std::fs::read_to_string(ignored) {
+            let lines: Vec<&str> = lines
+                .lines()
+                .filter(|line| {
+                    let trimmed = line.trim();
+                    !trimmed.is_empty() && !trimmed.starts_with('#') && !trimmed.starts_with('!')
+                })
+                .take(200)
+                .collect();
+            if !lines.is_empty() {
+                rules.push_str(&format!(
+                    "\nDo not read, search, list, edit, or reveal paths matching these {} patterns under {label}:\n{}\n",
+                    crate::agent_ignore::RULES,
+                    lines.join("\n")
+                ));
             }
         }
     }
-    let rules_dir = root.join(".ce-ade");
+    let rules_dir = root.join(".ce-ade").join("rules");
     std::fs::create_dir_all(&rules_dir).map_err(|error| error.to_string())?;
-    crate::fs_edit::atomic_write(&rules_dir.join("rules.md"), rules.as_bytes())?;
+    crate::fs_edit::atomic_write(&rules_dir.join("rules.mdc"), rules.as_bytes())?;
     Ok(())
 }
 
@@ -177,9 +182,14 @@ mod tests {
         fs::create_dir(&dir).unwrap();
         let project = dir.join("Repos").join("_tools_").join("example");
         let config = project.join(".ce-ade");
-        fs::create_dir_all(&config).unwrap();
-        fs::write(config.join("rules.md"), "Keep these rules.").unwrap();
-        fs::write(config.join(".agentignore"), "secrets/").unwrap();
+        let ignore_dir = config.join("ignore");
+        let rules_dir = config.join("rules");
+        fs::create_dir_all(&ignore_dir).unwrap();
+        fs::create_dir_all(&rules_dir).unwrap();
+        fs::write(rules_dir.join("rules.mdc"), "Keep these rules.").unwrap();
+        fs::write(config.join(".agentignore"), "legacy-dot/\n").unwrap();
+        fs::write(config.join(".agent_ignore"), "legacy-underscore/\n").unwrap();
+        fs::write(ignore_dir.join("agent.ignore"), "secrets/\n!public/\n").unwrap();
         let workspace = dir.join("all-projects");
         sync_at(workspace.clone(), vec![project.display().to_string()]).unwrap();
         let canonical = project.canonicalize().unwrap();
@@ -190,8 +200,11 @@ mod tests {
         assert_eq!(roots, [canonical.clone()]);
         let label = format!("`{}`", crate::files::display_path(&canonical).display());
         assert!(prompt.contains(&format!("- {label}\n")));
-        assert!(prompt.contains(&format!("Rules for {label}:\n--- rules.md ---\nKeep these rules.")));
-        assert!(prompt.contains(&format!("patterns under {label}:\nsecrets/")));
+        assert!(prompt.contains(&format!("Rules for {label}:\n--- rules/rules.mdc ---\nKeep these rules.")));
+        assert!(prompt.contains(&format!("matching these {} patterns under {label}:\nsecrets/\n", crate::agent_ignore::RULES)));
+        assert!(!prompt.contains("!public/"));
+        assert!(!prompt.contains("legacy-dot/"));
+        assert!(!prompt.contains("legacy-underscore/"));
         assert!(!prompt.contains(r"\\?\"));
     }
 }

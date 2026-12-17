@@ -6083,6 +6083,11 @@ mod tests {
             super::display_user_text("C:/missing-project", wrapped),
             "What does this do?"
         );
+        let wrapped_new = "Paths matched by .ce-ade/ignore/agent.ignore are blocked. Do not read, search, list, edit, or run commands that reveal them. agent.ignore is a hard-deny list; ! exceptions do not apply there.\nsecrets/\n\nWhat does this do?";
+        assert_eq!(
+            super::display_user_text("C:/missing-project", wrapped_new),
+            "What does this do?"
+        );
         assert_eq!(
             super::display_user_text(
                 "C:/missing-project",

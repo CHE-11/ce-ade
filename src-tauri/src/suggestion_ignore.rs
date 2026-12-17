@@ -2,7 +2,7 @@ use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use std::io::{ErrorKind, Read};
 use std::path::{Component, Path};
 
-pub const RULES: &str = ".ce-ade/.suggestion_ignore";
+pub const RULES: &str = ".ce-ade/ignore/suggestion.ignore";
 
 pub fn ignored(root: &Path, relative: &str, always_ignore: &str) -> Result<bool, String> {
     let path = Path::new(relative);
@@ -26,14 +26,14 @@ fn project_rules(root: &Path) -> Result<Gitignore, String> {
     let file = match std::fs::File::open(root.join(RULES)) {
         Ok(file) => file,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Gitignore::empty()),
-        Err(_) => return Err("Cannot open .ce-ade/.suggestion_ignore".into()),
+        Err(_) => return Err(format!("Cannot open {RULES}")),
     };
     const LIMIT: u64 = 256 * 1024;
     let mut rules = String::new();
     file.take(LIMIT + 1).read_to_string(&mut rules)
-        .map_err(|_| "Cannot read .ce-ade/.suggestion_ignore as UTF-8")?;
+        .map_err(|_| format!("Cannot read {RULES} as UTF-8"))?;
     if rules.len() as u64 > LIMIT {
-        return Err(".ce-ade/.suggestion_ignore exceeds 256 KB".into());
+        return Err(format!("{RULES} exceeds 256 KB"));
     }
     compile(root, &rules, RULES)
 }

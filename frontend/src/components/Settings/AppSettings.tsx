@@ -319,7 +319,7 @@ export const AppSettings = memo(function AppSettings({
         <SettingsSection
           id="app-settings-indexing"
           title="Indexing"
-          hint="These gitignore-style rules exclude files and folders from the index and content search in every project. Use one pattern per line; # starts a comment and ! makes an exception. A project's .ce-ade/.index_ignore can add rules or override these with ! exceptions."
+          hint="These gitignore-style rules exclude files and folders from the index and content search in every project. Use one pattern per line; # starts a comment and ! makes an exception. A project's .ce-ade/ignore/index.ignore can add rules or override these with ! exceptions."
         >
           <IndexIgnoreEditor folder={indexIgnoreFolder} disabled={busy || indexIgnoreDisabled} pendingFolder={indexIgnoreDisabled} />
         </SettingsSection>

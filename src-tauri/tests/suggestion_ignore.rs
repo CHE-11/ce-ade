@@ -8,8 +8,9 @@ use suggestion_ignore::RULES;
 fn project_rules_are_read_from_disk_for_each_check() {
     let root = std::env::current_exe().unwrap().with_extension(format!("fixture-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
-    fs::create_dir(root.join(".ce-ade")).unwrap();
     let rules = root.join(RULES);
+    fs::create_dir_all(rules.parent().unwrap()).unwrap();
+    fs::write(root.join(".ce-ade").join(".suggestion_ignore"), "*.ts\n").unwrap();
     let ignored = |project: &std::path::Path, path: &str| suggestion_ignore::ignored(project, path, "");
     assert!(suggestion_ignore::ignored(&root, "src/.env.local", ".env*\nprivate/").unwrap());
     assert!(suggestion_ignore::ignored(&root, "private/config.yml", ".env*\nprivate/").unwrap());
@@ -30,8 +31,7 @@ fn project_rules_are_read_from_disk_for_each_check() {
     assert!(!ignored(&root, "src/ok.js").unwrap());
     fs::write(&rules, [0xff]).unwrap();
     assert!(ignored(&root, "src/test.ts").is_err());
-    fs::remove_file(rules).unwrap();
+    fs::remove_file(&rules).unwrap();
     assert!(!ignored(&root, "src/test.ts").unwrap());
-    fs::remove_dir(root.join(".ce-ade")).unwrap();
-    fs::remove_dir(root).unwrap();
+    fs::remove_dir_all(&root).unwrap();
 }

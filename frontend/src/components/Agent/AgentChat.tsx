@@ -87,7 +87,12 @@ function RuntimeNotice({ scope, onOpenSettings }: { scope: string; onOpenSetting
   );
 }
 
-const RULES_TEMPLATE = `# Rules
+const RULES_TEMPLATE = `---
+description: Project rules for the agent.
+alwaysApply: true
+---
+
+# Rules
 
 The agent follows these rules on every turn in this project.
 
@@ -152,7 +157,7 @@ function restoreEdit(edit: SavedEdit | null) {
 
 async function openRules(project: string | null) {
   if (!project) return;
-  const path = ".ce-ade/rules.md";
+  const path = ".ce-ade/rules/rules.mdc";
   try {
     const stat = await statPath(project, path);
     if (!stat.exists) {
@@ -481,7 +486,7 @@ export const AgentChat = memo(function AgentChat({ project, agent, sessionName, 
         </HeaderButton>
         <HeaderButton
           id={sid("agent-rules")}
-          label="Edit .ce-ade/rules.md. Markdown files in .ce-ade/rules/ are included too."
+          label="Edit .ce-ade/rules/rules.mdc. All .mdc files in .ce-ade/rules/ are included."
           disabled={!project}
           onClick={() => void openRules(project)}
         >

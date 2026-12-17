@@ -93,7 +93,7 @@ pub struct FsChanged {
 
 fn is_index_rule_file(path: &str) -> bool {
     matches!(path.rsplit('/').next(), Some(".gitignore" | ".ignore"))
-        || path == ".ce-ade/.index_ignore"
+        || path.eq_ignore_ascii_case(crate::index::PROJECT_INDEX_IGNORE)
 }
 
 pub(crate) fn classify(root: &Path, path: &Path) -> Option<(String, bool)> {
@@ -141,7 +141,7 @@ fn handle(
         let _ = app.emit("suggestion-ignore-changed", project);
     }
     if overflow || pending.keys().any(|path| {
-        [crate::suggestion_ignore::RULES, ".ce-ade/.agent_ignore", ".ce-ade/.agentignore"]
+        [crate::suggestion_ignore::RULES, crate::agent_ignore::RULES]
             .iter().any(|file| path.eq_ignore_ascii_case(file))
     }) {
         let _ = app.emit("explorer-ignore-changed", project);
@@ -379,5 +379,15 @@ mod tests {
         assert_eq!(classify(root, Path::new("/p/out/bundle.js")), None);
         assert_eq!(classify(root, Path::new("/p/coverage/lcov.info")), None);
         assert_eq!(classify(root, Path::new("/p")), None);
+    }
+
+    #[test]
+    fn index_rule_files_only_match_new_index_ignore_path() {
+        assert!(is_index_rule_file(".gitignore"));
+        assert!(is_index_rule_file("sub/.ignore"));
+        assert!(is_index_rule_file(".ce-ade/ignore/index.ignore"));
+        assert!(!is_index_rule_file(".ce-ade/.index_ignore"));
+        assert!(!is_index_rule_file(".ce-ade/ignore/agent.ignore"));
+        assert!(!is_index_rule_file(".ce-ade/ignore/suggestion.ignore"));
     }
 }

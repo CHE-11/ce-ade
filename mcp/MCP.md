@@ -2,7 +2,7 @@
 
 The ce-ade MCP gives a local AI client read-only information about the running debug window: the current workspace, visible UI elements, and recent console warnings and errors. It cannot operate the UI or change repositories. It is intended for development and is unavailable in release builds.
 
-The installed app can edit this repository and launch that debug window with the **Run Dev** task. `.ce-ade/mcp.json` registers this server for the agent in the installed app, and `.ce-ade/rules.md` tells that agent how to start the window and read it. The debug window keeps its own tabs and bridges.
+The installed app can edit this repository and launch that debug window with the **Run Dev** task. `.ce-ade/mcp.json` registers this server for the agent in the installed app, and `.ce-ade/rules/rules.mdc` tells that agent how to start the window and read it. The debug window keeps its own tabs and bridges.
 
 ## Connect
 

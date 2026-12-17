@@ -90,6 +90,7 @@ let registered = false;
 export function registerGrammars() {
   if (registered) return;
   registered = true;
+  monaco.languages.register({ id: "markdown", extensions: [".mdc"] });
   monaco.languages.setMonarchTokensProvider("typescript", extend(typescript));
   monaco.languages.setMonarchTokensProvider("javascript", extend(javascript));
 }

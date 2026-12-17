@@ -34,10 +34,10 @@ export function attachCompletions(instance: editor.IStandaloneCodeEditor, projec
       const ignored = await suggestionIgnored({ project, relativePath: file.slice(root.length + 1), alwaysIgnore });
       allowedAt = performance.now();
       rulesMs = Math.round(allowedAt - checking);
-      if (ignored) logCompletion(root, alwaysIgnore ? "Skipped by inline completion ignore rules" : "Skipped by .ce-ade/.suggestion_ignore", "skip");
+      if (ignored) logCompletion(root, alwaysIgnore ? "Skipped by inline completion ignore rules" : "Skipped by .ce-ade/ignore/suggestion.ignore", "skip");
       return !ignored;
     } catch (error) {
-      const reason = typeof error === "string" && (error.includes(".ce-ade/.suggestion_ignore") || error.includes("Always ignore"))
+      const reason = typeof error === "string" && (error.includes(".ce-ade/ignore/suggestion.ignore") || error.includes("Always ignore"))
         ? error : "Could not check inline completion ignore rules";
       logCompletion(root, reason, "error");
       return false;
