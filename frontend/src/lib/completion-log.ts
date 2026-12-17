@@ -10,14 +10,14 @@ export type CompletionExchange = {
   insertion?: string;
   removed?: string;
 };
-export type LogEntry = { id: number; root: string; time: number; message: string; level: Level; repeats: number; exchange?: CompletionExchange };
+export type LogEntry = { id: number; root: string; time: number; message: string; level: Level; repeats: number; stats?: CompletionStats; exchange?: CompletionExchange };
 // Separate bounded, session-only histories. Clearing one never affects the other.
 function createExchangeLog() {
   let sequence = 0;
 
   const useEntries = create<LogEntry[]>(() => []);
 
-  function start(root: string, message: string, level: Level = "info", exchange?: CompletionExchange) {
+  function start(root: string, message: string, level: Level = "info", exchange?: CompletionExchange, stats?: CompletionStats) {
     const id = ++sequence;
     useEntries.setState(lines => {
       const last = lines.at(-1);
@@ -25,7 +25,7 @@ function createExchangeLog() {
       if (level === "skip" && last?.root === root && last.message === message && time - last.time < 2000) {
         return [...lines.slice(0, -1), { ...last, time, repeats: last.repeats + 1 }];
       }
-      return [...lines.slice(-199), { id, root, time, message, level, repeats: 1, exchange }];
+      return [...lines.slice(-199), { id, root, time, message, level, repeats: 1, stats, exchange }];
     }, true);
     return id;
   }
@@ -64,4 +64,32 @@ export function completionFailure(error: unknown) {
   if (/timeout|timed out|AbortError/i.test(message)) return "Request timed out";
   if (/offline|network|fetch|could not reach/i.test(message)) return "Cannot reach the gateway";
   return typeof status === "number" ? `Gateway error (${status})` : "Request failed. Check the gateway and model settings";
+}
+export type CompletionStats = {
+  mode: "Automatic" | "Manual" | "Cached";
+  contextMs: number;
+  delayMs: number;
+  rulesMs: number;
+  setupMs?: number;
+  generationMs?: number;
+  processingMs?: number;
+  totalMs?: number;
+  shownMs?: number;
+  state?: string;
+  partial?: boolean;
+};
+
+export function updateCompletion(id: number, patch: Partial<CompletionStats>) {
+  useCompletionLog.setState(lines => lines.map(line => line.id === id && line.stats
+    ? { ...line, stats: { ...line.stats, ...patch } } : line), true);
+}
+
+export function completionSummary(lines: LogEntry[]) {
+  const rows = lines.flatMap(line => line.stats ? [line.stats] : []);
+  const shown = rows.flatMap(row => row.shownMs === undefined ? [] : [row.shownMs]).sort((a,b) => a-b);
+  const cached = rows.filter(row => row.mode === "Cached").length;
+  const accepted = rows.filter(row => row.state === "Accepted" && row.shownMs !== undefined).length;
+  const middle = Math.floor(shown.length / 2);
+  const median = shown.length ? Math.round((shown[middle] + shown[Math.floor((shown.length-1)/2)]) / 2) : undefined;
+  return { median, accepted, shown: shown.length, cached, requests: rows.length - cached };
 }

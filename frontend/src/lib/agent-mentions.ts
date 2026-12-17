@@ -1,5 +1,6 @@
 import type { MentionHit, MentionKind } from "../../../types/workbench";
 import { mediaInfo } from "./agent-media";
+import { pathMentionToken } from "./agent-context";
 import { fencedCodeRanges } from "./markdown-fences";
 import { fileName } from "./paths";
 
@@ -288,7 +289,7 @@ export function mediaHits(hits: MentionHit[], limit: number) {
 export type MentionSpan = { token: string; start: number; end: number };
 
 function mentionTokenPattern() {
-  return /(^|\s)@([^\s@]+)/g;
+  return /(^|\s)@("(?:\\.|[^"\\\r\n])*"|[^\s@]+)/g;
 }
 
 /** Completed `@path` tokens. `start` is the `@`. */
@@ -348,6 +349,13 @@ export function tidyMentionDeletion(previous: string, next: string): { text: str
 }
 
 export function mentionTokenLabel(token: string) {
+  if (token.startsWith('"') && token.endsWith('"')) {
+    try {
+      token = JSON.parse(token);
+    } catch {
+      // Keep manually typed, incomplete escapes literal.
+    }
+  }
   const chat = parseChatMention(token);
   if (chat) {
     return {
@@ -389,6 +397,5 @@ export function contextMentionToken(item: {
 }) {
   if (item.chat) return item.chat.project ? null : chatMentionToken(item.chat.agent, item.chat.session);
   if (item.page || item.text != null || item.startLine != null || item.endLine != null) return null;
-  const path = item.path.replace(/[\\/]+$/, "");
-  return item.folder ? `${path}/` : path;
+  return pathMentionToken(item.path, item.folder);
 }

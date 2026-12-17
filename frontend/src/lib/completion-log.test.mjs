@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { clearCompletionLog, completionFailure, finishCompletion, logCompletion, useCompletionLog } from "./completion-log.ts";
+import { completionSummary, updateCompletion, clearCompletionLog, completionFailure, finishCompletion, logCompletion, useCompletionLog } from "./completion-log.ts";
 import { completionQueue } from "./inline-completion.ts";
 
 test("out-of-order replies retain the original prompt, raw response and editor insertion", () => {
@@ -63,4 +63,16 @@ test("cache, rate limit and cooldown are distinguishable without another request
   await ask("e", assert.fail);
   assert.deepEqual(events.map(([event]) => event), ["cache", "failure", "backoff"]);
   assert.equal(events[1][1], 60);
+});
+
+test("summary correlates display and acceptance without resurrecting cleared rows", () => {
+  const rows = () => useCompletionLog.getState().filter(row => row.root === "metrics");
+  const stats = { delayMs: 0, rulesMs: 1, contextMs: 1 };
+  const id = logCompletion("metrics", "request", "info", undefined, {...stats, mode:"Automatic"});
+  logCompletion("metrics", "cached", "info", undefined, {...stats, mode:"Cached", shownMs: 10});
+  updateCompletion(id, {shownMs:110, state:"Accepted"});
+  assert.deepEqual(completionSummary(rows()), {median:60, accepted:1, shown:2, cached:1, requests:1});
+  clearCompletionLog("metrics");
+  updateCompletion(id, {state:"Dismissed"});
+  assert.equal(rows().length, 0);
 });

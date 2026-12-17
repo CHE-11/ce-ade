@@ -12,9 +12,44 @@ export function completionContext(read: (start: number, end: number) => string, 
     return { before: read(start, offset), after: read(offset, Math.min(length, start + 32_000)) };
   }
   return {
-    before: read(Math.max(0, offset - 6000), offset),
-    after: read(offset, Math.min(offset + 2000, length)),
+    before: read(Math.max(0, offset - 2600), offset),
+    after: read(offset, Math.min(offset + 900, length)),
   };
+}
+
+export function completionDelay(base: number, before: string, rapid: boolean) {
+  const strong = /(?:[.({,=:]|->)\s*$/.test(before);
+  return Math.round(rapid ? base : Math.max(75, base * (strong ? 0.3 : 0.6)));
+}
+
+// Only sample distant text after debounce and authorization. Never read another model.
+export function completionHints(read: (start: number, end: number) => string, offset: number, code: Context) {
+  const end = offset - code.before.length;
+  if (end <= 0) return "";
+  const head = read(0, Math.min(end, 4096));
+  const near = end > 4096 ? read(Math.max(4096, end - 6000), end) : "";
+  const words = new Set(code.before.slice(-400).match(/[\w$]{3,}/g));
+  const lines = [...new Set((head + "\n" + near).split(/\r?\n/).reverse())];
+  const enclosing = lines.find(line => /(?:\b(?:function|class|fn|def|impl)\s+|=>\s*\{)/.test(line));
+  const ranked = lines.flatMap(line => {
+    if (!line.trim() || line.length > 220 || code.before.includes(line) || code.after.includes(line)) return [];
+    const matches = line.match(/[\w$]{3,}/g)?.filter(word => words.has(word)).length ?? 0;
+    const declaration = /^\s*(?:pub |export |async )*(?:import|use|fn|function|class|interface|type|struct|const|let|def|impl|enum)\b/.test(line);
+    return matches || declaration || line === enclosing ? [{ line, score: matches * 3 + Number(declaration) + (line === enclosing ? 4 : 0) }] : [];
+  });
+  return ranked.sort((a,b) => b.score - a.score).map(row => row.line).join("\n").slice(0, 1500);
+}
+
+export function cursorEdit(raw: string, code: Context, multiline: boolean, eol: string) {
+  let value;
+  try { value = JSON.parse(raw); } catch { return { reason: "Invalid JSON" }; }
+  if (!value || typeof value.insert !== "string") return { reason: "No continuation" };
+  if (Object.keys(value).some(key => key !== "insert")) return { reason: "Unexpected edit fields" };
+  if (/^\s*(```|Here(?:'s| is) |Sure[,!]|Explanation:)/i.test(value.insert)) return { reason: "Commentary or fence" };
+  if (value.insert.split(/\r\n?|\n/).length > 6) return { reason: "Block too long" };
+  const text = normalizeInsertion(value.insert, code, multiline, eol);
+  if (!text || code.after.startsWith(text)) return { reason: "Empty or repeated context" };
+  return { text };
 }
 
 type Context = ReturnType<typeof completionContext>;
@@ -90,10 +125,10 @@ function normalizeInsertion(value: string, { before, after }: Context, multiline
   return text.trim() ? text.replaceAll("\n", eol) : "";
 }
 
-/** Per-editor, latest request wins. Only the last successful prediction is retained. */
+/** Per-editor, latest request wins. Cache only validated automatic insertions. */
 export function completionQueue(allowed?: () => Promise<boolean>) {
   let pending: { key: string; controller: AbortController; result: Promise<Suggestion> } | undefined;
-  let last: { context: Context; text: string; expires: number } | undefined;
+  const cache: { context: Context; text: string; expires: number; offset: number; scope: string }[] = [];
   let failures = 0;
   let retryAt = 0;
   function cancel() {
@@ -101,14 +136,18 @@ export function completionQueue(allowed?: () => Promise<boolean>) {
     pending = undefined;
   }
   function request(key: string, context: Context, delay: number, generate: (signal: AbortSignal) => Promise<Suggestion>,
-    report?: (event: "cache" | "backoff" | "failure", seconds: number, error?: unknown) => void, manual = false) {
+    report?: (event: "cache" | "backoff" | "failure", seconds: number, error?: unknown) => void, manual = false, offset = context.before.length, scope = "") {
     if (pending?.key === key) return pending.result;
     cancel();
     let cached: string | undefined;
-    if (!manual && last && last.expires > Date.now() && last.context.after === context.after) {
-      const typed = context.before.length - last.context.before.length;
-      if (typed >= 0 && (last.context.before + last.text).startsWith(context.before)) {
+    if (!manual) for (const last of cache) {
+      const typed = offset - last.offset;
+      if (last.scope !== scope || last.expires <= Date.now() || typed < 0 || typed >= last.text.length ||
+          last.context.after !== context.after || typed > context.before.length) continue;
+      const prefix = last.context.before + last.text.slice(0, typed);
+      if (prefix.slice(-context.before.length) === context.before) {
         cached = last.text.slice(typed);
+        break;
       }
     }
     if (cached === undefined && Date.now() < retryAt) {
@@ -118,7 +157,8 @@ export function completionQueue(allowed?: () => Promise<boolean>) {
     const controller = new AbortController();
     const { signal } = controller;
     const result = new Promise<Suggestion>(resolve => {
-      const timer = setTimeout(async () => {
+      const run = async () => {
+        if (signal.aborted) return;
         try {
           // Check saved rules after debounce, before either returning code or contacting the model.
           if (allowed && (!(await allowed()) || signal.aborted)) {
@@ -133,7 +173,10 @@ export function completionQueue(allowed?: () => Promise<boolean>) {
           const text = await generate(signal);
           if (signal.aborted) return;
           failures = 0;
-          last = typeof text === "string" && text ? { context, text, expires: Date.now() + 15_000 } : undefined;
+          if (!manual && typeof text === "string" && text) {
+            cache.unshift({ context, text, offset, scope, expires: Date.now() + 15_000 });
+            if (cache.length > 8) cache.pop();
+          }
           resolve(text);
         } catch (error) {
           if (!signal.aborted) {
@@ -145,7 +188,9 @@ export function completionQueue(allowed?: () => Promise<boolean>) {
           }
           resolve("");
         }
-      }, cached === undefined ? delay : 0);
+      };
+      const timer = cached === undefined && delay > 0 ? setTimeout(run, delay) : undefined;
+      if (timer === undefined) queueMicrotask(run);
       signal.addEventListener("abort", () => { clearTimeout(timer); resolve(""); }, { once: true });
     }).finally(() => {
       if (pending?.controller === controller) pending = undefined;
@@ -153,5 +198,5 @@ export function completionQueue(allowed?: () => Promise<boolean>) {
     pending = { key, controller, result };
     return result;
   }
-  return { request, cancel };
+  return { request, cancel, clear() { cancel(); cache.length = 0; } };
 }

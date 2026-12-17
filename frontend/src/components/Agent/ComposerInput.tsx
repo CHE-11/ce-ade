@@ -9,6 +9,7 @@ export type ComposerInputHandle = {
   focus: () => void;
   focusAtEnd: () => void;
   caret: () => number;
+  dropCaret: () => number;
   chips: () => MentionSpan[];
   restore: (caret: number, chips: MentionSpan[]) => void;
   placeCaret: (offset: number) => void;
@@ -483,6 +484,10 @@ export const ComposerInput = forwardRef<ComposerInputHandle, Props>(function Com
     caret() {
       const root = rootRef.current;
       return root ? caretOffset(root) : valueRef.current.length;
+    },
+    dropCaret() {
+      const root = rootRef.current;
+      return root && document.activeElement === root ? caretOffset(root) : caretRef.current;
     },
     chips() {
       const root = rootRef.current;

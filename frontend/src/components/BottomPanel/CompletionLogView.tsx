@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { aiChatStatus } from "../../lib/chat-client";
 import { cn } from "../../lib/cn";
-import { clearCompletionLog, useCompletionLog, type CompletionExchange, focusLog, type LogEntry } from "../../lib/completion-log";
+import { completionSummary, clearCompletionLog, useCompletionLog, type CompletionExchange, focusLog, type LogEntry } from "../../lib/completion-log";
 import { projectKey } from "../../lib/paths";
 import { useSettings } from "../../lib/stores/settings";
 
@@ -121,6 +121,12 @@ function ExchangeLog({ kind, entries, status, issue, empty, onClear }: {
   const scroller = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const [expanded, setExpanded] = useState<number | null>(null);
+  const [filter, setFilter] = useState("All");
+  const metrics = kind === "completion" ? completionSummary(entries) : undefined;
+  const visible = entries.filter(entry => filter === "All" || entry.stats?.mode === filter ||
+    entry.stats?.state === filter || (filter === "Failed" && entry.level === "error") ||
+    (filter === "Rejected" && (entry.stats?.state === "Dismissed" ||
+      (entry.level === "skip" && !!entry.stats?.state))));
   const inspecting = entries.some(entry => entry.id === expanded);
   useLayoutEffect(() => {
     const node = scroller.current;
@@ -133,17 +139,30 @@ function ExchangeLog({ kind, entries, status, issue, empty, onClear }: {
         <button id={`${prefix}-clear`} type="button" disabled={!entries.length} onClick={() => { follow.current = true; onClear(); }}
           className="rounded px-1.5 py-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-40">Clear</button>
       </div>
+      {metrics && <div id="completion-summary" className="flex flex-wrap items-center gap-3 border-b border-zinc-800 px-3 py-1 text-[11px] text-zinc-400">
+        <span id="completion-median">Median to show {metrics.median === undefined ? "—" : metrics.median + " ms"}</span>
+        <span id="completion-accepted">Accepted {metrics.accepted}/{metrics.shown}</span>
+        <span id="completion-cached">Cache hits {metrics.cached}</span>
+        <span id="completion-requests">Requests {metrics.requests}</span>
+        <select id="completion-filter" aria-label="Filter completions" className="ml-auto rounded bg-zinc-800 px-2 py-1" value={filter} onChange={event => setFilter(event.target.value)}>
+          {["All", "Automatic", "Manual", "Accepted", "Rejected", "Cached", "Failed"].map(value =>
+            <option id={`completion-filter-${value}`} key={value}>{value}</option>)}
+        </select>
+      </div>}
       <div id={`${prefix}-scroll`} ref={scroller} className="min-h-0 flex-1 overflow-auto px-3 py-2 font-mono text-[11px] leading-5"
         onScroll={event => {
           const node = event.currentTarget;
           follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 24;
         }}>
-        {!entries.length && <p id={`${prefix}-empty`} className="text-zinc-400">{empty}</p>}
-        {entries.map(entry => {
+        {!visible.length && <p id={`${prefix}-empty`} className="text-zinc-400">{entries.length ? "No matching requests." : empty}</p>}
+        {visible.map(entry => {
           const id = `${prefix}-line-${entry.id}`;
           const open = expanded === entry.id;
           const time = new Date(entry.time).toLocaleTimeString();
-          const message = entry.message + (entry.repeats > 1 ? ` ×${entry.repeats}` : "");
+          const m = entry.stats;
+          const timing = m && [m.state, m.partial && "Partial acceptance", m.shownMs !== undefined ? m.shownMs + " ms to show" :
+            m.totalMs !== undefined && m.totalMs + " ms total"].filter(Boolean).join(" · ");
+          const message = entry.message + (timing ? " · " + timing : "") + (entry.repeats > 1 ? ` ×${entry.repeats}` : "");
           const summary = (
             <>
               <time id={`${prefix}-time-${entry.id}`} className="mr-3 text-zinc-500">{time}</time>
@@ -160,6 +179,9 @@ function ExchangeLog({ kind, entries, status, issue, empty, onClear }: {
                 <span id={`${id}-arrow`} aria-hidden="true" className="inline-block w-4 text-zinc-400">{open ? "▾" : "▸"}</span>
                 {summary} · {outcome}
               </button>
+              {open && m && <p id={`${id}-timing`} className="pl-4 text-zinc-400">
+                {entry.exchange.prompt.length} prompt chars · Delay {m.delayMs} ms · Rules {m.rulesMs} ms · Context {m.contextMs} ms · Setup {m.setupMs ?? "—"} ms · Generation {m.generationMs ?? "—"} ms · Processing {m.processingMs ?? "—"} ms
+              </p>}
               {open && <ExchangeDetails focus={kind === "focus"} id={`${id}-details`} exchange={entry.exchange} summary={`${time} · ${message} · ${outcome}`} />}
             </div>
           );

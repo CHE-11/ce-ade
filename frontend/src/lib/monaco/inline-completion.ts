@@ -2,9 +2,9 @@ import type { editor, languages } from "monaco-editor";
 import { listen } from "@tauri-apps/api/event";
 import { suggestionIgnored } from "../git-client";
 import type { EditorSettings } from "../../../../types/git";
-import { completeCode, completionInstructions, focusedInstructions } from "../ai-chat-gateway";
-import { completionFailure, finishCompletion, logCompletion } from "../completion-log";
-import { completionContext, completionEdit, completionQueue, completionSkipReason, focusedContext, strayWordsDeletion } from "../inline-completion";
+import { completeCode, cursorInstructions, completionInstructions, focusedInstructions } from "../ai-chat-gateway";
+import { completionFailure, finishCompletion, logCompletion, updateCompletion } from "../completion-log";
+import { completionDelay, completionHints, cursorEdit, completionContext, completionEdit, completionQueue, completionSkipReason, focusedContext, strayWordsDeletion } from "../inline-completion";
 import { fileName, projectKey } from "../paths";
 import { monaco } from "./setup";
 
@@ -12,12 +12,17 @@ type Provide = languages.InlineCompletionsProvider["provideInlineCompletions"];
 const editors = new Map<editor.IStandaloneCodeEditor, Provide>();
 let registration: { dispose(): void } | undefined;
 let requestId = 0;
-const predictions = new WeakMap<languages.InlineCompletion, { root: string; label: string }>();
+const predictions = new WeakMap<languages.InlineCompletion, { id: number; start: number }>();
 
 // Monaco providers are global. Only the focused CodeEditor may supply context.
 export function attachCompletions(instance: editor.IStandaloneCodeEditor, project: string, settings: EditorSettings) {
   const root = projectKey(project);
   if (!settings.completionModel || !settings.completionProjects.includes(root)) return;
+  let lastEdit = -Infinity;
+  let rapid = false;
+  let hints: { key: string; value: string } | undefined;
+  let rulesMs = 0;
+  let allowedAt = 0;
   const queue = completionQueue(async () => {
     const model = instance.getModel();
     if (!model) return false;
@@ -25,7 +30,10 @@ export function attachCompletions(instance: editor.IStandaloneCodeEditor, projec
     if (!file.startsWith(root + "/")) return false;
     try {
       const alwaysIgnore = settings.completionAlwaysIgnore;
+      const checking = performance.now();
       const ignored = await suggestionIgnored({ project, relativePath: file.slice(root.length + 1), alwaysIgnore });
+      allowedAt = performance.now();
+      rulesMs = Math.round(allowedAt - checking);
       if (ignored) logCompletion(root, alwaysIgnore ? "Skipped by inline completion ignore rules" : "Skipped by .ce-ade/.suggestion_ignore", "skip");
       return !ignored;
     } catch (error) {
@@ -47,6 +55,7 @@ export function attachCompletions(instance: editor.IStandaloneCodeEditor, projec
   }
 
   editors.set(instance, async (model, position, context, token) => {
+    const start = performance.now();
     const manual = context.triggerKind === monaco.languages.InlineCompletionTriggerKind.Explicit;
     const version = model.getVersionId();
     const valid = () => !token.isCancellationRequested && !model.isDisposed() &&
@@ -68,58 +77,71 @@ export function attachCompletions(instance: editor.IStandaloneCodeEditor, projec
       return;
     }
     const offset = model.getOffsetAt(position);
+    const language = model.getLanguageId();
+    const scope = JSON.stringify([model.uri.toString(), language, length - offset]);
     const code = completionContext(read, offset, length, manual);
     if (!manual && !code.before.trim() && !code.after.trim()) {
       logCompletion(root, "Skipped empty file context", "skip");
       return;
     }
+    let contextMs = Math.round(performance.now() - start);
     dismissed = -1;
     const current = ++revision;
     const listener = token.onCancellationRequested(() => {
       if (current === revision) cancel();
     });
     try {
-      const delay = manual ? 0 : settings.completionDelay;
-      let label = "Cached suggestion";
+      const delay = manual ? 0 : completionDelay(settings.completionDelay, code.before, rapid);
+      const initialContextMs = contextMs;
+      const stats = () => ({ rulesMs, contextMs, delayMs: Math.max(0, Math.round(allowedAt - start) - rulesMs - initialContextMs) });
       let row: number | undefined;
-      const key = `${version}/${offset}/${manual}`;
+      const key = `${scope}/${version}/${offset}/${manual}`;
       const suggestion = await queue.request(key, code, delay, async signal => {
         if (!valid()) return "";
         const { insertSpaces, tabSize } = model.getOptions();
-        const language = model.getLanguageId();
+        if (!manual && hints?.key !== key) {
+          const began = performance.now();
+          hints = { key, value: completionHints(read, offset, code) };
+          contextMs += Math.round(performance.now() - began);
+        }
         const heading = /^(markdown|mdx)$/.test(language) && /(?:^|\n) {0,3}#{1,6} [^\n]*$/.test(code.before);
         const request = async (retry: boolean) => {
           const focused = retry || (heading && !manual);
-          const instructions = focused ? focusedInstructions : completionInstructions;
+          const instructions = focused ? focusedInstructions : manual ? completionInstructions : cursorInstructions;
           const requestContext = focused ? focusedContext(code) : code;
           if (retry) requestContext.before = requestContext.before.slice(-300);
           const multiline = !focused && settings.completionMultiline;
+          const maxOutputTokens = manual ? settings.completionTokens : Math.min(settings.completionTokens, multiline ? 128 : 64);
           const prompt = JSON.stringify({
             filename: fileName(model.uri.fsPath), language, manual, cursorLine: position.lineNumber,
-            indent: insertSpaces ? " ".repeat(tabSize) : "\t", multiline, maxOutputTokens: settings.completionTokens,
-            ...requestContext,
+            indent: insertSpaces ? " ".repeat(tabSize) : "\t", multiline, maxOutputTokens,
+            ...requestContext, ...(!manual && !focused && hints?.value ? { hints: hints.value } : {}),
           });
-          label = `#${++requestId}`;
+          const label = `#${++requestId}`;
           const started = performance.now();
           const elapsed = () => Math.round(performance.now() - started);
           const kind = retry ? "Focused retry" : manual ? "Manual request" : "Automatic request";
           const id = logCompletion(root, `${label} ${kind} · ${settings.completionModel} · ${language} line ${position.lineNumber}`, "info",
-            { instructions, prompt, maxOutputTokens: settings.completionTokens });
+            { instructions, prompt, maxOutputTokens }, { ...stats(), mode: manual ? "Manual" : "Automatic" });
           row = id;
           signal.addEventListener("abort", () => finishCompletion(id, `Cancelled after ${elapsed()} ms`, "skip"), { once: true });
-          const { raw, details, truncated } = await completeCode(settings.completionModel, prompt, settings.completionTokens, signal, instructions);
+          const { raw, details, truncated, setupMs, generationMs } = await completeCode(settings.completionModel, prompt, maxOutputTokens, signal, instructions);
           const timing = `Response in ${elapsed()} ms · ${details}`;
           if (signal.aborted || !valid()) {
             finishCompletion(id, `${timing} · Superseded`, "skip", raw);
             return;
           }
-          const edit = completionEdit(raw, code, multiline, model.getEOL());
+          const processing = performance.now();
+          const cursor = manual ? undefined : cursorEdit(raw, code, multiline, model.getEOL());
+          const edit = cursor ? cursor.text ?? "" : completionEdit(raw, code, multiline, model.getEOL());
+          updateCompletion(id, { setupMs, generationMs, processingMs: Math.round(performance.now() - processing),
+            totalMs: Math.round(performance.now() - start), state: cursor?.reason ?? (edit ? undefined : "No usable edit") });
           const result = focused && typeof edit !== "string" ? "" : edit;
           return { id, raw, timing, truncated, result };
         };
         let response = await request(false);
         if (!response) return "";
-        if (!response.result && response.truncated && response.raw.trim()) {
+        if (manual && !response.result && response.truncated && response.raw.trim()) {
           finishCompletion(response.id, `${response.timing} · Output limit reached, retrying current line`, "skip", response.raw);
           response = await request(true);
           if (!response) return "";
@@ -149,8 +171,9 @@ export function attachCompletions(instance: editor.IStandaloneCodeEditor, projec
       }, (event, seconds, error) => {
         if (event === "failure" && row !== undefined) finishCompletion(row, `${completionFailure(error)} · Paused for ${seconds}s`, "error");
         if (event === "backoff") logCompletion(root, `Skipped during gateway cooldown · ${seconds}s remaining`, "skip");
-        if (event === "cache") logCompletion(root, "Reused cached response", "skip");
-      }, manual);
+        if (event === "cache") row = logCompletion(root, "Cached continuation", "info", undefined,
+          { ...stats(), mode: "Cached", totalMs: Math.round(performance.now() - start) });
+      }, manual, offset, scope);
       if (!suggestion || current !== revision || !valid()) return;
       let item: languages.InlineCompletion;
       if (typeof suggestion === "string") {
@@ -162,7 +185,7 @@ export function attachCompletions(instance: editor.IStandaloneCodeEditor, projec
         if (model.getValueInRange(range) !== suggestion.removed) return;
         item = { isInlineEdit: true, insertText: suggestion.insert, range };
       }
-      predictions.set(item, { root, label });
+      if (row !== undefined) predictions.set(item, { id: row, start });
       return { items: [item] };
     } finally {
       listener.dispose();
@@ -178,11 +201,11 @@ export function attachCompletions(instance: editor.IStandaloneCodeEditor, projec
     },
     handleItemDidShow(_, item) {
       const entry = predictions.get(item);
-      if (entry) logCompletion(entry.root, `${entry.label} Shown in editor`, "success");
+      if (entry) updateCompletion(entry.id, { state: "Shown", shownMs: Math.round(performance.now() - entry.start) });
     },
     handlePartialAccept(_, item) {
       const entry = predictions.get(item);
-      if (entry) logCompletion(entry.root, `${entry.label} Partially accepted`, "success");
+      if (entry) updateCompletion(entry.id, { partial: true });
     },
     handleEndOfLifetime(_, item, reason, summary) {
       const entry = predictions.get(item);
@@ -190,7 +213,7 @@ export function attachCompletions(instance: editor.IStandaloneCodeEditor, projec
       const kind = monaco.languages.InlineCompletionEndOfLifeReasonKind;
       const accepted = reason.kind === kind.Accepted;
       const outcome = accepted ? "Accepted" : reason.kind === kind.Rejected ? "Dismissed" : summary.shown ? "Superseded" : "Not displayed";
-      logCompletion(entry.root, `${entry.label} ${outcome}`, accepted ? "success" : "skip");
+      updateCompletion(entry.id, { state: outcome });
       predictions.delete(item);
     },
     disposeInlineCompletions() {},
@@ -198,13 +221,28 @@ export function attachCompletions(instance: editor.IStandaloneCodeEditor, projec
 
   let disposed = false;
   const stopWatching = listen<string>("suggestion-ignore-changed", ({ payload }) => {
-    if (!disposed && projectKey(payload) === root) hide();
+    if (!disposed && projectKey(payload) === root) { queue.clear(); hints = undefined; hide(); }
   }).catch(() => undefined);
   const listeners = [
-    instance.onDidDispose(() => { disposed = true; cancel(); }),
-    instance.onDidChangeCursorSelection(cancel),
-    instance.onDidChangeModelContent(cancel),
-    instance.onDidChangeModel(cancel),
+    instance.onDidDispose(() => detach(true)),
+    instance.onDidChangeCursorSelection(event => {
+      if (event.source === "mouse" || event.source === "keyboard" && event.oldModelVersionId === event.modelVersionId) {
+        dismissed = event.modelVersionId;
+      }
+      cancel();
+    }),
+    instance.onDidChangeModelContent(event => {
+      const now = performance.now();
+      rapid = now - lastEdit < 90;
+      lastEdit = now;
+      if (event.isUndoing || event.isRedoing || event.changes.some(change => change.text.length > 32)) {
+        dismissed = instance.getModel()?.getVersionId() ?? -1;
+        queue.clear();
+      }
+      cancel();
+    }),
+    instance.onDidChangeModel(() => { dismissed = -1; queue.clear(); hints = undefined; cancel(); }),
+    instance.onDidChangeModelLanguage(() => { queue.clear(); hints = undefined; hide(); }),
     instance.onDidCompositionStart(hide),
     instance.onDidBlurEditorText(hide),
     // Monaco otherwise indents instead of accepting predictions starting with a full tab stop.
@@ -229,15 +267,18 @@ export function attachCompletions(instance: editor.IStandaloneCodeEditor, projec
       run: editor => editor.trigger("ce-ade", "editor.action.inlineSuggest.trigger", {}),
     }),
   ];
-  return () => {
-    for (const listener of listeners) listener.dispose();
-    editors.delete(instance);
-    if (!disposed) hide();
+  function detach(editorDisposed: boolean) {
+    if (disposed) return;
     disposed = true;
+    for (const listener of listeners) listener.dispose();
+    queue.clear();
+    editors.delete(instance);
+    if (!editorDisposed) hide();
     void stopWatching.then(stop => stop?.());
     if (!editors.size) {
       registration?.dispose();
       registration = undefined;
     }
-  };
+  }
+  return () => detach(false);
 }

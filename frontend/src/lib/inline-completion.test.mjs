@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { completionContext, completionEdit, completionQueue, completionSkipReason, focusedContext, strayWordsDeletion } from "./inline-completion.ts";
+import { cursorEdit, completionDelay, completionHints, completionContext, completionEdit, completionQueue, completionSkipReason, focusedContext, strayWordsDeletion } from "./inline-completion.ts";
 
 test("context reads bounded ranges around the live cursor", () => {
   const source = "x".repeat(7000) + "y".repeat(3000);
   const read = (offset) => completionContext((a, b) => source.slice(a, b), offset, source.length);
   assert.equal(read(0).before, "");
-  assert.deepEqual(read(7000), { before: "x".repeat(6000), after: "y".repeat(2000) });
+  assert.deepEqual(read(7000), { before: "x".repeat(2600), after: "y".repeat(900) });
   assert.equal(read(source.length).after, "");
 });
 
@@ -186,4 +186,39 @@ test("gateway failures back off without propagating errors", async () => {
   const code = { before: "x", after: "" };
   assert.equal(await queue.request("1", code, 0, async () => { throw { statusCode: 429 }; }), "");
   assert.equal(await queue.request("2", code, 0, async () => "unexpected"), "");
+});
+
+test("automatic insertions exclude broader edits and malformed or repeated output", () => {
+  const code = {before: "user.na", after: ");"};
+  const ask = raw => cursorEdit(raw, code, true, "\n");
+  assert.equal(ask('{"insert":"name);"}').text, "me");
+  for (const raw of ['{"find":"user","insert":"item"}','{"removeBefore":"na","insert":""}', '{"insert":"', '{"insert":");"}', '{"insert":"Here is the answer"}']) {
+    assert.ok(ask(raw).reason);
+  }
+  assert.equal(completionDelay(350, "user.", false), 105);
+  assert.equal(completionDelay(350, "user", false), 210);
+  assert.equal(completionDelay(350, "user.", true), 350);
+});
+
+test("bounded current file hints prioritize symbols used at the cursor", () => {
+  const code = {before:"return profile.", after:""};
+  const head = "import { profile } from './data';\n" + "const other = 3;\n".repeat(5000);
+  const hints = completionHints((a,b) => head.slice(a,b), head.length + code.before.length, code);
+  assert.ok(hints.startsWith("import { profile }"));
+  assert.ok(hints.length <= 1500);
+});
+
+test("rolling prefixes, backspace, scope and policy invalidation", async () => {
+  const q = completionQueue();
+  let calls = 0;
+  const ask = (before, offset, scope="a") => q.request(before, {before, after:""}, 0,
+    async () => { calls++; return "sole"; }, undefined, false, offset, scope);
+  assert.equal(await ask("xcon", 10), "sole");
+  assert.equal(await ask("cons", 11), "ole");
+  assert.equal(await ask("xcon", 10), "sole");
+  assert.equal(calls, 1);
+  await ask("xcon", 10, "b");
+  q.clear();
+  await ask("xcon", 10);
+  assert.equal(calls, 3);
 });

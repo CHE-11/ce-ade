@@ -134,7 +134,7 @@ function CompletionSettings({ value, busy, onChange }: Pick<EditorSettingsProps,
   const enabled = !!root && value.completionProjects.includes(root);
   return (
     <Section id="editor-settings-completion" title="Inline AI completion"
-      hint="Vercel AI Gateway receives the filename and up to 8,000 characters for automatic suggestions or 32,000 for manual requests. A cut-off response may retry once. Charges may apply. Alt+\ requests an edit. Tab jumps to a distant edit or accepts a nearby one. Ctrl+Right accepts a word and Escape dismisses.">
+      hint="Vercel AI Gateway receives the filename and current-file context only. Automatic insertions use up to 5,000 characters and 64–128 tokens within your limit. The delay shortens during pauses and after punctuation. Alt+\ requests a broader edit immediately with up to 32,000 characters and your full token limit. Only manual requests may retry once. Charges may apply. Tab jumps to a distant edit or accepts a nearby one. Ctrl+Right accepts a word and Escape dismisses.">
       <div id="completion-project-field" className="sm:col-span-2">
         <Toggle id="completion-project" label="Enable for this project" disabled={busy || !root} checked={enabled}
           onChange={checked => onChange({ completionProjects: checked ? [...value.completionProjects, root] : value.completionProjects.filter(path => path !== root) })} />
@@ -145,7 +145,7 @@ function CompletionSettings({ value, busy, onChange }: Pick<EditorSettingsProps,
         <CompletionModelSelector id="completion-model" value={value.completionModel} disabled={busy}
           onChange={completionModel => onChange({ completionModel })} />
       </div>
-      <NumberField id="completion-delay" label="Delay (ms)" min={100} max={3000} step={50} disabled={busy} value={value.completionDelay} onChange={completionDelay => onChange({ completionDelay })} />
+      <NumberField id="completion-delay" label="Maximum typing delay (ms)" min={100} max={3000} step={50} disabled={busy} value={value.completionDelay} onChange={completionDelay => onChange({ completionDelay })} />
       <NumberField id="completion-tokens" label="Maximum output tokens" min={16} max={1024} disabled={busy} value={value.completionTokens} onChange={completionTokens => onChange({ completionTokens })} />
       <Toggle id="completion-multiline" label="Multiline suggestions" disabled={busy} checked={value.completionMultiline} onChange={completionMultiline => onChange({ completionMultiline })} />
       <div id="completion-always-ignore-field" className={cn("sm:col-span-2", useChangedClass("completion-always-ignore-field"))}>

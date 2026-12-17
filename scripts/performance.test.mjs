@@ -6,6 +6,7 @@ import ts from "../frontend/node_modules/typescript/lib/typescript.js";
 
 async function load(name, globals = {}, dependencies = {}) {
   const source = await readFile(new URL(`../frontend/src/lib/${name}.ts`, import.meta.url), "utf8");
+  if (name === "agent-transcript-rows") dependencies["./agent-questions-match.mjs"] = await import("../frontend/src/lib/agent-questions-match.mjs");
   const exports = {};
   const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } });
   vm.runInNewContext(compiled.outputText, {
@@ -252,6 +253,8 @@ async function documentHarness(readTextFile) {
       statPath: async () => ({ exists: true, mtimeMs: 1 }),
     },
     "../lsp/manager": { attachModel() {}, switchProject() {}, filesChanged() {} },
+    "./errors": { trackErrors: () => () => {} },
+    "./missing-imports": { refreshMissingImports() {} },
     "./setup": {
       setupMonaco() {},
       monaco: {
@@ -759,4 +762,104 @@ test("inactive Monaco cache keeps recently used models and oversized files do no
   assert.equal(retained["1"], undefined);
   app.switchProject("alpha");
   assert.equal(await app.documents.loadDocument("alpha","0"), first);
+});
+
+test("large document autocomplete only samples bounded ranges", async () => {
+  const api = await load("inline-completion");
+  let chars = 0;
+  const read = (start, end) => { chars += end - start; return "x".repeat(end-start); };
+  const code = api.completionContext(read, 500000, 1000000);
+  api.completionHints(read, 500000, code);
+  assert.ok(chars <= 14000);
+});
+
+test("Monaco routes only focused, eligible completions and releases the provider on disposal", async () => {
+  const events = new Map(), actions = new Map(), calls = [], commands = [];
+  const disposable = { dispose() {} };
+  let provider, ignored = false, focused = true, released = 0, ignoreChanged;
+  const monaco = {
+    editor: { EditorOption: { readOnly: 0 } },
+    languages: {
+      InlineCompletionTriggerKind: { Explicit: 1 },
+      registerInlineCompletionsProvider(_, value) {
+        provider = value;
+        return { dispose() { released++; } };
+      },
+    },
+    Range: { fromPositions: (start, end) => ({ start, end }) },
+    KeyCode: { Tab: 2, Escape: 9, Backslash: 18 }, KeyMod: { Alt: 512 },
+  };
+  const api = await load("monaco/inline-completion", { performance }, {
+    "./setup": { monaco },
+    "@tauri-apps/api/event": { listen: async (_, cb) => { ignoreChanged = cb; return () => {}; } },
+    "../paths": { projectKey: s => s, fileName: s => s.split("/").pop() },
+    "../git-client": { suggestionIgnored: async () => ignored },
+    "../completion-log": { logCompletion: () => 1, updateCompletion() {}, finishCompletion() {} },
+    "../inline-completion": await load("inline-completion", { AbortController, setTimeout, clearTimeout, queueMicrotask }),
+    "../ai-chat-gateway": {
+      cursorInstructions: "cursor", completionInstructions: "manual",
+      completeCode: async (_, prompt, tokens, signal, instructions) => {
+        calls.push({ tokens, signal, instructions });
+        if (calls.length === 3) await pending.promise;
+        return { raw: JSON.parse(prompt).manual ? '{"find":"user","insert":"profile"}' : '{"insert":"name"}' };
+      },
+    },
+  });
+  const pending = Promise.withResolvers();
+  const model = {
+    uri: { fsPath: "/app/main.ts" }, getLanguageId: () => "typescript",
+    getOptions: () => ({ insertSpaces: true, tabSize: 2 }), getEOL: () => "\n",
+    getValueLength: () => 5, getVersionId: () => 1, isDisposed: () => false,
+    getOffsetAt: () => 5, getPositionAt: i => i,
+    getValueInRange: range => "user.".slice(range.start, range.end),
+  };
+  const position = { lineNumber: 1, column: 6, equals: p => p === position };
+  const editor = {
+    getModel: () => model, hasTextFocus: () => focused, getPosition: () => position,
+    getSelections: () => [{}], getSelection: () => ({ isEmpty: () => true }), getOption: () => false,
+    addAction(action) { actions.set(action.keybindings[0], action); return disposable; },
+    trigger(_, command) { commands.push(command); },
+  };
+  for (const name of ["Dispose", "ChangeCursorSelection", "ChangeModelContent", "ChangeModel",
+    "ChangeModelLanguage", "CompositionStart", "BlurEditorText", "KeyDown"]) {
+    editor["onDid" + name] = cb => {
+      events.set(name, cb);
+      return { dispose() { events.delete(name); } };
+    };
+  }
+  editor.onKeyDown = editor.onDidKeyDown;
+  const detach = api.attachCompletions(editor, "/app", {
+    completionProjects: ["/app"], completionModel: "mock", completionDelay: 100,
+    completionTokens: 256, completionMultiline: true,
+  });
+  const ask = (triggerKind = 0) => provider.provideInlineCompletions(model, position, { triggerKind },
+    { onCancellationRequested: () => disposable });
+  assert.equal((await ask()).items[0].insertText, "name");
+  assert.equal(calls[0].instructions, "cursor");
+  assert.equal(calls[0].tokens, 128);
+  actions.get(2).run(editor);
+  events.get("KeyDown")({ keyCode: 9 });
+  assert.equal(await ask(), undefined);
+  actions.get(530).run(editor);
+  assert.deepEqual(commands, ["editor.action.inlineSuggest.commit", "editor.action.inlineSuggest.trigger"]);
+  assert.equal((await ask(1)).items[0].isInlineEdit, true);
+  assert.equal(calls[1].instructions, "manual");
+  ignored = true;
+  assert.equal(await ask(), undefined);
+  ignoreChanged({payload: "/app"});
+  assert.equal(await ask(1), undefined);
+  assert.equal(calls.length, 2);
+  ignored = false;
+  const late = ask(1);
+  await new Promise(resolve => setImmediate(resolve));
+  focused = false;
+  events.get("BlurEditorText")();
+  assert.ok(calls[2].signal.aborted);
+  pending.resolve();
+  assert.equal(await late, undefined);
+  assert.equal(await ask(), undefined);
+  events.get("Dispose")();
+  detach();
+  assert.equal(events.size, 0);
+  assert.equal(released, 1);
 });

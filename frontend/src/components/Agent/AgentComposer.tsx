@@ -3,7 +3,7 @@ import { readText as readClipboardText } from "@tauri-apps/plugin-clipboard-mana
 import { pluginCommands } from "@/lib/plugins/configuration";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import type { AgentContext } from "../../lib/agent-context";
+import { insertPathMentions, pathMentionToken, type AgentContext } from "../../lib/agent-context";
 import { mediaInfo, releasePreview, type AgentMedia } from "../../lib/agent-media";
 import { ComposerHistory } from "../../lib/composer-history";
 import { chatMentionToken, contextMentionToken, mentionFilter, mentionSpans, parseMention, type ParsedMention } from "../../lib/agent-mentions";
@@ -52,22 +52,16 @@ function readDraft(key: string) {
 
 function dropRemovedMentionContext(previous: string, next: string, target?: { agent: string; session: string }) {
   if (!previous.includes("@") || previous === next) return;
-  const leftover = mentionSpans(next).map((span) => span.token);
-  const removed: string[] = [];
-  for (const span of mentionSpans(previous)) {
-    const index = leftover.indexOf(span.token);
-    if (index >= 0) {
-      leftover.splice(index, 1);
-      continue;
-    }
-    removed.push(span.token);
-  }
-  if (removed.length === 0) return;
+  const leftover = new Set(mentionSpans(next).map((span) => span.token));
+  const removed = new Set(mentionSpans(previous).map((span) => span.token).filter((token) => !leftover.has(token)));
+  if (!removed.size) return;
   const key = target ? sessionKey(target.agent, target.session) : sessionKey(useAgents.getState().active.agent, useAgents.getState().active.name);
-  const context = useAgents.getState().attachments[key]?.context ?? [];
-  for (const token of removed) {
-    const item = context.find((entry) => contextMentionToken(entry) === token);
-    if (item) useAgents.getState().removeContext(item.id, target);
+  const draft = useAgents.getState().attachments[key];
+  for (const item of draft?.context ?? []) {
+    if (removed.has(contextMentionToken(item) ?? "")) useAgents.getState().removeContext(item.id, target);
+  }
+  for (const item of draft?.media ?? []) {
+    if (item.mentionToken && removed.has(item.mentionToken)) useAgents.getState().removeMedia(item.id, target);
   }
 }
 
@@ -200,6 +194,19 @@ export const AgentComposer = memo(function AgentComposer({ project, sessionId, d
   const pointerOver = usePathDragComposer() === rootId;
   const { pathOver, onDragOver, onDragLeave, onDrop, onPaste, rememberPaths, pickMedia } = useAgentComposerAttachments({
     rootId, project, target, visible, multiProject, inputRef,
+    insertPaths(tokens) {
+      const editor = inputRef.current;
+      if (!editor || draftIdRef.current !== draftId) return;
+      const edit = insertPathMentions(textRef.current, editor.dropCaret(), tokens);
+      if (!edit) return;
+      editor.focus();
+      editor.placeCaret(edit.caret);
+      setDraftText(edit.text);
+      mentionRef.current = null;
+      setMention(null);
+      setSlash(null);
+      return (token) => draftIdRef.current === draftId && mentionSpans(textRef.current).some((span) => span.token === token);
+    },
   });
 
   useLayoutEffect(() => {
@@ -318,7 +325,7 @@ export const AgentComposer = memo(function AgentComposer({ project, sessionId, d
       setSelected(0);
       return;
     }
-    const label = hit.folder ? `${hit.path}/` : hit.path;
+    const label = pathMentionToken(hit.path, hit.folder);
     const next = `${value.slice(0, mention.start)}@${label} ${value.slice(caret)}`;
     inputRef.current?.placeCaret(mention.start + label.length + 2);
     setDraftText(next);
@@ -397,7 +404,7 @@ export const AgentComposer = memo(function AgentComposer({ project, sessionId, d
           sid={sid}
           project={project}
           context={visibleContext}
-          media={media}
+          media={media.filter((item) => !item.mentionToken || !mentionedTokens.has(item.mentionToken))}
           onRemoveContext={(id) => {
             useAgents.getState().removeContext(id, target);
             inputRef.current?.focus();

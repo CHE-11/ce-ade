@@ -14,7 +14,15 @@ test("older state and distinct same-name files restore safely", () => {
   assert.deepEqual(fileHistory({active:recent[1], recent:[...recent, recent[0]]}), {active:recent[1], recent});
   assert.equal(fileHistory({active:"missing", recent}).active, "");
 });
-import { buildErrorAgentContext, fileContext, formatAgentContext, projectFolders, projectTabDrop, resolveAttachedPath } from "./agent-context.ts";
+import { buildErrorAgentContext, fileContext, formatAgentContext, insertPathMentions, pathMentionToken, projectFolders, projectTabDrop, resolveAttachedPath } from "./agent-context.ts";
+
+test("drops in a draft preserve the suffix and leave the caret after the chips", () => {
+  const tokens = [pathMentionToken("src/a.ts"), pathMentionToken("My folder/", true)];
+  const prefix = 'Read @src/a.ts @"My folder/" ';
+  assert.deepEqual(insertPathMentions("Read next", 4, tokens), { text: prefix + "next", caret: prefix.length });
+  assert.deepEqual(insertPathMentions("Readnext", 4, tokens), { text: prefix + "next", caret: prefix.length });
+  assert.equal(insertPathMentions("", 0, tokens), null);
+});
 
 test("disk file context preserves external PDFs and resolves arbitrary local files", () => {
   const pdf = "C:/Downloads/Project brief.pdf";

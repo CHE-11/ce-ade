@@ -1,6 +1,7 @@
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type RefObject } from "react";
-import { fileContext, PROJECT_DROP_EVENT, resolveAttachedPath, type ProjectDrop } from "../../lib/agent-context";
+import { fileContext, pathMentionToken, PROJECT_DROP_EVENT, resolveAttachedPath, type ProjectDrop } from "../../lib/agent-context";
+import { foldersPresent } from "../../lib/workbench-client";
 import { clipboardMediaFiles, mediaFromFile, mediaFromPath, mediaInfo, pickAttachmentPaths, releasePreview } from "../../lib/agent-media";
 import { chatMentionToken } from "../../lib/agent-mentions";
 import { sameProject } from "../../lib/paths";
@@ -8,7 +9,10 @@ import { useAgents } from "../../lib/stores/agents";
 import { dragHas, isPathDrag, readPathDrag } from "../../lib/workbench-drag";
 import type { ComposerInputHandle } from "./ComposerInput";
 
-export function useAgentComposerAttachments({ rootId, project, target, visible, multiProject, inputRef }: {
+type DroppedPath = { path: string; folder: boolean; project?: string };
+
+export function useAgentComposerAttachments({ rootId, project, target, visible, multiProject, inputRef, insertPaths }: {
+  insertPaths: (tokens: string[]) => ((token: string) => boolean) | undefined;
   rootId: string;
   project: string | null;
   target?: { agent: string; session: string };
@@ -19,7 +23,8 @@ export function useAgentComposerAttachments({ rootId, project, target, visible, 
   const [pathOver, setPathOver] = useState(false);
   const osDropAt = useRef(0);
   const projectRef = useRef(project);
-  const rememberPathsRef = useRef<(paths: string[]) => void | Promise<void>>(() => undefined);
+  const targetRef = useRef(target);
+  targetRef.current = target;
   projectRef.current = project;
 
   useEffect(() => {
@@ -47,7 +52,7 @@ export function useAgentComposerAttachments({ rootId, project, target, visible, 
           setPathOver(false);
           if (!over) return;
           osDropAt.current = Date.now();
-          void rememberPathsRef.current(payload.paths);
+          void diskDropRef.current(payload.paths);
           return;
         }
         setPathOver(over);
@@ -82,7 +87,33 @@ export function useAgentComposerAttachments({ rootId, project, target, visible, 
     }
     if (error) useAgents.getState().showNotice(error);
   };
-  rememberPathsRef.current = rememberPaths;
+  const dropPaths = (items: DroppedPath[], disk = false) => {
+    const paths = items.map(({ path, folder, project: source }) => {
+      const { contextPath, mediaPath } = resolveAttachedPath(project, multiProject, source, path);
+      const label = contextPath || path;
+      return { contextPath: label, mediaPath, folder, token: pathMentionToken(label, folder) };
+    });
+    const present = insertPaths(paths.map(({ token }) => token));
+    if (!present && disk) {
+      void rememberPaths(items.map(({ path }) => path));
+      return;
+    }
+    for (const { contextPath, mediaPath, folder, token } of paths) {
+      const wanted = present && (() => present(token));
+      useAgents.getState().addContext({ path: contextPath, startLine: null, endLine: null, text: null, language: "", folder }, wanted, target);
+      if (!folder && mediaInfo(mediaPath)) void rememberPaths([mediaPath], wanted ? { token, wanted } : undefined);
+    }
+    inputRef.current?.focus();
+  };
+  const dropRef = useRef(dropPaths);
+  dropRef.current = dropPaths;
+  const diskDrop = async (paths: string[]) => {
+    const folders = await foldersPresent(paths).catch(() => []);
+    if (!inputRef.current || targetRef.current !== target || projectRef.current !== project) return;
+    dropPaths(paths.map((path, i) => ({ path, folder: folders[i] ?? false })), true);
+  };
+  const diskDropRef = useRef(diskDrop);
+  diskDropRef.current = diskDrop;
 
   const attachFiles = async (files: File[]) => {
     let error: string | null = null;
@@ -109,12 +140,7 @@ export function useAgentComposerAttachments({ rootId, project, target, visible, 
       const dragged = readPathDrag(event.dataTransfer);
       setPathOver(false);
       if (!dragged?.path) return;
-      const { contextPath, mediaPath } = resolveAttachedPath(project, multiProject, dragged.project, dragged.path);
-      useAgents.getState().addContext({ path: contextPath, startLine: null, endLine: null, text: null, language: "", folder: dragged.folder }, undefined, target);
-      if (!dragged.folder && mediaInfo(dragged.path)) {
-        void rememberPaths([mediaPath]);
-      }
-      inputRef.current?.focus();
+      dropPaths([dragged]);
       return;
     }
     const files = [...event.dataTransfer.files];
@@ -122,13 +148,10 @@ export function useAgentComposerAttachments({ rootId, project, target, visible, 
     event.preventDefault();
     setPathOver(false);
     const paths = files.map((file) => (file as File & { path?: string }).path?.trim()).filter((path): path is string => Boolean(path));
-    if (paths.length > 0) {
-      void rememberPaths(paths);
-      return;
-    }
     window.setTimeout(() => {
-      if (Date.now() - osDropAt.current < 500) return;
-      void attachFiles(files);
+      if (Date.now() - osDropAt.current < 500 || targetRef.current !== target || projectRef.current !== project) return;
+      if (paths.length > 0) void diskDrop(paths);
+      else void attachFiles(files);
     }, 40);
   };
 
@@ -138,12 +161,7 @@ export function useAgentComposerAttachments({ rootId, project, target, visible, 
     const attach = (event: Event) => {
       const detail = (event as CustomEvent<{ path: string; folder: boolean; project: string }>).detail;
       if (!detail?.path) return;
-      const { contextPath, mediaPath } = resolveAttachedPath(project, multiProject, detail.project, detail.path);
-      useAgents.getState().addContext({ path: contextPath, startLine: null, endLine: null, text: null, language: "", folder: detail.folder }, undefined, target);
-      if (!detail.folder && mediaInfo(detail.path)) {
-        void rememberPathsRef.current([mediaPath]);
-      }
-      inputRef.current?.focus();
+      dropRef.current([detail]);
     };
     const attachProjectItem = (event: Event) => {
       const detail = (event as CustomEvent<ProjectDrop>).detail;
@@ -161,10 +179,9 @@ export function useAgentComposerAttachments({ rootId, project, target, visible, 
         const { url, title } = detail;
         store.addPageContext({ url, title, name: title || url, selector: "html", role: "", text: url, html: "" }, target);
       } else if (detail.kind === "file") {
-        store.addContext(fileContext(project, multiProject, detail.path), undefined, target);
-        if (mediaInfo(detail.path)) void rememberPathsRef.current([detail.path]);
+        dropRef.current([{ path: detail.path, folder: false }]);
       } else {
-        for (const path of detail.paths) store.addContext({ ...base, path, folder: true }, undefined, target);
+        dropRef.current(detail.paths.map((path) => ({ path, folder: true })));
       }
       inputRef.current?.focus();
     };

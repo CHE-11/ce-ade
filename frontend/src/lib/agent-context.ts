@@ -102,6 +102,21 @@ export function requestAgentFocus() {
 
 export type AgentContextInput = Omit<AgentContext, "id">;
 
+export function pathMentionToken(path: string, folder = false) {
+  const label = path.replace(/[\\/]+$/, "") + (folder ? "/" : "");
+  return /[\s@"]/.test(label) ? JSON.stringify(label) : label;
+}
+
+export function insertPathMentions(text: string, caret: number, tokens: string[]) {
+  if (!text.trim() || !tokens.length) return null;
+  const before = text.slice(0, caret);
+  const after = text.slice(caret);
+  const prefix = /\S$/.test(before) ? " " : "";
+  const head = before + prefix + tokens.map((token) => "@" + token).join(" ");
+  const gap = after.startsWith(" ") ? "" : " ";
+  return { text: head + gap + after, caret: head.length + 1 };
+}
+
 export function fileContext(project: string | null, multiProject: boolean, path: string): AgentContextInput {
   const { contextPath } = resolveAttachedPath(project, multiProject, null, path);
   return { path: contextPath, startLine: null, endLine: null, text: null, language: "" };
