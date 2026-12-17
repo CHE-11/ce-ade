@@ -14,10 +14,25 @@ export function searchResults(publish: (files: FileHits[]) => void) {
   const files = new Map<string, FileHits>();
   const changed = new Set<string>();
   let frame: number | undefined;
+  let previous: FileHits[] | undefined;
 
   function flush() {
     if (frame !== undefined) cancelAnimationFrame(frame);
     frame = undefined;
+    if (previous) {
+      // Parallel searches can return files in a different order on every save.
+      const ordered: FileHits[] = [];
+      for (const { key } of previous) {
+        const file = files.get(key);
+        if (file) ordered.push(file);
+      }
+      const known = new Set(previous.map(file => file.key));
+      for (const file of files.values()) if (!known.has(file.key)) ordered.push(file);
+      previous = undefined;
+      changed.clear();
+      publish(ordered);
+      return;
+    }
     if (!changed.size) return;
     changed.clear();
     publish([...files.values()]);
@@ -36,10 +51,11 @@ export function searchResults(publish: (files: FileHits[]) => void) {
       file.hits.push(hit);
       file.matches += Math.max(1, hit.ranges.length);
     }
-    if (changed.size && frame === undefined) frame = requestAnimationFrame(flush);
+    if (!previous && changed.size && frame === undefined) frame = requestAnimationFrame(flush);
   }
 
-  function reset() {
+  function reset(keepVisible?: FileHits[]) {
+    previous = keepVisible;
     if (frame !== undefined) cancelAnimationFrame(frame);
     frame = undefined;
     files.clear();

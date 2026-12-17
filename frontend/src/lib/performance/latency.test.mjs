@@ -291,7 +291,7 @@ test("panel scroll, resize and DOM find restore rows and release observers", asy
 test("compact React search results mount only the initial window of matching lines", async () => {
   const react = await import("react");
   const { renderToStaticMarkup } = await import("react-dom/server");
-  const source = await readFile(new URL("../../components/Search/SearchPanel.tsx", import.meta.url), "utf8");
+  const source = await readFile(new URL("../../components/SidePanels/SearchPanel/SearchPanel.tsx", import.meta.url), "utf8");
   const { outputText } = ts.transpileModule(source + "\nexport { SearchResults };", {
     fileName: "SearchPanel.tsx",
     compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
@@ -299,10 +299,10 @@ test("compact React search results mount only the initial window of matching lin
   const imports = {
     react, "react/jsx-runtime": await import("react/jsx-runtime"),
     "lucide-react": await import("lucide-react"),
-    "../../lib/search-window": await load("search-window"),
-    "../../lib/tree": { domId: (prefix, key) => prefix + "-" + key },
-    "../../lib/paths": { dirName: () => "", fileName: name => name },
-    "../../lib/cn": { cn: () => "" }, "../Editor/FileIcon": { FileIcon: () => null },
+    "../../../lib/search-window": await load("search-window"),
+    "../../../lib/tree": { domId: (prefix, key) => prefix + "-" + key },
+    "../../../lib/paths": { dirName: () => "", fileName: name => name },
+    "../../../lib/cn": { cn: () => "" }, "../../Editor/FileIcon": { FileIcon: () => null },
   };
   const exports = {};
   vm.runInNewContext(outputText, { exports, require: key => imports[key] });
@@ -315,6 +315,16 @@ test("compact React search results mount only the initial window of matching lin
   assert.ok(html.includes('title="file:37:1"'));
   assert.ok(!html.includes('title="file:38:1"'));
   assert.ok(!render({ file: true }).includes('aria-level="2"'));
+});
+
+test("search refresh keeps the visible match and fractional scroll offset", async () => {
+  const { searchIndex, refreshedTop } = await load("search-window");
+  const file = (key, lines) => ({ kind: "file", file: { key, hits: lines.map(line => ({ line, column: 1 })) } });
+  const index = (...nodes) => searchIndex([{ name: "", nodes }], {});
+  const before = index(file("a", [1, 2]), file("b", [3, 4, 5]));
+  const after = index(file("b", [4, 5]));
+  assert.equal(refreshedTop(before, after, 5 * 22 + 3, 22), 25);
+  assert.equal(refreshedTop(before, after, 22, 22), 0);
 });
 
 test("compact search keeps a bounded range even within one large file", async () => {
@@ -1068,6 +1078,14 @@ test("search batches preserve untouched files, count matches and discard stale w
   frame();
   assert.equal(snapshots[2].length,2);
   assert.equal(snapshots[2][0].matches,2);
+  stream.reset(snapshots[2]);
+  stream.append([{...hit,project:"B"},{...hit,project:"A"}],null);
+  assert.equal(frame, undefined);
+  stream.flush();
+  assert.equal(snapshots[3][0].project, "A");
+  stream.reset(snapshots[3]);
+  stream.flush();
+  assert.equal(snapshots[4].length, 0);
 });
 
 test("completed Markdown cache reuses GFM parsing within its source and entry limits", async () => {

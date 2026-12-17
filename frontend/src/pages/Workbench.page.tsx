@@ -462,6 +462,11 @@ export function WorkbenchPage() {
     };
 
     const stops = [
+      listen("browser-quick-open", () => {
+        if (!active) return;
+        const command = commandsRef.current.find((item) => item.id === "quick-open");
+        if (command && !command.disabled) command.run();
+      }),
       listen<IndexStatus>("index-progress", (event) => onIndex(event.payload)),
       listen<IndexStatus>("index-ready", (event) => onIndex(event.payload)),
       listen("index-ignore-changed", () => {

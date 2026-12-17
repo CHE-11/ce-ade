@@ -30,6 +30,32 @@ export function searchIndex(sections: SearchSection[], collapsed: Record<string,
   return { blocks, count };
 }
 
+// Keep the first visible match at its pixel offset when earlier rows disappear.
+export function refreshedTop(before: ReturnType<typeof searchIndex>, after: ReturnType<typeof searchIndex>, top: number, row: number) {
+  if (top <= 0 || row <= 0) return top;
+  const line = Math.floor(top / row);
+  const first = before.blocks.findIndex(block => block.end > line);
+  if (first < 0) return top;
+  function key({ section, node }: Block) {
+    if (!node) return "project:" + section.project;
+    return node.kind === "folder" ? "folder:" + node.key : "file:" + node.file.key;
+  }
+  const updated = new Map(after.blocks.map(block => [key(block), block]));
+  for (let i = first; i < before.blocks.length; i++) {
+    const old = before.blocks[i];
+    const next = updated.get(key(old));
+    if (!next) continue;
+    let offset = Math.max(0, line - old.start);
+    if (offset && old.node?.kind === "file" && next.node?.kind === "file") {
+      const hit = old.node.file.hits[offset - 1];
+      const match = next.node.file.hits.findIndex(item => item.line === hit.line && item.column === hit.column);
+      if (match >= 0) offset = match + 1;
+    }
+    return Math.min(next.end - 1, next.start + offset) * row + top % row;
+  }
+  return top;
+}
+
 export function searchWindow(index: ReturnType<typeof searchIndex>, top: number, height: number, row: number) {
   const { count, blocks } = index;
   // Wrapped previews have variable height. Only compact rows use pixel offsets.

@@ -1,16 +1,16 @@
 import { observeResize } from "../../../lib/observe-resize";
-import { searchIndex, searchWindow, type SearchSection } from "../../../lib/search-window";
+import { refreshedTop, searchIndex, searchWindow, type SearchSection } from "../../../lib/search-window";
 import { searchResults, type FileHits } from "../../../lib/search-results";
 import { listen } from "@tauri-apps/api/event";
 import { CaseSensitive, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Ellipsis, List, ListTree, Loader2, Regex, Replace, ReplaceAll, TextSearch, WholeWord, X } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from "react";
 import type { Project } from "../../../../../types/git";
-import type { SearchBatch, SearchHit, SearchOptions, SearchSummary } from "../../../../../types/workbench";
+import type { FsChanged, SearchBatch, SearchHit, SearchOptions, SearchSummary } from "../../../../../types/workbench";
 import { cn } from "../../../lib/cn";
 import { documentsChangedOnDisk } from "../../../lib/monaco/documents";
 import { openSavedProjectFile } from "../../../lib/open-project";
 import { FileIcon } from "../../Editor/FileIcon";
-import { dirName, fileName, joinPath, sameProject } from "../../../lib/paths";
+import { dirName, fileName, joinPath, projectKey, sameProject } from "../../../lib/paths";
 import { buildSearchTree, filesInNode, folderKeys, type SearchTreeNode } from "../../../lib/search-tree";
 import { useEditor } from "../../../lib/stores/editor";
 import { workspaceProjects } from "../../../lib/stores/projects";
@@ -140,6 +140,7 @@ export function SearchPanel({ project, projects, seed, active, instance }: Props
   const [showContext, setShowContext] = useState(saved?.showContext ?? false);
   const [asTree, setAsTree] = useState(saved?.asTree ?? true);
   const [results, setResults] = useState<FileHits[]>([]);
+  const [revision, setRevision] = useState(0);
   const [stream] = useState(() => searchResults(setResults));
   const debounce = useRef<number | undefined>(undefined);
   const [summary, setSummary] = useState<SearchSummary | null>(null);
@@ -178,18 +179,22 @@ export function SearchPanel({ project, projects, seed, active, instance }: Props
     return () => window.clearTimeout(timer);
   }, [seed]);
 
-  const run = () => {
+  const refreshTimer = useRef<number | undefined>(undefined);
+  const run = (refresh = false) => {
     if (!active) return;
+    window.clearTimeout(refreshTimer.current);
     window.clearTimeout(debounce.current);
     const previous = tokenRef.current;
     if (previous) void cancelSearch(previous).catch(() => undefined);
     const text = query;
-    stream.reset();
-    setResults([]);
-    setSummary(null);
+    stream.reset(refresh ? results : undefined);
+    if (!refresh) {
+      setResults([]);
+      setSummary(null);
+      setDismissed({});
+      setCollapsed({});
+    }
     setError(null);
-    setDismissed({});
-    setCollapsed({});
     if (!text.trim()) {
       tokenRef.current = 0;
       setRunning(false);
@@ -217,10 +222,15 @@ export function SearchPanel({ project, projects, seed, active, instance }: Props
     const task = project ? searchText(project, text, options, token) : searchProjects(roots ?? [], text, options, token);
     void task
       .then((result) => {
-        if (tokenRef.current === token) setSummary(result);
+        if (tokenRef.current !== token) return;
+        stream.flush();
+        if (refresh) setRevision(value => value + 1);
+        setSummary(result);
       })
       .catch((caught) => {
-        if (tokenRef.current === token) setError(messageOf(caught));
+        if (tokenRef.current !== token) return;
+        if (refresh) stream.reset();
+        setError(messageOf(caught));
       })
       .finally(() => {
         if (tokenRef.current === token) {
@@ -230,12 +240,17 @@ export function SearchPanel({ project, projects, seed, active, instance }: Props
       });
   };
 
+  const lastSearch = useRef<string | null>(null);
   useEffect(() => {
-    setResults([]);
+    const identity = JSON.stringify([project, scope, query, options]);
+    const resume = identity === lastSearch.current;
+    if (!resume) setResults([]);
     if (!active) return;
+    lastSearch.current = identity;
     setRunning(Boolean(query.trim()));
-    debounce.current = window.setTimeout(run, 280);
+    debounce.current = window.setTimeout(() => run(resume), 280);
     return () => {
+      window.clearTimeout(refreshTimer.current);
       window.clearTimeout(debounce.current);
       const token = tokenRef.current;
       tokenRef.current = 0;
@@ -284,6 +299,33 @@ export function SearchPanel({ project, projects, seed, active, instance }: Props
 
   const rerun = useRef(run);
   rerun.current = run;
+  const watched = useRef(new Map<string, Set<string>>());
+  useLayoutEffect(() => {
+    const paths = new Map<string, Set<string>>();
+    for (const file of results) {
+      const root = projectKey(file.project);
+      if (!paths.has(root)) paths.set(root, new Set());
+      paths.get(root)!.add(projectKey(file.path));
+    }
+    watched.current = paths;
+  }, [results]);
+
+  useEffect(() => {
+    if (!active || !query.trim()) return;
+    let listening = true;
+    const stop = listen<FsChanged>("fs-changed", ({ payload }) => {
+      if (!listening || !tokenRef.current) return;
+      const paths = watched.current.get(projectKey(payload.project));
+      if (!paths || (!payload.overflow && !payload.paths.some(path => paths.has(projectKey(path))))) return;
+      window.clearTimeout(refreshTimer.current);
+      refreshTimer.current = window.setTimeout(() => rerun.current(true), 350);
+    });
+    return () => {
+      listening = false;
+      window.clearTimeout(refreshTimer.current);
+      void stop.then(unlisten => unlisten());
+    };
+  }, [active, query, scope, project]);
   const replacePaths = async (targets: { project: string; path: string }[]) => {
     const searchToken = tokenRef.current;
     if (!searchToken || targets.length === 0 || !query) return;
@@ -324,7 +366,7 @@ export function SearchPanel({ project, projects, seed, active, instance }: Props
       const skipped = dirty.length > 0 ? ` Skipped ${dirty.length} file${dirty.length === 1 ? "" : "s"} with unsaved edits.` : "";
       const failedText = failed.length > 0 ? ` Could not write ${failed.join(", ")}.` : "";
       setNotice(`Replaced ${replacements} match${replacements === 1 ? "" : "es"} in ${replacedFiles} file${replacedFiles === 1 ? "" : "s"}.${skipped}${failedText}`);
-      if (tokenRef.current === searchToken) rerun.current();
+      if (tokenRef.current === searchToken) rerun.current(true);
     } catch (caught) {
       setError(messageOf(caught));
     }
@@ -541,6 +583,7 @@ export function SearchPanel({ project, projects, seed, active, instance }: Props
         </div>
       ) : null}
       <SearchResults
+        revision={revision}
         sections={sections}
         asTree={asTree}
         collapsed={collapsed}
@@ -558,6 +601,7 @@ export function SearchPanel({ project, projects, seed, active, instance }: Props
 }
 
 const SearchResults = memo(function SearchResults({
+  revision,
   sections,
   asTree,
   collapsed,
@@ -570,6 +614,7 @@ const SearchResults = memo(function SearchResults({
   onReplaceFiles,
   onOpen,
 }: {
+  revision: number;
   sections: SearchSection[];
   asTree: boolean;
   collapsed: Record<string, boolean>;
@@ -587,10 +632,20 @@ const SearchResults = memo(function SearchResults({
   const [viewport, setViewport] = useState({ top: 0, height: 600, row: 22 });
   const index = useMemo(() => searchIndex(sections, collapsed), [sections, collapsed]);
   const virtual = !detailed && index.count > 100;
+  const previous = useRef({ index, revision });
+  useLayoutEffect(() => {
+    const before = previous.current;
+    previous.current = { index, revision };
+    const el = root.current;
+    if (!el || detailed || revision === before.revision) return;
+    const row = probe.current?.getBoundingClientRect().height || viewport.row;
+    el.scrollTop = refreshedTop(before.index, index, el.scrollTop, row);
+    setViewport({ top: el.scrollTop, height: el.clientHeight, row });
+  }, [index, revision, detailed, viewport.row]);
   useLayoutEffect(() => {
     const el = root.current;
     const ruler = probe.current;
-    if (!virtual || !el || !ruler) return;
+    if (detailed || !el || !ruler) return;
     const measure = () => {
       const row = ruler.getBoundingClientRect().height;
       if (row && el.clientHeight) setViewport({ row, height: el.clientHeight, top: el.scrollTop });
@@ -599,17 +654,17 @@ const SearchResults = memo(function SearchResults({
     const stopRoot = observeResize(el, measure);
     const stopProbe = observeResize(ruler, measure);
     return () => { stopRoot(); stopProbe(); };
-  }, [virtual]);
+  }, [detailed]);
   const { start, end, blocks } = searchWindow(index, viewport.top, viewport.height, detailed ? 0 : viewport.row);
   return (
     <div id="search-results" ref={root} role="tree" aria-label="Search results"
       className="relative min-h-0 flex-1 overflow-auto pb-4"
-      style={{ overflowAnchor: "none" }}
+      style={{ overflowAnchor: detailed ? "auto" : "none" }}
       onScroll={virtual ? event => {
         const top = event.currentTarget.scrollTop;
         setViewport(prev => Math.floor(prev.top / prev.row) === Math.floor(top / prev.row) ? prev : { ...prev, top });
       } : undefined}>
-      {virtual && <div ref={probe} aria-hidden className="invisible absolute top-0 w-px" style={{ height: "var(--search-row-height)" }} />}
+      {!detailed && <div id="search-row-probe" ref={probe} aria-hidden className="invisible absolute top-0 w-px" style={{ height: "var(--search-row-height)" }} />}
       {start > 0 && <div aria-hidden style={{ height: start * viewport.row }} />}
       {blocks.map(({ section, node, depth, start: offset }) => {
         if (!node) return (
