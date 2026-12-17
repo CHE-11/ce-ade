@@ -89,7 +89,7 @@ function tabPath(tab: Tab, project: string) {
 }
 
 /** Width of the pinned run, browser, terminal, shell menu, and new-chat controls, including the fade tabs slide under. */
-const TAB_PIN_WIDTH = "10rem";
+const TAB_PIN_WIDTH = "12.2rem";
 
 function revealTab(groupId: string, tabId: string) {
   const scroller = document.getElementById(`editor-tabs-scroll-${groupId}`);
