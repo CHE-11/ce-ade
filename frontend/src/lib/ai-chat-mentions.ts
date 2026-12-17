@@ -4,7 +4,8 @@ import { pluginContext } from "./git-client";
 import { slashEffects } from "./agent-slash";
 import { isAbsolutePath } from "./paths";
 import { sessionKey, useAgents } from "./stores/agents";
-import { invokedSkillsPrompt, skillsCatalog, skillsForPrompt } from "./stores/skills";
+import { invokedSkillsPrompt, skillsCatalog } from "./stores/skills";
+import { fencedCodeRanges } from "./markdown-fences";
 
 export const SKILL_ATTACHMENT_PATH = "skill:attached";
 
@@ -21,7 +22,21 @@ export function attachmentShownInline(text: string, item: AiChatAttachment) {
   return item.folder && tokens.includes(`${folder}/`);
 }
 
-/** File, chat, and skill references named in the draft, plus skills sent with each message. */
+/** Resolve only explicit skill commands. A plugin or path prefix is not a local skill. */
+function skillCommands(text: string) {
+  const code = fencedCodeRanges(text);
+  const local: string[] = [];
+  const plugins: string[] = [];
+  for (const match of text.matchAll(/\S+/g)) {
+    const token = match[0];
+    if (!/^(?:\/|@skills?:)/i.test(token) || code.some(range => match.index >= range.start && match.index < range.end)) continue;
+    if (/^(?:\/|@skill:)[^/:]+\/[^/:]+:.+$/i.test(token)) plugins.push(token);
+    else if (/^(?:\/|@skills?:)[a-z0-9-]+[.,!?;]?$/i.test(token)) local.push(token);
+  }
+  return { local, plugins };
+}
+
+/** File, chat, and skill references named in the current draft. */
 export async function attachmentsForChatSend(text: string, project: string, existing: AiChatAttachment[]) {
   const next = existing.filter((item) => item.path !== SKILL_ATTACHMENT_PATH);
   const add = (item: AiChatAttachment) => {
@@ -31,7 +46,7 @@ export async function attachmentsForChatSend(text: string, project: string, exis
 
   for (const span of mentionSpans(text)) {
     const token = span.token;
-    if (/^skill:/i.test(token)) continue;
+    if (/^skills?:/i.test(token)) continue;
     const chat = parseChatMention(token);
     if (chat) {
       const agents = useAgents.getState();
@@ -52,13 +67,10 @@ export async function attachmentsForChatSend(text: string, project: string, exis
     });
   }
 
-  const catalog = skillsCatalog();
-  const invoked = slashEffects(text, catalog).skills;
-  const invokedIds = new Set(invoked.map((skill) => skill.id));
-  const standing = skillsForPrompt().filter((skill) => !invokedIds.has(skill.id));
+  const { local, plugins } = skillCommands(text);
+  const invoked = local.length ? slashEffects(local.join(" "), skillsCatalog()).skills : [];
   const skillText = [
-    await pluginContext(project, "aichat", text),
-    standing.length > 0 ? await invokedSkillsPrompt(project || null, standing) : "",
+    plugins.length ? await pluginContext(project, "aichat", plugins.join(" ")) : "",
     invoked.length > 0 ? await invokedSkillsPrompt(project || null, invoked) : "",
   ]
     .filter(Boolean)

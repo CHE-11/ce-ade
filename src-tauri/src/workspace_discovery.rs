@@ -71,6 +71,9 @@ pub struct WorkspaceProfile {
     pub validation: AdeValidationConfig,
     pub rule_files: Vec<String>,
     pub config_file: Option<String>,
+    /// Project task definitions selected for this scan, relative to the root.
+    #[serde(default)]
+    pub task_config_file: Option<String>,
     pub warnings: Vec<String>,
 }
 
@@ -90,14 +93,13 @@ pub fn discover(project: &str) -> Result<WorkspaceProfile, String> {
     let mut tasks: Vec<DiscoveredTask> = Vec::new();
     let mut seen_names: HashSet<String> = HashSet::new();
 
-    // 1. `.ce-ade/tasks.yml`
-    if let Ok(files) = crate::project_ade::load(project) {
+    let files = crate::project_ade::load(project)?;
+    let yaml_file = files.task_config_file;
+    if let Some(file) = &yaml_file {
         if let Some(error) = files.tasks_error {
-            warnings.push(error);
+            warnings.push(error.replace(".ce-ade/tasks.yml", file));
         }
-        for w in files.tasks_warnings {
-            warnings.push(w);
-        }
+        warnings.extend(files.tasks_warnings);
         for task in files.tasks {
             if task.command.trim().is_empty() {
                 continue;
@@ -106,8 +108,20 @@ pub fn discover(project: &str) -> Result<WorkspaceProfile, String> {
             if !seen_names.insert(key) {
                 continue;
             }
-            let category = categorize_task(&task.name, &task.command, &task.group, task.is_background);
-            let file_patterns = infer_file_patterns(&task.name, &task.command);
+            let evidence = format!("{} {}", task.command, task.detail).trim().to_owned();
+            let persistent = task.is_background;
+            let category = categorize_task(&task.name, &evidence, &task.group, persistent);
+            let mut file_patterns = infer_file_patterns(&task.name, &evidence);
+            if file_patterns.is_empty() {
+                let cwd = Path::new(&task.cwd);
+                if cwd.join("Cargo.toml").is_file() {
+                    file_patterns = infer_file_patterns("", "cargo");
+                } else if cwd.join("tsconfig.json").is_file() {
+                    file_patterns = infer_file_patterns("", "tsc");
+                } else if cwd.join("pyproject.toml").is_file() {
+                    file_patterns.push("*.py".into());
+                }
+            }
             tasks.push(DiscoveredTask {
                 id: slug_id("ce-ade", &task.name),
                 name: task.name,
@@ -115,8 +129,8 @@ pub fn discover(project: &str) -> Result<WorkspaceProfile, String> {
                 cwd: task.cwd,
                 source: "ce-ade".into(),
                 category,
-                persistent: task.is_background,
-                singleton: task.is_background,
+                persistent,
+                singleton: persistent,
                 file_patterns,
                 in_before_turn_complete: false,
                 detail: task.detail,
@@ -152,7 +166,7 @@ pub fn discover(project: &str) -> Result<WorkspaceProfile, String> {
                 configured_hooks = Some(list);
             }
         }
-        if let Some(task_map) = doc.get("tasks").and_then(Value::as_object) {
+        if let Some(task_map) = doc.get("tasks").and_then(Value::as_object).filter(|_| yaml_file.is_none()) {
             for (name, spec) in task_map {
                 if tasks.len() >= MAX_TASKS {
                     break;
@@ -194,7 +208,11 @@ pub fn discover(project: &str) -> Result<WorkspaceProfile, String> {
     load_cargo_tasks(&root, &packages, &mut tasks, &mut seen_names);
 
     // Resolve `hooks.beforeTurnComplete`
-    let hooks = resolve_hooks(&mut tasks, configured_hooks, &mut warnings);
+    let hooks = if yaml_file.is_some() {
+        AdeHooksConfig { before_turn_complete: vec![], configured: false }
+    } else {
+        resolve_hooks(&mut tasks, configured_hooks, &mut warnings)
+    };
 
     Ok(WorkspaceProfile {
         root: root.display().to_string(),
@@ -205,6 +223,7 @@ pub fn discover(project: &str) -> Result<WorkspaceProfile, String> {
         hooks,
         validation,
         rule_files,
+        task_config_file: yaml_file,
         config_file,
         warnings,
     })
@@ -387,10 +406,6 @@ fn load_vscode_tasks(
             format!("{cmd} {}", args.join(" "))
         };
         let full_cmd = substitute_vars(root, &full_cmd);
-        let key = label.to_ascii_lowercase();
-        if !seen_names.insert(key) {
-            continue;
-        }
         let cwd_raw = obj
             .get("options")
             .and_then(Value::as_object)
@@ -398,7 +413,11 @@ fn load_vscode_tasks(
             .and_then(Value::as_str)
             .map(|s| substitute_vars(root, s));
         let cwd = resolve_cwd(root, cwd_raw.as_deref());
-        let persistent = obj.get("isBackground").and_then(Value::as_bool).unwrap_or(false);
+        if !seen_names.insert(label.to_ascii_lowercase()) {
+            continue;
+        }
+        let persistent = obj.get("isBackground").and_then(Value::as_bool)
+            .unwrap_or_else(|| looks_persistent(label, &full_cmd));
         let group = match obj.get("group") {
             Some(Value::String(s)) => s.clone(),
             Some(Value::Object(m)) => m.get("kind").and_then(Value::as_str).unwrap_or("").to_string(),
@@ -475,16 +494,15 @@ fn load_package_scripts(
             continue;
         }
         let display_name = format!("{prefix}{script_name}");
-        let key = display_name.to_ascii_lowercase();
-        if !seen_names.insert(key) {
-            continue;
-        }
         let command = match pm {
             "pnpm" => format!("pnpm {script_name}"),
             "yarn" => format!("yarn {script_name}"),
             "bun" => format!("bun run {script_name}"),
             _ => format!("npm run {script_name}"),
         };
+        if !seen_names.insert(display_name.to_ascii_lowercase()) {
+            continue;
+        }
         let persistent = looks_persistent(script_name, script_body);
         let category = categorize_task(script_name, script_body, "", persistent);
         let file_patterns = infer_file_patterns(script_name, script_body);
@@ -502,6 +520,11 @@ fn load_package_scripts(
             detail: script_body.chars().take(160).collect(),
         });
     }
+}
+
+fn has_command(tasks: &[DiscoveredTask], command: &str, cwd: &Path) -> bool {
+    let cwd = crate::project_ade::project_key(&cwd.to_string_lossy());
+    tasks.iter().any(|task| task.command == command && crate::project_ade::project_key(&task.cwd) == cwd)
 }
 
 fn load_cargo_tasks(
@@ -528,13 +551,10 @@ fn load_cargo_tasks(
         } else {
             rel.replace('/', "-")
         };
-        let check_name = if rel.is_empty() || rel == "src-tauri" {
-            "rust-check".to_string()
-        } else {
-            format!("{prefix}-check")
-        };
+        let prefix = if rel == "src-tauri" && !root.join("Cargo.toml").is_file() { "rust".to_owned() } else { prefix };
+        let check_name = format!("{prefix}-check");
         if tasks.len() < MAX_TASKS
-            && !tasks.iter().any(|t| t.command.contains("cargo check"))
+            && !has_command(tasks, "cargo check", &dir)
             && seen_names.insert(check_name.to_ascii_lowercase())
         {
             tasks.push(DiscoveredTask {
@@ -551,13 +571,9 @@ fn load_cargo_tasks(
                 detail: "Type-check Rust crate".into(),
             });
         }
-        let test_name = if rel.is_empty() || rel == "src-tauri" {
-            "rust-test".to_string()
-        } else {
-            format!("{prefix}-test")
-        };
+        let test_name = format!("{prefix}-test");
         if tasks.len() < MAX_TASKS
-            && !tasks.iter().any(|t| t.command.contains("cargo test"))
+            && !has_command(tasks, "cargo test --no-run", &dir)
             && seen_names.insert(test_name.to_ascii_lowercase())
         {
             tasks.push(DiscoveredTask {
@@ -980,27 +996,33 @@ fn looks_persistent(name: &str, command: &str) -> bool {
 }
 
 fn categorize_task(name: &str, command: &str, group: &str, persistent: bool) -> String {
-    if persistent || group == "dev" {
+    if persistent || group == "dev" || looks_persistent(name, command) {
         return "dev".into();
     }
     let n = name.to_ascii_lowercase();
     let c = command.to_ascii_lowercase();
+    if n.contains("publish") || n.contains("release") || n == "bump" || c.contains(" publish") || c.contains("bump-version") {
+        return "release".into();
+    }
+    if n.ends_with("clean") || c.contains(" clean") { return "cleanup".into(); }
+    if n.starts_with("install") || c.ends_with(" install") { return "install".into(); }
+    if n.contains("audit") || c.contains(" audit") { return "audit".into(); }
     if group == "test"
         || n.contains("test")
         || c.contains("vitest")
         || c.contains("jest")
         || c.contains("cargo test")
-        || c.contains("pytest")
+        || c.contains("pytest") || c.contains(" test") || c.contains("node --test")
     {
         return "test".into();
     }
     if n.contains("typecheck")
         || n.contains("ts:check")
         || n == "check"
-        || n.ends_with("-check")
+        || n.ends_with("-check") || n.ends_with(" check") || n.contains("type-check")
+        || c.contains("pyright") || c.contains("ruff check") || c.contains("mypy") || c.contains(" lint")
         || n.contains("lint")
         || n.contains("clippy")
-        || n.contains("audit")
         || c.contains("tsc --noemit")
         || c.contains("ts:check")
         || c.contains("eslint")
@@ -1012,19 +1034,17 @@ fn categorize_task(name: &str, command: &str, group: &str, persistent: bool) -> 
     if group == "build" || n.contains("build") || c.contains("vite build") || c.contains("cargo build") {
         return "build".into();
     }
-    if looks_persistent(name, command) {
-        return "dev".into();
-    }
     "other".into()
 }
 
 fn infer_file_patterns(name: &str, command: &str) -> Vec<String> {
     let blob = format!("{name} {command}").to_ascii_lowercase();
+    if blob.contains("cargo audit") { return vec!["Cargo.toml".into(), "Cargo.lock".into()]; }
     if blob.contains("cargo") || blob.contains("rust") || blob.contains("clippy") {
         return vec!["*.rs".into(), "Cargo.toml".into(), "Cargo.lock".into()];
     }
     if blob.contains("tsc")
-        || blob.contains("typecheck")
+        || blob.contains("typecheck") || blob.contains("ts check") || blob.contains("type-check")
         || blob.contains("ts:check")
         || blob.contains("eslint")
         || blob.contains("vitest")
@@ -1203,6 +1223,50 @@ mod tests {
             .any(|t| t.name == "rust-check" && t.in_before_turn_complete));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn yaml_selects_task_definitions_and_keeps_json_preferences() {
+        for filename in ["tasks.yml", "tasks.yaml"] {
+            let root = temp_workspace(filename);
+            let ade = root.join(".ce-ade");
+            fs::create_dir(&ade).unwrap();
+            fs::write(ade.join(filename), "Inspect:\n  command: |-\n    echo first\n    echo second\n").unwrap();
+            fs::write(root.join("ade.json"), r#"{"tasks":{"Legacy":"old"},"validation":{"timeoutSecs":73},"hooks":{"beforeTurnComplete":["Inspect"]}}"#).unwrap();
+            let profile = discover(root.to_str().unwrap()).unwrap();
+            assert_eq!(profile.task_config_file, Some(format!(".ce-ade/{filename}")));
+            assert_eq!(profile.validation.timeout_secs, 73);
+            assert_eq!(profile.tasks.len(), 1);
+            let task = &profile.tasks[0];
+            assert_eq!(task.command, "echo first\necho second");
+            assert_eq!(task.category, "other");
+            assert!(!task.in_before_turn_complete);
+            assert!(!profile.hooks.configured);
+            fs::write(ade.join(filename), "").unwrap();
+            let empty = discover(root.to_str().unwrap()).unwrap();
+            assert!(empty.tasks.is_empty() && !empty.hooks.configured);
+            fs::write(ade.join(filename), "[unterminated").unwrap();
+            let invalid = discover(root.to_str().unwrap()).unwrap();
+            assert!(invalid.tasks.is_empty());
+            assert!(!invalid.warnings.is_empty());
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn cargo_recommendations_deduplicate_within_each_working_directory() {
+        let root = temp_workspace("cargo-alias");
+        fs::create_dir(root.join("src-tauri")).unwrap();
+        for file in ["Cargo.toml", "src-tauri/Cargo.toml"] {
+            fs::write(root.join(file), "[package]\nname = \"demo\"\n").unwrap();
+        }
+        fs::write(root.join("ade.json"), r#"{"tasks":{"Inspect":"cargo check"}}"#).unwrap();
+        let profile = discover(root.to_str().unwrap()).unwrap();
+        let checks: Vec<_> = profile.tasks.iter().filter(|t| t.command == "cargo check").collect();
+        assert_eq!(checks.len(), 2);
+        assert_ne!(checks[0].cwd, checks[1].cwd);
+        assert_eq!(checks[0].name, "Inspect");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

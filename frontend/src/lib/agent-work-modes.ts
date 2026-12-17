@@ -1,6 +1,6 @@
 import type { AgentPermissionMode } from "../../../types/git";
 
-export type WorkModeId = "plan" | "agent" | "ask" | "debug" | "swarm";
+export type WorkModeId = "plan" | "agent" | "cheap" | "ask" | "debug" | "swarm";
 
 export type WorkMode = {
   id: WorkModeId;
@@ -33,6 +33,13 @@ export const WORK_MODES: readonly WorkMode[] = [
       "If a search fails or a tool returns partial output, narrow the query or try another permitted approach. Continue until the request is fulfilled or you reach a concrete blocker. Complete any independent work before asking for missing information.",
       "When requirements or design choices are genuinely ambiguous, call ask_question to get aligned with the user before making assumptions.",
     ].join(" "),
+    permission: null,
+  },
+  {
+    id: "cheap",
+    label: "Cheap",
+    hint: "Use cheaper models for routine work and your selected model for planning, complex decisions and final review.",
+    directive: "Complete the request within the granted Agent permissions. Respect read-only requests. Inspect relevant evidence, finish and verify requested changes, and report actual results and blockers. Ask for clarification when needed. The app coordinates models. Do not delegate or start other agents.",
     permission: null,
   },
   {
@@ -71,8 +78,8 @@ export function workModeOf(value: string | null | undefined): WorkMode {
 }
 
 export function planBuildAction(mode: WorkModeId) {
-  if (mode === "plan") return { disabled: true, title: "Send changes to the plan in the composer. Switch to Agent, Debug, or Swarm to build." };
-  if (mode === "ask") return { disabled: true, title: "Ask about the project or plan in the composer. Switch to Agent, Debug, or Swarm to build." };
+  if (mode === "plan") return { disabled: true, title: "Send changes to the plan in the composer. Switch to Agent, Cheap, Debug, or Swarm to build." };
+  if (mode === "ask") return { disabled: true, title: "Ask about the project or plan in the composer. Switch to Agent, Cheap, Debug, or Swarm to build." };
   return { disabled: false, title: `Run this plan in ${workModeOf(mode).label} mode` };
 }
 

@@ -1537,6 +1537,7 @@ struct ProjectAdeResponse {
     tasks_error: Option<String>,
     tasks_warnings: Vec<String>,
     tasks_file: bool,
+    task_config_file: Option<String>,
     mcp: Vec<project_ade::ProjectMcp>,
     mcp_error: Option<String>,
     mcp_file: bool,
@@ -1553,6 +1554,7 @@ async fn project_ade(project: String) -> Result<ProjectAdeResponse, String> {
             tasks_error: files.tasks_error,
             tasks_warnings: files.tasks_warnings,
             tasks_file: files.tasks_file,
+            task_config_file: files.task_config_file,
             mcp: files.mcp,
             mcp_error: files.mcp_error,
             mcp_file: files.mcp_file,
@@ -2015,6 +2017,16 @@ async fn swarm_wait(turn_id:String, project:String, agent:String, session:String
 #[tauri::command]
 fn swarm_control(turn_id: String, action: agents::swarm::Action) -> Result<(), String> {
     agents::swarm::control(&turn_id, action)
+}
+
+#[tauri::command]
+async fn cheap_prompt(app: tauri::AppHandle, request: agents::PromptRequest, brief: String) -> Result<agents::TurnResult, String> {
+    blocking(move || agents::cheap::start(&app, request, brief)).await
+}
+
+#[tauri::command]
+async fn cheap_active(project: String, agent: String, session: String) -> Result<Option<agents::cheap::Active>, String> {
+    Ok(agents::cheap::active(&project, &agent, &session))
 }
 
 #[tauri::command]
@@ -2593,6 +2605,8 @@ pub fn run() {
             swarm_active,
             swarm_wait,
             agent_prompt,
+            cheap_prompt,
+            cheap_active,
             agent_permission_respond,
             agent_plans::agent_plans_list,
             agent_plans::agent_plan_save,

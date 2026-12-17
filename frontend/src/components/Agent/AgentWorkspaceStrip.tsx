@@ -27,7 +27,7 @@ import type { DiscoveredTask, ValidationCheckStatus } from "../../../../types/wo
 import { cn } from "../../lib/cn";
 import { formatDiagnosticsForAgent } from "../../lib/agent/diagnostics";
 import { useProjectDiagnostics } from "../../lib/agent/diagnostics-store";
-import { selectValidationChecks } from "../../lib/agent/validation-policy";
+import { recommendValidationChecks, selectValidationChecks } from "../../lib/agent/validation-policy";
 import { restartServers } from "../../lib/lsp/manager";
 import { fileName, projectKey } from "../../lib/paths";
 import { focusOrOpenBrowser } from "../../lib/browser-agent";
@@ -38,6 +38,8 @@ import { useTasks, type TaskRunState } from "../../lib/stores/tasks";
 import { loadValidationPrefs, useWorkspace } from "../../lib/stores/workspace";
 import { messageOf, normalizePath } from "../../lib/tree";
 import { runDiscoveredTask } from "../../lib/workbench-client";
+
+import { openTaskConfiguration } from "../../lib/open-task-configuration";
 
 export type WorkspaceDrawerTab = "checks" | "tasks" | "diagnostics" | "workspace";
 
@@ -85,6 +87,9 @@ export const AgentWorkspaceStrip = memo(function AgentWorkspaceStrip({
 
   const profile = useWorkspace((state) => state.profiles[pKey]);
   const discovering = useWorkspace((state) => Boolean(state.loading[pKey]));
+  const tasksFile = useTasks((state) => state.loaded[pKey]?.tasksFile);
+  const hasYamlTasks = Boolean(profile?.taskConfigFile || tasksFile);
+  const showAutomation = Boolean(profile) && !discovering && !hasYamlTasks;
   const storedPrefs = useWorkspace((state) => state.prefs[pKey]);
   const prefs = useMemo(
     () => storedPrefs ?? loadValidationPrefs(project, profile),
@@ -167,11 +172,12 @@ export const AgentWorkspaceStrip = memo(function AgentWorkspaceStrip({
     () => (profile?.tasks ?? []).filter((t) => !t.persistent && (t.category === "validate" || t.category === "test" || t.inBeforeTurnComplete)),
     [profile?.tasks],
   );
+  const recommendations = useMemo(() => new Set(profile ? recommendValidationChecks(profile, [...editedSet]).map(c => c.id) : []), [profile, editedSet]);
   const selectedIds = useMemo(() => {
-    if (prefs.selectedCheckIds !== null) return new Set(prefs.selectedCheckIds);
     if (!profile) return new Set<string>();
-    return new Set(selectValidationChecks(profile, []).map((c) => c.id));
-  }, [prefs.selectedCheckIds, profile]);
+    if (prefs.selectedCheckIds == null) return recommendations;
+    return new Set(selectValidationChecks(profile, [], prefs.selectedCheckIds).map((c) => c.id));
+  }, [prefs.selectedCheckIds, profile, recommendations]);
 
   const toggleCheckSelection = (taskId: string) => {
     if (!profile) return;
@@ -184,7 +190,11 @@ export const AgentWorkspaceStrip = memo(function AgentWorkspaceStrip({
   const launchTask = async (task: DiscoveredTask) => {
     setStartingTask(task.id);
     try {
-      await runDiscoveredTask(project, task.name, task.command, task.cwd, task.persistent);
+      if (task.source === "ce-ade") {
+        await useTasks.getState().run(project, task.name);
+      } else {
+        await runDiscoveredTask(project, task.name, task.command, task.cwd, task.persistent);
+      }
       await useTasks.getState().load(project);
     } catch (caught) {
       useAgents.getState().showNotice(messageOf(caught));
@@ -211,6 +221,7 @@ export const AgentWorkspaceStrip = memo(function AgentWorkspaceStrip({
   };
 
   const isRunningValidation = verification?.status === "running";
+  const usingRecommendations = Boolean(profile && !profile.hooks.configured && prefs.selectedCheckIds === null);
 
   const verificationLabel = verification?.status === "running"
     ? "Validating…"
@@ -223,8 +234,10 @@ export const AgentWorkspaceStrip = memo(function AgentWorkspaceStrip({
           : verification?.status === "cancelled"
             ? "Cancelled"
             : selectedIds.size > 0
-              ? `${selectedIds.size} ${selectedIds.size === 1 ? "check" : "checks"}`
-              : "No checks";
+              ? usingRecommendations
+                ? `${selectedIds.size} recommended`
+                : `${selectedIds.size} selected`
+              : validationTasks.length ? "None selected" : "No checks";
 
   const verificationTone = verification?.status === "running"
     ? "border-sky-500/40 bg-sky-500/10 text-sky-300"
@@ -368,7 +381,7 @@ export const AgentWorkspaceStrip = memo(function AgentWorkspaceStrip({
             id={sid("agent-ws-checks-pill")}
             type="button"
             onClick={() => openOrFocusTab("checks")}
-            title="Inspect deterministic validation checks"
+            title="Review recommended checks, selections and execution results"
             className={cn("flex h-5 items-center gap-1 rounded-l border px-1.5 transition-colors", verificationTone)}
           >
             {isRunningValidation ? <Loader2 size={10} className="animate-spin" /> : <ShieldCheck size={10} />}
@@ -380,7 +393,7 @@ export const AgentWorkspaceStrip = memo(function AgentWorkspaceStrip({
             disabled={selectedIds.size === 0 && !isRunningValidation}
             onClick={() => {
               if (isRunningValidation) void useWorkspace.getState().cancelChecks(sKey);
-              else void useWorkspace.getState().runChecks(project, sKey, { editedFiles: [...editedSet] });
+              else void useWorkspace.getState().runChecks(project, sKey, { editedFiles: [...editedSet], checkIds: [...selectedIds] });
             }}
             title={isRunningValidation ? "Cancel running validation checks" : "Run deterministic validation checks now"}
             aria-label={isRunningValidation ? "Cancel validation" : "Run validation checks"}
@@ -450,6 +463,8 @@ export const AgentWorkspaceStrip = memo(function AgentWorkspaceStrip({
             {tab === "checks" ? (
               <div className="flex flex-col gap-2">
                 <div className="flex flex-wrap items-center gap-2 rounded border border-zinc-800/80 bg-zinc-900/50 px-2 py-1.5 text-[11px]">
+                  {showAutomation ? (
+                    <>
                   <label className="flex cursor-pointer items-center gap-1.5 text-zinc-300">
                     <input
                       id={sid("agent-ws-auto-validate")}
@@ -483,15 +498,18 @@ export const AgentWorkspaceStrip = memo(function AgentWorkspaceStrip({
                       ))}
                     </select>
                   </label>
+                    </>
+                  ) : null}
                   <div className="flex-1" />
                   <button
-                    id={sid("agent-ws-edit-ade")}
+                    id={sid("agent-ws-edit-tasks")}
                     type="button"
-                    onClick={() => void useWorkspace.getState().openOrCreateAdeConfig(project)}
+                    title={profile?.taskConfigFile ? `Edit ${profile.taskConfigFile}` : "Edit Tasks"}
+                    onClick={() => void openTaskConfiguration(project)}
                     className="flex items-center gap-1 rounded border border-zinc-700 bg-zinc-900 px-1.5 py-0.5 text-[11px] text-zinc-300 hover:bg-zinc-800 hover:text-white"
                   >
                     <FileCode2 size={11} />
-                    <span>{profile?.configFile ? "Edit ade.json" : "Create ade.json"}</span>
+                    <span id={sid("agent-ws-edit-tasks-label")}>Edit Tasks</span>
                   </button>
                   <button
                     id={sid("agent-ws-run-all-checks")}
@@ -499,7 +517,7 @@ export const AgentWorkspaceStrip = memo(function AgentWorkspaceStrip({
                     disabled={selectedIds.size === 0 && !isRunningValidation}
                     onClick={() => {
                       if (isRunningValidation) void useWorkspace.getState().cancelChecks(sKey);
-                      else void useWorkspace.getState().runChecks(project, sKey, { editedFiles: [...editedSet] });
+                      else void useWorkspace.getState().runChecks(project, sKey, { editedFiles: [...editedSet], checkIds: [...selectedIds] });
                     }}
                     className="flex items-center gap-1 rounded bg-sky-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-sky-500 disabled:opacity-40"
                   >
@@ -508,15 +526,22 @@ export const AgentWorkspaceStrip = memo(function AgentWorkspaceStrip({
                   </button>
                 </div>
 
+                {profile?.warnings.map((warning, i) => <p id={sid("agent-ws-warning-" + i)} key={i} className="text-xs text-amber-400">{warning}</p>)}
                 {validationTasks.length === 0 ? (
                   <p className="py-2 text-center text-[11px] text-zinc-500">
-                    No validation scripts discovered. Create <code className="text-zinc-300">.ce-ade/ade.json</code> to define checks.
+                    {discovering ? "Looking for checks…" : "No checks discovered. Use Edit Tasks to define a test or validation task."}
                   </p>
                 ) : (
                   <div className="flex flex-col gap-1">
+                    {profile && !profile.hooks.configured && recommendations.size > 0 ? (
+                      <p id={sid("agent-ws-recommendations")} className="px-2 py-1 text-[11px] text-zinc-400">
+                        Recommended checks are inferred from this project. Select checks to run together or run one individually.
+                      </p>
+                    ) : null}
                     {validationTasks.map((task) => {
                       const checked = selectedIds.has(task.id);
-                      const lastResult = verification?.checks.find((c) => c.id === task.id);
+                      const recommended = !profile?.hooks.configured && recommendations.has(task.id);
+                      const lastResult = verification?.checks.find((c) => c.id === task.id && c.command === task.command && c.cwd === task.cwd);
                       return (
                         <div
                           key={task.id}
@@ -529,7 +554,15 @@ export const AgentWorkspaceStrip = memo(function AgentWorkspaceStrip({
                             aria-label={`Include ${task.name} in validation`}
                             className="accent-sky-500"
                           />
-                          {lastResult ? checkIcon(lastResult.status) : <Wrench size={11} className="shrink-0 text-zinc-500" />}
+                          {lastResult ? (
+                            <span id={sid(`agent-ws-check-status-${task.id}`)} className="flex shrink-0 items-center gap-1 text-[10px] text-zinc-400" title={lastResult.summary}>
+                              {checkIcon(lastResult.status)}
+                              {lastResult.status === "timedOut" ? "Timed out" : lastResult.status}
+                            </span>
+                          ) : <Wrench size={11} className="shrink-0 text-zinc-500" />}
+                          {recommended ? (
+                            <span id={sid(`agent-ws-recommended-${task.id}`)} className="rounded bg-sky-500/10 px-1 text-[10px] text-sky-300">Recommended</span>
+                          ) : null}
                           <span className="font-medium text-zinc-200">{task.name}</span>
                           <span className="rounded bg-zinc-800 px-1 py-0.2 text-[9.5px] text-zinc-400">{task.source}</span>
                           {task.filePatterns.length > 0 ? (
@@ -572,7 +605,9 @@ export const AgentWorkspaceStrip = memo(function AgentWorkspaceStrip({
                     .map((task) => {
                       const run = runsByName[task.name];
                       const active = Boolean(run?.running);
-                      const urls = run?.urls ?? [];
+                      const urls = active ? run?.urls ?? [] : [];
+                      const phase = run?.state ?? "idle";
+                      const transitioning = phase === "starting" || phase === "stopping" || phase === "restarting";
                       return (
                         <div
                           key={task.id}
@@ -585,6 +620,15 @@ export const AgentWorkspaceStrip = memo(function AgentWorkspaceStrip({
                           )}
                           <span className="font-medium text-zinc-200">{task.name}</span>
                           <span className="rounded bg-zinc-800 px-1 text-[9.5px] text-zinc-400">{task.source}</span>
+                          {run && phase !== "idle" ? (
+                            <span
+                              id={sid(`agent-ws-task-status-${task.id}`)}
+                              title={run.error ?? (run.exitCode == null ? phase : `Exit code ${run.exitCode}`)}
+                              className={cn("shrink-0 text-[10px]", phase === "failed" ? "text-red-300" : phase === "ready" ? "text-emerald-300" : "text-zinc-400")}
+                            >
+                              {phase}
+                            </span>
+                          ) : null}
                           {task.persistent ? (
                             <span className="rounded bg-violet-500/10 px-1 text-[9.5px] text-violet-300">server</span>
                           ) : null}
@@ -624,7 +668,7 @@ export const AgentWorkspaceStrip = memo(function AgentWorkspaceStrip({
                           ) : (
                             <button
                               type="button"
-                              disabled={startingTask === task.id}
+                              disabled={startingTask === task.id || transitioning}
                               onClick={() => void launchTask(task)}
                               title={`Start ${task.name}`}
                               className="flex size-5 items-center justify-center rounded text-zinc-300 hover:bg-zinc-800 hover:text-white disabled:opacity-40"

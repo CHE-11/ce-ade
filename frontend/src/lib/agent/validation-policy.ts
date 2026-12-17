@@ -7,6 +7,7 @@ import type {
   WorkspaceProfile,
 } from "../../../../types/workbench";
 import type { DiagnosticItem } from "./diagnostics";
+import type { CheapLimits } from "../../../../types/git";
 
 export type SessionVerification = {
   runId: string;
@@ -43,34 +44,58 @@ function taskMatchesEditedFiles(task: DiscoveredTask, editedFiles: readonly stri
   return editedFiles.some((file) => task.filePatterns.some((pattern) => matchesPattern(file, pattern)));
 }
 
+export function hasYamlTasks(profile: WorkspaceProfile): boolean {
+  // Older discovery snapshots may identify YAML tasks only by their source.
+  return Boolean(profile.taskConfigFile) || profile.tasks.some((task) => task.source === "ce-ade");
+}
+
+export function shouldAutoValidate(profile: WorkspaceProfile, autoValidate: boolean): boolean {
+  return !hasYamlTasks(profile) && (autoValidate || profile.hooks.configured);
+}
+
+export function recommendValidationChecks(
+  profile: WorkspaceProfile,
+  editedFiles: readonly string[],
+): ValidationCheckSpec[] {
+  if (!hasYamlTasks(profile)) return selectValidationChecks(profile, editedFiles);
+  const recommendations = profile.tasks.filter((task) =>
+    task.source === "ce-ade"
+    && (task.category === "validate" || task.category === "test")
+    && !task.persistent
+    && taskMatchesEditedFiles(task, editedFiles),
+  );
+  return validationSpecs(profile, recommendations);
+}
+
 export function selectValidationChecks(
   profile: WorkspaceProfile,
   editedFiles: readonly string[],
   selectedIds?: readonly string[] | null,
+  manual = selectedIds != null,
 ): ValidationCheckSpec[] {
-  let candidates: DiscoveredTask[];
-  if (selectedIds !== undefined && selectedIds !== null) {
-    const wanted = new Set(selectedIds.map((id) => id.toLowerCase()));
-    candidates = profile.tasks.filter((task) => wanted.has(task.id.toLowerCase()) || wanted.has(task.name.toLowerCase()));
-  } else if (profile.hooks.configured) {
-    const wanted = new Set(profile.hooks.beforeTurnComplete.map((id) => id.toLowerCase()));
-    candidates = profile.tasks.filter((task) => wanted.has(task.id.toLowerCase()) || wanted.has(task.name.toLowerCase()));
-  } else {
-    candidates = profile.tasks.filter((task) => task.inBeforeTurnComplete);
-  }
+  const explicit = selectedIds != null;
+  if (!explicit && hasYamlTasks(profile)) return [];
 
-  if (candidates.length === 0) return [];
+  const ids = selectedIds ?? (profile.hooks.configured ? profile.hooks.beforeTurnComplete : null);
+  const wanted = ids == null ? null : new Set(ids.map((id) => id.toLowerCase()));
+  const candidates = profile.tasks.filter((task) => wanted
+    ? wanted.has(task.id.toLowerCase()) || wanted.has(task.name.toLowerCase())
+    : task.inBeforeTurnComplete,
+  );
 
-  const filtered = editedFiles.length > 0
-    ? candidates.filter((task) => taskMatchesEditedFiles(task, editedFiles))
-    : candidates;
+  // An explicit request is independent of the files edited in the last turn.
+  if (explicit && manual) return validationSpecs(profile, candidates);
+  const matching = candidates.filter((task) => taskMatchesEditedFiles(task, editedFiles));
+  // Only configured JSON hooks retain the all-unmatched fallback.
+  return validationSpecs(profile, matching.length === 0 && profile.hooks.configured ? candidates : matching);
+}
 
-  // Never silently drop all configured checks just because an edited file didn't match a narrow pattern.
-  const chosen = filtered.length > 0 ? filtered : candidates;
+function validationSpecs(profile: WorkspaceProfile, chosen: readonly DiscoveredTask[]): ValidationCheckSpec[] {
 
   const seen = new Set<string>();
   const specs: ValidationCheckSpec[] = [];
   for (const task of chosen) {
+    if (!task.command.trim()) continue;
     const key = `${task.command.trim().toLowerCase()}\0${task.cwd.replaceAll("\\", "/").toLowerCase()}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -107,10 +132,15 @@ export function computeVerificationOutcome(
   if (newLspErrors.length > 0) {
     return "failed";
   }
-  if (run.status === "passed" && run.checks.every((c) => c.status === "passed")) {
+  if (run.status === "passed" && run.checks.every((c) => c.status === "passed" && c.exitCode === 0)) {
     return "verified";
   }
   return "inconclusive";
+}
+
+/** Keep automatic repairs below the ceiling captured at submission. */
+export function validationFixMode(limits: CheapLimits | undefined) {
+  return limits ? { workMode: "cheap" as const, cheap: limits } : { workMode: "agent" as const };
 }
 
 export function shouldTriggerAutoFix(params: {
@@ -132,9 +162,12 @@ export function summarizeVerification(
   checks: readonly ValidationCheckResult[],
   newLspErrors: readonly DiagnosticItem[],
 ): string {
-  const passed = checks.filter((c) => c.status === "passed").length;
+  const passed = checks.filter((c) => c.status === "passed" && c.exitCode === 0).length;
   const failed = checks.filter((c) => c.status === "failed").length;
   if (status === "verified") {
+    if (!checks.length || passed !== checks.length || newLspErrors.length > 0) {
+      return "Validation inconclusive (successful execution was not confirmed)";
+    }
     return `${passed}/${checks.length} ${checks.length === 1 ? "check" : "checks"} passed · 0 new errors`;
   }
   if (status === "failed") {
@@ -182,53 +215,10 @@ export function buildValidationFixPrompt(verification: Pick<SessionVerification,
 }
 
 export function buildAdeJsonTemplate(profile: WorkspaceProfile): string {
-  const tasks: Record<string, Record<string, unknown>> = {};
-  const hooks: string[] = [];
-
-  for (const task of profile.tasks) {
-    if (task.persistent && Object.keys(tasks).length < 6) {
-      tasks[task.name] = {
-        command: task.command,
-        ...(task.cwd !== profile.root ? { cwd: task.cwd } : {}),
-        persistent: true,
-        singleton: true,
-      };
-    }
-  }
-
-  for (const task of profile.tasks) {
-    if (task.inBeforeTurnComplete || task.category === "validate") {
-      if (!(task.name in tasks)) {
-        tasks[task.name] = {
-          command: task.command,
-          ...(task.cwd !== profile.root ? { cwd: task.cwd } : {}),
-          ...(task.filePatterns.length ? { filePatterns: task.filePatterns } : {}),
-        };
-      }
-      if (task.inBeforeTurnComplete && !hooks.includes(task.name)) {
-        hooks.push(task.name);
-      }
-    }
-  }
-
-  if (Object.keys(tasks).length === 0) {
-    tasks.typecheck = { command: "pnpm exec tsc --noEmit" };
-    hooks.push("typecheck");
-  }
-
-  return `${JSON.stringify(
-    {
-      tasks,
-      hooks: {
-        beforeTurnComplete: hooks,
-      },
-      validation: {
-        maxRetries: profile.validation.maxRetries,
-        timeoutSecs: profile.validation.timeoutSecs,
-        autoFix: profile.validation.autoFix,
-      },
-    },
-    null,
-    2,
-  )}\n`;
+  const validation = {
+    maxRetries: profile.validation.maxRetries,
+    timeoutSecs: profile.validation.timeoutSecs,
+    autoFix: profile.validation.autoFix,
+  };
+  return JSON.stringify({ validation }, null, 2) + "\n";
 }

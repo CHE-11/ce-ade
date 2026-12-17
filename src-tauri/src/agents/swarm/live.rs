@@ -115,7 +115,7 @@ fn run_team(app: &AppHandle, root: &Path, repairs: Value) -> Result<Value, Strin
         {
             eprintln!("worker {}: {}", w["id"], w["result"]);
         }
-        if v["phase"] == "Review drafts" {
+        if v["phase"] == "Checking drafts" {
             let decision = approval(&v, if repair == 0 { 2 } else { repair });
             let action = match decision {
                 Ok(selected) => Action {

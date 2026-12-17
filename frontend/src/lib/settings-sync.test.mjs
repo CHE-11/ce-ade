@@ -7,18 +7,19 @@ import { equalSettings } from "./settings-sync.ts";
 import assert from "node:assert/strict";
 import { withPreferences, refreshQueue } from "./settings-sync.ts";
 
-const base = { defaultAgent: "a", models: { a: "one" }, thinking: {}, modelThinking: {},
+const base = { defaultAgent: "a", models: { a: "one" }, thinking: {}, modelThinking: {}, modelFast: {},
   hiddenModels: {}, enabledAgents: null, agentOrder: [], permissionMode: "ask" };
 
-test("only the seven shared fields refresh, preserving draft edits and explicit clears", () => {
+test("only the shared fields refresh, preserving draft edits and explicit clears", () => {
   const remote = { defaultAgent: "b", models: { b: "two" }, thinking: { b: "high" },
-    modelThinking: { b: { two: "high" } }, hiddenModels: { b: ["old"] },
+    modelThinking: { b: { two: "high" } }, modelFast: { b: { two: true } }, hiddenModels: { b: ["old"] },
     enabledAgents: ["b"], agentOrder: ["b", "a"], permissionMode: "other" };
   const synced = withPreferences(base, remote);
   assert.deepEqual(synced, { ...remote, permissionMode: "ask" });
   assert.equal(withPreferences(synced, remote), synced);
-  const draft = { ...base, models: { a: "mine" }, modelThinking: { b: { three: "low" } } };
+  const draft = { ...base, models: { a: "mine" }, modelFast: { b: { three: false } }, modelThinking: { b: { three: "low" } } };
   const merged = withPreferences(draft, remote, base);
+  assert.deepEqual(merged.modelFast.b, { two: true, three: false });
   assert.deepEqual(merged.models, { a: "mine", b: "two" });
   assert.deepEqual(merged.modelThinking.b, { two: "high", three: "low" });
   assert.deepEqual(withPreferences(synced, base), base);

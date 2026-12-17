@@ -49,7 +49,7 @@ function nameError(value: string) {
   return null;
 }
 
-export function SkillsPanel({ project, instance }: { project: string | null; instance?: string }) {
+export function SkillsPanel({ project, instance, onReveal }: { project: string | null; instance?: string; onReveal: (path: string, expand?: boolean) => void }) {
   const sid = useCallback((id: string) => (instance ? `${instance}-${id}` : id), [instance]);
   const ready = useSkills((state) => state.ready);
   const roots = useSkills((state) => state.roots);
@@ -429,6 +429,7 @@ export function SkillsPanel({ project, instance }: { project: string | null; ins
     }));
     const root = rootOf(scope);
     const folderMissing = !root || (scope === "project" && list.length === 0);
+    const openId = scope === "always" ? "skills-open-as-project" : scope === "library" ? "skills-library-open-as-project" : "skills-project-open-in-explorer";
     const revealTitle = !root ? "Skills are still loading." : folderMissing ? "The folder is created with the first skill." : root;
     const creating = draft?.mode === "skill" && draft.scope === scope;
     return (
@@ -468,19 +469,20 @@ export function SkillsPanel({ project, instance }: { project: string | null; ins
               </span>
             )}
           </button>
-          {scope === "always" ? (
-            <button
-              id={sid("skills-open-as-project")}
-              type="button"
-              title="Open the shared skills folder as one project"
-              aria-label="Open as Project"
-              disabled={!roots || openingProject}
-              onClick={() => void openSkillsProject()}
-              className={cn(actionClass, "disabled:opacity-40")}
-            >
-              <FolderOpen id={sid("skills-open-as-project-icon")} size={13} />
-            </button>
-          ) : null}
+          <button
+            id={sid(openId)}
+            type="button"
+            title={scope === "project" ? (folderMissing ? revealTitle : "Open project skills folder in Explorer") : "Open the shared skills folder as one project"}
+            aria-label={scope === "project" ? "Open project skills folder in Explorer" : "Open as Project"}
+            disabled={scope === "project" ? folderMissing : !roots || openingProject}
+            onClick={() => {
+              if (scope === "project") onReveal(PROJECT_SKILLS_DIR, true);
+              else void openSkillsProject();
+            }}
+            className={cn(actionClass, "disabled:opacity-40")}
+          >
+            <FolderOpen id={sid(`${openId}-icon`)} size={13} />
+          </button>
           <button
             id={sid(`skills-${scope}-reveal`)}
             type="button"

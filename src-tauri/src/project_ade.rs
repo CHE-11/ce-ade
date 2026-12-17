@@ -96,6 +96,7 @@ pub struct ProjectFiles {
     /// Problems with single tasks or keys. The rest of the file still loads.
     pub tasks_warnings: Vec<String>,
     pub tasks_file: bool,
+    pub task_config_file: Option<String>,
     pub mcp: Vec<ProjectMcp>,
     pub mcp_error: Option<String>,
     pub mcp_file: bool,
@@ -144,7 +145,10 @@ pub fn merge_servers(global: Vec<McpServer>, project: Vec<McpServer>) -> Vec<Mcp
 
 pub fn load(project: &str) -> Result<ProjectFiles, String> {
     let root = require_dir(project)?;
-    let (tasks, tasks_warnings, tasks_error, tasks_file) = match tasks_path(&root) {
+    let path = tasks_path(&root);
+    let task_config_file = path.as_ref().and_then(|p| p.file_name())
+        .map(|name| format!(".ce-ade/{}", name.to_string_lossy()));
+    let (tasks, tasks_warnings, tasks_error, tasks_file) = match path {
         Some(path) => match read_limited(&path, ".ce-ade/tasks.yml") {
             Ok(text) => match parse_tasks(&text, &root) {
                 Ok(parsed) => (parsed.tasks, parsed.warnings, None, true),
@@ -171,6 +175,7 @@ pub fn load(project: &str) -> Result<ProjectFiles, String> {
         tasks_error,
         tasks_warnings,
         tasks_file,
+        task_config_file,
         mcp,
         mcp_error,
         mcp_file,
@@ -604,22 +609,59 @@ pub fn unwrap_task_guidance(text: &str) -> &str {
     }
 }
 
+fn task_recommendation(task: &crate::workspace_discovery::DiscoveredTask) -> String {
+    let (purpose, condition) = match task.category.as_str() {
+        "validate" | "check" => ("Check", "after relevant edits"),
+        "test" => ("Test", "when the changed behavior is covered by this suite"),
+        "dev" | "runtime" | "server" => ("Runtime server", "when live verification is needed; reuse an active run and wait for readiness"),
+        "install" => ("Install dependencies", "when dependencies are missing"),
+        "audit" => ("Dependency audit", "when dependencies change"),
+        "release" => ("Release", "only with explicit release intent"),
+        "build" => ("Build", "only for a requested build or a build required by project rules; release packaging or publishing requires explicit release intent"),
+        "maintenance" | "cleanup" => ("Maintenance", "only for the requested maintenance operation; cleanup requires explicit cleanup intent"),
+        _ => ("Project task", "only when its purpose matches the request"),
+    };
+    let files = if task.file_patterns.is_empty() {
+        "scope unspecified".into()
+    } else {
+        task.file_patterns.join(", ")
+    };
+    let detail = task.detail.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut line = format!("- {} [{}]", task.name, purpose);
+    if !detail.is_empty() {
+        line.push_str(" — ");
+        line.push_str(&detail);
+    }
+    line.push_str(&format!(". Files: {files}. Run {condition}."));
+    if task.in_before_turn_complete && matches!(purpose, "Check" | "Test") {
+        line.push_str(" Selected for before-turn-complete validation when applicable.");
+    }
+    line.push('\n');
+    line
+}
+
 fn agent_task_guidance(project: &str) -> String {
-    let mut text = String::new();
+    let profile = crate::workspace_discovery::discover(project).ok();
+    let mut seen = std::collections::HashSet::new();
+    let mut text = String::from("Choose relevant checks and tests based on the changed files and request. Follow user instructions and project rules for every recommendation, including tool and read-only restrictions. Release packaging or publishing requires explicit release intent. Cleanup requires explicit cleanup intent. Use the supplied inventory; refresh it only if missing, stale, or required by project rules. Use Tasks MCP for registered tasks. A discovered script or editor task may not be registered.\n");
     let mut has_native_dev_app = false;
     if let Ok(files) = load(project) {
         if !files.tasks.is_empty() {
             text.push_str(
-                "This project keeps named tasks in .ce-ade/tasks.yml. Use the tasks MCP tools to run them: list_tasks, run_task, stop_task, close_task, task_status, and task_log. Do not start the same command in a shell. A tool response may arrive before its task finishes. While a task is running or starting, keep waiting with task_status (name, runId when available, waitSeconds: 20), and keep the user informed. Read task_log after exit. Do not report completion from empty output or a null exit code. Background tasks can remain running once ready. Stop monitoring after cancellation, closure, replacement or when the user leaves it in the background. Register use of an existing service with run_task (attach) or a named task_status wait. Usage ends with the turn. Before cleanup inspect task_status and task_log for evidence of failure, a stall or an unneeded task. Preserve required services and leave shared runs alone, explaining the conflict. Check canStop, canClose and canRestart. For any eligible project run regardless of starter, pass exact name and runId to stop_task to keep output or close_task to stop and dismiss its tab, including exited tabs. Verify status before reporting cleanup or starting a replacement.\n",
+                "This project defines named ce-ade tasks. Use the tasks MCP tools to run them: list_tasks, run_task, stop_task, close_task, task_status, and task_log. Do not start the same command in a shell. A tool response may arrive before its task finishes. While a task is running or starting, keep waiting with task_status (name, runId when available, waitSeconds: 20), and keep the user informed. Read task_log after exit. Do not report completion from empty output or a null exit code. Background tasks can remain running once ready. Stop monitoring after cancellation, closure, replacement or when the user leaves it in the background. Register use of an existing service with run_task (attach) or a named task_status wait. Usage ends with the turn. Before cleanup inspect task_status and task_log for evidence of failure, a stall or an unneeded task. Preserve required services and leave shared runs alone, explaining the conflict. Check canStop, canClose and canRestart. For any eligible project run regardless of starter, pass exact name and runId to stop_task to keep output or close_task to stop and dismiss its tab, including exited tabs. Verify status before reporting cleanup or starting a replacement.\n",
             );
             text.push_str("You can rerun tasks independently. Inspect task_status without a name for project task terminals. After exit or closure, run_task by name starts fresh. For an active task, attach by name, pass restartRunId to replace that run, or set parallel: true for a separate terminal when concurrent execution is safe and project rules allow it. Follow the returned name and runId for each copy.\n");
-            text.push_str("Tasks:\n");
             for task in &files.tasks {
-                text.push_str("- ");
-                text.push_str(&task.name);
-                if !task.command.is_empty() {
-                    text.push_str(": ");
-                    text.push_str(task.command.lines().next().unwrap_or(&task.command));
+                if let Some(item) = profile.as_ref().and_then(|p| p.tasks.iter().find(|t| t.source == "ce-ade" && t.name == task.name)) {
+                    if !seen.insert((item.command.clone(), project_key(&item.cwd))) { continue; }
+                    text.push_str(task_recommendation(item).trim_end());
+                } else {
+                    text.push_str("- ");
+                    text.push_str(&task.name);
+                    if !task.command.is_empty() {
+                        text.push_str(": ");
+                        text.push_str(task.command.lines().next().unwrap_or(&task.command));
+                    }
                 }
                 if task.is_background {
                     text.push_str(" (background)");
@@ -628,10 +670,7 @@ fn agent_task_guidance(project: &str) -> String {
                     text.push_str(" starts MCP ");
                     text.push_str(&task.mcp_server);
                 }
-                if !task.detail.is_empty() {
-                    text.push_str(" — ");
-                    text.push_str(&task.detail);
-                }
+
                 text.push('\n');
             }
             let servers = mcp_servers(project).unwrap_or_default();
@@ -694,7 +733,7 @@ fn agent_task_guidance(project: &str) -> String {
         }
     }
 
-    if let Ok(profile) = crate::workspace_discovery::discover(project) {
+    if let Some(profile) = profile {
         let mut meta = Vec::new();
         if let Some(pm) = &profile.package_manager {
             meta.push(format!("packageManager={pm}"));
@@ -702,7 +741,7 @@ fn agent_task_guidance(project: &str) -> String {
         if !profile.frameworks.is_empty() {
             meta.push(format!("stack={}", profile.frameworks.join(", ")));
         }
-        if !meta.is_empty() || !profile.hooks.before_turn_complete.is_empty() {
+        if !meta.is_empty() || !profile.tasks.is_empty() {
             if !text.is_empty() {
                 text.push('\n');
             }
@@ -712,18 +751,11 @@ fn agent_task_guidance(project: &str) -> String {
                 text.push_str(&meta.join(" · "));
             }
             text.push('\n');
-            if !profile.hooks.before_turn_complete.is_empty() {
-                let checks: Vec<String> = profile
-                    .tasks
-                    .iter()
-                    .filter(|t| t.in_before_turn_complete)
-                    .map(|t| format!("{} (`{}`)", t.name, t.command))
-                    .collect();
-                if !checks.is_empty() {
-                    text.push_str("Validation checks: ");
-                    text.push_str(&checks.join(", "));
-                    text.push('\n');
-                }
+            for task in &profile.tasks {
+                if task.source == "ce-ade" || !seen.insert((task.command.clone(), project_key(&task.cwd))) { continue; }
+                if profile.task_config_file.is_some() && !matches!(task.category.as_str(), "test" | "validate") { continue; }
+                text.push_str("Supplementary (not registered) ");
+                text.push_str(&task_recommendation(task));
             }
         }
     }
@@ -1318,6 +1350,43 @@ mod tests {
         assert!(!guided.contains("use the MCP tools on the next message"), "{guided}");
         assert_eq!(super::unwrap_task_guidance(&guided), "verify ui");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn context_recommends_classified_tasks_once_and_preserves_execution_conditions() {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("ce-ade-recommendations-{nanos}"));
+        std::fs::create_dir_all(root.join(".ce-ade")).unwrap();
+        std::fs::write(root.join(".ce-ade/tasks.yml"), r#"
+TS Check:
+  command: pnpm ts:check
+  detail: Check frontend types
+Rust Tests:
+  command: cargo test
+Run Dev:
+  command: pnpm tauri dev
+  isBackground: true
+  mcpServer: ce-ade
+Publish: pnpm publish:exe
+Cargo Clean: cargo clean
+Cargo Audit: cargo audit
+Lint: pnpm lint
+Alias: pnpm lint
+Build Installer:
+  command: pnpm build:exe
+"#).unwrap();
+        let guided = super::wrap_task_guidance(root.to_str().unwrap(), "review only");
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(guided.matches("- TS Check").count(), 1);
+        let check = guided.lines().find(|line| line.starts_with("- TS Check")).unwrap();
+        for expected in ["[Check]", "Check frontend types", "*.tsx", "after relevant edits"] {
+            assert!(check.contains(expected), "{check}");
+        }
+        assert!(!guided.contains("- Alias"));
+        for expected in ["Lint [Check]", "Cargo Audit [Dependency audit]", "Publish [Release]", "Cargo Clean [Maintenance]", "(background) starts MCP ce-ade", "Rust Tests [Test]", "Run Dev [Runtime server]", "Build Installer [Build]", "explicit release intent", "explicit cleanup intent", "waitSeconds: 20"] {
+            assert!(guided.contains(expected), "{guided}");
+        }
+        assert_eq!(super::unwrap_task_guidance(&guided), "review only");
     }
 
     #[test]

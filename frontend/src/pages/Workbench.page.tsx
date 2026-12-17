@@ -216,7 +216,7 @@ export function WorkbenchPage() {
   const [quick, setQuick] = useState<QuickOpenState>({ open: false, initial: "", nonce: 0, picker: null });
   const [pendingDelete, setPendingDelete] = useState<DeleteFileTarget | null>(null);
   const [deletingFile, setDeletingFile] = useState(false);
-  const [explorerReveal, setExplorerReveal] = useState<{ path: string; nonce: number } | null>(null);
+  const [explorerReveal, setExplorerReveal] = useState<{ path: string; nonce: number; expand?: boolean } | null>(null);
   const [searchSeed, setSearchSeed] = useState<{ text: string; nonce: number } | null>(null);
   const [agentFocus, setAgentFocus] = useState(0);
   const [leftWidth, setLeftWidth] = useState(leftPane.width);
@@ -593,9 +593,9 @@ export function WorkbenchPage() {
 
   const openQuick = (initial: string, picker: QuickOpenPicker = null) =>
     setQuick((current) => ({ open: true, initial, nonce: current.nonce + 1, picker }));
-  const revealInExplorer = useCallback((path: string) => {
+  const revealInExplorer = useCallback((path: string, expand = false) => {
     useLayout.getState().showTool("explorer");
-    setExplorerReveal((current) => ({ path, nonce: (current?.nonce ?? 0) + 1 }));
+    setExplorerReveal((current) => ({ path, expand, nonce: (current?.nonce ?? 0) + 1 }));
   }, []);
   const searchInFiles = (text?: string) => {
     useLayout.getState().showTool("search");
@@ -1020,6 +1020,7 @@ export function WorkbenchPage() {
                 allProjects={multiProject}
                 workspace={workspace}
                 ui={ui}
+                onReveal={revealInExplorer}
                 explorerReveal={explorerReveal}
                 searchSeed={searchSeed}
                 onOpenTerminal={openTerminal}
@@ -1184,6 +1185,7 @@ export function WorkbenchPage() {
                 allProjects={multiProject}
                 workspace={workspace}
                 ui={ui}
+                onReveal={revealInExplorer}
                 explorerReveal={explorerReveal}
                 searchSeed={searchSeed}
                 onOpenTerminal={openTerminal}

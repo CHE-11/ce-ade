@@ -70,6 +70,7 @@ export function agentDraftFrom(settings: AgentSettingsData): AgentSettingsDraft 
     models: { ...settings.models },
     thinking: { ...(settings.thinking ?? {}) },
     hiddenModels: Object.fromEntries(Object.entries(settings.hiddenModels ?? {}).map(([agent, ids]) => [agent, [...ids]])),
+    modelFast: structuredClone(settings.modelFast ?? {}),
     modelThinking: Object.fromEntries(Object.entries(settings.modelThinking ?? {}).map(([agent, levels]) => [agent, { ...levels }])),
     enabledAgents: settings.enabledAgents ? [...settings.enabledAgents] : null,
     agentOrder: [...(settings.agentOrder ?? [])],
@@ -136,7 +137,7 @@ export function agentSettingsFromDraft(draft: AgentSettingsDraft, builtins: read
   const agentOrder = normalizeAgentOrder(draft.agentOrder);
   const allowed = enabledAgents === null ? known : new Set(enabledAgents.filter((name) => known.has(name)));
   const defaultAgent = allowed.has(draft.defaultAgent) ? draft.defaultAgent : [...allowed][0] ?? (known.has(draft.defaultAgent) ? draft.defaultAgent : builtins[0] ?? "codex");
-  return { settings: { defaultAgent, permissionMode: normalizePermissionMode(draft.permissionMode), policyJson, alwaysAsk: normalizeAlwaysAsk(draft.alwaysAsk), timeoutSecs, models, thinking, hiddenModels, modelThinking, enabledAgents, agentOrder, customAgents, mcpServers, alerts: normalizeAgentAlerts(draft.alerts), computerUse: draft.computerUse !== false, permissionAllow: Array.isArray(draft.permissionAllow) ? draft.permissionAllow.filter((rule) => rule && typeof rule.key === "string" && rule.key.trim()) : [] } };
+  return { settings: { defaultAgent, permissionMode: normalizePermissionMode(draft.permissionMode), policyJson, alwaysAsk: normalizeAlwaysAsk(draft.alwaysAsk), timeoutSecs, models, thinking, hiddenModels, modelThinking, modelFast: draft.modelFast, enabledAgents, agentOrder, customAgents, mcpServers, alerts: normalizeAgentAlerts(draft.alerts), computerUse: draft.computerUse !== false, permissionAllow: Array.isArray(draft.permissionAllow) ? draft.permissionAllow.filter((rule) => rule && typeof rule.key === "string" && rule.key.trim()) : [] } };
 }
 
 type AgentSettingsProps = {

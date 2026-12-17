@@ -86,7 +86,7 @@ export function SwarmDraftReview({ id, project, run, review }: {
               {reviewer.result || (review ? "Review unavailable. Inspect this draft manually." : "Awaiting findings…")}
             </p>
           </div>}
-          {draft.edits.map((edit,j)=><div id={key+"-edit-"+j} key={j} className="border-t border-zinc-800 font-mono text-[11px]">
+          {draft.edits.map((edit,j)=><div id={key+"-edit-"+j} key={j} className="border-t border-zinc-800 font-mono text-xs">
             {edit.before && <pre id={key+"-before-"+j} className="whitespace-pre-wrap break-all bg-red-500/10 p-1.5 text-red-200">{edit.before}</pre>}
             {edit.after && <pre id={key+"-after-"+j} className="whitespace-pre-wrap break-all bg-emerald-500/10 p-1.5 text-emerald-200">{edit.after}</pre>}
           </div>)}

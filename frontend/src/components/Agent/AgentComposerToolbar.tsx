@@ -1,6 +1,9 @@
+import { FastToggle } from "../FastToggle";
+import { useAgentCatalog } from "../../lib/stores/agent-catalog";
+import { agentFast, supportsFast } from "../../lib/fast-mode";
 import { SwarmControls } from "./SwarmControls";
-import { ArrowUp, Bot, Brain, Bug, Check, CheckSquare, FileText, Library, List, ListOrdered, ListPlus, ListTree, MessageCircle, Paperclip, Shield, Square, Users } from "lucide-react";
-import { memo, useCallback, useState, type ReactNode, type RefObject } from "react";
+import { ArrowUp, Bot, Brain, Bug, Check, CheckSquare, Coins, FileText, Library, List, ListOrdered, ListPlus, ListTree, MessageCircle, Paperclip, Shield, Square, Users } from "lucide-react";
+import { memo, useEffect, useCallback, useState, type ReactNode, type RefObject } from "react";
 import type { AgentPermissionMode, ThinkingMode } from "../../../../types/git";
 import { defaultThinking, THINKING_LEVELS } from "../../lib/agent-models";
 import { AGENT_PERMISSIONS } from "../../lib/agent-security";
@@ -8,7 +11,7 @@ import { WORK_MODES, type WorkModeId } from "../../lib/agent-work-modes";
 import { cn } from "../../lib/cn";
 import { useAgents, type SessionState } from "../../lib/stores/agents";
 import { useLayout } from "../../lib/stores/layout";
-import { useSettings } from "../../lib/stores/settings";
+import { saveAgentPermission, useSettings } from "../../lib/stores/settings";
 import { useSentSkillCount } from "../../lib/stores/skills";
 import { ContextMenu, ContextMenuItem } from "../ContextMenu";
 import { ModelCombobox } from "../Settings/ModelCombobox";
@@ -19,6 +22,7 @@ const WORK_MODE_COLORS: Record<WorkModeId, string> = {
   plan: "text-yellow-400",
   ask: "text-green-400",
   agent: "text-purple-400",
+  cheap: "text-emerald-400",
   debug: "text-orange-400",
   swarm: "text-red-400",
 };
@@ -31,7 +35,7 @@ export function AgentComposerToolbar({
   sid: (id: string) => string;
   project: string | null;
   multiProject: boolean;
-  session: Pick<SessionState, "name" | "recordId" | "model" | "thinking"> | null;
+  session: Pick<SessionState, "name" | "recordId" | "model" | "thinking" | "fast"> | null;
   target?: { agent: string; session: string };
   inputRef: RefObject<ComposerInputHandle | null>;
   agent: string;
@@ -57,6 +61,14 @@ export function AgentComposerToolbar({
     agent, project, session, model, hiddenModels: agentSettings.hiddenModels?.[agent], running, visible: visible && !agent.startsWith("freehand-wsl-"),
   });
   const freeHand = agent.startsWith("freehand-wsl-");
+  const canFast = useAgentCatalog(state => supportsFast(state.advertised, agent, model));
+  useEffect(() => {
+    if (!visible || agent !== "codex") return;
+    const store = useAgentCatalog.getState();
+    if (!store.probing.includes(agent) && !store.advertised?.some(row => row.agent === agent && row.session === "ce-ade-models")) {
+      store.probeProvider(agent, false);
+    }
+  }, [agent, visible]);
   const savedThinking = defaultThinking(agentSettings, agent, model);
   const savedThinkingLevel = savedThinking ? THINKING_LEVELS.find((level) => level.id === savedThinking) : undefined;
   const thinkingOverride = session?.thinking ?? null;
@@ -66,7 +78,9 @@ export function AgentComposerToolbar({
   const work = WORK_MODES.find((item) => item.id === workMode) ?? WORK_MODES[1];
 
   const setPermission = (mode: AgentPermissionMode) => {
-    void useSettings.getState().saveAgents({ ...useSettings.getState().agents, permissionMode: mode });
+    void saveAgentPermission(mode).catch((error) => {
+      useAgents.getState().showNotice(`Could not change permissions. ${String(error)}`);
+    });
     setMenu(null);
   };
 
@@ -84,7 +98,7 @@ export function AgentComposerToolbar({
   return (
     <>
       <SwarmControls id={sid("agent-swarm-options")} scope={JSON.stringify([project,agent,session?.name])} agent={agent} active={workMode==="swarm"} multiProject={multiProject} models={accessible?.filter(m=>!agentSettings.hiddenModels?.[agent]?.includes(m.id))??null} />
-      <div id={sid("agent-toolbar")} className="flex items-center gap-0.5 px-1.5 pb-1.5">
+      <div id={sid("agent-toolbar")} className="flex flex-wrap items-center gap-0.5 px-1.5 pb-1.5">
         <button
           id={sid("agent-work-mode")}
           type="button"
@@ -100,6 +114,10 @@ export function AgentComposerToolbar({
             {work.label}
           </span>
         </button>
+        {workMode === "cheap" && !freeHand && (
+          <span id={sid("agent-cheap-limit")} className="text-[10px] text-zinc-400"
+            title={`Maximum for this run · ${model || "Provider default"} · ${thinking?.label ?? "Default thinking"}`}>Max</span>
+        )}
         {!freeHand && <>
         <MemoModelCombobox
           id={sid("agent-model")}
@@ -133,10 +151,14 @@ export function AgentComposerToolbar({
             {thinking?.label ?? "Default"}
           </span>
         </button>
+        {canFast && !modelUnavailable && (
+          <FastToggle id={sid("agent-fast")} active={agentFast(agentSettings, agent, model, session?.fast)}
+            onChange={fast => useAgents.getState().setFast(fast, target)} />
+        )}
         <button
           id={sid("agent-permission")}
           type="button"
-          title={`${permission.label}. ${permission.hint}`}
+          title={`${permission.label}. ${permission.hint} Changes apply on the next turn.`}
           aria-label={permission.label}
           onClick={(event) => {
             const rect = event.currentTarget.getBoundingClientRect();
@@ -291,6 +313,7 @@ function WorkModeIcon({ id, mode, className }: { id: string; mode: WorkModeId; c
   if (mode === "ask") return <MessageCircle {...props} />;
   if (mode === "debug") return <Bug {...props} />;
   if (mode === "swarm") return <Users {...props} />;
+  if (mode === "cheap") return <Coins {...props} />;
   return <Bot {...props} />;
 }
 

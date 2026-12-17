@@ -14,10 +14,53 @@ async function load(file, imports = {}) {
   const exports = {};
   vm.runInNewContext(outputText, {
     exports, require: name => imports[name], URL, crypto: webcrypto, console,
-    window: { setTimeout: () => 1, clearTimeout() {} },
+    window: { setTimeout: () => 1, clearTimeout() {}, addEventListener() {} },
   });
   return exports;
 }
+
+test("live and background tab closes survive immediate workspace reloads", async () => {
+  const paths = { projectKey: path => path, sameProject: (a, b) => a === b };
+  let disk = {};
+  async function reload() {
+    const workspace = await load("./workspace-state", {
+      "./paths": { ...paths, projectOwners: new Map() },
+      "./git-client": {
+        workspaceState: async () => structuredClone(disk),
+        saveWorkspaceState: async snapshot => { disk = structuredClone(snapshot); },
+      },
+    });
+    await workspace.loadWorkspaceState();
+    const editor = await load("./stores/editor", {
+      zustand: { create: createStore },
+      "../paths": paths,
+      "../monaco/view-state": { dropViewState() {} },
+      "../runtime/resource-subscriptions": { resourceSubscriptions: () => () => {} },
+      "../workspace-state": workspace,
+    });
+    return { ...editor, state: editor.useEditor.getState, flush: workspace.flushWorkspaceState };
+  }
+  const first = await reload();
+  first.state().setProject("a");
+  const id = first.state().openFile("same.ts");
+  first.state().openFile("keep.ts");
+  first.state().setProject("b");
+  first.state().openFile("same.ts");
+  await first.flush();
+  first.state().closeTabs([id]);
+  await Promise.resolve();
+  const second = await reload();
+  assert.equal(second.listedTabs("b").length, 0);
+  assert.equal(second.listedTabs("a").length, 2);
+  second.state().setProject("b");
+  second.state().dropSavedTabs("a", [id]);
+  await Promise.resolve();
+  const third = await reload();
+  third.state().setProject("a");
+  assert.deepEqual(Array.from(third.listedTabs("a"), tab => tab.path), ["keep.ts"]);
+  third.state().openFile("same.ts");
+  assert.equal(third.listedTabs("a").length, 2);
+});
 
 test("background browser requests stay in the agent project while another editor has focus", async () => {
   const address = await load("./browser-address");
@@ -30,6 +73,7 @@ test("background browser requests stay in the agent project while another editor
     "../runtime/resource-subscriptions": { resourceSubscriptions: () => () => {} },
     "../workspace-state": {
       beforeWorkspaceFlush() {},
+      async flushWorkspaceState() {},
       readState: (key, fallback) => saved.get(key) ?? fallback,
       writeState: (key, value) => saved.set(key, value),
     },

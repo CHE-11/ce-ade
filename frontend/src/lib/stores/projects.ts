@@ -33,7 +33,7 @@ type ProjectsStore = {
   setGroupPath: (id: string, path: string) => void;
   close: () => void;
   closeAll: () => Promise<void>;
-  remove: (id: string) => Promise<void>;
+  remove: (id: string | string[]) => Promise<void>;
   togglePin: (id: string) => Promise<void>;
   rename: (id: string, name: string) => Promise<void>;
   /** Creates an empty group and returns it. The name defaults to "New group". */
@@ -42,7 +42,7 @@ type ProjectsStore = {
   /** Removes the group. Projects in it stay in the list. */
   removeGroup: (id: string) => Promise<void>;
   /** Puts a project in a group. `null` returns it to the top of the list. */
-  moveToGroup: (projectId: string, groupId: string | null) => Promise<void>;
+  moveToGroup: (projectId: string | string[], groupId: string | null) => Promise<void>;
   /** Places `id` immediately before `beforeId`. A missing `beforeId` moves it to the end. */
   moveGroup: (id: string, beforeId: string | null) => Promise<void>;
 };
@@ -326,9 +326,10 @@ export const useProjects = create<ProjectsStore>((set, get) => ({
     writeState(ACTIVE_KEY, null);
   },
   remove: async (id) => {
-    const projects = get().projects.filter((project) => project.id !== id);
+    const removed = new Set(Array.isArray(id) ? id : [id]);
+    const projects = get().projects.filter((project) => !removed.has(project.id));
     const groups = cleanProjectGroups(get().groups, projects);
-    const activeId = get().activeId === id || (get().activeId === ALL_PROJECTS_ID && projects.length < 2) ? null : get().activeId;
+    const activeId = removed.has(get().activeId ?? "") || (get().activeId === ALL_PROJECTS_ID && projects.length < 2) ? null : get().activeId;
     set({ projects, groups, activeId });
     writeState(ACTIVE_KEY, activeId);
     await persistProjects();
@@ -373,12 +374,17 @@ export const useProjects = create<ProjectsStore>((set, get) => ({
     await persistGroups();
   },
   moveToGroup: async (projectId, groupId) => {
-    if (!get().projects.some((project) => project.id === projectId)) return;
-    if (groupId && !get().groups.some((group) => group.id === groupId)) return;
-    if (groupIdOf(get().groups, projectId) === groupId) return;
-    const groups = get().groups.map((group) => {
-      const projectIds = group.projectIds.filter((id) => id !== projectId);
-      if (group.id === groupId) projectIds.push(projectId);
+    const { groups: current, projects } = get();
+    if (groupId && !current.some(group => group.id === groupId)) return;
+    const requested = new Set(Array.isArray(projectId) ? projectId : [projectId]);
+    const moving = new Set(projects.filter(project => requested.has(project.id)).map(project => project.id));
+    for (const id of moving) {
+      if (groupIdOf(current, id) === groupId) moving.delete(id);
+    }
+    if (!moving.size) return;
+    const groups = current.map(group => {
+      const projectIds = group.projectIds.filter(id => !moving.has(id));
+      if (group.id === groupId) projectIds.push(...moving);
       return { ...group, projectIds };
     });
     set({ groups });

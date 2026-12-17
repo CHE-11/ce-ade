@@ -59,6 +59,7 @@ pub struct QuestionAnswer {
 
 struct PendingWaiter {
     turn_id: Option<String>,
+    request: Option<Value>,
     sender: Sender<Result<Value, String>>,
 }
 
@@ -113,7 +114,7 @@ pub fn shutdown() {
 }
 
 /// The stdio MCP server acpx starts so an agent can ask the user clarifying questions.
-pub fn agent_server(project: &str) -> Result<McpServer, String> {
+pub fn agent_server(project: &str, session_key: &str) -> Result<McpServer, String> {
     Ok(McpServer {
         id: SERVER_NAME.to_string(),
         name: SERVER_NAME.to_string(),
@@ -121,10 +122,11 @@ pub fn agent_server(project: &str) -> Result<McpServer, String> {
         transport: "stdio".to_string(),
         command: executable()?,
         args: vec![MCP_FLAG.to_string()],
-        env: vec![McpPair {
-            name: "CE_ADE_PROJECT".to_string(),
-            value: project.to_string(),
-        }],
+        env: vec![
+            McpPair { name: "CE_ADE_PROJECT".into(), value: project.into() },
+            McpPair { name: "CE_ADE_QUESTION_SESSION".into(), value: session_key.into() },
+            McpPair { name: "CE_ADE_QUESTION_HOST".into(), value: std::process::id().to_string() },
+        ],
         ..McpServer::default()
     })
 }
@@ -166,7 +168,19 @@ pub fn agent_question_respond(
     cancelled: bool,
     note: Option<String>,
 ) -> Result<(), String> {
-    registry().respond(&request_id, answers, cancelled, note)
+    registry().respond(&request_id, answers, cancelled, note)?;
+    emit_cleared(&[request_id]);
+    Ok(())
+}
+
+// Only live waiters can be replayed after a webview reload. Their content must
+// never be persisted as part of a Cheap progress snapshot.
+pub(crate) fn pending_for_turn(turn_id: &str) -> Vec<Value> {
+    registry().waiters.lock().unwrap_or_else(|e| e.into_inner())
+        .values()
+        .filter(|w| w.turn_id.as_deref() == Some(turn_id))
+        .filter_map(|w| w.request.clone())
+        .collect()
 }
 
 impl WaiterRegistry {
@@ -174,7 +188,7 @@ impl WaiterRegistry {
         self.waiters
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(request_id, PendingWaiter { turn_id, sender });
+            .insert(request_id, PendingWaiter { turn_id, request: None, sender });
     }
 
     fn remove(&self, request_id: &str) -> Option<PendingWaiter> {
@@ -450,28 +464,36 @@ impl QuestionBridge {
             .to_string();
         let (title, questions) = normalize_questions(&payload)?;
 
-        let routed = crate::agents::resolve_question_turn(&project);
-        let turn_id = routed.as_ref().map(|(turn_id, _, _)| turn_id.clone());
-        let agent = routed.as_ref().map(|(_, agent, _)| agent.clone());
-        let session = routed.as_ref().map(|(_, _, session)| session.clone());
+        let key = payload.get("sessionKey").and_then(Value::as_str).unwrap_or_default();
+        let owner = crate::agents::resolve_question_turn(&project, key)
+            .ok_or("No unique active chat for this question. Reconnect the agent session and try again.")?;
 
         let request_id = format!("question-{}", random_id());
         let (tx, rx) = mpsc::channel();
-        registry().insert(request_id.clone(), turn_id.clone(), tx);
-
-        if let Err(error) = self.app.emit(
-            "agent-question-request",
-            json!({
-                "requestId": request_id,
-                "turnId": turn_id,
-                "project": project,
-                "agent": agent,
-                "session": session,
-                "title": title,
-                "questions": questions,
-            }),
-        ) {
+        registry().insert(request_id.clone(), Some(owner.turn_id.clone()), tx);
+        // Cancellation between lookup and insertion could otherwise strand this waiter.
+        if crate::agents::resolve_question_turn(&project, key).as_ref() != Some(&owner) {
             registry().remove(&request_id);
+            return Err("The requesting turn is no longer active.".into());
+        }
+
+        let request = json!({
+            "requestId": request_id,
+            "turnId": owner.turn_id,
+            "project": owner.project,
+            "agent": owner.agent,
+            "session": owner.session,
+            "title": title,
+            "questions": questions,
+        });
+        {
+            let mut waiters = registry().waiters.lock().unwrap_or_else(|e| e.into_inner());
+            let waiter = waiters.get_mut(&request_id).ok_or("The requesting turn ended.")?;
+            waiter.request = Some(request.clone());
+        }
+        if let Err(error) = self.app.emit("agent-question-request", &request) {
+            registry().remove(&request_id);
+            emit_cleared(&[request_id]);
             return Err(error.to_string());
         }
 
@@ -859,14 +881,22 @@ mod tests {
 
         let (tx3, rx3) = mpsc::channel();
         reg.insert("q-req-3".into(), Some("turn-2".into()), tx3);
+        let (tx4, rx4) = mpsc::channel();
+        reg.insert("other".into(), Some("turn-3".into()), tx4);
         let cancelled = reg.cancel_for_turn("turn-2");
         assert_eq!(cancelled, vec!["q-req-3".to_string()]);
         assert!(rx3.recv().unwrap().is_err());
+        reg.respond("other", vec![], true, None).unwrap();
+        assert_eq!(rx4.recv().unwrap().unwrap()["status"], "skipped");
+        assert!(reg.respond("other", vec![], true, None).is_err());
     }
 
     #[test]
     fn server_config_includes_project_and_flag() {
-        let server = agent_server("C:/repo").unwrap();
+        let server = agent_server("C:/repo", "session-key").unwrap();
+        assert_eq!(server.env[1].name, "CE_ADE_QUESTION_SESSION");
+        assert_eq!(server.env[1].value, "session-key");
+        assert_eq!(server.env[2].value, std::process::id().to_string());
         assert_eq!(server.name, SERVER_NAME);
         assert_eq!(server.args, vec![MCP_FLAG]);
         assert_eq!(server.env[0].name, "CE_ADE_PROJECT");

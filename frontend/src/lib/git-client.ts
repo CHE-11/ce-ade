@@ -20,6 +20,14 @@ export function waitForSwarm(project: string, agent: string, session: string, tu
   return invoke<SwarmResult | null>("swarm_wait", { project, agent, session, turnId });
 }
 
+export function cheapPrompt(request: SwarmRequest, brief: string) {
+  return invoke<SwarmResult>("cheap_prompt", { request, brief });
+}
+
+export function activeCheap(project: string, agent: string, session: string) {
+  return invoke<import("../../../types/git").ActiveCheap | null>("cheap_active", { project, agent, session });
+}
+
 export function swarmPrompt(request: SwarmRequest, options: SwarmOptions) {
   return invoke<SwarmResult>("swarm_prompt", { request, options });
 }

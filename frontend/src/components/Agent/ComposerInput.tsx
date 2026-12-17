@@ -347,6 +347,7 @@ function createChip(id: string, index: number, token: string, onRemove: (chip: H
   body.className = "contents";
   chip.append(body);
   chip.addEventListener("mousedown", (event) => {
+    if (event.button !== 0) return;
     event.preventDefault();
     event.stopPropagation();
     onRemove(chip);
@@ -600,6 +601,7 @@ export const ComposerInput = forwardRef<ComposerInputHandle, Props>(function Com
       <div
         id={id}
         ref={rootRef}
+        data-composer-input=""
         role="textbox"
         aria-multiline="true"
         aria-placeholder={placeholder}

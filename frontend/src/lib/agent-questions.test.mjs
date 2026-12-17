@@ -15,7 +15,7 @@ test("isAskQuestionTool matches built-in question tool variants", () => {
   assert.equal(isAskQuestionTool({ title: "read_file", rawInput: { path: "a.ts" } }), false);
 });
 
-test("questionForSession routes by turnId, owner tuple, and fallback active running session", () => {
+test("questionForSession requires a verified owner even while another chat is selected", () => {
   const req1 = {
     requestId: "q-1",
     turnId: "turn-1",
@@ -75,7 +75,7 @@ test("questionForSession routes by turnId, owner tuple, and fallback active runn
       active: { agent: "codex", name: "main" },
       items: [{ kind: "tool", title: "ask_question", status: "in_progress" }],
     }),
-    req2,
+    null,
   );
 
   assert.equal(
@@ -88,6 +88,23 @@ test("questionForSession routes by turnId, owner tuple, and fallback active runn
     }),
     null,
   );
+});
+
+test("concurrent questions stay with their own project, session and live turn in any order", () => {
+  const a = { project: "/repo/app", agent: "codex", session: "main", turnId: "a", requestId: "1" };
+  const b = { ...a, session: "side", turnId: "b", requestId: "2" };
+  const view = { project: a.project, agent: a.agent, sessionName: a.session, turnId: "a",
+    active: { agent: "codex", name: "side" } };
+  for (const pending of [{ a, b }, { b, a }]) {
+    assert.equal(questionForSession(pending, view), a);
+    assert.equal(questionForSession(pending, { ...view, sessionName: "side", turnId: "b" }), b);
+    for (const conflict of [{ project: "/other" }, { agent: "claude" }, { sessionName: "side" }, { turnId: "next" }]) {
+      assert.equal(questionForSession(pending, { ...view, ...conflict }), null);
+    }
+  }
+  assert.equal(questionForSession({ b }, view), null);
+  assert.equal(questionForSession({ a: { ...a, turnId: null, session: null } },
+    { ...view, active: { agent: "codex", name: "main" } }), null);
 });
 
 test("questionSummaryFrom parses waiting, answered, and skipped payloads", () => {

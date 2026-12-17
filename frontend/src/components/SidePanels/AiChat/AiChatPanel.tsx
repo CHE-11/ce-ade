@@ -1,5 +1,5 @@
 import { onSecond } from "../../../lib/runtime/shared-clock";
-import { Check, Copy, History, Loader2, MessageSquarePlus, PanelLeftClose, PanelLeftOpen, Square } from "lucide-react";
+import { Check, Copy, History, Loader2, MessageSquarePlus, Square } from "lucide-react";
 import { useEffect, useState } from "react";
 import { cn } from "@/lib/cn";
 import { useAiChat } from "@/lib/stores/ai-chat";
@@ -73,7 +73,7 @@ export function AiChatPanel({ project, visible, instance, onOpenSettings }: Prop
   const configured = status?.keys.find((item) => item.provider === "vercel")?.configured === true;
   const historyPane = useResizableWidth({
     storageKey: "ce-ade.ai-chat-history-width",
-    defaultWidth: 176,
+    defaultWidth: 276,
     minWidth: 140,
     maxWidth: 420,
     maxFraction: 0.4,
@@ -94,60 +94,6 @@ export function AiChatPanel({ project, visible, instance, onOpenSettings }: Prop
 
   return (
     <section id={sid("ai-chat-panel")} className="flex min-h-0 min-w-0 flex-1 flex-col" data-text-find="">
-      <div id={sid("ai-chat-header")} className="flex h-8 shrink-0 items-center gap-1 px-3">
-        <span id={sid("ai-chat-title")} className="min-w-0 truncate text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">AI Chat</span>
-        {conversation?.title ? (
-          <span id={sid("ai-chat-conversation-title")} className="min-w-0 flex-1 truncate text-[11px] text-zinc-500" title={conversation.title}>
-            {conversation.title}
-          </span>
-        ) : (
-          <span id={sid("ai-chat-conversation-title-empty")} className="min-w-0 flex-1" />
-        )}
-        {busy ? (
-          <span id={sid("ai-chat-status")} className="flex items-center gap-1 text-[11px] text-sky-300" role="status">
-            <Loader2 id={sid("ai-chat-status-icon")} size={12} className="animate-spin" />
-            <span id={sid("ai-chat-status-label")}>{statusLabel}{elapsed > 0 ? ` · ${elapsed}s` : ""}</span>
-          </span>
-        ) : null}
-        {busy ? (
-          <button
-            id={sid("ai-chat-header-stop")}
-            type="button"
-            title="Stop"
-            aria-label="Stop generating"
-            onClick={() => void stop()}
-            className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-          >
-            <Square id={sid("ai-chat-header-stop-icon")} size={12} fill="currentColor" />
-          </button>
-        ) : null}
-        <button
-          id={sid("ai-chat-copy")}
-          type="button"
-          title={copied ? "Copied" : "Copy conversation"}
-          aria-label="Copy conversation"
-          disabled={!conversation?.messages.length && !(busy && hasLiveText)}
-          onClick={copyConversation}
-          className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-40"
-        >
-          {copied ? <Check id={sid("ai-chat-copy-done")} size={14} /> : <Copy id={sid("ai-chat-copy-icon")} size={14} />}
-        </button>
-        <button
-          id={sid("ai-chat-history-toggle")}
-          type="button"
-          title={historyOpen ? "Collapse history" : "Expand history"}
-          aria-label={historyOpen ? "Collapse history" : "Expand history"}
-          aria-expanded={historyOpen}
-          aria-controls={sid("ai-chat-history")}
-          onClick={() => setHistoryOpen(!historyOpen)}
-          className={cn("rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100", historyOpen && "bg-zinc-800 text-zinc-100")}
-        >
-          {historyOpen ? <PanelLeftClose id={sid("ai-chat-history-toggle-icon")} size={14} /> : <PanelLeftOpen id={sid("ai-chat-history-toggle-icon")} size={14} />}
-        </button>
-        <button id={sid("ai-chat-new")} type="button" title="New chat" onClick={newConversation} className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100">
-          <MessageSquarePlus id={sid("ai-chat-new-icon")} size={14} />
-        </button>
-      </div>
       {statusLoading ? (
         <div id={sid("ai-chat-status-loading")} className="flex flex-1 items-center justify-center gap-2 text-xs text-zinc-400" role="status">
           <Loader2 id={sid("ai-chat-status-loading-icon")} size={14} className="animate-spin" />
@@ -163,36 +109,68 @@ export function AiChatPanel({ project, visible, instance, onOpenSettings }: Prop
           </button>
         </div>
       ) : (
-        <div id={sid("ai-chat-body")} className="flex min-h-0 flex-1">
+        <div id={sid("ai-chat-body")} className="@container relative flex min-h-0 flex-1">
           {historyOpen ? (
             <AiChatHistory sid={sid} width={historyPane.width} resizable={historyPane} onCollapse={() => setHistoryOpen(false)} />
-          ) : (
-            <div id={sid("ai-chat-history-rail")} className="flex w-9 shrink-0 flex-col items-center border-r border-zinc-800 py-1.5">
+          ) : null}
+          <div id={sid("ai-chat-main")} className="relative isolate flex min-h-0 min-w-0 flex-1 flex-col">
+            <div id={sid("ai-chat-header")} className="flex shrink-0 items-center gap-1 py-2.5 px-3">
               <button
-                id={sid("ai-chat-history-expand")}
+                id={sid("ai-chat-history-toggle")}
                 type="button"
-                title="Expand history"
-                aria-label="Expand history"
-                aria-expanded={false}
+                title={historyOpen ? "Collapse history" : "Expand history"}
+                aria-label={historyOpen ? "Collapse history" : "Expand history"}
+                aria-expanded={historyOpen}
                 aria-controls={sid("ai-chat-history")}
-                onClick={() => setHistoryOpen(true)}
-                className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                onClick={() => setHistoryOpen(!historyOpen)}
+                className={cn("rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100", historyOpen && "bg-zinc-800 text-zinc-100")}
               >
-                <PanelLeftOpen id={sid("ai-chat-history-expand-icon")} size={14} />
+                {historyOpen ? (
+                  <History id={sid("ai-chat-history-symbol")} x="8" y="5" size={14} strokeWidth={2.6} />
+                ) : (
+                  <History id={sid("ai-chat-history-symbol")} x="8" y="5" size={14} strokeWidth={2.6} />
+                )}
               </button>
+              {conversation?.title ? (
+                <span id={sid("ai-chat-conversation-title")} className="min-w-0 flex-1 truncate text-[11px] text-zinc-500" title={conversation.title}>
+                  {conversation.title}
+                </span>
+              ) : (
+                <span id={sid("ai-chat-conversation-title-empty")} className="min-w-0 flex-1" />
+              )}
+              {busy ? (
+                <span id={sid("ai-chat-status")} className="flex items-center gap-1 text-[11px] text-sky-300" role="status">
+                  <Loader2 id={sid("ai-chat-status-icon")} size={12} className="animate-spin" />
+                  <span id={sid("ai-chat-status-label")}>{statusLabel}{elapsed > 0 ? ` · ${elapsed}s` : ""}</span>
+                </span>
+              ) : null}
+              {busy ? (
+                <button
+                  id={sid("ai-chat-header-stop")}
+                  type="button"
+                  title="Stop"
+                  aria-label="Stop generating"
+                  onClick={() => void stop()}
+                  className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                >
+                  <Square id={sid("ai-chat-header-stop-icon")} size={12} fill="currentColor" />
+                </button>
+              ) : null}
               <button
-                id={sid("ai-chat-history-rail-history")}
+                id={sid("ai-chat-copy")}
                 type="button"
-                title="Expand history"
-                aria-label="Show chat history"
-                onClick={() => setHistoryOpen(true)}
-                className="mt-1 rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-100"
+                title={copied ? "Copied" : "Copy conversation"}
+                aria-label="Copy conversation"
+                disabled={!conversation?.messages.length && !(busy && hasLiveText)}
+                onClick={copyConversation}
+                className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-40"
               >
-                <History id={sid("ai-chat-history-rail-history-icon")} size={14} />
+                {copied ? <Check id={sid("ai-chat-copy-done")} size={14} /> : <Copy id={sid("ai-chat-copy-icon")} size={14} />}
+              </button>
+              <button id={sid("ai-chat-new")} type="button" title="New chat" onClick={newConversation} className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100">
+                <MessageSquarePlus id={sid("ai-chat-new-icon")} size={14} />
               </button>
             </div>
-          )}
-          <div id={sid("ai-chat-main")} className="flex min-h-0 min-w-0 flex-1 flex-col">
             <AiChatTranscript sid={sid} project={project?.startsWith("standalone:") ? null : project} visible={visible} />
             {offlineBlocked ? (
               <p id={sid("ai-chat-offline")} role="status" className="mx-2 mb-1.5 rounded border border-amber-900/80 bg-amber-950/50 px-2.5 py-1.5 text-xs text-amber-200">
@@ -200,6 +178,15 @@ export function AiChatPanel({ project, visible, instance, onOpenSettings }: Prop
               </p>
             ) : null}
             <AiChatComposer sid={sid} project={project?.startsWith("standalone:") ? null : project} disabled={!configured || offlineBlocked} visible={visible} />
+            {historyOpen ? (
+              <button
+                id={sid("ai-chat-history-backdrop")}
+                type="button"
+                aria-label="Close history"
+                onClick={() => setHistoryOpen(false)}
+                className="absolute inset-0 z-30 hidden bg-black/50 [@container(max-width:800px)]:block"
+              />
+            ) : null}
           </div>
         </div>
       )}

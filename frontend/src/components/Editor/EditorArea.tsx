@@ -47,13 +47,13 @@ type Shared = {
   ui: GitUi;
   repos: string[];
   gitToken: string;
-  onReveal: (path: string) => void;
+  onReveal: (path: string, expand?: boolean) => void;
   onCheckForUpdates: () => void;
   checkingUpdates: boolean;
   agentFocus: number;
   onOpenDiff: (path: string) => void;
   onOpenAgentSettings: () => void;
-  explorerReveal: { path: string; nonce: number } | null;
+  explorerReveal: { path: string; nonce: number; expand?: boolean } | null;
   searchSeed: { text: string; nonce: number } | null;
   onOpenTerminal: (cwd: string) => void;
   onAddProject: () => void;
@@ -321,6 +321,7 @@ const EditorGroup = memo(function EditorGroup({
               projectName={projectName}
               workspace={workspace}
               ui={ui}
+              onReveal={onReveal}
               explorerReveal={explorerReveal}
               searchSeed={searchSeed}
               active
@@ -384,6 +385,7 @@ const EditorGroup = memo(function EditorGroup({
           <div id={domId("editor-agent-host", agentTab.id)} key={`${project}\0${agentTab.id}`} className="flex min-h-0 min-w-0 flex-1 flex-col">
             <AgentChat
               scope={domId("editor-agent", agentTab.id)}
+              repos={repos}
               project={project || null}
               agent={agentTab.agent}
               sessionName={agentTab.session}

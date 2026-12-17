@@ -332,7 +332,7 @@ pub(crate) fn codex_program() -> Option<PathBuf> {
         .clone()
 }
 
-pub(crate) fn codex_models() -> Result<Vec<(String, String)>, String> {
+pub(crate) fn codex_models() -> Result<Vec<(String, String, bool)>, String> {
     let program = codex_program().ok_or_else(|| "The Codex CLI is not installed.".to_string())?;
     let mut command = cli_command(&program, &["app-server"]);
     command
@@ -412,7 +412,7 @@ fn codex_response(receiver: &Receiver<serde_json::Value>, id: i32, started: Inst
     }
 }
 
-fn parse_codex_models(result: &serde_json::Value) -> Vec<(String, String)> {
+fn parse_codex_models(result: &serde_json::Value) -> Vec<(String, String, bool)> {
     result.get("data").and_then(serde_json::Value::as_array).into_iter().flatten().filter_map(|model| {
         if model.get("hidden").and_then(serde_json::Value::as_bool) == Some(true) {
             return None;
@@ -422,7 +422,10 @@ fn parse_codex_models(result: &serde_json::Value) -> Vec<(String, String)> {
             return None;
         }
         let name = model.get("displayName").and_then(serde_json::Value::as_str).unwrap_or(id).trim();
-        Some((id.to_string(), if name.is_empty() { id } else { name }.to_string()))
+        let fast = model.get("serviceTiers").or_else(|| model.get("additionalSpeedTiers"))
+            .and_then(|v| v.as_array()).is_some_and(|tiers| tiers.iter().any(|tier|
+                matches!(tier.get("id").unwrap_or(tier).as_str(), Some("fast" | "priority"))));
+        Some((id.to_string(), if name.is_empty() { id } else { name }.to_string(), fast))
     }).collect()
 }
 
@@ -1791,7 +1794,7 @@ mod tests {
     fn codex_app_server_models_keep_picker_order_and_visibility() {
         let result = serde_json::json!({
             "data": [
-                {"model": "gpt-6.3-astra", "displayName": "GPT-6.3-Astra", "hidden": false},
+                {"model": "gpt-6.3-astra", "displayName": "GPT-6.3-Astra", "hidden": false, "serviceTiers": [{"id":"priority"}]},
                 {"model": "gpt-6.2-sol", "displayName": "GPT-6.2-Sol", "hidden": false},
                 {"model": "gpt-6.1-terra", "displayName": "GPT-6.1-Terra", "hidden": true}
             ]
@@ -1799,8 +1802,8 @@ mod tests {
         assert_eq!(
             super::parse_codex_models(&result),
             vec![
-                ("gpt-6.3-astra".into(), "GPT-6.3-Astra".into()),
-                ("gpt-6.2-sol".into(), "GPT-6.2-Sol".into()),
+                ("gpt-6.3-astra".into(), "GPT-6.3-Astra".into(), true),
+                ("gpt-6.2-sol".into(), "GPT-6.2-Sol".into(), false),
             ]
         );
     }

@@ -68,6 +68,8 @@ pub struct AiChatStatus {
 pub struct AiChatModel {
     pub id: String,
     pub name: String,
+    pub fast: bool,
+    pub priority: bool,
     /// USD per million input tokens, when the gateway or catalog reports a price.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input_per_million: Option<f64>,
@@ -132,6 +134,8 @@ pub struct AiChatConversation {
 #[serde(rename_all = "camelCase")]
 pub struct AiChatSend {
     #[serde(default)]
+    pub fast: bool,
+    #[serde(default)]
     pub conversation_id: String,
     #[serde(default)]
     pub project: String,
@@ -163,6 +167,7 @@ pub struct AiChatPromptMessage {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiChatPrepared {
+    pub fast: bool,
     pub turn_id: String,
     pub conversation: AiChatConversation,
     pub model: String,
@@ -269,7 +274,9 @@ pub async fn list_models(app: AppHandle, provider: Option<String>) -> Result<Vec
                 continue;
             };
             let id = id.trim();
-            if id.is_empty() || skip_model(id) {
+            if id.is_empty() || skip_model(id)
+                || item.get("type").and_then(Value::as_str).is_some_and(|kind| kind != "language")
+            {
                 continue;
             }
             let name = item
@@ -282,13 +289,14 @@ pub async fn list_models(app: AppHandle, provider: Option<String>) -> Result<Vec
             models.push(AiChatModel {
                 id: id.to_string(),
                 name: if name.is_empty() { id.to_string() } else { name },
+                fast: gateway_has_fast(item),
+                priority: gateway_has_priority(item),
                 input_per_million: price.map(|value| value.0),
                 output_per_million: price.map(|value| value.1),
             });
         }
     }
     models.sort_by(|left, right| left.id.cmp(&right.id));
-    models.truncate(400);
     if models.iter().any(|model| model.input_per_million.is_none()) {
         crate::agent_models::warm_chat_prices().await;
         for model in &mut models {
@@ -304,6 +312,17 @@ pub async fn list_models(app: AppHandle, provider: Option<String>) -> Result<Vec
         }
     }
     Ok(models)
+}
+
+// Some base models (including Kimi) expose Fast pricing without a fast tag.
+fn gateway_has_fast(item: &Value) -> bool {
+    item.pointer("/pricing/fast").is_some_and(Value::is_object)
+        || item.get("tags").and_then(Value::as_array)
+            .is_some_and(|tags| tags.iter().any(|tag| tag.as_str() == Some("fast")))
+}
+
+fn gateway_has_priority(item: &Value) -> bool {
+    item.pointer("/pricing/service_tiers/priority").is_some_and(Value::is_object)
 }
 
 fn price_number(value: &Value) -> Option<f64> {
@@ -568,6 +587,7 @@ pub async fn send(app: AppHandle, mut request: AiChatSend) -> Result<AiChatPrepa
     );
 
     Ok(AiChatPrepared {
+        fast: request.fast,
         turn_id,
         messages: prompt_messages(&conversation, &context),
         conversation,
@@ -1501,6 +1521,18 @@ mod tests {
         assert_eq!(index.len(), 1);
         assert_eq!(index[0].id, conversation.id);
         let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn gateway_fast_metadata_covers_tags_and_pricing() {
+        let gemini = serde_json::json!({"pricing":{"service_tiers":{"priority":{"input":"0.00000135"}}}});
+        assert!(gateway_has_priority(&gemini));
+        assert!(!gateway_has_fast(&gemini));
+        assert!(!gateway_has_priority(&serde_json::json!({"pricing":{"fast":{"input":"0.001"}}})));
+        assert!(gateway_has_fast(&serde_json::json!({"tags":["reasoning","fast"]})));
+        assert!(gateway_has_fast(&serde_json::json!({"pricing":{"fast":{"input":"0.001"}}})));
+        assert!(!gateway_has_fast(&serde_json::json!({"tags":["reasoning"],"pricing":{"fast":null}})));
+        assert!(!gateway_has_fast(&serde_json::json!({"id":"unrelated/fast"})));
     }
 
     #[test]

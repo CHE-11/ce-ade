@@ -1,4 +1,5 @@
 import { SwarmRunCard } from "./SwarmRunCard";
+import { CheapRunCard } from "./CheapRunCard";
 import { buildLayout, layoutBlock, rowOffset, visibleRange, type TranscriptLayout } from "../../lib/transcript-layout";
 import { profiling, sample } from "../../lib/performance/profiler";
 import { ArrowDown, Brain, ChevronDown, ChevronRight, CircleCheck, CircleDashed, Clock, Film, Loader2, MessageCircle, RotateCcw, ShieldAlert, TriangleAlert } from "lucide-react";
@@ -294,6 +295,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
                 <Button id={id + "-build"} size="xs" variant="primary" title={action.title} disabled={action.disabled || blocked || busy || !plan?.markdown.trim()} onClick={() => run(true)}>Build</Button>
               </div>
               <SwarmRunCard project={project} id={id + "-swarm"} turn={item.swarmId ?? item.turnId} />
+              {item.cheapId && <CheapRunCard project={project} id={id + "-cheap"} turn={item.cheapId} />}
             </div>
           );
         }
@@ -308,7 +310,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
             {item.media.length > 0 ? (
               <div id={`${id}-media`} className="flex flex-wrap justify-end gap-1">
                 {item.media.map((file, mediaIndex) => (
-                  <span id={`${id}-media-${mediaIndex}`} key={`${file.path}:${mediaIndex}`} className="flex items-center gap-1 rounded bg-zinc-800 px-1.5 py-0.5 text-[10.5px] text-zinc-300" title={file.path}>
+                  <span id={`${id}-media-${mediaIndex}`} key={`${file.path}:${mediaIndex}`} data-attachment-media={mediaIndex} className="flex items-center gap-1 rounded bg-zinc-800 px-1.5 py-0.5 text-[10.5px] text-zinc-300" title={file.path}>
                     {file.kind === "video" ? <Film id={`${id}-media-icon-${mediaIndex}`} size={11} className="shrink-0 text-sky-300" /> : null}
                     <span id={`${id}-media-name-${mediaIndex}`} className="max-w-40 truncate font-mono">
                       {file.name}
@@ -325,6 +327,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
                       <span
                         id={`${id}-context-${context.id}`}
                         key={context.id}
+                        data-attachment-id={context.id}
                         className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10.5px] text-sky-300"
                         title={`${context.page.selector}\n${context.page.url}`}
                       >
@@ -337,6 +340,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
                       <span
                         id={`${id}-context-${context.id}`}
                         key={context.id}
+                        data-attachment-id={context.id}
                         className="inline-flex items-center gap-1 rounded bg-zinc-800 px-1.5 py-0.5 text-[10.5px] text-sky-300"
                         title={`${context.chat.agent} · ${context.chat.session}`}
                       >
@@ -349,13 +353,14 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
                   const path = context.folder ? `${context.path.replace(/\/+$/, "")}/` : context.path;
                   const label = `${fileName(context.path)}${context.folder ? "/" : ""}${range}`;
                   return context.folder ? (
-                    <span id={`${id}-context-${context.id}`} key={context.id} title={path} className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10.5px] text-sky-300">
+                    <span id={`${id}-context-${context.id}`} key={context.id} data-attachment-id={context.id} title={path} className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10.5px] text-sky-300">
                       {label}
                     </span>
                   ) : (
                     <button
                       id={`${id}-context-${context.id}`}
                       key={context.id}
+                      data-attachment-id={context.id}
                       type="button"
                       title={path}
                       onClick={() => useEditor.getState().openFile(context.path, { line: context.startLine ?? undefined, column: 1, preview: true })}
@@ -372,6 +377,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
             ) : null}
           </div>
           <SwarmRunCard project={project} id={id+"-swarm"} turn={item.swarmId??item.turnId} />
+          {item.cheapId && <CheapRunCard project={project} id={id + "-cheap"} turn={item.cheapId} />}
           </div>
         );
       }

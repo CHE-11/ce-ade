@@ -507,6 +507,8 @@ fn turn_context(root:&Path, project:&str, agent:&str, text:&str, session_start:b
                 let token=format!("/{id}:{}",skill.folder);
                 let mention=format!("@skill:{id}:{}",skill.folder);
                 let invoke=text.split_whitespace().any(|s|s==token || s==mention);
+                // AI Chat never inherits startup guidance or the ambient plugin catalog.
+                if agent == "aichat" && !invoke { continue; }
                 let startup=lifecycle::include_guidance(&p.config,project,id,&skill.folder,session_start);
                 if invoke || startup {
                     let Ok(body)=skills::body_at(root.clone(), &skill.folder) else {continue};

@@ -1,0 +1,177 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { agentFast, gatewayFast, gatewayTier, supportsFast } from "./fast-mode.ts";
+
+test("Fast requires exact account and model support", () => {
+  const rows = [{ agent: "codex", session: "ce-ade-models", cwd: "", models: [
+    { id: "a", fast: true }, { id: "b", fast: false },
+  ] }];
+  assert.equal(supportsFast(rows, "codex", "a"), true);
+  assert.equal(supportsFast(rows, "codex", "b"), false);
+  assert.equal(supportsFast(rows, "custom", "a"), false);
+  assert.equal(supportsFast(null, "codex", "a"), false);
+});
+
+test("explicit regular overrides a Fast default until model reset", () => {
+  const settings = { modelFast: { codex: { a: true } } };
+  assert.equal(agentFast(settings, "codex", "a", false), false);
+  assert.equal(agentFast(settings, "codex", "a", null), true);
+  assert.equal(agentFast(settings, "codex", "b", null), false);
+  assert.equal(agentFast({}, "codex", "a"), false);
+});
+
+test("Vercel Fast uses speed on documented and newly advertised base models", () => {
+  const catalog = [{ id: "new/base", fast: true }, { id: "custom/gpt-5.4", fast: false }];
+  for (const id of ["anthropic/claude-opus-5", "moonshotai/kimi-k2.7-code", "zai/glm-5.2", "new/base"]) {
+    assert.deepEqual(gatewayTier(gatewayFast(id, catalog)), { providerOptions: { gateway: { speed: "fast" } } });
+  }
+  assert.deepEqual(gatewayTier(gatewayFast("openai/gpt-5.4", [])), { providerOptions: { gateway: { serviceTier: "priority" } } });
+  assert.equal(gatewayFast("openai/gpt-5.4", [{ id: "openai/gpt-5.4", fast: true }]), "fast");
+  assert.equal(gatewayFast("new/priority", [{ id: "new/priority", priority: true }]), "priority");
+  assert.equal(gatewayFast("new/both", [{ id: "new/both", priority: true, fast: true }]), "fast");
+  assert.equal(gatewayFast("openai/gpt-5.4", [{ id: "openai/gpt-5.4", fast: false, priority: false }]), undefined);
+  assert.equal(gatewayFast("custom/gpt-5.4", catalog), undefined);
+  assert.deepEqual(gatewayTier(undefined), {});
+});
+
+test("AI Chat uses the native Gateway catalog including models beyond the old cap", async () => {
+  const models = Array.from({ length: 401 }, (_, i) => ({ id: "test/" + i, name: String(i) }));
+  models.push({ id: "zai/glm-5.2", name: "GLM", fast: true });
+  const api = await isolatedModule("./ai-chat-gateway.ts", {
+    "./chat-client": { aiChatModels: async provider => {
+      assert.equal(provider, "vercel");
+      return models;
+    } },
+  });
+  assert.equal((await api.listGatewayModels()).at(-1).fast, true);
+});
+
+test("Gateway retry keeps the base model and Fast, then reads served speed after streaming", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const { default: ts } = await import("typescript");
+  const source = await readFile(new URL("./ai-chat-gateway.ts", import.meta.url), "utf8");
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  });
+  const calls = [];
+  const modules = {
+    "./completion-log": {},
+    "./fast-mode": { gatewayTier },
+    "./chat-client": { aiChatGatewayKey: async () => "fake" },
+    ai: {
+      createGateway: () => model => model,
+      streamText: options => {
+        calls.push(options);
+        if (options.reasoning) throw new Error("unsupported reasoning effort");
+        return {
+          fullStream: [{ type: "text-delta", text: "ok" }],
+          providerMetadata: Promise.resolve({ gateway: { routing: calls.length === 2 ? { speed: "fast" } : {} } }),
+        };
+      },
+    },
+  };
+  const api = {};
+  new Function("require", "exports", outputText)(id => modules[id], api);
+  const prepared = { model: "anthropic/claude-opus-5", fast: true, thinking: "high", messages: [{ role: "user", text: "test" }] };
+  const tiers = [];
+  const handlers = { onText() {}, onServiceTier: tier => tiers.push(tier) };
+  const signal = new AbortController().signal;
+  assert.equal(await api.streamGatewayReply(prepared, signal, handlers, "fast"), "ok");
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].reasoning, undefined);
+  for (const options of calls) {
+    assert.equal(options.model, prepared.model);
+    assert.deepEqual(options.providerOptions.gateway, { speed: "fast" });
+  }
+  await api.streamGatewayReply({ ...prepared, thinking: "" }, signal, handlers, "fast");
+  assert.deepEqual(tiers, ["fast", "default"]);
+  await api.streamGatewayReply({ ...prepared, thinking: "", fast: false }, signal, handlers, "fast");
+  assert.equal(calls.at(-1).providerOptions, undefined);
+});
+
+async function isolatedModule(path, modules) {
+  const { readFile } = await import("node:fs/promises");
+  const { default: ts } = await import("typescript");
+  const source = await readFile(new URL(path, import.meta.url), "utf8");
+  const { outputText } = ts.transpileModule(source.replaceAll("import.meta.env.DEV", "false"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+  });
+  const api = {};
+  new Function("require", "exports", "window", outputText)(id => modules[id] ?? {}, api, new EventTarget());
+  return api;
+}
+
+test("discarding a Fast draft leaves the saved default intact and saving preserves false", async () => {
+  const identity = value => value;
+  const api = await isolatedModule("../components/Settings/AgentSettings.tsx", {
+    react: { memo: identity },
+    "../../lib/agent-alerts": { normalizeAgentAlerts: identity },
+    "../../lib/agent-security": { normalizePermissionMode: identity, normalizeAlwaysAsk: identity },
+  });
+  const old = { defaultAgent: "codex", models: {}, customAgents: [], policyJson: "", timeoutSecs: 300 };
+  assert.deepEqual(api.agentDraftFrom(old).modelFast, {});
+  const saved = { ...old, modelFast: { codex: { a: true, b: true } } };
+  const draft = api.agentDraftFrom(saved);
+  draft.modelFast.codex.a = false;
+  assert.equal(api.agentDraftFrom(saved).modelFast.codex.a, true);
+  const result = api.agentSettingsFromDraft(draft, ["codex"], []);
+  assert.deepEqual(result.settings.modelFast.codex, { a: false, b: true });
+});
+
+test("AI Chat releases late subscriptions and ignores a previous project's catalog", async () => {
+  const pending = [];
+  const listen = () => new Promise(resolve => pending.push(resolve));
+  const catalog = Promise.withResolvers();
+  const api = await isolatedModule("./stores/ai-chat.ts", {
+    zustand: await import("zustand"),
+    "../chat-client": { aiChatWatch: async () => {}, listenAiChatEvents: listen, listenAiChatChanged: listen,
+      aiChatLoad: async id => ({ id }) },
+    "../ai-chat-gateway": { listGatewayModels: () => catalog.promise },
+    "../use-online": { subscribeOnline: () => () => {}, isOnline: () => true },
+    "../workspace-state": { writeState() {} },
+    "./settings": { useSettings: { getState: () => ({}) } },
+  });
+  const store = api.useAiChat;
+  store.setState({ refresh: async () => {}, project: "first" });
+  const dispose = api.startAiChatPump();
+  dispose();
+  let released = 0;
+  for (const resolve of pending) resolve(() => released++);
+  await Promise.resolve();
+  assert.equal(released, 2);
+  const reload = store.getState().reloadModels();
+  store.getState().setProject("second");
+  catalog.resolve([{ id: "openai/gpt-5.4" }]);
+  await reload;
+  assert.deepEqual(store.getState().models, []);
+  store.setState({ conversation: { id: "a" }, attachments: [{ path: "a.txt" }] });
+  await store.getState().openConversation("b");
+  assert.deepEqual(store.getState().attachments, []);
+});
+
+test("Agent chat overrides survive store recreation without crossing projects or chats", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const { default: ts } = await import("typescript");
+  const source = await readFile(new URL("./stores/agents.ts", import.meta.url), "utf8");
+  // Exercise the store's actual persistence functions without launching agent event pumps.
+  const options = source.slice(source.indexOf("function chatOptionsKey("), source.indexOf("function combinedChanged("));
+  const js = ts.transpileModule(options, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const storage = new Map();
+  const restart = () => new Function("readState", "writeState", "projectKey", "useSettings",
+    js + "\nreturn { saveChatOptions, savedChatOptions }")(
+    key => JSON.parse(storage.get(key) ?? "null"),
+    (key, value) => storage.set(key, JSON.stringify(value)),
+    path => path,
+    { getState: () => ({ agents: { models: {} } }) },
+  );
+  const { saveChatOptions } = restart();
+  const chat = { agent: "codex", model: "a", name: "shared", thinking: null, changed: {} };
+  saveChatOptions("first", { ...chat, fast: false });
+  saveChatOptions("second", { ...chat, fast: true });
+  saveChatOptions("first", { ...chat, name: "other", fast: true });
+  const { savedChatOptions } = restart();
+  assert.equal(savedChatOptions("first", "codex", "shared").fast, false);
+  assert.equal(savedChatOptions("second", "codex", "shared").fast, true);
+  assert.equal(savedChatOptions("first", "codex", "other").fast, true);
+  assert.equal(savedChatOptions("first", "codex", "new").fast, null);
+});

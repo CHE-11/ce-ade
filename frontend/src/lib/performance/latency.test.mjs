@@ -76,6 +76,32 @@ test("chat mentions read only the transcript suffix and preserve exact truncatio
   assert.equal(reads, 16);
 });
 
+test("AI Chat skips standing skills and only reads skills named in the current draft", async () => {
+  const fences = await load("markdown-fences");
+  const plugins = [];
+  const skills = ["review", "team"].map(name => ({ name, id:name, folder:name, description:"", hasSkillFile:true }));
+  const { attachmentsForChatSend } = await load("ai-chat-mentions", {}, {
+    "./markdown-fences": fences,
+    "./agent-mentions": await load("agent-mentions", {}, { "./markdown-fences": fences }),
+    "./agent-slash": await load("agent-slash", {}, {
+      "./markdown-fences": fences, "./agent-work-modes": { WORK_MODES: [{}, { label:"mode" }] },
+    }),
+    "./stores/skills": {
+      skillsCatalog: () => skills,
+      invokedSkillsPrompt: async (_, selected) => selected.map(skill => skill.name).join(","),
+    },
+    "./git-client": { pluginContext: async (_, agent, text) => { plugins.push([agent, text]); return "plugin"; } },
+  });
+  const send = text => attachmentsForChatSend(text, "one", [{path:"skill:attached", selection:"previous"}]);
+  assert.equal((await send("review this /review/file")).length, 0);
+  assert.equal((await send("~~~\n/review @skill:team/tools:check\n~~~")).length, 0);
+  assert.equal((await send("@skill:review /review"))[0].selection, "review");
+  assert.equal((await send("/team"))[0].selection, "team");
+  assert.equal((await send("continue")).length, 0);
+  assert.equal((await send("run @skill:team/tools:check"))[0].selection, "plugin");
+  assert.deepEqual(plugins, [["aichat", "@skill:team/tools:check"]]);
+});
+
 test("sending a chat mention waits for history and ignores a switched project", async () => {
   let finish;
   const state = {
@@ -83,13 +109,14 @@ test("sending a chat mention waits for history and ignores a switched project", 
     prepareSession: () => new Promise(resolve => { finish = resolve; }),
   };
   const { attachmentsForChatSend } = await load("ai-chat-mentions", {}, {
+    "./markdown-fences": await load("markdown-fences"),
     "./git-client": { pluginContext: async () => "" },
     "./agent-mentions": await load("agent-mentions", {}, {
       "./markdown-fences": await load("markdown-fences"),
     }),
     "./stores/agents": { useAgents: { getState: () => state }, sessionKey: () => "chat" },
     "./agent-slash": { slashEffects: () => ({ skills: [] }) },
-    "./stores/skills": { skillsCatalog: () => [], skillsForPrompt: () => [] },
+    "./stores/skills": { skillsCatalog: () => [] },
   });
   const send = () => attachmentsForChatSend("@chat:agent:name", "one", []);
   const first = send();
@@ -1151,4 +1178,86 @@ test("LSP sends the negotiated payload, orders edits before requests, and releas
     assert.equal(timers.size,0);
     assert.equal(disposed,2);
   }
+});
+
+test("YAML discovery blocks automatic post-turn checks even with saved selections", async () => {
+  const policy = await load("agent/validation-policy");
+  const workspace = {
+    discover: async () => ({taskConfigFile: ".ce-ade/tasks.yaml", hooks: {configured: true}}),
+    getPrefs: () => ({autoValidate: true, selectedCheckIds: ["lint"]}),
+    runChecks: () => assert.fail("automatic execution"),
+  };
+  const { runPostTurnValidation } = await load("agent/validation-coordinator", {}, {
+    "./validation-policy": policy,
+    "../stores/workspace": {useWorkspace: {getState: () => workspace}},
+  });
+  let reason;
+  await runPostTurnValidation({project: "A", workMode: "build", editedFiles: ["a.ts"],
+    onReport: (_, message) => { reason = message; }});
+  assert.match(reason, /YAML tasks/);
+});
+
+test("Edit Tasks uses the existing YAML filename and ignores late opens in another project", async () => {
+  let active = "A";
+  const files = new Set([".ce-ade/tasks.yaml"]);
+  const opened = [], writes = [];
+  const { openTaskConfiguration } = await load("open-task-configuration", {}, {
+    "./paths": {projectKey: key => key},
+    "./stores/editor": {useEditor: {getState: () => ({project: active, openFile: path => opened.push(path)})}},
+    "./stores/tasks": {useTasks: {getState: () => ({load() {}})}},
+    "./stores/workspace": {useWorkspace: {getState: () => ({discover() {}})}},
+    "./workbench-client": {
+      statPath: async (_, path) => ({exists: files.has(path)}),
+      writeTextFile: async options => writes.push(options),
+    },
+    "./tree": {messageOf: String},
+  });
+  await openTaskConfiguration("A", assert.fail);
+  files.add(".ce-ade/tasks.yml");
+  await openTaskConfiguration("A", assert.fail);
+  const late = openTaskConfiguration("A", assert.fail);
+  active = "B";
+  await late;
+  assert.deepEqual(opened, [".ce-ade/tasks.yaml", ".ce-ade/tasks.yml"]);
+  assert.equal(writes.length, 0);
+  files.clear();
+  await openTaskConfiguration("B", assert.fail);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].path, ".ce-ade/tasks.yml");
+  assert.match(writes[0].text, /command:/);
+});
+
+test("workspace refresh retains the newest YAML snapshot and isolates project preferences", async () => {
+  const runtime = await load("runtime/task-config");
+  let finish, reads = 0;
+  const { useWorkspace } = await load("stores/workspace", {}, {
+    zustand: {create(init) {
+      let state = init(update => { state = {...state, ...update(state)}; }, () => state);
+      return {getState: () => state};
+    }},
+    "../runtime/task-config": runtime,
+    "../paths": {projectKey: key => key},
+    "../workspace-state": {readState: () => null, writeState() {}},
+    "../workbench-client": {
+      onValidationProgress() {},
+      workspaceDiscover: async project => {
+        if (project === "A" && ++reads === 1) await new Promise(resolve => { finish = resolve; });
+        return {root: project, taskConfigFile: project === "B" ? null : ".ce-ade/tasks.yaml", validation: {}};
+      },
+    },
+  });
+  const {discover, setPrefs} = useWorkspace.getState();
+  const first = discover("A");
+  await Promise.resolve();
+  setPrefs("A", {selectedCheckIds: ["lint"]});
+  const next = discover("A", true);
+  await discover("B");
+  finish();
+  await Promise.all([first, next]);
+  const {profiles, prefs} = useWorkspace.getState();
+  assert.equal(reads, 2);
+  assert.equal(profiles.A.taskConfigFile, ".ce-ade/tasks.yaml");
+  assert.equal(profiles.B.taskConfigFile, null);
+  assert.deepEqual(prefs.A.selectedCheckIds, ["lint"]);
+  assert.equal(prefs.B.selectedCheckIds, null);
 });

@@ -107,21 +107,10 @@ export function MentionPopover({
   onHover: (index: number) => void;
 }) {
   const empty = filter ? EMPTY_FILTER_LABEL[filter.id] : undefined;
-  const popupRef = useRef<HTMLDivElement>(null);
-  const selectedRef = useRef<HTMLLIElement>(null);
-  useLayoutEffect(() => {
-    const popup = popupRef.current;
-    const row = selectedRef.current;
-    if (!popup || !row) return;
-    // The positioned popup is the row's offset parent, including any filter header.
-    const top = row.offsetTop;
-    const bottom = top + row.offsetHeight;
-    if (top < popup.scrollTop) popup.scrollTop = selected === 0 ? 0 : top;
-    else if (bottom > popup.scrollTop + popup.clientHeight) popup.scrollTop = bottom - popup.clientHeight;
-  }, [selected, items, filter, indexing]);
+  const { popupRef, selectedRef } = useSuggestionScroll(selected, items, filter, indexing);
 
   return (
-    <div ref={popupRef} id={id} className="absolute right-0 bottom-full left-0 z-30 mb-1 max-h-64 overflow-auto rounded-md border border-zinc-700 bg-zinc-900 shadow-2xl">
+    <div id={id} ref={popupRef} className="absolute right-0 bottom-full left-0 z-30 mb-1 max-h-64 overflow-auto rounded-md border border-zinc-700 bg-zinc-900 shadow-2xl">
       {filter ? (
         <div id={`${id}-filter`} className="flex items-center gap-1.5 border-b border-zinc-800 px-2 py-1 text-[10px] tracking-wide text-zinc-500 uppercase">
           <span id={`${id}-filter-label`}>{filter.label}</span>
@@ -269,6 +258,22 @@ function MarkedText({ id, text, indices, offset }: { id: string; text: string; i
   );
 }
 
+export function useSuggestionScroll(selected: number, items: readonly unknown[], filter?: MentionFilter | null, indexing?: string | null) {
+  const popupRef = useRef<HTMLDivElement>(null);
+  const selectedRef = useRef<HTMLLIElement>(null);
+  useLayoutEffect(() => {
+    const popup = popupRef.current;
+    const row = selectedRef.current;
+    if (!popup || !row) return;
+    // The positioned popup is the row's offset parent, including any filter header.
+    const top = row.offsetTop;
+    const bottom = top + row.offsetHeight;
+    if (top < popup.scrollTop) popup.scrollTop = selected === 0 ? 0 : top;
+    else if (bottom > popup.scrollTop + popup.clientHeight) popup.scrollTop = bottom - popup.clientHeight;
+  }, [selected, items, filter, indexing]);
+  return { popupRef, selectedRef };
+}
+
 export function SlashPopover({ id, commands, selected, onPick, onHover }: {
   id: string;
   commands: SlashCommand[];
@@ -276,8 +281,9 @@ export function SlashPopover({ id, commands, selected, onPick, onHover }: {
   onPick: (command: SlashCommand) => void;
   onHover: (index: number) => void;
 }) {
+  const { popupRef, selectedRef } = useSuggestionScroll(selected, commands);
   return (
-    <div id={id} className="absolute right-0 bottom-full left-0 z-20 mb-1 max-h-56 overflow-auto rounded-md border border-zinc-700 bg-zinc-900 shadow-2xl">
+    <div id={id} ref={popupRef} className="absolute right-0 bottom-full left-0 z-20 mb-1 max-h-56 overflow-auto rounded-md border border-zinc-700 bg-zinc-900 shadow-2xl">
       <ul id={`${id}-list`} role="listbox" className="py-1">
         {commands.map((command, index) => {
           const key = command.skillId ?? command.id;
@@ -285,6 +291,7 @@ export function SlashPopover({ id, commands, selected, onPick, onHover }: {
           return (
             <li
               id={domId("agent-slash", key)}
+              ref={active ? selectedRef : null}
               key={key}
               role="option"
               aria-selected={active}
@@ -292,7 +299,7 @@ export function SlashPopover({ id, commands, selected, onPick, onHover }: {
                 event.preventDefault();
                 onPick(command);
               }}
-              onMouseEnter={() => onHover(index)}
+              onMouseMove={() => onHover(index)}
               className={cn("flex cursor-pointer items-center gap-2 px-2 py-1 text-xs", active ? "bg-sky-500/20 text-zinc-100" : "text-zinc-300")}
             >
               <SlashGlyph id={domId("agent-slash-icon", key)} command={command} />

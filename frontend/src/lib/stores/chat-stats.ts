@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { totals, useCheap } from "./cheap";
 import type { AgentAttachment, AgentEvent, ChatCost, ChatSource, ChatStats, TurnResult, TurnStats } from "../../../../types/agents";
 import type { AgentContext } from "../agent-context";
 import { capSources, clipPrompt, emptyUsage, mergeSources, overlayUsage, readChatStats, sourcesFromTurn, toolStatsOf, usageFromMessage } from "../chat-stats";
@@ -184,6 +185,11 @@ export const useChatStats = create<ChatStatsStore>((set, get) => {
       const draft = drafts.get(result.turnId);
       if (!draft) return;
       drafts.delete(result.turnId);
+      const cheap = useCheap.getState()[result.turnId];
+      if (cheap) {
+        const { usage, reported } = totals(cheap);
+        if (reported) draft.turn = { ...draft.turn, usage };
+      }
       if (items) {
         const stats = toolStatsOf(items, result.turnId, draft.project);
         draft.tools = stats.sources;

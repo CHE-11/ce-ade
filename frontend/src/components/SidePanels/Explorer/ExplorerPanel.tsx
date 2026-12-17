@@ -80,7 +80,7 @@ type Props = {
   roots?: Project[];
   workspace: Workspace;
   /** Path to expand to and select, with a nonce so the same path can be revealed twice. */
-  reveal: { path: string; nonce: number } | null;
+  reveal: { path: string; nonce: number; expand?: boolean } | null;
   visible?: boolean;
   onOpenTerminal: (cwd: string) => void;
   onOpenFile?: (path: string, options?: { preview?: boolean; group?: string }) => void;
@@ -592,6 +592,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
       if (nextChanged !== changedOnly || nextFlat !== flat) setExplorerView({ changedOnly: nextChanged && !agentOnly, agentOnly: nextChanged && agentOnly, flat: nextFlat });
     }
     const parents = parentFolders(path);
+    if (reveal.expand && path) parents.push(path);
     setExpanded((current) => {
       const next = { ...current };
       for (const parent of parents) {

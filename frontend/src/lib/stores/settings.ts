@@ -62,6 +62,7 @@ export const DEFAULT_AI_CHAT_SETTINGS: AiChatSettings = {
   provider: "vercel",
   models: {},
   hiddenModels: {},
+  fast: false,
   thinking: "",
   cloudflareAccountId: "",
   requestyRegion: "global",
@@ -106,6 +107,7 @@ export function normalizeAiChatSettings(value: Partial<AiChatSettings> | null | 
     provider,
     models: value?.models && typeof value.models === "object" ? { ...value.models } : {},
     hiddenModels: normalizeHiddenModels(value?.hiddenModels),
+    fast: value?.fast === true,
     thinking: value?.thinking && AI_CHAT_THINKING.has(value.thinking) ? value.thinking : "",
     cloudflareAccountId: value?.cloudflareAccountId?.trim() ?? "",
     requestyRegion: value?.requestyRegion === "eu" ? "eu" : "global",
@@ -128,6 +130,7 @@ export const DEFAULT_AGENT_SETTINGS: AgentSettings = {
   models: {},
   thinking: {},
   hiddenModels: {},
+  modelFast: {},
   modelThinking: {},
   enabledAgents: null,
   agentOrder: [],
@@ -160,6 +163,26 @@ type SettingsStore = {
   saveAiChat: (aiChat: AiChatSettings) => Promise<void>;
 };
 
+// Serialize rapid picker changes and let a send wait for the last persisted choice.
+let permissionSave: Promise<void> | undefined;
+
+export function saveAgentPermission(permissionMode: AgentSettings["permissionMode"]) {
+  const save = async () => {
+    const { agents, saveAgents } = useSettings.getState();
+    await saveAgents({ ...agents, permissionMode });
+  };
+  const pending = (permissionSave ?? Promise.resolve()).then(save, save);
+  permissionSave = pending;
+  return pending.finally(() => {
+    if (permissionSave === pending) permissionSave = undefined;
+  });
+}
+
+export async function currentAgentPermissions() {
+  while (permissionSave) await permissionSave;
+  return useSettings.getState().agents;
+}
+
 export const useSettings = create<SettingsStore>((set, get) => ({
   settings: null,
   editor: DEFAULT_EDITOR_SETTINGS,
@@ -188,6 +211,7 @@ export const useSettings = create<SettingsStore>((set, get) => ({
         models: settings.agents.models ?? {},
         thinking: settings.agents.thinking ?? {},
         hiddenModels: settings.agents.hiddenModels ?? {},
+        modelFast: settings.agents.modelFast ?? {},
         modelThinking: settings.agents.modelThinking ?? {},
         enabledAgents: Array.isArray(settings.agents.enabledAgents) ? settings.agents.enabledAgents : null,
         agentOrder: Array.isArray(settings.agents.agentOrder) ? settings.agents.agentOrder : [],

@@ -1,7 +1,8 @@
+import { gatewayTier, type GatewayMode } from "./fast-mode";
 import { completionFailure, focusLog } from "./completion-log";
 import { createGateway, generateText, streamText, type ModelMessage } from "ai";
 import type { AiChatModel, AiChatPrepared } from "../../../types/git";
-import { aiChatGatewayAbort, aiChatGatewayKey, aiChatGatewayStart, listenAiChatGatewayChunks } from "./chat-client";
+import { aiChatGatewayAbort, aiChatGatewayKey, aiChatGatewayStart, aiChatModels, listenAiChatGatewayChunks } from "./chat-client";
 
 function decodeChunk(data: string) {
   const binary = atob(data);
@@ -187,6 +188,9 @@ export async function completeCode(model: string, prompt: string, maxOutputToken
 }
 
 export async function listGatewayModels(): Promise<AiChatModel[]> {
+  // The native /v1/models response includes Fast capabilities absent from SDK /config.
+  const catalog = await aiChatModels("vercel").catch(() => null);
+  if (catalog?.length) return catalog;
   const gateway = await gatewayClient();
   const available = await gateway.getAvailableModels();
   const models: AiChatModel[] = [];
@@ -204,7 +208,7 @@ export async function listGatewayModels(): Promise<AiChatModel[]> {
     });
   }
   models.sort((left, right) => left.id.localeCompare(right.id));
-  return models.slice(0, 400);
+  return models;
 }
 
 export async function testGatewayKey(draft = "") {
@@ -298,6 +302,7 @@ function reasoningRejected(caught: unknown) {
 }
 
 export type AiChatStreamHandlers = {
+  onServiceTier?: (tier: "fast" | "priority" | "default" | "flex" | "unknown") => void;
   onText: (delta: string) => void;
   onReasoning: (delta: string) => void;
 };
@@ -307,6 +312,7 @@ async function streamOnce(
   signal: AbortSignal,
   handlers: AiChatStreamHandlers,
   thinking: ThinkingLevel | undefined,
+  mode: GatewayMode | undefined,
 ) {
   const gateway = await gatewayClient();
   const prompt = toMessages(prepared);
@@ -314,6 +320,7 @@ async function streamOnce(
   if (messages.length === 0) throw new Error("Write a message first.");
   const result = streamText({
     model: gateway(prepared.model),
+    ...gatewayTier(mode),
     messages,
     instructions: prompt.instructions || "You are a helpful assistant.",
     abortSignal: signal,
@@ -346,6 +353,13 @@ async function streamOnce(
     error.name = "AbortError";
     throw error;
   }
+  const metadata = (await result.providerMetadata)?.gateway;
+  const routing = metadata?.routing;
+  const fast = routing && typeof routing === "object" && !Array.isArray(routing) && "speed" in routing && routing.speed === "fast";
+  const tier = metadata?.serviceTier;
+  handlers.onServiceTier?.(fast ? "fast"
+    : tier === "priority" || tier === "default" || tier === "flex" ? tier
+    : metadata && mode === "fast" ? "default" : "unknown");
   return text;
 }
 
@@ -353,10 +367,13 @@ export async function streamGatewayReply(
   prepared: AiChatPrepared,
   signal: AbortSignal,
   handlers: AiChatStreamHandlers,
+  mode: GatewayMode | undefined,
 ) {
+  const requested = prepared.fast ? mode : undefined;
   const thinking = thinkingLevel(prepared.thinking);
   let produced = false;
   const track: AiChatStreamHandlers = {
+    onServiceTier: handlers.onServiceTier,
     onText: (delta) => {
       produced = true;
       handlers.onText(delta);
@@ -367,9 +384,9 @@ export async function streamGatewayReply(
     },
   };
   try {
-    return await streamOnce(prepared, signal, track, thinking);
+    return await streamOnce(prepared, signal, track, thinking, requested);
   } catch (caught) {
     if (signal.aborted || isAbort(caught) || !thinking || produced || !reasoningRejected(caught)) throw caught;
-    return streamOnce(prepared, signal, track, undefined);
+    return streamOnce(prepared, signal, track, undefined, requested);
   }
 }

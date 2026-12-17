@@ -1,6 +1,10 @@
 import { create } from "zustand";
 import type { SwarmReport } from "../swarm-verification";
-import type { DraftChoices } from "../swarm-drafts";
+import { dirtyPaths, useEditor } from "./editor";
+import { useSettings } from "./settings";
+import { allowsSwarmDrafts } from "../agent-security";
+import { joinPath, projectKey } from "../paths";
+import { writableDrafts, type DraftChoices } from "../swarm-drafts";
 import type { AgentEvent, PromptRequest, ChatCost, TurnStats } from "../../../../types/agents";
 import { acceptRevision, childOwner, countTokens, measure, sessionSamples, type Sample, type Measurement } from "../swarm-usage";
 import type { ActiveSwarm, SwarmOptions, SwarmSnapshot } from "../../../../types/git";
@@ -10,6 +14,7 @@ import { readState, writeState } from "../workspace-state";
 
 type Usage = ReturnType<typeof emptyUsage>;
 export type Run = SwarmSnapshot & {
+  project?: string;
   workerStops?: Record<string,boolean>;
   attempts?: string[];
   measurement?: Measurement;
@@ -59,9 +64,21 @@ export function recordVerification(turnId: string, verification?: SwarmReport, v
 function stamp(run:Run,line:string) {
   return Math.round((Date.now()-run.started)/1000)+"s  "+line;
 }
+function checkDrafts(update: SwarmSnapshot, project?: string) {
+  if (update.phase !== "Checking drafts") return;
+  const dirty = new Set(dirtyPaths(useEditor.getState().docs).map(projectKey));
+  const selected = project && allowsSwarmDrafts(useSettings.getState().agents)
+    ? writableDrafts(update.workers, file => dirty.has(projectKey(joinPath(project, file))))
+    : [];
+  // A stale revision is rejected natively. If IPC fails the coordinator times out safely.
+  void swarmControl(update.turnId, {kind:"applyDrafts", revision:update.revision, selected})
+    .catch(reason => console.warn("Swarm draft checks failed", reason));
+}
+
 export function snapshot(update:SwarmSnapshot) {
   const run=useRuns.getState()[update.turnId];
   if (!run || !acceptRevision(run, update)) return;
+  checkDrafts(update, run.project);
   const changes=update.workers.flatMap((w,i)=>run.workers[i]?.id===w.id && run.workers[i]?.state===w.state && run.workers[i]?.task.goal===w.task.goal ? [] : [stamp(run,w.task.role+" · attempt "+w.attempt+" · "+(w.model??"Default")+" · "+(w.effort??"Default thinking")+" · "+w.state+" · "+w.task.goal)]);
   if (run.phase!==update.phase) changes.unshift(stamp(run,update.phase));
   const attempts = new Set(run.attempts ?? []);
@@ -125,14 +142,15 @@ export function observeSwarm({turnId,message}:AgentEvent) {
   if(next!==run) save(next);
   return !!child;
 }
-export function reconnectSwarm(active: ActiveSwarm, provider: string) {
+export function reconnectSwarm(active: ActiveSwarm, provider: string, project: string) {
   const { brief: _brief, lead, ...update } = active;
   const cached = readState<Run | null>("swarm:" + active.turnId, null);
   save({
     activity: {}, usage: {}, costs: {}, replies: {},
-    ...cached, ...update, provider, lead: lead ?? "Provider default", ended: undefined,
+    ...cached, ...update, project, provider, lead: lead ?? "Provider default", ended: undefined,
     timeline: [...(cached?.timeline ?? []), "Reconnected to " + active.phase.toLowerCase()],
   });
+  checkDrafts(active, project);
 }
 
 // Only numeric usage and role names are retained, separately by provider.
@@ -161,7 +179,7 @@ export function settleSwarm(turnId: string, phase: string) {
 
 export async function dispatchSwarm(request:PromptRequest,options:SwarmOptions) {
   const {turnId}=request;
-  save({turnId,revision:0,phase:"Starting",started:Date.now(),provider:request.agent,lead:request.model??"Provider default",preset:options.preset,
+  save({turnId,project:request.project,revision:0,phase:"Starting",started:Date.now(),provider:request.agent,lead:request.model??"Provider default",preset:options.preset,
     note:"", workers:[],timeline:[],activity:{},usage:{},budget:options.budget,workerBudget:options.workerBudget,costs:{},replies:{},validationAttempt:options.validationAttempt});
   let phase="Failed";
   try {

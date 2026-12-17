@@ -1,3 +1,4 @@
+import { gatewayFast } from "../fast-mode";
 import { create } from "zustand";
 import type { AiChatAttachment, AiChatConversation, AiChatEvent, AiChatModel, AiChatPrepared, AiChatStatus, AiChatSummary } from "../../../../types/git";
 import { alertSuppressed, playAgentSound, sendAgentNotification } from "../agent-alerts";
@@ -10,6 +11,7 @@ import {
   aiChatLoad,
   aiChatMarkRead,
   aiChatRename,
+  aiChatSave,
   aiChatSend,
   aiChatStatus,
   aiChatWatch,
@@ -65,11 +67,14 @@ type AiChatStore = {
   newConversation: () => void;
   send: () => Promise<void>;
   sendText: (text: string) => Promise<void>;
+  rewinding: boolean;
+  rewind: (id: string, mode: "edit" | "revert") => Promise<boolean>;
   retryLast: () => Promise<void>;
   stop: () => Promise<void>;
   rename: (id: string, title: string) => Promise<void>;
   remove: (id: string) => Promise<void>;
   chooseModel: (model: string) => void;
+  chooseFast: (fast: boolean, base?: string) => void;
   chooseThinking: (thinking: string) => void;
 };
 
@@ -216,17 +221,23 @@ function clearStreamQueue() {
 export function startAiChatPump() {
   if (started) return () => undefined;
   started = true;
-  let stopEvents: (() => void) | undefined;
-  let stopChanged: (() => void) | undefined;
+  let disposed = false;
+  const stops: (() => void)[] = [];
+  const subscribe = (pending: Promise<() => void>) => {
+    void pending.then(stop => {
+      if (disposed) stop();
+      else stops.push(stop);
+    }).catch(error => {
+      if (!disposed) console.error("AI Chat listener registration failed", error);
+    });
+  };
   void aiChatWatch().catch(() => undefined);
-  void listenAiChatEvents((event) => useAiChat.getState() && applyEvent(event)).then((stop) => {
-    stopEvents = stop;
-  });
-  void listenAiChatChanged(() => {
-    void useAiChat.getState().refresh();
-  }).then((stop) => {
-    stopChanged = stop;
-  });
+  subscribe(listenAiChatEvents(event => {
+    if (!disposed) applyEvent(event);
+  }));
+  subscribe(listenAiChatChanged(() => {
+    if (!disposed) void useAiChat.getState().refresh();
+  }));
   void useAiChat.getState().refresh();
   const refreshHistory = () => { void useAiChat.getState().refresh(); };
   window.addEventListener("focus", refreshHistory);
@@ -236,11 +247,12 @@ export function startAiChatPump() {
     }
   });
   return () => {
+    if (disposed) return;
+    disposed = true;
     started = false;
     window.removeEventListener("focus", refreshHistory);
     stopOnline();
-    stopEvents?.();
-    stopChanged?.();
+    for (const stop of stops) stop();
   };
 }
 
@@ -324,6 +336,7 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
   turnConversationId: null,
   error: null,
   historyOpen: readHistoryOpen(),
+  rewinding: false,
   visible: false,
   visibleIds: {},
   setProject: (project) => {
@@ -376,8 +389,10 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
         set({ modelsLoading: get().models.length === 0 });
         try {
           const models = await listGatewayModels();
+          if (get().project !== project || folder !== useSettings.getState().settings?.settingsFolder) return;
           set({ models, modelsLoading: false });
         } catch {
+          if (get().project !== project || folder !== useSettings.getState().settings?.settingsFolder) return;
           set({ modelsLoading: false });
         }
       } else {
@@ -399,11 +414,15 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
   },
   reloadModels: async () => {
     if (!isOnline()) return;
+    const project = get().project;
+    const folder = useSettings.getState().settings?.settingsFolder;
     set({ modelsLoading: true });
     try {
       const models = await listGatewayModels();
+      if (get().project !== project || folder !== useSettings.getState().settings?.settingsFolder) return;
       set({ models, modelsLoading: false });
     } catch (caught) {
+      if (get().project !== project || folder !== useSettings.getState().settings?.settingsFolder) return;
       set({ modelsLoading: false, error: gatewayErrorText(caught) });
     }
   },
@@ -418,7 +437,7 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
         conversation,
         openingId: null,
         draft: keepDraft ? get().draft : "",
-        ...(keepDraft ? {} : { draftNonce: get().draftNonce + 1 }),
+        ...(keepDraft ? {} : { attachments: [], draftNonce: get().draftNonce + 1 }),
         error: null,
       });
       writeState(stateKey(get().project), id);
@@ -449,13 +468,14 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
   },
   send: async () => {
     const state = get();
-    if (state.turnId || state.phase !== "idle") return;
+    if (state.rewinding || state.turnId || state.phase !== "idle") return;
     const text = state.draft.trim();
     if (!text && state.attachments.length === 0) return;
     const submitted = state.draft;
     set({ sendingDraft: submitted });
     const settings = useSettings.getState().aiChat;
     const model = chosenAiChatModel(state.models, hiddenAiChatModels(settings, "vercel"), settings.models.vercel || "");
+    const mode = settings.fast ? gatewayFast(model, state.models) : undefined;
     const originId = state.conversation?.id ?? "";
     clearStreamQueue();
     set({ error: null, streaming: "", reasoning: "", phase: "preparing", startedAt: Date.now(), turnConversationId: originId });
@@ -481,6 +501,7 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
         project: state.project,
         text,
         model,
+        fast: !!mode,
         thinking: settings.thinking || "",
         attachments,
       });
@@ -510,7 +531,13 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
         return;
       }
       const turnId = prepared.turnId;
+      const requested = prepared.fast && prepared.model === model ? mode : undefined;
       const reply = await streamGatewayReply(prepared, abort.signal, {
+        onServiceTier: (served) => {
+          if (import.meta.env.DEV && get().turnId === turnId) {
+            console.debug("AI Chat Gateway service tier", { turnId, requested: requested ?? "unset", served });
+          }
+        },
         onText: (delta) => {
           const current = get();
           if (current.turnId !== turnId) return;
@@ -521,7 +548,7 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
           if (current.turnId !== turnId) return;
           queueStream("reason", delta);
         },
-      });
+      }, requested);
       await waitForReveal();
       if (get().project !== state.project || activeAbort !== abort) {
         await aiChatComplete({ turnId, conversationId: prepared.conversation.id, kind: "cancelled", text: "" });
@@ -581,13 +608,45 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
     }
   },
   sendText: async (text) => {
-    if (get().turnId || get().phase !== "idle") return;
+    if (get().rewinding || get().turnId || get().phase !== "idle") return;
     set({ draft: text, draftNonce: get().draftNonce + 1 });
     await get().send();
   },
+  rewind: async (id, mode) => {
+    const state = get();
+    const chat = state.conversation;
+    if (!chat || state.openingId || state.rewinding || state.turnId || state.phase !== "idle") return false;
+    const index = chat.messages.findIndex((item) => item.id === id);
+    const message = chat.messages[index];
+    const editing = mode === "edit";
+    if (!message || (editing && message.role !== "user")) return false;
+    const current = () => get().project === state.project && get().conversation?.id === chat.id;
+    set({ rewinding: true });
+    try {
+      const latest = await aiChatLoad(chat.id);
+      if (!current() || get().openingId) return false;
+      if (latest.updatedAt !== chat.updatedAt || latest.messages.at(-1)?.id !== chat.messages.at(-1)?.id) {
+        throw new Error("The conversation changed. Reopen it before trying again.");
+      }
+      const saved = await aiChatSave({ ...latest, messages: latest.messages.slice(0, editing ? index : index + 1) });
+      if (!current()) return false;
+      set({
+        conversation: saved,
+        error: null,
+        ...(editing ? { draft: message.text, attachments: message.attachments, draftNonce: get().draftNonce + 1 } : {}),
+      });
+      void get().refresh();
+      return true;
+    } catch (caught) {
+      if (current()) set({ error: caught instanceof Error ? caught.message : String(caught) });
+      return false;
+    } finally {
+      set({ rewinding: false });
+    }
+  },
   retryLast: async () => {
     const state = get();
-    if (state.turnId || state.phase !== "idle") return;
+    if (state.rewinding || state.turnId || state.phase !== "idle") return;
     const lastUser = [...(state.conversation?.messages ?? [])].reverse().find((message) => message.role === "user");
     if (!lastUser) return;
     set({ draft: lastUser.text, attachments: lastUser.attachments, error: null, draftNonce: get().draftNonce + 1 });
@@ -616,6 +675,13 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
     void useSettings.getState().saveAiChat({
       ...settings,
       models: { ...settings.models, vercel: model },
+    });
+  },
+  chooseFast: (fast, base) => {
+    const store = useSettings.getState();
+    void store.saveAiChat({
+      ...store.aiChat, fast,
+      ...(!fast && base ? { models: { ...store.aiChat.models, vercel: base } } : {}),
     });
   },
   chooseThinking: (thinking) => {

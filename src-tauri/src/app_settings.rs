@@ -501,6 +501,8 @@ impl Default for AiChatAlerts {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AiChatSettings {
+    #[serde(deserialize_with = "read_fast")]
+    pub fast: bool,
     /// `vercel`, `openrouter`, `cloudflare`, `requesty`, or `litellm`.
     pub provider: String,
     /// Provider id to model id. A missing provider uses the first listed model.
@@ -518,12 +520,32 @@ pub struct AiChatSettings {
     pub alerts: AiChatAlerts,
 }
 
+fn read_fast<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(serde_json::Value::deserialize(d)?.as_bool().unwrap_or(false))
+}
+
+fn read_model_fast<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, BTreeMap<String, bool>>, D::Error> {
+    let raw = serde_json::Value::deserialize(d)?;
+    let mut result = BTreeMap::new();
+    for (agent, entries) in raw.as_object().into_iter().flatten() {
+        let models: BTreeMap<_, _> = entries.as_object().into_iter().flatten()
+            .filter_map(|(id, v)| Some((id.trim().to_string(), v.as_bool()?)))
+            .filter(|(id, _)| !id.is_empty() && id.len() <= 200)
+            .take(200).collect();
+        if is_agent_name(agent.trim()) && !models.is_empty() {
+            result.insert(agent.trim().to_string(), models);
+        }
+    }
+    Ok(result)
+}
+
 impl Default for AiChatSettings {
     fn default() -> Self {
         Self {
             provider: "vercel".to_string(),
             models: BTreeMap::new(),
             hidden_models: BTreeMap::new(),
+            fast: false,
             thinking: String::new(),
             cloudflare_account_id: String::new(),
             requesty_region: "global".to_string(),
@@ -552,6 +574,8 @@ pub struct AgentSettings {
     /// Agent name to model ids left out of the composer model picker.
     pub hidden_models: BTreeMap<String, Vec<String>>,
     /// Agent name to model id to default reasoning effort. Wins over `thinking` for that model.
+    #[serde(deserialize_with = "read_model_fast")]
+    pub model_fast: BTreeMap<String, BTreeMap<String, bool>>,
     pub model_thinking: BTreeMap<String, BTreeMap<String, String>>,
     /// Agents offered in the editor and scanned for chats. `None` means every agent, so an older file stays unchanged.
     pub enabled_agents: Option<Vec<String>>,
@@ -589,6 +613,7 @@ impl Default for AgentSettings {
             models: BTreeMap::new(),
             thinking: BTreeMap::new(),
             hidden_models: BTreeMap::new(),
+            model_fast: BTreeMap::new(),
             model_thinking: BTreeMap::new(),
             enabled_agents: None,
             agent_order: Vec::new(),
@@ -4110,6 +4135,19 @@ mod tests {
         let again = super::read_portable_file(&path).unwrap().normalize();
         assert_eq!(again.agents.agent_order, loaded.agents.agent_order);
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn fast_mode_defaults_and_round_trip() {
+        let mut file: super::PortableFile = serde_json::from_str("{}").unwrap();
+        assert!(!file.ai_chat.fast && file.agents.model_fast.is_empty());
+        file.ai_chat.fast = true;
+        file.agents.model_fast.insert("codex".into(), [("a".into(), true), ("b".into(), false)].into());
+        let mut saved = serde_json::to_value(&file).unwrap();
+        saved["agents"]["modelFast"]["codex"]["bad"] = serde_json::json!("yes");
+        let loaded: super::PortableFile = serde_json::from_value(saved).unwrap();
+        assert!(loaded.ai_chat.fast);
+        assert_eq!(file.agents.model_fast, loaded.agents.model_fast);
     }
 
     #[test]

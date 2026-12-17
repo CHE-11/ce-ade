@@ -16,3 +16,12 @@ export function reviewRows(workers: SwarmSnapshot["workers"], choices?: DraftCho
     });
   });
 }
+
+/** Keep a multi-file assignment together if any proposed file has unsaved edits. */
+export function writableDrafts(workers: SwarmSnapshot["workers"], dirty: (file: string) => boolean) {
+  return workers.flatMap(worker => {
+    const proposals = worker.drafts?.filter(d => d.status === "proposed") ?? [];
+    if (worker.state !== "done" || proposals.some(d => dirty(d.file))) return [];
+    return proposals.map(d => d.id);
+  });
+}

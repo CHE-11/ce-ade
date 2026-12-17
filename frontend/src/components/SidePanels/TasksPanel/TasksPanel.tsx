@@ -10,20 +10,7 @@ import { taskRunKey, useTasks, type TaskRunState } from "../../../lib/stores/tas
 import { useTerminals } from "../../../lib/stores/terminals";
 import { messageOf } from "../../../lib/tree";
 import { projectKey } from "../../../lib/paths";
-import { writeTextFile } from "../../../lib/workbench-client";
-
-const TASKS_TEMPLATE = `# Each task is a name, a shell command, and a color.
-# Keys follow VS Code tasks.json: dependsOn, dependsOrder, group, detail,
-# isBackground, readyPattern, mcpServer, options (cwd, env), and presentation (group, reveal, close).
-# Tasks with the same presentation.group open side by side in one split terminal.
-# Set showInStatusBar: false to keep a task off the status bar.
-# These tasks are exposed to the agent as the tasks MCP.
-
-"Dev":
-  command: "pnpm dev"
-  color: "#cef413"
-  group: build
-`;
+import { openTaskConfiguration } from "../../../lib/open-task-configuration";
 
 const NO_TASKS: ProjectTask[] = [];
 type Props = {
@@ -347,19 +334,6 @@ export function TasksPanel({ project, visible = true }: Props) {
     return watchTaskConfig(project, () => useTasks.getState().load(project), caught => setError(messageOf(caught)));
   }, [project, visible]);
 
-  const openAdeFile = async (path: string, text: string, exists: boolean) => {
-    setError(null);
-    try {
-      if (!exists) {
-        await writeTextFile({ project, path, text, encoding: "utf-8", eol: "lf", expectedMtimeMs: null });
-        await useTasks.getState().load(project);
-      }
-      useEditor.getState().openFile(path);
-    } catch (caught) {
-      setError(messageOf(caught));
-    }
-  };
-
   const onAction: TaskRowProps["onAction"] = (name, kind) => {
     setError(null);
     const store = useTasks.getState();
@@ -407,7 +381,7 @@ export function TasksPanel({ project, visible = true }: Props) {
           <button
             id="tasks-create"
             type="button"
-            onClick={() => void openAdeFile(".ce-ade/tasks.yml", TASKS_TEMPLATE, false)}
+            onClick={() => void openTaskConfiguration(project, setError)}
             className="self-start rounded bg-zinc-800 px-2 py-1 text-xs text-zinc-200 hover:bg-zinc-700"
           >
             Generate tasks.yml
@@ -426,7 +400,7 @@ export function TasksPanel({ project, visible = true }: Props) {
         <HeaderButton id="tasks-docs" label="Tasks documentation" onClick={() => useEditor.getState().openDocs("home")}>
           <BookOpen id="tasks-docs-icon" size={14} />
         </HeaderButton>
-        <HeaderButton id="tasks-edit" label="Edit .ce-ade/tasks.yml" onClick={() => void openAdeFile(".ce-ade/tasks.yml", TASKS_TEMPLATE, Boolean(ade?.tasksFile))}>
+        <HeaderButton id="tasks-edit" label="Edit Tasks" onClick={() => void openTaskConfiguration(project, setError)}>
           <FilePen id="tasks-edit-icon" size={14} />
         </HeaderButton>
         <HeaderButton id="tasks-refresh" label="Refresh tasks" onClick={reload}>
@@ -464,7 +438,7 @@ export function TasksPanel({ project, visible = true }: Props) {
           <button
             id="tasks-create"
             type="button"
-            onClick={() => void openAdeFile(".ce-ade/tasks.yml", TASKS_TEMPLATE, false)}
+            onClick={() => void openTaskConfiguration(project, setError)}
             className="self-start rounded bg-zinc-800 px-2 py-1 text-xs text-zinc-200 hover:bg-zinc-700"
           >
             Create tasks.yml

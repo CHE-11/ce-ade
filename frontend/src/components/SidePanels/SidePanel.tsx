@@ -26,14 +26,15 @@ type Props = {
   allProjects: boolean;
   workspace: Workspace;
   ui: GitUi;
-  explorerReveal: { path: string; nonce: number } | null;
+  onReveal: (path: string, expand?: boolean) => void;
+  explorerReveal: { path: string; nonce: number; expand?: boolean } | null;
   searchSeed: { text: string; nonce: number } | null;
   onOpenTerminal: (cwd: string) => void;
   onAddProject: () => void;
 };
 
 /** Tools on one side stay mounted so switching views keeps their state. A side shows one tool at a time. */
-export const SidePanel = memo(function SidePanel({ side, project, projectName, allProjects, workspace, ui, explorerReveal, searchSeed, onOpenTerminal, onAddProject }: Props) {
+export const SidePanel = memo(function SidePanel({ side, project, projectName, allProjects, workspace, ui, onReveal, explorerReveal, searchSeed, onOpenTerminal, onAddProject }: Props) {
   const order = useLayout((state) => state[side].order);
   const view = useLayout((state) => state[side].active);
   const sideVisible = useLayout((state) => state[side].open && !state.zen);
@@ -95,7 +96,7 @@ export const SidePanel = memo(function SidePanel({ side, project, projectName, a
       )}
       {order.includes("skills") ? (
         <div id={side === "left" ? "side-view-skills" : "side-view-skills-right"} className={cn("min-h-0 flex-1 flex-col", view === "skills" ? "flex" : "hidden")}>
-          <SkillsPanel project={allProjects ? null : project} />
+          <SkillsPanel onReveal={onReveal} project={allProjects ? null : project} />
         </div>
       ) : null}
       {order.includes("aichat") ? (

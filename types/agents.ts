@@ -60,6 +60,7 @@ export interface PromptRequest {
   model: string | null;
   /** Reasoning effort. Empty uses the agent's own default. */
   thinking: string | null;
+  fast?: boolean;
   timeoutSecs: number;
   attachments: AgentAttachment[];
   workMode?: string | null;

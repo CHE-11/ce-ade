@@ -1,11 +1,12 @@
 import { usePlugins } from "@/lib/stores/plugins";
 import { readText as readClipboardText } from "@tauri-apps/plugin-clipboard-manager";
 import { pluginCommands } from "@/lib/plugins/configuration";
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { insertPathMentions, pathMentionToken, type AgentContext } from "../../lib/agent-context";
 import { mediaInfo, releasePreview, type AgentMedia } from "../../lib/agent-media";
 import { ComposerHistory } from "../../lib/composer-history";
+import { pastedDraft, type ComposerTransfer } from "../../lib/composer-transfer";
 import { chatMentionToken, contextMentionToken, mentionFilter, mentionSpans, parseMention, type ParsedMention } from "../../lib/agent-mentions";
 import { planFileName } from "../../lib/agent-plan";
 import { filterSlashCommands, slashCommands, type SlashCommand } from "../../lib/agent-slash";
@@ -32,7 +33,13 @@ import { useAgentComposerAttachments } from "./useAgentComposerAttachments";
 const EMPTY_CONTEXT: AgentContext[] = [];
 const EMPTY_MEDIA: AgentMedia[] = [];
 
+export type ComposerActions = {
+  draft: () => ComposerTransfer;
+  paste: (draft: ComposerTransfer) => void;
+};
+
 type Props = {
+  actions?: Ref<ComposerActions>;
   project: string | null;
   sessionId: string | null;
   disabled: boolean;
@@ -65,7 +72,7 @@ function dropRemovedMentionContext(previous: string, next: string, target?: { ag
   }
 }
 
-export const AgentComposer = memo(function AgentComposer({ project, sessionId, disabled, onSummarize, focusNonce, scope = "", visible = true }: Props) {
+export const AgentComposer = memo(function AgentComposer({ actions, project, sessionId, disabled, onSummarize, focusNonce, scope = "", visible = true }: Props) {
   const sid = (id: string) => (scope ? `${scope}-${id}` : id);
   const session = useSessionSlice(
     sessionId,
@@ -81,6 +88,7 @@ export const AgentComposer = memo(function AgentComposer({ project, sessionId, d
         queue: current.queue,
         model: current.model,
         thinking: current.thinking,
+        fast: current.fast,
         workMode: current.workMode,
         plan: current.plan,
       };
@@ -341,16 +349,28 @@ export const AgentComposer = memo(function AgentComposer({ project, sessionId, d
     });
   };
 
-  const send = () => {
-    if (disabled || (!text.trim() && media.length === 0)) return;
+  const clearDraft = () => {
     history.current = new ComposerHistory();
-    useAgents.getState().send(text, target);
     setDraftText("");
     flushDraft();
     mentionRef.current = null;
     setMention(null);
     setSlash(null);
   };
+
+  const send = () => {
+    if (disabled || (!text.trim() && media.length === 0)) return;
+    useAgents.getState().send(text, target);
+    clearDraft();
+  };
+
+  const draft = (): ComposerTransfer => ({ text: textRef.current, context, media });
+  const paste = (value: ComposerTransfer) => {
+    if (!session || !visible || disabled || !inputRef.current || draftId !== draftIdRef.current) return;
+    if (value.text) inputRef.current.insertText(value.text);
+    useAgents.getState().pasteAttachments(session.key, value);
+  };
+  useImperativeHandle(actions, () => ({ draft, paste }));
 
   const applyComposerEdit = (edit: { text: string; caret: number }) => {
     inputRef.current?.placeCaret(edit.caret);
@@ -423,6 +443,7 @@ export const AgentComposer = memo(function AgentComposer({ project, sessionId, d
           placeholder={
             disabled ? "Set up acpx to talk to an agent"
               : running ? "Queue a follow-up…"
+              : workMode === "cheap" ? "Describe the task. Cheap mode will route routine work to lower-cost models…"
               : workMode === "swarm" ? "Describe the goal. Swarm will coordinate research, changes and verification…"
               : workMode === "plan" ? (session?.plan ? "Ask for changes to the plan…" : "What should we plan?")
               : `Ask ${agent}… (@ for mentions, Ctrl/⌘+Shift+V to paste as code, /plan)`
@@ -554,7 +575,13 @@ export const AgentComposer = memo(function AgentComposer({ project, sessionId, d
               inputRef.current?.insertText("\n");
             }
           }}
-          onPaste={onPaste}
+          onPaste={event => {
+            const copied = project && pastedDraft(event.clipboardData, project);
+            if (!copied) return onPaste(event);
+            event.preventDefault();
+            paste(copied);
+            return true;
+          }}
         />
         {mention && (mentionItems.length > 0 || mentionIndexing || mentionLocal) ? (
           <MentionPopover

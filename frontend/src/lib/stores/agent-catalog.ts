@@ -173,7 +173,11 @@ export const useAgentCatalog = create<AgentCatalogState>((set, get) => ({
       set({ clis: Object.fromEntries(found.map((status) => [status.agent, status])) });
     });
     void sessions.then((rows) => {
-      set({ advertised: rows });
+      // The composer may already have probed account tiers before Settings opened.
+      set(state => {
+        const probe = state.advertised?.find(row => row.agent === "codex" && row.session === "ce-ade-models" && !row.cwd);
+        return { advertised: probe ? mergeAdvertised(rows, probe) : rows };
+      });
     });
     if (!isOnline) return;
     void Promise.all([sessions, statuses]).then(([rows, found]) => {

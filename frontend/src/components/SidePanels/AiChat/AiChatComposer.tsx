@@ -1,3 +1,8 @@
+import { AiChatFastToggle } from "./AiChatFastToggle";
+import { Clipboard, Copy, Scissors } from "lucide-react";
+import { aiChatChip, aiChatDraft, aiChatPaste } from "@/lib/ai-chat-transfer";
+import { captureEdit, editHasSelection, restoreEdit, type SavedEdit } from "@/lib/composer-edit";
+import { copyDraft, hasInput, pastedDraft, readDraftClipboard, type ComposerTransfer } from "@/lib/composer-transfer";
 import { usePlugins } from "@/lib/stores/plugins";
 import { pluginCommands } from "@/lib/plugins/configuration";
 import { MENTION_LIMIT, useMentionSearch, type OpenMention } from "../../../lib/use-mention-search";
@@ -31,11 +36,12 @@ import { useEditor } from "@/lib/stores/editor";
 import { useLayout } from "@/lib/stores/layout";
 import { indexingLabel } from "@/lib/stores/project-index";
 import { useSettings } from "@/lib/stores/settings";
-import { useSentSkillCount, useSkills } from "@/lib/stores/skills";
+import { useSkills } from "@/lib/stores/skills";
 import { useTabComposerOver } from "@/lib/tab-drag";
 import { domId } from "@/lib/tree";
 import { dragHas, isPathDrag, readPathDrag } from "@/lib/workbench-drag";
 import { ComposerInput, type ComposerInputHandle } from "../../Agent/ComposerInput";
+import { useSuggestionScroll } from "../../Agent/AgentComposerSuggestions";
 import { ContextMenu, ContextMenuItem } from "../../ContextMenu";
 import { FileIcon } from "../../Editor/FileIcon";
 import { focusedCodeEditor } from "../../Editor/CodeEditor";
@@ -207,6 +213,15 @@ const AiChatComposerField = memo(function AiChatComposerField({
 
 export function AiChatComposer({ sid, project, disabled, visible }: Props) {
   const draftNonce = useAiChat((state) => state.draftNonce);
+  const owner = useAiChat((state) => state.project);
+  const [editMenu, setEditMenu] = useState<{
+    x: number; y: number; edit: SavedEdit | null; chip: ComposerTransfer | null; draft: ComposerTransfer | null;
+  } | null>(null);
+  const pasteVersion = useRef(0);
+  useLayoutEffect(() => {
+    setEditMenu(null);
+    return () => { pasteVersion.current++; };
+  }, [owner, draftNonce, visible]);
   const attachments = useAiChat((state) => state.attachments);
   const running = useAiChat((state) => state.phase !== "idle" || Boolean(state.turnId));
   const preparing = useAiChat((state) => state.phase === "preparing");
@@ -218,6 +233,7 @@ export function AiChatComposer({ sid, project, disabled, visible }: Props) {
   const send = useAiChat((state) => state.send);
   const stop = useAiChat((state) => state.stop);
   const chooseModel = useAiChat((state) => state.chooseModel);
+  const chooseFast = useAiChat((state) => state.chooseFast);
   const chooseThinking = useAiChat((state) => state.chooseThinking);
   const chat = useSettings((state) => state.chat);
   const settings = useSettings((state) => state.aiChat);
@@ -258,11 +274,11 @@ export function AiChatComposer({ sid, project, disabled, visible }: Props) {
   const composerId = sid("ai-chat-composer");
   const wasRunning = useRef(false);
   const skills = useSkills((state) => state.skills);
-  const sentSkills = useSentSkillCount();
   const plugins = usePlugins(state=>state.items);
   const allSlashCommands = useMemo(() => [...slashCommands(skills).filter(command=>command.kind==="skill"), ...pluginCommands(plugins,project,"aichat")], [skills,plugins,project]);
   const slashQuery = slash?.query ?? null;
   const slashHits = useMemo(() => (slashQuery == null ? [] : filterSlashCommands(allSlashCommands, slashQuery)), [allSlashCommands, slashQuery]);
+  const slashScroll = useSuggestionScroll(selected, slashHits);
   const { openMentions, openFiles, hits, searchKind, indexReady, indexForProject } = useMentionSearch(project, mention, visible);
   useEffect(() => { setSelected(0); }, [hits]);
   const mentionItems = useMemo<MentionItem[]>(() => {
@@ -605,6 +621,41 @@ export function AiChatComposer({ sid, project, disabled, visible }: Props) {
     updateSlash(value, caret);
   };
 
+  function pasteInput(value: ComposerTransfer | string) {
+    if (typeof value === "string") {
+      fieldRef.current?.insertText(value);
+      return;
+    }
+    const restored = aiChatPaste(value);
+    if (restored.text) fieldRef.current?.insertText(restored.text);
+    restored.attachments.forEach(addAttachment);
+  }
+
+  function copyInput(value: ComposerTransfer) {
+    setEditMenu(null);
+    void copyDraft(owner, value).catch(() => {
+      if (useAiChat.getState().project === owner) useAiChat.setState({ error: "Could not copy to the clipboard." });
+    });
+  }
+
+  function runEdit(command: "cut" | "copy" | "paste" | "selectAll") {
+    const edit = editMenu?.edit;
+    setEditMenu(null);
+    if (!edit || !edit.element.isConnected) return;
+    restoreEdit(edit);
+    if (document.execCommand(command) || command !== "paste") return;
+    const version = ++pasteVersion.current;
+    const before = fieldRef.current?.getText();
+    void readDraftClipboard(owner).then(value => {
+      if (version !== pasteVersion.current || document.activeElement !== edit.element ||
+          before !== fieldRef.current?.getText()) return;
+      restoreEdit(edit);
+      pasteInput(value);
+    }).catch(() => {
+      if (version === pasteVersion.current) useAiChat.setState({ error: "Could not read the clipboard." });
+    });
+  }
+
   handlersRef.current = {
     onValue: noteDraft,
     onCaret: (caret) => {
@@ -612,6 +663,13 @@ export function AiChatComposer({ sid, project, disabled, visible }: Props) {
       updateSlash(draftRef.current, caret);
     },
     onPaste: (event) => {
+      pasteVersion.current++;
+      const value = pastedDraft(event.clipboardData, owner);
+      if (value) {
+        event.preventDefault();
+        pasteInput(value);
+        return true;
+      }
       const files = clipboardMediaFiles(event.clipboardData);
       if (files.length === 0) return false;
       event.preventDefault();
@@ -730,6 +788,20 @@ export function AiChatComposer({ sid, project, disabled, visible }: Props) {
       id={composerId}
       ref={root}
       data-ai-chat-composer=""
+      onContextMenu={(event) => {
+        if (!(event.target instanceof Element)) return;
+        const input = event.target.closest("[data-composer-input]");
+        const chip = event.target.closest<HTMLElement>("[data-attachment-id], [data-mention-token]");
+        if (!input && !chip) return;
+        event.preventDefault();
+        event.stopPropagation();
+        setMenu(null);
+        setEditMenu({
+          x: event.clientX, y: event.clientY, edit: input ? captureEdit(event.target) : null,
+          chip: chip ? aiChatChip(attachments, chip.dataset) : null,
+          draft: input ? aiChatDraft(fieldRef.current?.getText() ?? draftRef.current, attachments) : null,
+        });
+      }}
       className="relative z-20 border-t border-zinc-800 px-2 py-2"
       onDragOver={(event) => {
         if (!isPathDrag(event.dataTransfer.types) && !dragHas(event.dataTransfer.types, "Files")) return;
@@ -748,6 +820,7 @@ export function AiChatComposer({ sid, project, disabled, visible }: Props) {
             {attachments.map((item, index) => (
               <span
                 id={sid(`ai-chat-attachment-${index}`)}
+                data-attachment-id={index}
                 key={`${item.path}:${item.selection ?? ""}:${index}`}
                 className="flex max-w-full items-center gap-1 rounded bg-zinc-800 py-0.5 pr-0.5 pl-1.5 text-[11px] text-zinc-300"
               >
@@ -790,7 +863,7 @@ export function AiChatComposer({ sid, project, disabled, visible }: Props) {
           />
         ) : null}
         {slash && slashHits.length > 0 && !mention ? (
-          <div id={sid("ai-chat-slash")} className="absolute right-0 bottom-full left-0 z-20 mb-1 max-h-56 overflow-auto rounded-md border border-zinc-700 bg-zinc-900 shadow-2xl">
+          <div id={sid("ai-chat-slash")} ref={slashScroll.popupRef} className="absolute right-0 bottom-full left-0 z-20 mb-1 max-h-56 overflow-auto rounded-md border border-zinc-700 bg-zinc-900 shadow-2xl">
             <ul id={sid("ai-chat-slash-list")} role="listbox" className="py-1">
               {slashHits.map((command, index) => {
                 const key = command.skillId ?? command.id;
@@ -798,6 +871,7 @@ export function AiChatComposer({ sid, project, disabled, visible }: Props) {
                 return (
                   <li
                     id={domId(sid("ai-chat-slash"), key)}
+                    ref={active ? slashScroll.selectedRef : null}
                     key={key}
                     role="option"
                     aria-selected={active}
@@ -805,7 +879,7 @@ export function AiChatComposer({ sid, project, disabled, visible }: Props) {
                       event.preventDefault();
                       pickSlash(command);
                     }}
-                    onMouseEnter={() => setSelected(index)}
+                    onMouseMove={() => setSelected(index)}
                     className={cn("flex cursor-pointer items-center gap-2 px-2 py-1 text-xs", active ? "bg-sky-500/20 text-zinc-100" : "text-zinc-300")}
                   >
                     <Library id={domId(sid("ai-chat-slash-icon"), key)} size={12} className="shrink-0 text-violet-300" />
@@ -821,7 +895,7 @@ export function AiChatComposer({ sid, project, disabled, visible }: Props) {
             </ul>
           </div>
         ) : null}
-        <div id={sid("ai-chat-composer-actions")} className="flex items-center gap-0.5 px-1.5 pb-1.5">
+        <div id={sid("ai-chat-composer-actions")} className="flex flex-wrap items-center gap-0.5 px-1.5 pb-1.5">
           <ModelCombobox
             id={sid("ai-chat-model")}
             value={model}
@@ -863,21 +937,18 @@ export function AiChatComposer({ sid, project, disabled, visible }: Props) {
             <Brain id={sid("ai-chat-thinking-icon")} size={12} />
             <span id={sid("ai-chat-thinking-label")} className="truncate">{thinking?.label ?? "Default"}</span>
           </button>
+          <AiChatFastToggle id={sid("ai-chat-fast")} model={model} models={shownModels}
+            active={settings.fast} onChange={chooseFast} />
           <div id={sid("ai-chat-composer-spacer")} className="flex-1" />
           <button
             id={sid("ai-chat-skills")}
             type="button"
-            title={sentSkills > 0 ? `${sentSkills} ${sentSkills === 1 ? "skill is" : "skills are"} sent with each message` : "Skills and information for AI Chat"}
+            title="AI Chat only uses skills you mention with @skill:name or /name"
             aria-label="Skills"
             onClick={() => useLayout.getState().showTool("skills")}
             className="flex h-6 items-center gap-1 rounded px-1 text-[11px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
           >
             <Library id={sid("ai-chat-skills-icon")} size={13} />
-            {sentSkills > 0 ? (
-              <span id={sid("ai-chat-skills-count")} className="tabular-nums">
-                {sentSkills}
-              </span>
-            ) : null}
           </button>
           <button
             id={sid("ai-chat-list-menu")}
@@ -928,6 +999,20 @@ export function AiChatComposer({ sid, project, disabled, visible }: Props) {
           )}
         </div>
       </div>
+      {visible && editMenu && (
+        <ContextMenu id={sid("ai-chat-input-menu")} label="AI Chat input" x={editMenu.x} y={editMenu.y} onClose={() => setEditMenu(null)}>
+          {editMenu.chip && <ContextMenuItem id={sid("ai-chat-input-copy-attachment")} icon={<Copy />} label="Copy attachment" onClick={() => copyInput(editMenu.chip!)} />}
+          {editMenu.draft && <ContextMenuItem id={sid("ai-chat-copy-input")} icon={<Copy />} label="Copy input with attachments" disabled={!hasInput(editMenu.draft)} onClick={() => copyInput(editMenu.draft!)} />}
+          {editMenu.edit && (
+            <>
+              <ContextMenuItem id={sid("ai-chat-input-cut")} icon={<Scissors />} label="Cut" disabled={!editHasSelection(editMenu.edit)} onClick={() => runEdit("cut")} />
+              <ContextMenuItem id={sid("ai-chat-input-copy")} icon={<Copy />} label="Copy" disabled={!editHasSelection(editMenu.edit)} onClick={() => runEdit("copy")} />
+              <ContextMenuItem id={sid("ai-chat-input-paste")} icon={<Clipboard />} label="Paste" disabled={disabled} onClick={() => runEdit("paste")} />
+              <ContextMenuItem id={sid("ai-chat-input-select-all")} label="Select all" onClick={() => runEdit("selectAll")} />
+            </>
+          )}
+        </ContextMenu>
+      )}
       {menu?.kind === "thinking" ? (
         <ContextMenu id={sid("ai-chat-thinking-menu")} label="Thinking" x={menu.x} y={menu.y} anchorRight={menu.right} above onClose={() => setMenu(null)}>
           <ContextMenuItem
@@ -983,8 +1068,9 @@ function MentionPopover({
   onHover: (index: number) => void;
 }) {
   const empty = filter ? EMPTY_FILTER_LABEL[filter.id] : undefined;
+  const { popupRef, selectedRef } = useSuggestionScroll(selected, items, filter, indexing);
   return (
-    <div id={id} className="absolute right-0 bottom-full left-0 z-30 mb-1 max-h-64 overflow-auto rounded-md border border-zinc-700 bg-zinc-900 shadow-2xl">
+    <div id={id} ref={popupRef} className="absolute right-0 bottom-full left-0 z-30 mb-1 max-h-64 overflow-auto rounded-md border border-zinc-700 bg-zinc-900 shadow-2xl">
       {filter ? (
         <div id={`${id}-filter`} className="flex items-center gap-1.5 border-b border-zinc-800 px-2 py-1 text-[10px] tracking-wide text-zinc-500 uppercase">
           <span id={`${id}-filter-label`}>{filter.label}</span>
@@ -998,6 +1084,7 @@ function MentionPopover({
           {items.map((item, index) => (
             <li
               id={domId(`${id}-item`, item.key)}
+              ref={index === selected ? selectedRef : null}
               key={item.key}
               role="option"
               aria-selected={index === selected}
@@ -1005,7 +1092,7 @@ function MentionPopover({
                 event.preventDefault();
                 onPick(item, item.kind === "path" && item.hit.folder);
               }}
-              onMouseEnter={() => onHover(index)}
+              onMouseMove={() => onHover(index)}
               className={cn(
                 "flex cursor-pointer items-center gap-2 px-2 py-1 text-xs",
                 item.kind === "filter" && index > 0 && items[index - 1]?.kind !== "filter" && "mt-1 border-t border-zinc-800 pt-1.5",

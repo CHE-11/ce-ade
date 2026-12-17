@@ -1,7 +1,10 @@
-import { ArrowDown, Check, Copy, Loader2, RotateCcw, X } from "lucide-react";
+import { ArrowDown, Copy, Loader2, Pencil, RotateCcw, Undo2, X } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { TRANSCRIPT_OVERSCAN, TRANSCRIPT_VIRTUAL_THRESHOLD, transcriptOffset, transcriptWindow } from "@/lib/agent-transcript-rows";
 import { attachmentShownInline } from "@/lib/ai-chat-mentions";
+import { aiChatChip } from "@/lib/ai-chat-transfer";
+import { copyDraft, type ComposerTransfer } from "@/lib/composer-transfer";
 import { fileName } from "@/lib/paths";
 import { observeResize } from "@/lib/observe-resize";
 import { registerTranscriptFind } from "@/lib/transcript-find";
@@ -9,6 +12,8 @@ import { reportStreamReveal, setStreamRevealMounted, useAiChat, type AiChatPhase
 import type { AiChatMessage } from "../../../../../types/git";
 import { MentionText } from "../../Agent/MentionChip";
 import { AgentMarkdown } from "../../Agent/AgentMarkdown";
+import { ContextMenu, ContextMenuItem } from "../../ContextMenu";
+import { ActionConfirmDialog } from "../../Dialogs/ActionConfirmDialog";
 import { FileIcon } from "../../Editor/FileIcon";
 
 type Props = {
@@ -30,39 +35,15 @@ function phaseLabel(phase: AiChatPhase, reasoning: string, streaming: string) {
   return "Waiting for the reply…";
 }
 
-function CopyButton({ id, text }: { id: string; text: string }) {
-  const [copied, setCopied] = useState(false);
-  return (
-    <button
-      id={id}
-      type="button"
-      title={copied ? "Copied" : "Copy"}
-      aria-label={copied ? "Copied" : "Copy message"}
-      onClick={() => {
-        void navigator.clipboard.writeText(text).then(() => {
-          setCopied(true);
-          window.setTimeout(() => setCopied(false), 1200);
-        }).catch(() => undefined);
-      }}
-      className="rounded p-0.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
-    >
-      {copied ? <Check id={`${id}-done`} size={12} /> : <Copy id={`${id}-icon`} size={12} />}
-    </button>
-  );
-}
-
 const AiChatMessageRow = memo(function AiChatMessageRow({
   sid,
   message,
   project,
-  canRetry,
 }: {
   sid: (id: string) => string;
   message: AiChatMessage;
   project: string | null;
-  canRetry: boolean;
 }) {
-  const retryLast = useAiChat((state) => state.retryLast);
   const mine = message.role === "user";
   const time = formatTime(message.createdAt);
   if (message.role === "assistant" && !message.text.trim() && message.attachments.length === 0) return null;
@@ -70,7 +51,7 @@ const AiChatMessageRow = memo(function AiChatMessageRow({
   return (
     <article
       id={sid(`ai-chat-message-${message.id}`)}
-      className={mine ? "group flex flex-col items-end" : "group flex flex-col items-start"}
+      className={mine ? "flex flex-col items-end" : "flex flex-col items-start"}
       title={time || undefined}
     >
       <div
@@ -88,6 +69,7 @@ const AiChatMessageRow = memo(function AiChatMessageRow({
             {shownAttachments.map((item, index) => (
               <span
                 id={sid(`ai-chat-message-${message.id}-attachment-${index}`)}
+                data-attachment-id={message.attachments.indexOf(item)}
                 key={`${item.path}:${item.selection ?? ""}:${index}`}
                 className="inline-flex max-w-full items-center gap-1 rounded-full bg-zinc-900/80 px-2 py-0.5 text-[11px] text-zinc-300"
                 title={item.selection ? `Selection from ${item.path}` : item.path}
@@ -119,24 +101,6 @@ const AiChatMessageRow = memo(function AiChatMessageRow({
         ) : (
           <AgentMarkdown id={sid(`ai-chat-message-${message.id}-body`)} source={message.text} project={project} />
         )}
-      </div>
-      <div
-        id={sid(`ai-chat-message-${message.id}-actions`)}
-        className={`mt-0.5 hidden items-center gap-0.5 group-hover:flex group-focus-within:flex ${mine ? "justify-end" : ""}`}
-      >
-        {message.text ? <CopyButton id={sid(`ai-chat-message-${message.id}-copy`)} text={message.text} /> : null}
-        {message.role === "error" && canRetry ? (
-          <button
-            id={sid(`ai-chat-message-${message.id}-retry`)}
-            type="button"
-            title="Retry"
-            aria-label="Retry last message"
-            onClick={() => void retryLast()}
-            className="rounded p-0.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
-          >
-            <RotateCcw id={sid(`ai-chat-message-${message.id}-retry-icon`)} size={12} />
-          </button>
-        ) : null}
       </div>
     </article>
   );
@@ -293,7 +257,30 @@ export function AiChatTranscript({ sid, project, visible }: Props) {
   const [findOpen, setFindOpen] = useState(false);
   const [heightTick, setHeightTick] = useState(0);
   const [away, setAway] = useState(false);
+  const rewinding = useAiChat((state) => state.rewinding);
+  const [menu, setMenu] = useState<{ x: number; y: number; message?: AiChatMessage; text: string; selection: string; chip: ComposerTransfer | null } | null>(null);
+  const [pending, setPending] = useState<{ message: AiChatMessage; mode: "edit" | "revert" } | null>(null);
   const messages = conversation?.messages ?? [];
+  const target = menu?.message;
+  const locked = rewinding || !!openingId || !!turnId || phase !== "idle";
+
+  useEffect(() => {
+    setMenu(null);
+    setPending(null);
+  }, [conversation?.id, visible, project]);
+
+  function copy(text: string) {
+    setMenu(null);
+    void navigator.clipboard.writeText(text).catch(() => useAiChat.setState({ error: "Could not copy to the clipboard." }));
+  }
+
+  async function confirmRewind() {
+    setPending(null);
+    if (!pending || locked || !messages.includes(pending.message)) return;
+    const saved = await useAiChat.getState().rewind(pending.message.id, pending.mode);
+    if (saved && pending.mode === "edit") document.getElementById(sid("ai-chat-input"))?.focus();
+  }
+
   const running = phase !== "idle" || Boolean(turnId);
   const liveHere = running && (conversation?.id ?? "") === (turnConversationId ?? "");
   const elsewhere = running && !liveHere;
@@ -397,10 +384,103 @@ export function AiChatTranscript({ sid, project, visible }: Props) {
 
   return (
     <div id={sid("ai-chat-transcript-wrap")} className="relative flex min-h-0 flex-1 flex-col">
+      {visible && menu ? (
+        <ContextMenu
+          id={sid("ai-chat-message-menu")}
+          label="Chat message"
+          x={menu.x}
+          y={menu.y}
+          scrollParentId={sid("ai-chat-transcript")}
+          onClose={() => setMenu(null)}
+        >
+          {menu.chip && (
+            <ContextMenuItem id={sid("ai-chat-copy-attachment")} icon={<Copy />} label="Copy attachment" onClick={() => {
+              setMenu(null);
+              const owner = useAiChat.getState().project;
+              void copyDraft(owner, menu.chip!).catch(() => {
+                if (useAiChat.getState().project === owner) useAiChat.setState({ error: "Could not copy to the clipboard." });
+              });
+            }} />
+          )}
+          {menu.selection ? (
+            <ContextMenuItem id={sid("ai-chat-copy-selection")} icon={<Copy />} label="Copy selection" onClick={() => copy(menu.selection)} />
+          ) : null}
+          <ContextMenuItem id={sid("ai-chat-copy-message")} icon={<Copy />} label="Copy" disabled={!menu.text} onClick={() => copy(menu.text)} />
+          {target?.role === "user" ? (
+            <ContextMenuItem
+              id={sid("ai-chat-edit-message")}
+              icon={<Pencil />}
+              label="Edit message"
+              disabled={locked}
+              onClick={() => {
+                setMenu(null);
+                setPending({ message: target, mode: "edit" });
+              }}
+            />
+          ) : null}
+          {target && target.role !== "error" ? (
+            <ContextMenuItem
+              id={sid("ai-chat-revert-message")}
+              icon={<Undo2 />}
+              label="Revert to here"
+              disabled={locked || target === messages.at(-1)}
+              onClick={() => {
+                setMenu(null);
+                setPending({ message: target, mode: "revert" });
+              }}
+            />
+          ) : null}
+          {target?.role === "error" && target === messages.at(-1) && canRetry ? (
+            <ContextMenuItem
+              id={sid("ai-chat-retry-message")}
+              icon={<RotateCcw />}
+              label="Retry"
+              disabled={locked}
+              onClick={() => {
+                setMenu(null);
+                void retryLast();
+              }}
+            />
+          ) : null}
+        </ContextMenu>
+      ) : null}
+      {visible && pending && !locked && messages.includes(pending.message) ? (
+        createPortal(
+          <div id={sid("ai-chat-rewind-layer")} className="relative z-60">
+            <ActionConfirmDialog
+              id={sid("ai-chat-rewind")}
+              open
+              title={pending.mode === "edit" ? "Edit message?" : "Revert to this message?"}
+              copy={pending.mode === "edit"
+                ? "Move this message and its attachments into the input, replacing your draft and removing all later messages from this chat."
+                : "Keep this message and remove all later messages from this chat."}
+              confirmLabel={pending.mode === "edit" ? "Edit message" : "Revert"}
+              confirmTone="destructive"
+              onClose={() => setPending(null)}
+              onConfirm={() => void confirmRewind()}
+            />
+          </div>,
+          document.body,
+        )
+      ) : null}
       <div
         id={sid("ai-chat-transcript")}
         ref={scrollRef}
-        className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3 py-3"
+        className="flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto px-3 pt-3 wrap-anywhere [&_pre]:whitespace-pre-wrap"
+        onContextMenu={(event) => {
+          if (event.defaultPrevented || !(event.target instanceof Element)) return;
+          const row = event.target.closest<HTMLElement>("[data-ai-chat-row]");
+          const message = row ? messages.find((item) => item.id === row.dataset.aiChatRow) : undefined;
+          const selection = window.getSelection();
+          const selected = selection?.anchorNode && event.currentTarget.contains(selection.anchorNode) ? selection.toString() : "";
+          const text = message?.text ?? (event.target.closest("[aria-live=polite]") ? streaming : "");
+          if (!message && !text && !selected) return;
+          event.preventDefault();
+          event.stopPropagation();
+          const chip = event.target.closest<HTMLElement>("[data-attachment-id], [data-mention-token]");
+          setMenu({ x: event.clientX, y: event.clientY, message, text, selection: selected,
+            chip: chip && message ? aiChatChip(message.attachments, chip.dataset) : null });
+        }}
         style={{ gap: "var(--chat-message-gap)" }}
         onScroll={(event) => {
           const target = event.currentTarget;
@@ -413,8 +493,13 @@ export function AiChatTranscript({ sid, project, visible }: Props) {
       >
         <div
           id={sid("ai-chat-transcript-column")}
-          className="mx-auto flex min-h-full w-full flex-1 flex-col"
-          style={{ maxWidth: "var(--chat-width)", gap: "var(--chat-message-gap)", paddingTop: windowRange.padTop, paddingBottom: windowRange.padBottom }}
+          className="mx-auto flex min-h-full w-full shrink-0 flex-col"
+          style={{
+            maxWidth: "var(--chat-width)",
+            gap: "var(--chat-message-gap)",
+            paddingTop: windowRange.padTop,
+            paddingBottom: windowRange.padBottom,
+          }}
         >
           {elsewhere ? (
             <div id={sid("ai-chat-elsewhere")} className="flex items-center gap-2 rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-sky-300" role="status">
@@ -448,7 +533,7 @@ export function AiChatTranscript({ sid, project, visible }: Props) {
           ) : null}
           {messages.slice(windowRange.start, windowRange.end).map((message, offset) => (
             <div id={sid(`ai-chat-row-${message.id}`)} key={message.id} data-ai-chat-row={message.id} data-transcript-row={windowRange.start + offset}>
-              <AiChatMessageRow sid={sid} message={message} project={project} canRetry={canRetry && offset + windowRange.start === messages.length - 1} />
+              <AiChatMessageRow sid={sid} message={message} project={project} />
             </div>
           ))}
           {busy ? (
@@ -466,7 +551,7 @@ export function AiChatTranscript({ sid, project, visible }: Props) {
                   <span id={sid("ai-chat-waiting-dots")} className="agent-pulse text-sky-400">●●●</span>
                 </div>
               ) : (
-                <div id={sid("ai-chat-streaming-live")}>
+                <div id={sid("ai-chat-streaming-live")} className="max-w-full">
                   <AiChatStreamReveal id={sid("ai-chat-streaming-body")} text={streaming} project={project} />
                   <span id={sid("ai-chat-streaming-caret")} className="ai-chat-caret" aria-hidden="true" />
                 </div>

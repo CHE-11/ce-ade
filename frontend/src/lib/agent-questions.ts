@@ -16,14 +16,6 @@ function sameProjectPath(left: string, right: string): boolean {
   return projectPathKey(left) === projectPathKey(right);
 }
 
-type QuestionToolItem = { kind: "tool"; title: string; status: string; rawInput?: unknown; rawOutput?: unknown };
-
-export type QuestionTranscriptItem = QuestionToolItem | { kind: string };
-
-function isQuestionToolItem(item: QuestionTranscriptItem): item is QuestionToolItem {
-  return item.kind === "tool" && "title" in item && "status" in item;
-}
-
 export type QuestionSummary = {
   title: string | null;
   status: "waiting" | "answered" | "skipped" | "failed";
@@ -53,50 +45,15 @@ export function questionForSession(
     agent: string;
     sessionName: string;
     turnId: string | null;
-    active: { agent: string; name: string };
-    items?: readonly QuestionTranscriptItem[];
   },
 ): AgentQuestionRequest | null {
-  const list = Object.values(pending);
-  if (list.length === 0) return null;
-
-  if (params.turnId) {
-    const exactTurn = list.find((q) => q.turnId === params.turnId);
-    if (exactTurn) return exactTurn;
-  }
-
-  if (params.project) {
-    const exactTarget = list.find(
-      (q) =>
-        q.project &&
-        sameProjectPath(q.project, params.project!) &&
-        q.agent === params.agent &&
-        q.session === params.sessionName,
-    );
-    if (exactTarget) return exactTarget;
-  }
-
-  // Fallback when the backend could not disambiguate multiple running turns.
-  if (params.turnId) {
-    const hasPendingQuestionTool = Boolean(
-      params.items?.some(
-        (item) =>
-          isQuestionToolItem(item) &&
-          (item.status === "pending" || item.status === "in_progress") &&
-          isAskQuestionTool(item),
-      ),
-    );
-    const isActiveSession = params.active.agent === params.agent && params.active.name === params.sessionName;
-    const unrouted = list.find(
-      (q) =>
-        q.turnId === null &&
-        (!q.project || !params.project || sameProjectPath(q.project, params.project)) &&
-        (hasPendingQuestionTool || isActiveSession),
-    );
-    if (unrouted) return unrouted;
-  }
-
-  return null;
+  const { project, agent, sessionName, turnId } = params;
+  if (!project) return null;
+  return Object.values(pending).find(q =>
+    q.turnId && (!turnId || q.turnId === turnId) &&
+    q.agent === agent && q.session === sessionName &&
+    q.project && sameProjectPath(q.project, project)
+  ) ?? null;
 }
 
 function parseJsonPayload(value: unknown, depth = 0): Record<string, unknown> | null {

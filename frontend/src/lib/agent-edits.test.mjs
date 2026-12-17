@@ -10,14 +10,50 @@ test("file review rejects stale drafts and ambiguous replacements", () => {
 });
 import { editedPaths, mergeToolEdits, reviewPath, toolLocations } from "./agent-edits.ts";
 import { normalizePath } from "./tree.ts";
+import { resolveFileReview, sameFileText } from "./agent-file-review.ts";
 
 const tool = { toolKind: "edit", content: [], locations: [] };
+
+test("file review prefers complete agent edits and preserves empty or deleted files", async () => {
+  const unexpected = () => assert.fail("unexpected read");
+  const created = await resolveFileReview(null, "", unexpected, unexpected);
+  assert.deepEqual(created, { oldText: null, newText: "", source: "agent" });
+  const deleted = await resolveFileReview("", undefined, async () => null, unexpected);
+  assert.deepEqual(deleted, { oldText: "", newText: null, source: "disk" });
+  assert.equal(sameFileText(null, ""), false);
+  assert.equal(sameFileText("a\r\n", "a\n"), true);
+  assert.equal(sameFileText("a\n", "a\nb\n"), false);
+});
+
+test("path-only changes compare Git HEAD with the actual working file", async () => {
+  const head = async () => ({ text: "original", missing: false, truncated: false, binary: false });
+  const review = await resolveFileReview(undefined, undefined, async () => "edited", head);
+  assert.deepEqual(review, { oldText: "original", newText: "edited", source: "head" });
+  const deleted = await resolveFileReview(undefined, undefined, async () => null, head);
+  assert.deepEqual(deleted, { oldText: "original", newText: null, source: "head" });
+  const added = await resolveFileReview(undefined, "partial", async () => "disk", async () => ({ missing: true }));
+  assert.deepEqual(added, { oldText: null, newText: "disk", source: "untracked" });
+});
+
+test("unsafe comparisons never produce a restorable before-image", async () => {
+  for (const head of [{ binary: true }, { truncated: true }, { text: "\uFFFD" }]) {
+    await assert.rejects(resolveFileReview(undefined, undefined, async () => "disk", async () => head));
+  }
+  await assert.rejects(resolveFileReview(undefined, undefined, async () => null, async () => ({ missing: true })));
+});
 
 test("completion retains earlier diffs and locations across a multi-file edit", () => {
   const first = { ...tool, content: [{ type: "diff", path: "a" }], locations: [{ path: "b" }] };
   const last = { ...tool, content: [{ type: "diff", path: "c" }], locations: [] };
   mergeToolEdits(first, last);
   assert.deepEqual(editedPaths(last).sort(), ["a", "b", "c"]);
+});
+
+test("a partial completion preserves the original before text for Cancel", () => {
+  const first = { ...tool, content: [{ type: "diff", path: "a", oldText: "", newText: "draft" }] };
+  const last = { ...tool, content: [{ type: "diff", path: "a", newText: "final" }] };
+  mergeToolEdits(first, last);
+  assert.deepEqual(last.content, [{ type: "diff", path: "a", oldText: "", newText: "final" }]);
 });
 
 test("collects every patch target including both sides of a move", () => {

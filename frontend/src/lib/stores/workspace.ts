@@ -1,3 +1,4 @@
+import { coalesceRefresh } from "../runtime/task-config";
 import { create } from "zustand";
 import type {
   ValidationCheckResult,
@@ -12,6 +13,8 @@ import { collectProjectDiagnostics } from "../agent/diagnostics-store";
 import {
   buildAdeJsonTemplate,
   computeVerificationOutcome,
+  hasYamlTasks,
+  recommendValidationChecks,
   selectValidationChecks,
   summarizeVerification,
   type SessionVerification,
@@ -28,6 +31,8 @@ import {
 } from "../workbench-client";
 import { readState, writeState } from "../workspace-state";
 import { useEditor } from "./editor";
+
+const refreshDiscovery = coalesceRefresh();
 
 export type ValidationPrefs = {
   autoValidate: boolean;
@@ -99,27 +104,27 @@ export const useWorkspace = create<WorkspaceStore>((set, get) => ({
     ensureValidationPump();
     const key = projectKey(project);
     const existing = get().profiles[key];
-    if (existing && !force) return existing;
-    if (get().loading[key]) return existing ?? null;
-    set((state) => ({
-      loading: { ...state.loading, [key]: true },
-      errors: { ...state.errors, [key]: null },
-    }));
-    try {
-      const profile = await workspaceDiscover(project);
+    if (existing && !force && !get().loading[key]) return existing;
+    await refreshDiscovery(key, async () => {
       set((state) => ({
-        profiles: { ...state.profiles, [key]: profile },
-        prefs: state.prefs[key] ? state.prefs : { ...state.prefs, [key]: loadValidationPrefs(project, profile) },
-        loading: { ...state.loading, [key]: false },
+        loading: { ...state.loading, [key]: true },
+        errors: { ...state.errors, [key]: null },
       }));
-      return profile;
-    } catch (caught) {
-      set((state) => ({
-        loading: { ...state.loading, [key]: false },
-        errors: { ...state.errors, [key]: messageOf(caught) },
-      }));
-      return null;
-    }
+      try {
+        const profile = await workspaceDiscover(project);
+        set((state) => ({
+          profiles: { ...state.profiles, [key]: profile },
+          prefs: state.prefs[key] ? state.prefs : { ...state.prefs, [key]: loadValidationPrefs(project, profile) },
+          loading: { ...state.loading, [key]: false },
+        }));
+      } catch (caught) {
+        set((state) => ({
+          loading: { ...state.loading, [key]: false },
+          errors: { ...state.errors, [key]: messageOf(caught) },
+        }));
+      }
+    });
+    return get().errors[key] ? null : get().profiles[key] ?? null;
   },
   getPrefs: (project) => {
     const key = projectKey(project);
@@ -142,12 +147,16 @@ export const useWorkspace = create<WorkspaceStore>((set, get) => ({
   },
   runChecks: async (project, sessionKey, options = {}) => {
     ensureValidationPump();
-    const profile = (await get().discover(project)) ?? get().profiles[projectKey(project)];
+    const profile = await get().discover(project);
     if (!profile) return null;
 
     const prefs = get().getPrefs(project);
     const editedFiles = options.editedFiles ?? [];
-    const specs = selectValidationChecks(profile, editedFiles, options.checkIds ?? prefs.selectedCheckIds);
+    if (options.turnId != null && hasYamlTasks(profile)) return null;
+    const ids = options.checkIds ?? prefs.selectedCheckIds;
+    const specs = ids == null && hasYamlTasks(profile)
+      ? recommendValidationChecks(profile, editedFiles)
+      : selectValidationChecks(profile, editedFiles, ids, options.checkIds != null || options.turnId == null);
     if (specs.length === 0) return null;
 
     const runId = newId("val");

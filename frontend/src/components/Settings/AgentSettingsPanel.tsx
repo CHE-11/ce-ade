@@ -1,3 +1,4 @@
+import { FastToggle } from "../FastToggle";
 import { FreeHandSettings } from "./FreeHandSettings";
 import {
   AlertCircle,
@@ -206,10 +207,11 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
   );
   const customSet = useMemo(() => new Set(customNames), [customNames]);
   const agents = useMemo(() => [...new Set([...builtins, ...customNames])], [builtins, customNames]);
-  const ordered = useMemo(() => orderAgents(agents, value.agentOrder), [agents, value.agentOrder]);
+  const visibleAgents = useMemo(() => agents.filter((name) => name !== "openclaw"), [agents]);
+  const ordered = useMemo(() => orderAgents(visibleAgents, value.agentOrder), [visibleAgents, value.agentOrder]);
   const listed = useMemo(
-    () => selectableAgents(agents, value.enabledAgents, value.agentOrder),
-    [agents, value.enabledAgents, value.agentOrder],
+    () => selectableAgents(visibleAgents, value.enabledAgents, value.agentOrder),
+    [visibleAgents, value.enabledAgents, value.agentOrder],
   );
 
   useEffect(() => {
@@ -229,7 +231,9 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
     value.customAgents.find((custom) => custom.name.trim().toLowerCase() === name)?.label.trim() || builtinAgentLabel(name);
 
   const provider = ordered.includes(selectedProvider) ? selectedProvider : (ordered[0] ?? "");
-  const defaultOptions = listed.includes(value.defaultAgent) ? listed : [value.defaultAgent, ...listed].filter(Boolean);
+  const defaultOptions = !value.defaultAgent || value.defaultAgent === "openclaw" || listed.includes(value.defaultAgent)
+    ? listed
+    : [value.defaultAgent, ...listed];
 
   const stats = useMemo(() => {
     const enabledCount = ordered.filter((name) => agentOn(name)).length;
@@ -322,7 +326,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
     const enabledAgents = on ? [...new Set([...current, agent])] : current.filter((name) => name !== agent);
     const patch: Partial<AgentSettingsDraft> = { enabledAgents };
     if (!on && value.defaultAgent === agent) {
-      const fallback = enabledAgents.find((name) => agents.includes(name));
+      const fallback = enabledAgents.find((name) => visibleAgents.includes(name));
       if (fallback) patch.defaultAgent = fallback;
     }
     onChange(patch);
@@ -1735,8 +1739,15 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                                 </div>
                               </div>
 
-                              <div className="flex shrink-0 items-center gap-2.5 pl-10 sm:pl-0">
+                              <div className="flex min-w-0 flex-wrap items-center gap-2.5 pl-10 sm:pl-0">
                                 <ModelPrice id={rowId} model={model} />
+                                {provider === "codex" && activeData.accessible?.some(item => item.id === model.id && item.fast) && (
+                                  <FastToggle id={rowId + "-fast"} label={model.name + " Fast default"} disabled={busy}
+                                    active={value.modelFast?.[provider]?.[model.id] === true}
+                                    onChange={fast => onChange({ modelFast: {
+                                      ...value.modelFast, [provider]: { ...value.modelFast?.[provider], [model.id]: fast },
+                                    } })} />
+                                )}
                                 <div className="w-32">
                                   <ThinkingSelect
                                     id={`${rowId}-thinking`}

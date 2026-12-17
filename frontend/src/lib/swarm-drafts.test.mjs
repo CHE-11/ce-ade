@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { reviewRows } from "./swarm-drafts.ts";
+import { reviewRows, writableDrafts } from "./swarm-drafts.ts";
 import { allowsSwarmDrafts, DEFAULT_ALWAYS_ASK } from "./agent-security.ts";
 
 test("reviewed drafts require project editing rights even with default command approvals", () => {
@@ -46,4 +46,16 @@ test("multi-file review keeps independent approval IDs and one revision owner",(
   assert.deepEqual(rows.map(r=>r.included),[false,true]);
   assert.deepEqual(rows.map(r=>r.worker.task.file),["a.ts","b.ts"]);
   assert.ok(rows.every(r=>r.index===0 && r.reviewer===reviewer));
+});
+
+test("automatic integration protects dirty assignments and skips stale proposals", () => {
+  const proposal = file => ({ file, id:file, status:"proposed" });
+  const workers = [
+    { state:"done", drafts:[proposal("a"),proposal("b")] },
+    { state:"done", drafts:[proposal("c"), {...proposal("d"),status:"applied"}] },
+    { state:"failed", drafts:[proposal("e")] },
+  ];
+  assert.deepEqual(writableDrafts(workers, () => false), ["a","b","c"]);
+  assert.deepEqual(writableDrafts(workers, file => file === "b"), ["c"]);
+  assert.deepEqual(writableDrafts(workers, () => true), []);
 });

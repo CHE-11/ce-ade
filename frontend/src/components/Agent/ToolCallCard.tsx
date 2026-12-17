@@ -107,7 +107,7 @@ export const ToolCallCard = memo(function ToolCallCard({ item, initiallyOpen = t
       </button>
       {project && task ? <TaskProgressCard id={`${id}-task`} project={project} initial={task} /> : null}
       {questionSummary ? (
-        <div id={`${id}-questions`} className="flex flex-col gap-1.5 border-t border-zinc-800/70 px-2.5 py-2 text-[11px]">
+        <div id={`${id}-questions`} className="flex flex-col gap-1.5 border-t border-zinc-800/70 px-2.5 py-2 text-xs">
           {questionSummary.status === "waiting" ? (
             <p className="text-sky-300">Waiting for your answer…</p>
           ) : questionSummary.status === "skipped" ? (
@@ -119,7 +119,7 @@ export const ToolCallCard = memo(function ToolCallCard({ item, initiallyOpen = t
               {entry.answers.length > 0 ? (
                 <div className="flex flex-wrap gap-1">
                   {entry.answers.map((answer, aIndex) => (
-                    <span key={aIndex} className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10.5px] text-sky-200">
+                    <span key={aIndex} className="rounded bg-sky-500/15 px-1.5 py-0.5 text-xs text-sky-200">
                       {answer}
                     </span>
                   ))}
@@ -128,7 +128,7 @@ export const ToolCallCard = memo(function ToolCallCard({ item, initiallyOpen = t
             </div>
           ))}
           {questionSummary.note ? (
-            <p className="text-[10.5px] text-zinc-400">Note: {questionSummary.note}</p>
+            <p className="text-xs text-zinc-400">Note: {questionSummary.note}</p>
           ) : null}
         </div>
       ) : null}
@@ -142,7 +142,7 @@ export const ToolCallCard = memo(function ToolCallCard({ item, initiallyOpen = t
                 key={`${location.path}:${location.line ?? 0}:${index}`}
                 type="button"
                 onClick={() => useEditor.getState().openFile(path, { line: location.line ?? undefined, column: 1, preview: true })}
-                className="max-w-full truncate rounded bg-zinc-800/80 px-1.5 py-0.5 font-mono text-[10.5px] text-sky-300 hover:bg-zinc-700"
+                className="max-w-full truncate rounded bg-zinc-800/80 px-1.5 py-0.5 font-mono text-xs text-sky-300 hover:bg-zinc-700"
                 title={location.path}
               >
                 {path}
@@ -156,7 +156,6 @@ export const ToolCallCard = memo(function ToolCallCard({ item, initiallyOpen = t
         <div id={`${id}-diffs`} className="flex flex-col gap-1 px-2 pb-2">
           {diffs.map((content, index) => {
             const path = projectPath(project, content.path ?? "");
-            const missing = content.oldText == null && content.newText == null;
             return (
               <FileChangeCard
                 key={`${content.path}:${index}`}
@@ -164,10 +163,12 @@ export const ToolCallCard = memo(function ToolCallCard({ item, initiallyOpen = t
                 path={path}
                 oldText={content.oldText}
                 newText={content.newText}
-                missing={missing}
                 onKeep={() => useAgents.getState().clearChanged(agent && session ? { agent, session } : undefined, path)}
-                onCancel={() => {
-                  if (project) void cancelAgentFileChange(project, path, content.oldText, agent && session ? { agent, session } : undefined);
+                onCancel={async () => {
+                  if (!project || content.oldText === undefined || content.newText === undefined) return;
+                  await cancelAgentFileChange(project, path, {
+                    oldText: content.oldText, newText: content.newText, source: "agent",
+                  }, agent && session ? { agent, session } : undefined);
                 }}
               />
             );
@@ -175,24 +176,24 @@ export const ToolCallCard = memo(function ToolCallCard({ item, initiallyOpen = t
         </div>
       ) : null}
       {failure ? (
-        <p id={`${id}-error`} className="px-2 pb-1.5 pl-7 text-[11px] text-red-300" title={failure}>
+        <p id={`${id}-error`} className="px-2 pb-1.5 pl-7 text-xs text-red-300" title={failure}>
           {failure.length > 240 ? `${failure.slice(0, 240)}…` : failure}
         </p>
       ) : null}
       {open && hasBody ? (
         <div id={`${id}-body`} className="flex flex-col gap-2 border-t border-zinc-800/70 px-2 py-1.5">
           {text ? (
-            <pre id={`${id}-output`} className="max-h-64 overflow-auto font-mono text-[10.5px] leading-relaxed whitespace-pre-wrap text-zinc-500">
+            <pre id={`${id}-output`} className="max-h-64 overflow-auto font-mono text-xs leading-relaxed whitespace-pre-wrap text-zinc-500">
               {text.length > 8000 ? `${text.slice(0, 8000)}\n…` : text}
             </pre>
           ) : null}
           {terminal && !text ? (
-            <p id={`${id}-terminal`} className="text-[11px] text-zinc-500">
+            <p id={`${id}-terminal`} className="text-xs text-zinc-500">
               The agent ran this in a terminal.
             </p>
           ) : null}
           {item.rawInput !== undefined && diffs.length === 0 ? (
-            <details id={`${id}-input`} className="text-[11px] text-zinc-500">
+            <details id={`${id}-input`} className="text-xs text-zinc-500">
               <summary id={`${id}-input-summary`} className="cursor-pointer select-none hover:text-zinc-300">
                 Input
               </summary>

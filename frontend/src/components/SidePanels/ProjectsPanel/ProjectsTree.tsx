@@ -80,6 +80,7 @@ import { RecentFiles } from "../../StandaloneFiles";
 import { FileIcon } from "../../Editor/FileIcon";
 import { ProjectsTreeSettings } from "./ProjectsTreeSettings";
 import { ProjectsFocus } from "./ProjectsFocus";
+import { selectProjects } from "../../../lib/project-selection";
 import { focusCandidates, focusChatStatus, focusTerminalStatus, type FocusItem } from "../../../lib/projects-focus";
 import { PanelRows, usePanelScroll } from "../../PanelRows";
 import { beginComposerDrag } from "../../../lib/composer-drag";
@@ -160,7 +161,7 @@ function chatName(session: AgentSession) {
 type MenuPoint = { x: number; y: number };
 
 type TreeMenu =
-  | (MenuPoint & { kind: "project"; project: Project })
+  | (MenuPoint & { kind: "project"; project: Project; ids?: string[] })
   | (MenuPoint & { kind: "files"; project: Project })
   | (MenuPoint & { kind: "tabs"; project: Project })
   | (MenuPoint & { kind: "terminals"; project: Project })
@@ -483,7 +484,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
     for (const project of chatProjects) map.set(project.id, listedTabs(project.path));
     lastTabsByProjectRef.current = map;
     return map;
-  }, [visible, chatProjects, tabStamp, activeId, savedRevision]);
+  }, [visible, chatProjects, tabStamp, activeId, editorProject, savedRevision]);
 
   const terminalsByProject = useMemo(() => {
     const rows = new Map<string, { panel: TerminalTab[]; statuses: TerminalStatus[] }>();
@@ -1159,11 +1160,11 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
     void useProjects.getState().renameGroup(id, name).catch((caught) => notice(messageOf(caught)));
   };
 
-  const addGroup = (projectId?: string) => {
+  const addGroup = (projectId?: string[]) => {
     void (async () => {
       try {
         const group = await useProjects.getState().createGroup();
-        if (projectId && projectId !== ALL_PROJECTS_ID) await useProjects.getState().moveToGroup(projectId, group.id);
+        if (projectId) await useProjects.getState().moveToGroup(projectId, group.id);
         setOpen(`group:${group.id}`, true);
         beginGroupRename(group);
       } catch (caught) {
@@ -1172,7 +1173,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
     })();
   };
 
-  const moveProject = (projectId: string, groupId: string | null) => {
+  const moveProject = (projectId: string | string[], groupId: string | null) => {
     void useProjects.getState().moveToGroup(projectId, groupId).catch((caught) => notice(messageOf(caught)));
   };
 
@@ -1432,13 +1433,71 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
     if (paths.length > 0) void addDropped(paths, groupFromTarget(event.target));
   };
 
+  const taken = new Set(groups.flatMap((group) => group.projectIds));
+  const all = projectRows.find((project) => project.id === ALL_PROJECTS_ID) ?? null;
+  const showAll = Boolean(!focusedGroupId && all && !view.editedProjectsOnly &&
+    (!attentionIds || attentionIds.has(all.id)) && projectMatchesQuery(all, projectNeedle));
+  const ungrouped = focusedGroupId ? [] : visibleProjects.filter((project) => !taken.has(project.id) && projectMatchesQuery(project, projectNeedle));
+  const visibleGroups = groups.flatMap((group) => {
+    if (focusedGroupId && group.id !== focusedGroupId) return [];
+    const groupChats = view.hideGroupChats || (attentionIds && !attentionIds.has(group.id))
+      ? null : groupChatProject(group);
+    const members = group.projectIds
+      .map(id => visibleById.get(id))
+      .filter((project): project is Project => Boolean(project))
+      .sort(compareProjects);
+    if (attentionIds && !groupChats && members.length === 0) return [];
+    if (!projectNeedle) {
+      if (view.editedProjectsOnly && members.length === 0) return [];
+      return [{ group, members, groupChats }];
+    }
+    const groupHit = group.name.toLowerCase().includes(projectNeedle);
+    const shownMembers = groupHit ? members : members.filter((project) => projectMatchesQuery(project, projectNeedle));
+    if (!groupHit && shownMembers.length === 0) return [];
+    return [{ group, members: shownMembers, groupChats }];
+  });
+
+  const selectableIds = focusedProjectId ? projects.filter(p => p.id === focusedProjectId).map(p => p.id) : [
+    ...visibleGroups.flatMap(({ group, members }) =>
+      projectNeedle || expanded[`group:${group.id}`] !== false ? members.map(p => p.id) : []),
+    ...ungrouped.map(p => p.id),
+  ];
+  const [selection, setSelection] = useState<Set<string> | null>(null);
+  const anchor = useRef<string | null>(null);
+  const [pendingRemoval, setPendingRemoval] = useState<string[]>([]);
+  const selectedIds = selectableIds.filter(id => selection?.has(id));
+  useEffect(() => {
+    if (selection && selectedIds.length !== selection.size) setSelection(selectedIds.length ? new Set(selectedIds) : null);
+  }, [selection, selectedIds]);
+
+  const selectRow = (event: MouseEvent, id: string) => {
+    if (suppressProjectClick.current || (event.target instanceof Element && event.target.closest("button"))) return;
+    const toggle = event.ctrlKey || event.metaKey;
+    if ((!toggle && !event.shiftKey) || !selectableIds.includes(id)) {
+      anchor.current = id;
+      setSelection(null);
+      return;
+    }
+    event.stopPropagation();
+    event.preventDefault();
+    const initial = !selection && activeId && selectableIds.includes(activeId) ? [activeId] : selectedIds;
+    const next = selectProjects(selectableIds, initial, anchor.current ?? activeId, id, event.shiftKey, toggle);
+    anchor.current = next.anchor;
+    setSelection(next.ids);
+  };
+
   const showMenu = (event: MouseEvent, next: TreeMenu) => {
     const target = event.target;
     if (target instanceof Element && target.closest("input, textarea")) return;
     event.preventDefault();
     event.stopPropagation();
-    if ((next.kind === "project" || next.kind === "files") && offerRemoveMissing(next.project)) return;
-    setMenu(next);
+    const bulk = next.kind === "project" && selectedIds.length > 1 && selection?.has(next.project.id);
+    if (next.kind === "project" && !bulk) {
+      anchor.current = next.project.id;
+      setSelection(null);
+    }
+    if (!bulk && (next.kind === "project" || next.kind === "files") && offerRemoveMissing(next.project)) return;
+    setMenu(next.kind === "project" && bulk ? { ...next, ids: selectedIds } : next);
   };
 
   const openedMenu = () => {
@@ -1465,6 +1524,8 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
     switch (menu.kind) {
       case "project": {
         const project = menu.project;
+        const ids = menu.ids ?? [project.id];
+        const bulk = ids.length > 1;
         const projectTabs = [...(tabsByProject.get(project.id) ?? []), ...listedAgentTabs(project.path)];
         const fileTabs = projectTabs.filter((tab) => tab.kind === "file" || tab.kind === "diff");
         const agentTabs = projectTabs.filter((tab) => tab.kind === "agent");
@@ -1472,80 +1533,86 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
         const projectChatCount = projectAgents.reduce((total, agent) => total + agent.sessions.length, 0);
         return (
           <ContextMenu id={domId("project-menu", project.id)} label={project.name} x={menu.x} y={menu.y} scrollParentId="projects-list" onClose={close}>
-            <ContextMenuItem
-              id={domId("project-menu-new-agent", project.id)}
-              icon={<Sparkles />}
-              label="New agent"
-              disabled={!runtime?.ready || agentNames.length === 0}
-              title={!runtime?.ready ? "The agent runtime is not ready" : agentNames.length === 0 ? "No agents are available" : "Start a new agent chat"}
-              onClick={() => {
-                close();
-                startAgent(project);
-              }}
-            />
-            <ContextMenuItem
-              id={domId("project-menu-close-tabs", project.id)}
-              icon={<XCircle />}
-              label="Close All Tabs"
-              disabled={projectTabs.length === 0}
-              onClick={() => {
-                close();
-                void closeProjectTabs(project.path, projectTabs);
-              }}
-            />
-            <ContextMenuItem
-              id={domId("project-menu-close-file-tabs", project.id)}
-              icon={<Files />}
-              label="Close File Tabs"
-              disabled={fileTabs.length === 0}
-              onClick={() => {
-                close();
-                void closeProjectTabs(project.path, fileTabs);
-              }}
-            />
-            <ContextMenuItem
-              id={domId("project-menu-close-agent-tabs", project.id)}
-              icon={<MessageSquareX />}
-              label="Close Agent Tabs"
-              disabled={agentTabs.length === 0}
-              onClick={() => {
-                close();
-                void closeProjectTabs(project.path, agentTabs);
-              }}
-            />
-            {view.agents === "flat" && projectChatCount > 0 ? (
+            {bulk ? (
+              <div id="project-selection-count" className="px-2 py-1 text-xs text-zinc-400">{ids.length} projects selected</div>
+            ) : <>
               <ContextMenuItem
-                id={domId("project-menu-close-chats", project.id)}
-                icon={<MessageSquareX />}
-                label="Close all chats"
+                id={domId("project-menu-new-agent", project.id)}
+                icon={<Sparkles />}
+                label="New agent"
+                disabled={!runtime?.ready || agentNames.length === 0}
+                title={!runtime?.ready ? "The agent runtime is not ready" : agentNames.length === 0 ? "No agents are available" : "Start a new agent chat"}
                 onClick={() => {
                   close();
-                  for (const agent of projectAgents) {
-                    if (agent.sessions.length > 0) dropChats(project, agent.name, agent.sessions.map((session) => session.name));
-                  }
+                  startAgent(project);
                 }}
               />
-            ) : null}
+              <ContextMenuItem
+                id={domId("project-menu-close-tabs", project.id)}
+                icon={<XCircle />}
+                label="Close All Tabs"
+                disabled={projectTabs.length === 0}
+                onClick={() => {
+                  close();
+                  void closeProjectTabs(project.path, projectTabs);
+                }}
+              />
+              <ContextMenuItem
+                id={domId("project-menu-close-file-tabs", project.id)}
+                icon={<Files />}
+                label="Close File Tabs"
+                disabled={fileTabs.length === 0}
+                onClick={() => {
+                  close();
+                  void closeProjectTabs(project.path, fileTabs);
+                }}
+              />
+              <ContextMenuItem
+                id={domId("project-menu-close-agent-tabs", project.id)}
+                icon={<MessageSquareX />}
+                label="Close Agent Tabs"
+                disabled={agentTabs.length === 0}
+                onClick={() => {
+                  close();
+                  void closeProjectTabs(project.path, agentTabs);
+                }}
+              />
+              {view.agents === "flat" && projectChatCount > 0 ? (
+                <ContextMenuItem
+                  id={domId("project-menu-close-chats", project.id)}
+                  icon={<MessageSquareX />}
+                  label="Close all chats"
+                  onClick={() => {
+                    close();
+                    for (const agent of projectAgents) {
+                      if (agent.sessions.length > 0) dropChats(project, agent.name, agent.sessions.map((session) => session.name));
+                    }
+                  }}
+                />
+              ) : null}
+            </>}
             {project.id === ALL_PROJECTS_ID ? null : (
               <>
-                <ContextMenuItem
-                  id={domId("project-menu-native-terminal", project.id)}
-                  icon={<SquareTerminal />}
-                  label="Open in Native Terminal"
-                  onClick={() => {
-                    close();
-                    void openInTerminal(project.path).catch((caught) => notice(messageOf(caught)));
-                  }}
-                />
-                <ContextMenuItem
-                  id={domId("project-menu-pin", project.id)}
-                  icon={project.pinned ? <PinOff /> : <Pin />}
-                  label={project.pinned ? "Unpin" : "Pin"}
-                  onClick={() => {
-                    close();
-                    void useProjects.getState().togglePin(project.id);
-                  }}
-                />
+                {!bulk && <>
+                  <ContextMenuItem
+                    id={domId("project-menu-native-terminal", project.id)}
+                    icon={<SquareTerminal />}
+                    label="Open in Native Terminal"
+                    onClick={() => {
+                      close();
+                      void openInTerminal(project.path).catch((caught) => notice(messageOf(caught)));
+                    }}
+                  />
+                  <ContextMenuItem
+                    id={domId("project-menu-pin", project.id)}
+                    icon={project.pinned ? <PinOff /> : <Pin />}
+                    label={project.pinned ? "Unpin" : "Pin"}
+                    onClick={() => {
+                      close();
+                      void useProjects.getState().togglePin(project.id);
+                    }}
+                  />
+                </>}
                 {groups.length > 0 ? (
                   <div
                     id={domId("project-menu-move-wrap", project.id)}
@@ -1566,7 +1633,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                       <div id={domId("project-menu-move-anchor", project.id)} className="absolute top-0 left-full z-10 pl-1">
                         <div id={domId("project-menu-groups", project.id)} role="menu" aria-label="Groups" className={cn(contextMenuPanelClass, "max-h-[70vh] overflow-auto")}>
                           {groups.map((group) => {
-                            const currentGroup = groupIdOf(groups, project.id) === group.id;
+                            const currentGroup = ids.every(id => group.projectIds.includes(id));
                             return (
                               <ContextMenuItem
                                 key={group.id}
@@ -1577,7 +1644,8 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                                 title={currentGroup ? "Already in this group" : `Move to ${group.name}`}
                                 onClick={() => {
                                   close();
-                                  moveProject(project.id, group.id);
+                                  setSelection(null);
+                                  moveProject(ids, group.id);
                                 }}
                               />
                             );
@@ -1591,36 +1659,39 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                   id={domId("project-menu-new-group", project.id)}
                   icon={<Group />}
                   label="New group"
-                  title="Make a group and put this project in it"
+                  title="Create a group for the selection"
                   onClick={() => {
                     close();
-                    addGroup(project.id);
+                    setSelection(null);
+                    addGroup(ids);
                   }}
                 />
-                {groupIdOf(groups, project.id) ? (
+                {ids.some(id => groupIdOf(groups, id)) ? (
                   <ContextMenuItem
                     id={domId("project-menu-ungroup", project.id)}
                     icon={<FolderOutput />}
                     label="Remove from group"
                     onClick={() => {
                       close();
-                      moveProject(project.id, null);
+                      setSelection(null);
+                      moveProject(ids, null);
                     }}
                   />
                 ) : null}
                 <ContextMenuItem
                   id={domId("project-menu-remove", project.id)}
                   icon={<Trash2 />}
-                  label="Remove"
+                  label={bulk ? "Remove from tree" : "Remove"}
                   danger
                   onClick={() => {
                     close();
-                    removeProject(project);
+                    if (bulk) setPendingRemoval(ids);
+                    else removeProject(project);
                   }}
                 />
               </>
             )}
-            {closeAllProjects}
+            {!bulk && closeAllProjects}
           </ContextMenu>
         );
       }
@@ -2264,7 +2335,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
           </label>
         </div>
       ) : null}
-      {visible && <div id="projects-list" ref={scrollRef} data-panel-scroll="" role="tree" aria-label="Projects" className={cn("min-h-0 min-w-0 flex-1 overflow-auto pb-4", dropTarget === "root" && "bg-amber-500/10")}>
+      {visible && <div id="projects-list" ref={scrollRef} data-panel-scroll="" role="tree" aria-multiselectable="true" aria-label="Projects" className={cn("min-h-0 min-w-0 flex-1 overflow-auto pb-4", dropTarget === "root" && "bg-amber-500/10")}>
         {ordered.length === 0 && groups.length === 0 ? (
           <p id="projects-empty" className="px-3 py-2 text-xs text-zinc-600">
             Add a folder, or drop one here. Groups organize those folders in the list and are not folders on disk.
@@ -2278,6 +2349,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
             const cache = chats[key];
             const { shown, flatChats } = displayedChats(project);
             const current = activeId === project.id;
+            const selected = selection?.has(project.id) ?? current;
             const sessions = flatChats.map((row) => ({ agent: row.agentName, session: row.session.name }));
             const summary = rollupActivity(projectChatStatuses(project.path, sessions, activity, processStatus, liveProject, liveRunning));
             const listed = tabsByProject.get(project.id) ?? [];
@@ -2481,7 +2553,9 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                   data-project-id={project.id}
                   role="treeitem"
                   aria-expanded={open}
-                  aria-selected={current}
+                  aria-selected={selected}
+                  aria-current={current || undefined}
+                  onClickCapture={event => selectRow(event, project.id)}
                   title={absent ? `${project.path} — this folder is not on this computer` : project.path}
                   onClick={(event) => {
                     if (suppressProjectClick.current) return;
@@ -2499,14 +2573,14 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                     showMenu(event, group ? { kind: "group", group, x: event.clientX, y: event.clientY } : { kind: "project", project, x: event.clientX, y: event.clientY });
                   }}
                   onPointerDown={(event) => {
-                    if (isGroupProject(project)) return;
+                    if (event.ctrlKey || event.metaKey || event.shiftKey || isGroupProject(project)) return;
                     const all = project.id === ALL_PROJECTS_ID;
                     beginPointerDrag(event, all ? "all" : "project", project.id, project.name || fileName(project.path),
                       () => projectFolders(all ? projects : [project]));
                   }}
                   className={cn(
-                    "group flex cursor-pointer items-center gap-1",
-                    current ? "row-selected text-zinc-100" : "text-zinc-300 hover:bg-zinc-800/60",
+                    "group flex cursor-pointer select-none items-center gap-1",
+                    selected ? "row-selected text-zinc-100" : "text-zinc-300 hover:bg-zinc-800/60",
                     dropTarget === `project:${project.id}` && "bg-amber-500/15",
                   )}
                   style={projectsRowStyle(depth)}
@@ -2840,29 +2914,6 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
               }
               return <>{renderProject(focused, 0)}</>;
             }
-            const taken = new Set(groups.flatMap((group) => group.projectIds));
-            const all = projectRows.find((project) => project.id === ALL_PROJECTS_ID) ?? null;
-            const showAll = Boolean(!focusedGroupId && all && !view.editedProjectsOnly &&
-              (!attentionIds || attentionIds.has(all.id)) && projectMatchesQuery(all, projectNeedle));
-            const ungrouped = focusedGroupId ? [] : visibleProjects.filter((project) => !taken.has(project.id) && projectMatchesQuery(project, projectNeedle));
-            const visibleGroups = groups.flatMap((group) => {
-              if (focusedGroupId && group.id !== focusedGroupId) return [];
-              const groupChats = view.hideGroupChats || (attentionIds && !attentionIds.has(group.id))
-                ? null : groupChatProject(group);
-              const members = group.projectIds
-                .map(id => visibleById.get(id))
-                .filter((project): project is Project => Boolean(project))
-                .sort(compareProjects);
-              if (attentionIds && !groupChats && members.length === 0) return [];
-              if (!projectNeedle) {
-                if (view.editedProjectsOnly && members.length === 0) return [];
-                return [{ group, members, groupChats }];
-              }
-              const groupHit = group.name.toLowerCase().includes(projectNeedle);
-              const shownMembers = groupHit ? members : members.filter((project) => projectMatchesQuery(project, projectNeedle));
-              if (!groupHit && shownMembers.length === 0) return [];
-              return [{ group, members: shownMembers, groupChats }];
-            });
             if ((projectNeedle || attentionIds) && !showAll && ungrouped.length === 0 && visibleGroups.length === 0) {
               return (
                 <p id="projects-search-empty" className="px-3 py-2 text-xs text-zinc-600">
@@ -3068,6 +3119,27 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
         </div>
       ) : null}
       {openedMenu()}
+      <ActionConfirmDialog
+        id="projects-remove-selected-dialog"
+        title={`Remove ${pendingRemoval.length} projects from the tree?`}
+        copy="Your files and folders will stay on disk."
+        confirmLabel="Remove"
+        confirmTone="destructive"
+        open={pendingRemoval.length > 0}
+        onClose={() => setPendingRemoval([])}
+        onConfirm={() => {
+          setPendingRemoval([]);
+          void (async () => {
+            const { activeId, projects } = useProjects.getState();
+            const leaving = activeId === ALL_PROJECTS_ID
+              ? projects.filter(p => !pendingRemoval.includes(p.id)).length < 2
+              : activeId && pendingRemoval.includes(activeId);
+            if (leaving && !(await confirmLeaveProject("remove these projects"))) return;
+            setSelection(null);
+            await useProjects.getState().remove(pendingRemoval);
+          })().catch(caught => notice(messageOf(caught)));
+        }}
+      />
       <ActionConfirmDialog
         id="projects-close-all-dialog"
         title="Close all projects?"

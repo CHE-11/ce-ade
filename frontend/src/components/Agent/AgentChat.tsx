@@ -1,3 +1,7 @@
+import { captureEdit, editHasSelection, fieldOf, restoreEdit, type SavedEdit } from "@/lib/composer-edit";
+import { projectKey } from "../../lib/paths";
+import { openTaskConfiguration } from "../../lib/open-task-configuration";
+import { watchTaskConfig } from "../../lib/runtime/task-config";
 import { sessionSummary } from "../../lib/agent/session-summary";
 import { useViewMetrics } from "../../lib/performance/resource-tracker";
 import { Check, ChevronDown, ChevronRight, ClipboardPaste, Copy, Eraser, Eye, FileCode2, FilePen, Layers, Loader2, MessageSquarePlus, Pencil, RefreshCw, Scissors, ScrollText, ShieldAlert, ShieldCheck, Sparkles, Square, SquareTerminal, Trash2, Undo2, X } from "lucide-react";
@@ -14,7 +18,6 @@ import { useSettings } from "../../lib/stores/settings";
 import { useOnline } from "../../lib/use-online";
 import { relativeTo, sameProject } from "../../lib/paths";
 import { domId, messageOf, normalizePath } from "../../lib/tree";
-import { cancelAgentFileChange } from "../../lib/agent-file-change";
 import { reviewPath } from "../../lib/agent-edits";
 import { statPath, writeTextFile } from "../../lib/workbench-client";
 import { Button } from "../Button";
@@ -22,8 +25,11 @@ import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "../ContextMe
 import { useTasks } from "../../lib/stores/tasks";
 import { useWorkspace } from "../../lib/stores/workspace";
 import { useProjectDiagnostics } from "../../lib/agent/diagnostics-store";
-import { AgentComposer } from "./AgentComposer";
+import { AgentComposer, type ComposerActions } from "./AgentComposer";
+import { contextMentionToken } from "../../lib/agent-mentions";
+import { attachmentAt, copyDraft, hasInput, readDraftClipboard, type ComposerTransfer } from "../../lib/composer-transfer";
 import { AgentQuestionCard } from "./AgentQuestionCard";
+import { CheapRunCard } from "./CheapRunCard";
 import { SwarmRecoveryBanner } from "./SwarmRecoveryBanner";
 import { SwarmRunCard } from "./SwarmRunCard";
 import { AgentTranscript } from "./AgentTranscript";
@@ -32,11 +38,12 @@ import { AgentWorkspaceStrip, type WorkspaceDrawerTab } from "./AgentWorkspaceSt
 import { selectedMarkdown } from "../../lib/agent/selected-markdown";
 import { permissionForSession } from "../../lib/agent-permissions";
 import { questionForSession } from "../../lib/agent-questions";
-import { FileChangeCard } from "./FileChangeCard";
+import { AgentFileChange } from "./AgentFileChange";
 
 
 type Props = {
   project: string | null;
+  repos: string[];
   agent: string;
   sessionName: string;
   focusNonce: number;
@@ -115,46 +122,6 @@ function transcriptPlain(items: TranscriptItem[]) {
   return lines.join("\n\n");
 }
 
-type SavedEdit =
-  | { kind: "input"; element: HTMLInputElement | HTMLTextAreaElement; start: number; end: number }
-  | { kind: "editor"; element: HTMLElement; range: Range | null };
-
-function fieldOf(target: EventTarget | null) {
-  if (!(target instanceof Element)) return null;
-  return target.closest<HTMLElement>("input, textarea, [contenteditable='true']");
-}
-
-function captureEdit(target: EventTarget | null): SavedEdit | null {
-  const field = fieldOf(target);
-  if (!field) return null;
-  if (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) {
-    return { kind: "input", element: field, start: field.selectionStart ?? 0, end: field.selectionEnd ?? 0 };
-  }
-  const selection = window.getSelection();
-  const range = selection && selection.rangeCount > 0 && field.contains(selection.anchorNode) ? selection.getRangeAt(0).cloneRange() : null;
-  return { kind: "editor", element: field, range };
-}
-
-function editHasSelection(edit: SavedEdit | null) {
-  if (!edit) return false;
-  if (edit.kind === "input") return edit.start !== edit.end;
-  return Boolean(edit.range && !edit.range.collapsed);
-}
-
-function restoreEdit(edit: SavedEdit | null) {
-  if (!edit) return;
-  edit.element.focus();
-  if (edit.kind === "input") {
-    edit.element.setSelectionRange(edit.start, edit.end);
-    return;
-  }
-  if (!edit.range) return;
-  const selection = window.getSelection();
-  if (!selection) return;
-  selection.removeAllRanges();
-  selection.addRange(edit.range);
-}
-
 async function openRules(project: string | null) {
   if (!project) return;
   const path = ".ce-ade/rules/rules.mdc";
@@ -204,7 +171,7 @@ function permissionPreview(request: AgentPermissionRequest) {
   };
 }
 
-export const AgentChat = memo(function AgentChat({ project, agent, sessionName, focusNonce, scope = "", groupId, tabId, visible = true, onOpenDiff, onOpenSettings }: Props) {
+export const AgentChat = memo(function AgentChat({ project, repos, agent, sessionName, focusNonce, scope = "", groupId, tabId, visible = true, onOpenDiff, onOpenSettings }: Props) {
   useViewMetrics("agent", visible);
   const sid = (id: string) => (scope ? `${scope}-${id}` : id);
   const runtime = useAgents((state) => state.runtime);
@@ -229,7 +196,17 @@ export const AgentChat = memo(function AgentChat({ project, agent, sessionName, 
   const customAgents = useSettings((state) => state.agents.customAgents);
   const enabledAgents = useSettings((state) => state.agents.enabledAgents);
   const agentOrder = useSettings((state) => state.agents.agentOrder);
-  const [chatMenu, setChatMenu] = useState<{ x: number; y: number; field: boolean; selectedText: string; userId: string | null } | null>(null);
+  const composer = useRef<ComposerActions>(null);
+  const savedEdit = useRef<SavedEdit | null>(null);
+  const [chatMenu, setChatMenu] = useState<{
+    x: number; y: number; field: boolean; selectedText: string; userId: string | null;
+    draft: ComposerTransfer | null; attachment: ComposerTransfer | null;
+  } | null>(null);
+  useEffect(() => {
+    savedEdit.current = null;
+    setChatMenu(null);
+    setMenu(null);
+  }, [project, agent, sessionName, visible]);
   const loggedPrompt = useAgents((state) => {
     if (!chatMenu?.userId) return;
     const items = state.states[sessionKey(agent, sessionName)]?.items;
@@ -243,7 +220,6 @@ export const AgentChat = memo(function AgentChat({ project, agent, sessionName, 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<WorkspaceDrawerTab>("checks");
   const verificationStatus = useWorkspace((state) => state.verifications[sessionKey(agent, sessionName)]?.status ?? "idle");
-  const savedEdit = useRef<SavedEdit | null>(null);
   const renameRef = useRef<HTMLInputElement>(null);
   const skipRename = useRef(false);
   const target = { agent, session: sessionName };
@@ -254,10 +230,15 @@ export const AgentChat = memo(function AgentChat({ project, agent, sessionName, 
     if (visible) useAgents.getState().prepareSession(agent, sessionName);
   }, [visible, agent, sessionName]);
 
+  const taskSnapshot = useTasks(state => project ? state.loaded[projectKey(project)] : undefined);
+  const taskSignature = JSON.stringify([taskSnapshot?.taskConfigFile, taskSnapshot?.tasks, taskSnapshot?.tasksError, taskSnapshot?.tasksWarnings]);
+  useEffect(() => {
+    if (visible && project) void useWorkspace.getState().discover(project, true);
+  }, [visible, project, taskSignature]);
+
   useEffect(() => {
     if (!visible || !project) return;
-    void useWorkspace.getState().discover(project);
-    void useTasks.getState().load(project);
+    return watchTaskConfig(project, () => useTasks.getState().load(project), error => useAgents.getState().showNotice(String(error)));
   }, [visible, project]);
 
   const knownAgents = [...new Set([...(runtime?.builtinAgents.length ? runtime.builtinAgents : BUILTIN_AGENTS), ...customAgents.map((item) => item.name)])];
@@ -306,23 +287,49 @@ export const AgentChat = memo(function AgentChat({ project, agent, sessionName, 
     savedEdit.current = edit;
     const selection = window.getSelection();
     const selectedText = edit ? "" : selectedMarkdown(selection, event.currentTarget) ?? selection?.toString() ?? "";
-    const userId = event.target instanceof Element ? event.target.closest("[data-chat-user]")?.getAttribute("data-chat-user") ?? null : null;
+    const element = event.target instanceof Element ? event.target : null;
+    const userId = element?.closest<HTMLElement>("[data-chat-user]")?.dataset.chatUser ?? null;
+    const chip = element?.closest<HTMLElement>("[data-attachment-id], [data-attachment-media], [data-mention-token]");
+    const draft = element?.closest("[data-composer-input]") ? composer.current?.draft() ?? null : null;
+    let attachment: ComposerTransfer | null = null;
+    if (chip) {
+      const message = userId && useAgents.getState().states[sessionKey(agent, sessionName)]?.items.find(item => item.id === userId);
+      const source = message && message.kind === "user" ? message :
+        element?.closest("[data-agent-composer]") ? composer.current?.draft() : null;
+      if (source) attachment = attachmentAt(source, chip.dataset, contextMentionToken);
+    }
     setMenu(null);
-    setChatMenu({ x: event.clientX, y: event.clientY, field: edit != null, selectedText, userId });
+    setChatMenu({ x: event.clientX, y: event.clientY, field: edit != null, selectedText, userId, draft, attachment });
   };
 
   const closeChatMenu = () => setChatMenu(null);
 
   const runEdit = (command: "cut" | "copy" | "paste") => {
-    restoreEdit(savedEdit.current);
+    const edit = savedEdit.current;
+    restoreEdit(edit);
     const wrote = document.execCommand(command);
     closeChatMenu();
-    if (command === "paste" && !wrote) {
-      void navigator.clipboard.readText().then((text) => {
-        restoreEdit(savedEdit.current);
-        document.execCommand("insertText", false, text);
+    if (command === "paste" && !wrote && edit) {
+      const value = edit.element.textContent;
+      const read = chatMenu?.draft && project ? readDraftClipboard(project) : navigator.clipboard.readText();
+      void read.then(result => {
+        if (savedEdit.current !== edit || !edit.element.isConnected || document.activeElement !== edit.element ||
+            edit.element.textContent !== value) return;
+        restoreEdit(edit);
+        if (typeof result === "string") document.execCommand("insertText", false, result);
+        else composer.current?.paste(result);
       }).catch((caught: unknown) => useAgents.getState().showNotice(messageOf(caught)));
     }
+  };
+
+  const copyInput = (draft: ComposerTransfer | null) => {
+    closeChatMenu();
+    if (!draft || !project) return;
+    void copyDraft(project, draft).catch(error => {
+      if (useAgents.getState().project === project) {
+        useAgents.getState().showNotice("Could not copy to clipboard. " + messageOf(error));
+      }
+    });
   };
 
   const copyText = (text: string | undefined) => {
@@ -477,10 +484,10 @@ export const AgentChat = memo(function AgentChat({ project, agent, sessionName, 
           </span>
         </HeaderButton>
         <HeaderButton
-          id={sid("agent-ade-config")}
-          label="Open or create .ce-ade/ade.json validation config"
+          id={sid("agent-edit-tasks")}
+          label="Edit Tasks"
           disabled={!project}
-          onClick={() => { if (project) void useWorkspace.getState().openOrCreateAdeConfig(project); }}
+          onClick={() => { if (project) void openTaskConfiguration(project); }}
         >
           <FileCode2 size={13} />
         </HeaderButton>
@@ -528,8 +535,10 @@ export const AgentChat = memo(function AgentChat({ project, agent, sessionName, 
           </p>
         ) : (
           <ChatBody
+            composer={composer}
             scope={scope}
             project={project}
+            repos={repos}
             agent={agent}
             sessionName={sessionName}
             visible={visible}
@@ -545,6 +554,26 @@ export const AgentChat = memo(function AgentChat({ project, agent, sessionName, 
 
       {chatMenu ? (
         <ContextMenu id={sid("agent-chat-menu")} label="Chat" x={chatMenu.x} y={chatMenu.y} onClose={closeChatMenu}>
+          {chatMenu.attachment && (
+            <ContextMenuItem
+              id={sid("agent-chat-menu-copy-attachment")}
+              icon={<Copy />}
+              label="Copy attachment"
+              onClick={() => copyInput(chatMenu.attachment)}
+            />
+          )}
+          {chatMenu.draft && (
+            <>
+              <ContextMenuItem
+                id={sid("agent-chat-menu-copy-input")}
+                icon={<Copy />}
+                label="Copy input with attachments"
+                disabled={!hasInput(chatMenu.draft)}
+                onClick={() => copyInput(chatMenu.draft)}
+              />
+              <ContextMenuSeparator id={sid("agent-chat-menu-separator-draft")} />
+            </>
+          )}
           {chatMenu.userId ? (
             <>
               <ContextMenuItem
@@ -625,13 +654,13 @@ export const AgentChat = memo(function AgentChat({ project, agent, sessionName, 
             }}
           />
           <ContextMenuItem
-            id={sid("agent-chat-menu-ade-config")}
+            id={sid("agent-chat-menu-edit-tasks")}
             icon={<FileCode2 />}
-            label="Edit ade.json"
+            label="Edit Tasks"
             disabled={!project}
             onClick={() => {
               closeChatMenu();
-              if (project) void useWorkspace.getState().openOrCreateAdeConfig(project);
+              if (project) void openTaskConfiguration(project);
             }}
           />
           <ContextMenuItem
@@ -758,7 +787,7 @@ export const AgentChat = memo(function AgentChat({ project, agent, sessionName, 
 });
 
 function latestFileDiffs(project: string, items: TranscriptItem[]) {
-  const found = new Map<string, { oldText: string | null; newText: string | null }>();
+  const found = new Map<string, { oldText: string | null; newText?: string }>();
   for (const item of items) {
     if (item.kind === "user") found.clear();
     if (item.kind !== "tool" || item.status !== "completed") continue;
@@ -769,7 +798,7 @@ function latestFileDiffs(project: string, items: TranscriptItem[]) {
       const key = normalizePath(relative);
       const first = found.get(key);
       if (content.oldText === undefined && !first) continue;
-      found.set(key, { oldText: first ? first.oldText : content.oldText ?? null, newText: content.newText ?? null });
+      found.set(key, { oldText: first ? first.oldText : content.oldText ?? null, newText: content.newText });
     }
   }
   return found;
@@ -780,8 +809,10 @@ function changeId(path: string) {
 }
 
 const ChatBody = memo(function ChatBody({
+  composer,
   scope,
   project,
+  repos,
   agent,
   sessionName,
   visible,
@@ -792,8 +823,10 @@ const ChatBody = memo(function ChatBody({
   onOpenSettings,
   onRetry,
 }: {
+  composer: React.RefObject<ComposerActions | null>;
   scope: string;
   project: string;
+  repos: string[];
   agent: string;
   sessionName: string;
   visible: boolean;
@@ -820,8 +853,7 @@ const ChatBody = memo(function ChatBody({
     setFilesOpenFor(sessionIdentity);
     setFilesOpen(false);
   }
-  const fileDiffs = useMemo(() => (filesOpen && project && session ? latestFileDiffs(project, session.items) : new Map()), [filesOpen, project, session?.items]);
-  const changeTarget = session ? { agent: session.agent, session: session.name } : undefined;
+  const fileDiffs = useMemo(() => filesOpen && session ? latestFileDiffs(project, session.items) : null, [filesOpen, project, session?.items]);
   // Streamed output renders at low priority so keystrokes in the composer are never queued behind the transcript.
   const deferredSession = useDeferredValue(session);
   const transcriptSession = deferredSession?.key === session?.key ? deferredSession : session;
@@ -848,12 +880,10 @@ const ChatBody = memo(function ChatBody({
         agent,
         sessionName,
         turnId: session?.running?.turnId ?? null,
-        active: activeSession,
-        items: session?.items,
       }),
-    [pendingQuestions, project, agent, sessionName, session?.running?.turnId, activeSession, session?.items],
+    [pendingQuestions, project, agent, sessionName, session?.running?.turnId],
   );
-  const [answeringQuestion, setAnsweringQuestion] = useState(false);
+  const [answeringQuestion, setAnsweringQuestion] = useState<string | null>(null);
   const online = useOnline();
   const preview = permission && permissionPreview(permission);
   const answerPermission = (allow: boolean, decision: "once" | "deny" | "alwaysProject" | "alwaysAny" | "never") => {
@@ -884,6 +914,7 @@ const ChatBody = memo(function ChatBody({
       {visible && session?.recordId && session.historyLoaded && !session.running && session.queue.length === 0 && (
         <SwarmRecoveryBanner key={session.recordId} id={sid("agent-swarm-recovery")} project={project} agent={agent} session={sessionName} recordId={session.recordId} />
       )}
+      {session?.running?.workMode === "cheap" && <CheapRunCard project={project} id={sid("agent-cheap-live")} turn={session.running.turnId} live />}
       {transcriptSession?.running?.workMode==="swarm" && <SwarmRunCard project={project} id={sid("agent-swarm-live")} turn={transcriptSession.running.turnId} compact />}
       {transcriptSession ? (
         <AgentTranscript
@@ -965,22 +996,20 @@ const ChatBody = memo(function ChatBody({
             <div id={sid("agent-changes-list")} className="flex max-h-72 flex-col gap-0.5 overflow-auto px-2 pb-2">
               {Object.entries(session.changed)
                 .sort((left, right) => left[1] - right[1])
-                .map(([path], index) => {
-                  const pair = fileDiffs.get(normalizePath(path));
-                  const missing = !pair || (pair.oldText == null && pair.newText == null);
-                  return (
-                    <FileChangeCard
-                      key={path}
-                      id={sid(`agent-change-${index}-${changeId(path)}`)}
-                      path={path}
-                      oldText={pair?.oldText}
-                      newText={pair?.newText}
-                      missing={missing}
-                      onKeep={() => useAgents.getState().clearChanged(changeTarget, path)}
-                      onCancel={() => void cancelAgentFileChange(project, path, pair?.oldText, changeTarget)}
-                    />
-                  );
-                })}
+                .map(([path, changedAt], index) => (
+                  <AgentFileChange
+                    key={`${project}\0${session.key}\0${path}`}
+                    id={sid(`agent-change-${index}-${changeId(path)}`)}
+                    project={project}
+                    repos={repos}
+                    agent={session.agent}
+                    session={session.name}
+                    path={path}
+                    changedAt={changedAt}
+                    running={!!session.running}
+                    diff={fileDiffs?.get(normalizePath(path))}
+                  />
+                ))}
             </div>
           ) : null}
         </div>
@@ -1047,22 +1076,22 @@ const ChatBody = memo(function ChatBody({
           key={question.requestId}
           scope={scope}
           request={question}
-          submitting={answeringQuestion}
+          submitting={answeringQuestion === question.requestId}
           onSubmit={(answers, note) => {
-            setAnsweringQuestion(true);
+            setAnsweringQuestion(question.requestId);
             void useAgents
               .getState()
               .respondQuestion(question.requestId, answers, false, note)
               .catch((caught: unknown) => useAgents.getState().showNotice(messageOf(caught)))
-              .finally(() => setAnsweringQuestion(false));
+              .finally(() => setAnsweringQuestion(id => id === question.requestId ? null : id));
           }}
           onSkip={() => {
-            setAnsweringQuestion(true);
+            setAnsweringQuestion(question.requestId);
             void useAgents
               .getState()
               .respondQuestion(question.requestId, [], true)
               .catch((caught: unknown) => useAgents.getState().showNotice(messageOf(caught)))
-              .finally(() => setAnsweringQuestion(false));
+              .finally(() => setAnsweringQuestion(id => id === question.requestId ? null : id));
           }}
         />
       ) : null}
@@ -1077,6 +1106,7 @@ const ChatBody = memo(function ChatBody({
         </p>
       )}
       <AgentComposer
+        actions={composer}
         scope={scope}
         project={project}
         sessionId={session?.key ?? null}

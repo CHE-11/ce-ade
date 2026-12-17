@@ -1,6 +1,6 @@
 import type { AgentSettings } from "../../../types/git";
 
-const keys = ["defaultAgent", "models", "thinking", "modelThinking", "hiddenModels", "enabledAgents", "agentOrder"] as const;
+const keys = ["defaultAgent", "models", "thinking", "modelFast", "modelThinking", "hiddenModels", "enabledAgents", "agentOrder"] as const;
 type Preferences = Pick<AgentSettings, typeof keys[number]>;
 
 export function equalSettings(a: unknown, b: unknown) {

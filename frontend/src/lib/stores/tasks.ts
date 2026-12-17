@@ -52,6 +52,7 @@ const emptyAde = (): ProjectAde => ({
   tasksError: null,
   tasksWarnings: [],
   tasksFile: false,
+  taskConfigFile: null,
   mcp: [],
   mcpError: null,
   mcpFile: false,

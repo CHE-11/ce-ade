@@ -93,9 +93,23 @@ export function mergeToolEdits(previous: ToolItem | null, next: ToolItem) {
   } else if (previous.editPaths) {
     next.editPaths = previous.editPaths;
   }
-  const paths = new Set(next.content.filter((entry) => entry?.type === "diff" && typeof entry.path === "string" && entry.path).map((entry) => entry.path));
-  const retained = previous.content.filter((entry) => entry?.type === "diff" && typeof entry.path === "string" && entry.path && !paths.has(entry.path));
-  if (retained.length) next.content = [...retained, ...next.content];
+  // A completion can repeat a path with only one side of the original diff.
+  const earlierDiffs = previous.content.filter(entry => entry?.type === "diff" && typeof entry.path === "string" && entry.path);
+  if (earlierDiffs.length) {
+    const replaced = new Set<string>();
+    const merged = next.content.map(entry => {
+      if (entry?.type !== "diff" || !entry.path) return entry;
+      const prior = earlierDiffs.find(diff => diff.path === entry.path);
+      if (!prior) return entry;
+      replaced.add(entry.path);
+      return {
+        ...entry,
+        oldText: entry.oldText === undefined ? prior.oldText : entry.oldText,
+        newText: entry.newText === undefined ? prior.newText : entry.newText,
+      };
+    });
+    next.content = [...earlierDiffs.filter(diff => !replaced.has(diff.path!)), ...merged];
+  }
   const nextLocations = toolLocations(next.locations);
   const locationPaths = new Set(nextLocations.map((location) => location.path));
   const missing = toolLocations(previous.locations).filter((location) => !locationPaths.has(location.path));

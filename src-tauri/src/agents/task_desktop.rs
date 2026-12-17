@@ -40,7 +40,6 @@ impl Client {
             project: project.into(),
             agent: "fixture".into(),
             session: turn.into(),
-            ask_question_seen_at: None,
             task_tool_seen_at: None,
             task_usage: Arc::new(()),
         });

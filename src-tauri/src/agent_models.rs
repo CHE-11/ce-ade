@@ -27,6 +27,8 @@ pub struct AgentModelQuote {
     pub input_per_million: f64,
     /// USD per million output tokens.
     pub output_per_million: f64,
+    #[serde(skip)]
+    pub tool_context: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -49,6 +51,15 @@ struct PriceIndex {
 }
 
 static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
+
+#[cfg(all(test, windows))]
+pub(crate) fn fixture_prices(catalog: Value) {
+    *CACHE.lock().unwrap() = Some(Cache {
+        at: Instant::now(),
+        groups: groups_from_catalog(&catalog),
+        prices: prices_from_catalog(&catalog),
+    });
+}
 
 pub async fn list_agent_models(refresh: bool) -> Result<Vec<AgentModelGroup>, String> {
     if !refresh {
@@ -102,7 +113,7 @@ pub fn cached_chat_price(provider: &str, model_id: &str) -> Option<(f64, f64)> {
     lookup_price(&cache.as_ref()?.prices, provider, model_id)
 }
 
-fn fresh_cache() -> Option<Vec<AgentModelGroup>> {
+pub(crate) fn fresh_cache() -> Option<Vec<AgentModelGroup>> {
     let cache = CACHE.lock().ok()?;
     let cached = cache.as_ref()?;
     if cached.at.elapsed() < CACHE_TTL {
@@ -306,6 +317,8 @@ fn quote(key: &str, model: &Value) -> Option<(String, AgentModelQuote)> {
             name: name.to_string(),
             input_per_million: input,
             output_per_million: output,
+            tool_context: model.pointer("/limit/context").and_then(Value::as_u64)
+                .filter(|_| model.get("tool_call").and_then(Value::as_bool) == Some(true)),
         },
     ))
 }

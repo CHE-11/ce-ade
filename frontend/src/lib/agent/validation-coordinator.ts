@@ -1,4 +1,10 @@
-import { buildValidationFixPrompt, shouldTriggerAutoFix, type SessionVerification } from "./validation-policy";
+import {
+  buildValidationFixPrompt,
+  hasYamlTasks,
+  shouldAutoValidate,
+  shouldTriggerAutoFix,
+  type SessionVerification,
+} from "./validation-policy";
 import { useWorkspace } from "../stores/workspace";
 import type { TranscriptItem } from "../stores/agents";
 import type { WorkModeId } from "../agent-work-modes";
@@ -44,11 +50,16 @@ export async function runPostTurnValidation(params: {
   if (params.editedFiles.length === 0) return;
 
   const workspace = useWorkspace.getState();
-  const profile = await workspace.discover(params.project);
+  const profile = await workspace.discover(params.project, true);
   if (!profile) return params.onReport?.(null, "Workspace checks unavailable.");
 
   const prefs = workspace.getPrefs(params.project);
-  if (!prefs.autoValidate && !profile.hooks.configured) return params.onReport?.(null, "Automatic checks disabled.");
+  // Gate automatic execution before runChecks can apply saved selectedCheckIds.
+  if (!shouldAutoValidate(profile, prefs.autoValidate)) {
+    return params.onReport?.(null, hasYamlTasks(profile)
+      ? "Project YAML tasks are available for explicit execution. Automatic checks are disabled."
+      : "Automatic checks disabled.");
+  }
 
   const verification = await workspace.runChecks(params.project, params.sessionKey, {
     editedFiles: params.editedFiles,

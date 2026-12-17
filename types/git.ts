@@ -257,6 +257,30 @@ export interface AgentModelQuote {
   outputPerMillion: number;
 }
 
+export type CheapLimits = { model: string | null; thinking: ThinkingMode | null };
+export type ActiveCheap = { progress: CheapProgress; questions: import("./agents").AgentQuestionRequest[] };
+export type CheapStage = {
+  phase: string;
+  verification?: string | null;
+  model: string | null;
+  thinking: string | null;
+  status: "running" | "done" | "failed" | "cancelled";
+  price: [number, number] | null;
+  usage: Record<string, number>;
+};
+export type CheapProgress = CheapLimits & {
+  turnId: string;
+  project: string;
+  agent: string;
+  session: string;
+  worker: string | null;
+  fallback: string | null;
+  stages: CheapStage[];
+  status: CheapStage["status"] | "interrupted";
+  revision: number;
+  startedAt: number;
+};
+
 export interface AgentModelGroup {
   agent: string;
   models: AgentModelQuote[];
@@ -264,6 +288,7 @@ export interface AgentModelGroup {
 
 /** A model id a saved agent session advertised. */
 export interface AdvertisedModel {
+  fast?: boolean;
   id: string;
   name: string;
 }
@@ -908,6 +933,7 @@ export interface AgentSettings {
   /** Agent name to model ids left out of the composer model picker. */
   hiddenModels: Record<string, string[]>;
   /** Agent name to model id to default thinking level. Wins over `thinking` for that model. */
+  modelFast: Record<string, Record<string, boolean>>;
   modelThinking: Record<string, Record<string, ThinkingMode>>;
   alerts: AgentAlerts;
   /**
@@ -964,6 +990,7 @@ export interface AiChatAlerts {
 
 /** Read-only AI Chat. Provider keys stay in the credential manager. */
 export interface AiChatSettings {
+  fast: boolean;
   provider: AiChatProvider;
   models: Record<string, string>;
   /** Provider id to model ids hidden from the AI Chat picker. */
@@ -990,6 +1017,10 @@ export interface AiChatStatus {
 export interface AiChatModel {
   id: string;
   name: string;
+  /** Vercel advertises Fast routing on this model in its /v1/models catalog. */
+  fast?: boolean;
+  /** Provider priority processing is a separate option from Gateway Fast routing. */
+  priority?: boolean;
   /** USD per million input tokens, when the gateway or catalog reports a price. */
   inputPerMillion?: number;
   /** USD per million output tokens, when the gateway or catalog reports a price. */
@@ -1035,6 +1066,7 @@ export interface AiChatConversation {
 }
 
 export interface AiChatSend {
+  fast?: boolean;
   conversationId: string;
   project: string;
   text: string;
@@ -1061,6 +1093,7 @@ export interface AiChatPromptMessage {
 
 /** User message is saved. The frontend streams the reply through the Vercel AI Gateway SDK. */
 export interface AiChatPrepared {
+  fast: boolean;
   turnId: string;
   conversation: AiChatConversation;
   model: string;

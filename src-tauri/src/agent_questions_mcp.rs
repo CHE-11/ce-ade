@@ -89,9 +89,12 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
     }
     let endpoint = live_endpoint()?;
     let project = std::env::var("CE_ADE_PROJECT").unwrap_or_default();
+    let key = std::env::var("CE_ADE_QUESTION_SESSION")
+        .map_err(|_| "Reconnect the agent session to enable questions.".to_string())?;
     let mut payload = args.clone();
     if let Some(map) = payload.as_object_mut() {
         map.insert("project".into(), Value::String(project));
+        map.insert("sessionKey".into(), Value::String(key));
     } else {
         return Err("Invalid arguments for ask_question.".into());
     }
@@ -100,7 +103,15 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
 
 fn live_endpoint() -> Result<Endpoint, String> {
     let directory = state_folder().join("questions");
-    let mut endpoints = read_endpoints(&directory);
+    // A newer app sharing this profile must not receive another window's questions.
+    let mut endpoints = match std::env::var("CE_ADE_QUESTION_HOST") {
+        Ok(value) => {
+            let pid = value.parse::<u32>().map_err(|_| "Invalid question host.")?;
+            vec![parse_endpoint(&directory.join(format!("{pid}.json")))
+                .ok_or("The original question host has closed. Reconnect the agent session.")?]
+        }
+        Err(_) => read_endpoints(&directory),
+    };
     endpoints.sort_by(|left, right| right.modified.cmp(&left.modified));
     if endpoints.is_empty() {
         return Err("ce-ade is not running.".into());

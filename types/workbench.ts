@@ -337,6 +337,7 @@ export interface ProjectAde {
   /** Problems with single tasks or keys. The rest of the file still loads. */
   tasksWarnings: string[];
   tasksFile: boolean;
+  taskConfigFile: string | null;
   mcp: ProjectMcp[];
   mcpError: string | null;
   mcpFile: boolean;
@@ -407,6 +408,7 @@ export interface WorkspaceProfile {
   validation: AdeValidationConfig;
   ruleFiles: string[];
   configFile: string | null;
+  taskConfigFile: string | null;
   warnings: string[];
 }
 

@@ -1,4 +1,5 @@
 import { createRoot } from "react-dom/client";
+import { checkFastToggle } from "./fast-toggle";
 import { SwarmDraftReview } from "../src/components/Agent/SwarmDraftReview";
 import { SwarmEstimate } from "../src/components/Agent/SwarmEstimate";
 import { SwarmTaskGraph } from "../src/components/Agent/SwarmTaskGraph";
@@ -59,6 +60,7 @@ async function checkGraph(snapshot: SwarmSnapshot) {
 }
 
 export async function check(snapshot: SwarmSnapshot, discard: SwarmSnapshot) {
+  await checkFastToggle(root, until);
   await checkGraph(snapshot);
   const byId = (id: string) => document.getElementById("review-" + id) as HTMLInputElement;
   const show = (run: SwarmSnapshot) => root.render(<>

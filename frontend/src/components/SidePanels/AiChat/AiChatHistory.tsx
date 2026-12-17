@@ -39,7 +39,11 @@ export function AiChatHistory({ sid, width, resizable, onCollapse }: Props) {
     <aside
       id={sid("ai-chat-history")}
       style={{ width }}
-      className="relative flex max-w-[70%] shrink-0 flex-col border-r border-zinc-800"
+      className={cn(
+        "relative flex max-w-[70%] shrink-0 flex-col border-r border-zinc-800",
+        "[@container(max-width:800px)]:absolute [@container(max-width:800px)]:inset-y-0 [@container(max-width:800px)]:left-0",
+        "[@container(max-width:800px)]:z-40 [@container(max-width:800px)]:bg-zinc-950 [@container(max-width:800px)]:shadow-xl",
+      )}
     >
       <div id={sid("ai-chat-history-tools")} className="flex items-center gap-1 px-2 py-1.5">
         <label id={sid("ai-chat-history-search-label")} className="flex min-w-0 flex-1 items-center gap-1 rounded border border-zinc-800 bg-zinc-950 px-1.5">

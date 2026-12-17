@@ -119,12 +119,13 @@ pub struct PromptRequest {
     /// `prompt` does not accept `--config-option`; that flag is only valid on `exec`.
     #[serde(default)]
     pub thinking: Option<String>,
+    pub fast: Option<bool>,
     #[serde(default)]
     pub timeout_secs: u32,
     /// Images and videos attached to this turn. Empty keeps the prompt as plain text.
     #[serde(default)]
     pub attachments: Vec<AgentAttachment>,
-    /// Composer work mode (`agent`, `plan`, `ask`, `debug`, `swarm`).
+    /// Composer work mode (`agent`, `cheap`, `plan`, `ask`, `debug`, `swarm`).
     #[serde(default)]
     pub work_mode: Option<String>,
 }
@@ -186,7 +187,6 @@ struct Running {
     project: String,
     agent: String,
     session: String,
-    ask_question_seen_at: Option<Instant>,
     task_tool_seen_at: Option<Instant>,
     task_usage: Arc<()>,
 }
@@ -258,19 +258,11 @@ fn note_tool_events(turn_id: &str, message: &Value) {
     let Some(update) = is_active_tool_message(message) else {
         return;
     };
-    let ask_question = is_ask_question_update(update);
-    let task_tool = is_task_tool_update(update);
-    if !ask_question && !task_tool {
+    if !is_task_tool_update(update) {
         return;
     }
     if let Some(entry) = running_lock().get_mut(turn_id) {
-        let now = Instant::now();
-        if ask_question {
-            entry.ask_question_seen_at = Some(now);
-        }
-        if task_tool {
-            entry.task_tool_seen_at = Some(now);
-        }
+        entry.task_tool_seen_at = Some(Instant::now());
     }
 }
 
@@ -322,8 +314,56 @@ fn resolve_running_turn(
     None
 }
 
-pub(crate) fn resolve_question_turn(project: &str) -> Option<(String, String, String)> {
-    resolve_running_turn(project, |entry| entry.ask_question_seen_at)
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct QuestionOwner {
+    pub project: String,
+    pub agent: String,
+    pub session: String,
+    pub turn_id: String,
+}
+
+fn question_owner<'a>(
+    project: &str,
+    key: &str,
+    runs: impl Iterator<Item = (&'a str, &'a str, &'a str, &'a str, bool)>,
+) -> Option<QuestionOwner> {
+    if project.trim().is_empty() || key.is_empty() {
+        return None;
+    }
+    let project_key = crate::project_ade::project_key(project);
+    let mut matches = runs.filter(|(_, root, agent, session, cancelled)| {
+        !cancelled && task_session(agent, session) == key
+            && crate::project_ade::project_key(root) == project_key
+    });
+    let (turn_id, project, agent, session, _) = matches.next()?;
+    matches.next().is_none().then(|| QuestionOwner {
+        project: project.into(), agent: agent.into(), session: session.into(), turn_id: turn_id.into(),
+    })
+}
+
+pub(crate) fn resolve_question_turn(project: &str, key: &str) -> Option<QuestionOwner> {
+    let runs = running_lock();
+    let owner = question_owner(project, key, runs.iter().map(|(id, run)| (
+        id.as_str(), run.project.as_str(), run.agent.as_str(), run.session.as_str(), run.cancelled,
+    )))?;
+    drop(runs);
+    Some(cheap::owner(owner))
+}
+
+#[test]
+fn question_ownership_requires_one_live_session_in_the_project() {
+    let key = task_session("codex", "main");
+    let a = ("a", "/repo", "codex", "main", false);
+    let runs = [("b", "/repo", "codex", "side", false), a,
+        ("c", "/other", "codex", "main", false), ("d", "/repo", "claude", "main", false),
+        ("old", "/repo", "codex", "main", true)];
+    for owner in [question_owner("/repo/", &key, runs.into_iter()),
+                  question_owner("/repo", &key, runs.into_iter().rev())] {
+        assert_eq!(owner.unwrap().turn_id, "a");
+    }
+    assert!(question_owner("/repo", &key, [a, a].into_iter()).is_none());
+    assert!(question_owner("/repo", "", runs.into_iter()).is_none());
+    assert!(question_owner("/repo", &key, runs[2..].iter().copied()).is_none());
 }
 
 pub(crate) fn resolve_task_turn(project: &str) -> Option<(String, String, String)> {
@@ -350,6 +390,7 @@ fn pending_permissions() -> &'static Mutex<HashMap<String, PendingPermission>> {
 
 pub fn respond_permission(turn_id: Option<&str>, request_id: &str, allow: bool, decision: Option<String>) -> Result<(), String> {
     if crate::tasks::has_pending_approval(request_id) || request_id.starts_with("task-perm-") {
+        if !allow && let Some(id) = turn_id { cheap::deny(id); }
         return crate::tasks::respond_approval(request_id, allow, decision.as_deref(), emitter());
     }
     let turn_id = turn_id.ok_or("That permission request is no longer active.")?;
@@ -364,6 +405,7 @@ pub fn respond_permission(turn_id: Option<&str>, request_id: &str, allow: bool, 
         crate::agent_permissions::remember(emitter(), &request.project, &request.rule, &decision)?;
     }
     let request = pending.remove(turn_id).expect("checked pending request");
+    if !allow { cheap::deny(turn_id); }
     let mut writer = request.writer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     writer.write_all(if allow { b"y\r" } else { b"n\r" })
         .and_then(|()| writer.flush())
@@ -621,6 +663,14 @@ fn run_quiet(project: &str, agent: &str, args: &[String]) -> Result<Output, Stri
 }
 
 fn runner_for(project: &str, agent: &str, args: &mut [String]) -> Result<Acpx, String> {
+    #[cfg(all(test, windows))]
+    if std::env::var_os("CE_ADE_ROUTING_FIXTURE").is_some() {
+        return Ok(Acpx {
+            program: PathBuf::from("node"),
+            prefix: vec![format!("{}/../scripts/fixtures/routing-agent.mjs", env!("CARGO_MANIFEST_DIR"))],
+            via_npx: false,
+        });
+    }
     if freehand::is(agent) {
         freehand::target(agent)?.runner(project, args)
     } else {
@@ -1051,7 +1101,7 @@ fn local_sessions_with_closed(
         let Some(header) = listed_session_header(&entry, &path) else {
             continue;
         };
-        if header.record_id != stem || (header.closed && !include_closed) || header.name == "ce-ade-git" || header.name.starts_with("ce-ade-swarm-") {
+        if header.record_id != stem || (header.closed && !include_closed) || header.name == "ce-ade-git" || header.name.starts_with("ce-ade-swarm-") || header.name.starts_with("ce-ade-cheap-") {
             continue;
         }
         if !matches_owner(&header, project, agent, configured) {
@@ -1706,7 +1756,7 @@ fn mcp_args(app: &AppHandle, project: &str, agent: &str, session: &str) -> Resul
         });
         servers.push(browser);
     }
-    if let Ok(questions) = crate::agent_questions::agent_server(project) {
+    if let Ok(questions) = crate::agent_questions::agent_server(project, &session_key) {
         servers.retain(|server| {
             !server
                 .name
@@ -2233,6 +2283,9 @@ fn user_message_text(project: &str, message: &Value) -> String {
         project,
         &joined_text(user.and_then(|value| value.get("content"))),
     );
+    if let Some((body, marker)) = shown.rsplit_once("\n<!-- ce-ade-cheap:turn-") {
+        if marker.ends_with(" -->") { return body.trim().to_string(); }
+    }
     if let Some((body, marker)) = shown.rsplit_once("\n<!-- ce-ade-swarm:turn-") {
         if marker.ends_with(" -->") { return body.trim().to_string(); }
     }
@@ -3104,6 +3157,8 @@ pub fn cancel(
     turn_id: Option<&str>,
     cooperative_only: bool,
 ) -> Result<(), String> {
+    let target = turn_id.map(|id| cheap::cancel(id, project, agent, session)).transpose()?.flatten();
+    let session = target.as_deref().unwrap_or(session);
     if freehand::is(agent) {
         if let Some(id) = turn_id {
             if running_lock().get(id).is_some_and(|run| run.project != project || run.agent != agent || run.session != session) {
@@ -3810,6 +3865,8 @@ fn reasoning_option(options: &[AdvertisedConfig]) -> Option<&AdvertisedConfig> {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AdvertisedModel {
+    #[serde(default)]
+    pub fast: bool,
     pub id: String,
     pub name: String,
 }
@@ -3839,6 +3896,7 @@ fn read_cursor_models_cache(path: &Path) -> Option<Vec<AdvertisedModel>> {
             }
             let name = model.name.trim();
             Some(AdvertisedModel {
+                fast: false,
                 name: if name.is_empty() {
                     id.clone()
                 } else {
@@ -4014,7 +4072,7 @@ pub fn probe_agent_models(agent: &str) -> Result<SessionModelCatalog, String> {
     if agent == "codex" {
         let models = crate::agent_cli::codex_models()?
             .into_iter()
-            .map(|(id, name)| AdvertisedModel { id, name })
+            .map(|(id, name, fast)| AdvertisedModel { id, name, fast })
             .collect();
         return Ok(SessionModelCatalog {
             agent: "codex".into(),
@@ -4026,7 +4084,7 @@ pub fn probe_agent_models(agent: &str) -> Result<SessionModelCatalog, String> {
     if agent == "cursor" {
         let models = crate::agent_cli::cursor_models()?
             .into_iter()
-            .map(|(id, name)| AdvertisedModel { id, name })
+            .map(|(id, name)| AdvertisedModel { id, name, fast: false })
             .collect::<Vec<_>>();
         if models.is_empty() {
             return Err("cursor did not report a model list.".into());
@@ -4191,7 +4249,7 @@ fn advertised_models_in_acpx(cursor: &mut JsonCursor<'_>) -> Option<Vec<Advertis
                     .map(|(_, name)| name.clone())
                     .filter(|name| !name.is_empty())
                     .unwrap_or_else(|| id.clone());
-                AdvertisedModel { id, name }
+                AdvertisedModel { id, name, fast: false }
             })
             .collect(),
     )
@@ -4279,9 +4337,13 @@ fn apply_thinking(request: &PromptRequest, mcp: impl FnOnce() -> Result<Vec<Stri
         return Ok(());
     };
     validate_token(level, "thinking level")?;
+    let strict = request.work_mode.as_deref() == Some("cheap");
     let mut option = "reasoning_effort".to_string();
     if let Some(options) = advertised_config(&request.project, &request.agent, &request.session) {
         if !reasoning_change_needed(level, &options) {
+            if strict && reasoning_option(&options).and_then(|v| v.current.as_deref()) != Some(level) {
+                return Err(format!("The model cannot confirm the selected thinking limit ({level})."));
+            }
             return Ok(());
         }
         if let Some(advertised) = reasoning_option(&options) {
@@ -4292,10 +4354,71 @@ fn apply_thinking(request: &PromptRequest, mcp: impl FnOnce() -> Result<Vec<Stri
         return Ok(());
     };
     let output = run(&request.project, &request.agent, &args)?;
+    if strict && (output.code != Some(0) || rejected_config_option(&output)) {
+        return Err(format!("The provider rejected the thinking limit ({level})."));
+    }
+    if strict {
+        let options = advertised_config(&request.project, &request.agent, &request.session).unwrap_or_default();
+        if reasoning_option(&options).and_then(|option| option.current.as_deref()) != Some(level) {
+            return Err(format!("The provider did not confirm the thinking limit ({level})."));
+        }
+    }
     if matches!(output.code, Some(0) | Some(4)) || rejected_config_option(&output) {
         return Ok(());
     }
     Err(failure(&output))
+}
+
+// Codex ACP advertises a select. Older adapters with only a boolean
+// toggle cannot safely use these values.
+fn speed_change(options: &[AdvertisedConfig], fast: bool) -> Result<Option<&'static str>, String> {
+    let speed = options.iter().find(|o| o.id == "fast-mode");
+    let desired = if fast { "fast" } else { "off" };
+    if let Some(option) = speed {
+        if option.current.as_deref() == Some(desired) {
+            return Ok(None);
+        }
+        if option.values.iter().any(|v| v == desired)
+            && option.values.iter().any(|v| v == "off") {
+            return Ok(Some(desired));
+        }
+    }
+    if fast || speed.is_some_and(|o| o.current.as_deref() == Some("fast")) {
+        return Err("Codex ACP does not advertise the requested speed for this model. Check the adapter version and account access.".into());
+    }
+    Ok(None)
+}
+
+fn apply_speed(app: &AppHandle, request: &PromptRequest) -> Result<(), String> {
+    let Some(fast) = request.fast else { return Ok(()) };
+    if request.agent != "codex" { return Ok(()) }
+    let (project, agent, session) = (&request.project, &request.agent, &request.session);
+    let read = || advertised_config(project, agent, session).unwrap_or_default();
+    let mut options = read();
+    if fast {
+        let model = request.model.as_deref().ok_or("Fast requires a selected model.")?;
+        if options.is_empty() {
+            ensure_session(app, project, agent, session)?;
+            options = read();
+        }
+        let active = |opts: &[AdvertisedConfig]| opts.iter().any(|o|
+            o.id == "model" && o.current.as_deref() == Some(model));
+        if !active(&options) {
+            set_model(app, project, agent, session, model)?;
+            options = read();
+            if !active(&options) {
+                return Err("Codex did not confirm the selected model for Fast mode.".into());
+            }
+        }
+    }
+    if let Some(value) = speed_change(&options, fast)? {
+        control(app, project, agent, session, &["set", "fast-mode", value])
+            .map_err(|e| format!("Codex rejected the requested speed ({value}): {e}"))?;
+        if !read().iter().any(|o| o.id == "fast-mode" && o.current.as_deref() == Some(value)) {
+            return Err(format!("Codex did not confirm the requested speed ({value})."));
+        }
+    }
+    Ok(())
 }
 
 /// Only for files created for one invocation. Also cleans up early returns.
@@ -4326,10 +4449,17 @@ fn run_turn_with_mcp(
     mcp: impl Fn() -> Result<Vec<String>, String>,
 ) -> Result<(Attempt, String), String> {
     let wsl = freehand::is(&request.agent);
+    if request.work_mode.as_deref() == Some("cheap") {
+        cheap::check(&request.turn_id)?;
+        if wsl && (request.model.is_some() || request.thinking.is_some()) {
+            return Err("FreeHand cannot enforce explicit model or thinking limits.".into());
+        }
+    }
     if wsl && (quiet || request.turn_id.starts_with("swarm-")) {
         return Err("FreeHand cannot enforce restricted background or swarm permissions. Start a FreeHand chat instead.".into());
     }
     if !wsl {
+        apply_speed(app, request)?;
         apply_thinking(request, &mcp)?;
     }
     let (permission, policy_file) = if wsl {
@@ -4363,6 +4493,7 @@ fn run_turn_with_mcp(
         );
     }
 
+    if request.work_mode.as_deref() == Some("cheap") { cheap::check(&request.turn_id)?; }
     let interactive = !wsl && !quiet
         && (matches!(
             request.permission_mode.as_str(),
@@ -4403,7 +4534,6 @@ fn run_turn_with_mcp(
             project: request.project.clone(),
             agent: request.agent.clone(),
             session: request.session.clone(),
-            ask_question_seen_at: None,
             task_tool_seen_at: None,
             task_usage: Arc::new(()),
         },
@@ -4445,6 +4575,7 @@ fn run_turn_with_mcp(
                     tracker.observe(&message);
                     if !quiet || request.turn_id.starts_with("swarm-") {
                         note_tool_events(&request.turn_id, &message);
+                        if !cheap::forward(request, &mut message) { continue; }
                         let _ = app.emit(
                             "agent-event",
                             AgentEvent {
@@ -4824,6 +4955,31 @@ fn project_file_request(request: &PromptRequest, call: &Value) -> bool {
     })
 }
 
+fn interactive_runner(agent: &str, runner: Acpx) -> Acpx {
+    if agent != "antigravity" || runner.via_npx || !runner.prefix.is_empty() {
+        return runner;
+    }
+    // Resolve relative to the installed launcher, never the chat's working directory.
+    let Some(dir) = runner.program.parent().filter(|dir| dir.is_absolute()) else {
+        return runner;
+    };
+    let cli = dir.join("node_modules/acpx/dist/cli.js");
+    if !cli.is_file() {
+        return runner;
+    }
+    let Ok(node) = crate::editor::resolve_program("node") else { return runner };
+    Acpx {
+        program: node,
+        prefix: vec![
+            "-e".into(),
+            include_str!("agents/interactive-acpx.cjs").into(),
+            "--".into(),
+            cli.display().to_string(),
+        ],
+        via_npx: false,
+    }
+}
+
 fn run_interactive_turn(
     app: &AppHandle,
     request: &PromptRequest,
@@ -4831,6 +4987,7 @@ fn run_interactive_turn(
     mut args: Vec<String>,
     _argv: Vec<String>,
 ) -> Result<(Attempt, String), String> {
+    let runner = interactive_runner(&request.agent, runner);
     let prompt_file = std::env::temp_dir().join(format!("ce-ade-prompt-{}-{}.txt", std::process::id(), MEDIA_SEQ.fetch_add(1, Ordering::Relaxed)));
     let _prompt_cleanup = TurnFile(prompt_file.clone());
     fs::write(&prompt_file, &request.prompt).map_err(|error| format!("Could not prepare the agent prompt: {error}"))?;
@@ -4876,7 +5033,6 @@ fn run_interactive_turn(
                 project: request.project.clone(),
                 agent: request.agent.clone(),
                 session: request.session.clone(),
-                ask_question_seen_at: None,
                 task_tool_seen_at: None,
                 task_usage: Arc::new(()),
             },
@@ -4915,13 +5071,14 @@ fn run_interactive_turn(
                             tracker: &mut AttemptTracker| {
             for piece in pieces {
                 match piece {
-                    PtyPiece::Message(message) => {
+                    PtyPiece::Message(mut message) => {
                         if message.get("method").and_then(Value::as_str) == Some("session/request_permission") {
                             *last_permission = Some(message.clone());
                             permission_preview.clear();
                         }
                         tracker.observe(&message);
                         note_tool_events(&request.turn_id, &message);
+                        if !cheap::forward(request, &mut message) { continue; }
                         let _ = app.emit("agent-event", AgentEvent { turn_id: &request.turn_id, message });
                     }
                     PtyPiece::Text(text) => {
@@ -4944,12 +5101,14 @@ fn run_interactive_turn(
                         match decision {
                             decision @ (crate::agent_permissions::AutoDecision::Allow | crate::agent_permissions::AutoDecision::Deny) => {
                                 let allow = decision == crate::agent_permissions::AutoDecision::Allow;
+                                if !allow { cheap::deny(&request.turn_id); }
                                 let mut sink = writer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                                 let _ = sink.write_all(if allow { b"y\r" } else { b"n\r" });
                                 let _ = sink.flush();
                             }
                             crate::agent_permissions::AutoDecision::Ask => {
                                 if matches!(request.permission_mode.as_str(), "read-project-strict" | "deny-all") {
+                                    cheap::deny(&request.turn_id);
                                     let mut sink = writer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                                     let _ = sink.write_all(b"n\r");
                                     let _ = sink.flush();
@@ -5058,7 +5217,6 @@ fn run_interactive_turn(
         Ok(tracker.finish(code, String::new(), argv, cancelled))
     })();
     pending_permissions().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&request.turn_id);
-    crate::agent_questions::cancel_for_turn(&request.turn_id);
     crate::tasks::cancel_approvals_for_turn(&request.turn_id);
     if result.is_err() {
         if let Some(entry) = running_lock().remove(&request.turn_id) {
@@ -5067,6 +5225,7 @@ fn run_interactive_turn(
             }
         }
     }
+    crate::agent_questions::cancel_for_turn(&request.turn_id);
     result
 }
 
@@ -5558,6 +5717,7 @@ fn run_turn_with_session(
         );
         let session = ensure_session(app, &request.project, &request.agent, &request.session)?;
         *record_id = Some(session.record_id);
+        cheap::retry_session(app, request)?;
         let (retry, _) = run_turn(app, request, record_id.as_deref(), false)?;
         attempt = retry;
     }
@@ -5565,8 +5725,9 @@ fn run_turn_with_session(
 }
 
 pub mod swarm;
+pub mod cheap;
 
-pub fn prompt(app: &AppHandle, mut request: PromptRequest) -> Result<TurnResult, String> {
+fn prepare_prompt(request: &mut PromptRequest) -> Result<(), String> {
     validate_token(&request.agent, "agent")?;
     validate_token(&request.session, "session name")?;
     if !Path::new(&request.project).is_dir() {
@@ -5608,6 +5769,11 @@ pub fn prompt(app: &AppHandle, mut request: PromptRequest) -> Result<TurnResult,
     } else {
         prompt_payload(&text, &request.attachments)?
     };
+    Ok(())
+}
+
+pub fn prompt(app: &AppHandle, mut request: PromptRequest) -> Result<TurnResult, String> {
+    prepare_prompt(&mut request)?;
     let mut record_id = request.record_id.clone();
     let mut attempt = run_turn_with_session(app, &request, &mut record_id)?;
     for _ in 0..MAX_AUTO_CONTINUATIONS {
@@ -5651,10 +5817,12 @@ pub fn prompt(app: &AppHandle, mut request: PromptRequest) -> Result<TurnResult,
             policy_override: request.policy_override.clone(),
             model: request.model.clone(),
             thinking: request.thinking.clone(),
+            fast: request.fast,
             timeout_secs: request.timeout_secs,
             attachments: Vec::new(),
             work_mode: request.work_mode.clone(),
         };
+        cheap::continuation(app, &follow_up)?;
         attempt = run_turn_with_session(app, &follow_up, &mut record_id)?;
     }
     let status = status_for(attempt.code, attempt.cancelled);
@@ -5718,6 +5886,7 @@ pub fn ask(
         policy_override: None,
         model,
         thinking,
+        fast: None,
         timeout_secs,
         attachments: Vec::new(),
         work_mode: Some("ask".into()),
@@ -6133,6 +6302,7 @@ mod tests {
             policy_override: None,
             model: Some("gpt-5".into()),
             thinking: None,
+            fast: None,
             timeout_secs: 90,
             attachments: Vec::new(),
             work_mode: Some("agent".into()),
@@ -6194,6 +6364,20 @@ mod tests {
             AgentProcessState::NoSession
         );
         assert!(super::process_status_from(&json!({"action":"status_snapshot"})).is_none());
+    }
+
+    #[test]
+    fn fast_mode_requires_advertised_values() {
+        let options = config_options_from_record(r#"{"acpx":{"config_options":[
+            {"id":"fast-mode","currentValue":"off","options":[{"value":"off"},{"value":"fast"}]}
+        ]}}"#).unwrap();
+        assert_eq!(super::speed_change(&options, true).unwrap(), Some("fast"));
+        assert_eq!(super::speed_change(&options, false).unwrap(), None);
+        let mut active = options;
+        active[0].current = Some("fast".into());
+        assert_eq!(super::speed_change(&active, false).unwrap(), Some("off"));
+        assert!(super::speed_change(&[], true).is_err());
+        assert_eq!(super::speed_change(&[], false).unwrap(), None);
     }
 
     #[test]
@@ -7248,14 +7432,17 @@ mod tests {
 
         let models = vec![
             super::AdvertisedModel {
+                fast: false,
                 id: "auto".into(),
                 name: "Auto".into(),
             },
             super::AdvertisedModel {
+                fast: false,
                 id: "  ".into(),
                 name: "Blank".into(),
             },
             super::AdvertisedModel {
+                fast: false,
                 id: "gemini-4-neon-high".into(),
                 name: " ".into(),
             },
@@ -7266,10 +7453,12 @@ mod tests {
             read_back,
             vec![
                 super::AdvertisedModel {
+                    fast: false,
                     id: "auto".into(),
                     name: "Auto".into(),
                 },
                 super::AdvertisedModel {
+                    fast: false,
                     id: "gemini-4-neon-high".into(),
                     name: "gemini-4-neon-high".into(),
                 },

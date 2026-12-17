@@ -48,7 +48,7 @@ export function SwarmControls({ id, agent, scope, active, multiProject, models }
         {multiProject
           ? "Specialists can read across member projects. The lead handles edits. Open a single project for parallel coding."
           : allowed && config.coding
-          ? "Each worker drafts up to three files in memory. Review each before applying. Eligible chats save draft edits locally for restart recovery."
+          ? "Each worker drafts up to three files in memory. Reviewed drafts apply automatically. The lead verifies changes and handles unresolved work. Eligible chats save draft edits locally for restart recovery."
           : allowed ? "Specialists research. The lead edits and verifies." : "Parallel coding requires project edit access with no additional approval rules."}
         {" "}Thinking depends on provider support. Token targets stop work on provider usage updates and can be exceeded.
       </p>

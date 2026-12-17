@@ -40,43 +40,8 @@
     cd src-tauri
     cargo clean
   color: "#ff0202"
-"Check":
-  command: "pnpm ts:check"
+"Cargo Check":
+  command: "cargo check"
+  options:
+    cwd: "src-tauri"
   color: "#16c498"
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-  

@@ -63,7 +63,7 @@ export function SwarmRunCard({id,turn,project,compact=false}:{id:string;turn:str
   return <details id={id} open={!ended} className="my-2 w-full min-w-0 rounded-lg border border-violet-400/25 bg-zinc-900/75 text-xs text-zinc-300">
     <summary id={id+"-summary"} className="flex cursor-pointer flex-wrap items-center justify-between gap-1 px-3 py-2">
       {heading}
-      <span id={id+"-meta"} className="text-[11px] text-zinc-400">{run.provider} · {run.preset} {ended?" · "+Math.round((ended-run.started)/1000)+"s":""}</span>
+      <span id={id+"-meta"} className="text-xs text-zinc-400">{run.provider} · {run.preset} {ended?" · "+Math.round((ended-run.started)/1000)+"s":""}</span>
     </summary>
     <div id={id+"-tabs"} className="flex flex-wrap gap-1 border-y border-zinc-800 p-1">
       {["Agents","Tasks","Timeline","Usage","Report"].map(t=><button id={id+t} key={t} aria-pressed={t===tab} className={cn(button,t===tab&&"bg-violet-400/15 text-violet-200")} onClick={()=>setTab(t)}>{t}</button>)}
@@ -84,16 +84,16 @@ export function SwarmRunCard({id,turn,project,compact=false}:{id:string;turn:str
             <span id={key+"-status"} className="flex flex-wrap items-center gap-1.5">
               <Icon size={13} className={cn(busy?"text-sky-400 motion-safe:animate-spin":w.state==="done"?"text-emerald-400":w.state==="failed"?"text-red-400":"text-zinc-400")}/>
               <strong id={key+"-role"}>{w.task.role}</strong> · {w.state}
-              <span id={key+"-model"} className="ml-auto break-all text-[11px] text-zinc-400" title="Provider session settings are shown when reported.">
+              <span id={key+"-model"} className="ml-auto break-all text-xs text-zinc-400" title="Provider session settings are shown when reported.">
                 {w.reportedModel ?? w.model ?? "Default"} {w.reportedModel?"reported":"requested"} · {w.reportedEffort ?? w.effort ?? "default"} {w.reportedEffort?"reported":"requested"}
               </span>
             </span>
             <span id={key+"-goal"} className="mt-1 block break-words text-zinc-300">{w.task.goal}</span>
-            {w.task.file && <span id={key+"-owner"} className="block break-all font-mono text-[11px] text-violet-300">Draft · {[w.task.file,...(w.task.files??[])].join(", ")}</span>}
+            {w.task.file && <span id={key+"-owner"} className="block break-all font-mono text-xs text-violet-300">Draft · {[w.task.file,...(w.task.files??[])].join(", ")}</span>}
             {busy && lines.length>0 && <span id={key+"-latest"} className="block truncate text-sky-300">{lines.at(-1)}</span>}
           </summary>
           <p id={key+"-reason"} className="mt-2 text-zinc-400">{["","Focused lookup","Analysis","Complex reasoning"][w.task.difficulty]} · {w.routingReason} · Attempt {w.attempt} · {countTokens(usage[w.id])??"Unknown"} tokens{run.workerBudget ? " / "+run.workerBudget+" target" : ""}</p>
-          {lines.map((line,n)=><p id={key+"-event"+n} key={n} className="break-words font-mono text-[11px] text-zinc-400">{line}</p>)}
+          {lines.map((line,n)=><p id={key+"-event"+n} key={n} className="break-words font-mono text-xs text-zinc-400">{line}</p>)}
           {Object.keys(run.replies??{}).filter(k=>k.startsWith(w.id.slice(0,w.id.lastIndexOf("-")+1)) && k!==w.id).map(k=><details id={key+"-old-"+k} key={k}>
             <summary id={key+"-old-title-"+k} className="cursor-pointer text-zinc-400">Earlier response · attempt {k.split("-").at(-1)}</summary>
             <p id={key+"-old-body-"+k} className="max-h-48 overflow-auto whitespace-pre-wrap break-words">{run.replies[k]}</p>

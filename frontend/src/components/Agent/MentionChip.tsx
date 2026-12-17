@@ -43,7 +43,7 @@ export function MentionChip({ id, token }: { id: string; token: string }) {
   const view = mentionTokenLabel(token);
   const chatName = useChatMentionLabel(view.agent, view.session, view.label);
   return (
-    <span id={id} title={view.title} className={MENTION_CHIP_CLASS}>
+    <span id={id} data-mention-token={token} title={view.title} className={MENTION_CHIP_CLASS}>
       {view.chat ? (
         <MessageCircle id={`${id}-icon`} size={12} className="shrink-0 text-sky-300" />
       ) : view.skill ? (

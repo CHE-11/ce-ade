@@ -7,7 +7,7 @@ import { BROWSER_TAB_LIMIT, DEFAULT_BROWSER_ZOOM, browserAddress, clampBrowserZo
 import { fileName, projectKey, sameProject } from "../paths";
 import { isToolId, TOOL_LABELS, type ToolId } from "./layout";
 import { dropViewState, moveViewState } from "../monaco/view-state";
-import { beforeWorkspaceFlush, readState, writeState } from "../workspace-state";
+import { beforeWorkspaceFlush, flushWorkspaceState, readState, writeState } from "../workspace-state";
 import { handoffTerminalSession } from "../terminal-session";
 
 import { planFileName } from "../agent-plan";
@@ -1205,6 +1205,8 @@ export const useEditor = create<EditorStore>((set, get) => {
       for (const id of tabIds) dropViewState(get().project, id);
       const state = get();
       commit(withoutTabs(state.tabs, state.groups, state.tree, state.activeGroup, new Set(tabIds)));
+      // Queue the closed layout before a reload can restore the previous tab list.
+      if (state.project) void flushWorkspaceState();
     },
     dropSavedTabs: (projectPath, tabIds) => {
       if (tabIds.length === 0) return;
@@ -1218,6 +1220,7 @@ export const useEditor = create<EditorStore>((set, get) => {
       const next = withoutTabs(restored.tabs, restored.groups, restored.tree, restored.activeGroup, new Set(tabIds));
       persist({ project: projectPath, ...next, recent: restored.recent });
       set({ savedRevision: get().savedRevision + 1 });
+      void flushWorkspaceState();
     },
     moveTab: (tabId, toGroup, index) => {
       relocate(tabId, toGroup, index);

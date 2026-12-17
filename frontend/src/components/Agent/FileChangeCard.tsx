@@ -1,6 +1,7 @@
 import { Check, ChevronDown, ChevronRight, Undo2 } from "lucide-react";
 import { useState } from "react";
 import { cn } from "../../lib/cn";
+import { sameFileText, type FileReview } from "../../lib/agent-file-review";
 import { useDiff } from "../../lib/use-diff";
 import { fileName } from "../../lib/paths";
 import { useEditor } from "../../lib/stores/editor";
@@ -11,16 +12,22 @@ type Props = {
   path: string;
   oldText?: string | null;
   newText?: string | null;
-  /** The transcript no longer has the edit text for this path. */
-  missing?: boolean;
+  source?: FileReview["source"];
+  loading?: boolean;
+  error?: string;
   onKeep: () => void;
-  onCancel: () => void;
+  onCancel: () => Promise<void>;
 };
 
-export function FileChangeCard({ id, path, oldText, newText, missing = false, onKeep, onCancel }: Props) {
+export function FileChangeCard({ id, path, oldText, newText, source, loading, error, onKeep, onCancel }: Props) {
   const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
   const name = fileName(path);
-  const { result: view, failed } = useDiff("card", oldText ?? "", newText ?? "", !missing);
+  const ready = !loading && !error && oldText !== undefined && newText !== undefined;
+  const canCancel = ready && !sameFileText(oldText, newText);
+  const { result: view, failed } = useDiff("card", oldText ?? "", newText ?? "", ready);
+  const cancelTitle = source === "head" ? "Restore the entire working file to Git HEAD"
+    : oldText === null ? "Move file to trash" : "Cancel changes";
 
   return (
     <div id={id} className="shrink-0 overflow-hidden rounded-md border border-zinc-800 bg-zinc-950/80">
@@ -47,12 +54,12 @@ export function FileChangeCard({ id, path, oldText, newText, missing = false, on
           className="flex min-w-0 flex-1 items-center gap-1 rounded px-1 py-0.5 text-left hover:bg-zinc-800/80"
         >
           <FileIcon id={`${id}-icon`} path={path} size={12} />
-          <span id={`${id}-name`} className="min-w-0 truncate font-mono text-[10px] leading-4 text-zinc-200">
+          <span id={`${id}-name`} className="min-w-0 truncate font-mono text-xs leading-4 text-zinc-200">
             {name}
           </span>
         </button>
         {view && (view.added > 0 || view.removed > 0) ? (
-          <span id={`${id}-counts`} className="flex shrink-0 items-center gap-1 pr-1 font-mono text-[10px] leading-4 tabular-nums">
+          <span id={`${id}-counts`} className="flex shrink-0 items-center gap-1 pr-1 font-mono text-xs leading-4 tabular-nums">
             {view.added > 0 ? (
               <span id={`${id}-added`} className="text-emerald-400">
                 +{view.added}
@@ -65,27 +72,49 @@ export function FileChangeCard({ id, path, oldText, newText, missing = false, on
             ) : null}
           </span>
         ) : null}
-        <button id={`${id}-keep`} type="button" title="Keep changes" aria-label={`Keep changes to ${name}`} onClick={onKeep} className="flex h-5 shrink-0 items-center gap-1 rounded px-1 text-[10px] text-emerald-300 hover:bg-zinc-800">
+        {source === "head" || source === "untracked" ? (
+          <span id={`${id}-source`} className="shrink-0 text-[10px] text-zinc-400" title="Working file compared with Git HEAD. May include earlier edits.">
+            {source === "head" ? "vs HEAD" : "No HEAD version"}
+          </span>
+        ) : null}
+        <button id={`${id}-keep`} type="button" title="Keep changes" aria-label={`Keep changes to ${name}`} disabled={busy} onClick={onKeep} className="flex h-5 shrink-0 items-center gap-1 rounded px-1 text-xs text-emerald-300 hover:bg-zinc-800">
           <Check id={`${id}-keep-icon`} size={11} /> Keep
         </button>
-        <button id={`${id}-cancel`} type="button" title="Cancel changes" aria-label={`Cancel changes to ${name}`} disabled={missing} onClick={onCancel} className="flex h-5 shrink-0 items-center gap-1 rounded px-1 text-[10px] text-red-300 hover:bg-zinc-800 disabled:opacity-40">
+        <button
+          id={`${id}-cancel`}
+          type="button"
+          title={error ?? (loading ? "Loading comparison" : canCancel ? cancelTitle : "No changes to restore")}
+          aria-label={`Cancel changes to ${name}`}
+          disabled={!canCancel || busy}
+          onClick={async () => {
+            setBusy(true);
+            try {
+              await onCancel();
+            } finally {
+              setBusy(false);
+            }
+          }}
+          className="flex h-5 shrink-0 items-center gap-1 rounded px-1 text-xs text-red-300 hover:bg-zinc-800 disabled:opacity-40"
+        >
           <Undo2 id={`${id}-cancel-icon`} size={11} /> Cancel
         </button>
       </div>
       {open ? (
         <div id={`${id}-body`} className="border-t border-zinc-800">
-          {missing ? (
-            <p id={`${id}-missing`} className="px-2 py-1.5 text-[11px] text-zinc-500">
-              This chat has no diff for this file. Open Review to check the working tree.
+          {loading ? (
+            <p id={`${id}-loading`} className="px-2 py-1.5 text-xs text-zinc-500">Loading comparison…</p>
+          ) : !ready ? (
+            <p id={`${id}-missing`} className="px-2 py-1.5 text-xs text-zinc-500">
+              {error ?? "Open File Changes to compare this file with the working tree."}
             </p>
           ) : !view ? (
-            <p className="px-2 py-1.5 text-[11px] text-zinc-500">{failed ? "Unable to compare this file." : "Comparing file?"}</p>
+            <p id={`${id}-status`} className="px-2 py-1.5 text-xs text-zinc-500">{failed ? "Unable to compare this file." : "Comparing file…"}</p>
           ) : view.lines.length === 0 ? (
-            <p id={`${id}-empty`} className="px-2 py-1.5 text-[11px] text-zinc-500">
+            <p id={`${id}-empty`} className="px-2 py-1.5 text-xs text-zinc-500">
               No line changes.
             </p>
           ) : (
-            <div id={`${id}-rows`} className="max-h-72 overflow-auto font-mono text-[11px] leading-[1.45]">
+            <div id={`${id}-rows`} className="max-h-72 overflow-auto font-mono text-xs leading-[1.45]">
               {view.lines.map((line) =>
                 line.kind === "gap" ? (
                   <div id={`${id}-row-${line.key}`} key={line.key} className="px-2 text-center text-zinc-600">
