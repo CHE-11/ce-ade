@@ -1145,6 +1145,7 @@ pub fn save_app_settings(
         match plan {
             FolderPlan::Adopt => {
                 let path = settings_path(&next_folder);
+                add_missing_defaults(&path)?;
                 let file = read_active_file(&path)?.normalize();
                 write_pointer(app, &next_folder)?;
                 cache_settings_file(&next_folder, Some(&cached_settings_path()), &file);
@@ -4586,9 +4587,86 @@ pub(crate) fn browser_debug_preference(
     Ok(debugging_enabled(previous))
 }
 
+// Only descend into objects. Arrays, nulls and explicit empty values belong to the user.
+fn fill_missing(value: &mut JsonValue, defaults: JsonValue) {
+    if let (Some(object), JsonValue::Object(fields)) = (value.as_object_mut(), defaults) {
+        for (key, default) in fields {
+            if key == "projectGroups" && object.contains_key("project_groups") {
+                continue;
+            }
+            if let Some(existing) = object.get_mut(&key) {
+                fill_missing(existing, default);
+            } else {
+                object.insert(key, default);
+            }
+        }
+    }
+}
+
+fn add_missing_defaults(path: &Path) -> Result<(), String> {
+    read_portable_file(path)?;
+    let original = fs::read(path).map_err(|e| e.to_string())?;
+    let mut value: JsonValue = serde_json::from_slice(&original).map_err(|e| e.to_string())?;
+    let mut defaults = json!(PortableFile::default());
+    crate::local_config::split(&mut defaults);
+    let before = value.clone();
+    fill_missing(&mut value, defaults);
+    if value != before {
+        let mut bytes = serde_json::to_vec_pretty(&value).map_err(|e| e.to_string())?;
+        bytes.push(b'\n');
+        if fs::read(path).map_err(|e| e.to_string())? != original {
+            return Err("Settings changed during selection. Choose the folder again.".into());
+        }
+        crate::fs_edit::atomic_write(path, &bytes)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn existing_settings_gain_only_missing_fields() {
+    let mut settings = json!({"theme":"custom","editor":{"future":true,"fontSize":0},
+        "projects":[],"selectedPrompt":null,"project_groups":[]});
+    fill_missing(&mut settings, json!({"theme":"default","editor":{"fontSize":14,"wrap":true},
+        "projects":[1],"selectedPrompt":1,"projectGroups":[]}));
+    assert_eq!(settings, json!({"theme":"custom","editor":{"future":true,"fontSize":0,"wrap":true},
+        "projects":[],"selectedPrompt":null,"project_groups":[]}));
+}
+
 pub(crate) fn prepare_config(path:&Path) -> Result<(), String> {
     let config = read_active_file(path)?.normalize();
-    write_config(path, &config, true)?;
+    // Preserve unrecognized portable fields during the legacy machine-data split.
+    let mut existing: JsonValue = serde_json::from_slice(&fs::read(path).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    if !existing.is_object() {
+        return Err("Invalid App Config".into());
+    }
+    for key in ["agents", "editor", "aiChat"] {
+        if existing.get(key).is_none() {
+            existing[key] = json!({});
+        } else if !existing[key].is_object() {
+            return Err(format!("Invalid {key} settings. The file was left unchanged."));
+        }
+    }
+    // Give old projects their stable IDs before separating machine paths. Never
+    // silently drop entries that normalization would discard or deduplicate.
+    if let Some(projects) = existing.get_mut("projects") {
+        let items = projects.as_array_mut()
+            .filter(|items| items.len() == config.projects.len())
+            .ok_or("Cannot migrate the project list without losing entries.")?;
+        for (item, project) in items.iter_mut().zip(&config.projects) {
+            item["id"] = json!(project.id);
+        }
+    }
+    crate::local_config::split(&mut existing);
+    if let Some(items) = existing["projects"].as_array_mut() {
+        for (item, project) in items.iter_mut().zip(&config.projects) {
+            fill_missing(item, json!(project));
+        }
+    } else {
+        existing["projects"] = json!([]);
+    }
+    fill_missing(&mut existing, json!(&config));
+    crate::local_config::commit(path, &mut existing)?;
     if read_active_file(path)?.normalize() != config { return Err("Configuration validation failed".into()); }
     Ok(())
 }

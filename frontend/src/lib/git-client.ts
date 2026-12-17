@@ -74,6 +74,7 @@ import type {
   Project,
   AppRelease,
   AppSettings,
+  SettingsBackupRequest,
   ChatSettings,
   ChatTitleRequest,
   ProjectGroup,
@@ -222,6 +223,10 @@ export function saveAppSettings(settings: {
   return invoke<AppSettings>("save_app_settings", settings);
 }
 
+
+export function backupSettingsNow(request: SettingsBackupRequest) {
+  return invoke<string>("backup_settings_now", { ...request });
+}
 
 export function previewAppSettings(settingsFolder: string) {
   return invoke<AppSettings>("preview_app_settings", { settingsFolder });

@@ -458,7 +458,7 @@ dependencies = [
 
 [[package]]
 name = "ce-ade"
-version = "1.0.60"
+version = "1.0.61"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -491,6 +491,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tauri-plugin-store",
  "tauri-plugin-updater",
+ "time",
  "trash",
  "url",
  "uuid",

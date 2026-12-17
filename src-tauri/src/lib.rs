@@ -11,6 +11,7 @@ mod ai;
 mod ai_chat;
 mod all_projects;
 mod app_settings;
+mod settings_backup;
 mod app_storage;
 mod local_config;
 mod agent_transcripts;
@@ -2335,6 +2336,7 @@ pub fn run() {
             #[cfg(debug_assertions)]
             let icon = dev_taskbar_icon(&icon);
             let _ = app_settings::with_settings_lock(|| app_storage::migrate(app.handle(),"",""));
+            settings_backup::start(app.handle().clone());
             browser::install(app.handle());
             agent_questions::install(app.handle());
             agents::install_emitter(app.handle().clone());
@@ -2392,6 +2394,7 @@ pub fn run() {
             app_release,
             app_executable,
             preview_app_settings,
+            settings_backup::backup_settings_now,
             app_storage::migration_status,
             theme_css,
             patch_app_settings,

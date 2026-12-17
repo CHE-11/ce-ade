@@ -1,5 +1,5 @@
 import { useSettings } from "@/lib/stores/settings";
-import { chatMaintenance, migrationStatus } from "@/lib/git-client";
+import { backupSettingsNow, chatMaintenance, migrationStatus } from "@/lib/git-client";
 import { fileManagerLabel } from "@/lib/changes";
 import { cn } from "@/lib/cn";
 import { FileJson, FolderOpen, FolderSearch, Keyboard, Loader2, RefreshCcw, Trash2 } from "lucide-react";
@@ -29,8 +29,8 @@ type AppSettingsProps = {
   onCheckForUpdates: () => void;
   checkingUpdates: boolean;
   singleProjectOpen: boolean;
-  indexIgnoreFolder: string;
-  indexIgnoreDisabled: boolean;
+  savedFolder: string;
+  pendingFolder: boolean;
   keybindingCount: number;
   onOpenShortcuts: () => void;
   onSingleProjectOpenChange: (singleProjectOpen: boolean) => void;
@@ -55,8 +55,8 @@ export const AppSettings = memo(function AppSettings({
   onCheckForUpdates,
   checkingUpdates,
   singleProjectOpen,
-  indexIgnoreFolder,
-  indexIgnoreDisabled,
+  savedFolder,
+  pendingFolder,
   keybindingCount,
   onOpenShortcuts,
   onSingleProjectOpenChange,
@@ -212,10 +212,22 @@ export const AppSettings = memo(function AppSettings({
               </div>
             </div>
           </div>
+          <SettingsBackup
+            key={activeFolder}
+            folder={savedFolder}
+            disabled={busy || pendingFolder || !savedFolder}
+          />
         </SettingsSection>
 
-        <MigrationNotice key={activeFolder} />
-        <HistoryMaintenance key={activeFolder} />
+        {warning ? (
+          <p id="app-settings-warning" className="mt-3 text-sm text-amber-200" role="status">
+            {warning}
+          </p>
+        ) : null}
+        <MigrationNotice key={`migration-${activeFolder}`} />
+        <SettingsSection id="app-settings-chat-history" title="AI Chat history">
+          <HistoryMaintenance key={activeFolder} />
+        </SettingsSection>
         <SettingsSection id="app-settings-projects" title="Projects">
           <div className="flex flex-col gap-3">
             <label
@@ -321,7 +333,7 @@ export const AppSettings = memo(function AppSettings({
           title="Indexing"
           hint="These gitignore-style rules exclude files and folders from the index and content search in every project. Use one pattern per line; # starts a comment and ! makes an exception. A project's .ce-ade/ignore/index.ignore can add rules or override these with ! exceptions."
         >
-          <IndexIgnoreEditor folder={indexIgnoreFolder} disabled={busy || indexIgnoreDisabled} pendingFolder={indexIgnoreDisabled} />
+          <IndexIgnoreEditor folder={savedFolder} disabled={busy || pendingFolder} pendingFolder={pendingFolder} />
         </SettingsSection>
 
         <SettingsSection
@@ -342,11 +354,6 @@ export const AppSettings = memo(function AppSettings({
           </div>
         </SettingsSection>
       </form>
-      {warning ? (
-        <p id="app-settings-warning" className="mt-3 text-sm text-amber-200" role="status">
-          {warning}
-        </p>
-      ) : null}
       {error ? (
         <p id="app-settings-error" className="mt-3 text-sm text-red-400" role="alert">
           {error}
@@ -355,6 +362,46 @@ export const AppSettings = memo(function AppSettings({
     </>
   );
 });
+
+function SettingsBackup({ folder, disabled }: { folder: string; disabled: boolean }) {
+  const devBuild = import.meta.env.DEV;
+  const [running, setRunning] = useState(false);
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+
+  async function backup() {
+    setRunning(true);
+    setMessage("");
+    setError("");
+    try {
+      const name = await backupSettingsNow({ settingsFolder: folder });
+      setMessage(`Saved to .backups/${name}`);
+    } catch (caught) {
+      setError(`Backup failed. ${String(caught)}`);
+    } finally {
+      setRunning(false);
+    }
+  }
+
+  return (
+    <div id="app-settings-backups" className="mt-3 space-y-2 border-t border-zinc-800 pt-3 text-xs text-zinc-400">
+      <div id="app-settings-backup-row" className="flex items-center gap-3">
+        <p id="app-settings-backup-description" className="flex-1">
+          {devBuild
+            ? "Settings backups are disabled in development builds."
+            : "ce-ade keeps the latest 24 hourly backups and all manual backups in .backups. Snapshots use UTC and exclude .git, .backups and links."}
+        </p>
+        <Button id="app-settings-backup-now" type="button" size="sm" variant="outline"
+          disabled={devBuild || disabled || running} aria-busy={running} onClick={backup}>
+          {running && <Loader2 id="app-settings-backup-spinner" className="size-3.5 animate-spin" aria-hidden="true" />}
+          {running ? "Backing up…" : "Back up now"}
+        </Button>
+      </div>
+      {message && <p id="app-settings-backup-result" role="status" className="break-all">{message}</p>}
+      {error && <p id="app-settings-backup-error" role="alert" className="text-red-300">{error}</p>}
+    </div>
+  );
+}
 
 function IndexIgnoreEditor({ folder, disabled, pendingFolder }: { folder: string; disabled: boolean; pendingFolder: boolean }) {
   const [text, setText] = useState("");
@@ -471,7 +518,7 @@ function HistoryMaintenance() {
       setMessage(String(error));
     } finally { setBusy(false); }
   }
-  return <details id="history-maintenance" className="mt-3 text-xs text-zinc-300">
+  return <details id="history-maintenance" className="text-xs text-zinc-300">
     <summary id="history-maintenance-title" className="cursor-pointer">Recover and clean up AI Chat history</summary>
     <p id="history-retention-info" className="my-2">Keep all chats by default. Cleanup deletes older AI chats across all synced devices. Agent transcripts are separate.</p>
     <select id="history-age" aria-label="AI Chat cleanup age" disabled={busy} className="mr-2 rounded bg-zinc-900 p-1" value={days}

@@ -1160,6 +1160,10 @@ export interface FreeHandSetup {
   targets: FreeHandTarget[];
 }
 
+export interface SettingsBackupRequest {
+  settingsFolder: string;
+}
+
 export interface AppSettings {
   settingsFolder: string;
   settingsFile: string;

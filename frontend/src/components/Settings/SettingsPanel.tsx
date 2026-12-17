@@ -1054,7 +1054,9 @@ export function SettingsPanel({
     const shown = folderOrBlank(preview.settingsFolder || path, preview.defaultSettingsFolder);
     setFolder(shown);
     setSettledFolder(shown);
-    setWarning(preview.warning);
+    setWarning(preview.warning ?? (preview.shared
+      ? "This folder already contains settings. Existing values will be kept. Only missing settings will receive defaults."
+      : null));
     if (!preview.shared) return;
     const appearance = {
       theme: normalizeTheme(preview.theme),
@@ -1125,7 +1127,7 @@ export function SettingsPanel({
   };
 
   const commitFolder = async (value: string) => {
-    const path = value.trim();
+    const path = value.trim() || defaultFolder;
     if (!path) {
       if (liveRef.current.settledFolder !== "") {
         setFolder("");
@@ -2170,8 +2172,8 @@ export function SettingsPanel({
                       busy={busy}
                       folder={folder}
                       defaultFolder={defaultFolder}
-                      indexIgnoreFolder={activeSettingsFolder}
-                      indexIgnoreDisabled={folder !== folderOrBlank(activeSettingsFolder, defaultFolder)}
+                      savedFolder={activeSettingsFolder}
+                      pendingFolder={folder !== folderOrBlank(activeSettingsFolder, defaultFolder)}
                       exePath={exePath}
                       version={version}
                       warning={copyingConfig ? "Copying and checking App Config files..." : warning}
@@ -2181,7 +2183,7 @@ export function SettingsPanel({
                       onOpenSettingsFile={openFileTab}
                       onRevealFolder={(dir) => void revealSettingsDir(dir)}
                       onFolderChange={(value) => {
-
+                        folderPreviewRef.current += 1;
                         setFolder(value);
                         setWarning(null);
                         setAppError(null);
@@ -2205,13 +2207,8 @@ export function SettingsPanel({
                       }}
                       onBrowse={() => void browse()}
                       onClearFolder={() => {
-
-                        folderPreviewRef.current += 1;
                         setFolder("");
-                        setSettledFolder("");
-                        setWarning(null);
-                        setAppError(null);
-                        scheduleAutosave();
+                        void commitFolder("");
                       }}
                       onSubmit={() => {
                         void commitFolder(folder);
