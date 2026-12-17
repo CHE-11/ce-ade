@@ -4,7 +4,8 @@ import { FileJson, FolderOpen, FolderSearch, Keyboard, Loader2, RefreshCcw, Tras
 import { memo, useEffect, useState, type ReactNode } from "react";
 import { Button } from "../Button";
 import { indexIgnore, saveIndexIgnore } from "../../lib/workbench-client";
-import { readProjectsTreeView, writeProjectsTreeView, type ProjectsTreeView } from "../SidePanels/ProjectsPanel/projects-tree-view";
+import { writeProjectsTreeView as updateTreeView } from "../SidePanels/ProjectsPanel/projects-tree-view";
+import { useProjectsTreeView } from "../SidePanels/ProjectsPanel/useProjectsTreeView";
 import { ChangedMark, useChangedClass } from "./setting-changed";
 
 type AppSettingsProps = {
@@ -62,15 +63,7 @@ export const AppSettings = memo(function AppSettings({
   const activeFolder = folder.trim() || defaultFolder;
   const settingsFile = settingsFilePath(activeFolder);
   const revealLabel = fileManagerLabel();
-  const [treeView, setTreeView] = useState<ProjectsTreeView>(() => readProjectsTreeView());
-
-  const updateTreeView = (patch: Partial<ProjectsTreeView>) => {
-    setTreeView((current) => {
-      const next = { ...current, ...patch };
-      writeProjectsTreeView(next);
-      return next;
-    });
-  };
+  const treeView = useProjectsTreeView();
 
   return (
     <>

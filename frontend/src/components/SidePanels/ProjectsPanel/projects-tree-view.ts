@@ -50,8 +50,11 @@ const DEFAULT_PROJECTS_TREE_VIEW: ProjectsTreeView = {
 };
 
 /** Older saves and unknown values fall back to the current tree. */
-export function readProjectsTreeView(): ProjectsTreeView {
-  const saved = readState<Partial<ProjectsTreeView>>(PROJECTS_TREE_VIEW_KEY, {});
+export function projectsTreeSnapshot() {
+  return readState<Partial<ProjectsTreeView>>(PROJECTS_TREE_VIEW_KEY, DEFAULT_PROJECTS_TREE_VIEW);
+}
+
+export function readProjectsTreeView(saved = projectsTreeSnapshot()): ProjectsTreeView {
   return {
     tabs: saved.tabs === "flat" ? "flat" : DEFAULT_PROJECTS_TREE_VIEW.tabs,
     agents: saved.agents === "flat" ? "flat" : DEFAULT_PROJECTS_TREE_VIEW.agents,
@@ -74,7 +77,15 @@ export function readProjectsTreeView(): ProjectsTreeView {
   };
 }
 
-export function writeProjectsTreeView(view: ProjectsTreeView) {
+const listeners = new Set<() => void>();
+
+export function subscribeProjectsTreeView(listener: () => void) {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+export function writeProjectsTreeView(view: Partial<ProjectsTreeView>) {
   const saved = readState<Record<string, unknown>>(PROJECTS_TREE_VIEW_KEY, {});
   writeState(PROJECTS_TREE_VIEW_KEY, { ...saved, ...view });
+  for (const listener of listeners) listener();
 }

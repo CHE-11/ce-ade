@@ -83,7 +83,8 @@ import { PanelRows, usePanelScroll } from "../../PanelRows";
 import { beginComposerDrag } from "../../../lib/composer-drag";
 import { PROJECT_DROP_EVENT, projectFolders, projectTabDrop, requestAgentFocus, type ProjectDrop } from "../../../lib/agent-context";
 import { inputBusy } from "../../../lib/input-gate";
-import { readProjectsTreeView, writeProjectsTreeView, type ProjectsTreeView } from "./projects-tree-view";
+import { writeProjectsTreeView as patchView } from "./projects-tree-view";
+import { useProjectsTreeView } from "./useProjectsTreeView";
 
 type DragKind = "project" | "group" | "chat" | "tab" | "all";
 
@@ -330,7 +331,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
   const singleOpen = useSettings((state) => state.singleProjectOpen);
   const [expanded, setExpanded] = useState<Record<string, boolean>>(() => readState<Record<string, boolean>>(TREE_KEY, {}));
   const [collapsedAgents, setCollapsedAgents] = useState<Record<string, boolean>>({});
-  const [view, setView] = useState<ProjectsTreeView>(readProjectsTreeView);
+  const view = useProjectsTreeView();
   const [focusedGroupId, setFocusedGroupId] = useState<string | null>(null);
   const [focusedProjectId, setFocusedProjectId] = useState<string | null>(null);
   const [settingsMenu, setSettingsMenu] = useState<{ x: number; y: number; right: number } | null>(null);
@@ -570,14 +571,6 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
   useEffect(() => {
     setMoveMenu(false);
   }, [menu]);
-
-  const patchView = (patch: Partial<ProjectsTreeView>) => {
-    setView((current) => {
-      const next = { ...current, ...patch };
-      writeProjectsTreeView(next);
-      return next;
-    });
-  };
 
   const showAllProjects = view.showAllProjects !== false;
   const attentionIds = useMemo(() => {

@@ -6,7 +6,8 @@ import { useFileErrors } from "../../lib/monaco/errors";
 import { useEditor } from "../../lib/stores/editor";
 import { useLayout, type BottomTab } from "../../lib/stores/layout";
 import { AgentLogView } from "../Agent/AgentLogView";
-import { CompletionLogView, FocusLogView } from "./CompletionLogView";
+import { CompletionLogView } from "./CompletionLogView";
+import { FocusLogView } from "./FocusLogView";
 import { ActivityLog } from "../SidePanels/ActivityPanel/ActivityLog";
 import { TerminalPanel } from "./Terminal/TerminalPanel";
 

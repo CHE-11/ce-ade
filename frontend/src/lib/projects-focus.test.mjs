@@ -148,6 +148,33 @@ test("older view preferences retain their values and Focus settings round trip",
   assert.deepEqual({ ...view.readProjectsTreeView() }, { ...saved });
 });
 
+test("Focus log follows model changes, unrelated preference edits and Automatic", async () => {
+  let saved = {};
+  const view = await load("../components/SidePanels/ProjectsPanel/projects-tree-view.ts", {
+    "../../../lib/workspace-state": { readState: () => saved, writeState: (_, value) => { saved = value; } },
+  });
+  const hook = await load("../components/SidePanels/ProjectsPanel/useProjectsTreeView.ts", {
+    react: React, "./projects-tree-view": view,
+  });
+  const { FocusLogView } = await load("../components/BottomPanel/FocusLogView.tsx", {
+    "react/jsx-runtime": runtime,
+    "../../lib/completion-log": { focusLog: { useEntries: () => [] } },
+    "../../lib/stores/settings": { useSettings: select => select({ aiChat: { models: { vercel: "default" } } }) },
+    "../SidePanels/ProjectsPanel/useProjectsTreeView": hook,
+    "./ExchangeLog": { ExchangeLog: ({ status }) => status },
+  });
+  const render = () => renderToStaticMarkup(React.createElement(FocusLogView));
+  const updates = [];
+  const stop = view.subscribeProjectsTreeView(() => updates.push(render()));
+  view.writeProjectsTreeView({ focusModel: "ranker" });
+  view.writeProjectsTreeView({ pinnedFirst: true });
+  view.writeProjectsTreeView({ focusModel: "" });
+  stop();
+  view.writeProjectsTreeView({ focusModel: "later" });
+  assert.deepEqual(updates.map(status => status.split(" · ")[0]), ["ranker", "ranker", "default"]);
+  assert.match(render(), /^later ·/);
+});
+
 test("Focus renders linked chat and build controls in local mode and hides them when collapsed", async () => {
   const { ProjectsFocus } = await load("../components/SidePanels/ProjectsPanel/ProjectsFocus.tsx", {
     react: React,
@@ -168,6 +195,7 @@ test("Focus renders linked chat and build controls in local mode and hides them 
   }));
   const expanded = render(true, false);
   assert.match(expanded, /Local/);
+  assert.match(expanded, /Chat · Repo 2.*Terminal · Repo 1/);
   assert.match(expanded, /Choose Focus model/);
   assert.match(render(true, true, "provider/ranker"), /Focus model: provider\/ranker/);
   assert.match(expanded, /Repo 2 · Build New Feature — Reply.*Repo 1 · Build complete — Review/);

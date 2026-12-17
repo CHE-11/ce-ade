@@ -134,7 +134,9 @@ export function ProjectsFocus({ visible, items, view, onView }: Props) {
                 <Icon id={id + "-icon"} size={13} className={cn("mt-0.5 shrink-0", failed ? "text-red-400" : complete ? "text-emerald-400" : "text-amber-400")} />
                 <span id={id + "-content"} className="min-w-0 flex-1">
                   <span id={id + "-title"} className="block truncate text-zinc-200">{title}</span>
-                  <span id={id + "-project"} className="block truncate text-[11px] text-zinc-400">{item.project}</span>
+                  <span id={id + "-project"} className="block truncate text-[11px] text-zinc-400">
+                    {item.kind === "terminal" ? "Terminal" : "Chat"} · {item.project}
+                  </span>
                 </span>
                 <span id={id + "-action"} className="text-[11px] text-sky-400">{action}</span>
               </button>
