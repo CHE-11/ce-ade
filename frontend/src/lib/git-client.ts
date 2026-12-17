@@ -175,6 +175,7 @@ export function appSettings() {
   return invoke<AppSettings>("app_settings");
 }
 
+
 export function saveAppSettings(settings: {
   settingsFolder: string;
   fontZoom: number;
@@ -213,6 +214,7 @@ export function saveAppSettings(settings: {
   return invoke<AppSettings>("save_app_settings", settings);
 }
 
+
 export function previewAppSettings(settingsFolder: string) {
   return invoke<AppSettings>("preview_app_settings", { settingsFolder });
 }
@@ -223,6 +225,14 @@ export function appExecutable() {
 
 export function themeCss() {
   return invoke<string>("theme_css");
+}
+
+export function resolveProjectIdentity(request: import("../../../types/git").ProjectIdentityRequest) {
+  return invoke<import("../../../types/git").ProjectIdentity>("resolve_project_identity", { ...request });
+}
+
+export function bindProjectIdentity(path: string, id: string, previous: string | null) {
+  return invoke<void>("bind_project_identity", { path, id, previous });
 }
 
 export function patchAppSettings(patch: {
@@ -623,4 +633,22 @@ export function browserSurfaceLayout(label: string, layout: BrowserSurfaceLayout
 
 export function freeHandSetup(target: FreeHandTarget | null = null, disconnect: string | null = null, inspect = target?.distro ?? null) {
   return invoke<FreeHandSetup>("freehand_setup", { target, disconnect, inspect });
+}
+
+
+export function agentTranscripts(project: string, exportAgents: string[] = [], record?: string, model?: string, destination?: string) {
+  return invoke<import("../../../types/git").PortableTranscript[]>("agent_transcripts", { project, exportAgents, record, model, destination });
+}
+
+
+export function chatMaintenance(days: number, review?: string, legacy?: string, projectId?: string) {
+  return invoke<import("../../../types/git").ChatMaintenance>("chat_maintenance", { days, review, legacy, projectId });
+}
+
+export function transcriptSettings(auto?: boolean) {
+  return invoke<import("../../../types/git").TranscriptSettings>("transcript_settings", { auto });
+}
+
+export function migrationStatus(choice?: string, token?: string) {
+  return invoke<import("../../../types/git").MigrationStatus>("migration_status", { choice, token });
 }

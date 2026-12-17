@@ -11,6 +11,14 @@ export function projectKey(path: string) {
   return WINDOWS ? slashed.toLowerCase() : slashed;
 }
 
+/** Persistent ownership is distinct from the path used for native file operations. */
+export const projectOwners = new Map<string, string>();
+
+export function projectOwner(path: string) {
+  const key = projectKey(path);
+  return projectOwners.get(key) ?? key;
+}
+
 export function sameProject(left: string, right: string) {
   return projectKey(left) === projectKey(right);
 }

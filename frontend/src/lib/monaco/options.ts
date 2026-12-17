@@ -2,6 +2,7 @@ import type { editor } from "monaco-editor";
 import type { EditorSettings } from "../../../../types/git";
 import { readZoom, scaleByZoom } from "../zoom";
 import { wrapsFile } from "../word-wrap";
+import { tagRenameEnabled } from "./tag-pairs";
 
 /** The bundled variable font comes first, so the editor looks the same on every computer. */
 export const BUNDLED_EDITOR_FONT = "JetBrains Mono Variable";
@@ -18,6 +19,7 @@ export function editorOptions(settings: EditorSettings, zoom = readZoom(), path?
   // Values under 8 are multiples of the font size, so they already follow the scaled font.
   const lineHeight = settings.lineHeight >= 8 ? scaleByZoom(settings.lineHeight, zoom) : settings.lineHeight > 0 ? settings.lineHeight : DEFAULT_LINE_HEIGHT;
   return {
+    linkedEditing: tagRenameEnabled(settings),
     fontFamily: custom || DEFAULT_EDITOR_FONT,
     inlineSuggest: { enabled: true, showToolbar: "onHover", suppressSuggestions: false },
     // The variable font reads thin on dark backgrounds at 400.
@@ -86,7 +88,6 @@ export const BASE_EDITOR_OPTIONS: editor.IStandaloneEditorConstructionOptions = 
   overviewRulerLanes: 2,
   hideCursorInOverviewRuler: true,
   folding: true,
-  linkedEditing: true,
   showFoldingControls: "mouseover",
   glyphMargin: false,
   lineNumbersMinChars: 3,

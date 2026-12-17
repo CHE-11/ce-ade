@@ -1,6 +1,6 @@
 import type { AgentProcessStatus, TurnStatus } from "../../../types/agents";
 import { agentStatus } from "./agent-client";
-import { projectKey, sameProject } from "./paths";
+import { projectOwner, sameProject } from "./paths";
 
 export type AgentActivityKind = "running" | "attention" | "failure" | "cancelled" | "done" | "idle";
 
@@ -19,7 +19,7 @@ export type TurnRecord = {
 const RANK: AgentActivityKind[] = ["attention", "failure", "running", "cancelled", "done"];
 
 export function activityKey(project: string, agent: string, session: string) {
-  return `${projectKey(project)}\0${agent}\0${session}`;
+  return `${projectOwner(project)}\0${agent}\0${session}`;
 }
 
 export function outcomeOf(status: TurnStatus, message: string | null): AgentActivity {
@@ -110,7 +110,7 @@ export function projectChatStatuses(
     if (status) found.push(status);
   };
   for (const item of sessions) consider(item.agent, item.session);
-  const prefix = `${projectKey(projectPath)}\0`;
+  const prefix = `${projectOwner(projectPath)}\0`;
   for (const key of Object.keys(activity)) {
     if (!key.startsWith(prefix)) continue;
     const rest = key.slice(prefix.length);

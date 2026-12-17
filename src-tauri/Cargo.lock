@@ -458,7 +458,7 @@ dependencies = [
 
 [[package]]
 name = "ce-ade"
-version = "1.0.57"
+version = "1.0.58"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -493,6 +493,7 @@ dependencies = [
  "tauri-plugin-updater",
  "trash",
  "url",
+ "uuid",
  "webview2-com",
  "windows-core 0.62.2",
  "winreg 0.55.0",

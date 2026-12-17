@@ -3,6 +3,7 @@ import type { TerminalStatus } from "./stores/terminals";
 const actions = {
   approval: "Approve",
   question: "Reply",
+  plan: "Review plan",
   attention: "Review",
   failure: "Investigate",
   complete: "Review",
@@ -13,14 +14,17 @@ export type FocusItem = {
   key: string;
   project: string;
   title: string;
+  /** The tree label can include a request summary. Keep it out of the ranking prompt. */
+  displayTitle?: string;
   kind: "chat" | "terminal";
   status: FocusStatus;
   open: () => Promise<unknown>;
 };
 
-export function focusChatStatus(approval: boolean, question: boolean, kind?: string, finished?: boolean): FocusStatus | null {
+export function focusChatStatus(approval: boolean, question: boolean, kind?: string, finished?: boolean, plan = false): FocusStatus | null {
   if (approval) return "approval";
   if (question) return "question";
+  if (plan && kind !== "running") return "plan";
   if (kind === "failure") return "failure";
   if (kind === "attention") return finished ? "complete" : "attention";
   return null;

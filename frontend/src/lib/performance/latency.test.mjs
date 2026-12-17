@@ -83,7 +83,10 @@ test("sending a chat mention waits for history and ignores a switched project", 
     prepareSession: () => new Promise(resolve => { finish = resolve; }),
   };
   const { attachmentsForChatSend } = await load("ai-chat-mentions", {}, {
-    "./agent-mentions": await load("agent-mentions"),
+    "./git-client": { pluginContext: async () => "" },
+    "./agent-mentions": await load("agent-mentions", {}, {
+      "./markdown-fences": await load("markdown-fences"),
+    }),
     "./stores/agents": { useAgents: { getState: () => state }, sessionKey: () => "chat" },
     "./agent-slash": { slashEffects: () => ({ skills: [] }) },
     "./stores/skills": { skillsCatalog: () => [], skillsForPrompt: () => [] },
@@ -660,7 +663,7 @@ test("task panel offers distinct restart, cancel and stop actions for parents an
   }
 });
 
-test("taskbar keeps partial failures visible and separates restart from stop", async () => {
+test("taskbar keeps partial failures visible and disables restart while busy", async () => {
   const source = await readFile(new URL("../../components/StatusBar/TaskStatusItems.tsx", import.meta.url), "utf8");
   const { outputText } = ts.transpileModule(source, {
     fileName: "TaskStatusItems.tsx",
@@ -682,17 +685,16 @@ test("taskbar keeps partial failures visible and separates restart from stop", a
     taskRunKey: (_, name) => name, useTasks: Object.assign(fn => fn(state), { getState: () => state }),
   };
   vm.runInNewContext(outputText, { exports, require: () => imports });
-  const buttons = () => exports.TaskStatusItems().props.children[0].props.children.map(item => item.props);
+  const button = () => exports.TaskStatusItems().props.children[0].props.children.props;
   assert.equal(exports.TaskStatusItems().props.children.length, 1);
-  const [restart, stop] = buttons();
+  const restart = button();
   assert.match(restart.title, /Backend failed/);
   assert.equal(restart["aria-label"], "Restart Run");
   restart.onClick();
-  stop.onClick();
-  assert.deepEqual(calls, [["run", "repo", "Run"], ["stop", "repo", "Run"]]);
+  assert.deepEqual(calls, [["run", "repo", "Run"]]);
   run.state = "restarting";
-  assert.equal(buttons()[0].disabled, true);
-  assert.equal(buttons()[1]["aria-label"], "Cancel restart of Run");
+  assert.equal(button().disabled, true);
+  assert.equal(button()["aria-label"], "Run is restarting");
 });
 
 test("task snapshots recover the current terminal and reject older compound runs", async () => {
@@ -723,7 +725,7 @@ test("task restart preserves split panes and resets only the replaced session", 
   let seq = 0;
   const { useTerminals } = await load("stores/terminals", {}, {
     zustand: await import("zustand/vanilla").then(({ createStore }) => ({ create: createStore })),
-    "../paths": { projectKey: p => p, newId: () => String(++seq), fileName: p => p },
+    "../paths": { projectKey: p => p, projectOwner: p => p, newId: () => String(++seq), fileName: p => p },
   });
   const launch = (task, taskRunId) => useTerminals.getState().add("repo", task, { task, taskRunId, group: "compound:Run" });
   const backend = launch("backend", 1);
@@ -769,7 +771,7 @@ test("agent tasks reveal output without claiming keyboard focus or hiding an in-
   let seq = 0, workingInPanel = false;
   const events = {};
   const zustand = { create: (await import("zustand/vanilla")).createStore };
-  const paths = { projectKey: p => p, newId: () => String(++seq), fileName: p => p };
+  const paths = { projectKey: p => p, projectOwner: p => p, newId: () => String(++seq), fileName: p => p };
   const { useTerminals } = await load("stores/terminals", {}, { zustand, "../paths": paths });
   const layout = { bottomOpen: false, update(patch) { Object.assign(this, patch); } };
   const document = { getElementById: () => ({ contains: () => workingInPanel }) };

@@ -1,4 +1,5 @@
 import { createContext, useContext, type ReactNode } from "react";
+import { tagRenameEnabled } from "../../lib/monaco/tag-pairs";
 import { DEFAULT_COLOR_MODE, DEFAULT_THEME, type ColorMode, type ThemeId } from "../../lib/appearance";
 import { DEFAULT_CHAT_METRICS, type ChatMetrics } from "../../lib/chat-metrics";
 import { DEFAULT_AGENT_ALERTS, normalizeAgentAlerts } from "../../lib/agent-alerts";
@@ -137,12 +138,14 @@ export function changedSettingIds(input: ChangedInput) {
   mark("editor-settings-fold-sub-label", editor.foldSubLevels);
   mark("editor-settings-sticky-label", editor.stickyScroll !== defaults.stickyScroll);
   mark("editor-settings-brackets-label", editor.bracketPairs !== defaults.bracketPairs);
+  mark("editor-settings-auto-rename-tag-label", tagRenameEnabled(editor) !== tagRenameEnabled(defaults));
   mark("editor-settings-tags-field", editor.autoRenameTagLanguages !== defaults.autoRenameTagLanguages);
   mark("editor-settings-smooth-label", editor.smoothScrolling !== defaults.smoothScrolling);
   section(
     "editor-settings-view",
     "editor-settings-fold-levels",
     "editor-settings-fold-sub-label",
+    "editor-settings-auto-rename-tag-label",
     "editor-settings-tags-field",
     "editor-settings-line-numbers-field",
     "editor-settings-whitespace-field",

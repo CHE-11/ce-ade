@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, CircleAlert, CircleCheck, Cpu, MessageCircleQuestion, RefreshCw, X } from "lucide-react";
 import { CompletionModelSelector } from "../../Settings/CompletionModelSelector";
+import { AgentPlanIcon } from "../../Agent/AgentPlanIcon";
 import { generateFocus } from "../../../lib/ai-chat-gateway";
 import { cn } from "../../../lib/cn";
 import { focusDelay, focusPrompt, focusRows, scheduleFocus, type FocusItem } from "../../../lib/projects-focus";
@@ -11,11 +12,12 @@ import type { ProjectsTreeView } from "./projects-tree-view";
 type Props = {
   visible: boolean;
   items: FocusItem[];
+  planCount: number;
   view: ProjectsTreeView;
   onView: (patch: Partial<ProjectsTreeView>) => void;
 };
 
-export function ProjectsFocus({ visible, items, view, onView }: Props) {
+export function ProjectsFocus({ visible, items, planCount, view, onView }: Props) {
   const defaultModel = useSettings(state => state.aiChat.models.vercel || state.editor.completionModel);
   const model = view.focusModel || defaultModel;
   const picker = useRef<HTMLDivElement>(null);
@@ -80,6 +82,13 @@ export function ProjectsFocus({ visible, items, view, onView }: Props) {
             className={cn(button, "flex min-w-0 flex-1 items-center gap-1 font-medium text-zinc-300")}
             onClick={() => onView({ focusCollapsed: !collapsed })}>
             <Chevron id="projects-focus-chevron" size={13} /> Focus
+            {planCount > 0 && (
+              <span id="projects-focus-plans" role="status" className="flex min-w-0 items-center gap-1 text-yellow-400"
+                title={planCount === 1 ? "1 plan awaiting review" : `${planCount} plans awaiting review`}>
+                <AgentPlanIcon id="projects-focus-plans-icon" />
+                <span id="projects-focus-plans-count" className="truncate">{planCount} {planCount === 1 ? "plan" : "plans"}</span>
+              </span>
+            )}
           </button>
           {!collapsed && local && rows.length > 0 && !busy && (
             <span id="projects-focus-local" className="text-[10px] text-zinc-500"
@@ -126,12 +135,13 @@ export function ProjectsFocus({ visible, items, view, onView }: Props) {
             const failed = item.status === "failure";
             const complete = item.status === "complete";
             const Icon = failed ? CircleAlert : complete ? CircleCheck : MessageCircleQuestion;
-            const title = item.title + (failed ? " failed" : complete ? " complete" : "");
+            const title = (item.displayTitle ?? item.title) + (failed ? " failed" : complete ? " complete" : "");
             return (
               <button id={id} key={item.key} type="button" onClick={() => void item.open()}
                 title={item.project + " · " + title + " — " + action}
                 className={cn(button, "flex w-full items-start gap-2 px-2 text-left focus-visible:ring-inset")}>
-                <Icon id={id + "-icon"} size={13} className={cn("mt-0.5 shrink-0", failed ? "text-red-400" : complete ? "text-emerald-400" : "text-amber-400")} />
+                {item.status === "plan" ? <AgentPlanIcon id={id + "-icon"} size={13} className="mt-0.5" /> :
+                  <Icon id={id + "-icon"} size={13} className={cn("mt-0.5 shrink-0", failed ? "text-red-400" : complete ? "text-emerald-400" : "text-amber-400")} />}
                 <span id={id + "-content"} className="min-w-0 flex-1">
                   <span id={id + "-title"} className="block truncate text-zinc-200">{title}</span>
                   <span id={id + "-project"} className="block truncate text-[11px] text-zinc-400">

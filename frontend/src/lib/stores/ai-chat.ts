@@ -228,6 +228,8 @@ export function startAiChatPump() {
     stopChanged = stop;
   });
   void useAiChat.getState().refresh();
+  const refreshHistory = () => { void useAiChat.getState().refresh(); };
+  window.addEventListener("focus", refreshHistory);
   const stopOnline = subscribeOnline((online) => {
     if (online) {
       void useAiChat.getState().refresh();
@@ -235,6 +237,7 @@ export function startAiChatPump() {
   });
   return () => {
     started = false;
+    window.removeEventListener("focus", refreshHistory);
     stopOnline();
     stopEvents?.();
     stopChanged?.();
@@ -362,10 +365,11 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
   clearError: () => set({ error: null }),
   refresh: async () => {
     const project = get().project;
+    const folder = useSettings.getState().settings?.settingsFolder;
     set({ historyLoading: get().history.length === 0 });
     try {
       const [status, history] = await Promise.all([aiChatStatus(), aiChatList(project)]);
-      if (get().project !== project) return;
+      if (get().project !== project || folder !== useSettings.getState().settings?.settingsFolder) return;
       set({ status, history, historyLoading: false });
       const vercelReady = status.keys.find((item) => item.provider === "vercel")?.configured === true;
       if (vercelReady && isOnline()) {
@@ -379,16 +383,17 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
       } else {
         set({ modelsLoading: false });
       }
-      if (get().project !== project) return;
+      if (get().project !== project || folder !== useSettings.getState().settings?.settingsFolder) return;
       const remembered = readState<string>(stateKey(project), "");
-      if (!get().conversation && remembered) {
+      if (!get().conversation && remembered && history.some(entry => entry.id === remembered)) {
         await get().openConversation(remembered).catch(() => undefined);
       } else if (get().conversation) {
         const fresh = history.find((item) => item.id === get().conversation?.id);
+        if (!fresh && !get().turnId && get().phase === "idle") set({ conversation: null });
         if (fresh && !get().turnId && get().phase === "idle") await get().openConversation(fresh.id).catch(() => undefined);
       }
     } catch (caught) {
-      if (get().project !== project) return;
+      if (get().project !== project || folder !== useSettings.getState().settings?.settingsFolder) return;
       set({ historyLoading: false, modelsLoading: false, error: caught instanceof Error ? caught.message : String(caught) });
     }
   },

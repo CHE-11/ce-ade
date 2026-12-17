@@ -11,6 +11,9 @@ mod ai;
 mod ai_chat;
 mod all_projects;
 mod app_settings;
+mod app_storage;
+mod local_config;
+mod agent_transcripts;
 mod batch;
 mod browser;
 mod browser_devtools;
@@ -35,6 +38,9 @@ mod mcp_discover;
 mod mcp_stdio;
 mod swarm_reader;
 mod project_ade;
+mod project_identity;
+#[cfg(all(test, windows))]
+mod project_relink_test;
 mod skill_market;
 mod plugins;
 mod skills;
@@ -105,12 +111,12 @@ fn git_cancel_sign_in() {
 }
 
 #[tauri::command]
-fn app_settings(app: tauri::AppHandle) -> Result<app_settings::AppSettings, String> {
-    app_settings::app_settings(&app)
+async fn app_settings(app: tauri::AppHandle) -> Result<app_settings::AppSettings, String> {
+    blocking(move||app_settings::app_settings(&app)).await
 }
 
 #[tauri::command]
-fn save_app_settings(
+async fn save_app_settings(
     app: tauri::AppHandle,
     settings_folder: String,
     font_zoom: u32,
@@ -146,6 +152,7 @@ fn save_app_settings(
     selected_prompt: Option<u8>,
     prompts: Vec<String>,
 ) -> Result<app_settings::AppSettings, String> {
+    blocking(move|| {
     let previous_folder = app_settings::settings_folder(&app)?;
     let saved = app_settings::save_app_settings(
         &app,
@@ -184,10 +191,14 @@ fn save_app_settings(
         prompts,
     )?;
     if saved.settings_folder != previous_folder {
+        ai_chat::unwatch();
+        ai_chat::watch(app.clone())?;
+        let _ = app.emit("ai-chat-changed", ());
         index::invalidate_all();
         let _ = app.emit("index-ignore-changed", ());
     }
     Ok(saved)
+    }).await
 }
 
 #[tauri::command]
@@ -2311,6 +2322,7 @@ pub fn run() {
             let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/icon.png"))?;
             #[cfg(debug_assertions)]
             let icon = dev_taskbar_icon(&icon);
+            let _ = app_settings::with_settings_lock(|| app_storage::migrate(app.handle(),"",""));
             browser::install(app.handle());
             agent_questions::install(app.handle());
             agents::install_emitter(app.handle().clone());
@@ -2368,6 +2380,7 @@ pub fn run() {
             app_release,
             app_executable,
             preview_app_settings,
+            app_storage::migration_status,
             theme_css,
             patch_app_settings,
             workspace_state,
@@ -2388,12 +2401,16 @@ pub fn run() {
             ai_chat_send,
             ai_chat_complete,
             ai_chat_cancel,
+            ai_chat::recovery::chat_maintenance,
             ai_chat_list,
             ai_chat_load,
             ai_chat_save,
             ai_chat_delete,
             ai_chat_rename,
             ai_chat_mark_read,
+            agent_transcripts::agent_transcripts,
+
+            app_storage::transcript_settings,
             ai_chat_watch,
             ai_chat_unwatch,
             list_agent_models,
@@ -2523,6 +2540,8 @@ pub fn run() {
             lsp_detect,
             discover_mcp_servers,
             project_ade,
+            project_identity::resolve_project_identity,
+            project_identity::bind_project_identity,
             plugins::plugins_list,
             plugins::plugin_preview,
             plugins::plugin_install,

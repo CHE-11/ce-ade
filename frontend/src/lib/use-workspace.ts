@@ -219,7 +219,7 @@ export interface WorkspaceOptions {
   /** Folders scanned for repositories. The workbench passes the active project folder. */
   roots: readonly string[];
   /** Called with a folder the user picked, created, or cloned outside `roots`. */
-  onAddProject?: (path: string) => void | Promise<void>;
+  onAddProject?: (path: string, source?: "picker") => void | Promise<void>;
 }
 
 const MAX_WORKSPACE_CACHE = 4;
@@ -730,7 +730,8 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
       void refreshThemeCss();
     };
     window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
+    window.addEventListener("config-applied", onFocus);
+    return () => { window.removeEventListener("focus", onFocus); window.removeEventListener("config-applied", onFocus); };
   }, [refreshThemeCss]);
 
   useEffect(() => {
@@ -950,7 +951,7 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
     }
     setError(null);
     try {
-      await onAddProject?.(picked);
+      await onAddProject?.(picked, "picker");
     } catch (caught) {
       setError(messageOf(caught));
     }

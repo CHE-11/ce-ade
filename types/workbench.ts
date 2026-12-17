@@ -361,6 +361,7 @@ export interface TaskProgress {
 }
 
 export interface TaskStatusEvent extends TaskRun {
+  projectId?: string | null;
   project: string;
 }
 

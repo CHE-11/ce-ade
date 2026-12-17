@@ -267,6 +267,8 @@ pub struct AppSettings {
 #[serde(rename_all = "camelCase", default)]
 pub struct Project {
     pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub legacy_id: String,
     pub name: String,
     pub path: String,
     pub paths: Vec<ProjectPath>,
@@ -1033,7 +1035,9 @@ enum FolderPlan {
 
 pub fn app_settings(app: &AppHandle) -> Result<AppSettings, String> {
     with_settings_lock(|| {
-        let loaded = load_locked(app)?;
+        let migration = crate::app_storage::migrate(app,"","");
+        let mut loaded = load_locked(app)?;
+        if let Err(error)=migration {loaded.warning.get_or_insert(error);}
         Ok(view_of(&loaded))
     })
 }
@@ -1111,6 +1115,8 @@ pub fn save_app_settings(
         let destination_exists = settings_path(&next_folder).is_file();
         let plan = folder_plan(&loaded.folder, &next_folder, destination_exists);
 
+        if !same_folder(&loaded.folder,&next_folder) && !crate::app_storage::migrate(app,"","")?.message.is_empty(){return Err("Resolve the storage conflict before switching App Config.".into())}
+        crate::app_storage::switch(&loaded.folder,&next_folder,destination_exists)?;
         match plan {
             FolderPlan::Adopt => {
                 let path = settings_path(&next_folder);
@@ -1160,7 +1166,11 @@ pub fn save_app_settings(
                 file.prompts = prompts;
                 file.normalize_in_place();
                 let path = settings_path(&next_folder);
-                write_portable_file(&path, &file)?;
+                if !same_folder(&loaded.folder,&next_folder) {
+                    write_config(&path, &file, true)?;
+                } else {
+                    write_portable_file(&path, &file)?;
+                }
 
                 write_pointer(app, &next_folder)?;
                 cache_settings_file(&next_folder, Some(&cached_settings_path()), &file);
@@ -1316,10 +1326,11 @@ pub fn shared_string(app: &AppHandle, name: &str) -> Option<Option<String>> {
     .flatten()
 }
 
-fn with_settings_lock<T>(body: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+pub(crate) fn with_settings_lock<T>(body: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     let _guard = SETTINGS_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _file = crate::app_storage::storage_lock()?;
     body()
 }
 
@@ -1379,7 +1390,9 @@ fn cache_settings_file(folder: &str, cache_path: Option<&Path>, file: &PortableF
             return;
         }
     }
-    let _ = write_portable_file(cache, file);
+    let mut safe = file.clone();
+    safe.agents.mcp_servers.clear();
+    let _ = write_portable_file(cache, &safe);
 }
 
 fn cache_theme_css_file(folder: &str, cache_path: Option<&Path>, css: &str) {
@@ -1440,7 +1453,7 @@ fn load_folder(folder: &str) -> Result<Loaded, String> {
     if !path.is_file() {
         if is_default_folder(folder) {
             let file = PortableFile::default();
-            write_portable_file(&path, &file)?;
+            write_config(&path, &file,true)?;
 
             return Ok(Loaded {
                 folder: folder.to_string(),
@@ -1486,7 +1499,7 @@ fn view_of(loaded: &Loaded) -> AppSettings {
     AppSettings {
         settings_file: settings_path(&loaded.folder).display().to_string(),
         settings_folder: loaded.folder.clone(),
-        default_settings_folder: default_settings_folder().display().to_string(),
+        default_settings_folder: config_default().display().to_string(),
         shared: loaded.shared,
         warning: loaded.warning.clone(),
         projects,
@@ -1541,8 +1554,7 @@ fn view_of(loaded: &Loaded) -> AppSettings {
     }
 }
 
-/// `~/.ce-ade`, where settings and the theme stylesheet live by default.
-pub fn default_settings_folder() -> PathBuf {
+pub(crate) fn legacy_folder() -> PathBuf {
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .or_else(|| std::env::var_os("HOME"))
         .map(PathBuf::from)
@@ -1550,15 +1562,31 @@ pub fn default_settings_folder() -> PathBuf {
     home.join(DEFAULT_FOLDER_NAME)
 }
 
+pub fn default_settings_folder() -> PathBuf { app_data_root() }
+
+pub(crate) fn app_data_root() -> PathBuf {
+    #[cfg(windows)]
+    {
+        let base = if cfg!(test) { None } else { std::env::var_os("LOCALAPPDATA").map(PathBuf::from) };
+        base.unwrap_or_else(|| legacy_folder().parent().unwrap().join("AppData/Local")).join("ce-ade")
+    }
+    #[cfg(not(windows))]
+    legacy_folder()
+}
+
+pub(crate) fn config_default() -> PathBuf {
+    if cfg!(windows) { app_data_root().join("config") } else { app_data_root() }
+}
+
 fn ensure_default_folder() -> Result<String, String> {
-    let folder = default_settings_folder();
+    let folder = config_default();
     fs::create_dir_all(&folder)
         .map_err(|error| format!("Couldn't create {}: {error}", folder.display()))?;
     Ok(normalize_folder(&folder.display().to_string()))
 }
 
 fn is_default_folder(folder: &str) -> bool {
-    same_folder(folder, &default_settings_folder().display().to_string())
+    same_folder(folder, &config_default().display().to_string())
 }
 
 /// The default folder is not stored, so moving the home folder keeps working.
@@ -1566,15 +1594,20 @@ fn write_pointer(app: &AppHandle, folder: &str) -> Result<(), String> {
     let store = app
         .store(POINTER_STORE)
         .map_err(|error| error.to_string())?;
-    if is_default_folder(folder) {
+    let old = store.get(POINTER_KEY);
+    if is_default_folder(folder) && !legacy_folder().is_dir() {
         store.delete(POINTER_KEY);
     } else {
         store.set(POINTER_KEY, folder);
     }
-    store.save().map_err(|error| error.to_string())
+    if let Err(error)=store.save(){
+        if let Some(value)=old {store.set(POINTER_KEY,value);} else {store.delete(POINTER_KEY);}
+        return Err(error.to_string());
+    }
+    Ok(())
 }
 
-/// The folder that holds `ce-ade.json`: the one the user chose, or `~/.ce-ade`.
+/// Respect pre-AppData installations until the user resets the selector.
 pub(crate) fn settings_folder(app: &AppHandle) -> Result<String, String> {
     let store = app
         .store(POINTER_STORE)
@@ -1583,6 +1616,9 @@ pub(crate) fn settings_folder(app: &AppHandle) -> Result<String, String> {
         .get(POINTER_KEY)
         .and_then(|value| value.as_str().map(normalize_folder))
         .unwrap_or_default();
+    if chosen.is_empty() && legacy_folder().join(SETTINGS_FILE_NAME).is_file() {
+        return Ok(legacy_folder().display().to_string());
+    }
     if chosen.is_empty() || is_default_folder(&chosen) {
         return ensure_default_folder();
     }
@@ -1709,7 +1745,7 @@ fn theme_css_path(folder: &str) -> PathBuf {
     Path::new(folder).join(THEME_CSS_FILE_NAME)
 }
 
-fn ensure_theme_css_file(folder: &str) -> Result<(), String> {
+pub(crate) fn ensure_theme_css_file(folder: &str) -> Result<(), String> {
     if folder.is_empty() || !Path::new(folder).is_dir() {
         return Ok(());
     }
@@ -1778,6 +1814,7 @@ fn read_with_legacy_groups(path: &Path, legacy: impl FnOnce() -> Option<JsonValu
     {
         object.insert("projectGroups".to_owned(), groups);
     }
+    crate::local_config::hydrate(path, &mut value)?;
     prepare_workbench_json(&mut value);
     serde_json::from_value(value)
         .map_err(|error| format!("{} is not valid ce-ade settings: {error}", path.display()))
@@ -1861,6 +1898,9 @@ fn prepare_workbench_json(value: &mut JsonValue) {
             .is_some_and(JsonValue::is_string)
         {
             editor.remove("autoRenameTagLanguages");
+        }
+        if !editor.get("autoRenameTag").is_some_and(JsonValue::is_boolean) {
+            editor.remove("autoRenameTag");
         }
         match editor.get("languageServers").and_then(JsonValue::as_array) {
             Some(items) => {
@@ -1971,6 +2011,10 @@ fn prepare_workbench_json(value: &mut JsonValue) {
 }
 
 fn write_portable_file(path: &Path, file: &PortableFile) -> Result<(), String> {
+    write_config(path, file, false)
+}
+
+fn write_config(path:&Path,file:&PortableFile, separate:bool)->Result<(),String>{
     let mut value = serde_json::to_value(file)
         .map_err(|error| format!("Couldn't save settings: {error}"))?;
     if let Some(projects) = value.get_mut("projects").and_then(JsonValue::as_array_mut) {
@@ -1985,6 +2029,11 @@ fn write_portable_file(path: &Path, file: &PortableFile) -> Result<(), String> {
                 object.remove("localPath");
             }
         }
+    }
+    if path.file_name().is_some_and(|name| name == SETTINGS_FILE_NAME)
+        && (separate || crate::local_config::active(path) || crate::local_config::versioned(path)?)
+    {
+        return crate::local_config::commit(path, &mut value);
     }
     let mut payload = serde_json::to_vec_pretty(&value)
         .map_err(|error| format!("Couldn't save settings: {error}"))?;
@@ -2368,9 +2417,8 @@ fn normalize_projects(projects: Vec<Project>) -> Vec<Project> {
         if paths.is_empty() && !legacy_path.is_empty() {
             paths.push(ProjectPath { machine_guid: String::new(), path: legacy_path });
         }
-        let Some(path) = paths.first().map(|entry| entry.path.clone()) else {
-            continue;
-        };
+        let path = paths.first().map(|entry| entry.path.clone()).unwrap_or_default();
+        if path.is_empty() && project.id.trim().is_empty() { continue; }
         if kept.iter().any(|saved| (saved.id == project.id && !project.id.is_empty()) || saved.paths.iter().any(|entry| paths.iter().any(|candidate| entry.machine_guid.eq_ignore_ascii_case(&candidate.machine_guid) && same_folder(&entry.path, &candidate.path)))) {
             continue;
         }
@@ -2388,6 +2436,7 @@ fn normalize_projects(projects: Vec<Project>) -> Vec<Project> {
         };
         kept.push(Project {
             id,
+            legacy_id: project.legacy_id,
             name,
             path,
             paths,
@@ -2401,7 +2450,22 @@ fn normalize_projects(projects: Vec<Project>) -> Vec<Project> {
 
 fn merge_project_paths(mut projects: Vec<Project>, saved: &[Project], machine_guid: &str) -> Vec<Project> {
     for project in &mut projects {
-        if let Some(previous) = saved.iter().find(|entry| entry.id == project.id) {
+        let previous = saved.iter().find(|entry| entry.id == project.id).or_else(|| {
+            // During first use the store replaces a legacy ID with the repository UUID.
+            // Keep remote paths that were refreshed since this window loaded its settings.
+            uuid::Uuid::parse_str(&project.id).ok()?;
+            saved.iter().find(|entry| {
+                uuid::Uuid::parse_str(&entry.id).is_err() && (entry.id == project.legacy_id || entry.paths.iter().any(|old| {
+                    old.machine_guid.eq_ignore_ascii_case(machine_guid) && project.paths.iter().any(|new| {
+                        new.machine_guid.eq_ignore_ascii_case(machine_guid) && same_folder(&new.path, &old.path)
+                    })
+                }))
+            })
+        });
+        if let Some(previous) = previous {
+            if project.legacy_id.is_empty() {
+                project.legacy_id.clone_from(&previous.legacy_id);
+            }
             for path in &previous.paths {
                 if let Some(entry) = project.paths.iter_mut().find(|entry| entry.machine_guid.eq_ignore_ascii_case(&path.machine_guid)) {
                     if !path.machine_guid.eq_ignore_ascii_case(machine_guid) {
@@ -4355,6 +4419,7 @@ mod tests {
         initial.editor.tab_size = 4;
         initial.projects = vec![super::Project {
             id: "proj-1".into(),
+            legacy_id: String::new(),
             name: "offline-proj".into(),
             path: String::new(),
             paths: vec![super::ProjectPath {
@@ -4481,4 +4546,35 @@ pub(crate) fn browser_debug_preference(
         return Ok(value);
     }
     Ok(debugging_enabled(previous))
+}
+
+pub(crate) fn prepare_config(path:&Path) -> Result<(), String> {
+    let config = read_active_file(path)?.normalize();
+    write_config(path, &config, true)?;
+    if read_active_file(path)?.normalize() != config { return Err("Configuration validation failed".into()); }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn validate_config(data:&[u8]) -> Result<(),String> {
+    let _:PortableFile=serde_json::from_slice(data).map_err(|_|"Invalid App Config")?;
+    let mut v:JsonValue=serde_json::from_slice(data).map_err(|_|"Invalid App Config")?;
+    if v["storageVersion"]!=1 || !v["agents"].is_object() || !v["editor"].is_object() || !v["aiChat"].is_object() || crate::local_config::split(&mut v)!=json!({}) {return Err("App Config contains local settings or needs migration".into())}
+    Ok(())
+}
+
+#[test]
+fn split_config_keeps_unlocated_projects_and_groups() {
+    let mut value=json!({
+        "projects":[{"id":"stable","name":"Portable","paths":[{"path":"C:/private","machineGuid":"machine"}]}],
+        "agents":{"permissionAllow":[{"key":"private"}],"mcpServers":[{"env":[{"value":"private"}]}]},
+        "editor":{"languageServers":[{"command":["private"]}]},
+        "aiChat":{"litellmBaseUrl":"private"}
+    });
+    crate::local_config::split(&mut value);
+    assert!(!value.to_string().contains("private"));
+    validate_config(&serde_json::to_vec(&value).unwrap()).unwrap();
+    let loaded=serde_json::from_value::<PortableFile>(value).unwrap().normalize();
+    assert_eq!(loaded.projects[0].id,"stable");
+    assert!(loaded.projects[0].paths.is_empty());
 }

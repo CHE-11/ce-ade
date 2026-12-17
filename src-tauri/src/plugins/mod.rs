@@ -103,7 +103,7 @@ mod tests {
     }
 }
 use crate::{
-    app_settings::{self, McpServer},
+    app_settings::McpServer,
     blocking,
     skill_market::{
         self,
@@ -154,10 +154,47 @@ pub struct Plugin {
 }
 
 fn root(app: &AppHandle) -> Result<PathBuf, String> {
-    Ok(PathBuf::from(app_settings::settings_folder(app)?).join("plugins"))
+    let path=crate::app_storage::config(app)?.join("plugins");
+    if path.is_symlink() || path.join("registry.json").is_symlink(){return Err("Unexpected plugin link".into())}
+    Ok(path)
 }
 
 fn read(root: &Path) -> Result<Vec<Plugin>, String> {
+    let mut list:Vec<Plugin>=read_registry(root)?;
+    for p in &mut list {
+        let path=approval(root,&p.current)?;
+        let config=if path.is_file(){
+            serde_json::from_slice(&fs::read(path).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?
+        }else{public_config(&p.config)};
+        p.config=config;
+    }
+    Ok(list)
+}
+
+fn approval(root:&Path,v:&Version)->Result<PathBuf,String>{
+    use sha2::{Digest,Sha256};
+    fn fingerprint(path:&Path,h:&mut Sha256)->Result<(),String>{
+        if path.is_symlink(){return Err("Unexpected plugin link".into())}
+        if path.is_dir(){
+            let mut files=fs::read_dir(path).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
+            files.sort_by_key(|f|f.file_name());
+            for f in files{
+                h.update(Sha256::digest(f.file_name().as_encoded_bytes()));
+                fingerprint(&f.path(),h)?;
+            }
+        }else{
+            h.update(Sha256::digest(fs::read(path).map_err(|e|e.to_string())?));
+        }
+        Ok(())
+    }
+    let mut hash=Sha256::new();
+    hash.update(serde_json::to_vec(v).map_err(|e|e.to_string())?);
+    let folder=package(root,v)?;
+    if folder.is_dir(){fingerprint(&folder,&mut hash)?;}
+    Ok(crate::local_config::directory(&root.join("registry.json")).join(format!("{:x}.json",hash.finalize())))
+}
+
+fn read_registry(root:&Path)->Result<Vec<Plugin>,String>{
     match fs::read(root.join("registry.json")) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
@@ -202,15 +239,24 @@ fn mutate(
     change: impl FnOnce(&mut Vec<Plugin>) -> Result<(), String>,
 ) -> Result<Vec<Plugin>, String> {
     fs::create_dir_all(root).map_err(|e| e.to_string())?;
-    let lock = fs::File::create(root.join("registry.lock")).map_err(|e| e.to_string())?;
+    let local=crate::app_storage::local();
+    fs::create_dir_all(&local).map_err(|e|e.to_string())?;
+    let lock = fs::File::create(local.join("registry.lock")).map_err(|e| e.to_string())?;
     lock.try_lock()
         .map_err(|_| "Plugins are being updated. Retry shortly.")?;
     let mut list = read(root)?;
     recover(root,&list)?;
     change(&mut list)?;
+    let mut portable=list.clone();
+    for p in &mut portable {
+        let target=approval(root,&p.current)?;
+        fs::create_dir_all(target.parent().unwrap()).map_err(|e|e.to_string())?;
+        crate::fs_edit::atomic_write(&target,&serde_json::to_vec(&p.config).map_err(|e|e.to_string())?)?;
+        p.config=public_config(&p.config);
+    }
     crate::fs_edit::atomic_write(
         &root.join("registry.json"),
-        &serde_json::to_vec_pretty(&list).map_err(|e| e.to_string())?,
+        &serde_json::to_vec_pretty(&portable).map_err(|e| e.to_string())?,
     )?;
     // Only marker-owned directories can be collected, including after an uninstall.
     // Registry changes are committed, so a failed cleanup is retried on the next mutation.
@@ -245,6 +291,7 @@ pub async fn plugin_install(
     revision: String,
     selected: Vec<String>,
 ) -> Result<Vec<Plugin>, String> {
+    let destination=root(&app)?;
     let (handle, registration) = futures::future::AbortHandle::new_pair();
     {
         let mut slot=INSTALL.lock().map_err(|_|"Installation lock failed")?;
@@ -262,7 +309,9 @@ pub async fn plugin_install(
     INSTALL.lock().map_err(|_|"Installation lock failed")?.take();
     let (info,prepared)=download.map_err(|_|"Download cancelled")??;
     blocking(move || {
+        let _lock=crate::app_storage::storage_lock()?;
         let root = root(&app)?;
+        if root!=destination {return Err("App Config changed. Retry installation.".into())}
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|e| e.to_string())?;
@@ -273,6 +322,8 @@ pub async fn plugin_install(
             directory: now.as_nanos().to_string(),
         };
         let path = package(&root, &current)?;
+        let stage=crate::app_settings::app_data_root().join("temp").join("plugin-install").join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir_all(&stage).map_err(|e|e.to_string())?;
         let mut created=false;
         let result = mutate(&root, |list| {
             fs::create_dir_all(root.join("packages")).map_err(|e| e.to_string())?;
@@ -280,7 +331,7 @@ pub async fn plugin_install(
             created=true;
             fs::write(path.join(".ce-ade-package"),&current.directory).map_err(|e|e.to_string())?;
             if !prepared.is_empty() {
-                let report = skill_market::commit_plugin(&path, prepared)?;
+                let report = skill_market::commit_plugin(&stage, prepared)?;
                 if report.installed.len() != current.selected.len() {
                     return Err(format!(
                         "Incomplete package. {} Conflicts: {}",
@@ -289,10 +340,12 @@ pub async fn plugin_install(
                     ));
                 }
             }
+            crate::app_storage::copy_tree(&stage,&path)?;
             if let Some(p) = list
                 .iter_mut()
                 .find(|p| p.current.info.id == current.info.id)
             {
+                p.config=Config::default();
                 p.previous = Some(std::mem::replace(&mut p.current, current));
             } else {
                 list.push(Plugin {
@@ -303,6 +356,7 @@ pub async fn plugin_install(
             }
             Ok(())
         });
+        let _ = fs::remove_dir_all(&stage);
         if result.is_err() && created {
             let _ = fs::remove_dir_all(path);
         }
@@ -319,6 +373,7 @@ pub async fn plugin_change(
     config: Option<Config>,
 ) -> Result<Vec<Plugin>, String> {
     blocking(move || {
+        let _guard=crate::app_storage::storage_lock()?;
         mutate(&root(&app)?, |list| {
             let i = list
                 .iter()
@@ -331,6 +386,7 @@ pub async fn plugin_change(
                     list.remove(i);
                 }
                 "rollback" => {
+                    p.config=Config::default();
                     let prior = p.previous.take().ok_or("No previous version")?;
                     p.previous = Some(std::mem::replace(&mut p.current, prior));
                 }
@@ -461,4 +517,71 @@ fn turn_context(root:&Path, project:&str, agent:&str, text:&str, session_start:b
             }
         }
         Ok(if lines.is_empty(){String::new()}else{format!("Plugin skills. Read the matching SKILL.md when relevant, subject to project permissions.\n{}",lines.join("\n"))})
+}
+
+fn public_config(config:&Config)->Config {
+    Config{manual:config.manual,guidance:config.guidance.clone(),..Default::default()}
+}
+
+// Build the registry locally. Never put project paths or endpoint approvals in shared storage.
+pub(crate) fn migrate_packages(source:&Path,dest:&Path,choice:&str,token:&str)->Result<Option<crate::app_storage::MigrationStatus>,String>{
+    if !source.is_dir() || source==dest {return Ok(None)}
+    if source.is_symlink() || source.join("registry.json").is_symlink(){return Err("Linked plugin registry".into())}
+    let mut combined=read_registry(dest)?;
+    let mut collision=false;
+    let mut items=read_registry(source)?;
+    for item in &mut items {
+        for version in std::iter::once(&item.current).chain(item.previous.as_ref()){
+            let from=package(source,version)?;
+            if !from.is_dir(){return Err(format!("Reconnect plugin package {}",from.display()))}
+            if let Some(issue)=crate::app_storage::merge(&from,&package(dest,version)?,choice,token)?{return Ok(Some(issue))}
+        }
+        let local=approval(dest,&item.current)?;
+        if !local.exists() && approval(source,&item.current)?.file_name()==local.file_name() {
+            fs::create_dir_all(local.parent().unwrap()).map_err(|e|e.to_string())?;
+            crate::fs_edit::atomic_write(&local,&serde_json::to_vec(&item.config).map_err(|e|e.to_string())?)?;
+        }
+        item.config=public_config(&item.config);
+        match combined.iter_mut().find(|p|p.current.info.id==item.current.info.id){
+            Some(previous) if previous.current.info.revision!=item.current.info.revision=>{
+                collision=true;
+                *previous=item.clone();
+            },
+            Some(_)=>{},
+            None=>combined.push(item.clone()),
+        }
+    }
+    if items.is_empty(){return Ok(None)}
+    let registry=dest.join("registry.json");
+    let bytes=serde_json::to_vec_pretty(&combined).map_err(|e|e.to_string())?;
+    if collision {
+        let stage=crate::app_storage::local().join("plugin-migration.json");
+        crate::fs_edit::atomic_write(&stage,&bytes)?;
+        return crate::app_storage::merge(&stage,&registry,choice,token)
+    }
+    fs::create_dir_all(dest).map_err(|e|e.to_string())?;
+    if fs::read(&registry).ok().as_ref()!=Some(&bytes){crate::fs_edit::atomic_write(&registry,&bytes)?;}
+    Ok(None)
+}
+
+#[test]
+fn portable_packages_require_machine_approval(){
+    let dir=std::env::temp_dir().join(format!("plugin-portable-{}",uuid::Uuid::new_v4()));
+    let source=dir.join("origin");
+    let other=dir.join("other");
+    let info:Preview=serde_json::from_value(serde_json::json!({"id":"test/package","source":"test/package","revision":"a","skills":[],"detected":[],"readme":""})).unwrap();
+    let current=Version{info,selected:vec![],installed:1,directory:"42".into()};
+    let package=package(&source,&current).unwrap();
+    fs::create_dir_all(&package).unwrap();
+    fs::write(package.join("content"),"approved").unwrap();
+    let mut config=Config{enabled:true,mcp:true,..Default::default()};
+    config.endpoints.insert("private-path".into(),"http://localhost".into());
+    mutate(&source,|list|{list.push(Plugin{current,config,previous:None}); Ok(())}).unwrap();
+    assert!(read(&source).unwrap()[0].config.enabled);
+    assert!(!fs::read_to_string(source.join("registry.json")).unwrap().contains("private-path"));
+    crate::app_storage::copy_tree(&source,&other).unwrap();
+    assert!(!read(&other).unwrap()[0].config.enabled);
+    fs::write(package.join("content"),"changed").unwrap();
+    assert!(!read(&source).unwrap()[0].config.enabled);
+    fs::remove_dir_all(dir).unwrap();
 }

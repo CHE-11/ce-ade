@@ -44,9 +44,9 @@ test("two isolated project stores exchange ordered groups without restoring stal
     vm.runInNewContext(outputText, { exports, require: id => modules[id] });
     const state = exports.useProjects.getState;
     const projects = ["p", "q"].map(id => ({ id, path: machine + "/" + id, localPath: id === "p" }));
-    state().hydrate(projects, shared.projectGroups, machine);
+    state().hydrate(shared.projects ?? projects, shared.projectGroups, machine);
     const focus = refreshQueue(async () => structuredClone(shared), next => {
-      state().reconcile(projects, next.projectGroups);
+      state().reconcile(next.projects ?? projects, next.projectGroups);
     }, assert.fail).refresh;
     return { state, focus };
   }
@@ -76,6 +76,20 @@ test("two isolated project stores exchange ordered groups without restoring stal
   assert.equal(b.state().groups.length, 0);
   assert.equal(profile("A").state().groups.length, 0);
   assert.equal(profile("B").state().groups.length, 0);
+
+  const lastGroup = await a.state().createGroup("Close with projects");
+  a.state().setGroupPath(lastGroup.id, "A/group");
+  a.state().setAllProjectsPath("A/all");
+  a.state().openAll();
+  await a.state().closeAll();
+  await b.focus();
+  for (const current of [a, b, profile("A")]) {
+    assert.equal(current.state().projects.length, 0);
+    assert.equal(current.state().groups.length, 0);
+    assert.equal(current.state().activeId, null);
+  }
+  assert.equal(a.state().allProjectsPath, null);
+  assert.deepEqual(Object.keys(a.state().groupPaths), []);
   assert.equal(shared.agents, base);
 });
 

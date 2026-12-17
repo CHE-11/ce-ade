@@ -1,4 +1,4 @@
-//! Persistent per-chat plan storage inside `<settings_folder>/temp/plans` with automatic cleanup.
+//! Persistent per-chat plan storage inside `local temporary storage` with automatic cleanup.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -80,9 +80,8 @@ fn safe_slug(raw: &str, max_len: usize) -> String {
     }
 }
 
-pub fn plans_dir(app: &AppHandle) -> Result<PathBuf, String> {
-    let settings_root = crate::app_settings::settings_folder(app)?;
-    Ok(PathBuf::from(settings_root).join("temp").join("plans"))
+pub fn plans_dir(_app: &AppHandle) -> Result<PathBuf,String> {
+    Ok(crate::app_storage::plans())
 }
 
 fn project_dir(root: &Path, project: &str) -> PathBuf {
@@ -302,6 +301,27 @@ fn maybe_cleanup(app: &AppHandle) {
     }
 }
 
+pub fn migrate(root: &Path, previous: &str, id: &str) -> Result<(), String> {
+    for record in list_in_dir(root, previous)? {
+        let target = plan_file_path(root, id, &record.agent, &record.session);
+        if target.exists() {
+            let bytes = fs::read(&target).map_err(|e| e.to_string())?;
+            let saved: StoredPlanRecord = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            if saved.agent != record.agent || saved.session != record.session || saved.project_key != id {
+                return Err("The destination plan belongs to a different session.".into());
+            }
+            if saved.active != record.active || saved.completed != record.completed {
+                // Leave the legacy file recoverable if a newer plan already exists.
+                continue;
+            }
+        } else {
+            save_in_dir(root, id, &record.agent, &record.session, record.active, record.completed, record.updated_at_ms)?;
+        }
+        delete_in_dir(root, previous, &record.agent, &record.session)?;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn agent_plans_list(
     app: AppHandle,
@@ -310,7 +330,7 @@ pub async fn agent_plans_list(
     maybe_cleanup(&app);
     tauri::async_runtime::spawn_blocking(move || {
         let root = plans_dir(&app)?;
-        list_in_dir(&root, &project)
+        list_in_dir(&root, &crate::project_identity::owner(&project))
     })
     .await
     .map_err(|error| error.to_string())?
@@ -328,7 +348,7 @@ pub async fn agent_plan_save(
     maybe_cleanup(&app);
     tauri::async_runtime::spawn_blocking(move || {
         let root = plans_dir(&app)?;
-        save_in_dir(&root, &project, &agent, &session, active, completed, now_ms())
+        save_in_dir(&root, &crate::project_identity::owner(&project), &agent, &session, active, completed, now_ms())
     })
     .await
     .map_err(|error| error.to_string())?
@@ -343,7 +363,7 @@ pub async fn agent_plan_delete(
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let root = plans_dir(&app)?;
-        delete_in_dir(&root, &project, &agent, &session)
+        delete_in_dir(&root, &crate::project_identity::owner(&project), &agent, &session)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -369,6 +389,20 @@ mod tests {
             turn_id: id.into(),
             markdown: md.into(),
         }
+    }
+
+    #[test]
+    fn project_migration_is_repeatable() {
+        let root = temp_root("identity");
+        let id = "83b3eb22-3710-489c-a0c8-6d36b491f7c3";
+        save_in_dir(&root, "old", "codex", "one", Some(plan("t1", "saved")), vec![], 7).unwrap();
+        migrate(&root, "old", id).unwrap();
+        migrate(&root, "old", id).unwrap();
+        let records = list_in_dir(&root, id).unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].active.as_ref().unwrap().markdown, "saved");
+        assert!(list_in_dir(&root, "old").unwrap().is_empty());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

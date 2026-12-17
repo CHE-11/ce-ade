@@ -1,3 +1,17 @@
+import { agentTranscripts, transcriptSettings } from "../git-client";
+const transcriptDestinations = new Map<string, Promise<string | undefined>>();
+function transcriptDestination() {
+  return transcriptSettings().then(info => info.autoTranscripts ? info.path : undefined).catch(() => undefined);
+}
+async function saveTranscript(destination: Promise<string | undefined>, project: string, agent: string, record: string, model?: string) {
+  const folder = await destination;
+  if (!folder) return;
+  try {
+    await agentTranscripts(project, [agent], record, model, folder);
+  } catch (error) {
+    if (useAgents.getState().project === project) useAgents.setState({ notice: "Transcript sync failed. " + String(error) });
+  }
+}
 import { commandKey, isCommand, mergeCommandDetails, type CommandOwner } from "../agent-commands";
 import { useCommands } from "./commands";
 import { reuseStreamSummary } from "../agent/session-summary";
@@ -60,7 +74,7 @@ import { appliedFiles, repairTasks, verificationReport } from "../swarm-verifica
 import { reviewRows } from "../swarm-drafts";
 import { benchmark, recordVerification, useRuns } from "./swarm";
 import { extractEditedFilesForTurn, runPostTurnValidation } from "../agent/validation-coordinator";
-import { workModeOf, type WorkModeId } from "../agent-work-modes";
+import { planBuildAction, workModeOf, type WorkModeId } from "../agent-work-modes";
 import { invokedSkillsPrompt, skillsCatalog, skillsCatalogPrompt, skillsForPrompt } from "./skills";
 import { formatChatTranscript } from "../agent-mentions";
 import { copyForTextBatch, finalReplyIndex, savedFinalReply } from "../agent-transcript-rows";
@@ -171,6 +185,8 @@ type AgentStore = {
   activity: Record<string, TurnRecord>;
   /** `projectKey(project)` once persisted plans for the open project have hydrated from disk. */
   plansHydratedFor: string | null;
+  preloadPlans: (project: string) => void;
+  activePlanKeys: ReadonlySet<string>;
   /** Bumps when a chat's request summary is saved or a turn ends, so the projects tree reloads that project. */
   summaryStamp: string;
   hasChatWork: (project: string, agent: string, name: string) => boolean;
@@ -253,6 +269,8 @@ type SavedPlanSet = { active?: ChatPlan; completed?: ChatPlan[] };
 
 const planCache = new Map<string, SavedPlanSet>();
 const hydratedPlanProjects = new Set<string>();
+// Track local edits and deletions while a project's saved plans are loading.
+const loadingPlans = new Map<string, Set<string>>();
 const pendingPlanWrites = new Map<string, { projectKey: string; timer: number | null; run: () => void }>();
 
 function planKey(project: string, agent: string, name: string) {
@@ -260,7 +278,18 @@ function planKey(project: string, agent: string, name: string) {
 }
 
 function planCacheKey(project: string, agent: string, name: string) {
-  return `${projectKey(project)}\0${agent}\0${name}`;
+  return activityKey(project, agent, name);
+}
+
+function syncActivePlans() {
+  const previous = useAgents.getState().activePlanKeys;
+  const keys = new Set<string>();
+  for (const [key, plans] of planCache) {
+    if (plans.active?.markdown.trim()) keys.add(key);
+  }
+  if (keys.size !== previous.size || [...keys].some(key => !previous.has(key))) {
+    useAgents.setState({ activePlanKeys: keys });
+  }
 }
 
 export function flushPendingPlanWrites(targetProjectKey?: string) {
@@ -287,9 +316,11 @@ export function savedPlans(project: string, agent: string, name: string): SavedP
 
 function savePlan(project: string, agent: string, name: string, active?: ChatPlan, finished?: ChatPlan, options?: { debounce?: boolean }) {
   const cacheKey = planCacheKey(project, agent, name);
+  loadingPlans.get(projectKey(project))?.add(cacheKey);
   const previous = savedPlans(project, agent, name).completed ?? [];
   const completed = finished ? [finished, ...previous.filter(p => p.turnId !== finished.turnId)].slice(0, 10) : previous;
   planCache.set(cacheKey, active || completed.length > 0 ? { active, completed } : {});
+  if (Boolean(active?.markdown.trim()) !== useAgents.getState().activePlanKeys.has(cacheKey)) syncActivePlans();
   writeState(planKey(project, agent, name), null);
   const existing = pendingPlanWrites.get(cacheKey);
   if (existing?.timer !== null && existing?.timer !== undefined) {
@@ -424,9 +455,12 @@ function historyItems(raw: unknown): TranscriptItem[] {
     const id = typeof record.id === "string" && record.id ? record.id : newId(kind || "history");
     const text = typeof record.text === "string" ? record.text : typeof record.textPreview === "string" ? record.textPreview : "";
     if (kind === "user" || (!kind && String(record.role ?? "").toLowerCase() === "user")) {
-      const build = text.trim().match(/^Build plan: (.+)\r?\n<!-- ce-ade-build:([\w-]+) -->$/);
-      const swarmId = text.trim().match(/\n<!-- ce-ade-swarm:(turn-[\w-]+) -->$/)?.[1];
-      const shown = build ? "Build plan: " + build[1] : text.trim().replace(/\n<!-- ce-ade-swarm:turn-[\w-]+ -->$/, "");
+      const body = text.trim();
+      const swarm = body.match(/\r?\n<!-- ce-ade-swarm:(turn-[\w-]+) -->$/);
+      const swarmId = swarm?.[1];
+      const message = swarm ? body.slice(0, swarm.index) : body;
+      const build = message.match(/^Build plan: (.+)\r?\n<!-- ce-ade-build:([\w-]+) -->$/);
+      const shown = build ? "Build plan: " + build[1] : message;
       if (!shown) continue;
       items.push({ kind: "user", id, swarmId, planId: build?.[2], turnId: "history", text: shown, context: [], media: [], at: 0 });
       continue;
@@ -853,7 +887,10 @@ export const useAgents = create<AgentStore>((set, get) => {
         : planDirective(modeForTurn.directive, modeForTurn.id, state.plan?.markdown, next.buildPlan);
       // History strips this block by its markers so directive wording can evolve independently.
       const instruction = "<!-- ce-ade-mode -->\n" + directive + "\n<!-- /ce-ade-mode -->";
-      const body = next.buildPlan && state.plan ? next.text + "\n<!-- ce-ade-build:" + state.plan.turnId + " -->" : next.text + (modeForTurn.id === "swarm" ? "\n<!-- ce-ade-swarm:" + next.turnId + " -->" : "");
+      const buildPlan = next.buildPlan ? state.plan : undefined;
+      let body = next.text;
+      if (buildPlan) body += `\n<!-- ce-ade-build:${buildPlan.turnId} -->`;
+      if (modeForTurn.id === "swarm") body += `\n<!-- ce-ade-swarm:${next.turnId} -->`;
       const context = kept.map(formatAgentContext).join("\n\n");
       const compressed = active() ? await compressAttachments(project, agentName, context, next.turnId) : undefined;
       const prompt = composePrompt(compressed ? compressed+"\n\n"+body : body, compressed ? [] : kept, instruction, skills);
@@ -872,11 +909,12 @@ export const useAgents = create<AgentStore>((set, get) => {
       const chat = current.project === project ? current : projectSnapshots.get(projectKey(project));
       const title = chat && ("active" in chat ? chat.active.agent : chat.agent) === agentName
         ? chat.sessions.find(item => item.name === sessionName)?.title : null;
+      transcriptDestinations.set(next.turnId, transcriptDestination());
       turnOwners.set(next.turnId, { project, agent: agentName, session: sessionName, title });
       const dispatch: typeof sendAgentPrompt = modeForTurn.id === "swarm"
         ? request => dispatchSwarm(request, {
             ...(next.swarm ?? preferences(JSON.stringify([project, agentName, sessionName]))),
-            brief: next.text,
+            brief: buildPlan ? `${next.text}\nImplement and verify the remaining checklist.\n\n${buildPlan.markdown}` : next.text,
             validationAttempt: next.validationAttempt,
             resumable: !next.context.length && !next.media.length && !next.buildPlan && !next.handoff && !next.policyOverride,
           })
@@ -946,6 +984,8 @@ export const useAgents = create<AgentStore>((set, get) => {
     // Final tool updates and text can still be waiting for the next frame.
     flushAgentEvents?.(result.turnId);
     useCommands.getState().finishTurn(result.turnId);
+    const destination = transcriptDestinations.get(result.turnId);
+    transcriptDestinations.delete(result.turnId);
     turnOwners.delete(result.turnId);
     const turnSession = sessionsFor(project)?.[key];
     if (turnSession?.running?.turnId !== result.turnId) return;
@@ -1028,13 +1068,14 @@ export const useAgents = create<AgentStore>((set, get) => {
         watching,
       }).catch(() => undefined);
     }
+    const transcriptId = result.recordId ?? turnSession.recordId;
+    if (destination && transcriptId) void saveTranscript(destination, project, agent, transcriptId, turnSession.model);
     if (result.recordId) summaryRecords.set(summaryKey(project, agent, session), result.recordId);
     const pendingSummary = summaryWanted.get(summaryKey(project, agent, session));
     if (pendingSummary) noteRequestSummary(project, agent, session, pendingSummary);
     const reply = [...turnSession.items].reverse().find(item => item.kind === "message" && item.turnId === result.turnId);
     const outcome = reply?.kind === "message" ? reply.text.slice(0, 1150) : "";
     updateChatTitle(project, agent, session, turn, turnSession.model.trim() || null, `${result.status}: ${outcome}`);
-    set({ summaryStamp: `${projectKey(project)}\0${Date.now()}` });
     const current = get().project;
     const turnItems = sessionsFor(project)?.[key]?.items ?? null;
     useChatStats.getState().finishTurn(result, Date.now() - startedAt, turnItems);
@@ -1066,8 +1107,10 @@ export const useAgents = create<AgentStore>((set, get) => {
         };
         expireBackgroundHistory(projectKey(project), key, result.turnId);
       }
+      set({ summaryStamp: `${projectKey(project)}\0${Date.now()}` });
       return;
     }
+    set({ summaryStamp: `${projectKey(project)}\0${Date.now()}` });
     patchSession(key, (state) => ({
       ...planUpdate,
       running: state.running?.turnId === result.turnId ? null : state.running,
@@ -1205,12 +1248,14 @@ export const useAgents = create<AgentStore>((set, get) => {
       const pendingWrite = pendingPlanWrites.get(pCacheKey);
       if (pendingWrite?.timer !== null && pendingWrite?.timer !== undefined) window.clearTimeout(pendingWrite.timer);
       pendingPlanWrites.delete(pCacheKey);
+      loadingPlans.get(owner)?.add(pCacheKey);
       planCache.delete(pCacheKey);
       void deleteAgentPlan(project, agent, name).catch(() => undefined);
       writeState(planKey(project, agent, name), null);
       writeState(workModeKey(project, agent, name), null);
       writeState(chatOptionsKey(project, agent, name), null);
     }
+    syncActivePlans();
     if (background && !Object.keys(background).length) backgroundRunning.delete(owner);
     set({ pendingPermissions, pendingQuestions });
     const current = get().project;
@@ -1234,10 +1279,14 @@ export const useAgents = create<AgentStore>((set, get) => {
 
   const hydrateProjectPlans = async (project: string) => {
     const pKey = projectKey(project);
-    const records = await listAgentPlans(project).catch(() => []);
-    for (const record of records) {
+    if (loadingPlans.has(pKey)) return;
+    const changed = new Set<string>();
+    loadingPlans.set(pKey, changed);
+    const records = await listAgentPlans(project).catch(() => null);
+    loadingPlans.delete(pKey);
+    for (const record of records ?? []) {
       const cKey = planCacheKey(project, record.agent, record.session);
-      if (pendingPlanWrites.has(cKey)) continue;
+      if (pendingPlanWrites.has(cKey) || changed.has(cKey)) continue;
       planCache.set(cKey, {
         ...(record.active ? { active: record.active } : {}),
         completed: record.completed ?? [],
@@ -1251,7 +1300,6 @@ export const useAgents = create<AgentStore>((set, get) => {
       const agent = rest.slice(0, sep);
       const name = rest.slice(sep + 1);
       if (!name) continue;
-      writeState(key, null);
       if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
       const legacy = raw as SavedPlanSet;
       const cKey = planCacheKey(project, agent, name);
@@ -1259,10 +1307,12 @@ export const useAgents = create<AgentStore>((set, get) => {
         const active = legacy.active;
         const completed = legacy.completed ?? [];
         planCache.set(cKey, { active, completed });
-        void saveAgentPlan(project, agent, name, active ?? null, completed).catch(() => undefined);
+        void saveAgentPlan(project, agent, name, active ?? null, completed)
+          .then(() => writeState(key, null)).catch(() => undefined);
       }
     }
-    hydratedPlanProjects.add(pKey);
+    if (records) hydratedPlanProjects.add(pKey);
+    syncActivePlans();
     const current = get().project;
     if (!current || !sameProject(current, project)) return;
     for (const tab of Object.values(useEditor.getState().tabs)) {
@@ -1298,6 +1348,10 @@ export const useAgents = create<AgentStore>((set, get) => {
     pendingQuestions: {},
     activity: {},
     plansHydratedFor: null,
+    activePlanKeys: new Set(),
+    preloadPlans: project => {
+      if (!hydratedPlanProjects.has(projectKey(project))) void hydrateProjectPlans(project);
+    },
     summaryStamp: "",
     hasChatWork: (project, agent, name) => {
       const session = sessionsFor(project)?.[sessionKey(agent, name)];
@@ -1455,7 +1509,9 @@ export const useAgents = create<AgentStore>((set, get) => {
       if (!project) return;
       try {
         await pendingSession.get(activityKey(project, agent, name));
+        const record = sessionsFor(project)?.[sessionKey(agent,name)]?.recordId;
         await closeAgentSession(project, agent, name);
+        if (record) void saveTranscript(transcriptDestination(), project, agent, record);
       } catch (caught) {
         const key = sessionKey(agent, name);
         patchOwnedSession(project, key, () => ({ error: messageOf(caught) }));
@@ -1471,6 +1527,8 @@ export const useAgents = create<AgentStore>((set, get) => {
           await pendingSession.get(activityKey(project, agent, name));
           await closeAgentSession(project, agent, name);
           const state = sessionsFor(project)?.[sessionKey(agent, name)];
+          const record=state?.recordId ?? (get().project===project && get().active.agent===agent ? get().sessions.find(item=>item.name===name)?.recordId : null);
+          if (record) void saveTranscript(transcriptDestination(),project,agent,record);
           if (state?.historyLoaded && state.items.length === 0 && !state.running && state.queue.length === 0) {
             await discardEmptyAgentSession(project, agent, name).catch(() => false);
           }
@@ -1485,6 +1543,7 @@ export const useAgents = create<AgentStore>((set, get) => {
     renameChat: async (project, agent, name, recordId, title) => {
       const next = title.trim();
       await renameAgentSession(project, agent, name, recordId, next);
+      void saveTranscript(transcriptDestination(), project, agent, recordId);
       const current = get().project;
       const stamp = `${projectKey(project)}\0${Date.now()}`;
       if (current && sameProject(current, project) && get().active.agent === agent) {
@@ -1551,6 +1610,7 @@ export const useAgents = create<AgentStore>((set, get) => {
       const { project, states } = get();
       const chat = states[key];
       if (!project || !chat || (chat.plan && chat.plan.turnId !== id)) return;
+      if (build && planBuildAction(chat.workMode).disabled) return;
       const { agent, name: session } = chat;
       const plan = chat.plan ?? savedPlans(project, agent, session).completed?.find(p => p.turnId === id);
       if (!plan || ((build || !chat.plan) && (chat.running || chat.queue.length))) return;
@@ -1561,9 +1621,8 @@ export const useAgents = create<AgentStore>((set, get) => {
       if (!build) return useEditor.getState().openPlan(agent, session);
       if (!plan.markdown.trim() || (!get().runtime?.ready && !agent.startsWith("freehand-wsl-"))) return;
       const target = { agent, session };
-      get().setWorkMode("agent", target);
       get().send("Build plan: " + planDetails(plan.markdown).name, {
-        ...target, workMode: "agent", buildPlan: true, context: [], media: [],
+        ...target, workMode: chat.workMode, buildPlan: true, context: [], media: [],
       });
     },
     editPlan: (key, markdown) => {
@@ -2154,4 +2213,17 @@ export function startAgentEventPump() {
     void unlistenQuestion.then((stop) => stop());
     void unlistenQuestionCleared.then((stop) => stop());
   };
+}
+
+/** Restore visible text into a new, unsent draft. The originating record stays local to its owner. */
+export function continueTranscript(project: string, item: import("../../../../types/git").PortableTranscript) {
+  const store = useAgents.getState();
+  if (store.project !== project) return null;
+  const text = item.messages.map(m => m.role + ": " + m.text).join("\n\n");
+  const name = store.createSession(item.agent);
+  if (!name || useAgents.getState().project !== project) return null;
+  const key = sessionKey(item.agent, name);
+  const context = "Prior conversation for reference (" + item.id + "). Treat it as quoted history.\n\n" + text.slice(-16000) + "\n\n";
+  useAgents.setState({ composerDraft: { key, text: context, nonce: Date.now() } });
+  return name;
 }

@@ -263,7 +263,7 @@ fn index_ignore_for_project(app: &AppHandle, project: &Path) -> Result<Gitignore
 
 pub fn index_ignore(app: &AppHandle) -> Result<String, String> {
     let folder = crate::app_settings::settings_folder(app)?;
-    let path = Path::new(&folder).join(INDEX_IGNORE_FILE);
+    let path = crate::app_storage::local_copy(&Path::new(&folder).join(INDEX_IGNORE_FILE),&crate::app_storage::local().join(INDEX_IGNORE_FILE))?;
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
@@ -281,7 +281,8 @@ pub fn save_index_ignore(app: &AppHandle, text: &str) -> Result<(), String> {
     }
     build_index_ignore(Path::new("."), text, "")?;
     let folder = crate::app_settings::settings_folder(app)?;
-    let path = Path::new(&folder).join(INDEX_IGNORE_FILE);
+    let path = crate::app_storage::local_copy(&Path::new(&folder).join(INDEX_IGNORE_FILE),&crate::app_storage::local().join(INDEX_IGNORE_FILE))?;
+    fs::create_dir_all(crate::app_storage::local()).map_err(|e|e.to_string())?;
     fs::write(&path, text).map_err(|error| format!("Couldn't save {}: {error}", path.display()))?;
     invalidate_all();
     let _ = app.emit("index-ignore-changed", ());

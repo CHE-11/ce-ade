@@ -315,8 +315,14 @@ fn load_ade_config(root: &Path, warnings: &mut Vec<String>) -> (Option<String>, 
             continue;
         }
         match read_limited(&path) {
-            Ok(text) => match serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')) {
-                Ok(val) if val.is_object() => return (Some(rel.to_string()), Some(val)),
+            Ok(text) => match crate::project_identity::parse(&text) {
+                Ok(val) if val.is_object() => {
+                    if val.get("project_id").is_some() && val.as_object().unwrap().len() == 1
+                        && rel.starts_with(".ce-ade/") && root.join("ade.json").is_file() {
+                        continue;
+                    }
+                    return (Some(rel.to_string()), Some(val));
+                }
                 Ok(_) => warnings.push(format!("{rel} must be a JSON object.")),
                 Err(error) => warnings.push(format!("{rel}: {error}")),
             },
@@ -1180,6 +1186,20 @@ mod tests {
             .any(|t| t.name == "rust-check" && t.in_before_turn_complete));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn identity_file_keeps_root_tasks_visible() {
+        let root = temp_workspace("identity");
+        fs::create_dir_all(root.join(".ce-ade")).unwrap();
+        fs::write(root.join(".ce-ade/ade.json"), "{ \"project_id\": \"abc\" // warning\n}").unwrap();
+        fs::write(root.join("ade.json"), r#"{"tasks":{"Build":"make"}}"#).unwrap();
+        let mut warnings = Vec::new();
+        let (source, config) = super::load_ade_config(&root, &mut warnings);
+        assert!(warnings.is_empty());
+        assert_eq!(source.as_deref(), Some("ade.json"));
+        assert_eq!(config.unwrap()["tasks"]["Build"], "make");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

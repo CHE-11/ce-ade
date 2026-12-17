@@ -1,8 +1,10 @@
 import { create } from "zustand";
 import type { Project, ProjectGroup } from "../../../../types/git";
-import { patchAppSettings } from "../git-client";
+import { bindProjectIdentity, resolveProjectIdentity, patchAppSettings } from "../git-client";
 import { fileName, newId, relativeTo, sameProject } from "../paths";
-import { readState, writeState } from "../workspace-state";
+import { foldersPresent } from "../workbench-client";
+import { useLayout } from "./layout";
+import { registerProjectState, registerSavedProjects, readState, writeState } from "../workspace-state";
 import { equalSettings } from "../settings-sync";
 
 const ACTIVE_KEY = "activeProject";
@@ -21,14 +23,16 @@ type ProjectsStore = {
   hydrate: (projects: Project[], groups?: ProjectGroup[], machineGuid?: string) => void;
   reconcile: (projects: Project[], groups: ProjectGroup[]) => void;
   add: (path: string) => Promise<Project>;
+  addRepoGroup: (parent: string, repos: string[]) => Promise<void>;
   /** Adds `path` to the list when it is missing, without changing the open project. */
   ensure: (path: string) => Promise<Project>;
-  locate: (id: string, path: string) => Promise<void>;
+  locate: (id: string, path: string) => Promise<Project>;
   open: (id: string) => void;
   openAll: () => void;
   setAllProjectsPath: (path: string | null) => void;
   setGroupPath: (id: string, path: string) => void;
   close: () => void;
+  closeAll: () => Promise<void>;
   remove: (id: string) => Promise<void>;
   togglePin: (id: string) => Promise<void>;
   rename: (id: string, name: string) => Promise<void>;
@@ -44,6 +48,113 @@ type ProjectsStore = {
 };
 
 const MAX_GROUP_NAME = 120;
+const MAX_GROUPS = 100;
+
+type CheckoutChoice = "original" | "switch" | "copy" | "cancel";
+type Conflict = { original: string; path: string; choose: (choice: CheckoutChoice) => void };
+export const useCheckoutConflict = create<{ conflict: Conflict | null }>(() => ({ conflict: null }));
+const resolved = new Map<string, string>();
+export function identityReady(id: string, path: string) {
+  return resolved.get(id) === path;
+}
+
+function chooseCheckout(original: string, path: string) {
+  return new Promise<CheckoutChoice>((resolve) => {
+    useCheckoutConflict.setState({ conflict: { original, path, choose(choice) {
+      useCheckoutConflict.setState({ conflict: null });
+      resolve(choice);
+    } } });
+  });
+}
+
+const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+let pending = Promise.resolve();
+
+function register(path: string, locateId?: string): Promise<Project> {
+  const result = pending.then(() => registerFolder(path, locateId));
+  pending = result.then(() => undefined, () => undefined);
+  return result;
+}
+
+async function registerFolder(path: string, locateId?: string): Promise<Project> {
+  const initial = useProjects.getState();
+  if (!initial.machineGuid) throw new Error("This computer's Windows Machine GUID is unavailable.");
+  const local = initial.projects.find(p => p.localPath && sameProject(p.path, path));
+  if (locateId && local && local.id !== locateId) throw new Error("This folder belongs to another project.");
+  let source = locateId ? initial.projects.find(p => p.id === locateId) : local;
+  if (locateId && !source) throw new Error("Project was removed.");
+  const expected = source && uuid.test(source.id) ? source.id : undefined;
+  const identity = await resolveProjectIdentity({ path, expected });
+  let id = identity.id;
+  let known = initial.projects.find(p => p.id === id);
+  if (known && source && known !== source && locateId) throw new Error("This folder already has a project.");
+  let previous = identity.previous ?? (known?.localPath ? known.path : readState<string | null>("checkout:" + id, null));
+  if (!previous && source?.localPath) previous = source.path;
+  if (previous && !sameProject(path, previous) && (await foldersPresent([previous]))[0]) {
+    const choice = await chooseCheckout(previous, path);
+    if (choice === "cancel") throw new Error("Project selection cancelled.");
+    if (choice === "original") {
+      path = previous;
+      await resolveProjectIdentity({ path, expected: id });
+    } else if (choice === "copy") {
+      id = (await resolveProjectIdentity({ path, replace: id })).id;
+      if (source === known && !sameProject(source?.path ?? "", path)) source = undefined;
+      known = undefined;
+      previous = null;
+    }
+  }
+  const state = useProjects.getState();
+  if (state.projects !== initial.projects) throw new Error("Projects changed. Please retry.");
+  await bindProjectIdentity(path, id, previous);
+  if (useProjects.getState().projects !== state.projects || useProjects.getState().groups !== state.groups) {
+    throw new Error("Projects changed while linking this folder. Please retry.");
+  }
+  const lastPath = readState<string | null>("checkout:" + id, null);
+  if (source === known && known?.localPath && sameProject(known.path, path)) {
+    registerProjectState(id, path, lastPath ?? previous ?? undefined);
+    writeState("checkout:" + id, path);
+    resolved.set(id, path);
+    return known;
+  }
+  const current = known ?? source ?? newProject(path, state.machineGuid, id);
+  const machineGuid = state.machineGuid;
+  const project: Project = { ...current, id, path, localPath: true,
+    paths: [...current.paths.filter(p => p.machineGuid.toLowerCase() !== machineGuid.toLowerCase()), { machineGuid, path }] };
+  const projects = state.projects.filter(p => p !== source || p === current)
+    .map(p => p === current ? project : p);
+  if (!projects.includes(project)) projects.push(project);
+  const oldId = source?.id;
+  const migrating = oldId && oldId !== id;
+  if (migrating) project.legacyId = oldId;
+  const groups = migrating ? cleanProjectGroups(state.groups.map(g => ({
+    ...g, projectIds: g.projectIds.map(key => key === oldId ? id : key),
+  })), projects) : state.groups;
+  if (state.loaded) await patchAppSettings(migrating ? { projects, projectGroups: groups } : { projects });
+  registerProjectState(id, path, lastPath ?? previous ?? undefined);
+  writeState("checkout:" + id, path);
+  resolved.set(id, path);
+  const activeId = useProjects.getState().activeId;
+  if (migrating) {
+    writeState("project-alias:" + oldId, id);
+    if (useLayout.getState().projectsExplorerProjectId === oldId) useLayout.getState().update({ projectsExplorerProjectId: id });
+    if (activeId === oldId) writeState(ACTIVE_KEY, id);
+  }
+  useProjects.setState({ projects, groups: migrating ? groups : useProjects.getState().groups, activeId: activeId === oldId ? id : activeId });
+  return project;
+}
+
+function newProject(path: string, machineGuid: string, id: string): Project {
+  if (!machineGuid) throw new Error("This computer's Windows Machine GUID is unavailable.");
+  return {
+    id,
+    name: fileName(path),
+    path,
+    paths: [{ machineGuid, path }],
+    localPath: true,
+    pinned: false,
+    lastOpenedAt: Date.now(),
+  };
+}
 
 async function persistProjects() {
   const { projects, loaded } = useProjects.getState();
@@ -65,7 +176,7 @@ export function cleanProjectGroups(groups: readonly ProjectGroup[], projects: re
   const seenProjects = new Set<string>();
   const next: ProjectGroup[] = [];
   for (const group of groups) {
-    if (next.length >= 100) break;
+    if (next.length >= MAX_GROUPS) break;
     const id = group.id?.trim() ?? "";
     if (!id || seenGroups.has(id)) continue;
     seenGroups.add(id);
@@ -116,8 +227,18 @@ export const useProjects = create<ProjectsStore>((set, get) => ({
   loaded: false,
   machineGuid: "",
   hydrate: (projects, groups, machineGuid = "") => {
-    const saved = readState<string | null>(ACTIVE_KEY, null);
-    const active = projects.find((project) => project.id === saved) ?? null;
+    const savedProjects = projects.filter(project => project.localPath && uuid.test(project.id));
+    if (savedProjects.length) registerSavedProjects(savedProjects);
+    const last = readState<string | null>(ACTIVE_KEY, null);
+    const saved = last && (readState<string | null>("project-alias:" + last, null) ?? last);
+    const active = projects.find((project) => project.id === saved)
+      ?? projects.find(project => saved && project.legacyId === saved);
+    if (active?.localPath && active.id !== last) writeState(ACTIVE_KEY, active.id);
+    for (const project of savedProjects) {
+      if (project.legacyId && useLayout.getState().projectsExplorerProjectId === project.legacyId) {
+        useLayout.getState().update({ projectsExplorerProjectId: project.id });
+      }
+    }
     const nextGroups = cleanProjectGroups(groups ?? [], projects);
     set({
       projects,
@@ -134,8 +255,13 @@ export const useProjects = create<ProjectsStore>((set, get) => ({
     const sameGroups = equalSettings(current.groups, next);
     if (sameProjects && sameGroups) return;
     const id = current.activeId;
+    const savedProjects = projects.filter(project => project.localPath && uuid.test(project.id));
+    if (savedProjects.length) registerSavedProjects(savedProjects);
+    const before = current.projects.find(project => project.id === id && project.localPath);
+    const replacement = before && !uuid.test(before.id)
+      ? savedProjects.find(project => sameProject(project.path, before.path)) : undefined;
     const activeId = id === ALL_PROJECTS_ID ? (projects.length > 1 ? id : null)
-      : projects.some(p => p.id === id) || next.some(g => g.id === id) ? id : null;
+      : projects.some(p => p.id === id) || next.some(g => g.id === id) ? id : replacement?.id ?? null;
     const groupPaths = Object.fromEntries(Object.entries(current.groupPaths)
       .filter(([key]) => next.some(g => g.id === key)));
     set({ projects: sameProjects ? current.projects : projects, groups: sameGroups ? current.groups : next,
@@ -143,66 +269,36 @@ export const useProjects = create<ProjectsStore>((set, get) => ({
     if (id !== activeId) writeState(ACTIVE_KEY, activeId);
   },
   add: async (path) => {
-    const existing = get().projects.find((project) => project.localPath && sameProject(project.path, path));
-    if (existing) {
-      get().open(existing.id);
-      return existing;
-    }
-    if (!get().machineGuid) throw new Error("This computer's Windows Machine GUID is unavailable.");
-    const project: Project = {
-      id: newId("project"),
-      name: fileName(path),
-      path,
-      paths: [{ machineGuid: get().machineGuid, path }],
-      localPath: true,
-      pinned: false,
-      lastOpenedAt: Date.now(),
-    };
-    const projects = [...get().projects, project];
-    set({ projects, activeId: project.id });
-    writeState(ACTIVE_KEY, project.id);
-    await persistProjects();
+    const before = get().activeId;
+    const project = await register(path);
+    if (get().activeId === before) get().open(project.id);
     return project;
   },
-  ensure: async (path) => {
-    const existing = get().projects.find((project) => project.localPath && sameProject(project.path, path));
-    if (existing) return existing;
-    if (!get().machineGuid) throw new Error("This computer's Windows Machine GUID is unavailable.");
-    const project: Project = {
-      id: newId("project"),
-      name: fileName(path),
-      path,
-      paths: [{ machineGuid: get().machineGuid, path }],
-      localPath: true,
-      pinned: false,
-      lastOpenedAt: Date.now(),
-    };
-    const projects = [...get().projects, project];
-    set({ projects });
-    await persistProjects();
-    return project;
+  addRepoGroup: async (parent, repos) => {
+    if (!repos.length) return;
+    const ids = new Set<string>();
+    for (const path of repos) ids.add((await register(path)).id);
+    const state = get();
+    const projects = state.projects;
+    // Membership distinguishes a repeated import from unrelated folders with the same name.
+    const name = fileName(parent).trim().slice(0, MAX_GROUP_NAME);
+    const existing = state.groups.find(group =>
+      group.projectIds.some(id => ids.has(id)) &&
+      (group.name === name || group.name.startsWith(name + " ") && /^\d+$/.test(group.name.slice(name.length + 1))));
+    if (!existing && state.groups.length >= MAX_GROUPS) throw new Error("The project group limit has been reached.");
+    const target = existing ?? { id: newId("group"), name: uniqueGroupName(state.groups, name), projectIds: [] };
+    const groups = (existing ? state.groups : [...state.groups, target]).map(group => ({
+      ...group,
+      projectIds: group === target
+        ? [...new Set([...group.projectIds, ...ids])]
+        : group.projectIds.filter(id => !ids.has(id)),
+    }));
+    if (state.loaded) await patchAppSettings({ projects, projectGroups: groups });
+    set({ projects, groups, activeId: target.id });
+    writeState(ACTIVE_KEY, target.id);
   },
-  locate: async (id, path) => {
-    const machineGuid = get().machineGuid;
-    if (!machineGuid) throw new Error("This computer's Windows Machine GUID is unavailable.");
-    if (get().projects.some((project) => project.id !== id && project.localPath && sameProject(project.path, path))) {
-      throw new Error("This folder is already saved as another project.");
-    }
-    const previous = get().projects;
-    const projects = previous.map((project) => project.id === id ? {
-      ...project,
-      path,
-      localPath: true,
-      paths: [...project.paths.filter((entry) => entry.machineGuid.toLowerCase() !== machineGuid.toLowerCase()), { machineGuid, path }],
-    } : project);
-    set({ projects });
-    try {
-      await persistProjects();
-    } catch (caught) {
-      set({ projects: previous });
-      throw caught;
-    }
-  },
+  ensure: (path) => register(path),
+  locate: (id, path) => register(path, id),
   open: (id) => {
     set({ activeId: id });
     writeState(ACTIVE_KEY, id);
@@ -220,6 +316,13 @@ export const useProjects = create<ProjectsStore>((set, get) => ({
   ),
   close: () => {
     set({ activeId: null });
+    writeState(ACTIVE_KEY, null);
+  },
+  closeAll: async () => {
+    const { projects, groups, loaded } = get();
+    if (!loaded || (!projects.length && !groups.length)) return;
+    await patchAppSettings({ projects: [], projectGroups: [] });
+    set({ projects: [], groups: [], activeId: null, allProjectsPath: null, groupPaths: {} });
     writeState(ACTIVE_KEY, null);
   },
   remove: async (id) => {

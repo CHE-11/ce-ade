@@ -1,3 +1,4 @@
+import { usePlugins } from "@/lib/stores/plugins";
 import { open as openFolder } from "@tauri-apps/plugin-dialog";
 import { AlertCircle, ArrowLeft, Check, Filter, FolderOpen, Loader2, PanelLeft, Search, X } from "lucide-react";
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
@@ -242,6 +243,10 @@ export function SettingsPanel({
 
   const [loading, setLoading] = useState(true);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
+
+
+
+  const [copyingConfig, setCopyingConfig] = useState(false);
   const [pickingFolder, setPickingFolder] = useState(false);
   const [folder, setFolder] = useState("");
   const [settledFolder, setSettledFolder] = useState("");
@@ -1101,7 +1106,7 @@ export function SettingsPanel({
       const picked = await openFolder({
         directory: true,
         multiple: false,
-        title: "Choose the settings folder",
+        title: "Choose App Config folder",
         defaultPath: folder.trim() || undefined,
       });
       const path = pickedFolderPath(picked);
@@ -1154,6 +1159,7 @@ export function SettingsPanel({
     const folderDirty = tabHasChanges("app", savedBaseline, draft);
     const lookDirty = tabHasChanges("appearance", savedBaseline, draft);
     if (!folderDirty && !lookDirty) return { ok: true };
+    const delay = folderDirty ? setTimeout(() => ifMounted(() => setCopyingConfig(true)), 500) : undefined;
     try {
       const saved = await saveAppSettings({
         settingsFolder: live.settledFolder.trim(),
@@ -1189,6 +1195,7 @@ export function SettingsPanel({
       if (saved.settingsFolder !== useSettings.getState().settings?.settingsFolder) {
         useSettings.getState().apply(saved);
         useProjects.getState().reconcile(saved.projects, saved.projectGroups);
+        void usePlugins.getState().run("Refreshing plugins");
       }
       ifMounted(() => setActiveSettingsFolder(saved.settingsFolder));
       const nextSharedTree = sharedTreeMetricsFromSettings(saved);
@@ -1260,6 +1267,9 @@ export function SettingsPanel({
       if (folderDirty) appErrorRef.current = assignError(appErrorRef.current, message, setAppError);
       if (lookDirty) appearanceErrorRef.current = assignError(appearanceErrorRef.current, message, setAppearanceError);
       return { ok: false };
+    } finally {
+      clearTimeout(delay);
+      ifMounted(() => setCopyingConfig(false));
     }
   };
 
@@ -2164,13 +2174,14 @@ export function SettingsPanel({
                       indexIgnoreDisabled={folder !== folderOrBlank(activeSettingsFolder, defaultFolder)}
                       exePath={exePath}
                       version={version}
-                      warning={warning}
+                      warning={copyingConfig ? "Copying and checking App Config files..." : warning}
                       error={appError}
                       keybindingCount={keybindingCount}
                       onOpenShortcuts={openShortcutsTab}
                       onOpenSettingsFile={openFileTab}
                       onRevealFolder={(dir) => void revealSettingsDir(dir)}
                       onFolderChange={(value) => {
+
                         setFolder(value);
                         setWarning(null);
                         setAppError(null);
@@ -2194,6 +2205,7 @@ export function SettingsPanel({
                       }}
                       onBrowse={() => void browse()}
                       onClearFolder={() => {
+
                         folderPreviewRef.current += 1;
                         setFolder("");
                         setSettledFolder("");

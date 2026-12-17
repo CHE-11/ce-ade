@@ -25,7 +25,7 @@ Font, tab size, word wrap, the minimap, whitespace, auto save, and format on sav
 
 ## Agents
 
-AI Chat is a separate side panel. It sends the conversation, and any files or selection you attach, to a gateway over HTTP and streams the reply. It can read what you attach and it does not change files. The default gateway is Vercel AI Gateway. OpenRouter, Cloudflare AI Gateway, Requesty, and LiteLLM are options in **Settings → AI Chat**. Keys stay in the operating system's credential manager. Conversations are saved in the settings folder, so a shared settings folder keeps them with the rest of your setup. AI Chat does not use acpx.
+AI Chat is a separate side panel. It sends the conversation, and any files or selection you attach, to a gateway over HTTP and streams the reply. It can read what you attach and it does not change files. The default gateway is Vercel AI Gateway. OpenRouter, Cloudflare AI Gateway, Requesty, and LiteLLM are options in **Settings → AI Chat**. Keys stay in the operating system's credential manager. Conversation history follows App Config. AI Chat does not use acpx.
 
 The agent panel sends prompts to an ACP agent through the `acpx` CLI. Each project gets its own named session per agent, so a conversation picks up where you left it. Replies, thinking, plans, and tool calls stream into the transcript as they happen. Files an agent changes are marked in the explorer and open as a diff.
 
@@ -52,7 +52,25 @@ ce-ade runs the `git` on your PATH, so pushes and pulls use your SSH keys and Gi
 
 ## Settings
 
-Settings live in `~/.ce-ade/ce-ade.json`. The theme stylesheet `ce-ade.css` sits beside it, and per-machine state such as open tabs and layout goes in `~/.ce-ade/state/`. Choose another folder in **Settings → App** to share the file, for example on a network drive. AI Chat keys are kept in the operating system's credential manager, and AI Chat conversations are saved in that settings folder.
+### App Config
+
+In **Settings → App**, choose **Browse** and select a private folder. An empty folder receives your current configuration. Selecting a folder with an existing `ce-ade.json` opens that configuration. **Reset to default** returns to the local configuration and leaves your previous folder intact.
+
+| Entry | Contents |
+| --- | --- |
+| `ce-ade.json` | Preferences, keybindings, prompts and project groups |
+| `ce-ade.css` | Theme overrides |
+| `skills/` | Shared skills |
+| `plugins/` | Installed packages and portable plugin preferences |
+| `ai-chat/` | Conversations, deletion records and saved agent transcripts |
+
+On Windows the default is `%LOCALAPPDATA%\ce-ade\config`. Workspace state, development state, temporary plans and local profiles use sibling folders `state`, `state-dev`, `temp` and `local`. Credentials and plugin execution approvals stay on each machine.
+
+To share settings with MEGA, select an empty synced folder on the first computer. Wait for it to finish syncing before selecting that same folder on the second computer. Keep access private. Conversations can include source code and sensitive messages. Review plugins before enabling them on another computer. Use **Locate folder** to link local project paths.
+
+ce-ade copies older history and plugin files when safe and leaves originals in place. For conflicts, review the paths under **Settings → App** and choose which version to keep. You can keep both versions of a chat. If storage is unavailable, reconnect it and choose **Retry migration**. Open chat history again to recover queued replies. Keep the `ai-chat/deleted` folder to prevent deleted conversations from reappearing.
+
+In Agent history, **Saved transcripts → Copy project chats** exports visible messages into `ai-chat/agents/`. Enable automatic saving in Agent settings for subsequent turns. **Continue on this machine** creates a new local draft for review. Live provider sessions and permissions stay on the original machine.
 
 ## Run it
 

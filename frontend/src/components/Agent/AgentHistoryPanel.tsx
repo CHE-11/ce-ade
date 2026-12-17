@@ -1,9 +1,12 @@
+import { agentTranscripts } from "../../lib/git-client";
 import { sessionSummary } from "../../lib/agent/session-summary";
 import { useTaskApprovalChats } from "../../lib/agent/use-task-approval-chats";
 import { AgentTaskApprovalIcon } from "./AgentTaskApprovalIcon";
 import { useQuestionChats } from "../../lib/agent/use-question-chats";
 import { activityKey } from "../../lib/agent-activity";
 import { AgentQuestionIcon } from "./AgentQuestionIcon";
+import { AgentPlanIcon } from "./AgentPlanIcon";
+import { usePlanChats } from "../../lib/agent/use-plan-chats";
 import { createPortal } from "react-dom";
 import { beginComposerDrag } from "../../lib/composer-drag";
 import { PROJECT_DROP_EVENT, type ProjectDrop } from "../../lib/agent-context";
@@ -17,7 +20,7 @@ import { BUILTIN_AGENTS, selectableAgents } from "../../lib/agent-models";
 import { AgentBrandIcon, hasAgentBrand } from "./AgentBrandIcon";
 import { cn } from "../../lib/cn";
 import { sameProject } from "../../lib/paths";
-import { sessionKey, useAgents, type SessionState } from "../../lib/stores/agents";
+import { continueTranscript, sessionKey, useAgents, type SessionState } from "../../lib/stores/agents";
 import { useEditor } from "../../lib/stores/editor";
 import { useSettings } from "../../lib/stores/settings";
 import { absoluteTime, relativeTime } from "../../lib/time";
@@ -155,6 +158,7 @@ function ChatRow({
   running,
   hasApproval,
   hasQuestion,
+  hasPlan,
   selected,
   grouped,
   editing,
@@ -173,6 +177,7 @@ function ChatRow({
   running: boolean;
   hasApproval: boolean;
   hasQuestion: boolean;
+  hasPlan: boolean;
   selected: boolean;
   grouped: boolean;
   editing: boolean;
@@ -254,6 +259,8 @@ function ChatRow({
         <AgentTaskApprovalIcon id={`${chatId}-icon`} />
       ) : grouped && hasQuestion ? (
         <AgentQuestionIcon id={`${chatId}-icon`} />
+      ) : grouped && hasPlan ? (
+        <AgentPlanIcon id={`${chatId}-icon`} />
       ) : grouped ? (
         running ? (
           <Loader2 id={`${chatId}-icon`} size={12} className="shrink-0 animate-spin text-violet-300" />
@@ -267,6 +274,7 @@ function ChatRow({
       )}
       {!grouped && hasApproval ? <AgentTaskApprovalIcon id={`${chatId}-approval`} /> :
         !grouped && hasQuestion ? <AgentQuestionIcon id={`${chatId}-question`} /> :
+        !grouped && hasPlan ? <AgentPlanIcon id={`${chatId}-plan`} /> :
         !grouped && running ? <Loader2 id={`${chatId}-running`} size={12} className="shrink-0 animate-spin text-violet-300" /> : null}
       {editing ? (
         <input
@@ -333,6 +341,7 @@ function ChatRow({
 
 export function AgentHistoryPanel({ project, active }: Props) {
   const questions = useQuestionChats();
+  const plans = usePlanChats();
   const approvals = useTaskApprovalChats();
   const runtime = useAgents((state) => state.runtime);
   const customAgents = useSettings((state) => state.agents.customAgents);
@@ -597,6 +606,7 @@ export function AgentHistoryPanel({ project, active }: Props) {
         running={Boolean(current.states[sessionKey(agentName, session.name)]?.running)}
         hasApproval={Boolean(project && approvals.includes(activityKey(project, agentName, session.name)))}
         hasQuestion={Boolean(project && questions.includes(activityKey(project, agentName, session.name)))}
+        hasPlan={Boolean(project && !session.closed && plans.includes(activityKey(project, agentName, session.name)))}
         selected={!session.closed && selectedKey === chatKey}
         grouped={groupedRow}
         editing={editing}
@@ -723,6 +733,7 @@ export function AgentHistoryPanel({ project, active }: Props) {
         </p>
       ) : null}
 
+      {project && <SavedTranscripts key={project} project={project} agents={agentNames} />}
       <div id="agent-history-list" ref={scrollRef} data-panel-scroll="" className="min-h-0 flex-1 overflow-y-auto pb-2">
         {grouped
           ? filteredGroups.map((agent) => {
@@ -844,4 +855,44 @@ export function AgentHistoryPanel({ project, active }: Props) {
       ) : null}
     </div>
   );
+}
+
+function SavedTranscripts({ project, agents }: { project: string; agents: string[] }) {
+  const [items, setItems] = useState<Awaited<ReturnType<typeof agentTranscripts>>>([]);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function refresh(copy: boolean) {
+    setBusy(true);
+    setError("");
+    try {
+      setItems(await agentTranscripts(project, copy ? agents : []));
+    } catch (reason) {
+      setError(messageOf(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <details id="saved-transcripts" className="max-h-[45%] shrink-0 overflow-auto px-3 py-2 text-xs text-zinc-300"
+    onToggle={event => { if (event.currentTarget.open) void refresh(false); }}>
+    <summary id="saved-transcripts-heading" className="cursor-pointer">Saved transcripts</summary>
+    <p id="saved-transcripts-note" className="my-2 text-zinc-400">Copy visible messages from enabled agents in this project to the conversation folder. Messages can contain private data.</p>
+    <button id="save-transcripts" type="button" className="text-sky-300" disabled={busy || !agents.length} onClick={() => void refresh(true)}>Copy project chats</button>
+    <button id="refresh-transcripts" type="button" className="ml-3 text-sky-300" disabled={busy} onClick={() => void refresh(false)}>Refresh</button>
+    {error && <p id="saved-transcript-error" role="alert" className="text-red-300">{error}</p>}
+    {items.map(item => {
+      const text = item.messages.map(m => m.role + ": " + m.text).join("\n\n");
+      const id = "saved-" + item.id;
+      return <details id={id} key={id} className="my-2">
+        <summary id={id + "-title"} className="cursor-pointer">{item.agent} &middot; {item.title}{item.archived && " (archived)"}</summary>
+        <pre id={id + "-body"} className="my-2 whitespace-pre-wrap break-words">{text}</pre>
+        <button id={id + "-continue"} type="button" disabled={!agents.includes(item.agent)} className="text-sky-300 disabled:text-zinc-500"
+          onClick={() => {
+            if (useAgents.getState().project !== project) return;
+            const name = continueTranscript(project, item);
+            if (name) useEditor.getState().openAgent(item.agent, name);
+          }}>Continue on this machine</button>
+        <p id={id + "-review"} className="text-zinc-400">Review the last 16,000 characters in a new draft before sending.</p>
+      </details>;
+    })}
+  </details>;
 }

@@ -70,6 +70,12 @@ export function workModeOf(value: string | null | undefined): WorkMode {
   return WORK_MODES.find((mode) => mode.id === value) ?? WORK_MODES[1];
 }
 
+export function planBuildAction(mode: WorkModeId) {
+  if (mode === "plan") return { disabled: true, title: "Send changes to the plan in the composer. Switch to Agent, Debug, or Swarm to build." };
+  if (mode === "ask") return { disabled: true, title: "Ask about the project or plan in the composer. Switch to Agent, Debug, or Swarm to build." };
+  return { disabled: false, title: `Run this plan in ${workModeOf(mode).label} mode` };
+}
+
 export function nextWorkMode(value: string | null | undefined): WorkMode {
   const index = WORK_MODES.findIndex((mode) => mode.id === value);
   return WORK_MODES[(index + 1) % WORK_MODES.length] ?? WORK_MODES[1];

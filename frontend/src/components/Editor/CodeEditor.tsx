@@ -9,6 +9,7 @@ import { SUPPORTED_IMPORT_LANGUAGES } from "../../lib/import-edits";
 import { hasReadyLspCodeActions } from "../../lib/lsp/manager";
 import { fixAllPaths, missingPath, missingSymbol, touchesImport } from "../../lib/monaco/import-actions";
 import { installEndpointer } from "../../lib/Endpointer";
+import { installMultiTagRename } from "../../lib/monaco/tag-renaming";
 import { watchEditorSize } from "../../lib/monaco/layout";
 import { projectKey } from "../../lib/paths";
 import { attachCompletions } from "../../lib/monaco/inline-completion";
@@ -207,6 +208,7 @@ export function CodeEditor({ project, groupId, tab, ready, focused, visible, rep
     };
     const disposables = [
       installEndpointer(instance),
+      installMultiTagRename(instance),
       instance.onDidChangeModel(updateImports),
       instance.onDidChangeCursorSelection(updateImportAtCursor),
       monaco.editor.onDidChangeMarkers(resources => {

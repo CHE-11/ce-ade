@@ -19,6 +19,7 @@ import { cn } from "../../lib/cn";
 import { completionNote } from "../../lib/agent-completion";
 import { fileName } from "../../lib/paths";
 import { planDetails, planReply } from "../../lib/agent-plan";
+import { planBuildAction } from "../../lib/agent-work-modes";
 import { savedPlans, TURN_LABELS, useAgents, type SessionState, type TranscriptItem } from "../../lib/stores/agents";
 import { useWorkspace } from "../../lib/stores/workspace";
 import { projectKey } from "../../lib/paths";
@@ -282,13 +283,17 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
           const name = plan ? planDetails(plan.markdown).name : item.text.replace(/^Build plan: /, "");
           const blocked = !plan || (!active && Boolean(session.plan));
           const busy = Boolean(session.running || session.queue.length);
+          const action = planBuildAction(session.workMode);
           const run = (build: boolean) => useAgents.getState().usePlan(session.key, planId, build);
           return (
-            <div id={id} key={item.id} data-chat-user={item.id} className="ml-auto flex min-w-0 max-w-full items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs">
-              <span className="shrink-0 text-sky-400">{plan && !active ? "Completed" : "Plan"}</span>
-              <span className="truncate font-medium text-zinc-100" title={name}>{name}</span>
-              <Button id={id + "-edit"} size="xs" disabled={blocked || (!active && busy)} onClick={() => run(false)}>Edit</Button>
-              <Button id={id + "-build"} size="xs" variant="primary" disabled={blocked || busy || !plan?.markdown.trim()} onClick={() => run(true)}>Build</Button>
+            <div id={id + "-wrap"} key={item.id} className="min-w-0">
+              <div id={id} data-chat-user={item.id} className="ml-auto flex w-fit min-w-0 max-w-full items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs">
+                <span className="shrink-0 text-sky-400">{plan && !active ? "Completed" : "Plan"}</span>
+                <span className="truncate font-medium text-zinc-100" title={name}>{name}</span>
+                <Button id={id + "-edit"} size="xs" disabled={blocked || (!active && busy)} onClick={() => run(false)}>Edit</Button>
+                <Button id={id + "-build"} size="xs" variant="primary" title={action.title} disabled={action.disabled || blocked || busy || !plan?.markdown.trim()} onClick={() => run(true)}>Build</Button>
+              </div>
+              <SwarmRunCard project={project} id={id + "-swarm"} turn={item.swarmId ?? item.turnId} />
             </div>
           );
         }
@@ -498,7 +503,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
     if (row.kind === "item") {
       const item = row.item;
       const deps: unknown[] = [...base, item, row.showCompletionNote];
-      if (item.kind === "user" && item.planId) deps.push(session.plan, runningTurn, session.queue.length);
+      if (item.kind === "user" && item.planId) deps.push(session.plan, session.workMode, runningTurn, session.queue.length);
       if (item.kind === "message") deps.push(item.turnId === runningTurn);
       if (item.kind === "thought") deps.push(item.turnId === runningTurn && row.index === items.length - 1);
       if (item.kind === "result") return [...deps, expandedLogs[item.id], onRetry];

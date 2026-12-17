@@ -1,9 +1,0 @@
-{
-  "servers": {
-    "ce-ade": {
-      "type": "stdio",
-      "command": "node",
-      "args": ["${workspaceFolder}/mcp/dev-server.mjs"]
-    }
-  }
-}

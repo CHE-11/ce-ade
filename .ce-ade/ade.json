@@ -1,4 +1,5 @@
 {
+  "project_id": "83b3eb22-3710-489c-a0c8-6d36b491f7c3", // DO NOT REMOVE FROM REPO OR THE PROJECT WONT RELINK IN CE-ADE.
   "tasks": {
     "Run Dev": {
       "command": "pnpm tauri dev",

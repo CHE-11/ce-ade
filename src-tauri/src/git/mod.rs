@@ -1,6 +1,6 @@
 mod branch;
 mod changes;
-mod command;
+pub(crate) mod command;
 mod commit;
 mod diff;
 mod discover;

@@ -959,7 +959,7 @@ pub enum SessionPresence {
 }
 
 fn matches_owner(header: &SessionHeader, project: &str, agent: &str, configured: Option<&str>) -> bool {
-    (header.cwd.is_empty() || same_dir(&header.cwd, project))
+    crate::project_identity::session_owner(&header.record_id, &header.cwd, project)
         && owns_session(agent, &header.agent_command, configured)
 }
 
@@ -1731,7 +1731,8 @@ fn mcp_args(app: &AppHandle, project: &str, agent: &str, session: &str) -> Resul
         }
     }
     // Concurrent launches for different agents can have different plugin permissions.
-    let path = crate::project_ade::mcp_state_path(&format!("{project}\0{agent}\0{session_key}"));
+    let owner = crate::project_identity::owner(project);
+    let path = crate::project_ade::mcp_state_path(&format!("{owner}\0{project}\0{agent}\0{session_key}"));
     write_mcp_config(&path, &servers)
 }
 
@@ -1840,6 +1841,7 @@ fn session_command(
     if session.cwd.is_empty() {
         session.cwd = record_project(project, agent)?;
     }
+    crate::project_identity::remember_chat(project, &session.record_id)?;
     if let Ok(path) = session_file(agent, &session.record_id) {
         if let Some(dir) = path.parent() {
             session.request_summary = read_session_summary(dir, &session.record_id).or(session.request_summary);
@@ -1927,7 +1929,7 @@ fn close_local_session_records(dir: &Path, project: &str, agent: &str, name: &st
             continue;
         }
         let Some(header) = read_session_header(&path) else { continue };
-        if header.record_id != stem || header.closed || header.name != name || (!header.cwd.is_empty() && !same_dir(&header.cwd, project)) || !owns_session(agent, &header.agent_command, configured) {
+        if header.record_id != stem || header.closed || header.name != name || !matches_owner(&header, project, agent, configured) {
             continue;
         }
         let mut value = read_session_file(&path)?;
@@ -1962,9 +1964,9 @@ pub fn discard_empty_session(project: &str, agent: &str, name: &str) -> Result<b
 }
 
 fn acpx_home() -> Result<PathBuf, String> {
-    crate::app_settings::default_settings_folder()
-        .parent()
-        .map(Path::to_path_buf)
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
         .ok_or_else(|| "Could not find the home folder.".to_string())
 }
 
@@ -2000,6 +2002,60 @@ fn record_project(project: &str, agent: &str) -> Result<String, String> {
         return freehand::target(agent)?.cwd(project);
     }
     Ok(project.to_owned())
+}
+
+pub(crate) fn relocate_chats(previous: &str, project: &str, id: &str, registry: &mut HashMap<String,String>) -> Result<(), String> {
+    let moving = !same_dir(previous, project);
+    if !moving && registry.contains_key(&format!("checkout:{id}")) { return Ok(()); }
+    if moving && running_lock().values().any(|turn| same_dir(&turn.project, previous)) {
+        return Err("Finish active chats before switching checkouts.".into());
+    }
+    link_session_dir(&sessions_dir()?, previous, project, id, registry)?;
+    if moving {
+        for target in freehand::targets()? {
+            let dir = target.dir();
+            if dir.is_dir() {
+                link_session_dir(&dir, &target.media_path(previous)?, &target.cwd(project)?, id, registry)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn link_session_dir(
+    dir: &Path,
+    previous: &str,
+    project: &str,
+    id: &str,
+    registry: &mut HashMap<String, String>,
+) -> Result<(), String> {
+    let moving = !same_dir(previous, project);
+    if !dir.is_dir() { return Ok(()); }
+    for entry in fs::read_dir(dir).map_err(|error| error.to_string())? {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("json") || path.is_symlink() { continue; }
+        let Some(header) = listed_session_header(&entry, &path) else { continue };
+        if header.cwd.is_empty() || path.file_stem().and_then(|s| s.to_str()) != Some(&header.record_id) { continue; }
+        let key = format!("chat:{}",header.record_id);
+        if registry.get(&key).is_some_and(|owner| owner != id) { continue; }
+        if moving && registry.contains_key(&format!("checkout:{id}")) && !registry.contains_key(&key)
+            && !same_dir(&header.cwd, project) && !previous.starts_with('/') {
+            continue;
+        }
+        if same_dir(&header.cwd, project) || same_dir(&header.cwd, previous) {
+            registry.insert(key, id.to_owned());
+        }
+        if !moving || !same_dir(&header.cwd, previous) { continue; }
+        let mut record = read_session_file(&path)?;
+        if !same_dir(&record_cwd(&record), previous) || record["ceAdeProjectId"].as_str().is_some_and(|owner| owner != id) { continue; }
+        record["ceAdeProjectId"] = Value::String(id.into());
+        for field in ["cwd", "absoluteCwd", "absolute_cwd"] {
+            if record.get(field).is_some() { record[field] = Value::String(project.into()); }
+        }
+        crate::fs_edit::atomic_write(&path, &serde_json::to_vec(&record).map_err(|e| e.to_string())?)?;
+    }
+    Ok(())
 }
 
 fn sessions_dir() -> Result<PathBuf, String> {
@@ -2046,12 +2102,12 @@ fn record_name(value: &Value) -> String {
 }
 
 fn record_cwd(value: &Value) -> String {
-    string_field(value, &["cwd", "absoluteCwd"]).unwrap_or_default()
+    string_field(value, &["cwd", "absoluteCwd", "absolute_cwd"]).unwrap_or_default()
 }
 
 fn record_matches(value: &Value, project: &str, name: &str) -> bool {
     let cwd = record_cwd(value);
-    record_name(value) == name && (cwd.is_empty() || same_dir(&cwd, project))
+    record_name(value) == name && crate::project_identity::session_owner(&find_record_id(value).unwrap_or_default(), &cwd, project)
 }
 
 // acpx can replace its record during a turn. Read the user's override outside the
@@ -2379,7 +2435,7 @@ fn saved_record(project: &str, agent: &str, name: &str) -> Option<Value> {
         if header.record_id != stem || header.name != name {
             continue;
         }
-        if !header.cwd.is_empty() && !same_dir(&header.cwd, project) {
+        if !crate::project_identity::session_owner(&header.record_id, &header.cwd, project) {
             continue;
         }
         if !owns_session(agent, &header.agent_command, configured.as_deref()) {
@@ -2407,6 +2463,18 @@ fn saved_record(project: &str, agent: &str, name: &str) -> Option<Value> {
 }
 
 /// Turns a saved acpx record into the same parts a live transcript shows.
+/// Read all visible messages from a verified local record without starting a provider.
+pub(crate) fn portable_record(project:&str,agent:&str,name:&str,id:&str)->Result<Value,String>{
+    let record=read_session_file(&selected_record_path(project,agent,name,id)?)?;
+    let mut entries=Vec::new();
+    if let Some(messages)=record["messages"].as_array(){
+        for (index,message) in messages.iter().enumerate(){
+            append_saved_message(&mut entries,message,project,index);
+        }
+    }
+    Ok(json!({"entries":entries}))
+}
+
 pub(crate) fn transcript_from_record(value: &Value, project: &str, limit: u32) -> Value {
     let Some(messages) = value.get("messages").and_then(Value::as_array) else {
         return json!({ "entries": [] });
@@ -3535,7 +3603,7 @@ fn advertised_config(project: &str, agent: &str, name: &str) -> Option<Vec<Adver
         if header.record_id != stem || header.closed || header.name != name {
             continue;
         }
-        if !header.cwd.is_empty() && !same_dir(&header.cwd, project) {
+        if !crate::project_identity::session_owner(&header.record_id, &header.cwd, project) {
             continue;
         }
         if !owns_session(agent, &header.agent_command, configured.as_deref()) {
@@ -5715,11 +5783,7 @@ pub fn stop_all() {
 /// Writes custom agents into `~/.acpx/config.json` under `agents`, keeping every other key.
 /// acpx needs structured `argv` entries on Windows, so custom agents cannot be passed on the command line.
 pub fn sync_custom_agents(custom: &[CustomAgent]) -> Result<(), String> {
-    let home = crate::app_settings::default_settings_folder()
-        .parent()
-        .map(Path::to_path_buf)
-        .ok_or("Could not find the home folder.")?;
-    let path = home.join(".acpx").join("config.json");
+    let path = acpx_config_path()?;
     sync_config_file(&path, custom, &builtin_launchers())
 }
 
@@ -6582,6 +6646,29 @@ mod tests {
         assert_eq!(parsed[3]["result"]["stopReason"], "end_turn");
         let failed = json!({"jsonrpc":"2.0","id":"req-1","error":{"code":-32603,"message":"Internal error","data":{"details":"quota exceeded"}}});
         assert_eq!(error_message(&failed).as_deref(), Some("quota exceeded"));
+    }
+
+    #[test]
+    fn relinking_keeps_chat_history_and_skips_other_owners() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut registry = std::collections::HashMap::new();
+        for (record, cwd) in [("one", "old"), ("two", "other")] {
+            let chat = json!({"acpx_record_id": record, "name":"main", "cwd":cwd,
+                "messages":[{"text":"old"}], "title":"Title", "closed":true});
+            std::fs::write(dir.join(format!("{record}.json")), chat.to_string()).unwrap();
+        }
+        super::link_session_dir(&dir, "old", "old", "project", &mut registry).unwrap();
+        super::link_session_dir(&dir, "old", "new", "project", &mut registry).unwrap();
+        let chat = super::read_session_file(&dir.join("one.json")).unwrap();
+        assert_eq!(chat["cwd"], "new");
+        assert_eq!(chat["messages"][0]["text"], "old");
+        assert_eq!(chat["closed"], true);
+        assert_eq!(chat["title"], "Title");
+        assert_eq!(registry["chat:one"], "project");
+        assert!(!registry.contains_key("chat:two"));
+        assert_eq!(super::read_session_file(&dir.join("two.json")).unwrap()["cwd"], "other");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -3,7 +3,7 @@ import { dismissTaskTerminal, type TaskDismiss } from "../task-dismiss";
 import { emit, listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import type { ProjectAde, TaskOrigin, TaskPhase, ProjectTask, TaskStatusEvent, TaskTerminalRequest } from "../../../../types/workbench";
-import { projectKey } from "../paths";
+import { projectKey, projectOwner } from "../paths";
 import { projectAde, runTask, stopTask, taskLog } from "../workbench-client";
 import { useLayout } from "./layout";
 import { useTerminals } from "./terminals";
@@ -220,6 +220,7 @@ export const useTasks = create<TasksStore>((set, get) => ({
     }
   },
   applyStatus: (event) => {
+    if (event.projectId && event.projectId !== projectOwner(event.project)) return;
     const key = taskRunKey(event.project, event.name);
     set((state) => {
       const current = state.runs[key];

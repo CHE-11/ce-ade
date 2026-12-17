@@ -100,6 +100,33 @@ test("cross-project links survive duplicate names, ranking and local fallback", 
   }
 });
 
+test("idle plans need review across projects until built or discarded", async () => {
+  const first = "repo-a\0codex\0chat";
+  const second = "project-b\0codex\0chat";
+  const state = {
+    activePlanKeys: new Set([first, second]),
+    activity: {},
+    hasChatWork: project => project === "repo-b",
+  };
+  const { usePlanChats } = await load("./agent/use-plan-chats.ts", {
+    "../paths": { projectOwners: new Map([["repo-b", "project-b"]]) },
+    "zustand/react/shallow": { useShallow: select => select },
+    "../stores/agents": { useAgents: select => select(state) },
+  });
+  assert.deepEqual([...usePlanChats()], [first]);
+  state.activePlanKeys.delete(first);
+  state.hasChatWork = () => false;
+  state.activity[second] = { activity: { kind: "running" } };
+  assert.deepEqual([...usePlanChats()], []);
+  state.activity[second].activity.kind = "done";
+  assert.deepEqual([...usePlanChats()], [second]);
+  assert.equal(focusChatStatus(false, false, "done", true, true), "plan");
+  assert.equal(focusChatStatus(false, false, "attention", true, true), "plan");
+  assert.equal(focusChatStatus(false, true, "running", false, true), "question");
+  assert.equal(focusChatStatus(true, false, "running", false, true), "approval");
+  assert.equal(focusChatStatus(false, false, "running", false, true), null);
+});
+
 test("no recommendations for saved, running, idle, reviewed or cancelled work", () => {
   for (const state of ["Saved", "Running", "Ready", "Idle", "Starting", "Exited"]) {
     assert.equal(focusTerminalStatus(state, true), null);
@@ -176,7 +203,13 @@ test("Focus log follows model changes, unrelated preference edits and Automatic"
 });
 
 test("Focus renders linked chat and build controls in local mode and hides them when collapsed", async () => {
+  const planIcon = await load("../components/Agent/AgentPlanIcon.tsx", {
+    "react/jsx-runtime": runtime,
+    "lucide-react": await import("lucide-react"),
+    "../../lib/cn": { cn: (...classes) => classes.filter(Boolean).join(" ") },
+  });
   const { ProjectsFocus } = await load("../components/SidePanels/ProjectsPanel/ProjectsFocus.tsx", {
+    "../../Agent/AgentPlanIcon": planIcon,
     react: React,
     "react/jsx-runtime": runtime,
     "lucide-react": await import("lucide-react"),
@@ -189,14 +222,18 @@ test("Focus renders linked chat and build controls in local mode and hides them 
   const items = focusCandidates([
     { key: "A", project: "Repo 1", title: "Build", kind: "terminal", status: "complete" },
     { key: "B", project: "Repo 2", title: "Build New Feature", kind: "chat", status: "question" },
+    { key: "C", project: "Repo 3", title: "chat-id", displayTitle: "New feature", kind: "chat", status: "plan" },
   ]);
   const render = (visible, focusCollapsed, focusModel = "") => renderToStaticMarkup(React.createElement(ProjectsFocus, {
-    items, visible, view: { focusCollapsed, focusHeight: 150, focusModel },
+    items, visible, planCount: 1, view: { focusCollapsed, focusHeight: 150, focusModel },
   }));
   const expanded = render(true, false);
   assert.match(expanded, /Local/);
   assert.match(expanded, /Chat · Repo 2.*Terminal · Repo 1/);
   assert.match(expanded, /Choose Focus model/);
+  assert.match(expanded, /Repo 3 · New feature — Review plan.*text-yellow-400/);
+  assert.doesNotMatch(focusPrompt(items), /New feature/);
+  assert.match(render(true, true), /1 plan awaiting review/);
   assert.match(render(true, true, "provider/ranker"), /Focus model: provider\/ranker/);
   assert.match(expanded, /Repo 2 · Build New Feature — Reply.*Repo 1 · Build complete — Review/);
   assert.doesNotMatch(render(true, true), /projects-focus-list/);

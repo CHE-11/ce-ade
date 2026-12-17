@@ -519,8 +519,21 @@ export interface CliOpen {
 }
 
 /** A folder opened as a project. `id` stays the same when the project is renamed. */
+export interface ProjectIdentity {
+  id: string;
+  previous: string | null;
+}
+
+export interface ProjectIdentityRequest {
+  path: string;
+  expected?: string;
+  replace?: string;
+}
+
 export interface Project {
   id: string;
+  /** Previous settings ID for windows that have not yet migrated their local selection. */
+  legacyId?: string;
   name: string;
   path: string;
   paths: { machineGuid: string; path: string }[];
@@ -577,6 +590,7 @@ export interface EditorSettings {
   renderWhitespace: EditorWhitespace;
   stickyScroll: boolean;
   bracketPairs: boolean;
+  autoRenameTag: boolean;
   autoRenameTagLanguages: string;
   cursorStyle: EditorCursorStyle;
   smoothScrolling: boolean;
@@ -1272,3 +1286,24 @@ export type BrowserSurfaceLayout = {
   visible: boolean;
   revision: number;
 };
+
+
+export interface PortableTranscript {
+  id: string;
+  title: string;
+  projectId: string;
+  agent: string;
+  archived: boolean;
+  updatedAt: string | null;
+  messages: { role: string; text: string }[];
+}
+
+
+export interface ChatMaintenance {
+  legacy: string[];
+  expired: number;
+  review: string;
+}
+
+export interface TranscriptSettings { path: string; autoTranscripts: boolean }
+export interface MigrationStatus { message: string; token?: string; both: boolean }

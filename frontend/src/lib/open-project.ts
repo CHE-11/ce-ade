@@ -1,12 +1,15 @@
 import type { Project } from "../../../types/git";
 import { beginInteraction } from "./interaction-metrics";
-import { confirmLeaveProject } from "./editor-actions";
+import { confirmLeaveProject, usePrompts } from "./editor-actions";
+import { messageOf } from "./tree";
 import { runWhenIdle } from "./input-gate";
 import { cachedDocsForProject, documentsChangedOnDisk, switchDocumentsProject } from "./monaco/documents";
-import { sameProject } from "./paths";
+import { listDirectory } from "./git-client";
+import { joinPath, sameProject } from "./paths";
+import { foldersPresent } from "./workbench-client";
 import { useAgents } from "./stores/agents";
 import { dirtyPaths, tabIdentity, useEditor, type Tab } from "./stores/editor";
-import { ALL_PROJECTS_ID, useProjects } from "./stores/projects";
+import { ALL_PROJECTS_ID, identityReady, useProjects } from "./stores/projects";
 
 type FileTarget = { preview?: boolean; group?: string; line?: number; column?: number; endColumn?: number };
 
@@ -53,7 +56,9 @@ function commitProjectSwitch(id: string, target: { path: string; mode: "all" | "
 export function openSavedProjectSyncIfClean(id: string): boolean | null {
   const target = resolveProjectTarget(id);
   if (!target) return false;
+  if (target.mode === "project" && !identityReady(id, target.path)) return null;
   if (useProjects.getState().activeId === id) {
+    switchSequence += 1;
     if (useEditor.getState().project !== target.path || useAgents.getState().project !== target.path) {
       beginInteraction("project");
       bindProjectState(target.path);
@@ -64,6 +69,33 @@ export function openSavedProjectSyncIfClean(id: string): boolean | null {
   switchSequence += 1;
   commitProjectSwitch(id, target);
   return true;
+}
+
+/** Only inspect direct children. Recursive workspace discovery would also import grandchildren. */
+async function childRepos(parent: string) {
+  const entries = await listDirectory(parent, "");
+  const folders = entries.filter(entry => entry.kind === "folder" && entry.name !== ".git")
+    .map(entry => joinPath(parent, entry.name));
+  if (!folders.length) return [];
+  const repos = await foldersPresent(folders.map(path => joinPath(path, ".git")));
+  return folders.filter((_, index) => repos[index]);
+}
+
+export async function addProjectFolders(paths: string[], groupId?: string | null) {
+  const imports = [];
+  for (const path of paths) imports.push({ path, repos: await childRepos(path) });
+  const state = useProjects.getState();
+  const switching = imports.some(({ path, repos }) => repos.length > 0 ||
+    !state.projects.some(item => item.localPath && item.id === state.activeId && sameProject(item.path, path)));
+  if (switching && !(await confirmLeaveProject())) return;
+  for (const { path, repos } of imports) {
+    if (repos.length) {
+      await useProjects.getState().addRepoGroup(path, repos);
+    } else {
+      const project = await useProjects.getState().add(path);
+      if (groupId) await useProjects.getState().moveToGroup(project.id, groupId);
+    }
+  }
 }
 
 let opening = Promise.resolve();
@@ -102,6 +134,16 @@ export async function openSavedProject(id: string) {
   const seq = ++switchSequence;
   if (!(await confirmLeaveProject())) return false;
   if (seq !== switchSequence) return false;
+  const saved = resolveProjectTarget(id);
+  if (saved?.mode === "project" && !identityReady(id, saved.path)) {
+    const project = await useProjects.getState().ensure(saved.path).catch(error => {
+      usePrompts.getState().setNotice(messageOf(error));
+      return null;
+    });
+    if (!project) return false;
+    if (seq !== switchSequence) return false;
+    id = project.id;
+  }
   const target = resolveProjectTarget(id);
   if (!target) return false;
   if (useProjects.getState().activeId === id) {

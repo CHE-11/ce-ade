@@ -22,7 +22,7 @@ function AppSkeleton() {
     <SkeletonPanel id="settings-panel-app" labelledBy="settings-tab-app" className="mt-4 flex flex-col gap-3">
       <TextSkeleton
         id="settings-skeleton-app-intro"
-        text="The settings folder is kept in ce-ade.json. Pick another folder to share the file, for example on a network drive. Git settings stay in Git."
+        text="Choose one folder for settings, skills, plugins and conversations."
         textClassName="text-sm leading-5"
       />
 
@@ -34,8 +34,8 @@ function AppSkeleton() {
 
       <SkeletonSection
         id="settings-skeleton-app-location"
-        title="Settings folder"
-        hint="Leave this blank to use the .ce-ade folder in your home folder. Clear the folder to stop using a shared file without deleting it."
+        title="App Config"
+        hint="Workspace state and temporary files stay on this computer."
       >
         <LineBone id="settings-skeleton-app-folder-label" text="Folder" className="mb-1" textClassName="text-xs" width="w-12" />
         <div id="settings-skeleton-app-folder-row" className="flex items-center gap-2">

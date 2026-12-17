@@ -1,6 +1,7 @@
-//! Read-only AI Chat. Calls an OpenAI-compatible gateway and stores conversations beside settings.
+//! Read-only AI Chat. Calls an OpenAI-compatible gateway and stores conversations in the selected history folder.
 //! Keys stay in the OS credential manager. Nothing here starts acpx or writes project files.
 
+pub(crate) mod recovery;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -20,8 +21,6 @@ use crate::app_settings::{self, AiChatSettings};
 
 const KEYRING_SERVICE: &str = "ce-ade";
 const FOLDER_NAME: &str = "ai-chat";
-const INDEX_FILE: &str = "index.json";
-const MAX_CONVERSATIONS: usize = 400;
 const MAX_MESSAGES: usize = 200;
 const MAX_FILE_CHARS: usize = 80_000;
 const MAX_ATTACH_CHARS: usize = 240_000;
@@ -44,6 +43,8 @@ const MAX_GATEWAY_BODY: usize = 48 * 1024 * 1024;
 type ChatWatcher = Debouncer<RecommendedWatcher, RecommendedCache>;
 
 struct Turn {
+    snapshot: AiChatConversation,
+    folder: PathBuf,
     cancel: std::sync::Arc<AtomicBool>,
 }
 
@@ -560,6 +561,8 @@ pub async fn send(app: AppHandle, mut request: AiChatSend) -> Result<AiChatPrepa
     turns().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(
         turn_id.clone(),
         Turn {
+            snapshot: conversation.clone(),
+            folder,
             cancel: cancel.clone(),
         },
     );
@@ -611,8 +614,18 @@ pub fn cancel(turn_id: &str) -> Result<(), String> {
 }
 
 pub fn list(app: &AppHandle, project: &str) -> Result<Vec<AiChatSummary>, String> {
+    let _lock=crate::app_storage::storage_lock()?;
     let folder = chat_folder(app)?;
+    recover_pending(&folder)?;
     let mut items = read_index(&folder)?;
+    if let Some(key)=crate::project_identity::registered_id(project){
+        for item in &mut items {
+            if !item.project.starts_with("project:") && same_path(&item.project,project) {
+                let mut chat=load_conversation(&folder,&item.id)?;
+                if same_path(&chat.project,project) {chat.project=format!("project:{key}");save_conversation(&folder,&chat)?;item.project=chat.project;}
+            }
+        }
+    }
     let project = project.trim();
     items.retain(|item| {
         if project.is_empty() {
@@ -645,13 +658,7 @@ pub fn save(app: &AppHandle, mut conversation: AiChatConversation) -> Result<AiC
 pub fn delete(app: &AppHandle, id: &str) -> Result<(), String> {
     let folder = chat_folder(app)?;
     check_id(id)?;
-    let path = conversation_path(&folder, id);
-    if path.is_file() {
-        fs::remove_file(&path).map_err(|error| format!("Could not delete the chat: {error}"))?;
-    }
-    let mut index = read_index(&folder)?;
-    index.retain(|item| item.id != id);
-    write_index(&folder, &index)
+    recovery::remove(&folder,id)
 }
 
 pub fn rename(app: &AppHandle, id: &str, title: &str) -> Result<AiChatConversation, String> {
@@ -670,12 +677,8 @@ pub fn rename(app: &AppHandle, id: &str, title: &str) -> Result<AiChatConversati
 
 pub fn mark_read(app: &AppHandle, id: &str) -> Result<(), String> {
     let folder = chat_folder(app)?;
-    let mut conversation = load_conversation(&folder, id)?;
-    if !conversation.unread {
-        return Ok(());
-    }
-    conversation.unread = false;
-    save_conversation(&folder, &conversation)
+    let conversation = load_conversation(&folder, id)?;
+    write_json(&read_marker(id)?, &conversation.updated_at)
 }
 
 pub fn watch(app: AppHandle) -> Result<(), String> {
@@ -699,6 +702,10 @@ pub fn watch(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn has_active_turns()->bool {
+    !turns().lock().unwrap_or_else(|e|e.into_inner()).is_empty()
+}
+
 pub fn unwatch() {
     let mut slot = watcher_slot().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     *slot = None;
@@ -711,16 +718,24 @@ enum StreamOutcome {
 }
 
 fn finish_turn(app: &AppHandle, turn_id: &str, conversation_id: &str, outcome: StreamOutcome) {
-    turns()
+    let Some(turn) = turns()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .remove(turn_id);
-    let Ok(folder) = chat_folder(app) else {
-        return;
-    };
-    let Ok(mut conversation) = load_conversation(&folder, conversation_id) else {
-        return;
-    };
+        .remove(turn_id) else { return; };
+    let folder = turn.folder;
+    let mut conversation = turn.snapshot;
+    if conversation.id != conversation_id {return;}
+    if let Ok(current) = load_conversation(&folder,conversation_id) {
+        if current.messages.last().map(|m|&m.id)!=conversation.messages.last().map(|m|&m.id) {
+            conversation.id=new_id();
+            conversation.title=format!("{} (conflict)",conversation.title);
+        }else{
+            conversation.title=current.title;
+        }
+    }else if folder.is_dir(){
+        conversation.id=new_id();
+        conversation.title=format!("{} (recovered)",conversation.title);
+    }
     let now = now_ms();
     conversation.updated_at = now;
     match outcome {
@@ -733,7 +748,7 @@ fn finish_turn(app: &AppHandle, turn_id: &str, conversation_id: &str, outcome: S
                 attachments: Vec::new(),
             });
             conversation.unread = true;
-            let _ = save_conversation(&folder, &conversation);
+            if let Err(e) = save_reply(&folder, &conversation) { emit_event(app,turn_id,conversation_id,"error","",Some(e)); return; }
             emit_event(app, turn_id, conversation_id, "done", &conversation.messages.last().map(|item| item.text.clone()).unwrap_or_default(), None);
         }
         StreamOutcome::Cancelled(text) => {
@@ -747,7 +762,7 @@ fn finish_turn(app: &AppHandle, turn_id: &str, conversation_id: &str, outcome: S
                 });
             }
             conversation.unread = true;
-            let _ = save_conversation(&folder, &conversation);
+            if let Err(e) = save_reply(&folder, &conversation) { emit_event(app,turn_id,conversation_id,"error","",Some(e)); return; }
             emit_event(app, turn_id, conversation_id, "cancelled", "", Some("The reply was cancelled.".into()));
         }
         StreamOutcome::Failed(message) => {
@@ -759,7 +774,7 @@ fn finish_turn(app: &AppHandle, turn_id: &str, conversation_id: &str, outcome: S
                 attachments: Vec::new(),
             });
             conversation.unread = true;
-            let _ = save_conversation(&folder, &conversation);
+            if let Err(e) = save_reply(&folder, &conversation) { emit_event(app,turn_id,conversation_id,"error","",Some(e)); return; }
             emit_event(app, turn_id, conversation_id, "error", "", Some(message));
         }
     }
@@ -1089,7 +1104,10 @@ fn chat_settings(app: &AppHandle) -> Result<AiChatSettings, String> {
 }
 
 fn chat_folder(app: &AppHandle) -> Result<PathBuf, String> {
-    let folder = PathBuf::from(app_settings::settings_folder(app)?).join(FOLDER_NAME);
+    let root = crate::app_storage::config(app)?;
+    if !root.is_dir() { return Err("Conversation folder unavailable".into()); }
+    let folder = root.join(FOLDER_NAME);
+    if folder.is_symlink() || folder.join("conversations").is_symlink() || folder.join("deleted").is_symlink(){return Err("Conversation folders cannot be links".into())}
     fs::create_dir_all(folder.join("conversations")).map_err(|error| format!("Could not open AI Chat history: {error}"))?;
     Ok(folder)
 }
@@ -1112,58 +1130,128 @@ fn new_conversation(project: &str, provider: &str, model: &str) -> AiChatConvers
 fn load_conversation(folder: &Path, id: &str) -> Result<AiChatConversation, String> {
     check_id(id)?;
     let path = conversation_path(folder, id);
+    if path.is_symlink() || recovery::deleted(folder,id) {return Err("That chat is no longer saved.".into())}
     let text = fs::read_to_string(&path).map_err(|_| "That chat is no longer saved.".to_string())?;
     serde_json::from_str(&text).map_err(|_| "That chat could not be read.".to_string())
 }
 
 fn save_conversation(folder: &Path, conversation: &AiChatConversation) -> Result<(), String> {
     check_id(&conversation.id)?;
+    if !folder.is_dir() || folder.is_symlink() || folder.join("conversations").is_symlink() {return Err("Conversation folder unavailable".into())}
     fs::create_dir_all(folder.join("conversations")).map_err(|error| format!("Could not save the chat: {error}"))?;
-    write_json(&conversation_path(folder, &conversation.id), conversation)?;
-    let mut index = read_index(folder)?;
-    let summary = summary_of(conversation);
-    if let Some(existing) = index.iter_mut().find(|item| item.id == conversation.id) {
-        *existing = summary;
-    } else {
-        index.push(summary);
+    let mut stored = serde_json::to_value(conversation).map_err(|e| e.to_string())?;
+    stored.as_object_mut().unwrap().remove("unread");
+    stored["schemaVersion"]=serde_json::json!(1);
+    stored["revision"]=Value::String(new_id());
+    if let Some(id) = crate::project_identity::registered_id(&conversation.project) {
+        stored["project"] = Value::String(format!("project:{id}"));
     }
-    index.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
-    if index.len() > MAX_CONVERSATIONS {
-        let dropped: Vec<String> = index.split_off(MAX_CONVERSATIONS).into_iter().map(|item| item.id).collect();
-        for id in dropped {
-            let _ = fs::remove_file(conversation_path(folder, &id));
+    recovery::commit(folder,&conversation.id,stored)
+}
+
+pub(crate) fn queue_dir(folder:&Path)->PathBuf {
+    use sha2::{Digest,Sha256};
+    crate::app_storage::local().join("pending").join(format!("{:x}",Sha256::digest(folder.to_string_lossy().as_bytes())))
+}
+
+fn save_reply(folder:&Path,c:&AiChatConversation)->Result<(),String>{
+    if let Err(error)=save_conversation(folder,c) {
+        let pending=queue_dir(folder);
+        fs::create_dir_all(&pending).map_err(|e|e.to_string())?;
+        write_json(&pending.join(format!("{}.json",c.id)),c)?;
+        return Err(format!("{error}. Reply queued locally for recovery."));
+    }
+    Ok(())
+}
+
+fn recover_pending(folder:&Path)->Result<(),String>{
+    let pending=queue_dir(folder);
+    if !pending.is_dir(){return Ok(())}
+    for entry in fs::read_dir(pending).map_err(|e|e.to_string())?{
+        let path=entry.map_err(|e|e.to_string())?.path();
+        if path.extension().is_none_or(|x|x!="json") || path.is_symlink(){continue}
+        let mut c:AiChatConversation=serde_json::from_slice(&fs::read(&path).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
+        check_id(&c.id)?;
+        if recovery::deleted(folder,&c.id){
+            recovery::preserve(folder,serde_json::to_value(&c).map_err(|e|e.to_string())?)?;
+            fs::remove_file(path).map_err(|e|e.to_string())?;
+            continue;
         }
+        if let Ok(existing)=load_conversation(folder,&c.id) {
+            let latest=existing.messages.last().map(|m|&m.id);
+            if latest==c.messages.last().map(|m|&m.id) {
+                fs::remove_file(path).map_err(|e|e.to_string())?;
+                continue;
+            }
+            if latest!=c.messages.iter().rev().nth(1).map(|m|&m.id) {
+                c.id=new_id();
+                c.title=format!("{} (recovered)",c.title);
+            }
+        }else if conversation_path(folder,&c.id).exists(){
+            // A sync client may still be writing the target. Keep the queued reply.
+            continue;
+        }else{
+            c.title=format!("{} (recovered)",c.title);
+        }
+        save_conversation(folder,&c)?;
+        fs::remove_file(path).map_err(|e|e.to_string())?;
     }
-    write_index(folder, &index)
+    Ok(())
+}
+
+fn read_marker(id: &str) -> Result<PathBuf, String> {
+    check_id(id)?;
+    let dir = crate::app_storage::local().join("read");
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir.join(format!("{id}.json")))
 }
 
 fn read_index(folder: &Path) -> Result<Vec<AiChatSummary>, String> {
-    let path = folder.join(INDEX_FILE);
-    if !path.is_file() {
-        return Ok(Vec::new());
+    type Cache = HashMap<PathBuf, (SystemTime, u64, AiChatSummary)>;
+    static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
+    let mut cache = CACHE.get_or_init(Default::default).lock().unwrap_or_else(|p| p.into_inner());
+    let mut items = Vec::new();
+    let mut next = HashMap::new();
+    for entry in fs::read_dir(folder.join("conversations")).map_err(|e| e.to_string())? {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if path.extension().is_none_or(|x| x != "json") || path.is_symlink() { continue; }
+        let Some(id) = path.file_stem().and_then(|x| x.to_str()) else { continue; };
+        if check_id(id).is_err() {
+            if id.len()>16 && id.get(..16).is_some_and(|s|check_id(s).is_ok()){ let _=recovery::import_conflict(folder,&path); }
+            continue;
+        }
+        if recovery::deleted(folder,id){ recovery::reconcile(folder,id)?; continue; }
+        let Ok(meta) = path.metadata() else { continue; };
+        let Ok(time) = meta.modified() else { continue; };
+        let mut item = match cache.get(&path) {
+            Some((t, len, item)) if *t == time && *len == meta.len() => item.clone(),
+            _ => match load_conversation(folder, id) {
+                Ok(c) if c.id == id => {
+                    recovery::reconcile(folder,id)?;
+                    let mut summary = summary_of(&c);
+                    summary.unread |= c.messages.last().is_some_and(|m| m.role == "assistant");
+                    summary
+                }
+                _ => continue,
+            }
+        };
+        next.insert(path.clone(), (time, meta.len(), item.clone()));
+        if item.unread {
+            let seen = fs::read_to_string(read_marker(id)?).ok().and_then(|s| s.trim().parse::<u64>().ok());
+            item.unread = seen != Some(item.updated_at);
+        }
+        items.push(item);
     }
-    let text = fs::read_to_string(&path).map_err(|error| format!("Could not read AI Chat history: {error}"))?;
-    if text.trim().is_empty() {
-        return Ok(Vec::new());
-    }
-    serde_json::from_str(&text).map_err(|_| "AI Chat history could not be read.".to_string())
-}
-
-fn write_index(folder: &Path, index: &[AiChatSummary]) -> Result<(), String> {
-    write_json(&folder.join(INDEX_FILE), &index)
+    *cache = next;
+    Ok(items)
 }
 
 fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
     let mut payload = serde_json::to_vec_pretty(value).map_err(|error| format!("Could not save the chat: {error}"))?;
     payload.push(b'\n');
-    let temporary = path.with_extension("json.tmp");
+    let temporary = path.with_extension(format!("{}.tmp", new_id()));
     fs::write(&temporary, &payload).map_err(|error| format!("Could not save the chat: {error}"))?;
-    if fs::rename(&temporary, path).is_ok() {
-        return Ok(());
-    }
-    let wrote = fs::write(path, &payload);
-    let _ = fs::remove_file(&temporary);
-    wrote.map_err(|error| format!("Could not save the chat: {error}"))
+    fs::rename(&temporary, path).inspect_err(|_| { let _ = fs::remove_file(&temporary); }).map_err(|error| format!("Could not save the chat: {error}"))
 }
 
 fn conversation_path(folder: &Path, id: &str) -> PathBuf {
@@ -1234,6 +1322,8 @@ fn same_path(left: &str, right: &str) -> bool {
     if left.starts_with("standalone:") || right.starts_with("standalone:") {
         return left == right;
     }
+    let key = |s: &str| crate::project_identity::registered_id(s).map(|id| format!("project:{id}")).unwrap_or_else(|| s.to_owned());
+    let (left, right) = (key(left), key(right));
     left.replace('\\', "/").eq_ignore_ascii_case(&right.replace('\\', "/"))
 }
 
@@ -1399,7 +1489,15 @@ mod tests {
         let loaded = load_conversation(&folder, &conversation.id).unwrap();
         assert_eq!(loaded.title, "New chat");
         assert_eq!(loaded.messages.len(), 1);
-        let index = read_index(&folder).unwrap();
+        for i in 0..400 {
+            let mut other=conversation.clone();
+            other.id=format!("{i:016x}");
+            save_conversation(&folder,&other).unwrap();
+        }
+        assert_eq!(read_index(&folder).unwrap().len(),401);
+        assert!(load_conversation(&folder,&conversation.id).is_ok());
+        let index:Vec<_> = read_index(&folder).unwrap().into_iter().filter(|s|s.id==conversation.id).collect();
+        assert!(!folder.join("index.json").exists());
         assert_eq!(index.len(), 1);
         assert_eq!(index[0].id, conversation.id);
         let _ = fs::remove_dir_all(&folder);

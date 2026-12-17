@@ -24,7 +24,7 @@ impl GitOutput {
     }
 }
 
-fn prepare(dir: &Path, args: &[&str], interactive: bool) -> Command {
+pub(crate) fn prepare(dir: &Path, args: &[&str], interactive: bool) -> Command {
     let mut command = Command::new("git");
     // A timestamp-only change can make diff refresh the index even when
     // optional locks are disabled. Keep the override local to this invocation.

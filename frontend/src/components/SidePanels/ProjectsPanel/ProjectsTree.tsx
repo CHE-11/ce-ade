@@ -3,6 +3,8 @@ import { useTaskApprovalChats } from "../../../lib/agent/use-task-approval-chats
 import { AgentTaskApprovalIcon } from "../../Agent/AgentTaskApprovalIcon";
 import { useQuestionChats } from "../../../lib/agent/use-question-chats";
 import { AgentQuestionIcon } from "../../Agent/AgentQuestionIcon";
+import { AgentPlanIcon } from "../../Agent/AgentPlanIcon";
+import { usePlanChats } from "../../../lib/agent/use-plan-chats";
 import { reconcile } from "../../../lib/runtime/background-jobs";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open as openFolder } from "@tauri-apps/plugin-dialog";
@@ -58,8 +60,8 @@ import { agentSessions, agentSessionPresence, type SessionPresence } from "../..
 import { cn } from "../../../lib/cn";
 import { closeProjectTabs, confirmLeaveProject, diffDocumentPath, registerProjectChatDismiss, usePrompts } from "../../../lib/editor-actions";
 import { openInTerminal, repoStatuses, revealInExplorer } from "../../../lib/git-client";
-import { openSavedProject, openSavedProjectChat, openSavedProjectTab } from "../../../lib/open-project";
-import { fileName, filePath, joinPath, projectKey, sameProject } from "../../../lib/paths";
+import { addProjectFolders, openSavedProject, openSavedProjectChat, openSavedProjectTab } from "../../../lib/open-project";
+import { fileName, filePath, joinPath, projectKey, projectOwner, sameProject } from "../../../lib/paths";
 import { useAgents } from "../../../lib/stores/agents";
 import { activeTabOf, closeAgentEditorTabs, listedAgentTabs, listedTabs, tabTitle, useEditor, type Tab } from "../../../lib/stores/editor";
 import { useLayout } from "../../../lib/stores/layout";
@@ -318,9 +320,10 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
   const liveSessions = useAgents((state) => state.sessions);
   const liveProject = useAgents((state) => state.project);
   const questions = useQuestionChats();
+  const waitingPlans = usePlanChats();
   const approvals = useTaskApprovalChats();
-  const projectHasApproval = (path: string) => approvals.some(key => key.startsWith(`${projectKey(path)}\0`));
-  const projectHasQuestion = (path: string) => questions.some(key => key.startsWith(`${projectKey(path)}\0`));
+  const projectHasApproval = (path: string) => approvals.some(key => key.startsWith(`${projectOwner(path)}\0`));
+  const projectHasQuestion = (path: string) => questions.some(key => key.startsWith(`${projectOwner(path)}\0`));
   const activity = useAgents((state) => state.activity);
   const liveRunningKey = useAgents(state => sessionSummary(state.states).runningNames);
   const liveRunning = useMemo(() => new Set(liveRunningKey ? liveRunningKey.split("\n") : []), [liveRunningKey]);
@@ -351,6 +354,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
   const [onDisk, setOnDisk] = useState<Record<string, boolean>>({});
   const [gitStatuses, setGitStatuses] = useState<Record<string, RepoStatus>>({});
   const [missingPrompt, setMissingPrompt] = useState<Project | null>(null);
+  const [confirmCloseAll, setConfirmCloseAll] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const scrollRef = usePanelScroll(null);
   const projectDragApi = useRef({
@@ -491,7 +495,8 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
       else byPath.set(tab.project, [tab]);
     }
     for (const project of chatProjects) {
-      const panel = byPath.get(projectKey(project.path)) ?? [];
+      const panel = (byPath.get(projectKey(project.path)) ?? []).filter(tab =>
+        !tab.projectId || tab.projectId === project.id || tab.projectId === tab.project);
       const statuses: TerminalStatus[] = panel.map(terminalStatus);
       for (const tab of tabsByProject.get(project.id) ?? []) {
         if (tab.kind !== "terminal") continue;
@@ -573,6 +578,21 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
   }, [menu]);
 
   const showAllProjects = view.showAllProjects !== false;
+  const plans = useMemo(() => {
+    const listed = new Set<string>();
+    if (!waitingPlans.length) return listed;
+    for (const project of chatProjects) {
+      for (const agent of chats[projectKey(project.path)]?.agents ?? []) {
+        for (const session of agent.sessions) {
+          const key = activityKey(project.path, agent.name, session.name);
+          if (waitingPlans.includes(key) && chatStatus(activity[key], processStatus[key], false)?.kind !== "running") listed.add(key);
+        }
+      }
+    }
+    return listed;
+  }, [waitingPlans, chatProjects, chats, activity, processStatus]);
+  const projectHasPlan = (path: string) => [...plans].some(key => key.startsWith(`${projectOwner(path)}\0`));
+
   const attentionIds = useMemo(() => {
     if (!view.needsAttentionOnly) return null;
     const ids = new Set<string>();
@@ -583,12 +603,13 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
       );
       const statuses = projectChatStatuses(project.path, sessions, activity, processStatus, liveProject, liveRunning);
       if (approvals.some(approval => approval.startsWith(`${key}\0`)) || questions.some(question => question.startsWith(`${key}\0`)) ||
+          sessions.some(chat => plans.has(activityKey(project.path, chat.agent, chat.session))) ||
           statuses.some(status => !chatIsFinished(status))) {
         ids.add(project.id);
       }
     }
     return ids;
-  }, [view.needsAttentionOnly, chatProjects, chats, activity, processStatus, liveProject, liveRunning, questions, approvals]);
+  }, [view.needsAttentionOnly, chatProjects, chats, activity, processStatus, liveProject, liveRunning, questions, approvals, plans]);
   const dirtyProjectIds = useMemo(
     () => new Set(projects.filter(project => gitStatuses[projectKey(project.path)]?.dirty).map(project => project.id)),
     [projects, gitStatuses],
@@ -702,6 +723,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
           sessions: sessions.filter((row) => !removed.has(row.name) && !closing.current.has(closingKey(project.path, name, row.name))),
         };
       });
+      if (agents.some(agent => agent.sessions.length)) useAgents.getState().preloadPlans(project.path);
       setChats((current) => ({ ...current, [key]: { agents, loading: false, error: null } }));
     })();
   }, [agentNames, onDisk, runtime?.message, groups, hasWork]);
@@ -889,7 +911,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
         if (!Number.isFinite(lastUsed) || lastUsed >= cutoff) return true;
         const status = statusFor(project.path, agent.name, session.name);
         return open.has(activityKey(project.path, agent.name, session.name)) || hasWork(project.path, agent.name, session.name)
-          || status?.kind === "attention" || status?.kind === "failure";
+          || plans.has(activityKey(project.path, agent.name, session.name)) || status?.kind === "attention" || status?.kind === "failure";
       });
       if (view.runningFirst) sessions.sort((a, b) => rank(agent.name, a) - rank(agent.name, b));
       return { ...agent, sessions };
@@ -942,10 +964,11 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
         for (const session of agent.sessions) {
           const key = activityKey(project.path, agent.name, session.name);
           const status = focusChatStatus(approvals.includes(key), questions.includes(key),
-            statusFor(project.path, agent.name, session.name)?.kind, activity[key]?.activity.kind === "done");
+            statusFor(project.path, agent.name, session.name)?.kind, activity[key]?.activity.kind === "done", plans.has(key));
           if (!status) continue;
           items.push({
             key, project: name, title: session.title?.trim() || session.name, kind: "chat", status,
+            displayTitle: status === "plan" ? chatLabel(session) : undefined,
             open: () => openChat(project, agent.name, session.name),
           });
         }
@@ -981,7 +1004,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
       }
     }
     return focusCandidates(items);
-  }, [focusActive, chatProjects, groups, chats, approvals, questions, activity, processStatus, liveProject, liveRunning,
+  }, [focusActive, chatProjects, groups, chats, approvals, questions, plans, activity, processStatus, liveProject, liveRunning,
     terminalsByProject, editorProject, tabsByProject, reviewed]);
 
   const stopChats = (project: Project, agent: string, sessions: string[]) => {
@@ -1075,11 +1098,13 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
         if (!path) return;
         if (!(await foldersPresent([path]))[0]) throw new Error("Choose a folder that exists on this computer.");
         if (project.id === useProjects.getState().activeId && !(await confirmLeaveProject("relocate this project"))) return;
-        if (project.id === useProjects.getState().activeId) useProjects.getState().close();
-        await useProjects.getState().locate(project.id, path);
+        const before = useProjects.getState().activeId;
+        const linked = await useProjects.getState().locate(project.id, path);
         setMissingPrompt(null);
-        setOnDisk((current) => ({ ...current, [projectKey(path)]: true }));
-        void openSavedProject(project.id);
+        setOnDisk((current) => ({ ...current, [projectKey(linked.path)]: true }));
+        if (before === useProjects.getState().activeId || linked.id === useProjects.getState().activeId) {
+          await openSavedProject(linked.id);
+        }
       } catch (caught) {
         notice(messageOf(caught));
       }
@@ -1366,16 +1391,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
       }
     }
     if (folders.length === 0) return;
-    const state = useProjects.getState();
-    const switching = folders.some((path) => {
-      const existing = state.projects.find((item) => sameProject(item.path, path));
-      return !existing || existing.id !== state.activeId;
-    });
-    if (switching && !(await confirmLeaveProject())) return;
-    for (const path of folders) {
-      const project = await useProjects.getState().add(path);
-      if (groupId) await useProjects.getState().moveToGroup(project.id, groupId);
-    }
+    await addProjectFolders(folders, groupId).catch(caught => usePrompts.getState().setNotice(messageOf(caught)));
   }, []);
 
   useEffect(() => {
@@ -1428,6 +1444,20 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
   const openedMenu = () => {
     if (!menu) return null;
     const close = () => setMenu(null);
+    const closeAllProjects = (
+      <ContextMenuItem
+        id="projects-menu-close-all"
+        icon={<XCircle />}
+        label="Close All Projects"
+        title="Remove all projects and groups from the tree"
+        disabled={projects.length === 0 && groups.length === 0}
+        danger
+        onClick={() => {
+          close();
+          setConfirmCloseAll(true);
+        }}
+      />
+    );
     const copyText = (text: string) => {
       close();
       void navigator.clipboard.writeText(text);
@@ -1590,6 +1620,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                 />
               </>
             )}
+            {closeAllProjects}
           </ContextMenu>
         );
       }
@@ -1855,7 +1886,8 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
         const index = rows.findIndex((row) => row.agentName === agentName && row.session.name === session.name);
         const above = index < 0 ? [] : rows.slice(0, index);
         const below = index < 0 ? [] : rows.slice(index + 1);
-        const finished = rows.filter((row) => chatIsFinished(statusFor(project.path, row.agentName, row.session.name)));
+        const finished = rows.filter(row => !plans.has(activityKey(project.path, row.agentName, row.session.name))
+          && chatIsFinished(statusFor(project.path, row.agentName, row.session.name)));
         const closeListed = (targets: typeof rows) => {
           close();
           const grouped = new Map<string, string[]>();
@@ -1990,6 +2022,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                 void useProjects.getState().removeGroup(group.id).catch((caught) => notice(messageOf(caught)));
               }}
             />
+            {closeAllProjects}
           </ContextMenu>
         );
       }
@@ -2046,6 +2079,8 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                 toggleSingleOpen();
               }}
             />
+            <ContextMenuSeparator id="projects-panel-menu-close-separator" />
+            {closeAllProjects}
           </ContextMenu>
         );
     }
@@ -2081,13 +2116,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
       }}
       className={cn("flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden select-none", dragOver && "bg-sky-500/10 ring-1 ring-sky-500 ring-inset")}
     >
-      <div id="projects-header" className="flex h-8 shrink-0 items-center gap-1 px-1">
-        <div
-          id="projects-root"
-          className="pointer-events-none flex h-6 min-w-0 flex-1 items-center rounded px-2 text-left text-[11px] font-semibold tracking-wide text-zinc-400 uppercase select-none"
-        >
-          Projects
-        </div>
+      <div id="projects-header" className="flex h-8 shrink-0 justify-center items-center gap-1 px-1">
         <HeaderButton
           id="projects-search-toggle"
           label={searchOpen ? "Hide project search" : "Search projects"}
@@ -2332,6 +2361,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
               const status = statusFor(project.path, agentName, session.name);
               const hasApproval = approvals.includes(activityKey(project.path, agentName, session.name));
               const hasQuestion = questions.includes(activityKey(project.path, agentName, session.name));
+              const hasPlan = plans.has(activityKey(project.path, agentName, session.name));
               return (
                 <div
                   id={domId("project-chat", chatKey)}
@@ -2408,11 +2438,12 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                   )}
                   <RowIcons id={domId("project-chat-icons", chatKey)}>
                     <span id={domId("project-chat-status-slot", chatKey)} className="grid place-items-center">
-                      {editing || (!status && !hasApproval && !hasQuestion) ? null : (
+                      {editing || (!status && !hasApproval && !hasQuestion && !hasPlan) ? null : (
                         <StatusMark
                           id={domId("project-chat-status", chatKey)}
                           hasApproval={hasApproval}
                           hasQuestion={hasQuestion}
+                          hasPlan={hasPlan}
                           status={status}
                           stopLabel="Stop this chat"
                           stopping={Boolean(stopping[activityKey(project.path, agentName, session.name)])}
@@ -2516,7 +2547,8 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                   {terminalSummary && <TerminalStatusIcon id={domId("project-terminal-summary", project.id)} {...terminalSummary} />}
                   <RowIcons id={domId("project-icons", project.id)}>
                     <span id={domId("project-status-slot", project.id)} className="grid place-items-center">
-                      <StatusMark id={domId("project-status", project.id)} status={summary?.activity} count={summary?.count} hasApproval={projectHasApproval(project.path)} hasQuestion={projectHasQuestion(project.path)} />
+                      <StatusMark id={domId("project-status", project.id)} status={summary?.activity} count={summary?.count}
+                        hasApproval={projectHasApproval(project.path)} hasQuestion={projectHasQuestion(project.path)} hasPlan={projectHasPlan(project.path)} />
                     </span>
                     <span id={domId("project-badge-slot", project.id)} className="grid place-items-center">
                       {gitStatuses[key]?.dirty ? <GitBranch id={domId("project-git-dirty", project.id)} size={12} className="shrink-0 text-red-400" aria-label="Uncommitted Git changes" /> : null}
@@ -2669,6 +2701,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                       const agentOpen = !collapsedAgents[agentKey];
                       const agentHasApproval = approvals.some(key => key.startsWith(activityKey(project.path, agent.name, "")));
                       const agentHasQuestion = questions.some(key => key.startsWith(activityKey(project.path, agent.name, "")));
+                      const agentHasPlan = agent.sessions.some(session => plans.has(activityKey(project.path, agent.name, session.name)));
                       const agentSummary = rollupActivity(agent.sessions.flatMap((session) => {
                         const status = statusFor(project.path, agent.name, session.name);
                         return status ? [status] : [];
@@ -2706,11 +2739,12 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                             </span>
                             <RowIcons id={domId("project-agent-icons", agentKey)}>
                               <span id={domId("project-agent-status-slot", agentKey)} className="grid place-items-center">
-                                {agentSummary || agentHasApproval || agentHasQuestion ? (
+                                {agentSummary || agentHasApproval || agentHasQuestion || agentHasPlan ? (
                                   <StatusMark
                                     id={domId("project-agent-status", agentKey)}
                                     hasApproval={agentHasApproval}
                                     hasQuestion={agentHasQuestion}
+                                    hasPlan={agentHasPlan}
                                     status={agentSummary?.activity}
                                     count={agentSummary?.count}
                                     stopLabel={agentSummary && agentSummary.count > 1 ? `Stop ${agentSummary.count} running ${agent.name} chats` : `Stop running ${agent.name} chat`}
@@ -2931,6 +2965,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                               count={summary?.count}
                               hasApproval={children.some(child => projectHasApproval(child.path))}
                               hasQuestion={children.some(child => projectHasQuestion(child.path))}
+                              hasPlan={children.some(child => projectHasPlan(child.path))}
                             />
                           </span>
                           <span id={domId("project-group-badge-slot", group.id)} className="grid place-items-center">
@@ -3011,7 +3046,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
           })()
         )}
       </div>}
-      <ProjectsFocus visible={visible && view.showFocus} items={focusItems} view={view} onView={patchView} />
+      <ProjectsFocus visible={visible && view.showFocus} items={focusItems} planCount={plans.size} view={view} onView={patchView} />
       {settingsMenu ? (
         <ProjectsTreeSettings
           anchor={settingsMenu}
@@ -3033,6 +3068,22 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
         </div>
       ) : null}
       {openedMenu()}
+      <ActionConfirmDialog
+        id="projects-close-all-dialog"
+        title="Close all projects?"
+        copy="This will close all projects and delete all project groups. Your files and folders will stay on disk."
+        confirmLabel="Close All Projects"
+        confirmTone="destructive"
+        open={confirmCloseAll}
+        onClose={() => setConfirmCloseAll(false)}
+        onConfirm={() => {
+          setConfirmCloseAll(false);
+          void (async () => {
+            if (!(await confirmLeaveProject("close all projects"))) return;
+            await useProjects.getState().closeAll();
+          })().catch((caught) => notice(messageOf(caught)));
+        }}
+      />
       <ActionConfirmDialog
         id="project-missing-dialog"
         title="Project folder is missing"
@@ -3072,6 +3123,7 @@ type StatusMarkProps = {
   status: AgentActivity | null | undefined;
   hasApproval: boolean;
   hasQuestion: boolean;
+  hasPlan: boolean;
   count?: number;
   /** Makes the running spinner a stop button. */
   onStop?: () => void;
@@ -3079,9 +3131,10 @@ type StatusMarkProps = {
   stopping?: boolean;
 };
 
-function StatusMark({ id, status, count, hasApproval, hasQuestion, onStop, stopLabel, stopping }: StatusMarkProps) {
+function StatusMark({ id, status, count, hasApproval, hasQuestion, hasPlan, onStop, stopLabel, stopping }: StatusMarkProps) {
   if (hasApproval && (!onStop || status?.kind !== "running")) return <AgentTaskApprovalIcon id={id} />;
   if (hasQuestion && (!onStop || status?.kind !== "running")) return <AgentQuestionIcon id={id} />;
+  if (hasPlan && (!onStop || status?.kind !== "running")) return <AgentPlanIcon id={id} />;
   if (!status) return null;
   const title = count && count > 1 ? `${count} chats · ${status.label}` : status.detail ? `${status.label} · ${status.detail}` : status.label;
   const { Icon, tone } = statusIcon(status.kind);
@@ -3103,6 +3156,7 @@ function StatusMark({ id, status, count, hasApproval, hasQuestion, onStop, stopL
       >
         {hasApproval && !stopping ? <AgentTaskApprovalIcon id={`${id}-icon`} className="group-hover/stop:hidden" /> :
           hasQuestion && !stopping ? <AgentQuestionIcon id={`${id}-icon`} className="group-hover/stop:hidden" /> :
+          hasPlan && !stopping ? <AgentPlanIcon id={`${id}-icon`} className="group-hover/stop:hidden" /> :
           <Loader2 id={`${id}-icon`} size={12} className={cn("animate-spin", !stopping && "group-hover/stop:hidden")} />}
         {stopping ? null : <Square id={`${id}-stop-icon`} size={9} className="hidden fill-current group-hover/stop:block" />}
       </button>

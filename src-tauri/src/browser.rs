@@ -47,6 +47,8 @@ struct PageLoadState {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BrowserTabSnapshot {
+    #[serde(default)]
+    pub project_id: Option<String>,
     pub project: String,
     pub key: String,
     pub url: String,
@@ -347,7 +349,8 @@ pub fn open_tab_snapshots(project: &str) -> Vec<BrowserTabSnapshot> {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .iter()
-        .filter(|tab| crate::project_ade::project_key(&tab.project) == crate::project_ade::project_key(project))
+        .filter(|tab| crate::project_ade::project_key(&tab.project) == crate::project_ade::project_key(project)
+            && tab.project_id.as_ref().is_none_or(|id| *id == crate::project_identity::owner(project)))
         .cloned()
         .collect()
 }

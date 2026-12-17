@@ -111,6 +111,8 @@ export function browserPickCancel(label: string) {
   return invoke<void>("browser_pick_cancel", { label });
 }
 
+import { projectOwners, projectKey } from "./paths";
+
 export type BrowserTabSnapshot = {
   key: string;
   url: string;
@@ -119,7 +121,8 @@ export type BrowserTabSnapshot = {
 };
 
 export function browserSyncTabs(tabs: (BrowserTabSnapshot & { project: string })[]) {
-  return invoke<void>("browser_sync_tabs", { tabs }).catch(() => undefined);
+  const snapshots = tabs.map(tab => ({ ...tab, projectId: projectOwners.get(projectKey(tab.project)) }));
+  return invoke<void>("browser_sync_tabs", { tabs: snapshots }).catch(() => undefined);
 }
 
 const owners = new Map<string, number>();

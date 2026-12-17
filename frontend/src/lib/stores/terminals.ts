@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import type { TaskEnvVar } from "../../../../types/workbench";
-import { fileName, newId, projectKey } from "../paths";
+import { fileName, newId, projectKey, projectOwner } from "../paths";
 
 /** Panes one split group can hold side by side. */
 export const MAX_SPLIT_PANES = 4;
@@ -12,6 +12,7 @@ export type TerminalTab = {
   history?: { text: string };
   /** `projectKey` of the project that owns the terminal. */
   project: string;
+  projectId?: string;
   cwd: string;
   title: string;
   /** Profile id or program to start. Empty uses the platform shell. */
@@ -202,6 +203,7 @@ export const useTerminals = create<TerminalStore>((set, get) => ({
       history: options?.task ? (!options.clear && previous?.history || { text: "" }) : undefined,
       sessionKey: previous ? newId("session") : key,
       project: owner,
+      projectId: projectOwner(project),
       cwd: directory,
       title: options?.title || (count === 0 && !cwd ? "Terminal" : fileName(directory) || "Terminal"),
       program: terminalProgram(options?.shell),
@@ -242,6 +244,7 @@ export const useTerminals = create<TerminalStore>((set, get) => ({
     const terminal: TerminalTab = {
       key: next,
       project: source.project,
+      projectId: source.projectId,
       cwd: source.cwd,
       title: fileName(source.cwd) || "Terminal",
       program: source.program,

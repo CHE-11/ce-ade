@@ -41,6 +41,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   renderWhitespace: "selection",
   stickyScroll: true,
   bracketPairs: true,
+  autoRenameTag: true,
   autoRenameTagLanguages: "*",
   cursorStyle: "line",
   smoothScrolling: true,

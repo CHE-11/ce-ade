@@ -56,14 +56,16 @@ import { startTaskPump, useTasks } from "../lib/stores/tasks";
 import { activeTabOf, dirtyPaths, useEditor } from "../lib/stores/editor";
 import { LAYOUT_LIMITS, useLayout } from "../lib/stores/layout";
 import { useSkills } from "../lib/stores/skills";
+import { CheckoutConflict } from "../components/Dialogs/CheckoutConflict";
 import { useActiveProject, useAllProjectsActive, useProjects } from "../lib/stores/projects";
 import { useSettings } from "../lib/stores/settings";
+import { toggleTagRename } from "../lib/monaco/tag-pairs";
 import { toggleFileWrap } from "../lib/word-wrap";
 import { dismissToast, showToast } from "../lib/stores/toasts";
 import { useTerminals } from "../lib/stores/terminals";
 import { equalSettings, refreshQueue, withPreferences } from "../lib/settings-sync";
 import { appSettings, takeCliOpen } from "../lib/git-client";
-import { bindProjectState, openCommandFolders, openSavedProject } from "../lib/open-project";
+import { addProjectFolders, bindProjectState, openCommandFolders, openSavedProject } from "../lib/open-project";
 import { messageOf, missingFolderError } from "../lib/tree";
 import { useAppUpdate } from "../lib/use-app-update";
 import { useOnline } from "../lib/use-online";
@@ -93,12 +95,13 @@ function useSharedRefresh(ready: boolean, report: (error: string | null) => void
       const current = useSettings.getState();
       const agents = withPreferences(current.agents, incoming.agents);
       const settings = current.settings ? {
-        ...current.settings, agents, projects: incoming.projects, projectGroups: incoming.projectGroups,
+        ...incoming, agents, projects: incoming.projects, projectGroups: incoming.projectGroups,
         settingsFile: incoming.settingsFile, settingsFolder: incoming.settingsFolder,
         warning: null, shared: true,
       } : incoming;
       if (agents !== current.agents || !equalSettings(current.settings, settings)) {
-        useSettings.setState({ settings, agents });
+        current.apply(settings);
+        window.dispatchEvent(new Event("config-applied"));
       }
       useProjects.getState().reconcile(incoming.projects, incoming.projectGroups);
       report(null);
@@ -134,6 +137,13 @@ function useBootstrap() {
         const settings = await useSettings.getState().load();
         if (cancelled) return;
         useProjects.getState().hydrate(settings.projects ?? [], settings.projectGroups, settings.machineGuid);
+        const active = settings.projects.find(project => project.id === useProjects.getState().activeId);
+        if (active?.localPath) {
+          await useProjects.getState().ensure(active.path).catch(error => {
+            if (!cancelled) setError(messageOf(error));
+          });
+        }
+        if (cancelled) return;
         restoreFiles();
       } catch (caught) {
         if (cancelled) return;
@@ -217,7 +227,8 @@ export function WorkbenchPage() {
   const roots = useMemo(() => multiProject ? memberProjects.filter((project) => project.localPath).map((project) => project.path) : projectPath ? [projectPath] : [], [multiProject, memberProjects, projectPath]);
   const rootsKey = JSON.stringify(roots);
   useEffect(() => { finishInteraction("project"); }, [projectPath]);
-  const addProject = useCallback(async (path: string) => {
+  const addProject = useCallback(async (path: string, source?: "picker") => {
+    if (source === "picker") return addProjectFolders([path]);
     const current = useProjects.getState();
     const existing = current.projects.find((project) => project.localPath && sameProject(project.path, path));
     if (existing && existing.id === current.activeId) return;
@@ -347,8 +358,9 @@ export function WorkbenchPage() {
   }, [boot.ready, projectPath, multiProject]);
 
   useLayoutEffect(() => {
+    if (!boot.ready) return;
     bindProjectState(projectPath);
-  }, [projectPath, editorProject, agentProject]);
+  }, [boot.ready, projectPath, editorProject, agentProject]);
 
   useEffect(() => {
     useProjectIndex.getState().setStatus(null);
@@ -726,6 +738,11 @@ export function WorkbenchPage() {
     { id: "replace-files", label: "Replace in files", group: "Edit", keybinding: "Mod+Shift+H", global: true, disabled: savedProjectCount === 0, run: () => searchInFiles() },
 
     { id: "split-editor", label: "Split editor right", group: "View", keybinding: "Mod+Backslash", disabled: !hasTabs, run: () => useEditor.getState().splitRight() },
+    { id: "toggle-auto-rename-tag", label: "Toggle Auto Rename Tag", group: "Edit", keywords: "paired tags linked editing html xml jsx tsx", run: () => {
+      const { editor, saveEditor } = useSettings.getState();
+      void saveEditor({ ...editor, ...toggleTagRename(editor) })
+        .catch(caught => workspace.reportError(messageOf(caught)));
+    } },
     { id: "toggle-word-wrap", label: "Toggle word wrap", group: "View", keywords: "wrap lines editor extension", disabled: !wrapPath, run: () => {
       if (!wrapPath) return;
       const { editor, saveEditor } = useSettings.getState();
@@ -964,14 +981,15 @@ export function WorkbenchPage() {
   );
 
   if (!boot.ready) {
-    return <div id="app-shell" className="flex h-full items-center justify-center bg-zinc-950 text-sm text-zinc-500" />;
+    return <div id="app-shell" className="flex h-full items-center justify-center bg-zinc-950 text-sm text-zinc-500"><CheckoutConflict /></div>;
   }
 
-  if (standalone) return <StandaloneFiles path={standalone} settings={() => ui.openSettings("aichat")} />;
+  if (standalone) return <><CheckoutConflict /><StandaloneFiles path={standalone} settings={() => ui.openSettings("aichat")} /></>;
 
   return (
     <div id="app-shell" className="flex h-full flex-col bg-zinc-950 text-zinc-100">
       <TextFind />
+      <CheckoutConflict />
       <TopBar
         active={active ?? (multiProject && projectPath ? { id: group?.id ?? "all-projects", name: projectName, path: projectPath, paths: [], localPath: true, pinned: false, lastOpenedAt: 0 } : null)}
         commands={commands}

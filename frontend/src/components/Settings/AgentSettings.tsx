@@ -1,3 +1,5 @@
+import { transcriptSettings } from "@/lib/git-client";
+import { useEffect as useTranscriptEffect, useState as useTranscriptState } from "react";
 import { Plus } from "lucide-react";
 import { memo, useState } from "react";
 import type { AgentSettings as AgentSettingsData, McpServer, ThinkingMode } from "../../../../types/git";
@@ -187,6 +189,7 @@ export const AgentSettings = memo(function AgentSettings({ busy, value, error, o
       aria-labelledby="settings-tab-agents"
       className="mt-4 flex flex-col gap-3"
     >
+      <TranscriptPreference />
       <div id="agent-settings-providers">
         <AgentSettingsPanel
           embedded
@@ -437,3 +440,18 @@ export const AgentSettings = memo(function AgentSettings({ busy, value, error, o
     </div>
   );
 });
+
+function TranscriptPreference() {
+  const [auto, setAuto] = useTranscriptState<boolean>();
+  const [error, setError] = useTranscriptState("");
+  function refresh(value?: boolean) {
+    setError("");
+    void transcriptSettings(value).then(result => setAuto(result.autoTranscripts), e => setError(String(e)));
+  }
+  useTranscriptEffect(() => { refresh(); }, []);
+  return <label id="agent-transcript-label" className="flex items-center gap-2 text-sm">
+    <input id="agent-auto-transcripts" type="checkbox" disabled={auto === undefined} checked={!!auto} onChange={e => refresh(e.target.checked)} />
+    Save visible agent messages in App Config after each turn. Messages may contain private data.
+    {error && <span id="agent-transcript-error" role="alert">{error}</span>}
+  </label>;
+}

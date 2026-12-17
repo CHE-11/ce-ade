@@ -41,7 +41,7 @@ test("each pane emits only its selected chat, utility or ready code host", async
 });
 
 test("editor and standalone PTYs open independently, stale panel tasks cannot start", async () => {
-  const source = await readFile(new URL("../../components/Terminal/TerminalView.tsx", import.meta.url), "utf8");
+  const source = await readFile(new URL("../../components/BottomPanel/Terminal/TerminalView.tsx", import.meta.url), "utf8");
   const {outputText} = ts.transpileModule(source, {
     compilerOptions: {module:ts.ModuleKind.CommonJS, target:ts.ScriptTarget.ES2022, jsx:ts.JsxEmit.ReactJSX},
   });
@@ -51,7 +51,13 @@ test("editor and standalone PTYs open independently, stale panel tasks cannot st
   const noop = () => {};
   const events = {addEventListener(){ listeners++; }, removeEventListener(){ listeners--; }};
   const disposable = {dispose:noop};
+  const sessions = await readFile(new URL("../terminal-session.ts", import.meta.url), "utf8");
+  const registry = {};
+  vm.runInNewContext(ts.transpileModule(sessions, {
+    compilerOptions: {module:ts.ModuleKind.CommonJS, target:ts.ScriptTarget.ES2022},
+  }).outputText, { exports: registry });
   const imports = {
+    ...registry, setTerminalVisible:noop,
     jsx: (_, props) => { if (props.ref) props.ref.current = {...events, appendChild(){ attached++; }}; },
     jsxs:noop, memo:fn => fn, useEffect:fn => effects.push(fn), useViewMetrics:noop,
     useRef:current => ({current}), useState:x => [x, noop], useSyncExternalStore:(_,read) => read(),

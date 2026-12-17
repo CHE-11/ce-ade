@@ -2,6 +2,7 @@ import { ChevronDown, ChevronRight, FileText, Loader2, Play, X } from "lucide-re
 import { useState } from "react";
 import { useAgents, type SessionState } from "../../lib/stores/agents";
 import { planDetails } from "../../lib/agent-plan";
+import { planBuildAction, type WorkModeId } from "../../lib/agent-work-modes";
 import { AgentMarkdown } from "./AgentMarkdown";
 
 type Props = {
@@ -11,7 +12,7 @@ type Props = {
   busy: boolean;
   building: boolean;
   updating?: boolean;
-  planMode?: boolean;
+  workMode: WorkModeId;
   disabled: boolean;
   filename: string;
   onEdit: () => void;
@@ -21,7 +22,8 @@ type Props = {
 
 const action = "rounded px-2 py-1 text-zinc-300 hover:bg-zinc-700 disabled:opacity-40";
 
-export function AgentPlan({ id, project, markdown, busy, building, updating = false, planMode = false, disabled, filename, onEdit, onDiscard, onBuild }: Props) {
+export function AgentPlan({ id, project, markdown, busy, building, updating = false, workMode, disabled, filename, onEdit, onDiscard, onBuild }: Props) {
+  const build = planBuildAction(workMode);
   const [open, setOpen] = useState(false);
   const [discard, setDiscard] = useState<Pick<SessionState, "key" | "plan">[] | null>(null);
   const { name, done, total, next } = planDetails(markdown);
@@ -36,7 +38,7 @@ export function AgentPlan({ id, project, markdown, busy, building, updating = fa
           {updating ? (
             <span className="inline-flex shrink-0 items-center gap-1 rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
               <Loader2 size={10} className="animate-spin" />
-              {planMode && !building ? "Updating…" : "Live"}
+              {workMode === "plan" && !building ? "Updating…" : "Live"}
             </span>
           ) : null}
         </button>
@@ -57,8 +59,8 @@ export function AgentPlan({ id, project, markdown, busy, building, updating = fa
         ) : (
           <>
             <button id={`${id}-edit`} type="button" className={action} onClick={onEdit}>Edit</button>
-            <button id={`${id}-build`} type="button" disabled={disabled || busy || !markdown.trim()}
-              title="Send this draft in Agent mode using your configured permissions"
+            <button id={`${id}-build`} type="button" disabled={build.disabled || disabled || busy || !markdown.trim()}
+              title={build.title}
               className="flex items-center gap-1 rounded bg-sky-600 px-2 py-1 font-medium text-white hover:bg-sky-500 disabled:opacity-40"
               onClick={onBuild}>
               <Play size={12} /> {building ? "Building…" : done && next ? "Resume" : "Build"}

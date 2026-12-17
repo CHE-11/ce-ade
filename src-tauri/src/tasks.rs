@@ -194,6 +194,7 @@ fn request_task_approval(app: &AppHandle, project: &str, task: &ProjectTask) -> 
 
 #[derive(Default)]
 struct Log {
+    project_id: Option<String>,
     users: Vec<Caller>,
     tab_id: Option<u64>,
     app: Option<AppHandle>,
@@ -248,6 +249,7 @@ pub struct TaskSnapshot {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct TaskStatus {
+    project_id: Option<String>,
     terminal_id: Option<u64>,
     state: &'static str,
     stopped: bool,
@@ -812,6 +814,7 @@ fn start(
             Log {
                 users: caller.cloned().into_iter().collect(), tab_id: None,
                 app: Some(app.clone()), project: project.into(), restarting: false, draining: false, command_done: false,
+                project_id: crate::project_identity::registered_id(project),
                 graph, group, focus: task.presentation.focus,
                 temporary: temporary.then(|| task.clone()),
                 source: source.map(str::to_owned),
@@ -1231,6 +1234,7 @@ fn finish(
 fn publish(log: &Log) {
     let Some(app) = &log.app else { return };
     let _ = app.emit("task-status", TaskStatus {
+        project_id: log.project_id.clone(),
         run_id: log.generation,
         project: log.project.clone(),
         name: log.name.clone(),
@@ -1325,6 +1329,7 @@ mod tests {
         let key = run_key(project, name);
         lock().insert(key.clone(), Log {
             users: Vec::new(), tab_id: None, app: None, project: project.into(), restarting: false, draining: false, command_done: false, graph: 0, group: String::new(), focus: false,
+            project_id: None,
             temporary: None, source: None, name: name.into(), generation: 12,
             lines: VecDeque::new(), running: true, stopped: false, exit_code: None,
             error: None, terminal_id: None, process_started: false, background: true,

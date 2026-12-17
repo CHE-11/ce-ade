@@ -94,7 +94,7 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
     preambleIds: ["app-settings-intro"],
     sections: [
       { id: "app-settings-application", label: "Application", keywords: "executable version updates check path install" },
-      { id: "app-settings-location", label: "Settings folder", keywords: "ce-ade.json directory path share home drive open reveal" },
+      { id: "app-settings-location", label: "App Config", keywords: "settings themes skills plugins conversations ai chat history folder ce-ade.json directory path share home drive open reveal" },
       {
         id: "app-settings-projects",
         label: "Projects",
@@ -250,7 +250,8 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
           { id: "editor-settings-fold-sub-label", label: "Also fold deeper levels" },
           { id: "editor-settings-sticky-label", label: "Sticky scroll headers", keywords: "sticky scroll" },
           { id: "editor-settings-brackets-label", label: "Color bracket pairs", keywords: "rainbow brackets" },
-          { id: "editor-settings-tags-field", label: "Auto rename paired tags", keywords: "linked editing html xml jsx tsx" },
+          { id: "editor-settings-auto-rename-tag-label", label: "Auto Rename Tag", keywords: "paired tags linked editing html xml jsx tsx" },
+          { id: "editor-settings-tags-field", label: "Auto Rename Tag languages", keywords: "language IDs" },
           { id: "editor-settings-smooth-label", label: "Smooth scrolling" },
         ],
       },

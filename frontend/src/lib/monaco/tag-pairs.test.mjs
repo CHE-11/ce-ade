@@ -1,6 +1,30 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { findTagPair, tagLanguage } from "./tag-pairs.ts";
+import { findTagPair, pairedEdits, tagLanguage, tagRenameEnabled, toggleTagRename } from "./tag-pairs.ts";
+
+test("toggling preserves language filters and can enable a legacy empty list", () => {
+  const settings = { autoRenameTag: true, autoRenameTagLanguages: "html, typescriptreact" };
+  assert.equal(tagRenameEnabled(toggleTagRename(settings)), false);
+  assert.deepEqual(toggleTagRename(toggleTagRename(settings)), settings);
+  const empty = { ...settings, autoRenameTagLanguages: "" };
+  assert.equal(tagRenameEnabled(empty), false);
+  assert.deepEqual(toggleTagRename(empty), { ...settings, autoRenameTagLanguages: "*" });
+});
+
+test("multi-cursor replacements target post-edit offsets in either direction", () => {
+  const source = "<a></a>\r\n<bb></bb>";
+  const changes = [
+    { rangeOffset: source.lastIndexOf("bb"), rangeLength: 2, text: "x" },
+    { rangeOffset: 1, rangeLength: 1, text: "span" },
+  ];
+  assert.deepEqual(pairedEdits(source, changes, "html"), [
+    { start: 13, end: 15, text: "x" },
+    { start: 8, end: 9, text: "span" },
+  ]);
+  assert.deepEqual(pairedEdits(source, [
+    ...changes.slice(1), { ...changes[1], rangeOffset: 5 },
+  ], "html"), []);
+});
 
 test("renames either end of nested equal tags without touching attributes or comments", () => {
   const text = '<div title=">">\r\n<div>😀</div><!-- </div> --><img></div>';

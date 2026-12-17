@@ -4,6 +4,7 @@ import { useActiveProject } from "@/lib/stores/projects";
 import { projectKey } from "@/lib/paths";
 import { CompletionModelSelector } from "./CompletionModelSelector";
 import type { EditorAutoSave, EditorCursorStyle, EditorLineNumbers, EditorSettings as EditorSettingsData, EditorWhitespace } from "../../../../types/git";
+import { tagRenameEnabled, toggleTagRename } from "../../lib/monaco/tag-pairs";
 import { DEFAULT_EDITOR_FONT } from "../../lib/monaco/options";
 import { NumberInput } from "../NumberInput";
 import { LanguageServersSection } from "./LanguageServersSection";
@@ -322,10 +323,11 @@ export const EditorSettings = memo(function EditorSettings({ busy, value, error,
         <Toggle id="editor-settings-minimap" label="Minimap" checked={value.minimap} disabled={busy} onChange={(minimap) => onChange({ minimap })} />
         <Toggle id="editor-settings-sticky" label="Sticky scroll headers" checked={value.stickyScroll} disabled={busy} onChange={(stickyScroll) => onChange({ stickyScroll })} />
         <Toggle id="editor-settings-brackets" label="Color bracket pairs" checked={value.bracketPairs} disabled={busy} onChange={(bracketPairs) => onChange({ bracketPairs })} />
+        <Toggle id="editor-settings-auto-rename-tag" label="Auto Rename Tag" checked={tagRenameEnabled(value)} disabled={busy} onChange={() => onChange(toggleTagRename(value))} />
         <div id="editor-settings-tags-field" className={useChangedClass("editor-settings-tags-field")}>
           <label id="editor-settings-tags-label" htmlFor="editor-settings-tags" className={labelClass}>
             <ChangedMark id="editor-settings-tags-field" />
-            Auto rename paired tags
+            Auto Rename Tag languages
           </label>
           <input
             id="editor-settings-tags"
@@ -337,7 +339,7 @@ export const EditorSettings = memo(function EditorSettings({ busy, value, error,
             className={inputClass}
           />
           <p id="editor-settings-tags-hint" className="mt-1 text-[11px] text-zinc-500">
-            Use * for all languages or list language IDs such as html, xml, typescriptreact. Clear to disable.
+            Editing either tag updates its pair. Use * for all languages or list IDs such as html, xml, typescriptreact. Clear to disable.
           </p>
         </div>
         <Toggle id="editor-settings-smooth" label="Smooth scrolling" checked={value.smoothScrolling} disabled={busy} onChange={(smoothScrolling) => onChange({ smoothScrolling })} />

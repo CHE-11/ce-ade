@@ -1,3 +1,16 @@
+type TagSettings = { autoRenameTag: boolean; autoRenameTagLanguages: string };
+
+export function tagRenameEnabled(settings: TagSettings) {
+  return settings.autoRenameTag && /[^,\s]/.test(settings.autoRenameTagLanguages);
+}
+
+export function toggleTagRename(settings: TagSettings) {
+  return {
+    autoRenameTag: !tagRenameEnabled(settings),
+    autoRenameTagLanguages: /[^,\s]/.test(settings.autoRenameTagLanguages) ? settings.autoRenameTagLanguages : "*",
+  };
+}
+
 type Tag = { start: number; name: string };
 
 const voidTags = new Set("area base br col command embed hr img input keygen link menuitem meta param source track wbr".split(" "));
@@ -64,4 +77,36 @@ export function findTagPair(text: string, cursor: number, language: string): [Ta
       }
     }
   }
+}
+
+type Change = { rangeOffset: number; rangeLength: number; text: string };
+
+export function pairedEdits(source: string, changes: readonly Change[], language: string) {
+  const edits: { start: number; end: number; text: string }[] = [];
+  for (const change of changes) {
+    const { rangeOffset: offset, rangeLength, text } = change;
+    if (!/^[\p{L}\p{N}_$.:-]*$/u.test(text)) continue;
+    const pair = findTagPair(source, offset, language);
+    if (!pair) continue;
+    const [tag, partner] = pair;
+    const relative = offset - tag.start;
+    if (relative + rangeLength > tag.name.length) continue;
+    // Both ends may already be selected. Never overwrite another cursor's edit.
+    let start = partner.start;
+    let conflict = false;
+    for (const other of changes) {
+      if (other === change) continue;
+      const end = other.rangeOffset + other.rangeLength;
+      if (pair.some(t => other.rangeOffset <= t.start + t.name.length && end >= t.start)) {
+        conflict = true;
+        break;
+      }
+      if (end <= partner.start) start += other.text.length - other.rangeLength;
+    }
+    if (conflict) continue;
+    if (offset < partner.start) start += text.length - rangeLength;
+    start += relative;
+    edits.push({ start, end: start + rangeLength, text });
+  }
+  return edits;
 }
