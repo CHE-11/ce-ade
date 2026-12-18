@@ -75,6 +75,7 @@ import { useSettings } from "../../../lib/stores/settings";
 import { domId, messageOf, pickedFolderPath } from "../../../lib/tree";
 import { foldersPresent, projectGroupWorkspace } from "../../../lib/workbench-client";
 import { readState, writeState } from "../../../lib/workspace-state";
+import { showToast } from "@/lib/stores/toasts";
 import { AgentBrandIcon, hasAgentBrand } from "../../Agent/AgentBrandIcon";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator, contextMenuPanelClass } from "../../ContextMenu";
 import { ActionConfirmDialog } from "../../Dialogs/ActionConfirmDialog";
@@ -159,6 +160,8 @@ type ChatCache = {
 };
 
 const TREE_KEY = "projects-tree";
+const HIDDEN_CHATS = "projects-tree-hidden-chats";
+type HiddenChats = Record<string, string[]>;
 
 function closingKey(projectPath: string, agent: string, name: string) {
   return `${projectKey(projectPath)}\0${agent}\0${name}`;
@@ -902,6 +905,20 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
   };
 
   const conversation = useSyncedChat("project-conversation");
+  const [hiddenChats, setHiddenChats] = useState(() => readState<HiddenChats>(HIDDEN_CHATS, {}));
+  function changeHidden(projectId: string, update: (ids: string[]) => string[]) {
+    const current = readState<HiddenChats>(HIDDEN_CHATS, {});
+    const next = { ...current, [projectId]: update(current[projectId] ?? []) };
+    writeState(HIDDEN_CHATS, next);
+    setHiddenChats(next);
+  }
+  function hideChat(projectId: string, id: string) {
+    changeHidden(projectId, ids => [...ids, id]);
+    showToast({
+      message: "Synced chat hidden from the project tree",
+      action: { label: "Undo", onClick: () => changeHidden(projectId, ids => ids.filter(value => value !== id)) },
+    });
+  }
   const liveCache = liveProject ? chats[projectKey(liveProject)] : undefined;
   const liveSaved = useSavedChats(visible && liveProject && expanded[projectKey(liveProject)] && liveCache ? liveProject : null,
     liveCache?.agents ?? EMPTY_AGENTS);
@@ -913,6 +930,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
     const rank = (agent: string, session: AgentSession) => statusFor(project.path, agent, session.name)?.kind === "running" ? 0 : 1;
     const shown = agents.map((agent) => {
       const sessions = agent.sessions.filter((session) => {
+        if (session.transcript && hiddenChats[project.id]?.includes(session.transcript.id)) return false;
         if (cutoff === null || !session.lastUsedAt) return true;
         const lastUsed = Date.parse(session.lastUsedAt);
         if (!Number.isFinite(lastUsed) || lastUsed >= cutoff) return true;
@@ -1579,6 +1597,14 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
                   void closeProjectTabs(project.path, agentTabs);
                 }}
               />
+              {!!hiddenChats[project.id]?.length && (
+                <ContextMenuItem
+                  id={domId("project-menu-restore-chats", project.id)}
+                  icon={<MessageSquare />}
+                  label="Show hidden synced chats"
+                  onClick={() => { close(); changeHidden(project.id, () => []); }}
+                />
+              )}
               {view.agents === "flat" && projectChatCount > 0 ? (
                 <ContextMenuItem
                   id={domId("project-menu-close-chats", project.id)}
@@ -2440,14 +2466,21 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
             const chatRow = (agentName: string, session: ChatListItem, depth: number) => {
               const item = session.transcript;
               if (item) return (
-                <SavedChatRow key={item.id} id={domId("project-saved", project.id + item.id)}
-                  item={item} grouped={view.agents === "provider"} wrap={view.chatDetails}
-                  style={projectsRowStyle(depth, view.chatDetails)}
-                  onOpen={details => conversation.open({ details,
-                    project: project.path, item, enabled: !absent && agentNames.includes(item.agent),
-                    activate: live ? undefined : () => openSavedProject(project.id),
-                    onDelete: live ? () => { liveSaved.refresh(); loadProject(project); } : undefined,
-                  })} />
+                <div id={domId("project-saved-row", project.id + item.id)} key={item.id}
+                  className="flex items-center gap-1 hover:bg-zinc-800/60" style={projectsRowStyle(depth, view.chatDetails)}>
+                  <SavedChatRow id={domId("project-saved", project.id + item.id)}
+                    item={item} grouped={view.agents === "provider"} wrap={view.chatDetails}
+                    style={{ minWidth: 0, alignSelf: "stretch" }}
+                    onOpen={details => conversation.open({ details,
+                      project: project.path, item, enabled: !absent && agentNames.includes(item.agent),
+                      activate: live ? undefined : () => openSavedProject(project.id),
+                      onDelete: live ? () => { liveSaved.refresh(); loadProject(project); } : undefined,
+                    })} />
+                  <RowAction id={domId("project-saved-hide", project.id + item.id)} label="Hide synced chat"
+                    onClick={() => hideChat(project.id, item.id)}>
+                    <X id={domId("project-saved-hide-icon", project.id + item.id)} size={12} />
+                  </RowAction>
+                </div>
               );
               const agentKey = `${project.id}:${agentName}`;
               const chatKey = `${agentKey}:${session.name}`;

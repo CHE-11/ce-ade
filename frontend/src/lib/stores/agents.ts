@@ -57,6 +57,8 @@ async function publishTranscript(key: string, pending: PendingTranscript) {
     if (useAgents.getState().project === project) useAgents.setState({ notice: "Transcript sync pending. " + String(error) });
   } finally {
     publishing.delete(key);
+    const newer = readState<PendingTranscript | null>(key, null);
+    if (newer && newer !== pending) void publishTranscript(key, newer);
   }
 }
 
@@ -841,7 +843,7 @@ export const useAgents = create<AgentStore>((set, get) => {
     set({ sessions, summaryStamp: `${projectKey(project)}\0${Date.now()}` });
   };
 
-  const noteRequestSummary = (project: string, agent: string, name: string, summary: string) => {
+  const noteRequestSummary = (project: string, agent: string, name: string, summary: string, destination?: Promise<string | undefined>) => {
     const id = summaryKey(project, agent, name);
     summaryWanted.set(id, summary);
     const previous = summaryJobs.get(id) ?? Promise.resolve();
@@ -865,6 +867,8 @@ export const useAgents = create<AgentStore>((set, get) => {
         await setAgentSessionSummary(project, agent, name, recordId, summary);
         if (summaryWanted.get(id) !== summary) return;
         publishSummary(project, agent, name, summary);
+        // The completed turn may already have synced with its provisional title.
+        if (destination) void saveTranscript(destination, project, agent, recordId);
       });
     summaryJobs.set(id, job);
     const release = () => {
@@ -901,7 +905,7 @@ export const useAgents = create<AgentStore>((set, get) => {
     if (tab) editor.closeTabs([tab.id]);
   };
 
-  const updateChatTitle = (project: string, agent: string, name: string, turn: Queued, model: string | null, outcome: string | null) => {
+  const updateChatTitle = (project: string, agent: string, name: string, turn: Queued, model: string | null, outcome: string | null, destination?: Promise<string | undefined>) => {
     if (turn.handoff) return;
     const id = summaryKey(project, agent, name);
     titleRequests.cancel(id);
@@ -912,7 +916,7 @@ export const useAgents = create<AgentStore>((set, get) => {
     if (turn.workMode === "cheap") return;
     const request = turn.text.trim().slice(0, 1800) || fallback;
     const generated = generateChatTitle({ project, agent, model, request, outcome });
-    void titleRequests.run(id, generated, title => noteRequestSummary(project, agent, name, title))
+    void titleRequests.run(id, generated, title => noteRequestSummary(project, agent, name, title, destination))
       .catch(() => undefined);
   };
 
@@ -1230,10 +1234,10 @@ export const useAgents = create<AgentStore>((set, get) => {
     }
     if (result.recordId) summaryRecords.set(summaryKey(project, agent, session), result.recordId);
     const pendingSummary = summaryWanted.get(summaryKey(project, agent, session));
-    if (pendingSummary) noteRequestSummary(project, agent, session, pendingSummary);
+    if (pendingSummary) noteRequestSummary(project, agent, session, pendingSummary, destination);
     const reply = [...turnSession.items].reverse().find(item => item.kind === "message" && item.turnId === result.turnId);
     const outcome = reply?.kind === "message" ? reply.text.slice(0, 1150) : "";
-    updateChatTitle(project, agent, session, turn, turn.model || null, `${result.status}: ${outcome}`);
+    updateChatTitle(project, agent, session, turn, turn.model || null, `${result.status}: ${outcome}`, destination);
     const current = get().project;
     const turnItems = sessionsFor(project)?.[key]?.items ?? null;
     useChatStats.getState().finishTurn(result, Date.now() - startedAt, turnItems);

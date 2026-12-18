@@ -5,6 +5,7 @@ import type { PortableTranscript } from "../../../../types/git";
 import { agentTranscripts, transcriptSettings } from "@/lib/git-client";
 import { continueTranscript, useAgents } from "@/lib/stores/agents";
 import { useEditor } from "@/lib/stores/editor";
+import { dismissToast, showToast, toastError } from "@/lib/stores/toasts";
 import { absoluteTime, relativeTime } from "@/lib/time";
 import { messageOf } from "@/lib/tree";
 import { cn } from "@/lib/cn";
@@ -31,16 +32,12 @@ async function fetchChat(project: string, item: PortableTranscript) {
 }
 
 export function useSyncedChat(id: string) {
-  const request = useRef(0);
   const [selection, setSelection] = useState<Selection>();
-  const [status, setStatus] = useState("");
   async function open(target: Selection) {
     const ticket = ++latestOpen;
-    request.current = ticket;
     const { project, item, enabled, activate, details } = target;
-    setStatus("");
     if (!enabled || details) return setSelection(target);
-    setStatus("Opening synced chat...");
+    const toast = showToast({ message: "Opening synced chat...", duration: null });
     try {
       if (activate && !await activate()) return;
       if (ticket !== latestOpen) return;
@@ -51,17 +48,16 @@ export function useSyncedChat(id: string) {
       if (!name) throw new Error("Open this project to continue.");
       useEditor.getState().openAgent(chat.agent, name);
     } catch (error) {
-      if (ticket === latestOpen) setStatus(messageOf(error));
-      return;
+      if (ticket === latestOpen) toastError(messageOf(error));
     } finally {
-      if (request.current === ticket) setStatus(current => current === "Opening synced chat..." ? "" : current);
+      dismissToast(toast);
     }
   }
   return {
     open,
     dialog: selection ? createPortal(
       <SavedChatDialog key={selection.item.id} id={id} {...selection} close={() => setSelection(undefined)} />, document.body,
-    ) : status && <p id={id + "-status"} role="status" className="px-3 text-xs text-sky-300">{status}</p>,
+    ) : null,
   };
 }
 

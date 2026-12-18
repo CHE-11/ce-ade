@@ -152,6 +152,17 @@ test("agent retry stays bound to the intended folder, project and sharing prefer
   assert.equal([...entries.values()].filter(Boolean).length, 0);
 });
 
+test("a title update queued during transcript export publishes immediately afterward", async () => {
+  const { api, calls, entries, online } = await sharing();
+  online();
+  const args = [Promise.resolve("sync"), "project", "agent", "record"];
+  await Promise.all([api.saveTranscript(...args, "model"), api.saveTranscript(...args)]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[1].slice(0, 5), ["project", ["agent"], "record", undefined, "sync"]);
+  assert.equal([...entries.values()].filter(Boolean).length, 0);
+});
+
 test("opening a synced chat restores all turns, keeps mentions and sends nothing", async () => {
   const { api, calls, store } = await sharing();
   const item = { agent: "agent", id: "origin", messages: [
