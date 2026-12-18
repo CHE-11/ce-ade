@@ -73,7 +73,7 @@ ce-ade copies older history and plugin files when safe and leaves originals in p
 
 **Settings → App → App Config → Automatically save chats in App Config** controls Agent Chat, the AI Chat sidebar and Chat Mode on this computer. When off, new messages stay local. Copies already in App Config remain there. When enabling autosave, choose **Keep history local (recommended)** to sync only brand-new conversations. Replies in older conversations stay local too.
 
-**Move all history** transfers local sidebar and Chat Mode conversations for this App Config and copies visible messages from enabled agents as you open each project. Folder sync can share these messages with other computers. Received agent chats appear in Projects and Agent history. **Continue on this machine** creates a new local draft for review. Live provider sessions and permissions stay on the original machine.
+**Move all history** transfers local sidebar and Chat Mode conversations for this App Config and copies visible messages from enabled agents as you open each project. Folder sync can share these messages with other computers. Received agent chats appear in Projects and Agent history. **Continue on this machine** creates a new local draft for review. Live provider sessions and permissions stay on the original machine. **Summarize into a new draft** asks the chat’s agent to generate an unsent handoff of up to 3,000 characters. Set the source limit in **Settings → App → App Config** (default 16,000 characters, maximum 48,000).
 
 ## Run it
 

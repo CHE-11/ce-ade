@@ -158,5 +158,8 @@ test("a portable agent continuation is an unsent local draft scoped to its proje
   assert.equal(api.continueTranscript("project", item), "new");
   assert.match(store.composerDraft.text, /origin/);
   assert.match(store.composerDraft.text, /assistant: history/);
+  assert.equal(api.continueTranscript("other", item, "summary"), null);
+  assert.equal(api.continueTranscript("project", item, "summary"), "new");
+  assert.equal(store.composerDraft.text, "summary");
   assert.equal(calls.length, 0);
 });

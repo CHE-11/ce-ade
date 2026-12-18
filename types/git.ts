@@ -1417,7 +1417,16 @@ export interface ChatMaintenance {
   review: string;
 }
 
-export interface TranscriptSettings { path: string; autoTranscripts: boolean }
+export interface SavedChatSummaryRequest {
+  project: string;
+  projectId: string;
+  agent: string;
+  transcriptId: string;
+  destination: string;
+  contextChars: number;
+}
+
+export interface TranscriptSettings { path: string; autoTranscripts: boolean; contextChars: number }
 export interface MigrationStatus { message: string; token?: string; both: boolean }
 export type ComponentSelection = {
   element: string;

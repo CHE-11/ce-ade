@@ -9,6 +9,7 @@ import { joinPath, sameProject } from "./paths";
 import { foldersPresent } from "./workbench-client";
 import { useAgents } from "./stores/agents";
 import { dirtyPaths, tabIdentity, useEditor, type Tab } from "./stores/editor";
+import { closeAgentFile } from "./standalone";
 import { ALL_PROJECTS_ID, identityReady, useProjects } from "./stores/projects";
 
 type FileTarget = { preview?: boolean; group?: string; line?: number; column?: number; endColumn?: number };
@@ -46,6 +47,7 @@ function resolveProjectTarget(id: string): { path: string; mode: "all" | "group"
 }
 
 function commitProjectSwitch(id: string, target: { path: string; mode: "all" | "group" | "project" }) {
+  closeAgentFile();
   beginInteraction("project");
   if (target.mode === "all") useProjects.getState().openAll();
   else useProjects.getState().open(id);
@@ -58,6 +60,7 @@ export function openSavedProjectSyncIfClean(id: string): boolean | null {
   if (!target) return false;
   if (target.mode === "project" && !identityReady(id, target.path)) return null;
   if (useProjects.getState().activeId === id) {
+    closeAgentFile();
     switchSequence += 1;
     if (useEditor.getState().project !== target.path || useAgents.getState().project !== target.path) {
       beginInteraction("project");
@@ -147,6 +150,7 @@ export async function openSavedProject(id: string) {
   const target = resolveProjectTarget(id);
   if (!target) return false;
   if (useProjects.getState().activeId === id) {
+    closeAgentFile();
     if (useEditor.getState().project !== target.path || useAgents.getState().project !== target.path) {
       beginInteraction("project");
       bindProjectState(target.path);

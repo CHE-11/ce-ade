@@ -12,11 +12,10 @@ type Props = {
   singleOpen: boolean;
   onClose: () => void;
   onView: (patch: Partial<ProjectsTreeView>) => void;
-  onToggleAllProjects: () => void;
   onSingleOpen: () => void;
 };
 
-export function ProjectsTreeSettings({ anchor, view, singleOpen, onClose, onView, onToggleAllProjects, onSingleOpen }: Props) {
+export function ProjectsTreeSettings({ anchor, view, singleOpen, onClose, onView, onSingleOpen }: Props) {
   const panelRef = useRef<HTMLDivElement>(null);
   const [point, setPoint] = useState(() => clampMenuToViewport(anchor.right - 288, anchor.y, 288, 420));
 
@@ -124,13 +123,6 @@ export function ProjectsTreeSettings({ anchor, view, singleOpen, onClose, onView
           hint="Rank chat and terminal activity using AI Gateway while expanded."
           checked={view.showFocus}
           onChange={() => onView({ showFocus: !view.showFocus })}
-        />
-        <Toggle
-          id="projects-tree-settings-show-all-projects"
-          label="Show All Projects"
-          hint="Show the All Projects entry in this tree."
-          checked={view.showAllProjects}
-          onChange={onToggleAllProjects}
         />
         <Toggle
           id="projects-tree-settings-hide-group-chats"

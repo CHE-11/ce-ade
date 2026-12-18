@@ -12,14 +12,14 @@ type Session = StandaloneDocument & {
   saving?: boolean;
   proposal?: { text: string; snapshot: string; conversation: string };
 };
-type Files = { active: string; recent: string[]; docs: Map<string, Session>; openNonce: number };
-export const useFiles = create<Files>(() => ({ active: "", recent: [], docs: new Map(), openNonce: 0 }));
+type Files = { agentPath: string; active: string; recent: string[]; docs: Map<string, Session>; openNonce: number };
+export const useFiles = create<Files>(() => ({ agentPath: "", active: "", recent: [], docs: new Map(), openNonce: 0 }));
 const key = "standalone-files";
 let sequence = 0;
 
-function select(active: string, recent = useFiles.getState().recent) {
+function select(active: string, recent = useFiles.getState().recent, agentPath = "") {
   writeState(key, { active, recent });
-  useFiles.setState(state => ({ active, recent, openNonce: active ? state.openNonce + 1 : state.openNonce }));
+  useFiles.setState(state => ({ active, recent, agentPath, openNonce: active ? state.openNonce + 1 : state.openNonce }));
 }
 export function leaveFile() {
   sequence++;
@@ -71,7 +71,11 @@ export async function refreshFile(path: string, discard = false) {
     if (useFiles.getState().docs.get(path) === doc) updateFile(path, { error: String(e) });
   }
 }
-export async function openFiles(paths: string[]) {
+export function closeAgentFile() {
+  useFiles.setState({ agentPath: "" });
+}
+
+export async function openFiles(paths: string[], mode: "agent" | "chat" = "chat") {
   const ticket = ++sequence;
   for (const input of paths) {
     try {
@@ -82,7 +86,9 @@ export async function openFiles(paths: string[]) {
       if (!docs.has(path)) {
         useFiles.setState({ docs: new Map(docs).set(path, { ...result, draft: result.file.text }) });
       } else void refreshFile(path);
-      select(path, [path, ...recent.filter(p => !sameProject(p, path))]);
+      const next = [path, ...recent.filter(p => !sameProject(p, path))];
+      if (mode === "agent") select("", next, path);
+      else select(path, next);
     } catch (e) {
       if (ticket === sequence) await message(String(e), { kind: "error", title: "Open File" });
     }
@@ -107,11 +113,11 @@ export async function forgetFile(path: string) {
 export async function closeLocalFile(path: string, forget = false) {
   const doc = useFiles.getState().docs.get(path);
   if (doc?.saving || (doc && dirtyFile(doc) && !await confirm("Discard edits to " + fileName(path) + "?"))) return false;
-  const { docs, active, recent } = useFiles.getState();
+  const { docs, active, recent, agentPath } = useFiles.getState();
   if (doc !== docs.get(path)) return false;
   const next = new Map(docs);
   next.delete(path);
-  if (forget || active === path) select(active === path ? "" : active, forget ? recent.filter(p => p !== path) : recent);
+  if (forget || active === path || agentPath === path) select(active === path ? "" : active, forget ? recent.filter(p => p !== path) : recent, agentPath === path ? "" : agentPath);
   useFiles.setState({ docs: next });
   return true;
 }

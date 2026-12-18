@@ -731,6 +731,7 @@ test("Chat Mode file and tool tabs activate and close independently of the saved
   nodes.get("chat-select-shell").onClick({ stopPropagation() {} });
   nodes.get("chat-close-browser-id").onClick({ stopPropagation() {} });
   assert.deepEqual(actions, [["select", "file-b"], ["close", "file-a"], ["select", "shell"], ["close", "browser-id"]]);
+});
 
 test("Chat Mode selects ranges, toggles tabs and stops bulk close on cancellation", async () => {
   const nodes = new Map();
@@ -782,7 +783,6 @@ test("Chat Mode selects ranges, toggles tabs and stops bulk close on cancellatio
   assert.equal(nodes.get("chat-tab-menu-close").label, "Close");
   await nodes.get("chat-tab-menu-right").onClick();
   assert.deepEqual(closed, [state.active, "a", "shell"]);
-});
 });
 
 test("Chat Files follow the current save mode and serialize edits during autosave", async () => {
@@ -1074,4 +1074,32 @@ test("new windows inherit the mode but never the primary tabs or drafts", () => 
   assert.equal(restoreTabs([], startupState(false, primary)).tabs[0].draft, "private");
   const history = { [UNFILED]: [{ id: "one", project: UNFILED, title: "Shared", updatedAt: 1 }] };
   assert.equal(chatRows(second, history)[0].title, "Shared");
+});
+
+test("Agent Mode opens the last standalone file and keeps drafts across recent file selections", async () => {
+  let saved;
+  const { useFiles, openFiles, closeAgentFile, updateFile, forgetFile } = await loadHelper("standalone", {
+    zustand: await import("zustand"),
+    "./paths": { sameProject: (a, b) => a === b },
+    "./workspace-state": { writeState: (_, state) => { saved = state; } },
+    "./git-client": { standaloneDocument: async path => ({ path, file: { text: path } }) },
+  });
+  const state = useFiles.getState;
+  await openFiles(["one.md", "two.md"], "agent");
+  assert.equal(state().agentPath, "two.md");
+  assert.equal(state().openNonce, 0);
+  assert.equal(saved.active, "");
+  assert.deepEqual([...saved.recent], ["two.md", "one.md"]);
+  updateFile("two.md", { draft: "edited" });
+  closeAgentFile();
+  await openFiles(["one.md"], "agent");
+  await openFiles(["two.md"], "agent");
+  await forgetFile("one.md");
+  assert.deepEqual([...state().recent], ["two.md"]);
+  assert.equal(state().agentPath, "two.md");
+  assert.equal(state().docs.get("two.md").draft, "edited");
+  await openFiles(["chat.md"]);
+  assert.equal(state().active, "chat.md");
+  assert.equal(state().agentPath, "");
+  assert.equal(state().openNonce, 1);
 });

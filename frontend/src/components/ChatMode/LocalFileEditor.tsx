@@ -101,7 +101,7 @@ export function FileDiff({ before, after, id = "single-diff" }: { before: string
   return <div id={id} className="min-h-0 flex-1" ref={host}/>;
 }
 
-export function LocalFileEditor({ path, close, run }: { path: string; close: () => void; run?: () => void }) {
+export function LocalFileEditor({ path, close, run, agentMode = false }: { path: string; agentMode?: boolean; close: () => void; run?: () => void }) {
   const doc = useFiles(s => s.docs.get(path));
   const { useAiChat } = useChatSession();
   const conversation = useAiChat(s => s.conversation?.id);
@@ -114,7 +114,7 @@ export function LocalFileEditor({ path, close, run }: { path: string; close: () 
   }, [path]);
   if (!doc) return null;
   const dirty = dirtyFile(doc);
-  const proposal = doc.proposal && doc.proposal.conversation === conversation && doc.proposal.snapshot === doc.draft && !doc.error ? doc.proposal : null;
+  const proposal = !agentMode && doc.proposal && doc.proposal.conversation === conversation && doc.proposal.snapshot === doc.draft && !doc.error ? doc.proposal : null;
   const reviewing = proposal && review === proposal.text;
   const apply = () => {
     const model = monaco.editor.getModel(fileUri(path));
@@ -126,7 +126,7 @@ export function LocalFileEditor({ path, close, run }: { path: string; close: () 
     setReview(null);
   };
   return (
-    <section id="local-chat-editor" className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <section id={agentMode ? "agent-file-editor" : "local-chat-editor"} className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div id="single-actions" className="flex items-center gap-2 border-b border-zinc-800 px-3 py-1">
         <FileIcon id="single-icon" path={path}/>
         <span id="single-name" className="flex-1 truncate">{dirty ? "● " : ""}{fileName(path)}</span>

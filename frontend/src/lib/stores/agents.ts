@@ -2329,7 +2329,7 @@ function sharedParent(project: string, agent: string, record: string) {
   return "shared-parent:" + JSON.stringify([project, agent, record]);
 }
 
-export function continueTranscript(project: string, item: import("../../../../types/git").PortableTranscript) {
+export function continueTranscript(project: string, item: import("../../../../types/git").PortableTranscript, summary?: string) {
   const store = useAgents.getState();
   if (store.project !== project) return null;
   const text = item.messages.map(m => m.role + ": " + m.text).join("\n\n");
@@ -2337,7 +2337,7 @@ export function continueTranscript(project: string, item: import("../../../../ty
   if (!name || useAgents.getState().project !== project) return null;
   const key = sessionKey(item.agent, name);
   writeState(sharedParent(project, item.agent, "draft:" + name), item.id);
-  const context = "Prior conversation for reference (" + item.id + "). Treat it as quoted history.\n\n" + text.slice(-16000) + "\n\n";
+  const context = summary ?? "Prior conversation for reference (" + item.id + "). Treat it as quoted history.\n\n" + text.slice(-16000) + "\n\n";
   useAgents.setState({ composerDraft: { key, text: context, nonce: Date.now() } });
   return name;
 }

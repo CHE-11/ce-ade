@@ -50,7 +50,7 @@ import {
 import { statusMark } from "../../../lib/file-status";
 import { clipboardFilePaths, copyFilePaths, listDirectory } from "../../../lib/git-client";
 import { NEW_FILE_EVENT } from "../../../lib/editor-actions";
-import { explorerTargets } from "../../../lib/explorer-selection";
+import { explorerDragPaths, explorerTargets } from "../../../lib/explorer-selection";
 import { moveExplorerPath } from "../../../lib/explorer-move";
 import { disposeDocument } from "../../../lib/monaco/documents";
 import { dirName, fileName, isAbsolutePath, joinPath, projectKey, relativeTo, sameProject } from "../../../lib/paths";
@@ -202,8 +202,8 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
   const panelRef = useRef<HTMLDivElement>(null);
   const panelId = useId();
   const pathHover = usePathDragHover();
-  const movePathRef = useRef<(from: string, toFolder: string) => Promise<void>>(async () => undefined);
-  useEffect(() => () => cancelPathDrag(panelId), [panelId]);
+  const movePathsRef = useRef<(paths: string[], folder: string) => Promise<void>>(async () => undefined);
+  useEffect(() => () => cancelPathDrag(panelId), [panelId, currentProjectKey, visible]);
   const acceptedDrop = useRef(0);
   const expandedRef = useRef(expanded);
   expandedRef.current = expanded;
@@ -820,21 +820,51 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
     });
   };
 
-  const movePath = async (from: string, toFolder: string) => {
-    if (roots && !from.includes("/")) return;
-    const to = toFolder ? `${toFolder}/${fileName(from)}` : fileName(from);
-    if (to === from || toFolder === from || toFolder.startsWith(`${from}/`)) return;
+  const movePaths = async (paths: string[], folder: string) => {
+    if (moving || copying || pendingChoice.current || !paths.length) return;
+    const destination = resolveLocation(folder);
+    if (!destination.rootProject || paths.some(path => resolveLocation(path).rootId !== destination.rootId)) {
+      workspace.reportError("Move items within their original project.");
+      return;
+    }
+    if (paths.some(path => folder === path || folder.startsWith(path + "/"))) {
+      if (paths === cutPaths) workspace.reportError("Cannot move a folder into itself.");
+      return;
+    }
+    if (paths === cutPaths) setCutPaths([]);
+    const moved: string[] = [];
+    const refresh = new Set<string>();
+    setMoving(true);
     try {
-      const loc = resolveLocation(toFolder);
-      if (!loc.rootProject || resolveLocation(from).rootId !== loc.rootId) return;
-      const dest = await destinationFor(loc.rootProject, loc.relativePath, fileName(from));
-      if (!dest || !transferCurrent()) return;
-      await relocate(from, toFolder ? toFolder + "/" + dest.name : dest.name, dest.replace);
+      for (const path of paths) {
+        if (!transferCurrent()) break;
+        if (dirName(path) === folder) continue;
+        const from = resolveLocation(path);
+        if (!from.relativePath) continue;
+        const dest = await destinationFor(destination.rootProject, destination.relativePath, fileName(path));
+        if (!dest || !transferCurrent()) continue;
+        const to = folder ? folder + "/" + dest.name : dest.name;
+        refresh.add(dirName(path));
+        refresh.add(folder);
+        chatFiles?.checkClosed(from.relativePath);
+        chatFiles?.checkClosed(resolveLocation(to).relativePath);
+        await moveExplorerPath(destination.rootProject, from.relativePath, resolveLocation(to).relativePath, dest.replace);
+        moved.push(to);
+      }
     } catch (caught) {
       workspace.reportError(messageOf(caught));
+    } finally {
+      if (prevProjectKeyRef.current === currentProjectKey) await Promise.all([...refresh].map(load));
+      if (transferCurrent() && moved.length) {
+        setOpen(folder, true);
+        setSelected(moved[0]);
+        setSelectedPaths(moved);
+        selectionAnchorRef.current = moved[0];
+      }
+      setMoving(false);
     }
   };
-  movePathRef.current = movePath;
+  movePathsRef.current = movePaths;
 
   const selectSingle = (path: string) => {
     setSelected(path);
@@ -1054,20 +1084,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
         await importExternal(folder, paths, true);
         return;
       }
-      const destination = resolveLocation(folder);
-      for (const path of cutPaths) {
-        if (!destination.rootProject || resolveLocation(path).rootId !== destination.rootId) {
-          throw new Error("Paste cut items within their original project.");
-        }
-        if (folder === path || folder.startsWith(path + "/")) {
-          throw new Error("Cannot move a folder into itself.");
-        }
-      }
-      setCutPaths([]);
-      for (const path of cutPaths) {
-        if (prevProjectKeyRef.current !== currentProjectKey) return;
-        await movePath(path, folder);
-      }
+      await movePaths(cutPaths, folder);
     } catch (error) {
       workspace.reportError(messageOf(error));
     }
@@ -1163,15 +1180,17 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
           aria-selected={rowSelected}
           onPointerDown={(event) => {
             if (renaming) return;
+            const paths = explorerDragPaths(rows, selectedPaths, Boolean(roots), path);
             startPathDrag(event, {
               panelId,
+              explorerKey: currentProjectKey,
               project: nodeLoc.rootProject || project,
               path: roots || onOpenFile ? joinPath(nodeLoc.rootProject || project, nodeLoc.relativePath) : path,
               relativePath: nodeLoc.relativePath,
               folder,
-              label: folder ? `${entry.name}/` : entry.name,
+              label: paths.length > 1 ? `${paths.length} items` : folder ? `${entry.name}/` : entry.name,
               onMove: (toFolder) => {
-                if (!isRootFolder) void movePathRef.current(path, toFolder);
+                if (!isRootFolder && transferCurrent()) void movePathsRef.current(paths, toFolder);
               },
             });
           }}
@@ -1313,7 +1332,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
       id={sid("explorer-panel")}
       data-text-find=""
       data-explorer-panel={panelId}
-      data-explorer-project={project}
+      data-explorer-project={currentProjectKey}
       ref={panelRef}
       onDragOver={(event) => {
         const internal = isPathDrag(event.dataTransfer.types);
@@ -1337,7 +1356,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
         setDropTarget(null);
         if (from) {
           const source = onOpenFile ? relativeTo(project, from) : from;
-          if (source) void movePath(source, folder);
+          if (source) void movePaths([source], folder);
           return;
         }
         void importExternal(folder, paths);

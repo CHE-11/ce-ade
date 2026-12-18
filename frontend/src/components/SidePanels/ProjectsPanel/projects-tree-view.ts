@@ -24,8 +24,6 @@ export type ProjectsTreeView = {
   pinnedFirst: boolean;
   recentFirst: boolean;
   runningFirst: boolean;
-  /** Show the All Projects folder when two or more projects are open. */
-  showAllProjects: boolean;
   hideGroupChats: boolean;
   editedProjectsOnly: boolean;
   needsAttentionOnly: boolean;
@@ -47,7 +45,6 @@ const DEFAULT_PROJECTS_TREE_VIEW: ProjectsTreeView = {
   pinnedFirst: false,
   recentFirst: false,
   runningFirst: false,
-  showAllProjects: true,
   hideGroupChats: false,
   editedProjectsOnly: false,
   needsAttentionOnly: false,
@@ -77,7 +74,6 @@ export function readProjectsTreeView(saved = projectsTreeSnapshot()): ProjectsTr
     pinnedFirst: saved.pinnedFirst === true,
     recentFirst: saved.recentFirst === true,
     runningFirst: saved.runningFirst === true,
-    showAllProjects: saved.showAllProjects !== false,
     hideGroupChats: saved.hideGroupChats === true,
     editedProjectsOnly: saved.editedProjectsOnly === true,
     needsAttentionOnly: saved.needsAttentionOnly === true,

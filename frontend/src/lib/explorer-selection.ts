@@ -1,3 +1,14 @@
+export function explorerDragPaths(
+  rows: Parameters<typeof explorerTargets>[0],
+  selection: string[],
+  multiRoot: boolean,
+  source: string,
+) {
+  if (multiRoot && !source.includes("/")) return [];
+  if (!selection.includes(source)) return [source];
+  return explorerTargets(rows, selection, multiRoot).map(item => item.path);
+}
+
 /** Resolve only visible, mutable entries. A folder already includes its descendants. */
 export function explorerTargets(
   rows: readonly { entry: { relativePath: string; kind: string } }[],

@@ -266,7 +266,7 @@ export function QuickOpen({ open, initial, nonce, picker, project, commands, onC
                   {item.pinned ? <Pin id={domId("quick-open-project-pin", item.id)} size={11} /> : null}
                 </span>
               ) : null,
-            run: () => item.id.startsWith("standalone:") ? void openFiles([item.path]) : onSelectProject(item.id),
+            run: () => item.id.startsWith("standalone:") ? void openFiles([item.path], "agent") : onSelectProject(item.id),
           };
         }
         const { command } = match;

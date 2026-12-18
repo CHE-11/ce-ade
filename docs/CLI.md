@@ -5,6 +5,8 @@ author: Bob <bob@dutifulbob.com>
 date: 2026-02-18
 ---
 
+For the desktop app, see [ce-ade command line](ce-ade-cli.md). Use `ce-ade --mode agent notes.md todo.txt` to open files in Recent Files above the projects.
+
 ## Overview
 
 `acpx` is a headless ACP client for scriptable agent workflows.

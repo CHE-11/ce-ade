@@ -1,6 +1,7 @@
 import { createPortal } from "react-dom";
 import { SavedTranscripts } from "../../Agent/SavedTranscripts";
 import { sessionSummary } from "../../../lib/agent/session-summary";
+import { loadSavedChats, SavedChatRow } from "../../Agent/SavedChatRow";
 import { useTaskApprovalChats } from "../../../lib/agent/use-task-approval-chats";
 import { AgentTaskApprovalIcon } from "../../Agent/AgentTaskApprovalIcon";
 import { useQuestionChats } from "../../../lib/agent/use-question-chats";
@@ -78,6 +79,7 @@ import { AgentBrandIcon, hasAgentBrand } from "../../Agent/AgentBrandIcon";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator, contextMenuPanelClass } from "../../ContextMenu";
 import { ActionConfirmDialog } from "../../Dialogs/ActionConfirmDialog";
 import { chooseFile } from "@/lib/standalone";
+import { closeAgentFile, openFiles } from "@/lib/standalone";
 import { RecentFiles } from "../../RecentFiles";
 import { FileIcon } from "../../Editor/FileIcon";
 import { ProjectsTreeSettings } from "./ProjectsTreeSettings";
@@ -94,7 +96,6 @@ import { useProjectsTreeView } from "./useProjectsTreeView";
 
 type DragKind = "project" | "group" | "chat" | "tab" | "all";
 
-const singleFileDropNotice = "Single files cannot be opened in the Project File Tree.";
 
 type Props = {
   visible?: boolean;
@@ -150,6 +151,7 @@ function sameProcessUpdates(current: Record<string, AgentProcessStatus>, updates
 type AgentChats = { name: string; sessions: AgentSession[]; error: string | null };
 
 type ChatCache = {
+  saved?: Awaited<ReturnType<typeof loadSavedChats>>;
   agents: AgentChats[];
   loading: boolean;
   error: string | null;
@@ -324,7 +326,6 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
   const projects = useProjects((state) => state.projects);
   const groups = useProjects((state) => state.groups);
   const activeId = useProjects((state) => state.activeId);
-  const allProjectsPath = useProjects((state) => state.allProjectsPath);
   const groupPaths = useProjects((state) => state.groupPaths);
   const filesProjectId = useLayout((state) => state.projectsExplorerProjectId);
   const runtime = useAgents((state) => state.runtime);
@@ -354,7 +355,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [chats, setChats] = useState<Record<string, ChatCache>>({});
   const [menu, setMenu] = useState<TreeMenu | null>(null);
-  const [dragOver, setDragOver] = useState<"allowed" | "blocked" | null>(null);
+  const [dragOver, setDragOver] = useState(false);
   const [renaming, setRenaming] = useState<{ key: string; value: string } | null>(null);
   const [renamingGroup, setRenamingGroup] = useState<{ id: string; value: string } | null>(null);
   const [moveMenu, setMoveMenu] = useState(false);
@@ -459,16 +460,12 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
       stopPolling();
     };
   }, [treeVisible, projectPathStamp]);
-  const projectRows = useMemo(() => {
-    if (view.showAllProjects === false || ordered.length < 2 || !allProjectsPath) return ordered;
-    return [{ id: ALL_PROJECTS_ID, name: "ALL PROJECTS", path: allProjectsPath, paths: [], localPath: true, pinned: false, lastOpenedAt: 0 }, ...ordered];
-  }, [ordered, allProjectsPath, view.showAllProjects]);
   const chatProjects = useMemo(() => [
-    ...projectRows,
+    ...ordered,
     ...groups.flatMap((group) => groupPaths[group.id]
       ? [{ id: group.id, name: "Group Chats", path: groupPaths[group.id], paths: [], localPath: true, pinned: false, lastOpenedAt: 0 }]
       : []),
-  ], [projectRows, groups, groupPaths]);
+  ], [ordered, groups, groupPaths]);
   const groupChatProject = (group: ProjectGroup) => chatProjects.find((project) => project.id === group.id) ?? null;
   const isGroupProject = (project: Project) => groups.some((group) => group.id === project.id);
   const agentNames = useMemo(() => {
@@ -590,7 +587,6 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
     setMoveMenu(false);
   }, [menu]);
 
-  const showAllProjects = view.showAllProjects !== false;
   const plans = useMemo(() => {
     const listed = new Set<string>();
     if (!waitingPlans.length) return listed;
@@ -650,23 +646,6 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
     setSearchOpen(true);
   };
 
-  const toggleAllProjects = () => {
-    const next = !showAllProjects;
-    if (next || activeId !== ALL_PROJECTS_ID) {
-      patchView({ showAllProjects: next });
-      return;
-    }
-    const fallback = ordered[0];
-    if (!fallback) {
-      patchView({ showAllProjects: false });
-      return;
-    }
-    void (async () => {
-      if (!(await openSavedProject(fallback.id))) return;
-      patchView({ showAllProjects: false });
-    })();
-  };
-
   const toggleSingleOpen = () => {
     void useSettings
       .getState()
@@ -693,7 +672,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
     }
     setChats((current) => ({
       ...current,
-      [key]: { agents: current[key]?.agents ?? [], loading: (current[key]?.agents.length ?? 0) === 0, error: null },
+      [key]: { saved: current[key]?.saved, agents: current[key]?.agents ?? [], loading: (current[key]?.agents.length ?? 0) === 0, error: null },
     }));
     void (async () => {
       if (agentNames.length === 0) {
@@ -737,7 +716,16 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
         };
       });
       if (agents.some(agent => agent.sessions.length)) useAgents.getState().preloadPlans(project.path);
-      setChats((current) => ({ ...current, [key]: { agents, loading: false, error: null } }));
+      setChats((current) => ({ ...current, [key]: { agents, saved: current[key]?.saved, loading: false, error: null } }));
+      if (project.id === ALL_PROJECTS_ID || groups.some(group => group.id === project.id)) return;
+      try {
+        const saved = await loadSavedChats(project.path, agents);
+        if (loads.current[key] !== ticket) return;
+        setChats(current => ({ ...current, [key]: { ...current[key], saved } }));
+      } catch (reason) {
+        if (loads.current[key] !== ticket) return;
+        setChats(current => ({ ...current, [key]: { ...current[key], error: messageOf(reason) } }));
+      }
     })();
   }, [agentNames, onDisk, runtime?.message, groups, hasWork]);
 
@@ -861,7 +849,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
   }, [activityVisible, expanded, chatProjects, activeId, groups, loadProject]);
 
   const hasChats = Object.values(chats).some(chat => chat.agents.some(agent => agent.sessions.length > 0));
-  const orderedRef = useRef(projectRows);
+  const orderedRef = useRef(ordered);
   orderedRef.current = chatProjects;
 
   useEffect(() => {
@@ -1118,7 +1106,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
 
   const expandAll = () => {
     const next: Record<string, boolean> = {};
-    for (const project of projectRows) next[projectKey(project.path)] = true;
+    for (const project of ordered) next[projectKey(project.path)] = true;
     setExpanded(next);
     writeState(TREE_KEY, next);
     setCollapsedAgents({});
@@ -1391,7 +1379,8 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
       const isFolder = await foldersPresent(paths);
       const folders = paths.filter((_, index) => isFolder[index]);
       if (folders.length > 0) await addProjectFolders(folders, groupId);
-      else if (paths.length === 1) usePrompts.getState().setNotice(singleFileDropNotice);
+      const files = paths.filter((_, index) => !isFolder[index]);
+      if (files.length) await openFiles(files, "agent");
     } catch (caught) {
       usePrompts.getState().setNotice(messageOf(caught));
     }
@@ -1401,36 +1390,21 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
     if (focusOnly) return;
     let unlisten: (() => void) | null = null;
     let cancel = false;
-    let drag: { inside: boolean; blocked: boolean } | null = null;
     void getCurrentWebview()
       .onDragDropEvent((event) => {
         if (cancel) return;
         const payload = event.payload;
         if (payload.type === "leave") {
-          drag = null;
-          setDragOver(null);
+          setDragOver(false);
           return;
         }
         const inside = pointInTree(rootRef.current, payload.position);
         if (payload.type === "drop") {
-          drag = null;
-          setDragOver(null);
+          setDragOver(false);
           if (inside) void addDropped(payload.paths, groupAtPoint(payload.position));
           return;
         }
-        if (payload.type === "enter") {
-          const current = { inside, blocked: false };
-          drag = current;
-          if (payload.paths.length === 1) {
-            void foldersPresent(payload.paths).then(([isFolder]) => {
-              if (cancel || drag !== current || isFolder !== false) return;
-              current.blocked = true;
-              if (current.inside) setDragOver("blocked");
-            }).catch(() => undefined);
-          }
-        }
-        if (drag) drag.inside = inside;
-        setDragOver(inside ? (drag?.blocked ? "blocked" : "allowed") : null);
+        setDragOver(inside);
       })
       .then((stop) => {
         if (cancel) stop();
@@ -1445,20 +1419,14 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
 
   const onDomDrop = (event: ReactDragEvent) => {
     event.preventDefault();
-    setDragOver(null);
+    setDragOver(false);
     const paths = [...event.dataTransfer.files]
       .map((file) => (file as File & { path?: string }).path)
       .filter((path): path is string => Boolean(path));
     if (paths.length > 0) void addDropped(paths, groupFromTarget(event.target));
-    else if (event.dataTransfer.items.length === 1 && event.dataTransfer.items[0]?.webkitGetAsEntry()?.isFile) {
-      notice(singleFileDropNotice);
-    }
   };
 
   const taken = new Set(groups.flatMap((group) => group.projectIds));
-  const all = projectRows.find((project) => project.id === ALL_PROJECTS_ID) ?? null;
-  const showAll = Boolean(!focusedGroupId && all && !view.editedProjectsOnly &&
-    (!attentionIds || attentionIds.has(all.id)) && projectMatchesQuery(all, projectNeedle));
   const ungrouped = focusedGroupId ? [] : visibleProjects.filter((project) => !taken.has(project.id) && projectMatchesQuery(project, projectNeedle));
   const visibleGroups = groups.flatMap((group) => {
     if (focusedGroupId && group.id !== focusedGroupId) return [];
@@ -2190,14 +2158,12 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
       onDragOver={(event) => {
         if (![...event.dataTransfer.types].includes("Files")) return;
         event.preventDefault();
-        const { items } = event.dataTransfer;
-        const isFile = items.length === 1 && items[0]?.webkitGetAsEntry()?.isFile;
-        setDragOver(isFile ? "blocked" : "allowed");
+        setDragOver(true);
       }}
       onDragLeave={(event) => {
         const next = event.relatedTarget;
         if (next instanceof Node && event.currentTarget.contains(next)) return;
-        setDragOver(null);
+        setDragOver(false);
       }}
       onDrop={onDomDrop}
       onClickCapture={(event) => {
@@ -2214,16 +2180,9 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
       }}
       className={cn(
         "relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden select-none",
-        dragOver === "allowed" && "bg-sky-500/10 ring-1 ring-sky-500 ring-inset",
-        dragOver === "blocked" && "cursor-not-allowed bg-red-500/10 ring-1 ring-red-500 ring-inset [&_*]:cursor-not-allowed",
+        dragOver && "bg-sky-500/10 ring-1 ring-sky-500 ring-inset",
       )}
     >
-      {dragOver === "blocked" && (
-        <div id="projects-drop-blocked" role="status" className="pointer-events-none absolute inset-x-2 bottom-2 z-10 flex items-center gap-2 rounded-md border border-red-500 bg-zinc-950 p-2 text-xs text-red-300">
-          <CircleSlash id="projects-drop-blocked-icon" aria-hidden="true" className="size-4 shrink-0" />
-          {singleFileDropNotice}
-        </div>
-      )}
       <div id="projects-header" className="flex h-8 shrink-0 justify-center items-center gap-1 px-1">
         <HeaderButton
           id="projects-search-toggle"
@@ -2303,7 +2262,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
           <Ellipsis id="projects-tree-settings-icon" size={14} />
         </button>
       </div>
-      {!focusedGroupId && <RecentFiles/>}
+      <RecentFiles />
       {focusedGroupId ? (
         <button
           id="projects-unfocus-group"
@@ -2397,7 +2356,9 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
             const showTabs = !view.agentsOnly && tabs.length > 0;
             const showTerminals = !view.hideTerminals && (editorTerminals.length > 0 || terminals.length > 0);
             const sharedChats = current && !absent && project.localPath && liveProject === project.path;
-            const hasChildren = sharedChats || showTabs || showTerminals || flatChats.length > 0
+            const saved = sharedChats ? [] : cache?.saved?.filter(item => !item.archived && (view.chatAge === "all" ||
+              !item.updatedAt || Date.parse(item.updatedAt) >= Date.now() - Number(view.chatAge) * 86_400_000)) ?? [];
+            const hasChildren = sharedChats || saved.length > 0 || showTabs || showTerminals || flatChats.length > 0
               || Boolean(cache?.error && !absent)
               || shown.some(agent => agent.error && (view.agents === "provider" || !absent));
             const terminalSummary = projectTerminals && summarizeTerminals(projectTerminals.statuses);
@@ -2606,6 +2567,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
                     const button = target instanceof Element ? target.closest("button") : null;
                     if (button?.id.startsWith("project-files") || button?.id.startsWith("project-focus") || button?.id.startsWith("project-chevron")) return;
                     if (offerRemoveMissing(project)) return;
+                    closeAgentFile();
                     if (!current) {
                       if (!open) setOpen(key, true);
                       void openSavedProject(project.id);
@@ -2652,6 +2614,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
                       event.stopPropagation();
                       if (suppressProjectClick.current) return;
                       if (offerRemoveMissing(project)) return;
+                      closeAgentFile();
                       if (current) {
                         if (hasChildren) setOpen(key, !open);
                         return;
@@ -2925,6 +2888,12 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
                         )}
                       </>
                     )}
+                    {saved.map(item => (
+                      <SavedChatRow key={item.id} id={domId("project-saved", project.id + item.id)}
+                        project={project.path} item={item} style={projectsRowStyle(depth + 1)}
+                        enabled={!absent && agentNames.includes(item.agent)}
+                        activate={() => openSavedProject(project.id)} onError={notice} />
+                    ))}
                   </div>
                 ) : null}
               </div>
@@ -2963,7 +2932,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
               }
               return <>{renderProject(focused, 0)}</>;
             }
-            if ((projectNeedle || attentionIds) && !showAll && ungrouped.length === 0 && visibleGroups.length === 0) {
+            if ((projectNeedle || attentionIds) && ungrouped.length === 0 && visibleGroups.length === 0) {
               return (
                 <p id="projects-search-empty" className="px-3 py-2 text-xs text-zinc-600">
                   {projectNeedle ? "No matching projects." : "No projects need attention."}
@@ -2972,7 +2941,6 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
             }
             return (
               <>
-                {showAll && all ? renderProject(all, 0) : null}
                 {visibleGroups.map(({ group, members, groupChats }) => {
                   const groupKey = `group:${group.id}`;
                   const open = projectNeedle ? true : expanded[groupKey] !== false;
@@ -3154,7 +3122,6 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
           singleOpen={singleOpen}
           onClose={() => setSettingsMenu(null)}
           onView={patchView}
-          onToggleAllProjects={toggleAllProjects}
           onSingleOpen={toggleSingleOpen}
         />
       ) : null}

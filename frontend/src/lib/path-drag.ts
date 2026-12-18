@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { dirName, sameProject } from "./paths";
+import { dirName } from "./paths";
 
 export type PathHover = {
   sourcePanelId: string;
@@ -20,6 +20,8 @@ export type PathPoint = {
 type PathDrag = PathHover & PathPoint & { composerId: string | null; composerKind: "agent" | "aichat" | null };
 
 type Gesture = {
+  explorerOnly?: boolean;
+  explorerKey: string;
   pointerId: number;
   sourcePanelId: string;
   project: string;
@@ -44,6 +46,8 @@ type PointerDown = {
 };
 
 type Start = {
+  explorerOnly?: boolean;
+  explorerKey: string;
   panelId: string;
   project: string;
   /** Path stored on the agent chip. Absolute when the explorer opens files that way. */
@@ -148,11 +152,11 @@ function placeAt(x: number, y: number): Pick<PathDrag, "composerId" | "composerK
   if (!(el instanceof Element) || !gesture) return empty;
   const chat = el.closest<HTMLElement>("[data-ai-chat-composer]")
     ?? el.closest("[data-chat-column]")?.querySelector<HTMLElement>("[data-ai-chat-composer]");
-  if (chat?.id) return { composerId: chat.id, composerKind: "aichat", hoverPanelId: null, explorerFolder: null };
+  if (!gesture.explorerOnly && chat?.id) return { composerId: chat.id, composerKind: "aichat", hoverPanelId: null, explorerFolder: null };
   const composer = el.closest<HTMLElement>("[data-agent-composer]");
-  if (composer?.id) return { composerId: composer.id, composerKind: "agent", hoverPanelId: null, explorerFolder: null };
+  if (!gesture.explorerOnly && composer?.id) return { composerId: composer.id, composerKind: "agent", hoverPanelId: null, explorerFolder: null };
   const panel = el.closest<HTMLElement>("[data-explorer-panel]");
-  if (!panel || !sameProject(panel.dataset.explorerProject ?? "", gesture.project)) return empty;
+  if (!panel || panel.dataset.explorerProject !== gesture.explorerKey) return empty;
   const hoverPanelId = panel.dataset.explorerPanel;
   if (!hoverPanelId) return empty;
   return { composerId: null, composerKind: null, hoverPanelId, explorerFolder: folderInPanel(panel, el) };
@@ -252,8 +256,10 @@ export function cancelPathDrag(panelId: string) {
 export function startPathDrag(event: PointerDown, spec: Start) {
   if (event.button !== 0 || gesture) return;
   if (!(event.currentTarget instanceof HTMLElement)) return;
-  if (event.target instanceof Element && event.target.closest("input, textarea, button")) return;
+  if (event.target instanceof Element && event.target.closest("input, textarea, button") && !spec.explorerOnly) return;
   gesture = {
+    explorerOnly: spec.explorerOnly,
+    explorerKey: spec.explorerKey,
     pointerId: event.pointerId,
     sourcePanelId: spec.panelId,
     project: spec.project,

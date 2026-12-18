@@ -29,6 +29,7 @@ pub async fn transcript_settings(
     auto: Option<bool>,
     move_history: Option<bool>,
     destination: Option<String>,
+    context_chars: Option<u64>,
 ) -> Result<serde_json::Value, String> {
     crate::blocking(move || {
         let store = app.store("settings.json").map_err(|e| e.to_string())?;
@@ -60,7 +61,16 @@ pub async fn transcript_settings(
             let _ = app.emit("ai-chat-changed", ());
             let _ = app.emit("chat-mode-changed", ());
         }
-        Ok(serde_json::json!({"path":config(&app)?,"autoTranscripts":store.get("autoTranscripts")==Some(serde_json::json!(true))}))
+        if let Some(value) = context_chars {
+            if !(1..=9_007_199_254_740_991).contains(&value) {
+                return Err("Enter a positive whole number of characters.".into());
+            }
+            store.set("transcriptContextChars", value);
+            store.save().map_err(|e| e.to_string())?;
+        }
+        let limit = store.get("transcriptContextChars").and_then(|v| v.as_u64())
+            .filter(|n| (1..=9_007_199_254_740_991).contains(n)).unwrap_or(16_000);
+        Ok(serde_json::json!({"path":config(&app)?,"contextChars":limit,"autoTranscripts":store.get("autoTranscripts")==Some(serde_json::json!(true))}))
     }).await
 }
 

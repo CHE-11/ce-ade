@@ -60,7 +60,32 @@ export function TopBar({ onNewWindow, chatMode, onToggleMode, active, commands, 
     <header id="top-bar" className="relative flex h-10 shrink-0 items-center border-b border-zinc-800 bg-chrome select-none">
       <div id="top-bar-leading" data-tauri-drag-region className="flex h-full min-w-0 items-center gap-1 pl-2">
         <AppLogo id="top-bar-logo" className="pointer-events-none size-5 shrink-0" />
+        <div id="top-bar-mode" role="group" aria-label="Workspace mode"
+          className="mr-2 ml-4 flex shrink-0 gap-0.5 rounded-md border border-zinc-700 bg-zinc-900 p-0.5">
+          {[
+            { id: "agent", label: "Agent mode", Icon: Bot, selected: !chatMode },
+            { id: "chat", label: "Chat mode", Icon: MessageSquare, selected: chatMode },
+          ].map(({ id, label, Icon, selected }) => (
+            <button
+              id={`top-bar-mode-${id}`}
+              key={id}
+              type="button"
+              title={label}
+              aria-label={label}
+              aria-pressed={selected}
+              onClick={selected ? undefined : onToggleMode}
+              className={cn(
+                "flex h-6 w-8 items-center justify-center rounded focus-visible:outline-2 focus-visible:outline-sky-500",
+                selected ? "bg-sky-500/20 text-sky-300" : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100",
+              )}
+            >
+              <Icon id={`top-bar-mode-${id}-icon`} size={16} aria-hidden="true" />
+            </button>
+          ))}
+        </div>
+
         {!chatMode && <AppMenuBar commands={commands} />}
+
         {import.meta.env.DEV ? (
           <div id="tab-strip-dev-mode" className="flex shrink-0 items-center px-1">
             <span
@@ -160,29 +185,6 @@ export function TopBar({ onNewWindow, chatMode, onToggleMode, active, commands, 
         className={cn(toggleClass, "shrink-0 focus-visible:outline-2 focus-visible:outline-sky-500")}>
         <AppWindow id="top-bar-new-window-icon" size={16} />
       </button>
-      <div id="top-bar-mode" role="group" aria-label="Workspace mode"
-        className="mx-2 flex shrink-0 gap-0.5 rounded-md border border-zinc-700 bg-zinc-900 p-0.5">
-        {[
-          { id: "agent", label: "Agent mode", Icon: Bot, selected: !chatMode },
-          { id: "chat", label: "Chat mode", Icon: MessageSquare, selected: chatMode },
-        ].map(({ id, label, Icon, selected }) => (
-          <button
-            id={`top-bar-mode-${id}`}
-            key={id}
-            type="button"
-            title={label}
-            aria-label={label}
-            aria-pressed={selected}
-            onClick={selected ? undefined : onToggleMode}
-            className={cn(
-              "flex h-6 w-8 items-center justify-center rounded focus-visible:outline-2 focus-visible:outline-sky-500",
-              selected ? "bg-sky-500/20 text-sky-300" : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100",
-            )}
-          >
-            <Icon id={`top-bar-mode-${id}-icon`} size={16} aria-hidden="true" />
-          </button>
-        ))}
-      </div>
       <div id="top-bar-window-controls" className="flex shrink-0">
         <button id="top-bar-minimize" type="button" aria-label="Minimize" onClick={() => void appWindow.minimize()} className={captionClass}>
           <Minus id="top-bar-minimize-icon" size={14} strokeWidth={1.75} />

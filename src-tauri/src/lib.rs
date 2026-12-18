@@ -2487,6 +2487,7 @@ pub fn run() {
             ai_chat_rename,
             ai_chat_mark_read,
             agent_transcripts::agent_transcripts,
+            agent_transcripts::summarize_saved_chat,
 
             app_storage::transcript_settings,
             ai_chat_watch,

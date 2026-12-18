@@ -1,3 +1,4 @@
+import { SavedChatRow } from "./SavedChatRow";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AgentSession } from "../../../../types/agents";
 import { listenAiChatChanged } from "../../lib/chat-client";
@@ -105,6 +106,7 @@ export function SavedTranscripts({ project, agents, query, local, tree = false }
             if (name) useEditor.getState().openAgent(item.agent, name);
           }}>Continue on this machine</button>
         <p id={id + "-review"} className="text-zinc-400">Review the last 16,000 characters in a new draft before sending.</p>
+        <SavedChatRow id={id + "-summary"} project={project} item={item} enabled={agents.includes(item.agent)} onError={setError} />
       </details>;
     })}
   </section>;

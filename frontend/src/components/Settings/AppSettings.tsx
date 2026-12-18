@@ -232,6 +232,7 @@ export const AppSettings = memo(function AppSettings({
             </div>
           </div>
           <TranscriptPreference key={`autosave-${savedFolder}`} folder={savedFolder} disabled={busy || pendingFolder} />
+          <TranscriptContext />
           <SettingsBackup
             key={activeFolder}
             folder={savedFolder}
@@ -278,24 +279,6 @@ export const AppSettings = memo(function AppSettings({
               <span id="app-settings-single-project-text">
                 <span className="block text-sm text-zinc-100">Keep one project open at a time</span>
                 <span className="block text-xs text-zinc-500">Opening a project in the Projects tree collapses the others.</span>
-              </span>
-            </label>
-
-            <label
-              id="app-settings-all-projects-label"
-              htmlFor="app-settings-all-projects"
-              className="flex cursor-pointer items-start gap-2.5 text-sm text-zinc-200"
-            >
-              <SettingsSwitch
-                id="app-settings-all-projects"
-                checked={treeView.showAllProjects}
-                disabled={busy}
-                onChange={(event) => updateTreeView({ showAllProjects: event.target.checked })}
-                className="mt-0.5"
-              />
-              <span>
-                <span className="block text-sm text-zinc-100">Show "All Projects" folder</span>
-                <span className="block text-xs text-zinc-500">Include a combined folder at the top when two or more projects are open.</span>
               </span>
             </label>
 
@@ -603,5 +586,47 @@ function MigrationNotice() {
       {notice.both && <Button id="app-config-both" type="button" onClick={() => load("both")}>Keep both</Button>}
     </div>}
     <Button id="app-config-retry" type="button" onClick={() => load()}>Retry migration</Button>
+  </div>;
+}
+
+function TranscriptContext() {
+  const [value, setValue] = useState("");
+  const [saved, setSaved] = useState<number>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const limit = Number(value);
+  const valid = Number.isSafeInteger(limit) && limit > 0;
+  async function update(next?: number) {
+    setBusy(true);
+    setError("");
+    try {
+      const { contextChars } = await transcriptSettings(undefined, undefined, undefined, next);
+      if (!contextChars) throw new Error("Restart with the updated app to change saved context.");
+      setSaved(contextChars);
+      setValue(String(contextChars));
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+  useEffect(() => { void update(); }, []);
+  return <div id="transcript-context" className="space-y-2 text-sm text-zinc-200">
+    <label id="transcript-context-label" htmlFor="transcript-context-limit">Saved context per file (characters)</label>
+    <div id="transcript-context-controls" className="flex flex-wrap items-center gap-3">
+      <input id="transcript-context-limit" type="number" min={1} step={1} value={value}
+        disabled={busy} aria-describedby="transcript-context-help" aria-invalid={!valid && !busy}
+        onChange={event => setValue(event.target.value)}
+        onKeyDown={event => { if (event.key === "Enter" && valid && saved !== limit) { event.preventDefault(); void update(limit); } }}
+        className="w-36 rounded border border-zinc-700 bg-zinc-950 px-2 py-1 tabular-nums focus:border-sky-400" />
+      <button id="transcript-context-save" type="button" disabled={busy || !valid || saved === limit}
+        className="rounded bg-sky-700 px-3 py-1 text-white hover:bg-sky-600 disabled:opacity-50"
+        onClick={() => void update(limit)}>{busy ? "Working…" : saved === limit ? "Saved" : "Save"}</button>
+      <button id="transcript-context-reset" type="button" disabled={busy} className="text-xs text-sky-300 hover:underline"
+        onClick={() => setValue("16000")}>Use default (16,000)</button>
+    </div>
+    <p id="transcript-context-help" className="text-xs text-zinc-400">When you choose Summarize, the chat’s agent summarizes up to 48,000 characters within this limit. Only the summary (up to 3,000 characters) goes into your draft. The full conversation stays saved.</p>
+    {error && <p id="transcript-context-error" role="alert" className="text-red-300">{error}</p>}
+    {!busy && !valid && <p id="transcript-context-invalid" className="text-xs text-amber-300">Enter a positive whole number.</p>}
   </div>;
 }

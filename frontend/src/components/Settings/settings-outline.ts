@@ -96,7 +96,7 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
     preambleIds: ["app-settings-intro"],
     sections: [
       { id: "app-settings-application", label: "Application", keywords: "executable version updates check path install" },
-      { id: "app-settings-location", label: "App Config", keywords: "settings themes skills plugins conversations ai chat history folder ce-ade.json directory path share home drive open reveal agent transcripts autosave sync" },
+      { id: "app-settings-location", label: "App Config", keywords: "settings themes skills plugins conversations ai chat history folder ce-ade.json directory path share home drive open reveal agent transcripts autosave sync summary saved context" },
       { id: "app-settings-time-zone", label: "Time Zone", keywords: "timezone chat sidebar dates times settings backups UTC" },
       {
         id: "app-settings-projects",
@@ -104,7 +104,6 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
         keywords: "single project open collapse tree pinned running all projects chat details",
         controls: [
           { id: "app-settings-single-project-label", label: "Keep one project open at a time", keywords: "single project collapse" },
-          { id: "app-settings-all-projects-label", label: "Show All Projects folder", keywords: "all projects tree" },
           { id: "app-settings-pinned-first-label", label: "Pin favorite projects first", keywords: "pinned sort" },
           { id: "app-settings-running-first-label", label: "Show running chats first", keywords: "running active sort" },
           { id: "app-settings-chat-details-label", label: "Wrap long chat titles", keywords: "chat details multiline" },

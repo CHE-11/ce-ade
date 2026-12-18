@@ -680,8 +680,16 @@ export function chatMaintenance(days: number, review?: string, legacy?: string, 
   return invoke<import("../../../types/git").ChatMaintenance>("chat_maintenance", { days, review, legacy, projectId });
 }
 
-export function transcriptSettings(auto?: boolean, moveHistory?: boolean, destination?: string) {
-  return invoke<import("../../../types/git").TranscriptSettings>("transcript_settings", { auto, moveHistory, destination });
+export function savedChats(project: string, localRecords: [string, string][], exportAgents: string[] = []) {
+  return invoke<import("../../../types/git").PortableTranscript[]>("agent_transcripts", { project, exportAgents, localRecords });
+}
+
+export function summarizeSavedChat(input: import("../../../types/git").SavedChatSummaryRequest) {
+  return invoke<string>("summarize_saved_chat", { ...input });
+}
+
+export function transcriptSettings(auto?: boolean, moveHistory?: boolean, destination?: string, contextChars?: number) {
+  return invoke<import("../../../types/git").TranscriptSettings>("transcript_settings", { auto, moveHistory, destination, contextChars });
 }
 
 export function migrationStatus(choice?: string, token?: string) {

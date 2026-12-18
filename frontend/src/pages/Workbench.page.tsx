@@ -1,4 +1,5 @@
 import { initialMode } from "../lib/window-state";
+import { LocalFileEditor } from "../components/ChatMode/LocalFileEditor";
 import { ChatMode } from "../components/ChatMode/ChatMode";
 import { CommandViewer } from "../components/Agent/CommandViewer";
 import { taskConfigChanged } from "../lib/runtime/task-config";
@@ -30,7 +31,7 @@ import { AGENT_CONTEXT_EVENT, AGENT_FOCUS_EVENT, type AgentContextRequest } from
 import { openNewAgentChat } from "../lib/reuse-editor-tab";
 import { startBrowserAgent } from "../lib/browser-agent";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { chooseFile, confirmFileExit, dirtyFile, leaveFile, openFiles, restoreFiles, useFiles } from "../lib/standalone";
+import { chooseFile, closeAgentFile, saveFile, confirmFileExit, dirtyFile, leaveFile, openFiles, restoreFiles, useFiles } from "../lib/standalone";
 import { useKeybindings, type Command } from "../lib/commands";
 import { applyShortcut } from "../lib/shortcuts";
 import { useDevFeedback } from "../lib/dev-feedback";
@@ -249,6 +250,10 @@ export function WorkbenchPage() {
     await useProjects.getState().add(path);
   }, []);
   const workspace = useWorkspace({ roots, onAddProject: addProject });
+  const agentPath = useFiles(s => s.agentPath);
+  useEffect(() => {
+    if (agentPath) useLayout.getState().showTool("projects");
+  }, [agentPath]);
   const standalone = useFiles(s => s.active);
   const fileOpenNonce = useFiles(s => s.openNonce);
   useEffect(() => {
@@ -350,6 +355,12 @@ export function WorkbenchPage() {
             modeRef.current = "agent";
             setMode("agent");
             await openCommandFolders(folders);
+          }
+          if (files.length && mode === "agent") {
+            modeRef.current = "agent";
+            setMode("agent");
+            await openFiles(files, "agent");
+            continue;
           }
           const targets = (mode === "chat" ? folders : []).map(root => ({ folders: [root], files: [] as string[] }));
           if (files.length) targets.push({ folders: [], files });
@@ -777,10 +788,10 @@ export function WorkbenchPage() {
       if (!projectPath || !activeFileAbsolute || !deleteLocation || useEditor.getState().project !== projectPath) return;
       setPendingDelete({ workspace: projectPath, root: deleteLocation.repo, path: deleteLocation.path, absolute: activeFileAbsolute });
     } },
-    { id: "save", label: "Save", group: "File", keybinding: "Mod+S", global: true, disabled: !hasTabs, run: () => void saveActive() },
+    { id: "save", label: "Save", group: "File", keybinding: "Mod+S", global: true, disabled: !agentPath && !hasTabs, run: () => agentPath ? void saveFile(agentPath) : void saveActive() },
     { id: "save-all", label: "Save all", group: "File", keybinding: "Mod+K S", global: true, disabled: !hasTabs, run: () => void saveAll() },
     { id: "revert", label: "Revert file", group: "File", keywords: "discard reload undo changes", disabled: !hasTabs, run: () => void revertActive() },
-    { id: "close-tab", label: "Close tab", group: "File", keybinding: "Mod+W", global: true, disabled: !hasTabs, run: closeActiveTab },
+    { id: "close-tab", label: "Close tab", group: "File", keybinding: "Mod+W", global: true, disabled: !agentPath && !hasTabs, run: agentPath ? closeAgentFile : closeActiveTab },
     { id: "close-saved", label: "Close saved tabs", group: "File", keybinding: "Mod+K U", disabled: !hasTabs, run: () => void closeSavedTabs() },
     { id: "close-all", label: "Close all tabs", group: "File", keybinding: "Mod+K W", disabled: !hasTabs, run: () => void closeAllTabs() },
 
@@ -1144,7 +1155,9 @@ export function WorkbenchPage() {
         ) : null}
 
         <main id="center-column" className="flex min-h-0 min-w-0 flex-1 flex-col">
-          {showEditor && projectPath ? (
+          {agentPath ? (
+            <LocalFileEditor agentMode key={agentPath} path={agentPath} close={closeAgentFile} />
+          ) : showEditor && projectPath ? (
             <EditorArea
               project={projectPath}
               projectName={projectName}
