@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
-import { X } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useChatEditorAppearance } from "@/lib/chat-appearance";
+import { Play, X } from "lucide-react";
 import { fileName, isPdfPath, isImagePath } from "@/lib/paths";
 import { readBinaryFile } from "@/lib/workbench-client";
 import { openChange } from "@/lib/git-client";
@@ -30,7 +31,8 @@ import.meta.hot?.dispose(stopModels);
 
 function TextEditor({ path }: {path: string}) {
   const host = useRef<HTMLDivElement>(null);
-  useEffect(() => {
+  const instance = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
+  useLayoutEffect(() => {
     setupMonaco();
     const doc = useFiles.getState().docs.get(path)!;
     const uri = fileUri(path);
@@ -40,6 +42,7 @@ function TextEditor({ path }: {path: string}) {
       ...BASE_EDITOR_OPTIONS, ...editorOptions(useSettings.getState().editor, undefined, path),
       model, theme: MONACO_THEME, automaticLayout: true,
     });
+    instance.current = editor;
     const key = "file-view:" + path;
     const view = readState<ReturnType<typeof editor.saveViewState>>(key, null);
     if (view) editor.restoreViewState(view);
@@ -53,9 +56,11 @@ function TextEditor({ path }: {path: string}) {
       changed.dispose();
       scroll.dispose();
       cursor.dispose();
+      instance.current = null;
       editor.dispose();
     };
   }, [path]);
+  useChatEditorAppearance(instance, path);
   return <div id="single-text" ref={host} className="min-h-0 flex-1" />;
 }
 
@@ -96,7 +101,7 @@ export function FileDiff({ before, after, id = "single-diff" }: { before: string
   return <div id={id} className="min-h-0 flex-1" ref={host}/>;
 }
 
-export function LocalFileEditor({ path, width, close }: { path: string; width: number; close: () => void }) {
+export function LocalFileEditor({ path, close, run }: { path: string; close: () => void; run?: () => void }) {
   const doc = useFiles(s => s.docs.get(path));
   const { useAiChat } = useChatSession();
   const conversation = useAiChat(s => s.conversation?.id);
@@ -121,10 +126,13 @@ export function LocalFileEditor({ path, width, close }: { path: string; width: n
     setReview(null);
   };
   return (
-    <section id="local-chat-editor" style={{ width }} className="flex min-w-0 max-w-[60%] shrink-0 flex-col border-l border-zinc-800">
+    <section id="local-chat-editor" className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div id="single-actions" className="flex items-center gap-2 border-b border-zinc-800 px-3 py-1">
         <FileIcon id="single-icon" path={path}/>
         <span id="single-name" className="flex-1 truncate">{dirty ? "● " : ""}{fileName(path)}</span>
+        <button id="single-run" type="button" title="Run file" aria-label="Run file" disabled={!run} onClick={run} className={action}>
+          <Play id="single-run-icon" size={15} />
+        </button>
         <button id="single-reload" className={action} onClick={() => void refreshFile(path,true)}>Reload</button>
         <button id="single-save" disabled={!dirty || doc.saving} className={action} onClick={() => void saveFile(path)}>Save</button>
         <button id="single-close-file" aria-label="Close file" disabled={doc.saving} onClick={close} className={action}><X id="single-close-file-icon" size={14} /></button>

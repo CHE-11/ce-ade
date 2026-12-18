@@ -23,10 +23,11 @@ type Props = {
   project: string | null;
   visible: boolean;
   instance?: string;
+  focusOnReady?: () => void;
   onOpenSettings: () => void;
 };
 
-export function AiChatPanel({ project, visible, instance, onOpenSettings }: Props) {
+export function AiChatPanel({ project, visible, instance, onOpenSettings, focusOnReady }: Props) {
   const { useAiChat, chatFolder } = useChatSession();
   const sid = (id: string) => (instance ? `${instance}-${id}` : id);
   const status = useAiChat((state) => state.status);
@@ -80,6 +81,11 @@ export function AiChatPanel({ project, visible, instance, onOpenSettings }: Prop
   };
   const offlineBlocked = !online;
   const configured = status?.keys.find((item) => item.provider === "vercel")?.configured === true;
+  useEffect(() => {
+    if (!focusOnReady || !visible || !configured || !access.writable || offlineBlocked) return;
+    document.getElementById(sid("ai-chat-input"))?.focus();
+    focusOnReady();
+  }, [focusOnReady, visible, configured, access.writable, offlineBlocked, instance]);
   const historyPane = useResizableWidth({
     storageKey: "ce-ade.ai-chat-history-width",
     defaultWidth: 276,

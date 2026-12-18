@@ -4,6 +4,7 @@ import { useShallow } from "zustand/react/shallow";
 import { TOOL_ICONS } from "../tool-icons";
 import { closeTabsGuarded, diffDocumentPath, requestNewFile } from "../../lib/editor-actions";
 import { runEditorFile } from "../../lib/run-file";
+import { openNewAgentChat, reuseEditorTab } from "../../lib/reuse-editor-tab";
 import { cn } from "../../lib/cn";
 import { filePath, sameProject } from "../../lib/paths";
 import { activityKey, chatStatus } from "../../lib/agent-activity";
@@ -19,8 +20,9 @@ import { MAX_GROUPS, tabTitle, useDocumentSlice, useEditor, type Group, type Tab
 import { useRailStripDropIndex } from "../../lib/rail-drag";
 import { startTabGesture, useTabDraggingId, useTabStripDropIndex } from "../../lib/tab-drag";
 import { useTerminalStripDropIndex } from "../../lib/terminal-drag";
-import { domId } from "../../lib/tree";
-import { requestAgentFocus } from "../../lib/agent-context";
+import { domId, messageOf } from "../../lib/tree";
+import { useSettings } from "../../lib/stores/settings";
+import { showToast } from "../../lib/stores/toasts";
 import { AgentBrandIcon, hasAgentBrand } from "../Agent/AgentBrandIcon";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "../ContextMenu";
 import { TabStripActions } from "./TabStripActions";
@@ -36,7 +38,7 @@ type Props = {
 };
 
 function TabIcon({ tab, status }: { tab: Tab; status?: ReturnType<typeof chatStatus> }) {
-  const id = domId("editor-tab-icon", tab.id);
+  const id = domId(status ? "editor-tab-status" : "editor-tab-icon", tab.id);
   switch (tab.kind) {
     case "plan":
       return <FileIcon id={id} path={tabTitle(tab)} size={13} />;
@@ -108,10 +110,8 @@ function addChat(group: Group) {
   const editor = useEditor.getState();
   const active = group.active ? editor.tabs[group.active] : undefined;
   const agent = active?.kind === "agent" ? active.agent : useAgents.getState().active.agent;
-  const name = useAgents.getState().createSession(agent);
-  if (!name) return;
-  const id = useEditor.getState().openAgent(agent, name, { group: group.id });
-  requestAgentFocus();
+  const id = openNewAgentChat(agent, group.id);
+  if (!id) return;
   const show = (attempt: number) => {
     if (!document.getElementById(domId("editor-tab", id)) && attempt < 4) {
       requestAnimationFrame(() => show(attempt + 1));
@@ -156,6 +156,7 @@ function useChatLabels(project: string, tabs: Record<string, Tab>) {
 }
 
 type TabItemProps = {
+  iconOnly: boolean;
   title: string;
   hasApproval: boolean;
   hasQuestion: boolean;
@@ -171,6 +172,7 @@ type TabItemProps = {
 };
 
 const EditorTabItem = memo(function EditorTabItem({
+  iconOnly,
   title,
   hasApproval,
   hasQuestion,
@@ -204,9 +206,10 @@ const EditorTabItem = memo(function EditorTabItem({
     <div
       id={domId("editor-tab", tab.id)}
       role="tab"
+      aria-label={iconOnly ? title : undefined}
       aria-selected={active}
       data-tab-id={tab.id}
-      title={tab.kind === "terminal" ? tab.cwd : (path ?? title)}
+      title={tab.kind === "terminal" ? (iconOnly ? `${title}\n${tab.cwd}` : tab.cwd) : (path ?? title)}
       onPointerDown={(event) => {
         const onButton = event.target instanceof Element && event.target.closest("button");
         if (event.button === 0 && !onButton) {
@@ -236,16 +239,18 @@ const EditorTabItem = memo(function EditorTabItem({
         onOpenMenu(tab.id, event.clientX, event.clientY);
       }}
       className={cn(
-        "editor-tab group relative flex max-w-56 min-w-0 shrink-0 cursor-pointer items-center gap-1.5 border-r border-zinc-800/80 pr-1 pl-3 text-xs select-none",
+        "editor-tab group relative flex max-w-56 min-w-0 shrink-0 cursor-pointer items-center border-r border-zinc-800/80 text-xs select-none",
+        iconOnly ? "gap-1 px-3.5" : "gap-1.5 pr-1 pl-3",
         active ? "editor-tab-active bg-zinc-900 text-zinc-100" : "text-zinc-400 hover:bg-zinc-900/60 hover:text-zinc-200",
         dropBefore && "editor-tab-drop-before",
         dropAfter && "editor-tab-drop-after",
         dragging && "opacity-40",
       )}
     >
-      {hasApproval ? <AgentTaskApprovalIcon id={domId("editor-tab-icon", tab.id)} size={13} /> :
-        hasQuestion ? <AgentQuestionIcon id={domId("editor-tab-icon", tab.id)} size={13} /> : <TabIcon tab={tab} status={status} />}
-      <span
+      {iconOnly && tab.kind === "agent" && (hasApproval || hasQuestion || status) && <TabIcon tab={tab} />}
+      {hasApproval ? <AgentTaskApprovalIcon id={domId("editor-tab-approval", tab.id)} size={13} /> :
+        hasQuestion ? <AgentQuestionIcon id={domId("editor-tab-question", tab.id)} size={13} /> : <TabIcon tab={tab} status={status} />}
+      {!iconOnly && <span
         id={domId("editor-tab-title", tab.id)}
         className={cn(
           "truncate",
@@ -256,7 +261,7 @@ const EditorTabItem = memo(function EditorTabItem({
         )}
       >
         {title}
-      </span>
+      </span>}
       {errorCount ? (
         <span id={domId("editor-tab-errors", tab.id)} aria-label={`${errorCount} errors`} className="shrink-0 rounded-full bg-red-500/20 px-1.5 text-[10px] text-red-400">
           {errorCount}
@@ -275,7 +280,8 @@ const EditorTabItem = memo(function EditorTabItem({
             event.stopPropagation();
             useEditor.getState().pinTab(tab.id, false);
           }}
-          className="relative ml-0.5 flex size-5 shrink-0 items-center justify-center rounded text-zinc-500 hover:bg-zinc-700/70 hover:text-zinc-200"
+          className={cn("flex shrink-0 items-center justify-center rounded text-zinc-500 hover:bg-zinc-700/70 hover:text-zinc-200",
+            iconOnly ? "absolute top-0 right-0 size-3.5" : "relative ml-0.5 size-5")}
         >
           {dirty ? (
             <span id={domId("editor-tab-dirty", tab.id)} className="size-2 rounded-full bg-zinc-300 group-hover:hidden" />
@@ -292,8 +298,9 @@ const EditorTabItem = memo(function EditorTabItem({
             onRequestClose([tab.id]);
           }}
           className={cn(
-            "relative ml-0.5 flex size-5 shrink-0 items-center justify-center rounded hover:bg-zinc-700/70",
-            !active && !dirty && "opacity-0 group-hover:opacity-100",
+            "flex shrink-0 items-center justify-center rounded hover:bg-zinc-700/70",
+            iconOnly ? "absolute top-0 right-0 size-3.5" : "relative ml-0.5 size-5",
+            (iconOnly || (!active && !dirty)) && "opacity-0 group-hover:opacity-100 focus-visible:opacity-100",
           )}
         >
           {dirty ? (
@@ -307,6 +314,7 @@ const EditorTabItem = memo(function EditorTabItem({
 });
 
 export const EditorTabs = memo(function EditorTabs({ group, focused, project, onReveal }: Props) {
+  const iconOnlyTabs = useSettings(state => state.iconOnlyTabs);
   const questions = useQuestionChats();
   const approvals = useTaskApprovalChats();
   const pickTabs = useMemo(() => {
@@ -402,7 +410,7 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
 
   useLayoutEffect(() => {
     if (group.active) revealTab(group.id, group.active);
-  }, [group.id, group.active]);
+  }, [group.id, group.active, group.tabs, iconOnlyTabs]);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -434,6 +442,7 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
           return (
             <EditorTabItem
               key={tabId}
+              iconOnly={iconOnlyTabs && (tab.kind === "agent" || tab.kind === "terminal" || tab.kind === "browser" || tab.kind === "settings")}
               title={tab.kind === "agent" ? chatTitle(tab) : tabTitle(tab)}
               hasApproval={tab.kind === "agent" && approvals.includes(activityKey(project, tab.agent, tab.session))}
               hasQuestion={tab.kind === "agent" && questions.includes(activityKey(project, tab.agent, tab.session))}
@@ -457,9 +466,13 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
         <div id={`editor-tab-new-plate-${group.id}`} className="pointer-events-auto flex min-w-0 flex-1 items-center justify-end gap-0.5 bg-zinc-950 pr-1">
           <TabStripActions prefix="editor-tab" suffix={`-${group.id}`} canRun={canRun} canOpenTerminal={Boolean(project)}
             run={() => { if (project) void runEditorFile(project, group.id); }}
-            openBrowser={() => useEditor.getState().openBrowser("")}
+            openBrowser={() => {
+              if (!reuseEditorTab(group.id, { kind: "browser" })) useEditor.getState().openBrowser("", { group: group.id });
+            }}
             openTerminal={shell => {
-              if (project) useEditor.getState().openTerminal(project, { group: group.id, shell: shell?.id, title: shell?.label });
+              if (project && !reuseEditorTab(group.id, { kind: "terminal", shell: shell?.id })) {
+                useEditor.getState().openTerminal(project, { group: group.id, shell: shell?.id, title: shell?.label });
+              }
             }} />
           <button
             id={`editor-tab-new-${group.id}`}
@@ -529,6 +542,16 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
           />
           <ContextMenuItem id="editor-tab-menu-close-all" icon={<XCircle />} label="Close all" onClick={run(() => requestCloseTabs(unpinned(group.tabs)))} />
           <ContextMenuSeparator id="editor-tab-menu-separator-1" />
+          <ContextMenuItem
+            id="editor-tab-menu-icon-only"
+            icon={<Layers />}
+            label={iconOnlyTabs ? "Show tab names" : "Use icon-only tabs"}
+            onClick={run(() => {
+              void useSettings.getState().saveIconOnlyTabs(!iconOnlyTabs).catch(error => {
+                showToast({ tone: "error", title: "Could not save tab appearance", message: messageOf(error) });
+              });
+            })}
+          />
           {menuTab.pinned ? (
             <ContextMenuItem id="editor-tab-menu-unpin" icon={<PinOff />} label="Unpin" onClick={run(() => useEditor.getState().pinTab(menu.tabId, false))} />
           ) : (

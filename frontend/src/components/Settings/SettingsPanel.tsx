@@ -107,6 +107,7 @@ import {
   statusBarMetricsFromSettings,
 } from "@/lib/status-bar-metrics";
 import { useAgents } from "@/lib/stores/agents";
+import { ChatAppearance } from "./ChatAppearance";
 import { useEditor } from "@/lib/stores/editor";
 import { withPreferences } from "@/lib/settings-sync";
 import { useProjects } from "@/lib/stores/projects";
@@ -307,7 +308,7 @@ export function SettingsPanel({
 
   const [editorBaseline, setEditorBaseline] = useState(() => JSON.stringify(useSettings.getState().editor));
   const [editorDraft, setEditorDraft] = useState<EditorData>(() => ({ ...useSettings.getState().editor }));
-  const completionProjects = useSettings(state => state.editor.completionProjects);
+  const completionEnabled = useSettings(state => state.editor.completionEnabled);
   const completionModel = useSettings(state => state.editor.completionModel);
   const wrapGlobs = useSettings(state => state.editor.wrapGlobs);
   const noWrapGlobs = useSettings(state => state.editor.noWrapGlobs);
@@ -332,6 +333,7 @@ export function SettingsPanel({
   const [mcpDraft, setMcpDraft] = useState<McpServerDraft[]>(() => mcpDraftFrom(useSettings.getState().agents.mcpServers));
   const [mcpError, setMcpError] = useState<string | null>(null);
   const singleProjectOpen = useSettings((state) => state.singleProjectOpen);
+  const iconOnlyTabs = useSettings((state) => state.iconOnlyTabs);
 
   const baselineRef = useRef<SettingsSnapshot | null>(null);
   const editorBaselineRef = useRef(editorBaseline);
@@ -389,12 +391,11 @@ export function SettingsPanel({
   // Keep status-bar toggles in the open settings draft without replacing other pending edits.
   useEffect(() => {
     const baseline = JSON.parse(editorBaselineRef.current) as EditorData;
-    const saved = JSON.stringify(completionProjects);
-    if (JSON.stringify(baseline.completionProjects) === saved || editorDraftRef.current.completionProjects === completionProjects) return;
-    editorBaselineRef.current = JSON.stringify({ ...baseline, completionProjects });
+    if (baseline.completionEnabled === completionEnabled) return;
+    editorBaselineRef.current = JSON.stringify({ ...baseline, completionEnabled });
     setEditorBaseline(editorBaselineRef.current);
-    setEditorDraft(current => ({ ...current, completionProjects }));
-  }, [completionProjects]);
+    setEditorDraft(current => ({ ...current, completionEnabled }));
+  }, [completionEnabled]);
   useEffect(() => {
     const baseline = JSON.parse(editorBaselineRef.current) as EditorData;
     if (baseline.completionModel === completionModel || editorDraftRef.current.completionModel === completionModel) return;
@@ -975,7 +976,15 @@ export function SettingsPanel({
     [scheduleAutosave],
   );
 
+  const chooseIconOnlyTabs = useCallback((enabled: boolean) => {
+    setAppearanceError(null);
+    void useSettings.getState().saveIconOnlyTabs(enabled).catch(error => {
+      if (mountedRef.current) setAppearanceError(messageOf(error));
+    });
+  }, []);
+
   const resetAppearanceDefaults = useCallback(() => {
+    chooseIconOnlyTabs(false);
     setTheme(DEFAULT_THEME);
     setColorMode(DEFAULT_COLOR_MODE);
     applyAppearance(DEFAULT_THEME, DEFAULT_COLOR_MODE);
@@ -985,7 +994,7 @@ export function SettingsPanel({
     setTreeStyle(nextTreeStyle);
     publishTreeStyle(nextTreeStyle);
     applyDensityPreset("default");
-  }, [applyDensityPreset]);
+  }, [applyDensityPreset, chooseIconOnlyTabs]);
 
   const chooseLinkTarget = useCallback((next: LinkTarget) => {
     if (next === useSettings.getState().linkTarget) return;
@@ -1704,6 +1713,7 @@ export function SettingsPanel({
       changedSettingIds({
         folder,
         singleProjectOpen,
+        iconOnlyTabs,
         baseFont,
         zoom,
         theme,
@@ -1726,6 +1736,7 @@ export function SettingsPanel({
     [
       folder,
       singleProjectOpen,
+      iconOnlyTabs,
       baseFont,
       zoom,
       theme,
@@ -2075,6 +2086,8 @@ export function SettingsPanel({
 
                   {loading && (tab === "app" || tab === "appearance" || tab === "git") ? <SettingsSkeleton tab={tab} /> : null}
 
+                  {tab === "chat-mode" && <ChatAppearance prefix="chat-appearance"
+                    onOpenEditor={() => openTarget("editor", "editor-settings-text")} />}
                   {tab === "editor" ? (
                     <EditorSettings
                       busy={busy}
@@ -2226,6 +2239,8 @@ export function SettingsPanel({
                       theme={theme}
                       colorMode={colorMode}
                       toolbarLabels={toolbarLabels}
+                      iconOnlyTabs={iconOnlyTabs}
+                      onIconOnlyTabsChange={chooseIconOnlyTabs}
                       treeStyle={treeStyle}
                       tree={projects}
                       search={search}

@@ -14,6 +14,7 @@ import { AgentBrandIcon, hasAgentBrand } from "./AgentBrandIcon";
 import { cn } from "../../lib/cn";
 import { sessionKey, useSessionSlice, useAgents, type AgentPermissionRequest, type TranscriptItem } from "../../lib/stores/agents";
 import { agentTabFor, useEditor } from "../../lib/stores/editor";
+import { openNewAgentChat } from "../../lib/reuse-editor-tab";
 import { useLayout } from "../../lib/stores/layout";
 import { useSettings } from "../../lib/stores/settings";
 import { useOnline } from "../../lib/use-online";
@@ -201,7 +202,7 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
   const savedEdit = useRef<SavedEdit | null>(null);
   const [chatMenu, setChatMenu] = useState<{
     x: number; y: number; field: boolean; selectedText: string; userId: string | null;
-    draft: ComposerTransfer | null; attachment: ComposerTransfer | null;
+    messageText: string; draft: ComposerTransfer | null; attachment: ComposerTransfer | null;
   } | null>(null);
   useEffect(() => {
     savedEdit.current = null;
@@ -290,17 +291,19 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
     const selectedText = edit ? "" : selectedMarkdown(selection, event.currentTarget) ?? selection?.toString() ?? "";
     const element = event.target instanceof Element ? event.target : null;
     const userId = element?.closest<HTMLElement>("[data-chat-user]")?.dataset.chatUser ?? null;
+    const messageId = userId ?? element?.closest<HTMLElement>("[data-chat-reply]")?.dataset.chatReply;
+    const message = messageId && useAgents.getState().states[sessionKey(agent, sessionName)]?.items.find(item => item.id === messageId);
+    const messageText = message && (message.kind === "user" || message.kind === "message") ? message.text : "";
     const chip = element?.closest<HTMLElement>("[data-attachment-id], [data-attachment-media], [data-mention-token]");
     const draft = element?.closest("[data-composer-input]") ? composer.current?.draft() ?? null : null;
     let attachment: ComposerTransfer | null = null;
     if (chip) {
-      const message = userId && useAgents.getState().states[sessionKey(agent, sessionName)]?.items.find(item => item.id === userId);
       const source = message && message.kind === "user" ? message :
         element?.closest("[data-agent-composer]") ? composer.current?.draft() : null;
       if (source) attachment = attachmentAt(source, chip.dataset, contextMentionToken);
     }
     setMenu(null);
-    setChatMenu({ x: event.clientX, y: event.clientY, field: edit != null, selectedText, userId, draft, attachment });
+    setChatMenu({ x: event.clientX, y: event.clientY, field: edit != null, selectedText, userId, messageText, draft, attachment });
   };
 
   const closeChatMenu = () => setChatMenu(null);
@@ -339,7 +342,7 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
     void navigator.clipboard.writeText(text).catch((caught: unknown) => useAgents.getState().showNotice(messageOf(caught)));
   };
 
-  const copyChat = () => copyText(transcriptPlain(useAgents.getState().states[sessionKey(agent, sessionName)]?.items ?? []));
+  const copyEntireChat = () => copyText(transcriptPlain(useAgents.getState().states[sessionKey(agent, sessionName)]?.items ?? []));
 
   const startRename = () => {
     closeChatMenu();
@@ -377,10 +380,7 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
     useAgents.getState().select(nextAgent, nextSession);
   };
 
-  const createChat = () => {
-    const name = useAgents.getState().createSession(agent);
-    if (name) useEditor.getState().openAgent(agent, name, groupId ? { group: groupId } : undefined);
-  };
+  const createChat = () => openNewAgentChat(agent, groupId);
 
   return (
     <section
@@ -630,7 +630,8 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
               <ContextMenuSeparator id={sid("agent-chat-menu-separator-selection")} />
             </>
           ) : null}
-          <ContextMenuItem id={sid("agent-chat-menu-copy-chat")} icon={<Copy />} label="Copy chat" disabled={!header.hasSession || header.itemCount === 0} onClick={copyChat} />
+          {chatMenu.messageText && <ContextMenuItem id={sid("agent-chat-menu-copy-chat")} icon={<Copy />} label="Copy Chat" onClick={() => copyText(chatMenu.messageText)} />}
+          <ContextMenuItem id={sid("agent-chat-menu-copy-entire-chat")} icon={<Copy />} label="Copy Entire Chat" disabled={!header.hasSession || header.itemCount === 0} onClick={copyEntireChat} />
           <ContextMenuSeparator id={sid("agent-chat-menu-separator-actions")} />
           <ContextMenuItem id={sid("agent-chat-menu-new")} icon={<MessageSquarePlus />} label="New chat" onClick={() => { closeChatMenu(); createChat(); }} />
           <ContextMenuItem id={sid("agent-chat-menu-rename")} icon={<Pencil />} label="Rename" disabled={!project || !recordId} title={recordId ? "Rename this chat" : "This chat is not saved yet"} onClick={startRename} />

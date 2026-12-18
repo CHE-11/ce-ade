@@ -29,6 +29,11 @@ fn project_rules_are_read_from_disk_for_each_check() {
     fs::write(&rules, "src/**\n!src/ok.js").unwrap();
     assert!(ignored(&root, "src/test.ts").unwrap());
     assert!(!ignored(&root, "src/ok.js").unwrap());
+    assert!(!suggestion_ignore::project_disabled(&root).unwrap());
+    fs::write(&rules, "\u{feff}*\r\n!src/ok.js").unwrap();
+    assert!(suggestion_ignore::project_disabled(&root).unwrap());
+    assert!(ignored(&root, "src/ok.js").unwrap());
+    assert!(!ignored(&root.join("other"), "src/ok.js").unwrap());
     fs::write(&rules, [0xff]).unwrap();
     assert!(ignored(&root, "src/test.ts").is_err());
     fs::remove_file(&rules).unwrap();

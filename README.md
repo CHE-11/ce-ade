@@ -62,15 +62,18 @@ In **Settings → App**, choose **Browse** and select a private folder. An empty
 | `ce-ade.css` | Theme overrides |
 | `skills/` | Shared skills |
 | `plugins/` | Installed packages and portable plugin preferences |
-| `ai-chat/` | Conversations, deletion records and saved agent transcripts |
+| `ai/` | Conversations, deletion records and saved agent transcripts |
+| `ai/chat-mode-ai-chats/` | Chat Mode projects, files and conversations |
 
 On Windows the default is `%LOCALAPPDATA%\ce-ade\config`. Workspace state, development state, temporary plans and local profiles use sibling folders `state`, `state-dev`, `temp` and `local`. Credentials and plugin execution approvals stay on each machine.
 
 To share settings with MEGA, select an empty synced folder on the first computer. Wait for it to finish syncing before selecting that same folder on the second computer. Keep access private. Conversations can include source code and sensitive messages. Review plugins before enabling them on another computer. Use **Locate folder** to link local project paths.
 
-ce-ade copies older history and plugin files when safe and leaves originals in place. For conflicts, review the paths under **Settings → App** and choose which version to keep. You can keep both versions of a chat. If storage is unavailable, reconnect it and choose **Retry migration**. Open chat history again to recover queued replies. Keep the `ai-chat/deleted` folder to prevent deleted conversations from reappearing.
+ce-ade copies older history and plugin files when safe and leaves originals in place. For conflicts, review the paths under **Settings → App** and choose which version to keep. You can keep both versions of a chat. If storage is unavailable, reconnect it and choose **Retry migration**. Open chat history again to recover queued replies. Keep the `ai/deleted` folder to prevent deleted conversations from reappearing.
 
-In Agent history, **Saved transcripts → Copy project chats** exports visible messages into `ai-chat/agents/`. Enable automatic saving in Agent settings for subsequent turns. **Continue on this machine** creates a new local draft for review. Live provider sessions and permissions stay on the original machine.
+**Settings → App → App Config → Automatically save chats in App Config** controls Agent Chat, the AI Chat sidebar and Chat Mode on this computer. When off, new messages stay local. Copies already in App Config remain there. When enabling autosave, choose **Keep history local (recommended)** to sync only brand-new conversations. Replies in older conversations stay local too.
+
+**Move all history** transfers local sidebar and Chat Mode conversations for this App Config and copies visible messages from enabled agents as you open each project. Folder sync can share these messages with other computers. Received agent chats appear in Projects and Agent history. **Continue on this machine** creates a new local draft for review. Live provider sessions and permissions stay on the original machine.
 
 ## Run it
 

@@ -1241,8 +1241,11 @@ async fn explorer_ignore_marks(
 }
 
 #[tauri::command]
-async fn suggestion_ignored(project: String, relative_path: String, always_ignore: Option<String>) -> Result<bool, String> {
-    spawn_git(move || suggestion_ignore::ignored(Path::new(&project), &relative_path, always_ignore.as_deref().unwrap_or_default())).await?
+async fn suggestion_ignored(project: String, relative_path: Option<String>, always_ignore: Option<String>) -> Result<bool, String> {
+    spawn_git(move || match relative_path {
+        Some(path) => suggestion_ignore::ignored(Path::new(&project), &path, always_ignore.as_deref().unwrap_or_default()),
+        None => suggestion_ignore::project_disabled(Path::new(&project)),
+    }).await?
 }
 
 #[tauri::command]
@@ -2700,6 +2703,7 @@ pub fn run() {
             browser_devtools::browser_devtools_close,
             browser_devtools::browser_surface_layout,
             browser::browser_pick,
+            browser::browser_reference,
             browser::browser_pick_cancel,
             browser::browser_sync_tabs
         ])

@@ -27,15 +27,50 @@ pub fn config(app: &AppHandle) -> Result<PathBuf, String> {
 pub async fn transcript_settings(
     app: AppHandle,
     auto: Option<bool>,
+    move_history: Option<bool>,
+    destination: Option<String>,
 ) -> Result<serde_json::Value, String> {
-    crate::blocking(move||{
-        let store=app.store("settings.json").map_err(|e|e.to_string())?;
-        if let Some(value)=auto{
-            store.set("autoTranscripts",value);
-            store.save().map_err(|e|e.to_string())?;
+    crate::blocking(move || {
+        let store = app.store("settings.json").map_err(|e| e.to_string())?;
+        if let Some(enabled) = auto {
+            let _guard = storage_lock()?;
+            let root = config(&app)?;
+            if destination.as_deref().map(Path::new) != Some(root.as_path()) {
+                return Err("App Config changed. Reopen Settings.".into());
+            }
+            if ai_chat::has_active_turns() {
+                return Err("Wait for AI Chat and Chat Mode replies to finish, then try again.".into());
+            }
+            let previous = store.get("autoTranscripts");
+            let since = store.get("chatSyncSince");
+            if enabled && move_history == Some(true) {
+                ai_chat::move_history(&root)?;
+                store.delete("chatSyncSince");
+            } else if enabled {
+                store.set("chatSyncSince", jiff::Timestamp::now().as_millisecond());
+            }
+            store.set("autoTranscripts", enabled);
+            if let Err(error) = store.save() {
+                for (key, old) in [("autoTranscripts", previous), ("chatSyncSince", since)] {
+                    if let Some(value) = old { store.set(key, value); } else { store.delete(key); }
+                }
+                return Err(error.to_string());
+            }
+            use tauri::Emitter;
+            let _ = app.emit("ai-chat-changed", ());
+            let _ = app.emit("chat-mode-changed", ());
         }
         Ok(serde_json::json!({"path":config(&app)?,"autoTranscripts":store.get("autoTranscripts")==Some(serde_json::json!(true))}))
     }).await
+}
+
+// None means local only. Zero preserves the original opt-in for all history.
+pub fn chat_sync_since(app: &AppHandle) -> Result<Option<u64>, String> {
+    let store = app.store("settings.json").map_err(|e| e.to_string())?;
+    if store.get("autoTranscripts") != Some(serde_json::json!(true)) {
+        return Ok(None);
+    }
+    Ok(Some(store.get("chatSyncSince").and_then(|v| v.as_u64()).unwrap_or(0)))
 }
 
 fn validate(root: &Path) -> Result<(), String> {
@@ -55,10 +90,10 @@ fn validate(root: &Path) -> Result<(), String> {
         return Err("Choose a folder outside runtime storage.".into());
     }
     for name in [
-        "ai-chat",
-        "ai-chat/conversations",
-        "ai-chat/agents",
-        "ai-chat/deleted",
+        "ai",
+        "ai/conversations",
+        "ai/agents",
+        "ai/deleted",
         "plugins",
         "skills",
         "ce-ade.css",
@@ -73,9 +108,9 @@ fn validate(root: &Path) -> Result<(), String> {
 
 fn layout(root: &Path) -> Result<(), String> {
     for name in [
-        "ai-chat/conversations",
-        "ai-chat/agents",
-        "ai-chat/deleted",
+        "ai/conversations",
+        "ai/agents",
+        "ai/deleted",
         "plugins",
         "skills",
     ] {
@@ -115,7 +150,7 @@ pub fn switch(previous: &str, next: &str, existing: bool) -> Result<(), String> 
         if !src.is_dir() {
             return Err("Reconnect the previous App Config before copying.".into());
         }
-        for name in ["ce-ade.css", "skills", "plugins", "ai-chat"] {
+        for name in ["ce-ade.css", "skills", "plugins", "ai"] {
             let file = src.join(name);
             if file.try_exists().map_err(|e| e.to_string())? {
                 copy_tree(&file, &dst.join(name))?;
@@ -196,7 +231,7 @@ pub(crate) fn merge(
         && dst
             .parent()
             .and_then(Path::parent)
-            .is_some_and(|p| p.ends_with("ai-chat/agents"))
+            .is_some_and(|p| p.ends_with("ai/agents"))
     {
         serde_json::from_slice::<crate::agent_transcripts::Transcript>(&incoming)
             .map_err(|_| format!("Incomplete transcript {}", src.display()))?;
@@ -301,21 +336,21 @@ pub fn migrate(app: &AppHandle, decision: &str, review: &str) -> Result<Migratio
         histories.push(home.join("history"));
     }
     for path in histories {
-        if path.join("ai-chat").is_symlink() {
+        if path.join("ai").is_symlink() {
             return Err("Unexpected linked chat folder".into());
         }
         for name in ["conversations", "deleted", "agents"] {
             imports.push((
-                path.join("ai-chat").join(name),
-                root.join("ai-chat").join(name),
+                path.join("ai").join(name),
+                root.join("ai").join(name),
             ));
         }
         if path != old {
-            imports.push((path.join("agents"), root.join("ai-chat/agents")));
+            imports.push((path.join("agents"), root.join("ai/agents")));
         }
         imports.push((
-            ai_chat::queue_dir(&path.join("ai-chat")),
-            ai_chat::queue_dir(&root.join("ai-chat")),
+            ai_chat::queue_dir(&path.join("ai")),
+            ai_chat::queue_dir(&root.join("ai")),
         ));
     }
 

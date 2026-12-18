@@ -1,71 +1,76 @@
-import { ChevronDown, FilePlus2, FolderPlus, MessageSquarePlus, Paperclip, Pencil, Trash2, FileText, MessageSquare } from "lucide-react";
-import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
+import { useChatTreeStyle } from "@/lib/chat-appearance";
+import { useSettings } from "@/lib/stores/settings";
+import { ListCollapse, PanelsTopLeft, X, MessageSquarePlus, Pencil, Trash2, MessageSquare } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { ContextMenu, ContextMenuItem } from "../ContextMenu";
-import { UNFILED, type ChatRow } from "@/lib/stores/chat-mode";
-import type { ChatModeGroup, ChatModeState, ChatModeTab, ChatProject } from "../../../../types/git";
+import type { ChatRow } from "@/lib/stores/chat-mode";
+import type { ChatModeState, ChatModeTab } from "../../../../types/git";
 import { cn } from "@/lib/cn";
+import { orderedTabs, toolIcons, type WorkspaceTabs } from "./ChatModeTabs";
 
-export type Action =
-  | { kind: "createProject" }
-  | { kind: "createFile"; project: string }
-  | { kind: "renameProject"; project: string; name: string }
-  | { kind: "rename" | "delete"; id: string; name: string };
+export type Action = { kind: "rename" | "delete"; id: string; name: string; ids?: string[] };
 
-type Props = {
+type Props = WorkspaceTabs & {
   visible: boolean;
-  projects: ChatProject[];
-  history: Record<string, ChatRow[]>;
+  history: ChatRow[];
   query: string;
   search: (value: string) => void;
   matches?: string[];
   active?: ChatModeTab;
   state: ChatModeState;
-  files: Record<string, string[]>;
-  file?: string;
+  close: (key: string) => void;
   act: (action: Action) => void;
-  select: (project: string, id?: string) => void;
-  toggle: (project: string) => void;
-  toggleGroup: (project: string, group: ChatModeGroup) => void;
-  newChat: (project?: string) => void;
-  open: (project: string, name: string) => void;
-  attach: (project: string, name: string) => void;
+  openMany: (chats: ChatRow[]) => void;
+  select: (chat: ChatRow) => void;
+  attach?: (id: string) => void;
+  newChat: () => void;
 };
 
 type MenuAction = { label: string; icon: ReactNode; run: () => void; danger?: boolean };
 type SidebarMenu = { x: number; y: number; label: string; actions: MenuAction[] };
 
 const row = "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-zinc-800";
-const tool = "rounded p-1 text-zinc-500 hover:bg-zinc-700 hover:text-white";
-const label = "px-2 py-2 text-[10px] font-semibold tracking-widest text-zinc-500";
+const tool = "rounded px-1 py-px text-zinc-500 hover:bg-zinc-700 hover:text-white";
 
-function ProjectGroup({ id, title, count, expanded, toggle, action, children }: {
-  id: string;
-  title: string;
-  count?: number;
-  expanded: boolean;
-  toggle: () => void;
-  action: ReactNode;
-  children: ReactNode;
-}) {
-  return <>
-    <div id={`${id}-header`} className="mt-1 flex items-center gap-1">
-      <h3 id={`${id}-heading`} className="min-w-0 flex-1">
-        <button id={`${id}-toggle`} type="button" aria-expanded={expanded} aria-controls={`${id}-items`}
-          onClick={toggle} className={cn(label, "flex w-full items-center gap-1.5 rounded text-left hover:bg-zinc-800 hover:text-zinc-200")}>
-          <ChevronDown id={`${id}-arrow`} aria-hidden="true" size={12} className={cn("shrink-0", !expanded && "-rotate-90")} />
-          {title}
-          {count !== undefined && <span id={`${id}-count`} className="rounded-full bg-zinc-800 px-1.5 tabular-nums tracking-normal text-zinc-300">{count}</span>}
-        </button>
-      </h3>
-      {action}
-    </div>
-    <div id={`${id}-items`} hidden={!expanded}>{expanded && children}</div>
-  </>;
-}
-
-export function ChatModeSidebar({ visible, projects, history, query = "", search, matches, active, state, files, file, act, select, toggle, toggleGroup, newChat, open, attach }: Props) {
+export function ChatModeSidebar({ visible, history, query = "", search, matches, active, state, close, act, openMany, select, newChat, attach, files, tools }: Props) {
+  const press = useRef<{ x: number; y: number; target: string; moved: boolean } | null>(null);
+  const [drag, setDrag] = useState<{ x: number; y: number; valid: boolean }>();
+  const overChat = (x: number, y: number) => !!document.elementFromPoint(x, y)?.closest("#chat-column");
+  const treeStyle = useChatTreeStyle();
+  const timeZone = useSettings(s => s.settings?.backupTimeZone ?? "UTC");
+  const modifiedDate = useMemo(() => {
+    const options = { dateStyle: "short", timeStyle: "short" } as const;
+    try {
+      return new Intl.DateTimeFormat(undefined, { ...options, timeZone });
+    } catch {
+      // A portable setting can name a zone unavailable in this webview.
+      return new Intl.DateTimeFormat(undefined, { ...options, timeZone: "UTC" });
+    }
+  }, [timeZone]);
   const [menu, setMenu] = useState<SidebarMenu | null>(null);
-  useEffect(() => { setMenu(null); }, [visible, query, state.active]);
+  const [openOnly, setOpenOnly] = useState(false);
+  useEffect(() => { setMenu(null); }, [visible, query, state.active, tools.active, openOnly]);
+
+  const [details, setDetails] = useState(false);
+  const [picked, setPicked] = useState(new Set<string>());
+  const [anchor, setAnchor] = useState<string>();
+  useEffect(() => {
+    setPicked(new Set());
+    setAnchor(undefined);
+  }, [query, visible, openOnly]);
+
+  useEffect(() => {
+    if (!visible || !picked.size) return;
+    function clearOnEscape(event: KeyboardEvent) {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      event.preventDefault();
+      setPicked(new Set());
+      setAnchor(undefined);
+      setMenu(null);
+    }
+    window.addEventListener("keydown", clearOnEscape);
+    return () => window.removeEventListener("keydown", clearOnEscape);
+  }, [visible, picked.size]);
 
   function showMenu(event: MouseEvent, label: string, actions: MenuAction[]) {
     if (event.defaultPrevented || event.target instanceof HTMLInputElement) return;
@@ -74,101 +79,195 @@ export function ChatModeSidebar({ visible, projects, history, query = "", search
     setMenu({ x: event.clientX, y: event.clientY, label, actions });
   }
 
-  function createActions(project?: string): MenuAction[] {
-    return [
-      { label: "New chat", icon: <MessageSquarePlus />, run: () => newChat(project) },
-      project
-        ? { label: "New file", icon: <FilePlus2 />, run: () => act({ kind: "createFile", project }) }
-        : { label: "New project", icon: <FolderPlus />, run: () => act({ kind: "createProject" }) },
-    ];
-  }
   const needle = query.trim().toLowerCase();
   const ids = new Set(matches);
-  const results = needle ? Object.values(history).flat()
-    .filter(chat => ids.has(chat.id) || chat.title.toLowerCase().includes(needle) || chat.draft?.toLowerCase().includes(needle))
-    .sort((a, b) => b.updatedAt - a.updatedAt) : [];
-  function chatRow(chat: ChatRow, id: string) {
+  const openTabs = new Map(state.tabs.map(tab => [tab.id ?? "draft-" + tab.key, tab]));
+  let rows = history;
+  if (openOnly) {
+    const byId = new Map(history.map(chat => [chat.id, chat]));
+    // Empty new tabs don't have a history row yet.
+    rows = Array.from(openTabs, ([id, tab]) => byId.get(id) ?? {
+      id, project: tab.project, title: tab.draftTitle || (tab.id ? "Conversation" : "New chat"),
+      updatedAt: tab.editedAt ?? 0, draft: tab.draft,
+    });
+  }
+  const chats = rows.map(chat => ({ kind: "chat" as const, id: openTabs.get(chat.id)?.key ?? chat.id, chat }));
+  const entries = (openOnly ? orderedTabs(chats, { files, tools }) : chats).filter(tab => {
+    if (!needle) return true;
+    if (tab.kind !== "chat") return tab.kind.includes(needle) || tab.title.toLowerCase().includes(needle)
+      || (tab.kind === "browser" && tab.url.toLowerCase().includes(needle));
+    const { chat } = tab;
+    return ids.has(chat.id) || chat.title.toLowerCase().includes(needle) || chat.draft?.toLowerCase().includes(needle);
+  });
+  const results = entries.flatMap(tab => tab.kind === "chat" ? [tab.chat] : []);
+  const selected = results.filter(chat => picked.has(chat.id));
+  const activeId = active?.id ?? "draft-" + active?.key;
+
+  function click(event: MouseEvent, chat: ChatRow) {
+    const toggle = event.ctrlKey || event.metaKey;
+    if (event.shiftKey) {
+      const from = results.findIndex(row => row.id === (anchor ?? activeId));
+      const to = results.indexOf(chat);
+      const range = from < 0 ? [chat] : results.slice(Math.min(from, to), Math.max(from, to) + 1);
+      if (from < 0) setAnchor(chat.id);
+      setPicked(new Set([...(toggle ? picked : []), ...range.map(row => row.id)]));
+    } else if (toggle) {
+      const next = new Set(picked);
+      if (!next.delete(chat.id)) next.add(chat.id);
+      setPicked(next);
+      setAnchor(chat.id);
+    } else {
+      setPicked(new Set());
+      setAnchor(chat.id);
+      select(chat);
+    }
+  }
+
+  function tabFor(chat: ChatRow) {
+    const tab = openTabs.get(chat.id);
+    return tab?.project === chat.project ? tab : undefined;
+  }
+
+  function chatRow(chat: ChatRow) {
+    const tab = tabFor(chat);
+    const closeTab = tab ? () => close(tab.key) : undefined;
+    const marked = picked.has(chat.id);
+    const info = details && [
+      chat.updatedAt ? modifiedDate.format(chat.updatedAt) : "Unknown date",
+      chat.model || "Draft",
+    ].join(" | ");
     return <div id={`history-row-${chat.id}`} key={chat.id}
-      onContextMenu={event => showMenu(event, chat.title, [
-        { label: "Open chat", icon: <MessageSquare />, run: () => select(id, chat.id) },
-        { label: "Rename chat", icon: <Pencil />, run: () => act({ kind: "rename", id: chat.id, name: chat.title }) },
-        { label: "Delete chat", icon: <Trash2 />, danger: true, run: () => act({ kind: "delete", id: chat.id, name: chat.title }) },
-      ])}
-      className={cn("group flex items-center rounded hover:bg-zinc-800", (active?.id ?? "draft-" + active?.key) === chat.id && "bg-sky-400/10 text-sky-300")}>
-              <MessageSquare id={`chat-icon-${chat.id}`} size={12} className="ml-2 shrink-0 text-zinc-500" />
-              <button id={`history-open-${chat.id}`} className="flex-1 truncate px-1 py-1.5 text-left" title={chat.title} onClick={() => select(id, chat.id)}>{chat.draft && <span id={`draft-${chat.id}`} className="mr-1 text-amber-400">Draft</span>}{chat.title}</button>
-              {(["rename", "delete"] as const).map(kind => {
-                const Icon = kind === "rename" ? Pencil : Trash2;
-                return <button id={`history-${kind}-${chat.id}`} key={kind} aria-label={`${kind} ${chat.title}`} className={cn(tool, "opacity-0 group-hover:opacity-100 focus:opacity-100")} onClick={() => act({ kind, id: chat.id, name: chat.title })}><Icon id={`history-icon-${kind}-${chat.id}`} size={12} /></button>;
-              })}
-            </div>;
+      onContextMenu={event => {
+        if (marked && selected.length > 1) {
+          const tabs = selected.map(tabFor).filter(tab => tab !== undefined);
+          showMenu(event, "Selected chats", [
+            { label: "Open selected", icon: <MessageSquare />, run: () => { setPicked(new Set()); openMany(selected); } },
+            ...(tabs.length ? [{ label: "Close selected tabs", icon: <X />, run: () => {
+              tabs.forEach(tab => close(tab.key));
+              setPicked(new Set());
+            } }] : []),
+            { label: "Delete selected", icon: <Trash2 />, danger: true, run: () =>
+              act({ kind: "delete", id: chat.id, name: chat.title, ids: selected.map(row => row.id) }) },
+          ]);
+          return;
+        }
+        if (!marked) setPicked(new Set());
+        showMenu(event, chat.title, [
+          { label: "Open chat", icon: <MessageSquare />, run: () => select(chat) },
+          ...(closeTab ? [{ label: "Close tab", icon: <X />, run: closeTab }] : []),
+          { label: "Rename chat", icon: <Pencil />, run: () => act({ kind: "rename", id: chat.id, name: chat.title }) },
+          { label: "Delete chat", icon: <Trash2 />, danger: true, run: () => act({ kind: "delete", id: chat.id, name: chat.title }) },
+        ]);
+      }}
+      className={cn("group flex select-none items-center rounded", marked ? "bg-sky-700/50 text-white" : "hover:bg-zinc-800", !marked && activeId === chat.id && "bg-sky-400/10 text-sky-300")}>
+        <button id={`history-open-${chat.id}`} aria-pressed={marked} className="flex min-h-[var(--chat-row-height)] min-w-0 flex-1 items-center gap-1 text-left" title={info ? chat.title + "\nModified " + info : chat.title}
+          onPointerDown={event => {
+            press.current = null;
+            if (!attach || !active || chat.id === activeId || chat.id.startsWith("draft-") ||
+                event.button !== 0 || !event.isPrimary || event.ctrlKey || event.shiftKey || event.metaKey) return;
+            event.currentTarget.setPointerCapture(event.pointerId);
+            press.current = { x: event.clientX, y: event.clientY, target: active.key, moved: false };
+          }}
+          onPointerMove={event => {
+            const start = press.current;
+            if (!start || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+            const { clientX: x, clientY: y } = event;
+            if (!start.moved && Math.hypot(x - start.x, y - start.y) < 6) return;
+            start.moved = true;
+            setDrag({ x, y, valid: start.target === active?.key && overChat(x, y) });
+          }}
+          onPointerUp={event => {
+            const start = press.current;
+            if (start?.moved && start.target === active?.key && overChat(event.clientX, event.clientY)) attach?.(chat.id);
+          }}
+          onLostPointerCapture={() => setDrag(undefined)}
+          onClick={event => {
+            if (!event.detail || !press.current?.moved) click(event, chat);
+            press.current = null;
+          }}>
+          <MessageSquare id={`chat-icon-${chat.id}`} size={12} className="ml-2 shrink-0 text-zinc-500" />
+          <span id={`history-content-${chat.id}`} className={cn("min-w-0", details && "py-1")}>
+            <span id={`history-title-${chat.id}`} className="block truncate">{chat.draft && <span id={`draft-${chat.id}`} className="mr-1 text-amber-400">Draft</span>}{chat.title}</span>
+            {info && <span id={`history-details-${chat.id}`} className="block truncate text-[0.9em] text-zinc-400">{info}</span>}
+          </span>
+        </button>
+        {(["rename", "delete"] as const).map(kind => {
+          const Icon = kind === "rename" ? Pencil : Trash2;
+          return <button id={`history-${kind}-${chat.id}`} key={kind} aria-label={`${kind} ${chat.title}`} className={cn(tool, "opacity-0 group-hover:opacity-100 focus:opacity-100")} onClick={() => act({ kind, id: chat.id, name: chat.title })}><Icon id={`history-icon-${kind}-${chat.id}`} size={12} /></button>;
+        })}
+        {closeTab && (
+          <button id={`history-close-${chat.id}`} aria-label={`Close tab for ${chat.title}`} title="Close tab"
+            className={cn(tool, "text-zinc-400")} onClick={closeTab}>
+            <X id={`history-close-icon-${chat.id}`} size={12} />
+          </button>
+        )}
+      </div>;
   }
 
   return <aside id="chat-sidebar" style={{ width: state.sidebar }}
-    onContextMenu={event => showMenu(event, "Chat sidebar", createActions())}
-    className="flex max-w-[42vw] shrink-0 flex-col gap-1 overflow-hidden border-r border-zinc-800 bg-chrome p-2 text-xs text-zinc-300">
+    onContextMenu={event => showMenu(event, "Chat sidebar", [
+      { label: "New chat", icon: <MessageSquarePlus />, run: newChat },
+    ])}
+    className="flex max-w-[42vw] shrink-0 flex-col gap-1 overflow-hidden border-r border-zinc-800 bg-chrome py-2 [&>button]:mx-2 [&>button]:w-auto [&>input]:mx-2 text-xs text-zinc-300">
+    {drag && <div id="chat-context-drag" style={{ left: drag.x + 12, top: drag.y + 12 }}
+      className={cn("pointer-events-none fixed z-50 rounded px-3 py-2 text-white shadow-lg", drag.valid ? "bg-sky-700" : "bg-zinc-700")}>
+      {drag.valid ? "Release to attach chat" : "Drag into chat to attach"}
+    </div>}
     {visible && menu && <ContextMenu id="chat-sidebar-menu" label={menu.label} x={menu.x} y={menu.y}
-      scrollParentId="chat-projects" onClose={() => setMenu(null)}>
+      scrollParentId="chat-history" onClose={() => setMenu(null)}>
       {menu.actions.map(action => <ContextMenuItem id={`chat-sidebar-menu-${action.label.toLowerCase().replaceAll(" ", "-")}`}
         key={action.label} label={action.label} icon={action.icon} danger={action.danger}
         onClick={() => { setMenu(null); action.run(); }} />)}
     </ContextMenu>}
     <button id="chat-new" className={cn(row, "bg-zinc-800/70 font-medium text-white")} onClick={() => newChat()}><MessageSquarePlus id="chat-new-icon" size={16} />New chat</button>
-    <button id="chat-project-add" className={row} onClick={() => act({ kind: "createProject" })}><FolderPlus id="chat-project-add-icon" size={16} />New project</button>
-    <input id="chat-search" type="search" placeholder="Search chats" aria-label="Search chats"
+    <div id="chat-search-tools" className="mx-2 my-1 flex gap-1">
+      <input id="chat-search" type="search" placeholder={openOnly ? "Search tabs" : "Search chats"} aria-label={openOnly ? "Search tabs" : "Search chats"}
       value={query} onChange={event => search(event.target.value)}
-      className="my-1 min-w-0 rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1.5 focus:border-sky-500" />
-    <div id="chat-projects" className="min-h-0 flex-1 overflow-y-auto">
-      {needle ? <>
-        <h2 id="chat-results-heading" className={label}>SEARCH RESULTS</h2>
-        {results.map(chat => chatRow(chat, chat.project))}
-        {!results.length && <p id="chat-search-empty" className="p-2 text-zinc-500">{matches ? "No matching chats" : "Searching…"}</p>}
-      </> : <>
-      <h2 id="chat-projects-heading" className={label}>PROJECTS</h2>
-      {projects.map(({ id, name }) => {
-        const expanded = !state.collapsed.includes(id);
-        const collapsedGroups = state.collapsedGroups?.[id] ?? [];
-        return <section id={`chat-project-${id}`} key={id}
-          onContextMenu={event => showMenu(event, name, [
-            ...createActions(id),
-            { label: "Rename project", icon: <Pencil />, run: () => act({ kind: "renameProject", project: id, name }) },
-            { label: expanded ? "Collapse project" : "Expand project", icon: <ChevronDown />, run: () => toggle(id) },
+      className="min-w-0 flex-1 rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1.5 focus:border-sky-500" />
+      <button id="chat-details-toggle" aria-label="Show chat details" title="Show modified date and model"
+        aria-pressed={details} onClick={() => setDetails(!details)}
+        className={cn(tool, "px-2", details && "bg-sky-400/15 text-sky-300")}>
+        <ListCollapse id="chat-details-icon" size={15} />
+      </button>
+      <button id="chat-open-only-toggle" aria-label="Show open tabs" title={openOnly ? "Show all chats" : "Show open tabs"}
+        aria-pressed={openOnly} onClick={() => setOpenOnly(!openOnly)}
+        className={cn(tool, "px-2", openOnly && "bg-sky-400/15 text-sky-300")}>
+        <PanelsTopLeft id="chat-open-only-icon" size={15} />
+      </button>
+    </div>
+    <div id="chat-history" style={treeStyle} className="leading-tight min-h-0 flex-1 overflow-y-auto">
+      {entries.map(tab => {
+        if (tab.kind === "chat") return chatRow(tab.chat);
+        const Icon = toolIcons[tab.kind];
+        const title = tab.title || "Browser";
+        const current = tools.active === tab.id;
+        const activate = () => {
+          setPicked(new Set());
+          setAnchor(undefined);
+          search("");
+          tools.select(tab.id);
+        };
+        const dismiss = () => void tools.close(tab.id);
+        return <div id={`sidebar-tab-${tab.id}`} key={tab.id}
+          className={cn("flex items-center rounded hover:bg-zinc-800", current && "bg-sky-400/10 text-sky-300")}
+          onContextMenu={event => showMenu(event, title, [
+            { label: "Open tab", icon: <Icon />, run: activate },
+            { label: "Close tab", icon: <X />, run: dismiss },
           ])}>
-          <div id={`project-head-${id}`} className={cn("flex items-center rounded-md", active?.project === id && "bg-zinc-800 text-white")}>
-            <button id={`expand-${id}`} aria-label={`Expand or collapse ${name}`} aria-expanded={expanded} className={tool} onClick={() => toggle(id)}><ChevronDown id={`arrow-${id}`} className={expanded ? "" : "-rotate-90"} size={14} /></button>
-            <button id={`select-${id}`} className="flex-1 truncate py-2 text-left font-medium" onClick={() => select(id)}>{name}</button>
-            <button id={`rename-${id}`} aria-label={`Rename ${name}`} className={tool} onClick={() => act({ kind: "renameProject", project: id, name })}><Pencil id={`edit-${id}`} size={12} /></button>
-          </div>
-          {expanded && <div id={`history-${id}`} className="ml-2 border-l border-zinc-800 pl-2">
-            <ProjectGroup id={`chat-group-${id}`} title="CHATS" count={history[id]?.length}
-              expanded={!collapsedGroups.includes("chats")} toggle={() => toggleGroup(id, "chats")}
-              action={<button id={`new-chat-${id}`} className={tool} title={`New chat in ${name}`} aria-label={`New chat in ${name}`} onClick={() => newChat(id)}><MessageSquarePlus id={`new-chat-icon-${id}`} size={13} /></button>}>
-            {history[id]?.map(chat => chatRow(chat, id))}
-            {history[id]?.length === 0 && <p id={`history-empty-${id}`} className="py-2 text-zinc-500">No saved chats</p>}
-            </ProjectGroup>
-            <ProjectGroup id={`files-group-${id}`} title="FILES" count={files[id]?.length}
-              expanded={!collapsedGroups.includes("files")} toggle={() => toggleGroup(id, "files")}
-              action={<button id={`chat-file-add-${id}`} title={`New file in ${name}`} aria-label={`New file in ${name}`} className={tool} onClick={() => act({ kind: "createFile", project: id })}><FilePlus2 id={`chat-file-plus-${id}`} size={14} /></button>}>
-            {files[id]?.length === 0 && <p id={`chat-files-empty-${id}`} className="py-2 text-zinc-500">No files yet</p>}
-            {files[id]?.map((path, i) => <div id={`chat-file-${id}-${i}`} key={path}
-              onContextMenu={event => showMenu(event, path, [
-                { label: "Open file", icon: <FileText />, run: () => open(id, path) },
-                { label: "Attach to chat", icon: <Paperclip />, run: () => attach(id, path) },
-                { label: "New file", icon: <FilePlus2 />, run: () => act({ kind: "createFile", project: id }) },
-              ])}
-              className={cn("flex items-center rounded hover:bg-zinc-800", active?.project === id && path === file && "bg-zinc-800 text-sky-300")}>
-              <FileText id={`file-icon-${id}-${i}`} size={12} className="ml-2 shrink-0 text-zinc-500" />
-              <button id={`chat-file-open-${id}-${i}`} title={path} className="flex-1 truncate px-1 py-1.5 text-left" onClick={() => open(id, path)}>{path}</button>
-              <button id={`chat-file-attach-${id}-${i}`} title="Attach saved file" aria-label={`Attach ${path}`} className={tool} onClick={() => attach(id, path)}><Paperclip id={`attachment-${id}-${i}`} size={13} /></button>
-            </div>)}
-            </ProjectGroup>
-          </div>}
-        </section>;
+          <button id={`sidebar-open-${tab.id}`} title={title} aria-label={`${tab.kind} ${title}`} aria-pressed={current}
+            className="flex min-h-[var(--chat-row-height)] min-w-0 flex-1 items-center gap-1 text-left" onClick={activate}>
+            <Icon id={`sidebar-icon-${tab.id}`} size={12} className="ml-2 shrink-0 text-zinc-500" />
+            <span id={`sidebar-title-${tab.id}`} className="truncate">{tab.kind === "file" && tab.dirty && "● "}{title}</span>
+          </button>
+          <button id={`sidebar-close-${tab.id}`} aria-label={`Close tab for ${title}`} title="Close tab"
+            className={cn(tool, "text-zinc-400")} onClick={dismiss}>
+            <X id={`sidebar-close-icon-${tab.id}`} size={12} />
+          </button>
+        </div>;
       })}
-      <h2 id="chat-recents-heading" className={cn(label, "mt-3")}>RECENTS</h2>
-      {history[UNFILED]?.map(chat => chatRow(chat, UNFILED))}
-      {history[UNFILED]?.length === 0 && <p id="chat-recents-empty" className="px-2 text-zinc-500">No recent chats</p>}
-      </>}
+      {!entries.length && <p id="chat-history-empty" className="p-2 text-zinc-500">
+        {needle ? (matches ? openOnly ? "No matching tabs" : "No matching chats" : "Searching…") : openOnly ? "No open tabs" : "No recent chats"}
+      </p>}
     </div>
   </aside>;
 }

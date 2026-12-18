@@ -14,18 +14,28 @@ pub fn ignored(root: &Path, relative: &str, always_ignore: &str) -> Result<bool,
 
 pub fn matcher<'a>(root: &'a Path, always_ignore: &str) -> Result<impl Fn(&Path, bool) -> bool + 'a, String> {
     let global = compile(root, always_ignore, "Always ignore")?;
-    let project = project_rules(root)?;
+    let rules = project_rules(root)?;
+    let disabled = disables_project(&rules);
+    let project = compile(root, &rules, RULES)?;
     Ok(move |relative: &Path, folder: bool| {
         let path = root.join(relative);
-        global.matched_path_or_any_parents(&path, folder).is_ignore()
+        disabled || global.matched_path_or_any_parents(&path, folder).is_ignore()
             || project.matched_path_or_any_parents(&path, folder).is_ignore()
     })
 }
 
-fn project_rules(root: &Path) -> Result<Gitignore, String> {
+fn disables_project(rules: &str) -> bool {
+    rules.trim_start_matches('\u{feff}').lines().any(|line| line.trim() == "*")
+}
+
+pub fn project_disabled(root: &Path) -> Result<bool, String> {
+    Ok(disables_project(&project_rules(root)?))
+}
+
+fn project_rules(root: &Path) -> Result<String, String> {
     let file = match std::fs::File::open(root.join(RULES)) {
         Ok(file) => file,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Gitignore::empty()),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(String::new()),
         Err(_) => return Err(format!("Cannot open {RULES}")),
     };
     const LIMIT: u64 = 256 * 1024;
@@ -35,7 +45,7 @@ fn project_rules(root: &Path) -> Result<Gitignore, String> {
     if rules.len() as u64 > LIMIT {
         return Err(format!("{RULES} exceeds 256 KB"));
     }
-    compile(root, &rules, RULES)
+    Ok(rules)
 }
 
 fn compile(root: &Path, rules: &str, source: &str) -> Result<Gitignore, String> {

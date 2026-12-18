@@ -39,8 +39,11 @@ function priority(item: FocusItem) {
   return item.status === "complete" ? 2 : item.status === "failure" ? 1 : 0;
 }
 
-export function focusCandidates(items: FocusItem[]) {
-  return [...new Map(items.map(item => [item.key, item])).values()]
+export const FOCUS_IGNORE_MS = 60 * 60 * 1000;
+
+export function focusCandidates(items: FocusItem[], attentionOnly = false, ignoredUntil: Record<string, number> = {}, now = Date.now()) {
+  const eligible = items.filter(item => item.status !== "complete" || (!attentionOnly && !(ignoredUntil[item.key] > now)));
+  return [...new Map(eligible.map(item => [item.key, item])).values()]
     .sort((a, b) => priority(a) - priority(b) || a.key.localeCompare(b.key))
     .slice(0, 60);
 }

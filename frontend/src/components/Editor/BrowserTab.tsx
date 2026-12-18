@@ -169,8 +169,9 @@ export function BrowserTab({ tab, active, updateTab }: Props) {
   zoomRef.current = zoom;
 
   useEffect(() => {
-    if (!focused) setDraft(tab.url);
-  }, [focused, tab.url]);
+    // Keep an unsent search in a blank editor tab when switching tabs.
+    if (!focused && (tab.url || updateTab)) setDraft(tab.url);
+  }, [focused, tab.url, updateTab]);
 
   useEffect(() => {
     if (!tab.url) return;
@@ -524,120 +525,125 @@ export function BrowserTab({ tab, active, updateTab }: Props) {
         >
           <RotateCw id={`browser-reload-icon-${tab.key}`} size={14} />
         </button>
-        <input
-          id={`browser-url-${tab.key}`}
-          value={draft}
-          placeholder="Search DuckDuckGo or enter a URL"
-          aria-label="Search DuckDuckGo or enter a URL"
-          spellCheck={false}
-          onChange={(event) => setDraft(event.target.value)}
-          onFocus={() => setFocused(true)}
-          onBlur={() => setFocused(false)}
-          className="min-w-0 flex-1 rounded border border-zinc-800 bg-zinc-900 px-2 py-1 text-xs text-zinc-100 outline-none placeholder:text-zinc-600 focus:border-sky-700"
-        />
-        {/Windows/i.test(navigator.userAgent) && ([
-          ["cache", Eraser, "Clear HTTP cache for all tabs in this browser profile and reload"],
-          ["site", Cookie, "Delete cookies and site data for this site and reload (may sign you out)"],
-          ["mediaPermissions", Camera, "Reset this site's camera and microphone permissions and reload"],
-        ] as const).map(([target, Icon, title]) => {
-          const id = `browser-clear-${target}-${tab.key}`;
-          return <button id={id} key={target} type="button" title={title} aria-label={title}
-            disabled={!loaded || !tab.url || !!clearing} onClick={() => void clearData(target)}
-            className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-40">
-            {clearing === target ? <LoaderCircle id={id+"-busy"} className="animate-spin" size={14} />
-              : cleared === target ? <Check id={id+"-done"} className="text-emerald-400" size={14} />
-              : <Icon id={id+"-icon"} size={14} />}
-          </button>;
-        })}
-        <div
-          id={`browser-zoom-${tab.key}`}
-          role="group"
-          aria-label="Browser zoom"
-          className="flex shrink-0 items-center"
-        >
+        <div id={`browser-address-tools-${tab.key}`} className="@container flex min-w-0 flex-1 items-center gap-1">
+          {/* Reserve the normal width while the focused input grows over adjacent controls. */}
+          <div id={`browser-address-slot-${tab.key}`} className="min-w-0 flex-1">
+            <input
+              id={`browser-url-${tab.key}`}
+              value={draft}
+              placeholder="Search DuckDuckGo or enter a URL"
+              aria-label="Search DuckDuckGo or enter a URL"
+              spellCheck={false}
+              onChange={(event) => setDraft(event.target.value)}
+              onFocus={() => setFocused(true)}
+              onBlur={() => setFocused(false)}
+              className="relative block w-full min-w-full max-w-[100cqw] rounded border border-zinc-800 bg-zinc-900 px-2 py-1 text-xs text-zinc-100 outline-none placeholder:text-zinc-600 focus:z-10 focus:border-sky-700 supports-[field-sizing:content]:focus:not-placeholder-shown:w-auto field-sizing-content"
+            />
+          </div>
+          {/Windows/i.test(navigator.userAgent) && ([
+            ["cache", Eraser, "Clear HTTP cache for all tabs in this browser profile and reload"],
+            ["site", Cookie, "Delete cookies and site data for this site and reload (may sign you out)"],
+            ["mediaPermissions", Camera, "Reset this site's camera and microphone permissions and reload"],
+          ] as const).map(([target, Icon, title]) => {
+            const id = `browser-clear-${target}-${tab.key}`;
+            return <button id={id} key={target} type="button" title={title} aria-label={title}
+              disabled={!loaded || !tab.url || !!clearing} onClick={() => void clearData(target)}
+              className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-40">
+              {clearing === target ? <LoaderCircle id={id+"-busy"} className="animate-spin" size={14} />
+                : cleared === target ? <Check id={id+"-done"} className="text-emerald-400" size={14} />
+                : <Icon id={id+"-icon"} size={14} />}
+            </button>;
+          })}
+          <div
+            id={`browser-zoom-${tab.key}`}
+            role="group"
+            aria-label="Browser zoom"
+            className="flex shrink-0 items-center"
+          >
+            <button
+              id={`browser-zoom-out-${tab.key}`}
+              type="button"
+              title="Zoom out"
+              aria-label="Zoom out"
+              disabled={!!preview || !tab.url || zoom <= MIN_BROWSER_ZOOM}
+              onClick={() => setPageZoom(zoom - BROWSER_ZOOM_STEP)}
+              className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30"
+            >
+              <Minus id={`browser-zoom-out-icon-${tab.key}`} size={14} />
+            </button>
+            <button
+              id={`browser-zoom-reset-${tab.key}`}
+              type="button"
+              title="Reset zoom"
+              aria-label={`Reset zoom (${zoom}%)`}
+              disabled={!!preview || !tab.url}
+              onClick={() => setPageZoom(DEFAULT_BROWSER_ZOOM)}
+              className="min-w-10 rounded px-1 py-0.5 text-[11px] tabular-nums text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30"
+            >
+              {zoom}%
+            </button>
+            <button
+              id={`browser-zoom-in-${tab.key}`}
+              type="button"
+              title="Zoom in"
+              aria-label="Zoom in"
+              disabled={!!preview || !tab.url || zoom >= MAX_BROWSER_ZOOM}
+              onClick={() => setPageZoom(zoom + BROWSER_ZOOM_STEP)}
+              className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30"
+            >
+              <Plus id={`browser-zoom-in-icon-${tab.key}`} size={14} />
+            </button>
+          </div>
+          <BrowserDownloads key={label} label={label} active={active} />
           <button
-            id={`browser-zoom-out-${tab.key}`}
+            id={`browser-external-${tab.key}`}
             type="button"
-            title="Zoom out"
-            aria-label="Zoom out"
-            disabled={!!preview || !tab.url || zoom <= MIN_BROWSER_ZOOM}
-            onClick={() => setPageZoom(zoom - BROWSER_ZOOM_STEP)}
+            title="Open in the system browser"
+            aria-label="Open in the system browser"
+            disabled={!tab.url}
+            onClick={() => void browserOpenExternal(tab.url).catch((caught) => setProblem(messageOf(caught)))}
             className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30"
           >
-            <Minus id={`browser-zoom-out-icon-${tab.key}`} size={14} />
+            <ExternalLink id={`browser-external-icon-${tab.key}`} size={14} />
           </button>
           <button
-            id={`browser-zoom-reset-${tab.key}`}
+            id={`browser-devtools-${tab.key}`}
             type="button"
-            title="Reset zoom"
-            aria-label={`Reset zoom (${zoom}%)`}
-            disabled={!!preview || !tab.url}
-            onClick={() => setPageZoom(DEFAULT_BROWSER_ZOOM)}
-            className="min-w-10 rounded px-1 py-0.5 text-[11px] tabular-nums text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30"
+            title="Developer tools"
+            aria-label="Developer tools"
+            disabled={!loaded || !tab.url}
+            aria-pressed={docked}
+            onClick={() => void (docked ? closeDock() : openDock())}
+            className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30 aria-pressed:bg-sky-900 aria-pressed:text-sky-200"
           >
-            {zoom}%
+            <Bug id={`browser-devtools-icon-${tab.key}`} size={14} />
           </button>
+          {!updateTab && <>
           <button
-            id={`browser-zoom-in-${tab.key}`}
+            id={`browser-attach-${tab.key}`}
             type="button"
-            title="Zoom in"
-            aria-label="Zoom in"
-            disabled={!!preview || !tab.url || zoom >= MAX_BROWSER_ZOOM}
-            onClick={() => setPageZoom(zoom + BROWSER_ZOOM_STEP)}
+            title="Attach this page to the agent chat"
+            aria-label="Attach this page to the agent chat"
+            disabled={!tab.url}
+            onClick={attachCurrentPage}
             className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30"
           >
-            <Plus id={`browser-zoom-in-icon-${tab.key}`} size={14} />
+            <Paperclip id={`browser-attach-icon-${tab.key}`} size={14} />
           </button>
+          <button
+            id={`browser-select-${tab.key}`}
+            type="button"
+            title="Select an element to send to the agent"
+            aria-label="Select an element"
+            aria-pressed={picking}
+            disabled={!tab.url}
+            onClick={() => (picking ? stopPick() : startPick())}
+            className={picking ? "rounded bg-sky-900 p-1 text-sky-200" : "rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30"}
+          >
+            <Crosshair id={`browser-select-icon-${tab.key}`} size={14} />
+          </button>
+          </>}
         </div>
-        <BrowserDownloads key={label} label={label} active={active} />
-        <button
-          id={`browser-external-${tab.key}`}
-          type="button"
-          title="Open in the system browser"
-          aria-label="Open in the system browser"
-          disabled={!tab.url}
-          onClick={() => void browserOpenExternal(tab.url).catch((caught) => setProblem(messageOf(caught)))}
-          className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30"
-        >
-          <ExternalLink id={`browser-external-icon-${tab.key}`} size={14} />
-        </button>
-        <button
-          id={`browser-devtools-${tab.key}`}
-          type="button"
-          title="Developer tools"
-          aria-label="Developer tools"
-          disabled={!loaded || !tab.url}
-          aria-pressed={docked}
-          onClick={() => void (docked ? closeDock() : openDock())}
-          className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30 aria-pressed:bg-sky-900 aria-pressed:text-sky-200"
-        >
-          <Bug id={`browser-devtools-icon-${tab.key}`} size={14} />
-        </button>
-        {!updateTab && <>
-        <button
-          id={`browser-attach-${tab.key}`}
-          type="button"
-          title="Attach this page to the agent chat"
-          aria-label="Attach this page to the agent chat"
-          disabled={!tab.url}
-          onClick={attachCurrentPage}
-          className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30"
-        >
-          <Paperclip id={`browser-attach-icon-${tab.key}`} size={14} />
-        </button>
-        <button
-          id={`browser-select-${tab.key}`}
-          type="button"
-          title="Select an element to send to the agent"
-          aria-label="Select an element"
-          aria-pressed={picking}
-          disabled={!tab.url}
-          onClick={() => (picking ? stopPick() : startPick())}
-          className={picking ? "rounded bg-sky-900 p-1 text-sky-200" : "rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30"}
-        >
-          <Crosshair id={`browser-select-icon-${tab.key}`} size={14} />
-        </button>
-        </>}
       </form>
       {picking || picked ? (
         <div id={`browser-pick-${tab.key}`} className="flex shrink-0 items-center gap-2 border-b border-zinc-800 bg-zinc-950 px-2 py-1 text-xs text-zinc-300">

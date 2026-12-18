@@ -383,7 +383,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
       }
       case "message": {
         return (
-          <div id={id} key={item.id} className="flex flex-col items-start gap-1.5">
+          <div id={id} key={item.id} data-chat-reply={item.id} className="flex flex-col items-start gap-1.5">
             <AgentMarkdown id={`${id}-body`} source={planReply(item.text, item.turnId === runningTurn) || (item.turnId === runningTurn ? "Updating plan…" : "Plan update")} project={project} streaming={item.turnId === runningTurn} />
           </div>
         );

@@ -27,8 +27,10 @@ pub enum Operation {
     PreviewImage { project: Uuid, name: String },
     FileDirectory { project: Uuid, name: String },
     ProjectDirectory { project: Uuid },
+    SharedDirectory,
     CreateFile { project: Uuid, name: String },
     ReadFile { project: Uuid, name: String },
+    ApplyEdit { project: Uuid, conversation: String, grant: Uuid, name: String, text: String, original: String, saved: Option<String> },
     SaveFile { project: Uuid, name: String, text: String, original: String },
 }
 
@@ -61,8 +63,8 @@ fn directory(parent: &Path, name: &str) -> Result<PathBuf, String> {
 
 fn initialize(config: &Path) -> Result<PathBuf, String> {
     if !config.is_dir() { return Err("Settings folder unavailable.".into()); }
-    let root = directory(config, ROOT)?;
-    for name in ["projects", "conversations", "deleted", "pending", "read"] {
+    let root = directory(&directory(config, crate::ai_chat::FOLDER_NAME)?, ROOT)?;
+    for name in ["projects", "conversations", "deleted", "pending", "read", "files"] {
         directory(&root, name)?;
     }
     directory(&root.join("pending"), "last-written")?;
@@ -106,6 +108,20 @@ pub fn file(dir: &Path, name: &str) -> Result<PathBuf, String> {
         return Err("Use a valid file name without a directory.".into());
     }
     checked(dir.join(name))
+}
+
+// Legacy attachments are single names scoped to a project. Only files/... can
+// address the shared tree. Check every component, including intermediate links.
+pub fn nested_file(dir: &Path, relative: &str) -> Result<PathBuf, String> {
+    relative.split('/').try_fold(dir.to_owned(), |parent, part| file(&parent, part))
+}
+
+fn document(root: &Path, project: Uuid, name: &str) -> Result<PathBuf, String> {
+    if let Some(relative) = name.strip_prefix("files/") {
+        nested_file(&directory(root, "files")?, relative)
+    } else {
+        file(&files(root, &project.to_string())?, name)
+    }
 }
 
 const IMPORT_LIMIT: usize = 20 * 1024 * 1024;
@@ -164,7 +180,7 @@ fn execute(root: &Path, op: Operation) -> Result<Value, String> {
     let state_path = checked(root.join("state.json"))?;
     let project_path = checked(root.join("projects.json"))?;
     match op {
-        SearchChats { query } => return Ok(json!(crate::ai_chat::search_chat_mode(root, &query)?)),
+        SearchChats { query } => return Ok(json!(crate::ai_chat::search_chat_mode(root, &query, false)?)),
         Open => return Ok(json!({"projects":projects(root)?, "state":read::<Value>(&state_path)?})),
         Persist { state } => crate::ai_chat::write_json(&state_path, &state)?,
         CreateProject { name } | RenameProject { name, .. } if name.trim().is_empty() =>
@@ -223,7 +239,7 @@ fn execute(root: &Path, op: Operation) -> Result<Value, String> {
         }
         PreviewImage { project, name } => {
             let mime = crate::ai_chat::image_mime(&name).ok_or("Unsupported image.")?;
-            let path = file(&files(root, &project.to_string())?, &name)?;
+            let path = document(root, project, &name)?;
             let data = STANDARD.encode(read_attachment(&path)?);
             return Ok(Value::String(format!("data:{mime};base64,{data}")));
         }
@@ -235,18 +251,50 @@ fn execute(root: &Path, op: Operation) -> Result<Value, String> {
             return Ok(json!(dir));
         }
         ProjectDirectory { project } => return Ok(json!(files(root, &project.to_string())?)),
+        SharedDirectory => return Ok(json!(directory(root, "files")?)),
         CreateFile { project, name } => {
             let path = file(&files(root, &project.to_string())?, &name)?;
             fs::File::create_new(path).map_err(|e| e.to_string())?;
         }
         ReadFile { project, name } => {
-            let path = file(&files(root, &project.to_string())?, &name)?;
+            let path = document(root, project, &name)?;
+            if name.starts_with("files/") {
+                if path.is_dir() {
+                    let entries = crate::files::list_directory(&root.join("files"), &name[6..])?;
+                    return Ok(json!(entries.into_iter().map(|e| e.name).collect::<Vec<_>>().join("\n")));
+                }
+                let bytes = read_attachment(&path)?;
+                if bytes.contains(&0) { return Err("Cannot edit a binary file as text.".into()); }
+                return String::from_utf8(bytes).map(Value::String).map_err(|e| e.to_string());
+            }
             return fs::read_to_string(path).map(Value::String).map_err(|e| e.to_string());
+        }
+        ApplyEdit { project, conversation, grant, name, text, original, saved } => {
+            use sha2::{Digest, Sha256};
+            if text.contains('\0') || text.len() > 240_000 {
+                return Err("Invalid file replacement.".into());
+            }
+            // Check exact turn ownership before resolving or reading the proposed path.
+            let disk_hash = crate::ai_chat::take_edit(root, &project.to_string(), &conversation, &name, grant, &original)?;
+            let baseline = saved.unwrap_or_else(|| original.clone());
+            let hash: [u8; 32] = Sha256::digest(baseline.as_bytes()).into();
+            if hash != disk_hash && baseline != original {
+                return Err("The file has changed since it was attached.".into());
+            }
+            let (dir, relative) = match name.strip_prefix("files/") {
+                Some(relative) => (checked(root.join("files"))?, relative),
+                None => (files(root, &project.to_string())?, name.as_str()),
+            };
+            if !nested_file(&dir, relative)?.is_file() {
+                return Err("The attached file no longer exists.".into());
+            }
+            if let Some(reason) = crate::agent_ignore::block_reason(&dir, relative) { return Err(reason); }
+            return execute(root, SaveFile { project, name, text, original: baseline });
         }
         SaveFile { project, name, text, original } => {
             use std::io::Write;
-            let dir = files(root, &project.to_string())?;
-            let path = file(&dir, &name)?;
+            let path = document(root, project, &name)?;
+            let dir = path.parent().ok_or("Missing file directory.")?;
             if fs::read_to_string(&path).map_err(|e| e.to_string())? != original {
                 return Err("File changed on disk. Copy your edits before reopening.".into());
             }
@@ -264,7 +312,29 @@ fn execute(root: &Path, op: Operation) -> Result<Value, String> {
 pub async fn chat_mode(app: tauri::AppHandle, folder: String, operation: Operation) -> Result<Value, String> {
     crate::blocking(move || {
         let _guard = crate::app_storage::storage_lock()?;
-        execute(&root(&app, &folder)?, operation)
+        let shared = root(&app, &folder)?;
+        let since = crate::app_storage::chat_sync_since(&app)?;
+        if let Operation::SearchChats { query } = &operation {
+            return Ok(json!(crate::ai_chat::search_chat_mode(&shared, query, since.is_some())?));
+        }
+        // Tab state contains drafts, attachment references and chat titles.
+        if matches!(operation, Operation::Open | Operation::Persist { .. }) {
+            let local = crate::ai_chat::local_history(&shared)?;
+            let state = checked(local.join("state.json"))?;
+            if since != Some(0) || state.exists() {
+                match operation {
+                    Operation::Persist { state: value } => {
+                        crate::ai_chat::write_json(&state, &value)?;
+                        return Ok(Value::Null);
+                    }
+                    Operation::Open if state.exists() => {
+                        return Ok(json!({"projects":projects(&shared)?, "state":read::<Value>(&state)?}));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        execute(&shared, operation)
     }).await
 }
 
@@ -272,6 +342,27 @@ pub async fn chat_mode(app: tauri::AppHandle, folder: String, operation: Operati
 mod tests {
     use super::*;
     use Operation::*;
+
+    #[test]
+    fn chat_mode_shared_files_are_nested_and_scoped() {
+        let config = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        fs::create_dir(&config).unwrap();
+        let root = initialize(&config).unwrap();
+        let dir = root.join("files");
+        assert_eq!(execute(&root, SharedDirectory).unwrap(), json!(dir));
+        fs::create_dir(dir.join("notes")).unwrap();
+        fs::write(dir.join("notes/test.txt"), "first").unwrap();
+        let project = Uuid::nil();
+        let name = "files/notes/test.txt".to_owned();
+        let save = || SaveFile { project, name: name.clone(), original: "first".into(), text: "second".into() };
+        execute(&root, save()).unwrap();
+        assert!(execute(&root, save()).is_err());
+        assert_eq!(execute(&root, ReadFile { project, name }).unwrap(), "second");
+        for invalid in ["files/../state.json", "files//x", "files/a/../../b", "files/C:/x", "files/a\\b"] {
+            assert!(document(&root, project, invalid).is_err());
+        }
+        fs::remove_dir_all(config).unwrap();
+    }
 
     #[test]
     fn chat_mode_paste_preserves_bytes_and_existing_files() {
@@ -317,7 +408,9 @@ mod tests {
         for invalid in ["..", "../outside", "x\\y", "c:foo", "nul.txt", "trailing."] {
             assert!(file(&root, invalid).is_err());
         }
-        assert!(!config.join("ai-chat").exists());
+        assert_eq!(root, config.join("ai/chat-mode-ai-chats"));
+        assert!(!config.join("chat-mode-ai-chats").exists());
+        assert!(!config.join("ai/conversations").exists());
         fs::remove_dir_all(config).unwrap();
     }
 }

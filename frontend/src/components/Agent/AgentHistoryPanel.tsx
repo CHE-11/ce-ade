@@ -1,4 +1,4 @@
-import { agentTranscripts } from "../../lib/git-client";
+import { SavedTranscripts } from "./SavedTranscripts";
 import { sessionSummary } from "../../lib/agent/session-summary";
 import { useTaskApprovalChats } from "../../lib/agent/use-task-approval-chats";
 import { AgentTaskApprovalIcon } from "./AgentTaskApprovalIcon";
@@ -10,6 +10,7 @@ import { usePlanChats } from "../../lib/agent/use-plan-chats";
 import { createPortal } from "react-dom";
 import { beginComposerDrag } from "../../lib/composer-drag";
 import { PROJECT_DROP_EVENT, type ProjectDrop } from "../../lib/agent-context";
+import { openNewAgentChat } from "../../lib/reuse-editor-tab";
 import { PanelRows, usePanelScroll } from "../PanelRows";
 import { ChevronDown, ChevronRight, List, ListTree, Loader2, MessageSquare, MessageSquarePlus, Pencil, RefreshCw, Search, Sparkles, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -20,7 +21,7 @@ import { BUILTIN_AGENTS, selectableAgents } from "../../lib/agent-models";
 import { AgentBrandIcon, hasAgentBrand } from "./AgentBrandIcon";
 import { cn } from "../../lib/cn";
 import { sameProject } from "../../lib/paths";
-import { continueTranscript, sessionKey, useAgents, type SessionState } from "../../lib/stores/agents";
+import { sessionKey, useAgents, type SessionState } from "../../lib/stores/agents";
 import { useEditor } from "../../lib/stores/editor";
 import { useSettings } from "../../lib/stores/settings";
 import { absoluteTime, relativeTime } from "../../lib/time";
@@ -506,9 +507,7 @@ export function AgentHistoryPanel({ project, active }: Props) {
     const chosen = [agent ?? "", current, useSettings.getState().agents.defaultAgent, agentNames[0] ?? ""].find((name) =>
       agentNames.some((item) => item.toLowerCase() === name.toLowerCase()),
     );
-    if (!chosen) return;
-    const name = store.createSession(chosen);
-    if (name) useEditor.getState().openAgent(chosen, name);
+    if (chosen) openNewAgentChat(chosen);
   };
 
   const openChat = async (agent: string, session: AgentSession) => {
@@ -712,7 +711,7 @@ export function AgentHistoryPanel({ project, active }: Props) {
       {project && !loading && groups.length === 0 && !error && !allFailed && historyReady ? (
         <div id="agent-history-empty" className="flex flex-col gap-2 px-3 py-2">
           <p id="agent-history-empty-copy" className="text-xs leading-5 text-zinc-500">
-            No chats yet. A new chat is kept with this project.
+            No local chats yet.
           </p>
           <button
             id="agent-history-empty-new"
@@ -733,8 +732,9 @@ export function AgentHistoryPanel({ project, active }: Props) {
         </p>
       ) : null}
 
-      {project && <SavedTranscripts key={project} project={project} agents={agentNames} />}
       <div id="agent-history-list" ref={scrollRef} data-panel-scroll="" className="min-h-0 flex-1 overflow-y-auto pb-2">
+        {active && project && <SavedTranscripts key={project} project={project} agents={agentNames}
+          query={query} local={displayed} />}
         {grouped
           ? filteredGroups.map((agent) => {
               const open = !collapsed[agent.name];
@@ -809,7 +809,7 @@ export function AgentHistoryPanel({ project, active }: Props) {
                 </section>
               );
             })}
-        {query.trim() && filteredGroups.length === 0 ? <p className="px-3 py-2 text-xs text-zinc-500">No matching chats.</p> : null}
+
         {!allFailed
           ? failed.map((agent) => {
               const agentId = domId("agent-history-agent-error", agent.name);
@@ -855,44 +855,4 @@ export function AgentHistoryPanel({ project, active }: Props) {
       ) : null}
     </div>
   );
-}
-
-function SavedTranscripts({ project, agents }: { project: string; agents: string[] }) {
-  const [items, setItems] = useState<Awaited<ReturnType<typeof agentTranscripts>>>([]);
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  async function refresh(copy: boolean) {
-    setBusy(true);
-    setError("");
-    try {
-      setItems(await agentTranscripts(project, copy ? agents : []));
-    } catch (reason) {
-      setError(messageOf(reason));
-    } finally {
-      setBusy(false);
-    }
-  }
-  return <details id="saved-transcripts" className="max-h-[45%] shrink-0 overflow-auto px-3 py-2 text-xs text-zinc-300"
-    onToggle={event => { if (event.currentTarget.open) void refresh(false); }}>
-    <summary id="saved-transcripts-heading" className="cursor-pointer">Saved transcripts</summary>
-    <p id="saved-transcripts-note" className="my-2 text-zinc-400">Copy visible messages from enabled agents in this project to the conversation folder. Messages can contain private data.</p>
-    <button id="save-transcripts" type="button" className="text-sky-300" disabled={busy || !agents.length} onClick={() => void refresh(true)}>Copy project chats</button>
-    <button id="refresh-transcripts" type="button" className="ml-3 text-sky-300" disabled={busy} onClick={() => void refresh(false)}>Refresh</button>
-    {error && <p id="saved-transcript-error" role="alert" className="text-red-300">{error}</p>}
-    {items.map(item => {
-      const text = item.messages.map(m => m.role + ": " + m.text).join("\n\n");
-      const id = "saved-" + item.id;
-      return <details id={id} key={id} className="my-2">
-        <summary id={id + "-title"} className="cursor-pointer">{item.agent} &middot; {item.title}{item.archived && " (archived)"}</summary>
-        <pre id={id + "-body"} className="my-2 whitespace-pre-wrap break-words">{text}</pre>
-        <button id={id + "-continue"} type="button" disabled={!agents.includes(item.agent)} className="text-sky-300 disabled:text-zinc-500"
-          onClick={() => {
-            if (useAgents.getState().project !== project) return;
-            const name = continueTranscript(project, item);
-            if (name) useEditor.getState().openAgent(item.agent, name);
-          }}>Continue on this machine</button>
-        <p id={id + "-review"} className="text-zinc-400">Review the last 16,000 characters in a new draft before sending.</p>
-      </details>;
-    })}
-  </details>;
 }

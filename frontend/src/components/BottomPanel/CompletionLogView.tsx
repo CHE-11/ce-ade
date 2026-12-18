@@ -1,3 +1,4 @@
+import { useSuggestionsDisabled } from "@/lib/use-suggestions-disabled";
 import { useEffect, useState } from "react";
 import { aiChatStatus } from "../../lib/chat-client";
 import { clearCompletionLog, useCompletionLog } from "../../lib/completion-log";
@@ -17,8 +18,10 @@ export function CompletionLogView({ project }: { project: string | null }) {
     }).catch(() => {});
     return () => { active = false; };
   }, [editor]);
+  const disabled = useSuggestionsDisabled(project);
   const issue = !root ? "Select a project." :
-    !editor.completionProjects.includes(root) ? "Disabled for this project. Enable inline AI completion in Settings → Editor." :
+    disabled ? "Disabled by * in .ce-ade/ignore/suggestion.ignore." :
+    !editor.completionEnabled ? "Disabled globally. Enable inline AI completion in Settings → Editor." :
     missingKey ? "Add a Vercel AI Gateway key in Settings → AI Chat." :
     !editor.completionModel ? "Select a completion model in Settings → Editor." : "";
   const status = issue || `${editor.completionModel} · ${editor.completionDelay} ms delay · ${editor.completionMultiline ? "Multiline" : "Single line"} · ${editor.completionTokens} tokens`;

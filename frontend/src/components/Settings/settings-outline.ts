@@ -5,6 +5,7 @@ import { COLOR_MODE_OPTIONS, THEMES } from "../../lib/appearance";
 export type SettingsTabId =
   | "app"
   | "appearance"
+  | "chat-mode"
   | "editor"
   | "runner"
   | "chat"
@@ -16,12 +17,13 @@ export type SettingsTabId =
   | "git"
   | "browser";
 
-export type SettingsGroupId = "general" | "workspace" | "ai";
+export type SettingsGroupId = "general" | "workspace" | "ai" | "chat-mode";
 
 export const SETTINGS_GROUPS: readonly { id: SettingsGroupId; label: string }[] = [
   { id: "general", label: "General" },
   { id: "workspace", label: "Workspace & Code" },
   { id: "ai", label: "AI & Agents" },
+  { id: "chat-mode", label: "Chat Mode" },
 ];
 
 /** A row search can show or hide without hiding the whole section. */
@@ -94,7 +96,8 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
     preambleIds: ["app-settings-intro"],
     sections: [
       { id: "app-settings-application", label: "Application", keywords: "executable version updates check path install" },
-      { id: "app-settings-location", label: "App Config", keywords: "settings themes skills plugins conversations ai chat history folder ce-ade.json directory path share home drive open reveal" },
+      { id: "app-settings-location", label: "App Config", keywords: "settings themes skills plugins conversations ai chat history folder ce-ade.json directory path share home drive open reveal agent transcripts autosave sync" },
+      { id: "app-settings-time-zone", label: "Time Zone", keywords: "timezone chat sidebar dates times settings backups UTC" },
       {
         id: "app-settings-projects",
         label: "Projects",
@@ -143,6 +146,7 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
         keywords: "toolbar labels folder color indent guides tree style background font",
         controls: [
           { id: "appearance-settings-toolbar-labels-label", label: "Show toolbar button labels", keywords: "toolbar text icons labels" },
+          { id: "appearance-settings-icon-only-tabs-label", label: "Icon-only tabs", keywords: "compact editor tabs hide names labels agent provider browser terminal settings" },
           { id: "appearance-settings-folder-indicator-label", label: "Folder indent guides", keywords: "tree indent lines" },
           { id: "appearance-settings-folder-color-block", label: "Folder color tinting", keywords: "background font color folders" },
           { id: "appearance-settings-folder-unique-label", label: "Unique color per folder", keywords: "palette rainbow folders" },
@@ -197,6 +201,18 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
     ],
   },
   {
+    id: "chat-mode",
+    group: "chat-mode",
+    label: "Chat Mode",
+    description: "Customize file editors and the sidebar in Chat Mode.",
+    sections: [
+      { id: "chat-appearance-settings", label: "Editor", keywords: "chat files agent code editor autosave format on save" },
+      { id: "chat-appearance-sync", label: "Sync to Agent Editor" },
+      { id: "chat-appearance-editor", label: "Editor Appearance", keywords: "font family size line height ligatures wrap minimap numbers whitespace cursor sticky scroll bracket pairs" },
+      { id: "chat-appearance-tree", label: "Tree Appearance", keywords: "tree text size row height horizontal padding sidebar" },
+    ],
+  },
+  {
     id: "editor",
     group: "workspace",
     label: "Editor",
@@ -221,7 +237,7 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
         label: "Inline AI completion",
         keywords: "gateway autocomplete copilot suggestions ghost text",
         controls: [
-          { id: "completion-project-field", label: "Enable for this project" },
+          { id: "completion-enabled-field", label: "Enable inline suggestions" },
           { id: "completion-model-field", label: "Completion model" },
           { id: "completion-delay-field", label: "Delay" },
           { id: "completion-tokens-field", label: "Maximum output tokens" },

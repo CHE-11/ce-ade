@@ -1,5 +1,4 @@
-import { transcriptSettings } from "@/lib/git-client";
-import { useEffect as useTranscriptEffect, useState as useTranscriptState } from "react";
+import { SettingsSwitch } from "./SettingsSwitch";
 import { Plus } from "lucide-react";
 import { memo, useState } from "react";
 import type { AgentSettings as AgentSettingsData, McpServer, ThinkingMode } from "../../../../types/git";
@@ -190,7 +189,6 @@ export const AgentSettings = memo(function AgentSettings({ busy, value, error, o
       aria-labelledby="settings-tab-agents"
       className="mt-4 flex flex-col gap-3"
     >
-      <TranscriptPreference />
       <div id="agent-settings-providers">
         <AgentSettingsPanel
           embedded
@@ -246,13 +244,12 @@ export const AgentSettings = memo(function AgentSettings({ busy, value, error, o
           ))}
         </div>
         <label id="agent-settings-computer-use-label" htmlFor="agent-settings-computer-use" className="mt-3 flex cursor-pointer items-start gap-2 rounded-md border border-zinc-800 px-2.5 py-2 hover:border-zinc-700">
-          <input
+          <SettingsSwitch
             id="agent-settings-computer-use"
-            type="checkbox"
             checked={value.computerUse !== false}
             disabled={busy}
             onChange={(event) => onChange({ computerUse: event.target.checked })}
-            className="mt-0.5 size-3.5 shrink-0 accent-sky-500"
+            className="mt-0.5"
           />
           <span id="agent-settings-computer-use-text" className="flex flex-col">
             <span id="agent-settings-computer-use-title" className="text-sm text-zinc-100">
@@ -300,14 +297,12 @@ export const AgentSettings = memo(function AgentSettings({ busy, value, error, o
                   return (
                     <tr id={`agent-settings-security-rule-${rule.id}`} key={rule.id} className={cn("border-b border-zinc-800/80", checked && "bg-sky-500/10")}>
                       <td id={`agent-settings-security-rule-${rule.id}-ask`} className="px-2 py-1.5 align-middle">
-                        <input
+                        <SettingsSwitch
                           id={`agent-settings-security-rule-${rule.id}-input`}
-                          type="checkbox"
                           checked={checked}
                           disabled={busy}
                           aria-label={rule.label}
                           onChange={(event) => setAlwaysAsk(rule.tokens, event.target.checked)}
-                          className="size-3.5 accent-sky-500"
                         />
                       </td>
                       <td id={`agent-settings-security-rule-${rule.id}-rule`} className="px-2 py-1.5">
@@ -337,14 +332,12 @@ export const AgentSettings = memo(function AgentSettings({ busy, value, error, o
                 {customAsk.map((token) => (
                   <tr id={`agent-settings-security-rule-${token}`} key={token} className="border-b border-zinc-800/80 bg-sky-500/10">
                     <td id={`agent-settings-security-rule-${token}-ask`} className="px-2 py-1.5 align-middle">
-                      <input
+                      <SettingsSwitch
                         id={`agent-settings-security-rule-${token}-input`}
-                        type="checkbox"
                         checked
                         disabled={busy}
                         aria-label={`Always ask when ${token} is involved`}
                         onChange={() => onChange({ alwaysAsk: alwaysAsk.filter((item) => item !== token) })}
-                        className="size-3.5 accent-sky-500"
                       />
                     </td>
                     <td id={`agent-settings-security-rule-${token}-rule`} className="px-2 py-1.5">
@@ -441,18 +434,3 @@ export const AgentSettings = memo(function AgentSettings({ busy, value, error, o
     </div>
   );
 });
-
-function TranscriptPreference() {
-  const [auto, setAuto] = useTranscriptState<boolean>();
-  const [error, setError] = useTranscriptState("");
-  function refresh(value?: boolean) {
-    setError("");
-    void transcriptSettings(value).then(result => setAuto(result.autoTranscripts), e => setError(String(e)));
-  }
-  useTranscriptEffect(() => { refresh(); }, []);
-  return <label id="agent-transcript-label" className="flex items-center gap-2 text-sm">
-    <input id="agent-auto-transcripts" type="checkbox" disabled={auto === undefined} checked={!!auto} onChange={e => refresh(e.target.checked)} />
-    Save visible agent messages in App Config after each turn. Messages may contain private data.
-    {error && <span id="agent-transcript-error" role="alert">{error}</span>}
-  </label>;
-}

@@ -1,3 +1,4 @@
+import { SettingsSwitch } from "./SettingsSwitch";
 import { Bell, BellOff, RotateCcw, Volume2, VolumeX } from "lucide-react";
 import { memo, useEffect, useRef, useState } from "react";
 import type { AgentAlertRule, AgentAlerts, AgentSoundId, AiChatAlertRule, AiChatAlerts, AiChatSettings as AiChatSettingsData } from "../../../../types/git";
@@ -223,13 +224,11 @@ export const NotificationsSettings = memo(function NotificationsSettings({
                 </td>
                 <td id="notifications-agent-background-event" colSpan={3} className="px-2 py-1.5 align-middle">
                   <label id="notifications-agent-background-label" htmlFor="notifications-agent-background-input" className="flex cursor-pointer items-center gap-2 text-xs text-zinc-300">
-                    <input
+                    <SettingsSwitch
                       id="notifications-agent-background-input"
-                      type="checkbox"
                       checked={agentAlerts.whenBackground}
                       disabled={busy}
                       onChange={(event) => onAgentAlertsChange({ ...agentAlerts, whenBackground: event.target.checked })}
-                      className="size-3.5 shrink-0 accent-sky-500"
                     />
                     <span id="notifications-agent-background-text">Only when this window is in the background, or the chat is not on screen</span>
                   </label>
@@ -271,9 +270,8 @@ export const NotificationsSettings = memo(function NotificationsSettings({
                 </td>
                 <td id="notifications-ai-chat-background-event" colSpan={3} className="px-2 py-1.5 align-middle">
                   <label id="notifications-ai-chat-background-label" htmlFor="notifications-ai-chat-background-input" className="flex cursor-pointer items-center gap-2 text-xs text-zinc-300">
-                    <input
+                    <SettingsSwitch
                       id="notifications-ai-chat-background-input"
-                      type="checkbox"
                       checked={aiChatAlerts.whenBackground}
                       disabled={busy}
                       onChange={(event) =>
@@ -282,7 +280,6 @@ export const NotificationsSettings = memo(function NotificationsSettings({
                           alerts: { ...aiChatAlerts, whenBackground: event.target.checked },
                         })
                       }
-                      className="size-3.5 shrink-0 accent-sky-500"
                     />
                     <span id="notifications-ai-chat-background-text">Only alert when the window is in the background or AI Chat is hidden</span>
                   </label>
@@ -396,13 +393,11 @@ function AlertRow({
       </td>
       <td id={`${id}-notify-cell`} className="px-2 py-1.5 align-middle">
         <label id={`${id}-notify-label`} htmlFor={`${id}-notify`} title="Show a Windows notification" className="flex cursor-pointer items-center gap-1.5 text-xs text-zinc-300">
-          <input
+          <SettingsSwitch
             id={`${id}-notify`}
-            type="checkbox"
             checked={notify}
             disabled={busy}
             onChange={(event) => onNotify(event.target.checked)}
-            className="size-3.5 accent-sky-500"
           />
           Notify
         </label>

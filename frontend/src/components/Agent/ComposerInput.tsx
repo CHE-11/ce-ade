@@ -8,9 +8,10 @@ import { MentionChipFace, mentionChipClass } from "./MentionChip";
 export type ComposerInputHandle = {
   readValue: () => string;
   focus: () => void;
-  focusAtEnd: () => void;
+  focusAtLastCaret: () => void;
   caret: () => number;
-  dropCaret: () => number;
+  /** Use the last editing position while a toolbar menu or drag target has focus. */
+  editingCaret: () => number;
   chips: () => MentionSpan[];
   restore: (caret: number, chips: MentionSpan[]) => void;
   placeCaret: (offset: number) => void;
@@ -477,21 +478,15 @@ export const ComposerInput = forwardRef<ComposerInputHandle, Props>(function Com
     focus() {
       rootRef.current?.focus({ preventScroll: true });
     },
-    focusAtEnd() {
+    focusAtLastCaret() {
       const root = rootRef.current;
-      if (!root) return;
-      root.focus({ preventScroll: true });
-      const end = valueRef.current.length;
-      queuedCaret.current = end;
-      pendingPlace.current = end;
-      caretRef.current = end;
-      placeCaretNow(root, end);
+      if (root) placeCaretNow(root, caretRef.current);
     },
     caret() {
       const root = rootRef.current;
       return root ? caretOffset(root) : valueRef.current.length;
     },
-    dropCaret() {
+    editingCaret() {
       const root = rootRef.current;
       return root && document.activeElement === root ? caretOffset(root) : caretRef.current;
     },

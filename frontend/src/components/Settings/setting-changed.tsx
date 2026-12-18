@@ -49,6 +49,7 @@ type ChangedInput = {
   chatSettings: ChatSettings;
   editor: EditorSettings;
   toolbarLabels?: boolean;
+  iconOnlyTabs?: boolean;
   treeStyle?: TreeStyle;
   commitVerbosity?: CommitVerbosity;
   agentAlerts?: AgentAlerts;
@@ -109,13 +110,13 @@ export function changedSettingIds(input: ChangedInput) {
 
   const editor = input.editor;
   const defaults = DEFAULT_EDITOR_SETTINGS;
-  mark("completion-project-label", editor.completionProjects.length > 0);
+  mark("completion-enabled-label", editor.completionEnabled !== defaults.completionEnabled);
   mark("completion-model-field", !!editor.completionModel);
   mark("completion-delay-field", editor.completionDelay !== defaults.completionDelay);
   mark("completion-tokens-field", editor.completionTokens !== defaults.completionTokens);
   mark("completion-multiline-label", editor.completionMultiline !== defaults.completionMultiline);
   mark("completion-always-ignore-field", editor.completionAlwaysIgnore !== defaults.completionAlwaysIgnore);
-  section("editor-settings-completion", "completion-project-label", "completion-model-field", "completion-delay-field",
+  section("editor-settings-completion", "completion-enabled-label", "completion-model-field", "completion-delay-field",
     "completion-tokens-field", "completion-multiline-label", "completion-always-ignore-field");
   mark("editor-settings-font-field", editor.fontFamily.trim() !== defaults.fontFamily);
   mark("editor-settings-font-size-field", editor.fontSize !== defaults.fontSize);
@@ -172,6 +173,7 @@ export function changedSettingIds(input: ChangedInput) {
   if (input.toolbarLabels !== undefined) {
     mark("appearance-settings-toolbar-labels-label", input.toolbarLabels !== false);
   }
+  mark("appearance-settings-icon-only-tabs-label", input.iconOnlyTabs === true);
   if (input.treeStyle) {
     const colorMode = folderColorMode(input.treeStyle);
     mark("appearance-settings-folder-indicator-label", input.treeStyle.folderIndicator);
@@ -184,6 +186,7 @@ export function changedSettingIds(input: ChangedInput) {
   section(
     "appearance-settings-interface",
     "appearance-settings-toolbar-labels-label",
+    "appearance-settings-icon-only-tabs-label",
     "appearance-settings-folder-indicator-label",
     "appearance-settings-folder-color-block",
     "appearance-settings-folder-unique-label",

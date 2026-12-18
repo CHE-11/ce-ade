@@ -1,4 +1,4 @@
-import { BookOpen, ChevronRight, ChevronsDownUp, ChevronsUpDown, Folder, Palette, Settings, Store, X } from "lucide-react";
+import { BookOpen, BrainCircuit, ChevronRight, ChevronsDownUp, ChevronsUpDown, Folder, Palette, Store, X } from "lucide-react";
 import type { ChatModeState } from "../../../../types/git";
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { panelSkills, skillTree, type SkillNode } from "@/lib/skill-tree";
@@ -8,6 +8,7 @@ import { useSettings } from "@/lib/stores/settings";
 import { CHAT_TOOLS_WIDTH } from "@/lib/stores/chat-mode";
 import type { Skill } from "@/lib/stores/skills";
 import { observeResize } from "@/lib/observe-resize";
+import { ChatAppearance } from "../Settings/ChatAppearance";
 import { AiChatSettings } from "../Settings/AiChatSettings";
 import { SkillMarketDialog } from "../SidePanels/SkillsPanel/SkillMarketDialog";
 import { Splitter } from "../Splitter";
@@ -16,7 +17,7 @@ export type ChatTool = "skills" | "models" | "style";
 const tools = [
   { id: "skills", title: "Skills", icon: BookOpen },
   { id: "style", title: "Style", icon: Palette },
-  { id: "models", title: "Chat Models", icon: Settings },
+  { id: "models", title: "Chat Models", icon: BrainCircuit },
 ] as const;
 
 function Models() {
@@ -27,7 +28,7 @@ function Models() {
 }
 
 type FullTools = {
-  modelsOnly?: false;
+  local?: false;
   appearance?: ChatModeState["appearance"];
   changeAppearance: (value: ChatModeState["appearance"]) => void;
   skills: Skill[];
@@ -40,7 +41,7 @@ type Props = {
   show: (tool: ChatTool | null) => void;
   width: number;
   resize: (width: number) => void;
-} & ({ modelsOnly: true } | FullTools);
+} & ({ local: true } | FullTools);
 
 function Library({ skills, insert, refresh }: Pick<FullTools, "skills" | "insert" | "refresh">) {
   const [query, setQuery] = useState("");
@@ -150,7 +151,7 @@ function StylePanel({ appearance, changeAppearance }: Pick<FullTools, "appearanc
 
 export function ChatModeRail(props: Props) {
   const { tool, show, width, resize } = props;
-  const availableTools = props.modelsOnly ? tools.filter(item => item.id === "models") : tools;
+  const availableTools = props.local ? tools.filter(item => item.id !== "skills") : tools;
   const rail = useRef<HTMLElement>(null);
   const [maxWidth, setMaxWidth] = useState(CHAT_TOOLS_WIDTH.max);
   const open = tool !== null;
@@ -180,8 +181,9 @@ export function ChatModeRail(props: Props) {
       </div>
       <div id="chat-tools-body" className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
         {tool === "models" && <Models />}
-        {!props.modelsOnly && tool === "style" && <StylePanel appearance={props.appearance} changeAppearance={props.changeAppearance} />}
-        {!props.modelsOnly && tool === "skills" && <Library skills={props.skills} refresh={props.refresh} insert={props.insert} />}
+        {!props.local && tool === "style" && <StylePanel appearance={props.appearance} changeAppearance={props.changeAppearance} />}
+        {tool === "style" && <ChatAppearance prefix="chat-rail-appearance" />}
+        {!props.local && tool === "skills" && <Library skills={props.skills} refresh={props.refresh} insert={props.insert} />}
       </div>
       </aside>
     </div>}

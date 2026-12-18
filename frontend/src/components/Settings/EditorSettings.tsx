@@ -1,7 +1,6 @@
+import { SettingsSwitch } from "./SettingsSwitch";
 import { foldCommands, visibleLevels } from "../../lib/fold-level";
 import { memo, type ReactNode } from "react";
-import { useActiveProject } from "@/lib/stores/projects";
-import { projectKey } from "@/lib/paths";
 import { CompletionModelSelector } from "./CompletionModelSelector";
 import type { EditorAutoSave, EditorCursorStyle, EditorLineNumbers, EditorSettings as EditorSettingsData, EditorWhitespace } from "../../../../types/git";
 import { tagRenameEnabled, toggleTagRename } from "../../lib/monaco/tag-pairs";
@@ -52,7 +51,7 @@ function Toggle({ id, label, checked, disabled, onChange }: { id: string; label:
   return (
     <label id={markId} htmlFor={id} className={cnLabel(useChangedClass(markId))}>
       <ChangedMark id={markId} />
-      <input id={id} type="checkbox" checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)} className="size-4 accent-sky-500" />
+      <SettingsSwitch id={id} checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)} />
       {label}
     </label>
   );
@@ -130,19 +129,16 @@ function SelectField<T extends string>({
 }
 
 function CompletionSettings({ value, busy, onChange }: Pick<EditorSettingsProps, "value" | "busy" | "onChange">) {
-  const project = useActiveProject();
-  const root = projectKey(project?.path ?? "");
-  const enabled = !!root && value.completionProjects.includes(root);
   return (
     <Section id="editor-settings-completion" title="Inline AI completion"
       hint="Vercel AI Gateway receives the filename and current-file context only. Automatic insertions use up to 5,000 characters and 64–128 tokens within your limit. The delay shortens during pauses and after punctuation. Alt+\ requests a broader edit immediately with up to 32,000 characters and your full token limit. Only manual requests may retry once. Charges may apply. Tab jumps to a distant edit or accepts a nearby one. Ctrl+Right accepts a word and Escape dismisses.">
-      <div id="completion-project-field" className="sm:col-span-2">
-        <Toggle id="completion-project" label="Enable for this project" disabled={busy || !root} checked={enabled}
-          onChange={checked => onChange({ completionProjects: checked ? [...value.completionProjects, root] : value.completionProjects.filter(path => path !== root) })} />
-        <p id="completion-root" className="mt-1 break-all text-xs text-zinc-400">{project?.path ?? "Select a project to enable suggestions."}</p>
+      <div id="completion-enabled-field" className="sm:col-span-2">
+        <Toggle id="completion-enabled" label="Enable inline suggestions" disabled={busy} checked={value.completionEnabled}
+          onChange={completionEnabled => onChange({ completionEnabled })} />
+        <p id="completion-scope" className="mt-1 text-xs text-zinc-400">Applies to all projects. To disable suggestions in one project, put * on its own line in .ce-ade/ignore/suggestion.ignore.</p>
       </div>
       <div id="completion-model-field" className="sm:col-span-2">
-        <label id="completion-model-label" htmlFor="completion-model" className={labelClass}>Completion model for enabled projects</label>
+        <label id="completion-model-label" htmlFor="completion-model" className={labelClass}>Completion model</label>
         <CompletionModelSelector id="completion-model" value={value.completionModel} disabled={busy}
           onChange={completionModel => onChange({ completionModel })} />
       </div>

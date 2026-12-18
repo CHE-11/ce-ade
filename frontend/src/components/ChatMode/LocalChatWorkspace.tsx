@@ -1,19 +1,20 @@
+import { useChatTreeStyle } from "@/lib/chat-appearance";
 import { useEffect, useRef, useState } from "react";
 import { confirm } from "@tauri-apps/plugin-dialog";
 import { ChevronUp, FileText, Folder } from "lucide-react";
 import type { DirEntry } from "../../../../types/git";
 import { listDirectory } from "@/lib/git-client";
 import { fileName, joinPath, relativeTo } from "@/lib/paths";
-import { dirtyFile, leaveFile, openFiles, saveFile, useFiles } from "@/lib/standalone";
+import { closeLocalFile, dirtyFile, openFiles, saveFile, useFiles } from "@/lib/standalone";
 import { fileRunCommand } from "@/lib/run-file";
 import { messageOf } from "@/lib/tree";
 import { createChatSession } from "@/lib/stores/ai-chat";
-import { blankTab, CHAT_TOOLS_WIDTH, closeChat, restoreTabs } from "@/lib/stores/chat-mode";
+import { CHAT_TOOLS_WIDTH, closeChat, openBlankChat, reorderChatTabs, restoreTabs } from "@/lib/stores/chat-mode";
 import { AiChatPanel } from "../SidePanels/AiChat/AiChatPanel";
 import { ChatSession } from "../SidePanels/AiChat/ChatSession";
-import { Splitter } from "../Splitter";
 import { ChatModeRail, type ChatTool } from "./ChatModeRail";
 import { ChatModeTabs } from "./ChatModeTabs";
+import { useNewChat } from "./useNewChat";
 import { ChatToolTabs, useChatToolTabs } from "./ChatToolTabs";
 import { LocalFileEditor } from "./LocalFileEditor";
 
@@ -21,6 +22,7 @@ type Props = { visible: boolean; root?: string; fileScope?: string; path?: strin
 
 export function LocalChatWorkspace({ visible, root, fileScope, path }: Props) {
   const project = root ?? "standalone:" + fileScope;
+  const treeStyle = useChatTreeStyle();
   const tools = useChatToolTabs();
   const [state, setState] = useState(() => ({
     ...restoreTabs([project]),
@@ -81,19 +83,20 @@ export function LocalChatWorkspace({ visible, root, fileScope, path }: Props) {
     };
   }, [sessions, state.tabs]);
 
-  function create() {
-    tools.select(null);
-    const tab = blankTab(project);
-    sessions.set(tab.key, createChatSession(undefined, true));
-    setState(current => ({ ...current, tabs: [...current.tabs, tab], active: tab.key }));
-  }
+  const { newChat: create, focusOnReady } = useNewChat(visible, state.active, () => {
+    const next = openBlankChat(state, project, sessions);
+    if (!sessions.has(next.active)) sessions.set(next.active, createChatSession(undefined, true));
+    tools.showNewChat(next);
+    setState(next);
+    return next.active;
+  });
 
   async function close(key: string) {
     const session = sessions.get(key);
     if (!session) return;
     const chat = session.useAiChat.getState();
     if (chat.phase !== "idle") return setError("Stop the reply before closing this tab.");
-    if ((chat.draft || chat.attachments.length) && !await confirm("Discard the draft and close this chat tab?")) return;
+    if ((chat.draft || chat.attachments.length) && !await confirm("Discard the draft and close this chat tab?")) return false;
     if (session.useAiChat.getState().phase !== "idle" || !sessions.has(key)) return;
     const current = currentState.current;
     if (current.tabs.length === 1) {
@@ -107,12 +110,26 @@ export function LocalChatWorkspace({ visible, root, fileScope, path }: Props) {
   }
 
   const selected = path && (!root || relativeTo(root, path) !== null) ? path : undefined;
+  const docs = useFiles(s => s.docs);
+  const nonce = useFiles(s => s.openNonce);
+  const paths = [...docs.keys()].filter(p => root ? relativeTo(root, p) !== null : p === fileScope);
+  const fileId = (p: string) => "file-" + encodeURIComponent(p);
+  const activeFile = paths.find(p => fileId(p) === tools.active);
+  useEffect(() => {
+    if (selected) tools.select(fileId(selected));
+    else if (tools.active?.startsWith("file-")) tools.select(null);
+  }, [selected, nonce]);
+  async function closeTab(id: string) {
+    const path = paths.find(p => fileId(p) === id);
+    if (path && !await closeLocalFile(path)) return false;
+    tools.close(id);
+  }
   const attachmentPath = root && selected ? relativeTo(root, selected) : null;
   const cwd = root ?? (fileScope ? fileScope.slice(0, -fileName(fileScope).length) : "");
   const openDoc = useFiles(s => selected ? s.docs.get(selected) : undefined);
-  const canRun = !!openDoc && !openDoc.saving && !openDoc.file.binary && !openDoc.file.tooLarge;
+  const canRun = !!activeFile && activeFile === selected && !!openDoc && !openDoc.saving && !openDoc.file.binary && !openDoc.file.tooLarge;
   const runnerFile = useRef<string | undefined>(undefined);
-  runnerFile.current = visible ? selected : undefined;
+  runnerFile.current = visible ? activeFile : undefined;
   async function runFile() {
     if (!selected || !cwd || !canRun) return;
     try {
@@ -131,11 +148,11 @@ export function LocalChatWorkspace({ visible, root, fileScope, path }: Props) {
         <ChevronUp id="chat-local-parent-icon" size={14} />
         {directory || "Files"}
       </button>
-      <div id="chat-local-entries" className="min-h-0 flex-1 overflow-auto">
+      <div id="chat-local-entries" style={treeStyle} className="min-h-0 flex-1 overflow-auto leading-tight">
         {entries.map((entry, index) => {
           const Icon = entry.kind === "folder" ? Folder : FileText;
           return <button id={`chat-local-entry-${index}`} key={entry.relativePath} title={entry.name}
-            className="flex w-full items-center gap-2 px-2 py-1.5 text-left hover:bg-zinc-800"
+            className="flex min-h-[var(--chat-row-height)] w-full items-center gap-2 text-left hover:bg-zinc-800"
             onClick={() => entry.kind === "folder" ? setDirectory(entry.relativePath) : void openFiles([joinPath(root, entry.relativePath)])}>
             <Icon id={`chat-local-entry-icon-${index}`} size={14} className="shrink-0" />
             <span id={`chat-local-entry-name-${index}`} className="truncate">{entry.name}</span>
@@ -145,25 +162,33 @@ export function LocalChatWorkspace({ visible, root, fileScope, path }: Props) {
     </aside>}
     <div id="chat-local-conversations" className="flex min-w-0 flex-1 flex-col">
       <ChatModeTabs prefix="chat-local" state={state} titles={titles} busy={busy} create={create}
-        tools={tools} actions={{ canRun, canOpenTerminal: !!cwd, run: () => void runFile(), openBrowser: tools.openBrowser,
+        reorder={order => { tools.reorder(order); setState(s => reorderChatTabs(s, order)); }}
+        files={paths.map(p => ({ id: fileId(p), kind: "file", title: fileName(p), dirty: dirtyFile(docs.get(p)!) }))}
+        tools={{ ...tools, close: id => closeTab(id).catch(e => { setError(String(e)); return false; }), select: id => {
+          const path = paths.find(p => fileId(p) === id);
+          if (path && path !== selected) void openFiles([path]);
+          else tools.select(id);
+        } }}
+        actions={{ canOpenTerminal: !!cwd, openBrowser: tools.openBrowser,
           openTerminal: shell => { if (cwd) tools.openTerminal({ cwd, title: shell?.label ?? "Terminal", shell: shell?.id }); } }}
-        activate={active => { tools.select(null); setState(current => ({ ...current, active })); }} close={key => void close(key).catch(e => setError(String(e)))} />
+        activate={active => { tools.select(null); setState(current => ({ ...current, active })); }}
+        close={key => close(key).catch(e => { setError(String(e)); return false; })} />
       {!tools.active && attachmentPath && <button id="chat-local-attach-file" className="self-start px-3 py-2 text-xs text-sky-300 hover:underline"
         onClick={() => active.useAiChat.getState().addAttachment({ path: attachmentPath, selection: null, folder: false })}>Attach {fileName(attachmentPath)} to chat</button>}
       {state.tabs.map(({ key }) => <div id={`chat-local-tab-${key}`} key={key}
         className={!tools.active && key === state.active ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
         <ChatSession.Provider value={sessions.get(key)!}>
-          <AiChatPanel project={project} instance={`local-${key}`} visible={visible && !tools.active && key === state.active} onOpenSettings={() => setTool("models")} />
+          <AiChatPanel project={project} instance={`local-${key}`} visible={visible && !tools.active && key === state.active}
+            focusOnReady={key === state.active ? focusOnReady : undefined} onOpenSettings={() => setTool("models")} />
         </ChatSession.Provider>
       </div>)}
       <ChatToolTabs tools={tools} visible={visible} error={setError} />
+      {activeFile && <ChatSession.Provider value={active}>
+        <LocalFileEditor key={activeFile} path={activeFile} run={canRun ? runFile : undefined}
+          close={() => void closeTab(fileId(activeFile)).catch(e => setError(String(e)))} />
+      </ChatSession.Provider>}
     </div>
-    {selected && <>
-      <Splitter id="chat-local-editor-resize" label="Resize file editor" orientation="vertical" invert size={state.editor} min={180} max={1100}
-        onResize={editor => setState(current => ({ ...current, editor }))} />
-      <ChatSession.Provider value={active}><LocalFileEditor key={selected} path={selected} width={state.editor} close={leaveFile} /></ChatSession.Provider>
-    </>}
-    {visible && <ChatModeRail modelsOnly tool={tool} show={setTool} width={toolWidth} resize={setToolWidth} />}
+    {visible && <ChatModeRail local tool={tool} show={setTool} width={toolWidth} resize={setToolWidth} />}
     {error && <p id="chat-local-error" role="alert" className="absolute inset-x-4 bottom-3 rounded bg-zinc-900 p-3 text-xs text-red-300">{error}</p>}
   </main>;
 }

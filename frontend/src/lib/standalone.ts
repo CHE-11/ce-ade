@@ -102,14 +102,18 @@ export function restoreFiles() {
   return saved.active;
 }
 export async function forgetFile(path: string) {
+  await closeLocalFile(path, true);
+}
+export async function closeLocalFile(path: string, forget = false) {
   const doc = useFiles.getState().docs.get(path);
-  if (doc?.saving || (doc && dirtyFile(doc) && !await confirm("Discard edits to " + fileName(path) + "?"))) return;
+  if (doc?.saving || (doc && dirtyFile(doc) && !await confirm("Discard edits to " + fileName(path) + "?"))) return false;
   const { docs, active, recent } = useFiles.getState();
-  if (doc !== docs.get(path)) return;
+  if (doc !== docs.get(path)) return false;
   const next = new Map(docs);
   next.delete(path);
-  select(active === path ? "" : active, recent.filter(p => p !== path));
+  if (forget || active === path) select(active === path ? "" : active, forget ? recent.filter(p => p !== path) : recent);
   useFiles.setState({ docs: next });
+  return true;
 }
 export async function standaloneAttachments(project: string, extras: {path: string; folder: boolean}[]) {
   const path = project.slice("standalone:".length);

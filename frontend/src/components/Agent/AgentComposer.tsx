@@ -3,7 +3,7 @@ import { readText as readClipboardText } from "@tauri-apps/plugin-clipboard-mana
 import { pluginCommands } from "@/lib/plugins/configuration";
 import { memo, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { insertPathMentions, pathMentionToken, type AgentContext } from "../../lib/agent-context";
+import { AGENT_FLUSH_DRAFT_EVENT, insertPathMentions, pathMentionToken, type AgentContext } from "../../lib/agent-context";
 import { mediaInfo, mediaFromFile, releasePreview, type AgentMedia } from "../../lib/agent-media";
 import { ComposerHistory } from "../../lib/composer-history";
 import { pastedDraft, type ComposerTransfer } from "../../lib/composer-transfer";
@@ -175,17 +175,17 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
       if (page) useAgents.getState().addPageContext(page, target);
       if (prompt) {
         const current = textRef.current;
+        const editor = inputRef.current;
+        editor?.placeCaret(editor.editingCaret());
         setDraftText(current + (current && !current.endsWith("\n") ? "\n" : "") + prompt);
       }
-      requestAnimationFrame(() => {
-        if (draftIdRef.current === draftId) inputRef.current?.focusAtEnd();
-      });
     } catch (error) {
       if (!controller.signal.aborted) useAgents.getState().showNotice(String(error));
     } finally {
       if (picker.current === controller) {
         picker.current = null;
         setPicking(false);
+        if (draftIdRef.current === draftId) inputRef.current?.focusAtLastCaret();
       }
     }
   };
@@ -277,7 +277,7 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
     insertPaths(tokens) {
       const editor = inputRef.current;
       if (!editor || draftIdRef.current !== draftId) return;
-      const edit = insertPathMentions(textRef.current, editor.dropCaret(), tokens);
+      const edit = insertPathMentions(textRef.current, editor.editingCaret(), tokens);
       if (!edit) return;
       editor.focus();
       editor.placeCaret(edit.caret);
@@ -299,14 +299,25 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
       setMention(null);
       setSlash(null);
     }
+    // A keyboard shortcut can open a chat before blur or the draft timer fires.
+    window.addEventListener(AGENT_FLUSH_DRAFT_EVENT, flushDraft);
     return () => {
+      window.removeEventListener(AGENT_FLUSH_DRAFT_EVENT, flushDraft);
       flushDraft();
     };
   }, [draftId]);
 
+  // A new chat waits for write access before its input becomes editable.
+  const focusedNonce = useRef(0);
   useEffect(() => {
-    if (focusNonce > 0) inputRef.current?.focus();
-  }, [focusNonce]);
+    if (!focusNonce || !visible) {
+      focusedNonce.current = 0;
+      return;
+    }
+    if (disabled || !sessionId || focusedNonce.current === focusNonce || !inputRef.current) return;
+    inputRef.current.focus();
+    focusedNonce.current = focusNonce;
+  }, [focusNonce, visible, disabled, sessionId]);
 
   const composerDraft = useAgents((state) => state.composerDraft);
   const appliedDraft = useRef(0);
@@ -452,7 +463,7 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
   };
 
   const toggleList = (kind: "bullet" | "number" | "checklist") => {
-    const caret = inputRef.current?.caret() ?? textRef.current.length;
+    const caret = inputRef.current?.editingCaret() ?? textRef.current.length;
     const edit = toggleListOnLine(textRef.current, caret, kind);
     applyComposerEdit(edit);
   };
@@ -499,11 +510,11 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
           media={media.filter((item) => !item.mentionToken || !mentionedTokens.has(item.mentionToken))}
           onRemoveContext={(id) => {
             useAgents.getState().removeContext(id, target);
-            inputRef.current?.focus();
+            inputRef.current?.focusAtLastCaret();
           }}
           onRemoveMedia={(id) => {
             useAgents.getState().removeMedia(id, target);
-            inputRef.current?.focus();
+            inputRef.current?.focusAtLastCaret();
           }}
         />
         <ComposerInput

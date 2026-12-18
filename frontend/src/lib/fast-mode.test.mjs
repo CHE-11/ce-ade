@@ -89,6 +89,43 @@ test("Gateway retry keeps the base model and Fast, then reads served speed after
   assert.equal(calls.at(-1).providerOptions, undefined);
 });
 
+test("Agent tool calls reach review through the AI SDK without leaking grants or writing files", async () => {
+  const ai = await import("ai");
+  const { MockLanguageModelV4, convertArrayToReadableStream } = await import("ai/test");
+  const { parseChatFileEdits } = await import("./chat-file-edits.ts");
+  const requests = [];
+  const text = 'print("Hello, World!")\n';
+  const model = new MockLanguageModelV4({
+    doStream: async options => {
+      requests.push(options);
+      return { stream: convertArrayToReadableStream([
+        { type: "stream-start", warnings: [] },
+        ...(options.tools?.length ? [{ type: "tool-call", toolCallId: "one", toolName: "propose_edit", input: JSON.stringify({ text }) }] : []),
+        { type: "finish", finishReason: { unified: options.tools?.length ? "tool-calls" : "stop" },
+          usage: { inputTokens: { total: 1 }, outputTokens: { total: 1 } } },
+      ]) };
+    },
+  });
+  const api = await isolatedModule("./ai-chat-gateway.ts", {
+    "./fast-mode": { gatewayTier }, "./chat-client": { aiChatGatewayKey: async () => "fake" },
+    ai: { ...ai, createGateway: () => () => model },
+  });
+  const file = { path: "files/test.py", original: "", grant: "native-only" };
+  const prepared = { model: "test", messages: [{ role: "system", text: "Edit attached files." },
+    { role: "user", text: "Make it say hello world to console" }], editableFiles: [file] };
+  const calls = [];
+  const handlers = { onText() {}, onEdit: input => calls.push(input) };
+  const signal = new AbortController().signal;
+  const reply = await api.streamGatewayReply(prepared, signal, handlers);
+  assert.deepEqual(parseChatFileEdits(reply, [file], calls).edits, [{ ...file, text }]);
+  assert.equal(requests[0].tools[0].name, "propose_edit");
+  assert.deepEqual(requests[0].tools[0].inputSchema.required, ["text"]);
+  assert.ok(!JSON.stringify(requests[0]).includes(file.grant));
+  await api.streamGatewayReply({ ...prepared, editableFiles: [] }, signal, handlers);
+  assert.ok(!requests[1].tools?.length);
+  assert.equal(calls.length, 1);
+});
+
 async function isolatedModule(path, modules) {
   const { readFile } = await import("node:fs/promises");
   const { default: ts } = await import("typescript");

@@ -1,6 +1,6 @@
 import { EndpointerPanel } from "./EndpointerPanel/EndpointerPanel";
 import { CommandsPanel } from "../Agent/CommandsPanel";
-import { memo, useMemo } from "react";
+import { memo, useMemo, useState } from "react";
 import { cn } from "../../lib/cn";
 import { useLayout, type SideId } from "../../lib/stores/layout";
 import { useProjects } from "../../lib/stores/projects";
@@ -41,6 +41,10 @@ export const SidePanel = memo(function SidePanel({ side, project, projectName, a
   const usageVisible = sideVisible && view === "usage";
   const projectsVisible = sideVisible && view === "projects";
   const explorerVisible = sideVisible && view === "explorer";
+  const [explorerHost, setExplorerHost] = useState<HTMLDivElement | null>(null);
+  const projectsShowing = useLayout(state => (state.left.open && state.left.active === "projects") ||
+    (state.right.open && state.right.active === "projects"));
+  const explorerFocus = explorerVisible && !projectsShowing;
   const projects = useProjects((state) => state.projects);
   const group = useProjects((state) => state.groups.find((item) => item.id === state.activeId) ?? null);
   const visibleProjects = useMemo(() => group ? projects.filter((project) => group.projectIds.includes(project.id)) : projects, [group, projects]);
@@ -61,17 +65,21 @@ export const SidePanel = memo(function SidePanel({ side, project, projectName, a
       {order.includes("projects") ? (
         <div id={side === "left" ? "side-view-projects" : "side-view-projects-right"} className={cn("min-h-0 min-w-0 flex-1 flex-col", view === "projects" ? "flex" : "hidden")}>
           <div id={side === "left" ? "projects-pane" : "projects-pane-right"} className="flex min-h-0 min-w-0 flex-1 flex-col">
-            <ProjectsTree visible={projectsVisible} onAddProject={onAddProject} />
+            <ProjectsTree visible={projectsVisible} explorerHost={explorerFocus ? explorerHost : null} onAddProject={onAddProject} />
           </div>
         </div>
       ) : null}
       {project && order.includes("explorer") ? (
-        <div id="side-view-explorer" className={cn("min-h-0 flex-1 flex-col", view === "explorer" ? "flex" : "hidden")}>
-          {allProjects ? (
-            <MultiRootExplorerPanel projects={visibleProjects} workspace={workspace} reveal={explorerReveal} visible={explorerVisible} onOpenTerminal={onOpenTerminal} />
-          ) : (
-            <ExplorerPanel project={project} projectName={projectName} workspace={workspace} reveal={explorerReveal} visible={explorerVisible} onOpenTerminal={onOpenTerminal} />
-          )}
+        <div id="side-view-explorer" ref={setExplorerHost} className={cn("min-h-0 flex-1 flex-col", view === "explorer" ? "flex" : "hidden")}>
+          {/* Keep the files above the shared Focus portal when switching root modes. */}
+          <div id="side-explorer-files" className="flex min-h-0 flex-1 flex-col">
+            {allProjects ? (
+              <MultiRootExplorerPanel projects={visibleProjects} workspace={workspace} reveal={explorerReveal} visible={explorerVisible} onOpenTerminal={onOpenTerminal} />
+            ) : (
+              <ExplorerPanel project={project} projectName={projectName} workspace={workspace} reveal={explorerReveal} visible={explorerVisible} onOpenTerminal={onOpenTerminal} />
+            )}
+          </div>
+          {explorerFocus && !order.includes("projects") && <ProjectsTree focusOnly onAddProject={onAddProject} />}
         </div>
       ) : null}
       {order.includes("search") ? (

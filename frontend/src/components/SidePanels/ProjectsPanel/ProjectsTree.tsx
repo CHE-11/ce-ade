@@ -1,3 +1,5 @@
+import { createPortal } from "react-dom";
+import { SavedTranscripts } from "../../Agent/SavedTranscripts";
 import { sessionSummary } from "../../../lib/agent/session-summary";
 import { useTaskApprovalChats } from "../../../lib/agent/use-task-approval-chats";
 import { AgentTaskApprovalIcon } from "../../Agent/AgentTaskApprovalIcon";
@@ -79,12 +81,13 @@ import { chooseFile } from "@/lib/standalone";
 import { RecentFiles } from "../../RecentFiles";
 import { FileIcon } from "../../Editor/FileIcon";
 import { ProjectsTreeSettings } from "./ProjectsTreeSettings";
-import { ProjectsFocus } from "./ProjectsFocus";
+import { FocusView } from "./FocusView";
 import { selectProjects } from "../../../lib/project-selection";
-import { focusCandidates, focusChatStatus, focusTerminalStatus, type FocusItem } from "../../../lib/projects-focus";
+import { focusChatStatus, focusTerminalStatus, type FocusItem } from "../../../lib/projects-focus";
 import { PanelRows, usePanelScroll } from "../../PanelRows";
 import { beginComposerDrag } from "../../../lib/composer-drag";
-import { PROJECT_DROP_EVENT, projectFolders, projectTabDrop, requestAgentFocus, type ProjectDrop } from "../../../lib/agent-context";
+import { PROJECT_DROP_EVENT, projectFolders, projectTabDrop, type ProjectDrop } from "../../../lib/agent-context";
+import { openNewAgentChat } from "../../../lib/reuse-editor-tab";
 import { inputBusy } from "../../../lib/input-gate";
 import { writeProjectsTreeView as patchView } from "./projects-tree-view";
 import { useProjectsTreeView } from "./useProjectsTreeView";
@@ -95,6 +98,8 @@ const singleFileDropNotice = "Single files cannot be opened in the Project File 
 
 type Props = {
   visible?: boolean;
+  explorerHost?: HTMLElement | null;
+  focusOnly?: boolean;
   onAddProject: () => void;
 };
 
@@ -309,9 +314,13 @@ function groupFromTarget(target: EventTarget | null) {
   return target.closest("[data-group-id]")?.getAttribute("data-group-id") ?? null;
 }
 
-export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddProject }: Props) {
-  const visibleRef = useRef(visible);
-  visibleRef.current = visible;
+export const ProjectsTree = memo(function ProjectsTree({ visible = true, explorerHost, focusOnly = false, onAddProject }: Props) {
+  const view = useProjectsTreeView();
+  const focusVisible = view.showFocus && (visible || Boolean(explorerHost));
+  const treeVisible = visible && !focusOnly;
+  const activityVisible = treeVisible || focusVisible;
+  const visibleRef = useRef(activityVisible);
+  visibleRef.current = activityVisible;
   const projects = useProjects((state) => state.projects);
   const groups = useProjects((state) => state.groups);
   const activeId = useProjects((state) => state.activeId);
@@ -337,7 +346,6 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
   const singleOpen = useSettings((state) => state.singleProjectOpen);
   const [expanded, setExpanded] = useState<Record<string, boolean>>(() => readState<Record<string, boolean>>(TREE_KEY, {}));
   const [collapsedAgents, setCollapsedAgents] = useState<Record<string, boolean>>({});
-  const view = useProjectsTreeView();
   const [focusedGroupId, setFocusedGroupId] = useState<string | null>(null);
   const [focusedProjectId, setFocusedProjectId] = useState<string | null>(null);
   const [settingsMenu, setSettingsMenu] = useState<{ x: number; y: number; right: number } | null>(null);
@@ -379,15 +387,15 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
       .map((doc) => doc.path)
       .join("\0"),
   );
-  const focusActive = visible && view.showFocus && !view.focusCollapsed;
-  const panelTerminals = useTerminals((state) => focusActive || (visible && !view.hideTerminals) ? state.terminals : null);
+  const focusActive = focusVisible && !view.focusCollapsed;
+  const panelTerminals = useTerminals((state) => focusActive || (treeVisible && !view.hideTerminals) ? state.terminals : null);
   const tabStamp = useEditor((state) => state.groups.map((group) => group.tabs.map((id) => {
     const tab = state.tabs[id];
     return tab?.kind === "terminal" ? `${id}:${tab.key}:${tab.shell}:${terminalStatus(tab)}` : id;
   }).join("\0")).join("|"));
   const savedRevision = useEditor((state) => state.savedRevision);
   const focusedKey = useEditor((state) => {
-    if (!visible) return "";
+    if (!treeVisible) return "";
     const tab = activeTabOf(state);
     if (!state.project || !tab) return "";
     const root = projectKey(state.project);
@@ -408,7 +416,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
   const activeProjectRef = useRef(activeId);
   activeProjectRef.current = activeId;
   useEffect(() => {
-    if (!visible) return;
+    if (!treeVisible) return;
     let cancelled = false;
     const local = projects.filter((project) => project.localPath);
     let cursor = 0;
@@ -450,7 +458,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
       cancelled = true;
       stopPolling();
     };
-  }, [visible, projectPathStamp]);
+  }, [treeVisible, projectPathStamp]);
   const projectRows = useMemo(() => {
     if (view.showAllProjects === false || ordered.length < 2 || !allProjectsPath) return ordered;
     return [{ id: ALL_PROJECTS_ID, name: "ALL PROJECTS", path: allProjectsPath, paths: [], localPath: true, pinned: false, lastOpenedAt: 0 }, ...ordered];
@@ -481,12 +489,12 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
   const summaryStamp = useAgents((state) => state.summaryStamp);
   const lastTabsByProjectRef = useRef(new Map<string, ReturnType<typeof listedTabs>>());
   const tabsByProject = useMemo(() => {
-    if (!visible) return lastTabsByProjectRef.current;
+    if (!activityVisible) return lastTabsByProjectRef.current;
     const map = new Map<string, ReturnType<typeof listedTabs>>();
     for (const project of chatProjects) map.set(project.id, listedTabs(project.path));
     lastTabsByProjectRef.current = map;
     return map;
-  }, [visible, chatProjects, tabStamp, activeId, editorProject, savedRevision]);
+  }, [activityVisible, chatProjects, tabStamp, activeId, editorProject, savedRevision]);
 
   const terminalsByProject = useMemo(() => {
     const rows = new Map<string, { panel: TerminalTab[]; statuses: TerminalStatus[] }>();
@@ -534,6 +542,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
   };
 
   useEffect(() => {
+    if (focusOnly) return;
     const selected = chatProjects.find((project) => project.id === activeId);
     if (!selected) return;
     const key = projectKey(selected.path);
@@ -561,10 +570,11 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
       writeState(TREE_KEY, next);
       return next;
     });
-  }, [activeId, chatProjects, singleOpen]);
+  }, [activeId, chatProjects, singleOpen, focusOnly]);
 
   const activeGroupId = groups.find((group) => activeId !== null && group.projectIds.includes(activeId))?.id ?? null;
   useEffect(() => {
+    if (focusOnly) return;
     if (!activeGroupId) return;
     const key = `group:${activeGroupId}`;
     setExpanded((current) => {
@@ -574,7 +584,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
       writeState(TREE_KEY, next);
       return next;
     });
-  }, [activeGroupId]);
+  }, [activeGroupId, focusOnly]);
 
   useEffect(() => {
     setMoveMenu(false);
@@ -818,7 +828,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
   }, [summaryStamp, chatPaths, loadProject]);
 
   useEffect(() => {
-    if (!visible || !staleChatsRef.current) return;
+    if (!activityVisible || !staleChatsRef.current) return;
     const pending = staleChatsRef.current;
     staleChatsRef.current = null;
     if (pending === "all") {
@@ -828,13 +838,13 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
     for (const project of chatProjects) {
       if (pending.has(project.id)) loadProject(project);
     }
-  }, [visible, chatProjects, loadProject]);
+  }, [activityVisible, chatProjects, loadProject]);
 
   const lastExpanded = useRef(expanded);
   useEffect(() => {
     const previous = lastExpanded.current;
     lastExpanded.current = expanded;
-    if (!visible) return;
+    if (!activityVisible) return;
     const refresh = () => {
       for (const project of chatProjects) {
         if (project.id === activeId || expanded[projectKey(project.path)]) loadProject(project);
@@ -848,14 +858,14 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
     }
     window.addEventListener("focus", refresh);
     return () => window.removeEventListener("focus", refresh);
-  }, [visible, expanded, chatProjects, activeId, groups, loadProject]);
+  }, [activityVisible, expanded, chatProjects, activeId, groups, loadProject]);
 
   const hasChats = Object.values(chats).some(chat => chat.agents.some(agent => agent.sessions.length > 0));
   const orderedRef = useRef(projectRows);
   orderedRef.current = chatProjects;
 
   useEffect(() => {
-    if (!visible || !runtime?.ready || !hasChats) return;
+    if (!activityVisible || !runtime?.ready || !hasChats) return;
     let cancel = false;
     let busy = false;
     let cursor = 0;
@@ -895,7 +905,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
       window.clearTimeout(initial);
       stopPolling();
     };
-  }, [visible, runtime?.ready, hasChats]);
+  }, [activityVisible, runtime?.ready, hasChats]);
 
   const statusFor = (projectPath: string, agent: string, session: string) => {
     const live = Boolean(liveProject && sameProject(liveProject, projectPath) && liveRunning.has(`${agent}\0${session}`));
@@ -971,7 +981,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
           if (!status) continue;
           items.push({
             key, project: name, title: session.title?.trim() || session.name, kind: "chat", status,
-            displayTitle: status === "plan" ? chatLabel(session) : undefined,
+            displayTitle: chatLabel(session),
             open: () => openChat(project, agent.name, session.name),
           });
         }
@@ -1006,7 +1016,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
         });
       }
     }
-    return focusCandidates(items);
+    return items;
   }, [focusActive, chatProjects, groups, chats, approvals, questions, plans, activity, processStatus, liveProject, liveRunning,
     terminalsByProject, editorProject, tabsByProject, reviewed]);
 
@@ -1039,11 +1049,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
         agentNames.some((item) => item.toLowerCase() === name.toLowerCase()),
       );
       if (!agent) return;
-      const name = store.createSession(agent);
-      if (!name) return;
-      setOpen(projectKey(project.path), true);
-      useEditor.getState().openAgent(agent, name);
-      requestAgentFocus();
+      if (openNewAgentChat(agent)) setOpen(projectKey(project.path), true);
     })();
   };
 
@@ -1068,11 +1074,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
   const startAgentChat = (project: Project, agent: string) => {
     void (async () => {
       if (!(await openSavedProject(project.id))) return;
-      const name = useAgents.getState().createSession(agent);
-      if (!name) return;
-      setOpen(projectKey(project.path), true);
-      useEditor.getState().openAgent(agent, name);
-      requestAgentFocus();
+      if (openNewAgentChat(agent)) setOpen(projectKey(project.path), true);
     })();
   };
 
@@ -1315,6 +1317,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
   const dropChatsRef = useRef(dropChats);
   dropChatsRef.current = dropChats;
   useEffect(() => {
+    if (focusOnly) return;
     return registerProjectChatDismiss((project, agent, names) => {
       const state = useProjects.getState();
       const match =
@@ -1331,7 +1334,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
       }
       dropChatsRef.current(match, agent, names);
     });
-  }, []);
+  }, [focusOnly]);
 
   const removeChat = (project: Project, agent: string, session: AgentSession) => dropChats(project, agent, [session.name]);
 
@@ -1395,6 +1398,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
   }, []);
 
   useEffect(() => {
+    if (focusOnly) return;
     let unlisten: (() => void) | null = null;
     let cancel = false;
     let drag: { inside: boolean; blocked: boolean } | null = null;
@@ -1437,7 +1441,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
       cancel = true;
       unlisten?.();
     };
-  }, [addDropped]);
+  }, [addDropped, focusOnly]);
 
   const onDomDrop = (event: ReactDragEvent) => {
     event.preventDefault();
@@ -1487,6 +1491,9 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
   useEffect(() => {
     if (selection && selectedIds.length !== selection.size) setSelection(selectedIds.length ? new Set(selectedIds) : null);
   }, [selection, selectedIds]);
+
+  const focus = <FocusView visible={focusVisible} items={focusItems} planCount={plans.size} view={view} onView={patchView} />;
+  if (focusOnly) return focus;
 
   const selectRow = (event: MouseEvent, id: string) => {
     if (suppressProjectClick.current || (event.target instanceof Element && event.target.closest("button"))) return;
@@ -2389,7 +2396,8 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
             const terminals = projectTerminals?.panel ?? [];
             const showTabs = !view.agentsOnly && tabs.length > 0;
             const showTerminals = !view.hideTerminals && (editorTerminals.length > 0 || terminals.length > 0);
-            const hasChildren = showTabs || showTerminals || flatChats.length > 0
+            const sharedChats = current && !absent && project.localPath && liveProject === project.path;
+            const hasChildren = sharedChats || showTabs || showTerminals || flatChats.length > 0
               || Boolean(cache?.error && !absent)
               || shown.some(agent => agent.error && (view.agents === "provider" || !absent));
             const terminalSummary = projectTerminals && summarizeTerminals(projectTerminals.statuses);
@@ -2809,6 +2817,8 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                         {cache.error}
                       </p>
                     ) : null}
+                    {sharedChats && visible && <SavedTranscripts key={project.id} tree project={project.path}
+                      agents={agentNames} local={cache?.agents ?? []} query="" />}
                     {view.agents === "provider" ? shown.map((agent) => {
                       const agentKey = `${project.id}:${agent.name}`;
                       const agentOpen = !collapsedAgents[agentKey];
@@ -3136,7 +3146,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
           })()
         )}
       </div>}
-      <ProjectsFocus visible={visible && view.showFocus} items={focusItems} planCount={plans.size} view={view} onView={patchView} />
+      {explorerHost ? createPortal(focus, explorerHost) : focus}
       {settingsMenu ? (
         <ProjectsTreeSettings
           anchor={settingsMenu}

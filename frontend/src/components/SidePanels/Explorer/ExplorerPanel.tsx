@@ -60,7 +60,7 @@ import { domId, messageOf, missingFolderError } from "../../../lib/tree";
 import type { Workspace } from "../../../lib/use-git-ui";
 import { cancelPathDrag, startPathDrag, usePathDragHover, usePathDragPoint } from "../../../lib/path-drag";
 import { dragHas, isPathDrag, readPathDrag } from "../../../lib/workbench-drag";
-import { createFile, createFolder, deleteProjectPath, importPaths, indexedFiles, indexStatus, statPath } from "../../../lib/workbench-client";
+import { createFile, createFolder, deleteProjectPath, importPaths, indexedFiles, indexStatus, renameProjectPath, statPath } from "../../../lib/workbench-client";
 import { explorerDestination, type ConflictChoice as Choice } from "../../../lib/explorer-conflict";
 import { Button } from "../../Button";
 import { Dialog } from "../../Dialogs/Dialog";
@@ -79,6 +79,11 @@ type Props = {
   projectName: string;
   roots?: Project[];
   workspace: Workspace;
+  chatFiles?: {
+    active?: string;
+    attach: (path: string, folder: boolean) => void;
+    checkClosed: (path: string) => void;
+  };
   /** Path to expand to and select, with a nonce so the same path can be revealed twice. */
   reveal: { path: string; nonce: number; expand?: boolean } | null;
   visible?: boolean;
@@ -122,7 +127,7 @@ function writeExplorerCache(key: string, value: Record<string, DirEntry[]>) {
   }
 }
 
-export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName, roots, workspace, reveal, visible = true, onOpenTerminal, onOpenFile, onClose, instance, inactiveProject = false, syncActive = false, onToggleSync }: Props) {
+export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName, roots, workspace, chatFiles, reveal, visible = true, onOpenTerminal, onOpenFile, onClose, instance, inactiveProject = false, syncActive = false, onToggleSync }: Props) {
   const sid = (id: string) => (instance ? `${instance}-${id}` : id);
   const isMultiRoot = Boolean(roots);
   const rootMap = useMemo(() => new Map((roots ?? []).map((item) => [item.id, item])), [roots]);
@@ -187,9 +192,10 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
   const [searchQuery, setSearchQuery] = useState("");
   const searchInputRef = useRef<HTMLInputElement>(null);
   const view = useExplorerView();
-  const { flat } = view;
-  const agentOnly = view.agentOnly;
-  const changedOnly = view.changedOnly || agentOnly;
+  const [chatFlat, setChatFlat] = useState(false);
+  const flat = chatFiles ? chatFlat : view.flat;
+  const agentOnly = !chatFiles && view.agentOnly;
+  const changedOnly = !chatFiles && (view.changedOnly || agentOnly);
   const changedOnlyRef = useRef(changedOnly);
   changedOnlyRef.current = changedOnly;
   const treeRef = useRef<HTMLDivElement>(null);
@@ -690,7 +696,13 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
     if (roots && fromLoc.rootId !== toLoc.rootId) return;
     setMoving(true);
     try {
-      await moveExplorerPath(fromLoc.rootProject, fromLoc.relativePath, toLoc.relativePath, replace);
+      if (chatFiles) {
+        chatFiles.checkClosed(from);
+        chatFiles.checkClosed(to);
+        await renameProjectPath(project, from, to, [], replace);
+      } else {
+        await moveExplorerPath(fromLoc.rootProject, fromLoc.relativePath, toLoc.relativePath, replace);
+      }
       if (prevProjectKeyRef.current !== currentProjectKey) return;
       const destination = dirName(to);
       await load(dirName(from));
@@ -747,7 +759,9 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
   const deleteItem = async (target: { path: string }) => {
     const loc = resolveLocation(target.path);
     if (!loc.rootProject || !loc.relativePath) return;
+    chatFiles?.checkClosed(loc.relativePath);
     await deleteProjectPath(loc.rootProject, loc.relativePath);
+    if (chatFiles) return;
     if (prevProjectKeyRef.current !== currentProjectKey) return;
     const state = useEditor.getState();
     const inside = (path: string) => path === loc.relativePath || path.startsWith(`${loc.relativePath}/`);
@@ -848,6 +862,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
           const name = fileName(source);
           const dest = await destinationFor(loc.rootProject, loc.relativePath, name);
           if (!dest || !transferCurrent()) continue;
+          if (dest.replace) chatFiles?.checkClosed(targetFolder ? targetFolder + "/" + dest.name : dest.name);
           const [created] = await importPaths(loc.rootProject, loc.relativePath, [source],
             dest.name === name ? undefined : dest.name, dest.replace);
           first ??= created;
@@ -954,6 +969,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
   };
 
   const activeRowPath = useMemo(() => {
+    if (chatFiles) return chatFiles.active ?? null;
     if (!activePath) return null;
     if (roots) {
       for (const item of roots) {
@@ -971,7 +987,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
       : editorProject && sameProject(editorProject, project)
         ? activePath
         : null;
-  }, [activePath, editorProject, project, roots]);
+  }, [activePath, editorProject, project, roots, chatFiles]);
 
   useEffect(() => {
     if (!visible || !activeRowPath) return;
@@ -1386,7 +1402,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
         >
           <ChevronsDownUp size={14} />
         </HeaderButton>
-        <HeaderButton
+        {!chatFiles && <HeaderButton
           id={sid("explorer-filter")}
           label={agentOnly ? "Filter: Agent files" : view.changedOnly ? "Filter: Changed files" : "Filter files"}
           pressed={changedOnly}
@@ -1410,8 +1426,8 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
               <span id={sid("explorer-filter-dot")} className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-sky-400" />
             ) : null}
           </span>
-        </HeaderButton>
-        <HeaderButton id={sid("explorer-view-mode")} label={flat ? "View as tree" : "View as list"} pressed={flat} onClick={() => setExplorerView({ flat: !flat })}>
+        </HeaderButton>}
+        <HeaderButton id={sid("explorer-view-mode")} label={flat ? "View as tree" : "View as list"} pressed={flat} onClick={() => chatFiles ? setChatFlat(!flat) : setExplorerView({ flat: !flat })}>
           {flat ? <ListTree id={sid("explorer-view-mode-icon")} size={14} /> : <List id={sid("explorer-view-mode-icon")} size={14} />}
         </HeaderButton>
         <HeaderButton id={sid("explorer-new-file")} label="New file" onClick={() => startDraft("file", selected, Boolean(selected && entries[selected]))}>
@@ -1609,7 +1625,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
           {menu.path && !isRootEntry ? (
             <>
               <ContextMenuSeparator id={sid("explorer-menu-separator-1")} />
-              {!menu.folder ? (
+              {!menu.folder && !chatFiles ? (
                 <ContextMenuItem
                   id={sid("explorer-menu-open-side")}
                   icon={<Columns2 />}
@@ -1632,8 +1648,9 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
               <ContextMenuItem
                 id={sid("explorer-menu-agent")}
                 icon={<Sparkles />}
-                label="Add to agent context"
+                label={chatFiles ? "Attach to chat" : "Add to agent context"}
                 onClick={run(() => {
+                  if (chatFiles) return chatFiles.attach(menuRel, menu.folder);
                   const agentRoot = useAgents.getState().project;
                   const crossProject = !agentRoot || !sameProject(agentRoot, menuRoot);
                   attachToAgent({
@@ -1658,7 +1675,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
               <ContextMenuItem id={sid("explorer-menu-copy-relative")} icon={<Copy />} label="Copy relative path" onClick={run(() => void navigator.clipboard.writeText(menuRel))} />
               <ContextMenuSeparator id={sid("explorer-menu-separator-3")} />
               <ContextMenuItem id={sid("explorer-menu-rename")} icon={<Pencil />} label="Rename…" trailing={<span id={sid("explorer-menu-rename-key")} className="text-[0.85em] text-zinc-500">F2</span>} onClick={() => startDraft("rename", menu.path, menu.folder)} />
-              {!menu.folder && (
+              {!menu.folder && !chatFiles && (
                 <ContextMenuItem
                   id={sid("explorer-menu-batch-rename")}
                   icon={<Pencil />}

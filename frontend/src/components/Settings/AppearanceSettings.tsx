@@ -1,3 +1,4 @@
+import { SettingsSwitch } from "./SettingsSwitch";
 import { ThemeId, ColorMode, COLOR_MODE_OPTIONS, THEMES, resolveMode, THEME_STYLESHEET_NAME } from "@/lib/appearance";
 import { cn } from "@/lib/cn";
 import {
@@ -65,6 +66,8 @@ type AppearanceSettingsProps = {
   theme: ThemeId;
   colorMode: ColorMode;
   toolbarLabels: boolean;
+  iconOnlyTabs: boolean;
+  onIconOnlyTabsChange: (enabled: boolean) => void;
   treeStyle: TreeStyle;
   tree: TreeMetrics;
   search: SearchMetrics;
@@ -102,6 +105,8 @@ export const AppearanceSettings = memo(function AppearanceSettings({
   theme,
   colorMode,
   toolbarLabels,
+  iconOnlyTabs,
+  onIconOnlyTabsChange,
   treeStyle,
   tree,
   search,
@@ -368,7 +373,7 @@ export const AppearanceSettings = memo(function AppearanceSettings({
         <SettingsSection
           id="appearance-settings-interface"
           title="Interface & Trees"
-          hint="Customize toolbar labels and folder tree visual cues across the sidebar."
+          hint="Customize toolbar labels, editor tabs, and folder tree indicators."
         >
           <div className="flex flex-col gap-3">
             <label
@@ -377,17 +382,37 @@ export const AppearanceSettings = memo(function AppearanceSettings({
               className={cn("flex cursor-pointer items-start gap-2.5", useChangedClass("appearance-settings-toolbar-labels-label"))}
             >
               <ChangedMark id="appearance-settings-toolbar-labels-label" />
-              <input
+              <SettingsSwitch
                 id="appearance-settings-toolbar-labels"
-                type="checkbox"
                 checked={toolbarLabels}
                 disabled={busy}
                 onChange={(event) => onToolbarLabelsChange(event.target.checked)}
-                className="mt-0.5 size-4 shrink-0 accent-sky-500"
+                className="mt-0.5"
               />
               <span>
                 <span className="block text-sm text-zinc-100">Show toolbar button labels</span>
                 <span className="block text-xs text-zinc-500">Display text captions alongside icons in the top toolbar.</span>
+              </span>
+            </label>
+
+            <label
+              id="appearance-settings-icon-only-tabs-label"
+              htmlFor="appearance-settings-icon-only-tabs"
+              className={cn("flex cursor-pointer items-start gap-2.5", useChangedClass("appearance-settings-icon-only-tabs-label"))}
+            >
+              <ChangedMark id="appearance-settings-icon-only-tabs-label" />
+              <SettingsSwitch
+                id="appearance-settings-icon-only-tabs"
+                checked={iconOnlyTabs}
+                disabled={busy}
+                onChange={event => onIconOnlyTabsChange(event.target.checked)}
+                className="mt-0.5"
+              />
+              <span id="appearance-settings-icon-only-tabs-copy">
+                <span id="appearance-settings-icon-only-tabs-title" className="block text-sm text-zinc-100">Icon-only tabs</span>
+                <span id="appearance-settings-icon-only-tabs-hint" className="block text-xs text-zinc-500">
+                  Hide names on agent, browser, terminal, and Settings tabs. Hover to see the name.
+                </span>
               </span>
             </label>
 
@@ -397,13 +422,12 @@ export const AppearanceSettings = memo(function AppearanceSettings({
               className={cn("flex cursor-pointer items-start gap-2.5", useChangedClass("appearance-settings-folder-indicator-label"))}
             >
               <ChangedMark id="appearance-settings-folder-indicator-label" />
-              <input
+              <SettingsSwitch
                 id="appearance-settings-folder-indicator"
-                type="checkbox"
                 checked={treeStyle.folderIndicator}
                 disabled={busy}
                 onChange={(event) => onTreeStyleChange({ folderIndicator: event.target.checked })}
-                className="mt-0.5 size-4 shrink-0 accent-sky-500"
+                className="mt-0.5"
               />
               <span>
                 <span className="block text-sm text-zinc-100">Folder indent guides</span>
@@ -460,9 +484,8 @@ export const AppearanceSettings = memo(function AppearanceSettings({
                 className={cn("flex cursor-pointer items-start gap-2.5 pl-1", useChangedClass("appearance-settings-folder-unique-label"))}
               >
                 <ChangedMark id="appearance-settings-folder-unique-label" />
-                <input
+                <SettingsSwitch
                   id="appearance-settings-folder-unique"
-                  type="checkbox"
                   checked={uniqueColors}
                   disabled={busy}
                   onChange={(event) => {
@@ -473,7 +496,7 @@ export const AppearanceSettings = memo(function AppearanceSettings({
                         : { folderFontColorUnique: next },
                     );
                   }}
-                  className="mt-0.5 size-4 shrink-0 accent-sky-500"
+                  className="mt-0.5"
                 />
                 <span>
                   <span className="block text-sm text-zinc-100">Unique color per top-level folder</span>

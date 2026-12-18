@@ -1,3 +1,4 @@
+import { SettingsSwitch } from "./SettingsSwitch";
 import { browserCapabilities, browserDebugPreference } from "@/lib/git-client";
 import { memo, useEffect, useState } from "react";
 import { cn } from "@/lib/cn";
@@ -93,7 +94,7 @@ export const BrowserSettings = memo(function BrowserSettings({ busy, value, erro
             New browser tabs use a separate profile with its own logins and cookies. Other programs on this computer can inspect all pages in that profile through a local debugging port. Close all existing browser tabs and reopen them after changing this setting. Disabling takes full effect when the last debugging tab closes.
           </p>
           <label id="settings-browser-debug-label" className="flex items-center gap-2 text-zinc-200">
-            <input id="settings-browser-debug-enabled" type="checkbox" checked={enabled} disabled={saving || busy}
+            <SettingsSwitch id="settings-browser-debug-enabled" checked={enabled} disabled={saving || busy}
               aria-describedby="settings-browser-debug-warning" onChange={event => {
                 setSaving(true);
                 setIssue("");

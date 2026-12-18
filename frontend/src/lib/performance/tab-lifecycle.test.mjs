@@ -4,6 +4,50 @@ import { readFile } from "node:fs/promises";
 import vm from "node:vm";
 import ts from "../../../node_modules/typescript/lib/typescript.js";
 
+test("icon-only tabs keep provider and status together and leave file labels visible", async () => {
+  const source = await readFile(new URL("../../components/Editor/EditorTabs.tsx", import.meta.url), "utf8");
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+  });
+  const tabs = Object.fromEntries(["agent", "browser", "terminal", "settings", "file", "docs"].map(kind =>
+    [kind, { id: kind, kind, path: "test.ts", agent: "codex", session: "chat", cwd: "repo" }]));
+  const group = { id: "g", active: "agent", tabs: Object.keys(tabs) };
+  const nodes = new Map();
+  const settings = { iconOnlyTabs: false };
+  function jsx(type, props) {
+    if (typeof type === "function") return type(props);
+    if (props.id) nodes.set(props.id, { type, ...props });
+    return props;
+  }
+  const imports = {
+    memo: fn => fn, useMemo: fn => fn(), useCallback: fn => fn, useShallow: fn => fn,
+    useState: initial => [initial, () => {}], useRef: current => ({ current }), useEffect() {}, useLayoutEffect() {},
+    useSettings: select => select(settings), useEditor: select => select({ tabs, groups: [group] }),
+    useAgents: select => select({ project: "repo", active: { agent: "codex" }, sessions: [], activity: {}, states: {}, changed: {} }),
+    useQuestionChats: () => [], useTaskApprovalChats: () => [], useTabDraggingId() {}, useTabStripDropIndex() {},
+    useRailStripDropIndex() {}, useTerminalStripDropIndex() {}, useFileErrors() {}, useDocumentSlice() {},
+    sameProject: () => true, activityKey: () => "chat", sessionKey: () => "chat", chatLabel: () => "Chat title",
+    chatStatus: () => ({ kind: "running", label: "Running" }), hasAgentBrand: () => true,
+    tabTitle: tab => tab.kind, domId: (prefix, id) => prefix + "-" + id, cn: () => "", jsx, jsxs: jsx,
+  };
+  const exports = {};
+  vm.runInNewContext(outputText, { exports, require: () => new Proxy(imports, { get: (target, key) => target[key] ?? key }) });
+  for (const enabled of [false, true, false]) {
+    settings.iconOnlyTabs = enabled;
+    nodes.clear();
+    exports.EditorTabs({ group, project: "repo" });
+    for (const kind of group.tabs) {
+      assert.equal(nodes.has("editor-tab-title-" + kind), !enabled || ["file", "docs"].includes(kind));
+    }
+    assert.equal(nodes.get("editor-tab-status-agent").type, "Loader2");
+    if (enabled) {
+      assert.equal(nodes.get("editor-tab-icon-agent").type, "AgentBrandIcon");
+      assert.equal(nodes.get("editor-tab-agent").title, "Chat title");
+      assert.equal(nodes.get("editor-tab-settings")["aria-label"], "settings");
+    }
+  }
+});
+
 // Exercise EditorGroup's JSX decisions without creating native WebViews or Monaco.
 test("each pane emits only its selected chat, utility or ready code host", async () => {
   const source = await readFile(new URL("../../components/Editor/EditorArea.tsx", import.meta.url), "utf8");
@@ -47,7 +91,7 @@ test("editor and standalone PTYs open independently, stale panel tasks cannot st
   });
   const opened = [], closed = [], effects = [];
   let screens = 0, attached = 0, listeners = 0, emulators = 0, elements = 0;
-  let inspect, exit;
+  let inspect, exit, input;
   const noop = () => {};
   const events = {addEventListener(){ listeners++; }, removeEventListener(){ listeners--; }};
   const disposable = {dispose:noop};
@@ -59,7 +103,7 @@ test("editor and standalone PTYs open independently, stale panel tasks cannot st
   const imports = {
     ...registry, setTerminalVisible:noop,
     jsx: (_, props) => { if (props.ref) props.ref.current = {...events, appendChild(){ attached++; }}; },
-    jsxs:noop, memo:fn => fn, useEffect:fn => effects.push(fn), useViewMetrics:noop,
+    jsxs:noop, memo:fn => fn, useEffect:(fn, deps) => effects.push({fn, deps}), useViewMetrics:noop,
     useRef:current => ({current}), useState:x => [x, noop], useSyncExternalStore:(_,read) => read(),
     cn:noop, cssColor:noop, scaleByZoom:x=>x, currentTerminalMetrics:()=>({fontSize:12,lineHeight:100}),
     Terminal:class {
@@ -67,7 +111,7 @@ test("editor and standalone PTYs open independently, stale panel tasks cannot st
       options = {};
       open(){ screens++; }
       loadAddon(){}
-      onData(){return disposable;}
+      onData(handler){input = handler; return disposable;}
       registerLinkProvider(){return disposable;}
       attachCustomKeyEventHandler(){}
       dispose(){}
@@ -86,11 +130,14 @@ test("editor and standalone PTYs open independently, stale panel tasks cannot st
   const exports = {};
   vm.runInNewContext(outputText,{exports,require:()=>imports,TextDecoder,
     window:{...events,clearTimeout},document:{hidden:false,createElement:()=>{ elements++; return {remove(){attached--;}}; }}});
+  function runEffect(...deps) {
+    return effects.find(effect => effect.deps?.length === deps.length && deps.every((v, i) => effect.deps[i] === v)).fn();
+  }
   async function mount(props) {
     effects.length = 0;
     const host = exports.TerminalView({...props,visible:false,onOpened:key=>opened.push(key),onError:assert.fail});
     assert.equal(host, null);
-    const dispose = effects[0]();
+    const dispose = runEffect(props.terminalKey, props.panelSessionKey, props.editorTabId);
     await new Promise(resolve => setImmediate(resolve));
     return dispose;
   }
@@ -113,16 +160,23 @@ test("editor and standalone PTYs open independently, stale panel tasks cannot st
   assert.deepEqual(opened,["tab","standalone","task"]);
   assert.equal(closed.length,3);
   effects.length = 0;
-  exports.TerminalView({terminalKey:"tab",editorTabId:"editor",visible:true,onOpened:noop,onError:assert.fail});
-  const dispose = effects[0]();
+  const used = [];
+  exports.TerminalView({terminalKey:"tab",editorTabId:"editor",visible:true,onOpened:noop,onError:assert.fail,
+    onFirstInput:key=>used.push(key)});
+  const dispose = runEffect("tab", undefined, "editor");
   for (let i=0; i<30; i++) {
-    const detach = effects[1]();
+    const detach = runEffect(true, "tab", undefined, "editor");
     assert.equal(attached,1);
     detach();
     assert.equal(attached,0);
     assert.equal(listeners,0);
   }
   assert.equal(screens,1);
+  input("\x1b[1;4R");
+  assert.deepEqual(used, []);
+  input("unsubmitted");
+  input(" text");
+  assert.deepEqual(used, ["tab"]);
   assert.equal(emulators,1);
   assert.equal(elements,1);
   dispose();

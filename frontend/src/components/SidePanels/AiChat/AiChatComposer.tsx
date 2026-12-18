@@ -1,6 +1,6 @@
 import { AiChatFastToggle } from "./AiChatFastToggle";
 import { AiChatAttachmentDialog } from "./AiChatAttachmentDialog";
-import { Clipboard, Copy, Scissors } from "lucide-react";
+import { Check, Clipboard, Copy, Scissors } from "lucide-react";
 import { aiChatChip, aiChatDraft, aiChatPaste } from "@/lib/ai-chat-transfer";
 import { captureEdit, editHasSelection, restoreEdit, type SavedEdit } from "@/lib/composer-edit";
 import { copyDraft, hasInput, pastedDraft, readDraftClipboard, type ComposerTransfer } from "@/lib/composer-transfer";
@@ -48,6 +48,11 @@ import { ContextMenu, ContextMenuItem } from "../../ContextMenu";
 import { FileIcon } from "../../Editor/FileIcon";
 import { focusedCodeEditor } from "../../Editor/CodeEditor";
 import { ModelCombobox } from "../../Settings/ModelCombobox";
+
+const CHAT_MODES = [
+  { id: "ask", label: "Ask", icon: MessageCircle, color: "text-green-400", hint: "Ask questions without changing files." },
+  { id: "agent", label: "Agent", icon: Bot, color: "text-purple-400", hint: "Review edits to text files attached to this message only." },
+] as const;
 
 type Props = {
   sid: (id: string) => string;
@@ -246,7 +251,17 @@ export function AiChatComposer({ sid, project, disabled, visible }: Props) {
   const attachments = useAiChat((state) => state.attachments);
   const running = useAiChat((state) => state.phase !== "idle" || Boolean(state.turnId));
   const editFiles = useAiChat(state => state.editFiles);
-  const ModeIcon = editFiles ? Bot : MessageCircle;
+  const previousFiles = useAiChat(state => {
+    if (!chatFolder || !state.editFiles || running || !state.conversation) return;
+    const { messages } = state.conversation;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].role === "user") return messages[i].attachments;
+    }
+  });
+  const reattach = previousFiles?.filter(item => !item.absolute && !item.folder && item.selection == null &&
+    !item.path.includes(":") && !attachments.some(attached => attached.path === item.path));
+  const mode = CHAT_MODES[editFiles ? 1 : 0];
+  const ModeIcon = mode.icon;
   const preparing = useAiChat((state) => state.phase === "preparing");
   const models = useAiChat((state) => state.models);
   const modelsLoading = useAiChat((state) => state.modelsLoading);
@@ -277,7 +292,10 @@ export function AiChatComposer({ sid, project, disabled, visible }: Props) {
   const slashRef = useRef<Slash | null>(null);
   const [selected, setSelected] = useState(0);
   const [over, setOver] = useState(false);
-  const [menu, setMenu] = useState<{ kind: "thinking" | "list"; x: number; y: number; right: number } | null>(null);
+  const [menu, setMenu] = useState<{ kind: "thinking" | "list" | "mode"; x: number; y: number; right: number } | null>(null);
+  useEffect(() => {
+    if (!visible || running || !chatFolder) setMenu(current => current?.kind === "mode" ? null : current);
+  }, [visible, running, chatFolder]);
   const hidden = hiddenAiChatModels(settings);
   const shownModels = shownAiChatModels(models, hidden);
   const model = chosenAiChatModel(models, hidden, settings.models.vercel || "");
@@ -385,7 +403,16 @@ export function AiChatComposer({ sid, project, disabled, visible }: Props) {
   };
 
   const attachIncoming = (detail: AttachDetail) => {
-    if (chatFolder) return note("Attach files from the Chat Mode sidebar.");
+    if (chatFolder) {
+      if (detail.folder) return note("Attach individual files. Folders are not shared with chat.");
+      const root = resources.filesRoot;
+      const relative = root && relativeTo(root, detail.path);
+      if (!relative || !detail.project || !sameProject(root, detail.project)) {
+        return note("Attach files from the Chat Mode sidebar.");
+      }
+      addAttachment({ path: "files/" + relative.replaceAll("\\", "/"), folder: false, selection: null });
+      return;
+    }
     const folder = Boolean(detail.folder);
     const source = detail.project?.trim() ?? "";
     if (detail.relativePath && (!source || !project || sameProject(source, project))) {
@@ -603,7 +630,15 @@ export function AiChatComposer({ sid, project, disabled, visible }: Props) {
       return;
     }
     const path = hit.path.replaceAll("\\", "/");
-    const label = chatFolder && /[\s@]/.test(path) ? JSON.stringify(path) : hit.folder ? `${path}/` : path;
+    if (chatFolder) {
+      if (hit.folder) return note("Attach individual files. Folders are not shared with chat.");
+      addAttachment({ path, folder: false, selection: null });
+      fieldRef.current?.setText(value.slice(0, mention.start) + value.slice(caret), mention.start);
+      mentionRef.current = null;
+      setMention(null);
+      return;
+    }
+    const label = hit.folder ? `${path}/` : path;
     const next = `${value.slice(0, mention.start)}@${label} ${value.slice(caret)}`;
     fieldRef.current?.setText(next, mention.start + label.length + 2);
     mentionRef.current = null;
@@ -892,6 +927,19 @@ export function AiChatComposer({ sid, project, disabled, visible }: Props) {
     >
       <div id={sid("ai-chat-composer-box")} className={cn("relative rounded-lg border border-zinc-800 bg-zinc-950", (over || pathOver || tabOver) && "border-sky-500 bg-sky-500/5")}>
         {importing > 0 && <p id={sid("chat-importing")} role="status" className="px-3 pt-2 text-xs text-zinc-400">Adding files…</p>}
+        {!!reattach?.length && <div id={sid("ai-chat-reattach")} className="flex flex-wrap gap-1 px-2 pt-2">
+          {reattach.map((item, index) => (
+            <button id={sid(`ai-chat-reattach-${index}`)} key={item.path} type="button" title={`Reattach ${item.path}`}
+              className="flex max-w-full items-center gap-1 rounded border border-dashed border-zinc-700 px-1.5 py-0.5 text-[11px] text-zinc-400 hover:border-sky-500 hover:text-sky-300"
+              onClick={() => {
+                addAttachment({ path: item.path, folder: false, selection: null });
+                fieldRef.current?.focus();
+              }}>
+              <Paperclip id={sid(`ai-chat-reattach-icon-${index}`)} size={11} />
+              <span id={sid(`ai-chat-reattach-label-${index}`)} className="truncate">Reattach {fileName(item.path)}</span>
+            </button>
+          ))}
+        </div>}
         {attachments.length > 0 ? (
           <div id={sid("ai-chat-attachments")} className="flex flex-wrap gap-1 px-2 pt-2">
             {attachments.map((item, index) => (
@@ -987,24 +1035,23 @@ export function AiChatComposer({ sid, project, disabled, visible }: Props) {
         ) : null}
         <div id={sid("ai-chat-composer-actions")} className="flex flex-wrap items-center gap-0.5 px-1.5 pb-1.5">
           {chatFolder && (
-            <label
-              id={sid("ai-chat-mode-control")}
-              className={cn("relative flex h-6 items-center gap-1 rounded px-1.5 text-[11px] hover:bg-zinc-800 focus-within:ring-1 focus-within:ring-sky-400", editFiles ? "text-purple-400" : "text-green-400", running && "opacity-50")}
+            <button
+              id={sid("ai-chat-mode")}
+              type="button"
+              title={mode.hint}
+              aria-label={`Chat mode, ${mode.label}`}
+              aria-haspopup="menu"
+              aria-expanded={menu?.kind === "mode"}
+              disabled={running}
+              onClick={event => {
+                const rect = event.currentTarget.getBoundingClientRect();
+                setMenu({ kind: "mode", x: rect.left, y: rect.top, right: rect.right });
+              }}
+              className={cn("flex h-6 items-center gap-1 rounded px-1.5 text-[11px] hover:bg-zinc-800 focus-visible:ring-1 focus-visible:ring-sky-400 disabled:opacity-50", mode.color)}
             >
               <ModeIcon id={sid("ai-chat-mode-icon")} size={12} />
-              {editFiles ? "Agent" : "Ask"}
-              <select
-                id={sid("ai-chat-mode")}
-                aria-label="Chat mode"
-                disabled={running}
-                value={editFiles ? "agent" : "ask"}
-                onChange={event => useAiChat.setState({ editFiles: event.target.value === "agent", fileEdits: [] })}
-                className="absolute inset-0 size-full cursor-pointer bg-chrome text-zinc-200 opacity-0 disabled:cursor-default"
-              >
-                <option id={sid("ai-chat-mode-ask")} value="ask">Ask</option>
-                <option id={sid("ai-chat-mode-agent")} value="agent">Agent</option>
-              </select>
-            </label>
+              {mode.label}
+            </button>
           )}
           <ModelCombobox
             id={sid("ai-chat-model")}
@@ -1121,6 +1168,26 @@ export function AiChatComposer({ sid, project, disabled, visible }: Props) {
               <ContextMenuItem id={sid("ai-chat-input-select-all")} label="Select all" onClick={() => runEdit("selectAll")} />
             </>
           )}
+        </ContextMenu>
+      )}
+      {visible && chatFolder && !running && menu?.kind === "mode" && (
+        <ContextMenu id={sid("ai-chat-mode-menu")} label="Chat mode" x={menu.x} y={menu.y} anchorRight={menu.right} above
+          onClose={() => setMenu(null)} onEscape={() => {
+            fieldRef.current?.focus();
+            return false;
+          }}>
+          {CHAT_MODES.map(({ id, label, icon: Icon, color, hint }) => (
+            <ContextMenuItem id={sid(`ai-chat-mode-${id}`)} key={id}
+              icon={<Icon id={sid(`ai-chat-mode-${id}-glyph`)} className={color} />}
+              label={label} labelClassName={color} title={hint}
+              trailing={mode.id === id ? <Check id={sid(`ai-chat-mode-${id}-check`)} className="size-3.5 text-zinc-300" /> : null}
+              onClick={() => {
+                if (mode.id !== id) useAiChat.setState({ editFiles: id === "agent", fileEdits: [] });
+                setMenu(null);
+                fieldRef.current?.focus();
+              }}
+            />
+          ))}
         </ContextMenu>
       )}
       {menu?.kind === "thinking" ? (

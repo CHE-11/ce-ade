@@ -2,7 +2,7 @@ import { scaledPx, subscribeZoom } from "./zoom";
 
 export const CHAT_METRICS_KEY = "ce-ade.chat-metrics";
 
-export const DEFAULT_CHAT_TEXT_SIZE = 13;
+export const DEFAULT_CHAT_TEXT_SIZE = 12;
 export const MIN_CHAT_TEXT_SIZE = 11;
 export const MAX_CHAT_TEXT_SIZE = 20;
 

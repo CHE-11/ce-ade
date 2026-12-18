@@ -14,7 +14,7 @@ async function loadPreview({ item, project, chatFolder }: Source): Promise<Previ
   if (item.selection != null) return { text: item.selection };
   if (chatFolder && project) {
     const name = item.path;
-    return /\.(png|jpe?g|gif|webp|bmp|avif|ico|heic|heif)$/i.test(name)
+    return !item.folder && /\.(png|jpe?g|gif|webp|bmp|avif|ico|heic|heif)$/i.test(name)
       ? { image: await chatModeRequest(chatFolder, { kind: "previewImage", project, name }) }
       : { text: await chatModeRequest(chatFolder, { kind: "readFile", project, name }) };
   }

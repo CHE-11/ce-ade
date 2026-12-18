@@ -420,8 +420,10 @@ export function AiChatTranscript({ sid, project, visible, onCopyConversation }: 
           {menu.selection ? (
             <ContextMenuItem id={sid("ai-chat-copy-selection")} icon={<Copy />} label="Copy selection" onClick={() => copy(menu.selection)} />
           ) : null}
-          {(!chatFolder || menu.text) && <ContextMenuItem id={sid("ai-chat-copy-message")} icon={<Copy />}
-            label={chatFolder ? "Copy message" : "Copy"} disabled={!menu.text} onClick={() => copy(menu.text)} />}
+          {menu.text && <ContextMenuItem id={sid("ai-chat-copy-message")} icon={<Copy />}
+            label="Copy Chat" onClick={() => copy(menu.text)} />}
+          <ContextMenuItem id={sid("ai-chat-copy-conversation")} icon={<CopyPlus />} label="Copy Entire Chat"
+            disabled={!messages.length && !streaming} onClick={() => { setMenu(null); onCopyConversation(); }} />
           {chatFolder && (menu.selection || menu.text) && (
             <ContextMenuItem id={sid("ai-chat-copy-quote")} icon={<Quote />} label="Copy as quote"
               onClick={() => copy((menu.selection || menu.text).replace(/^/gm, "> "))} />
@@ -469,8 +471,6 @@ export function AiChatTranscript({ sid, project, visible, onCopyConversation }: 
                 setMenu(null);
                 document.getElementById(sid("ai-chat-input"))?.focus();
               }} />
-            <ContextMenuItem id={sid("ai-chat-copy-conversation")} icon={<CopyPlus />} label="Copy conversation"
-              disabled={!messages.length && !streaming} onClick={() => { setMenu(null); onCopyConversation(); }} />
             <ContextMenuItem id={sid("ai-chat-scroll-first")} icon={<ArrowUp />} label="Jump to top"
               disabled={!scrollTop} onClick={() => {
                 setMenu(null);

@@ -88,7 +88,7 @@ const DEFAULT_STATUS_BAR_TEXT_SIZE: u32 = 11;
 const MIN_STATUS_BAR_TEXT_SIZE: u32 = 8;
 const MAX_STATUS_BAR_TEXT_SIZE: u32 = 18;
 const MAX_STATUS_BAR_GROUP_GAP: u32 = 24;
-const DEFAULT_CHAT_TEXT_SIZE: u32 = 13;
+const DEFAULT_CHAT_TEXT_SIZE: u32 = 12;
 const MIN_CHAT_TEXT_SIZE: u32 = 11;
 const MAX_CHAT_TEXT_SIZE: u32 = 20;
 const DEFAULT_CHAT_LINE_HEIGHT: u32 = 160;
@@ -216,6 +216,7 @@ pub struct AppSettings {
     pub folder_indicator: bool,
     /// Expanding a project in the Projects tree collapses every other project.
     pub single_project_open: bool,
+    pub icon_only_tabs: bool,
     pub backup_time_zone: String,
     /// Height of a row in the projects tree and the file explorer, in pixels.
     pub projects_row_height: u32,
@@ -907,6 +908,7 @@ pub struct AppSettingsPatch {
     pub last_opened_repo: Option<String>,
     pub keybindings: Option<BTreeMap<String, String>>,
     pub single_project_open: Option<bool>,
+    pub icon_only_tabs: Option<bool>,
     pub backup_time_zone: Option<String>,
     pub link_target: Option<String>,
     pub chat: Option<ChatSettings>,
@@ -930,6 +932,7 @@ impl Default for AppSettingsPatch {
             last_opened_repo: None,
             keybindings: None,
             single_project_open: None,
+            icon_only_tabs: None,
             backup_time_zone: None,
             link_target: None,
             chat: None,
@@ -966,6 +969,7 @@ struct PortableFile {
     folder_font_color_unique: bool,
     folder_indicator: bool,
     single_project_open: bool,
+    icon_only_tabs: bool,
     #[serde(deserialize_with = "crate::settings_backup::read_zone")]
     backup_time_zone: String,
     projects_row_height: u32,
@@ -1021,6 +1025,7 @@ impl Default for PortableFile {
             folder_font_color_unique: false,
             folder_indicator: false,
             single_project_open: false,
+            icon_only_tabs: false,
             backup_time_zone: "UTC".into(),
             projects_row_height: DEFAULT_PROJECTS_ROW_HEIGHT,
             projects_padding: DEFAULT_PROJECTS_PADDING,
@@ -1287,6 +1292,9 @@ pub fn patch_app_settings(app: &AppHandle, patch: AppSettingsPatch) -> Result<()
         }
         if let Some(single) = patch.single_project_open {
             file.single_project_open = single;
+        }
+        if let Some(enabled) = patch.icon_only_tabs {
+            file.icon_only_tabs = enabled;
         }
         if let Some(zone) = patch.backup_time_zone {
             jiff::tz::TimeZone::get(&zone).map_err(|_| "Choose a valid backup time zone.")?;
@@ -1562,6 +1570,7 @@ fn view_of(loaded: &Loaded) -> AppSettings {
         folder_font_color_unique: file.folder_font_color_unique,
         folder_indicator: file.folder_indicator,
         single_project_open: file.single_project_open,
+        icon_only_tabs: file.icon_only_tabs,
         backup_time_zone: file.backup_time_zone.clone(),
         projects_row_height: file.projects_row_height,
         projects_padding: file.projects_padding,
@@ -1830,6 +1839,13 @@ fn read_theme_css_file(folder: &str) -> Result<String, String> {
     Ok(text.trim_start_matches('\u{feff}').to_string())
 }
 
+// The chat reader already owns the storage lock. Avoid re-entering settings migration.
+pub(crate) fn portable_projects(root: &Path) -> Vec<Project> {
+    fs::read(root.join(SETTINGS_FILE_NAME)).ok()
+        .and_then(|bytes| serde_json::from_slice::<PortableFile>(&bytes).ok())
+        .map(|file| file.projects).unwrap_or_default()
+}
+
 fn read_portable_file(path: &Path) -> Result<PortableFile, String> {
     read_with_legacy_groups(path, || None)
 }
@@ -1899,10 +1915,9 @@ fn prepare_workbench_json(value: &mut JsonValue) {
         }
     }
     if let Some(editor) = object.get_mut("editor").and_then(JsonValue::as_object_mut) {
-        if let Some(JsonValue::Array(paths)) = editor.get_mut("completionProjects") {
-            paths.retain(JsonValue::is_string);
-        } else {
-            editor.remove("completionProjects");
+        editor.remove("completionProjects");
+        if !editor.get("completionEnabled").is_some_and(JsonValue::is_boolean) {
+            editor.remove("completionEnabled");
         }
         for key in [
             "completionModel",
@@ -2518,7 +2533,7 @@ fn merge_project_paths(mut projects: Vec<Project>, saved: &[Project], machine_gu
 }
 
 #[cfg(windows)]
-fn current_machine_guid() -> String {
+pub(crate) fn current_machine_guid() -> String {
     use winreg::RegKey;
     use winreg::enums::HKEY_LOCAL_MACHINE;
 
@@ -2530,7 +2545,7 @@ fn current_machine_guid() -> String {
 }
 
 #[cfg(not(windows))]
-fn current_machine_guid() -> String {
+pub(crate) fn current_machine_guid() -> String {
     std::env::var("HOSTNAME")
         .or_else(|_| std::env::var("COMPUTERNAME"))
         .map(|name| format!("host:{}", name.trim().to_lowercase()))
@@ -3588,7 +3603,7 @@ mod tests {
         assert_eq!(loaded.terminal_line_height, 100);
         assert_eq!(loaded.status_bar_text_size, 11);
         assert_eq!(loaded.status_bar_group_gap, 0);
-        assert_eq!(loaded.chat_text_size, 13);
+        assert_eq!(loaded.chat_text_size, 12);
         assert_eq!(loaded.chat_line_height, 160);
         assert_eq!(loaded.chat_message_gap, 12);
         assert_eq!(loaded.chat_width, 768);
@@ -4207,21 +4222,25 @@ mod tests {
     }
 
     #[test]
-    fn single_project_open_defaults_off_and_round_trips() {
+    fn single_project_open_and_icon_only_tabs_default_off_and_round_trip() {
         let directory = temp_folder("single-project");
         let path = directory.join("ce-ade.json");
         std::fs::write(&path, br#"{"fontZoom":120}"#).unwrap();
         let loaded = super::read_portable_file(&path).unwrap().normalize();
         assert!(!loaded.single_project_open);
+        assert!(!loaded.icon_only_tabs);
         assert_eq!(loaded.font_zoom, 120);
 
         let mut next = loaded;
         next.single_project_open = true;
+        next.icon_only_tabs = true;
         write_portable_file(&path, &next).unwrap();
         let saved = std::fs::read_to_string(&path).unwrap();
         assert!(saved.contains("\"singleProjectOpen\": true"));
+        assert!(saved.contains("\"iconOnlyTabs\": true"));
         let again = super::read_portable_file(&path).unwrap().normalize();
         assert!(again.single_project_open);
+        assert!(again.icon_only_tabs);
         assert_eq!(again, next);
         let _ = std::fs::remove_dir_all(&directory);
     }

@@ -232,7 +232,11 @@ Save gitignore-style patterns in `.ce-ade/ignore/index.ignore` to exclude files 
 
 ### Inline AI suggestions
 
-Save gitignore-style patterns in `.ce-ade/ignore/suggestion.ignore` to skip automatic and manual completions. Paths are relative to the project root. Use one pattern per line, `#` for comments and `!` for exceptions.
+**Settings → Editor → Inline AI completion → Enable inline suggestions** is on by default, including when upgrading from project-specific settings. The switch applies to every project. Choose a completion model and configure a Vercel AI Gateway key in **Settings → AI Chat**. Suggestions send the filename and current file context to the gateway and may incur charges.
+
+To turn off both automatic and manual suggestions for one project, put `*` on its own line in `.ce-ade/ignore/suggestion.ignore`. This overrides all exceptions in that file. Remove the line to follow the global switch again.
+
+To exclude individual files, save gitignore-style patterns in `.ce-ade/ignore/suggestion.ignore` to skip automatic and manual completions. Paths are relative to the project root. Use one pattern per line, `#` for comments and `!` for exceptions.
 
 ```gitignore
 *.test.ts
@@ -241,7 +245,7 @@ Save gitignore-style patterns in `.ce-ade/ignore/suggestion.ignore` to skip auto
 !src/example.test.ts
 ```
 
-In enabled projects, suggestions apply to all editable text files, including unknown extensions and files without extensions. Use **Settings → Editor → Inline AI completion → Always ignore** to exclude files across all projects. Enter one gitignore-style pattern per line, such as `.env*` or `**/generated/**`. Project exceptions cannot override these exclusions.
+By default, suggestions apply to all editable text files, including unknown extensions and files without extensions. Use **Settings → Editor → Inline AI completion → Always ignore** to exclude files across all projects. Enter one gitignore-style pattern per line, such as `.env*` or `**/generated/**`. Project exceptions cannot override these exclusions.
 
 If the rules cannot be read or parsed, suggestions pause until you fix them. Open **Completion log** in the bottom panel to see why a suggestion was skipped.
 

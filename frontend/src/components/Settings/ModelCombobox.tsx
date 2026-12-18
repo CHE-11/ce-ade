@@ -42,6 +42,7 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
   const [box, setBox] = useState<Anchor | null>(null);
   const open = box !== null;
   const [query, setQuery] = useState("");
+  const [highlight, setHighlight] = useState<string | null>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const selected = models.find((model) => model.id === value);
@@ -52,6 +53,20 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
   }, [models, needle]);
   const typed = query.trim();
   const showCustom = allowCustom && typed.length > 0 && !models.some((model) => model.id.toLowerCase() === typed.toLowerCase());
+  const options = ["", ...matches.map((model) => model.id)];
+  if (showCustom) options.push(typed);
+  const preferred = showCustom && !matches[0]?.id.toLowerCase().includes(needle) ? typed : matches[0]?.id;
+  const current = highlight !== null && options.includes(highlight)
+    ? highlight
+    : needle ? preferred : selected?.id ?? "";
+  const index = current === undefined ? -1 : options.indexOf(current);
+  const activeId = index < 0 ? undefined : index === 0 ? `${id}-default`
+    : index > matches.length ? `${id}-custom` : `${id}-option-${index - 1}`;
+  const highlightStyle = "ring-1 ring-inset ring-sky-400";
+
+  useLayoutEffect(() => {
+    if (open && activeId) document.getElementById(activeId)?.scrollIntoView({ block: "nearest" });
+  }, [open, activeId, query]);
 
   const place = () => {
     const rect = buttonRef.current?.getBoundingClientRect();
@@ -77,6 +92,7 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
       event.preventDefault();
       event.stopPropagation();
       setBox(null);
+      buttonRef.current?.focus({ preventScroll: true });
     };
     const onPointer = (event: MouseEvent) => {
       const target = event.target;
@@ -100,6 +116,7 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
     onChange(model);
     setBox(null);
     setQuery("");
+    buttonRef.current?.focus({ preventScroll: true });
   };
 
   return (
@@ -113,8 +130,15 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
         aria-controls={listId}
         title={title}
         disabled={disabled}
+        onKeyDown={(event) => {
+          if (open || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) return;
+          event.preventDefault();
+          event.stopPropagation();
+          event.currentTarget.click();
+        }}
         onClick={() => {
           setQuery("");
+          setHighlight(null);
           if (open) setBox(null);
           else place();
         }}
@@ -144,17 +168,31 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
                 <input
                   id={`${id}-search`}
                   ref={searchRef}
+                  role="combobox"
+                  aria-label="Search models"
+                  aria-expanded={true}
+                  aria-controls={listId}
+                  aria-activedescendant={activeId}
                   value={query}
                   disabled={disabled}
                   placeholder="Search models"
                   spellCheck={false}
                   autoComplete="off"
-                  onChange={(event) => setQuery(event.target.value)}
+                  onChange={(event) => {
+                    setQuery(event.target.value);
+                    setHighlight(null);
+                  }}
                   onKeyDown={(event) => {
-                    if (event.key !== "Enter") return;
+                    if (event.nativeEvent.isComposing) return;
+                    if (event.key !== "Enter" && event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
                     event.preventDefault();
-                    if (matches[0] && (!showCustom || matches[0].id.toLowerCase().includes(needle))) choose(matches[0].id);
-                    else if (showCustom && typed) choose(typed);
+                    event.stopPropagation();
+                    if (event.key === "Enter") {
+                      if (current !== undefined) choose(current);
+                      return;
+                    }
+                    const step = event.key === "ArrowDown" ? 1 : -1;
+                    setHighlight(options[(index + step + options.length) % options.length]);
                   }}
                   className="h-8 w-full rounded-md border border-zinc-700 bg-zinc-900 px-2.5 text-sm text-zinc-100 outline-none focus:border-sky-500"
                 />
@@ -167,7 +205,7 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
                     role="option"
                     aria-selected={value === ""}
                     onClick={() => choose("")}
-                    className={cn("flex w-full items-center px-2.5 py-1.5 text-left text-sm", value === "" ? "bg-zinc-800 text-zinc-50" : "text-zinc-300 hover:bg-zinc-800")}
+                    className={cn("flex w-full items-center px-2.5 py-1.5 text-left text-sm", value === "" ? "bg-zinc-800 text-zinc-50" : "text-zinc-300 hover:bg-zinc-800", current === "" && highlightStyle)}
                   >
                     {emptyLabel ?? "Default"}
                   </button>
@@ -184,7 +222,7 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
                         role="option"
                         aria-selected={active}
                         onClick={() => choose(model.id)}
-                        className={cn("flex w-full items-center gap-2 px-2.5 py-1.5 text-left", active && tone ? tone.row : "hover:bg-zinc-800", active && !tone && "bg-zinc-800")}
+                        className={cn("flex w-full items-center gap-2 px-2.5 py-1.5 text-left", active && tone ? tone.row : "hover:bg-zinc-800", active && !tone && "bg-zinc-800", current === model.id && highlightStyle)}
                       >
                         <span id={`${id}-option-${index}-dot`} className={cn("size-2 shrink-0 rounded-full", tone?.dot ?? "bg-zinc-500")} aria-hidden="true" />
                         <span id={`${id}-option-${index}-text`} className="min-w-0 flex-1">
@@ -208,7 +246,7 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
                       role="option"
                       aria-selected={false}
                       onClick={() => choose(typed)}
-                      className="flex w-full items-center px-2.5 py-1.5 text-left text-sm text-zinc-200 hover:bg-zinc-800"
+                      className={cn("flex w-full items-center px-2.5 py-1.5 text-left text-sm text-zinc-200 hover:bg-zinc-800", current === typed && highlightStyle)}
                     >
                       <span id={`${id}-custom-label`} className="min-w-0 flex-1 truncate">
                         Use {typed}

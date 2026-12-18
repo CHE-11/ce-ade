@@ -146,7 +146,8 @@ function placeAt(x: number, y: number): Pick<PathDrag, "composerId" | "composerK
   const empty = { composerId: null, composerKind: null, hoverPanelId: null, explorerFolder: null };
   const el = document.elementFromPoint(x, y);
   if (!(el instanceof Element) || !gesture) return empty;
-  const chat = el.closest<HTMLElement>("[data-ai-chat-composer]");
+  const chat = el.closest<HTMLElement>("[data-ai-chat-composer]")
+    ?? el.closest("[data-chat-column]")?.querySelector<HTMLElement>("[data-ai-chat-composer]");
   if (chat?.id) return { composerId: chat.id, composerKind: "aichat", hoverPanelId: null, explorerFolder: null };
   const composer = el.closest<HTMLElement>("[data-agent-composer]");
   if (composer?.id) return { composerId: composer.id, composerKind: "agent", hoverPanelId: null, explorerFolder: null };

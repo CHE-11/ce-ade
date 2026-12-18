@@ -1,3 +1,4 @@
+import { useSuggestionsDisabled } from "@/lib/use-suggestions-disabled";
 import { applyFoldLevel, foldCommands, visibleLevels } from "../../lib/fold-level";
 import { focusedCodeEditor } from "../Editor/CodeEditor";
 import { onSecond } from "../../lib/runtime/shared-clock";
@@ -71,14 +72,15 @@ function InlineCompletionItem({ onOpenEditorSettings }: { onOpenEditorSettings: 
   const root = projectKey(project?.path ?? "");
   const editor = useSettings(state => state.editor);
   const loaded = useSettings(state => !!state.settings);
-  const enabled = editor.completionProjects.includes(root);
+  const disabled = useSuggestionsDisabled(project?.path);
+  const enabled = editor.completionEnabled && !disabled;
   const panel = useRef<HTMLDivElement>(null);
   const [openRoot, setOpenRoot] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [failedRoot, setFailedRoot] = useState<string | null>(null);
-  const title = root ? `Inline AI completion for ${project?.name} is ${enabled ? "on" : "off"}` : "Select a project to manage inline AI completion";
+  const title = disabled ? "Disabled by * in .ce-ade/ignore/suggestion.ignore" : root ? `Inline AI completion for ${project?.name} is ${enabled ? "on" : "off"}` : "Select a project to manage inline AI completion";
 
-  async function saveCompletion(patch: Partial<Pick<typeof editor, "completionModel" | "completionProjects" | "completionDelay" | "completionTokens">>) {
+  async function saveCompletion(patch: Partial<Pick<typeof editor, "completionModel" | "completionEnabled" | "completionDelay" | "completionTokens">>) {
     if (!root || saving || !loaded) return;
     const { editor, saveEditor } = useSettings.getState();
     setSaving(true);
@@ -113,19 +115,17 @@ function InlineCompletionItem({ onOpenEditorSettings }: { onOpenEditorSettings: 
         className="fixed inset-auto m-0 w-80 max-w-[calc(100vw-1rem)] overflow-visible rounded-lg border border-zinc-700 bg-zinc-900 p-3 text-xs leading-5 text-zinc-200 shadow-xl">
         <div id="status-completion-row" className="flex items-center justify-between gap-3">
           <span id="status-completion-title" className="font-medium">Inline AI completion</span>
-          <button id="status-completion-toggle" type="button" role="switch" aria-checked={enabled}
+          <button id="status-completion-toggle" type="button" role="switch" aria-checked={editor.completionEnabled}
             aria-labelledby="status-completion-title status-completion-project" disabled={saving || !loaded || !root}
-            onClick={() => saveCompletion({ completionProjects: enabled
-              ? editor.completionProjects.filter(path => path !== root)
-              : [...editor.completionProjects, root] })}
+            onClick={() => saveCompletion({ completionEnabled: !editor.completionEnabled })}
             className={cn("flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 disabled:opacity-60",
-              enabled ? "bg-sky-600" : "bg-zinc-600")}>
-            <span id="status-completion-thumb" className={cn("size-4 rounded-full bg-white transition-transform", enabled && "translate-x-4")} />
+              editor.completionEnabled ? "bg-sky-600" : "bg-zinc-600")}>
+            <span id="status-completion-thumb" className={cn("size-4 rounded-full bg-white transition-transform", editor.completionEnabled && "translate-x-4")} />
           </button>
         </div>
-        <p id="status-completion-project" className="truncate text-zinc-400" title={project?.path}>{project?.name}</p>
+        <p id="status-completion-project" className="text-zinc-400">All projects{disabled && ". This project is disabled by * in .ce-ade/ignore/suggestion.ignore."}</p>
         <label id="status-completion-model-label" htmlFor="status-completion-model" className="mt-2 mb-1 block text-zinc-400">
-          Model for all enabled projects
+          Completion model
         </label>
         {openRoot === root && <CompletionModelSelector id="status-completion-model" dense
           value={editor.completionModel} disabled={saving || !loaded}

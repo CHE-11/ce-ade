@@ -12,7 +12,7 @@ pub struct EditorSettings {
     pub word_wrap: bool,
     pub wrap_globs: String,
     pub no_wrap_globs: String,
-    pub completion_projects: Vec<String>,
+    pub completion_enabled: bool,
     pub completion_always_ignore: String,
     pub completion_model: String,
     pub completion_delay: u32,
@@ -102,7 +102,7 @@ impl Default for EditorSettings {
             word_wrap: false,
             wrap_globs: String::new(),
             no_wrap_globs: String::new(),
-            completion_projects: Vec::new(),
+            completion_enabled: true,
             completion_always_ignore: String::new(),
             completion_model: String::new(),
             completion_delay: 350,
@@ -137,18 +137,19 @@ mod tests {
     #[test]
     fn inline_completion_settings_round_trip() {
         let mut editor: super::EditorSettings =
-            serde_json::from_str(r#"{"fontSize":17}"#).unwrap();
-        assert!(editor.completion_projects.is_empty());
+            serde_json::from_str(r#"{"fontSize":17,"completionProjects":["c:/work/app"]}"#).unwrap();
+        assert!(editor.completion_enabled);
         assert!(editor.completion_always_ignore.is_empty());
         assert_eq!(editor.completion_delay, 350);
         assert_eq!(editor.completion_tokens, 256);
         assert!(editor.completion_multiline);
-        editor.completion_projects.push("c:/work/app".into());
+        editor.completion_enabled = false;
         editor.completion_model = "provider/model".into();
         editor.completion_multiline = false;
         let saved = serde_json::to_value(&editor).unwrap();
         assert_eq!(saved["fontSize"], 17);
-        assert_eq!(saved["completionProjects"][0], "c:/work/app");
+        assert_eq!(saved["completionEnabled"], false);
+        assert!(saved.get("completionProjects").is_none());
         assert_eq!(serde_json::from_value::<super::EditorSettings>(saved).unwrap(), editor);
     }
 }

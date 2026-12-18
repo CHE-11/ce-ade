@@ -9,7 +9,7 @@ use std::{fs, process::Command};
 fn preferences_survive_process_restart() {
     const FIXTURE: &str = "CE_ADE_EDITOR_TEST_FIXTURE";
     let expected = EditorSettings {
-        completion_projects: vec!["c:/projects/one".into()],
+        completion_enabled: false,
         completion_always_ignore: ".env*\n**/private/**".into(),
         completion_model: "sample/model".into(),
         completion_delay: 475,

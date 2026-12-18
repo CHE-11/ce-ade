@@ -23,6 +23,7 @@ export function SettingsCategoryIcon({ id, size = 14, className }: { id: Setting
   switch (id) {
     case "app":
       return <Settings2 size={size} className={className} />;
+    case "chat-mode":
     case "appearance":
       return <Palette size={size} className={className} />;
     case "notifications":

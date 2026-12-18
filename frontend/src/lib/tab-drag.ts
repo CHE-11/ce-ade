@@ -102,7 +102,13 @@ function setDrag(next: TabDrag | null) {
   emit();
 }
 
-function zoneAt(x: number, y: number, rect: DOMRect, canSplit: boolean, forceEdge: boolean): TabDropZone {
+// Chat Mode owns its pointer gesture and tab stores but shares the drag
+// indicators, browser cover and composer highlight with the editor.
+export function previewChatTab(drag: TabDrag | null) {
+  if (!gesture) setDrag(drag);
+}
+
+export function zoneAt(x: number, y: number, rect: DOMRect, canSplit: boolean, forceEdge: boolean): TabDropZone {
   if (!canSplit) return "center";
   const px = (x - rect.left) / Math.max(1, rect.width);
   const py = (y - rect.top) / Math.max(1, rect.height);
@@ -117,7 +123,7 @@ function zoneAt(x: number, y: number, rect: DOMRect, canSplit: boolean, forceEdg
   return "center";
 }
 
-function indexInStrip(strip: HTMLElement, x: number) {
+export function indexInStrip(strip: HTMLElement, x: number) {
   const tabs = strip.querySelectorAll<HTMLElement>("[data-tab-id]");
   let index = 0;
   for (const tab of tabs) {

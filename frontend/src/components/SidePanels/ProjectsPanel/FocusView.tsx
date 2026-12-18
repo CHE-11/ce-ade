@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, CircleAlert, CircleCheck, Cpu, MessageCircleQuestion, RefreshCw, X } from "lucide-react";
+import { BellOff, ChevronDown, ChevronRight, CircleAlert, CircleCheck, Cpu, ListFilter, MessageCircleQuestion, RefreshCw, X } from "lucide-react";
 import { CompletionModelSelector } from "../../Settings/CompletionModelSelector";
 import { AgentPlanIcon } from "../../Agent/AgentPlanIcon";
 import { generateFocus } from "../../../lib/ai-chat-gateway";
 import { cn } from "../../../lib/cn";
-import { focusDelay, focusPrompt, focusRows, scheduleFocus, type FocusItem } from "../../../lib/projects-focus";
+import { FOCUS_IGNORE_MS, focusCandidates, focusDelay, focusPrompt, focusRows, scheduleFocus, type FocusItem } from "../../../lib/projects-focus";
 import { useSettings } from "../../../lib/stores/settings";
 import { Splitter } from "../../Splitter";
 import type { ProjectsTreeView } from "./projects-tree-view";
@@ -17,7 +17,7 @@ type Props = {
   onView: (patch: Partial<ProjectsTreeView>) => void;
 };
 
-export function ProjectsFocus({ visible, items, planCount, view, onView }: Props) {
+export function FocusView({ visible, items: candidates, planCount, view, onView }: Props) {
   const defaultModel = useSettings(state => state.aiChat.models.vercel || state.editor.completionModel);
   const model = view.focusModel || defaultModel;
   const picker = useRef<HTMLDivElement>(null);
@@ -31,6 +31,16 @@ export function ProjectsFocus({ visible, items, planCount, view, onView }: Props
   const [result, setResult] = useState({ key: "", raw: "" });
   const [pending, setPending] = useState("");
   const collapsed = !visible || view.focusCollapsed;
+  const [expiryTick, setExpiryTick] = useState(0);
+  const ignored = view.focusIgnoredUntil;
+  const now = Date.now();
+  const items = focusCandidates(candidates, view.focusAttentionOnly, ignored, now);
+  const next = Math.min(...Object.values(ignored).filter(until => until > now));
+  useEffect(() => {
+    if (collapsed || view.focusAttentionOnly || !Number.isFinite(next)) return;
+    const timer = setTimeout(() => setExpiryTick(value => value + 1), Math.min(FOCUS_IGNORE_MS, next - Date.now()));
+    return () => clearTimeout(timer);
+  }, [collapsed, view.focusAttentionOnly, next, expiryTick]);
   const height = Math.min(max, drag ?? view.focusHeight);
   const prompt = items.length && !collapsed ? focusPrompt(items) : "";
   const key = prompt && model ? JSON.stringify([model, prompt, items.map(item => item.key)]) : "";
@@ -118,6 +128,12 @@ export function ProjectsFocus({ visible, items, planCount, view, onView }: Props
                 picker.current?.hidePopover();
               }} />}
           </div>
+          {!collapsed && <button id="projects-focus-attention" type="button" aria-label="Show only items needing attention"
+            title="Show only items needing attention" aria-pressed={view.focusAttentionOnly}
+            className={cn(button, view.focusAttentionOnly && "bg-sky-500/20 text-sky-300")}
+            onClick={() => onView({ focusAttentionOnly: !view.focusAttentionOnly })}>
+            <ListFilter id="projects-focus-attention-icon" size={13} />
+          </button>}
           {!collapsed && <button id="projects-focus-refresh" type="button" aria-label="Refresh Focus" title="Refresh Focus"
             disabled={busy || !key} className={cn(button, "disabled:opacity-50")}
             onClick={() => { manual.current = true; setRefresh(value => value + 1); }}>
@@ -137,19 +153,26 @@ export function ProjectsFocus({ visible, items, planCount, view, onView }: Props
             const Icon = failed ? CircleAlert : complete ? CircleCheck : MessageCircleQuestion;
             const title = (item.displayTitle ?? item.title) + (failed ? " failed" : complete ? " complete" : "");
             return (
-              <button id={id} key={item.key} type="button" onClick={() => void item.open()}
-                title={item.project + " · " + title + " — " + action}
-                className={cn(button, "flex w-full items-start gap-2 px-2 text-left focus-visible:ring-inset")}>
-                {item.status === "plan" ? <AgentPlanIcon id={id + "-icon"} size={13} className="mt-0.5" /> :
-                  <Icon id={id + "-icon"} size={13} className={cn("mt-0.5 shrink-0", failed ? "text-red-400" : complete ? "text-emerald-400" : "text-amber-400")} />}
-                <span id={id + "-content"} className="min-w-0 flex-1">
-                  <span id={id + "-title"} className="block truncate text-zinc-200">{title}</span>
-                  <span id={id + "-project"} className="block truncate text-[11px] text-zinc-400">
-                    {item.kind === "terminal" ? "Terminal" : "Chat"} · {item.project}
+              <div id={id + "-row"} key={item.key} className="flex items-center">
+                <button id={id} type="button" onClick={() => void item.open()}
+                  title={item.project + " · " + title + " — " + action}
+                  className={cn(button, "flex min-w-0 flex-1 items-start gap-2 px-2 text-left focus-visible:ring-inset")}>
+                  {item.status === "plan" ? <AgentPlanIcon id={id + "-icon"} size={13} className="mt-0.5" /> :
+                    <Icon id={id + "-icon"} size={13} className={cn("mt-0.5 shrink-0", failed ? "text-red-400" : complete ? "text-emerald-400" : "text-amber-400")} />}
+                  <span id={id + "-content"} className="min-w-0 flex-1">
+                    <span id={id + "-title"} className="block truncate text-zinc-200">{title}</span>
+                    <span id={id + "-project"} className="block truncate text-[11px] text-zinc-400">
+                      {item.kind === "terminal" ? "Terminal" : "Chat"} · {item.project}
+                    </span>
                   </span>
-                </span>
-                <span id={id + "-action"} className="text-[11px] text-sky-400">{action}</span>
-              </button>
+                  <span id={id + "-action"} className="text-[11px] text-sky-400">{action}</span>
+                </button>
+                {complete && <button id={id + "-ignore"} type="button" title="Ignore for 1 hour"
+                  aria-label={`Ignore ${title} for 1 hour`} className={cn(button, "shrink-0")}
+                  onClick={() => onView({ focusIgnoredUntil: { ...ignored, [item.key]: Date.now() + FOCUS_IGNORE_MS } })}>
+                  <BellOff id={id + "-ignore-icon"} size={13} />
+                </button>}
+              </div>
             );
           })}
         </div>}

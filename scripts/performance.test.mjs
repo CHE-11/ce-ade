@@ -829,7 +829,7 @@ test("Monaco routes only focused, eligible completions and releases the provider
   }
   editor.onKeyDown = editor.onDidKeyDown;
   const detach = api.attachCompletions(editor, "/app", {
-    completionProjects: ["/app"], completionModel: "mock", completionDelay: 100,
+    completionEnabled: true, completionModel: "mock", completionDelay: 100,
     completionTokens: 256, completionMultiline: true,
   });
   const ask = (triggerKind = 0) => provider.provideInlineCompletions(model, position, { triggerKind },

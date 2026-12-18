@@ -17,7 +17,7 @@ const predictions = new WeakMap<languages.InlineCompletion, { id: number; start:
 // Monaco providers are global. Only the focused CodeEditor may supply context.
 export function attachCompletions(instance: editor.IStandaloneCodeEditor, project: string, settings: EditorSettings) {
   const root = projectKey(project);
-  if (!settings.completionModel || !settings.completionProjects.includes(root)) return;
+  if (!settings.completionModel || !root || !settings.completionEnabled) return;
   let lastEdit = -Infinity;
   let rapid = false;
   let hints: { key: string; value: string } | undefined;
@@ -71,7 +71,7 @@ export function attachCompletions(instance: editor.IStandaloneCodeEditor, projec
     const length = model.getValueLength();
     const read = (start: number, end: number) => model.getValueInRange(
       monaco.Range.fromPositions(model.getPositionAt(start), model.getPositionAt(end)));
-    const skipReason = completionSkipReason(root, projectKey(model.uri.fsPath), settings.completionProjects);
+    const skipReason = completionSkipReason(root, projectKey(model.uri.fsPath), settings.completionEnabled);
     if (skipReason) {
       logCompletion(root, skipReason, "skip");
       return;

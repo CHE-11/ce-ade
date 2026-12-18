@@ -334,6 +334,32 @@ pub async fn browser_devtools(app: AppHandle, label: String) -> Result<(), Strin
         .map_err(|error| error.to_string())?
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserReference {
+    url: String,
+    text: String,
+}
+
+#[tauri::command]
+pub async fn browser_reference(app: AppHandle, window: tauri::Window, label: String, url: String) -> Result<BrowserReference, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let page = app.get_webview(&require_label(&label)?).ok_or("Browser tab closed.")?;
+        let expected = public_page_url(&url)?;
+        if page.window().label() != window.label() || webview_url(&page).as_ref() != Some(&expected) {
+            return Err("Browser page changed. Drag the tab again.".into());
+        }
+        let result = eval_page(&app, &label,
+            r#"JSON.stringify({url: location.href, text: (document.body?.innerText || "").slice(0, 78000)})"#,
+            Duration::from_secs(5))?;
+        if result["url"].as_str() != Some(expected.as_str()) || webview_url(&page).as_ref() != Some(&expected) {
+            return Err("Browser page changed. Drag the tab again.".into());
+        }
+        let text = result["text"].as_str().ok_or("Could not read page text.")?;
+        Ok(BrowserReference { url: expected, text: text.chars().take(78000).collect() })
+    }).await.map_err(|error| error.to_string())?
+}
+
 #[tauri::command]
 pub async fn browser_pick(app: AppHandle, label: String, screenshot: Option<bool>, full: Option<bool>) -> Result<Option<Value>, String> {
     tauri::async_runtime::spawn_blocking(move || {

@@ -44,11 +44,12 @@ export async function attachmentsForChatSend(text: string, project: string, exis
     next.push(item);
   };
 
-  for (const span of mentionSpans(text)) {
-    const token = chatMode && span.token.startsWith('"') ? span.token.slice(1, -1) : span.token;
+  // Managed chats use visible attachments. Pasted text containing @names
+  // must never silently add more files to a request.
+  for (const span of chatMode ? [] : mentionSpans(text)) {
+    const token = span.token;
     if (/^skills?:/i.test(token)) continue;
     const chat = parseChatMention(token);
-    if (chatMode && (chat || isAbsolutePath(token) || token.includes("/") || token.includes("\\"))) continue;
     if (chat) {
       const agents = useAgents.getState();
       if (agents.project === project) await agents.prepareSession(chat.agent, chat.session);

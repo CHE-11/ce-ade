@@ -65,7 +65,7 @@ type AiChatStore = {
   addAttachment: (attachment: AiChatAttachment) => void;
   removeAttachment: (path: string, selection: string | null) => void;
   clearError: () => void;
-  refresh: () => Promise<void>;
+  refresh: (historyOnly?: boolean) => Promise<void>;
   reloadModels: () => Promise<void>;
   openConversation: (id: string) => Promise<void>;
   newConversation: () => void;
@@ -131,9 +131,10 @@ async function alertTurn(kind: "done" | "failure" | "cancelled", title: string, 
 // One native event listener. Only the store owning a turn receives its reply.
 const scopedTurns = new Map<string, (event: AiChatEvent) => void>();
 
-export function createChatSession(chatFolder?: string, isolated = false) {
+export function createChatSession(chatFolder?: string, isolated = false, openDraft?: (name: string) => string | undefined) {
   const scoped = Boolean(chatFolder) || isolated;
 let started = false;
+let historyRequest = 0;
 let activeAbort: AbortController | null = null;
 let pendingText = "";
 let pendingReason = "";
@@ -240,15 +241,22 @@ function startAiChatPump() {
       if (!disposed) console.error("AI Chat listener registration failed", error);
     });
   };
-  void aiChatWatch().catch(() => undefined);
+  const watch = () => void aiChatWatch().catch(error => {
+    if (!disposed) useAiChat.setState({ error: "Chat monitoring unavailable. " + String(error) });
+  });
+  watch();
   subscribe(listenAiChatEvents(event => {
     if (!disposed) (scopedTurns.get(event.turnId) ?? applyEvent)(event);
   }));
   subscribe(listenAiChatChanged(() => {
-    if (!disposed) void useAiChat.getState().refresh();
+    if (!disposed) void useAiChat.getState().refresh(true);
   }));
   void useAiChat.getState().refresh();
-  const refreshHistory = () => { void useAiChat.getState().refresh(); };
+  const refreshHistory = () => { watch(); void useAiChat.getState().refresh(); };
+  const fallback = setInterval(() => {
+    const state = useAiChat.getState();
+    if (state.visible && !state.historyLoading && !state.turnId) void state.refresh(true);
+  }, 30000);
   window.addEventListener("focus", refreshHistory);
   const stopOnline = subscribeOnline((online) => {
     if (online) {
@@ -259,6 +267,7 @@ function startAiChatPump() {
     if (disposed) return;
     disposed = true;
     started = false;
+    clearInterval(fallback);
     window.removeEventListener("focus", refreshHistory);
     stopOnline();
     for (const stop of stops) stop();
@@ -390,14 +399,36 @@ const useAiChat = create<AiChatStore>((set, get) => ({
     set({ attachments: get().attachments.filter((item) => item.path !== path || item.selection !== selection) });
   },
   clearError: () => set({ error: null }),
-  refresh: async () => {
+  refresh: async (historyOnly = false) => {
+    const request = ++historyRequest;
     const project = get().project;
     const folder = useSettings.getState().settings?.settingsFolder;
     set({ historyLoading: get().history.length === 0 });
     try {
-      const [status, history] = await Promise.all([aiChatStatus(), aiChatList(project, chatFolder)]);
-      if (get().project !== project || folder !== useSettings.getState().settings?.settingsFolder) return;
+      const [status, history] = await Promise.all([historyOnly && get().status ? get().status! : aiChatStatus(), aiChatList(project, chatFolder)]);
+      if (request !== historyRequest || get().project !== project || folder !== useSettings.getState().settings?.settingsFolder) return;
       set({ status, history, historyLoading: false });
+      const current = get();
+      if (!scoped && !current.openingId && !current.turnId && current.phase === "idle" && !current.rewinding) {
+        const selected = current.conversation;
+        if (selected) {
+          const fresh = history.find(item => item.id === selected.id);
+          if (!fresh) set({ conversation: null });
+          else if (fresh.revision !== selected.revision || fresh.updatedAt !== selected.updatedAt || fresh.title !== selected.title || fresh.unread) {
+            const next = await aiChatLoad(selected.id, chatFolder);
+            const latest = get();
+            if (request !== historyRequest || latest.project !== project || latest.conversation !== selected ||
+                latest.openingId || latest.turnId || latest.phase !== "idle" || latest.rewinding ||
+                folder !== useSettings.getState().settings?.settingsFolder || next.project !== fresh.project) return;
+            set({ conversation: next });
+            if (latest.visible && fresh.unread) void aiChatMarkRead(next.id, chatFolder).catch(() => undefined);
+          }
+        } else if (!current.draft && !current.attachments.length) {
+          const remembered = readState<string>(stateKey(project), "");
+          if (remembered && history.some(entry => entry.id === remembered)) await current.openConversation(remembered);
+        }
+      }
+      if (historyOnly || request !== historyRequest) return;
       const vercelReady = status.keys.find((item) => item.provider === "vercel")?.configured === true;
       if (vercelReady && isOnline()) {
         set({ modelsLoading: get().models.length === 0 });
@@ -412,18 +443,8 @@ const useAiChat = create<AiChatStore>((set, get) => ({
       } else {
         set({ modelsLoading: false });
       }
-      if (get().project !== project || folder !== useSettings.getState().settings?.settingsFolder) return;
-      if (scoped) return;
-      const remembered = readState<string>(stateKey(project), "");
-      if (!get().conversation && remembered && history.some(entry => entry.id === remembered)) {
-        await get().openConversation(remembered).catch(() => undefined);
-      } else if (get().conversation) {
-        const fresh = history.find((item) => item.id === get().conversation?.id);
-        if (!fresh && !get().turnId && get().phase === "idle") set({ conversation: null });
-        if (fresh && !get().turnId && get().phase === "idle") await get().openConversation(fresh.id).catch(() => undefined);
-      }
     } catch (caught) {
-      if (get().project !== project || folder !== useSettings.getState().settings?.settingsFolder) return;
+      if (request !== historyRequest || get().project !== project || folder !== useSettings.getState().settings?.settingsFolder) return;
       set({ historyLoading: false, modelsLoading: false, error: caught instanceof Error ? caught.message : String(caught) });
     }
   },
@@ -460,7 +481,7 @@ const useAiChat = create<AiChatStore>((set, get) => ({
       if (!scoped) writeState(stateKey(get().project), id);
       if (get().visible && !chatFolder) {
         await aiChatMarkRead(id, chatFolder).catch(() => undefined);
-        if (get().project !== project || get().conversation?.id !== id) return;
+        if (get().project !== project || get().conversation !== conversation) return;
         set({
           conversation: { ...conversation, unread: false },
           history: get().history.map((item) => (item.id === id ? { ...item, unread: false } : item)),
@@ -490,7 +511,7 @@ const useAiChat = create<AiChatStore>((set, get) => ({
     const text = state.draft.trim();
     if (!text && state.attachments.length === 0) return;
     const submitted = state.draft;
-    set({ sendingDraft: submitted });
+    set({ sendingDraft: submitted, fileEdits: [] });
     const settings = useSettings.getState().aiChat;
     const model = chosenAiChatModel(state.models, hiddenAiChatModels(settings, "vercel"), settings.models.vercel || "");
     const mode = settings.fast ? gatewayFast(model, state.models) : undefined;
@@ -506,6 +527,12 @@ const useAiChat = create<AiChatStore>((set, get) => ({
       attachments = state.project.startsWith("standalone:")
         ? await standaloneAttachments(state.project, state.attachments)
         : await attachmentsForChatSend(state.draft, state.project, state.attachments, !!chatFolder);
+      if (chatFolder) {
+        attachments = attachments.map(item => {
+          if (!item.path.startsWith("files/")) return item;
+          return { ...item, selection: openDraft?.(item.path.slice(6)) ?? null };
+        });
+      }
       if (get().project !== state.project || activeAbort !== abort) return;
     } catch (caught) {
       if (get().project !== state.project || activeAbort !== abort) return;
@@ -553,7 +580,13 @@ const useAiChat = create<AiChatStore>((set, get) => ({
       }
       const turnId = prepared.turnId;
       const requested = prepared.fast && prepared.model === model ? mode : undefined;
-      const reply = await streamGatewayReply(prepared, abort.signal, {
+      const attached = new Set(state.attachments.filter(item => !item.absolute && !item.folder && item.selection == null)
+        .map(item => item.path));
+      const editableFiles = chatFolder && state.editFiles && get().editFiles
+        ? prepared.editableFiles?.filter(file => file.grant && attached.has(file.path)) ?? [] : [];
+      const proposals: unknown[] = [];
+      const reply = await streamGatewayReply({ ...prepared, editableFiles }, abort.signal, {
+        onEdit: editableFiles.length ? input => proposals.push(input) : undefined,
         onServiceTier: (served) => {
           if (import.meta.env.DEV && get().turnId === turnId) {
             console.debug("AI Chat Gateway service tier", { turnId, requested: requested ?? "unset", served });
@@ -577,8 +610,8 @@ const useAiChat = create<AiChatStore>((set, get) => ({
       }
       let replyText = reply.trim() ? reply : get().streaming;
       let fileEdits: ChatFileEdit[] = [];
-      if (!abort.signal.aborted && state.editFiles && prepared.editableFiles?.length) {
-        const result = parseChatFileEdits(replyText, prepared.editableFiles);
+      if (!abort.signal.aborted && get().editFiles && editableFiles.length) {
+        const result = parseChatFileEdits(replyText, editableFiles, proposals);
         replyText = result.reply;
         fileEdits = result.edits;
       }
@@ -605,8 +638,7 @@ const useAiChat = create<AiChatStore>((set, get) => ({
           text: replyText,
         });
         if (!abort.signal.aborted && get().conversation?.id === prepared.conversation.id && get().editFiles && fileEdits.length) {
-          const updated = new Set(fileEdits.map(edit => edit.path));
-          set({ fileEdits: [...get().fileEdits.filter(edit => !updated.has(edit.path)), ...fileEdits] });
+          set({ fileEdits });
         }
       }
       void get().refresh();

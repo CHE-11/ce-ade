@@ -1,3 +1,4 @@
+import { SettingsSwitch } from "./SettingsSwitch";
 import { useEffect, useRef } from "react";
 
 type ModelGroupToggleProps = {
@@ -18,16 +19,15 @@ export function ModelGroupToggle({ id, checked, indeterminate, disabled, label, 
   }, [indeterminate]);
 
   return (
-    <input
+    <SettingsSwitch
       id={id}
       ref={ref}
-      type="checkbox"
+      role="checkbox"
       checked={checked}
       disabled={disabled}
       aria-label={label}
       title={checked ? "Shown" : indeterminate ? "Some models shown" : "Hidden"}
       onChange={(event) => onChange(event.target.checked)}
-      className="size-3.5 shrink-0 accent-sky-500"
     />
   );
 }

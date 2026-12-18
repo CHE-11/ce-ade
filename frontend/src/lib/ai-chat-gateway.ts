@@ -1,6 +1,6 @@
 import { gatewayTier, type GatewayMode } from "./fast-mode";
 import { completionFailure, focusLog } from "./completion-log";
-import { createGateway, generateText, streamText, type ModelMessage } from "ai";
+import { createGateway, generateText, jsonSchema, streamText, tool, type ModelMessage } from "ai";
 import type { AiChatModel, AiChatPrepared } from "../../../types/git";
 import { aiChatGatewayAbort, aiChatGatewayKey, aiChatGatewayStart, aiChatModels, listenAiChatGatewayChunks } from "./chat-client";
 
@@ -302,10 +302,30 @@ function reasoningRejected(caught: unknown) {
 }
 
 export type AiChatStreamHandlers = {
+  onEdit?: (input: unknown) => void;
   onServiceTier?: (tier: "fast" | "priority" | "default" | "flex" | "unknown") => void;
   onText: (delta: string) => void;
   onReasoning: (delta: string) => void;
 };
+
+// No execute handler. A tool call produces a review item, never a filesystem operation.
+function editTool(paths: string[]) {
+  const single = paths.length === 1;
+  return tool({
+    description: single
+      ? `Propose the complete new contents of ${paths[0]} for user review. Pass only text.`
+      : "Propose a complete replacement for one attached file. Call once per changed file.",
+    inputSchema: jsonSchema<{ path?: string; text: string }>({
+      type: "object",
+      properties: {
+        ...(!single && { path: { type: "string", enum: paths } }),
+        text: { type: "string", description: "Entire revised file, including unchanged parts. No Markdown wrapper." },
+      },
+      required: single ? ["text"] : ["path", "text"],
+      additionalProperties: false,
+    }),
+  });
+}
 
 async function streamOnce(
   prepared: AiChatPrepared,
@@ -313,22 +333,39 @@ async function streamOnce(
   handlers: AiChatStreamHandlers,
   thinking: ThinkingLevel | undefined,
   mode: GatewayMode | undefined,
+  useTools: boolean,
 ) {
   const gateway = await gatewayClient();
   const prompt = toMessages(prepared);
   const messages = prompt.messages.filter((message) => message.role !== "system");
   if (messages.length === 0) throw new Error("Write a message first.");
+  const paths = prepared.editableFiles?.map(file => file.path) ?? [];
+  const instructions = [prompt.instructions || "You are a helpful assistant."];
+  if (paths.length) {
+    instructions.push(useTools
+      ? "For edits, call propose_edit. A code sample in chat will not change the file. Include at most a brief summary for the user."
+      : 'For edits, end your reply with a ce-ade-edits code block. Example using the first attached path:\n```ce-ade-edits\n' +
+        JSON.stringify([{ path: paths[0], text: "complete replacement contents" }]) + '\n```');
+  }
   const result = streamText({
     model: gateway(prepared.model),
     ...gatewayTier(mode),
     messages,
-    instructions: prompt.instructions || "You are a helpful assistant.",
+    instructions: instructions.join("\n"),
+    ...(useTools && { tools: { propose_edit: editTool(paths) } }),
     abortSignal: signal,
     timeout: 600_000,
     ...(thinking ? { reasoning: thinking } : {}),
   });
   let text = "";
   for await (const part of result.fullStream) {
+    if (part.type === "tool-call") {
+      if (!useTools || part.toolName !== "propose_edit" || part.invalid || part.providerExecuted) {
+        throw new Error("The model returned an invalid edit. No changes were made.");
+      }
+      handlers.onEdit?.(part.input);
+      continue;
+    }
     if (part.type === "text-delta") {
       if (!part.text) continue;
       text += part.text;
@@ -370,9 +407,14 @@ export async function streamGatewayReply(
   mode: GatewayMode | undefined,
 ) {
   const requested = prepared.fast ? mode : undefined;
-  const thinking = thinkingLevel(prepared.thinking);
+  let thinking = thinkingLevel(prepared.thinking);
+  let useTools = !!handlers.onEdit && !!prepared.editableFiles?.length;
   let produced = false;
   const track: AiChatStreamHandlers = {
+    onEdit: input => {
+      produced = true;
+      handlers.onEdit?.(input);
+    },
     onServiceTier: handlers.onServiceTier,
     onText: (delta) => {
       produced = true;
@@ -383,10 +425,17 @@ export async function streamGatewayReply(
       handlers.onReasoning(delta);
     },
   };
-  try {
-    return await streamOnce(prepared, signal, track, thinking, requested);
-  } catch (caught) {
-    if (signal.aborted || isAbort(caught) || !thinking || produced || !reasoningRejected(caught)) throw caught;
-    return streamOnce(prepared, signal, track, undefined, requested);
+  for (;;) {
+    try {
+      return await streamOnce(prepared, signal, track, thinking, requested, useTools);
+    } catch (caught) {
+      if (signal.aborted || isAbort(caught) || produced) throw caught;
+      const reason = gatewayErrorText(caught);
+      if (useTools && /tools?|function.call/i.test(reason) && /unsupported|not support|doesn't support|not available|not allowed/i.test(reason)) {
+        useTools = false;
+      } else if (thinking && reasoningRejected(caught)) {
+        thinking = undefined;
+      } else throw caught;
+    }
   }
 }

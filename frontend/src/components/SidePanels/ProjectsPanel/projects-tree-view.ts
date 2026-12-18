@@ -18,6 +18,8 @@ export type ProjectsTreeView = {
   focusCollapsed: boolean;
   focusHeight: number;
   focusModel: string;
+  focusAttentionOnly: boolean;
+  focusIgnoredUntil: Record<string, number>;
   chatDetails: boolean;
   pinnedFirst: boolean;
   recentFirst: boolean;
@@ -39,6 +41,8 @@ const DEFAULT_PROJECTS_TREE_VIEW: ProjectsTreeView = {
   focusCollapsed: true,
   focusHeight: 150,
   focusModel: "",
+  focusAttentionOnly: false,
+  focusIgnoredUntil: {},
   chatDetails: false,
   pinnedFirst: false,
   recentFirst: false,
@@ -63,6 +67,9 @@ export function readProjectsTreeView(saved = projectsTreeSnapshot()): ProjectsTr
     hideTerminals: saved.hideTerminals ?? saved.agentsOnly === true,
     showFocus: saved.showFocus !== false,
     focusCollapsed: saved.focusCollapsed !== false,
+    focusAttentionOnly: saved.focusAttentionOnly === true,
+    focusIgnoredUntil: Object.fromEntries(Object.entries(saved.focusIgnoredUntil ?? {})
+      .filter(([, until]) => Number.isFinite(until) && until > Date.now())),
     focusModel: typeof saved.focusModel === "string" ? saved.focusModel.trim() : "",
     focusHeight: typeof saved.focusHeight === "number" && Number.isFinite(saved.focusHeight)
       ? Math.max(72, saved.focusHeight) : DEFAULT_PROJECTS_TREE_VIEW.focusHeight,

@@ -112,13 +112,14 @@ test("empty replies and deletions never suppress the next request or become cach
   assert.equal(await ask("fresh"), "fresh");
 });
 
-test("all file types in enabled projects reach the explicit ignore check", () => {
-  const reason = path => completionSkipReason("c:/app", path, ["c:/app"]);
+test("all file types when enabled reach the explicit ignore check", () => {
+  const reason = path => completionSkipReason("c:/app", path, true);
   for (const file of ["src/index.ts", "readme.md", "config.yaml", "ci.yml", "data.json", "file.unknown",
     "Makefile", ".env", "dist/a.min.js", "generated/model.generated.cs", "secrets.py", "key.pem"]) {
     assert.equal(reason("c:/app/" + file), undefined, file);
   }
-  assert.match(completionSkipReason("c:/other", "c:/other/main.rs", ["c:/app"]), /disabled for this project/);
+  assert.match(completionSkipReason("c:/other", "c:/other/main.rs", false), /disabled in Settings/);
+  assert.equal(completionSkipReason("c:/other", "c:/other/main.rs", true), undefined);
   assert.equal(reason("c:/app2/a.ts"), "Skipped file outside the active project");
   assert.equal(reason("c:/app/../a.ts"), "Skipped file outside the active project");
 });

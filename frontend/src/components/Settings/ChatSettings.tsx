@@ -1,3 +1,4 @@
+import { SettingsSwitch } from "./SettingsSwitch";
 import { memo } from "react";
 import { cn } from "@/lib/cn";
 import type { ChatSendKey, ChatSettings as ChatSettingsData } from "../../../../types/git";
@@ -95,13 +96,12 @@ export const ChatSettings = memo(function ChatSettings({ busy, value, error, onC
             htmlFor="chat-settings-auto-lists"
             className={cn("flex cursor-pointer items-start gap-2.5", useChangedClass("chat-settings-auto-lists-label"))}
           >
-            <input
+            <SettingsSwitch
               id="chat-settings-auto-lists"
-              type="checkbox"
               checked={value.autoLists}
               disabled={busy}
               onChange={(event) => onChange({ autoLists: event.target.checked })}
-              className="mt-0.5 size-4 shrink-0 accent-sky-500"
+              className="mt-0.5"
             />
             <span id="chat-settings-auto-lists-copy" className="min-w-0">
               <span id="chat-settings-auto-lists-title" className="block text-sm text-zinc-100">
@@ -118,13 +118,12 @@ export const ChatSettings = memo(function ChatSettings({ busy, value, error, onC
             htmlFor="chat-settings-spell-check"
             className={cn("flex cursor-pointer items-start gap-2.5", useChangedClass("chat-settings-spell-check-label"))}
           >
-            <input
+            <SettingsSwitch
               id="chat-settings-spell-check"
-              type="checkbox"
               checked={value.spellCheck}
               disabled={busy}
               onChange={(event) => onChange({ spellCheck: event.target.checked })}
-              className="mt-0.5 size-4 shrink-0 accent-sky-500"
+              className="mt-0.5"
             />
             <span id="chat-settings-spell-check-copy" className="min-w-0">
               <span id="chat-settings-spell-check-title" className="block text-sm text-zinc-100">

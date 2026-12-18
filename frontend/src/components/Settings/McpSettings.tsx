@@ -1,3 +1,4 @@
+import { SettingsSwitch } from "./SettingsSwitch";
 import { Plus, RefreshCw, Search, Trash2 } from "lucide-react";
 import { memo, useEffect, useMemo, useState } from "react";
 import type { DiscoveredMcpServer, McpAvailability, McpPair, McpServer, McpTransport } from "../../../../types/git";
@@ -213,13 +214,11 @@ export const McpSettings = memo(function McpSettings({ busy, value, error, onCha
               <li id={`mcp-settings-server-${server.key}`} key={server.key} className="flex flex-col gap-2 rounded-md border border-zinc-800 p-2">
                 <div id={`mcp-settings-server-${server.key}-row`} className="flex items-center gap-2">
                   <label id={`mcp-settings-server-${server.key}-enabled-label`} className="flex shrink-0 items-center gap-1.5 text-xs text-zinc-300">
-                    <input
+                    <SettingsSwitch
                       id={`mcp-settings-server-${server.key}-enabled`}
-                      type="checkbox"
                       checked={server.enabled}
                       disabled={busy}
                       onChange={(event) => update(server.key, { enabled: event.target.checked })}
-                      className="accent-sky-500"
                     />
                     On
                   </label>
@@ -461,13 +460,12 @@ function McpDiscover({
             const rowId = `mcp-settings-discover-${domSafe(key)}`;
             return (
               <li id={rowId} key={key} className="flex items-start gap-2 rounded-md border border-zinc-800 px-2 py-1.5">
-                <input
+                <SettingsSwitch
                   id={`${rowId}-pick`}
-                  type="checkbox"
                   checked={Boolean(selected[key])}
                   disabled={busy || scanning}
                   onChange={(event) => setSelected((currentSelected) => ({ ...currentSelected, [key]: event.target.checked }))}
-                  className="mt-1 accent-sky-500"
+                  className="mt-1"
                   aria-label={`Select ${server.name}`}
                 />
                 <div id={`${rowId}-body`} className="min-w-0 flex-1">

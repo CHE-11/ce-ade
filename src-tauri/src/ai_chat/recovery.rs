@@ -13,7 +13,7 @@ pub(super) fn deleted(folder: &Path, id: &str) -> bool {
     marker(folder, id).is_file()
 }
 
-fn shadow(folder: &Path, id: &str) -> PathBuf {
+pub(super) fn shadow(folder: &Path, id: &str) -> PathBuf {
     queue_dir(folder)
         .join("last-written")
         .join(format!("{id}.json"))
@@ -53,7 +53,7 @@ fn known_deleted(stamp: &Value, entry: &Value) -> Result<bool, String> {
             .is_some_and(|list| list.iter().any(|s| s == &revision)))
 }
 
-fn read(path: &Path) -> Result<Value, String> {
+pub(super) fn read(path: &Path) -> Result<Value, String> {
     if path.is_symlink() {
         return Err("Unexpected linked conversation".into());
     }
@@ -80,7 +80,7 @@ pub(super) fn preserve(folder: &Path, mut value: Value) -> Result<String, String
     Ok(id)
 }
 
-fn descends(value: &Value, other: &Value) -> bool {
+pub(super) fn descends(value: &Value, other: &Value) -> bool {
     value == other
         || value["ancestors"]
             .as_array()

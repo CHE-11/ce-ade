@@ -1,6 +1,6 @@
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState, type MouseEvent } from "react";
 import { CheckCircle2, CircleAlert, Loader2 } from "lucide-react";
-import { commandDetails, type Command } from "../../lib/agent-commands";
+import { commandClipboard, commandDetails, selectCommand, type Command, type CommandSelection } from "../../lib/agent-commands";
 import { formatDuration } from "../../lib/chat-stats";
 import { cn } from "../../lib/cn";
 import { fileName } from "../../lib/paths";
@@ -17,16 +17,28 @@ export function useCommandClock(enabled: boolean) {
   return now;
 }
 
-const CommandRow = memo(function CommandRow({ command, id, now }: { command: Command; id: string; now: number }) {
+const CommandRow = memo(function CommandRow({ command, id, now, selected, onSelect }: {
+  command: Command; id: string; now: number; selected: boolean;
+  onSelect: (key: string, event: MouseEvent) => void;
+}) {
   const { tool, title, session, project, startedAt, key } = command;
+  const { summary } = commandDetails(tool);
   return (
-    <button id={id} type="button" onClick={() => useCommands.getState().inspect(key)}
-      className="flex w-full items-start gap-2 border-b border-zinc-800/70 px-3 py-2 text-left hover:bg-zinc-800 focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-sky-500">
+    <div id={`${id}-container`} className={cn("flex items-center border-b border-zinc-800/70 pl-3 select-none",
+      selected ? "bg-sky-500/15 hover:bg-sky-500/20" : "hover:bg-zinc-800")}>
+    <input id={`${id}-select`} type="checkbox" checked={selected} readOnly aria-label={`Select ${summary}`}
+      title="Toggle selection · Shift-click for a range · Ctrl/Cmd-click to toggle individual rows"
+      className="cursor-pointer accent-sky-500" onClick={event => onSelect(key, event)} />
+    <button id={id} type="button" onClick={event => {
+      if (event.shiftKey || event.ctrlKey || event.metaKey) return onSelect(key, event);
+      useCommands.getState().inspect(key);
+    }}
+      className="flex min-w-0 flex-1 items-start gap-2 px-3 py-2 text-left focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-sky-500">
       {command.endedAt == null ? <Loader2 size={13} className="mt-0.5 shrink-0 animate-spin text-sky-400" />
         : tool.status === "completed" ? <CheckCircle2 size={13} className="mt-0.5 shrink-0 text-emerald-400" />
         : <CircleAlert size={13} className={cn("mt-0.5 shrink-0", tool.status === "failed" ? "text-red-400" : "text-amber-400")} />}
       <span id={`${id}-info`} className="min-w-0 flex-1">
-        <span id={`${id}-text`} className="block truncate font-mono text-xs text-zinc-200">{commandDetails(tool).summary}</span>
+        <span id={`${id}-text`} className="block truncate font-mono text-xs text-zinc-200">{summary}</span>
         <span id={`${id}-owner`} className="mt-1 flex gap-2 text-[11px] text-zinc-400">
           <span id={`${id}-project`} className="max-w-1/2 shrink-0 truncate text-sky-300" title={project}>{fileName(project) || project}</span>
           <span id={`${id}-chat`} className="truncate" title={session}>{title ? `${title} · ` : ""}{session}</span>
@@ -37,10 +49,12 @@ const CommandRow = memo(function CommandRow({ command, id, now }: { command: Com
         <span id={`${id}-duration`} className="mt-1 block normal-case">{formatDuration(now - startedAt)}</span>
       </span>
     </button>
+    </div>
   );
 });
 
 const control = "min-w-0 rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs text-zinc-200 focus-visible:outline-sky-500";
+const emptySelection: CommandSelection = { keys: new Set(), anchor: null };
 
 export function CommandsPanel({ visible, instance }: { visible: boolean; instance?: string }) {
   const running = useCommands(state => visible ? state.running : null);
@@ -50,6 +64,8 @@ export function CommandsPanel({ visible, instance }: { visible: boolean; instanc
   const [project, setProject] = useState("");
   const [status, setStatus] = useState("");
   const [confirm, setConfirm] = useState(false);
+  const [selection, setSelection] = useState(emptySelection);
+  const [feedback, setFeedback] = useState("");
   const all = useMemo(() => [
     ...Object.values(running ?? {}).reverse(),
     ...Object.values(history ?? {}).reverse(),
@@ -65,6 +81,32 @@ export function CommandsPanel({ visible, instance }: { visible: boolean; instanc
         .some(value => value?.toLowerCase().includes(term));
     });
   }, [all, project, status, query]);
+  const selected = useMemo(() => rows.filter(row => selection.keys.has(row.key)), [rows, selection]);
+  useEffect(() => {
+    if (selected.length !== selection.keys.size || (selection.anchor && !rows.some(row => row.key === selection.anchor))) {
+      setSelection({ keys: new Set(selected.map(row => row.key)), anchor: null });
+    }
+  }, [rows, selected, selection]);
+  const onSelect = useCallback((key: string, event: MouseEvent) => {
+    const { shiftKey, ctrlKey, metaKey } = event;
+    setSelection(current => selectCommand(rows, current, key, shiftKey, ctrlKey || metaKey));
+  }, [rows]);
+  useEffect(() => {
+    setFeedback("");
+  }, [selection]);
+  useEffect(() => {
+    if (!feedback) return;
+    const timer = window.setTimeout(() => setFeedback(""), 1800);
+    return () => window.clearTimeout(timer);
+  }, [feedback]);
+  async function copy(withOutput: boolean) {
+    try {
+      await navigator.clipboard.writeText(commandClipboard(selected, withOutput));
+      setFeedback("Copied");
+    } catch {
+      setFeedback("Copy failed");
+    }
+  }
   const now = useCommandClock(rows.some(item => item.endedAt == null));
   if (!visible) return null;
   const id = instance ? `${instance}-commands` : "commands";
@@ -72,6 +114,8 @@ export function CommandsPanel({ visible, instance }: { visible: boolean; instanc
     <div id={`${id}-panel`} data-text-find="" className="flex min-h-0 flex-1 flex-col">
       <div id={`${id}-header`} className="flex h-8 shrink-0 items-center gap-2 px-3 text-[11px] text-zinc-400">
         <span id={`${id}-count`} className="mr-auto font-semibold tracking-wide uppercase">Commands {rows.length}</span>
+        {selected.length < rows.length && <button id={`${id}-select-all`} className="hover:text-sky-300"
+          onClick={() => setSelection({ keys: new Set(rows.map(row => row.key)), anchor: rows[0].key })}>Select All</button>}
         {confirm && <button id={`${id}-cancel`} onClick={() => setConfirm(false)}>Cancel</button>}
         <button id={`${id}-clear`} disabled={!Object.keys(history ?? {}).length}
           title="Clear finished commands from all projects" className="hover:text-red-400 disabled:opacity-40"
@@ -99,9 +143,19 @@ export function CommandsPanel({ visible, instance }: { visible: boolean; instanc
             <option id={`${id}-filter-${value}`} key={value} value={value}>{value === "in_progress" ? "Running" : value[0].toUpperCase() + value.slice(1)}</option>)}
         </select>
       </div>
+      {selected.length > 0 && (
+        <div id={`${id}-batch`} className="flex flex-wrap items-center gap-1.5 px-3 pb-2 text-xs text-zinc-300">
+          <span id={`${id}-selected`} className="text-sky-300">{selected.length} selected</span>
+          <button id={`${id}-copy`} className={cn(control, "hover:bg-zinc-800")} onClick={() => copy(false)}>Copy Commands</button>
+          <button id={`${id}-copy-output`} className={cn(control, "hover:bg-zinc-800")} onClick={() => copy(true)}>Copy with Output</button>
+          <button id={`${id}-deselect`} className="hover:text-white" onClick={() => setSelection(emptySelection)}>Deselect All</button>
+          <span id={`${id}-feedback`} role="status">{feedback}</span>
+        </div>
+      )}
       {rows.length ? (
         <div id={`${id}-list`} className="min-h-0 flex-1 overflow-auto">
           {rows.map(command => <CommandRow key={command.key} command={command} now={command.endedAt ?? now}
+            selected={selection.keys.has(command.key)} onSelect={onSelect}
             id={`${id}-row-${encodeURIComponent(command.key)}`} />)}
         </div>
       ) : (

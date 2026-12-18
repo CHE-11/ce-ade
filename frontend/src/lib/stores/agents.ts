@@ -5,19 +5,70 @@ import { validationFixMode } from "../agent/validation-policy";
 import { updateCheap, useCheap } from "./cheap";
 import type { CheapLimits, CheapProgress } from "../../../../types/git";
 import { agentTranscripts, transcriptSettings } from "../git-client";
+const transcriptActivity = new Map<string, () => void>();
+function signalActivity(turnId: string, project: string, agent: string, record: string, active: () => boolean) {
+  let stopped = false;
+  const signal = async (running: boolean) => {
+    const destination = await transcriptDestination();
+    if (!destination || (running && (stopped || !active()))) return;
+    await agentTranscripts(project, [agent], record, undefined, destination, undefined, running).catch(() => undefined);
+  };
+  void signal(true);
+  const timer = setInterval(() => {
+    if (!active()) transcriptActivity.get(turnId)?.();
+    else void signal(true);
+  }, 30000);
+  transcriptActivity.set(turnId, () => {
+    stopped = true;
+    clearInterval(timer);
+    transcriptActivity.delete(turnId);
+    void signal(false);
+  });
+}
 const transcriptDestinations = new Map<string, Promise<string | undefined>>();
 function transcriptDestination() {
-  return transcriptSettings().then(info => info.autoTranscripts ? info.path : undefined).catch(() => undefined);
+  return transcriptSettings().then(info => info.autoTranscripts ? info.path : undefined).catch(error => {
+    useAgents.setState({ notice: "Could not check chat sharing. " + String(error) });
+    return undefined;
+  });
 }
 async function saveTranscript(destination: Promise<string | undefined>, project: string, agent: string, record: string, model?: string) {
   const folder = await destination;
   if (!folder) return;
+  const key = "pending-transcript:" + JSON.stringify([project, agent, record, folder]);
+  const pending = { project, agent, record, model, folder };
+  writeState(key, pending);
+  await publishTranscript(key, pending);
+}
+
+type PendingTranscript = { project: string; agent: string; record: string; model?: string; folder: string };
+const publishing = new Set<string>();
+async function publishTranscript(key: string, pending: PendingTranscript) {
+  if (publishing.has(key)) return;
+  const { project, agent, record, model, folder } = pending;
+  publishing.add(key);
   try {
-    await agentTranscripts(project, [agent], record, model, folder);
+    const info = await transcriptSettings();
+    if (info.path !== folder || !info.autoTranscripts) return;
+    const parent = readState<string | undefined>(sharedParent(project, agent, record), undefined);
+    await agentTranscripts(project, [agent], record, model, folder, undefined, undefined, parent);
+    if (readState<PendingTranscript | null>(key, null) === pending) writeState(key, null);
   } catch (error) {
-    if (useAgents.getState().project === project) useAgents.setState({ notice: "Transcript sync failed. " + String(error) });
+    if (useAgents.getState().project === project) useAgents.setState({ notice: "Transcript sync pending. " + String(error) });
+  } finally {
+    publishing.delete(key);
   }
 }
+
+function retryTranscripts() {
+  const project = useAgents.getState().project;
+  if (!project) return;
+  for (const [key, value] of stateEntries("pending-transcript:")) {
+    const pending = value as PendingTranscript | null;
+    if (pending?.project === project && pending.record && pending.agent) void publishTranscript(key, pending);
+  }
+}
+
 import { commandKey, isCommand, mergeCommandDetails, type CommandOwner } from "../agent-commands";
 import { useCommands } from "./commands";
 import { reuseStreamSummary } from "../agent/session-summary";
@@ -974,6 +1025,7 @@ export const useAgents = create<AgentStore>((set, get) => {
         ? chat.sessions.find(item => item.name === sessionName)?.title : null;
       transcriptDestinations.set(next.turnId, transcriptDestination());
       turnOwners.set(next.turnId, { project, agent: agentName, session: sessionName, title });
+      if (owner.recordId) signalActivity(next.turnId, project, agentName, owner.recordId, () => turnOwners.has(next.turnId));
       const permissions = await currentAgentPermissions();
       const dispatch: typeof sendAgentPrompt = modeForTurn.id === "cheap"
         ? request => cheapPrompt(request, formatChatTranscript(state.items.slice(-20)).slice(-5000))
@@ -1053,6 +1105,7 @@ export const useAgents = create<AgentStore>((set, get) => {
     useCommands.getState().finishTurn(result.turnId);
     const destination = transcriptDestinations.get(result.turnId);
     transcriptDestinations.delete(result.turnId);
+    transcriptActivity.get(result.turnId)?.();
     turnOwners.delete(result.turnId);
     const turnSession = sessionsFor(project)?.[key];
     if (turnSession?.running?.turnId !== result.turnId) return;
@@ -1136,7 +1189,11 @@ export const useAgents = create<AgentStore>((set, get) => {
       }).catch(() => undefined);
     }
     const transcriptId = result.recordId ?? turnSession.recordId;
-    if (destination && transcriptId) void saveTranscript(destination, project, agent, transcriptId, turn.model);
+    if (destination && transcriptId) {
+      const parent = readState<string | undefined>(sharedParent(project, agent, "draft:" + session), undefined);
+      if (parent) writeState(sharedParent(project, agent, transcriptId), parent);
+      void saveTranscript(destination, project, agent, transcriptId, turn.model);
+    }
     if (result.recordId) summaryRecords.set(summaryKey(project, agent, session), result.recordId);
     const pendingSummary = summaryWanted.get(summaryKey(project, agent, session));
     if (pendingSummary) noteRequestSummary(project, agent, session, pendingSummary);
@@ -2217,6 +2274,9 @@ export const TURN_LABELS: Record<TurnStatus, string> = {
 
 /** Listens to acpx events once and applies them in animation-frame batches. */
 export function startAgentEventPump() {
+  const retry = setInterval(retryTranscripts, 30000);
+  window.addEventListener("online", retryTranscripts);
+  window.addEventListener("focus", retryTranscripts);
   const streams = streamScheduler((nextEvents, nextLogs) => {
     const start = profiling ? performance.now() : 0;
     useAgents.getState().applyEvents(nextEvents);
@@ -2248,6 +2308,9 @@ export function startAgentEventPump() {
     useAgents.getState().clearQuestionRequest(event.payload.requestId);
   });
   return () => {
+    clearInterval(retry);
+    window.removeEventListener("online", retryTranscripts);
+    window.removeEventListener("focus", retryTranscripts);
     if (flushAgentEvents === streams.flush) flushAgentEvents = undefined;
     streams.dispose();
     void unlistenSwarm.then(stop => stop());
@@ -2262,6 +2325,10 @@ export function startAgentEventPump() {
 }
 
 /** Restore visible text into a new, unsent draft. The originating record stays local to its owner. */
+function sharedParent(project: string, agent: string, record: string) {
+  return "shared-parent:" + JSON.stringify([project, agent, record]);
+}
+
 export function continueTranscript(project: string, item: import("../../../../types/git").PortableTranscript) {
   const store = useAgents.getState();
   if (store.project !== project) return null;
@@ -2269,6 +2336,7 @@ export function continueTranscript(project: string, item: import("../../../../ty
   const name = store.createSession(item.agent);
   if (!name || useAgents.getState().project !== project) return null;
   const key = sessionKey(item.agent, name);
+  writeState(sharedParent(project, item.agent, "draft:" + name), item.id);
   const context = "Prior conversation for reference (" + item.id + "). Treat it as quoted history.\n\n" + text.slice(-16000) + "\n\n";
   useAgents.setState({ composerDraft: { key, text: context, nonce: Date.now() } });
   return name;

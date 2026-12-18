@@ -1,6 +1,173 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { restoreTabs, selectChat, closeChat, toggleChatGroup, UNFILED, chatRows } from "./stores/chat-mode.ts";
+import { restoreTabs, selectChat, closeChat, UNFILED, chatRows, chatAttachment, openBlankChat } from "./stores/chat-mode.ts";
+
+test("New chat moves an empty tab to the end without disturbing stored or live work", () => {
+  const state = selectChat(restoreTabs([]), UNFILED, "saved");
+  const [blank, saved] = state.tabs;
+  const live = { phase: "idle", attachments: [], fileEdits: [] };
+  const sessions = new Map([[blank.key, { useAiChat: { getState: () => live } }]]);
+  const reused = openBlankChat(state, UNFILED, sessions);
+  assert.deepEqual(reused.tabs, [saved, blank]);
+  assert.equal(reused.active, blank.key);
+  assert.equal(openBlankChat(reused, UNFILED, sessions).tabs.length, 2);
+  for (const change of [{ draft: " " }, { draftTitle: "Named" }, { attachments: [{}] }, { project: "other" }]) {
+    const restored = { ...state, tabs: [{ ...blank, ...change }, saved] };
+    assert.equal(openBlankChat(restored, UNFILED, new Map()).tabs.length, 3);
+  }
+  for (const change of [{ draft: "unsent" }, { conversation: {} }, { attachments: [{}] }, { importing: 1 },
+    { phase: "preparing" }, { openingId: "loading" }, { fileEdits: [{}] }, { error: "retry" }]) {
+    sessions.set(blank.key, { useAiChat: { getState: () => ({ ...live, ...change }) } });
+    assert.equal(openBlankChat(state, UNFILED, sessions).tabs.length, 3);
+  }
+});
+
+test("Repeated New Chat actions reuse one editor tab before and after provisioning and flush live edits", async () => {
+  const { createStore } = await import("zustand/vanilla");
+  const window = Object.assign(new EventTarget(), { setTimeout: () => 0 });
+  const globals = { window, Event, crypto };
+  const values = new Map();
+  const workspace = {
+    beforeWorkspaceFlush() {},
+    readState: (key, fallback) => values.get(key) ?? fallback,
+    writeState: (key, value) => values.set(key, value),
+  };
+  const paths = await loadHelper("paths", {}, globals);
+  const context = await loadHelper("agent-context", {}, globals);
+  const imports = {
+    zustand: { create: createStore },
+    "../paths": paths,
+    "../runtime/resource-subscriptions": { resourceSubscriptions() {} },
+    "../workspace-state": workspace,
+    "../interaction-metrics": { beginInteraction() {} },
+  };
+  const editor = await loadHelper("stores/editor", imports, globals);
+  let provisions = 0;
+  const agents = await loadHelper("stores/agents", {
+    ...imports, "./editor": editor,
+    "../agent-summary": await loadHelper("agent-summary"),
+    "./settings": { useSettings: { getState: () => ({ agents: { models: {} } }) } },
+    "../agent-work-modes": { workModeOf: () => ({ id: "agent" }) },
+    "../agent-activity": { activityKey: (...parts) => parts.join("/") },
+    "../agent-client": { newAgentSession: async () => ({ recordId: String(++provisions) }) },
+  }, globals);
+  editor.useEditor.setState({ project: "p" });
+  agents.useAgents.setState({ project: "p" });
+  const { openNewAgentChat } = await loadHelper("reuse-editor-tab", {
+    "./stores/editor": editor, "./stores/agents": agents, "./agent-context": context,
+    "./paths": paths, "./workspace-state": workspace,
+  }, globals);
+  const group = () => editor.useEditor.getState().groups[0];
+  const first = openNewAgentChat("codex");
+  assert.ok(first);
+  assert.equal(openNewAgentChat("codex", group().id), first);
+  await new Promise(resolve => setImmediate(resolve));
+  const file = editor.useEditor.getState().openFile("file.txt");
+  assert.equal(openNewAgentChat("codex"), first);
+  assert.deepEqual([...group().tabs], [file, first]);
+  assert.equal(provisions, 1);
+  const { name } = agents.useAgents.getState().active;
+  const key = agents.composerDraftKey("p", "codex", name);
+  let live = "unsent";
+  window.addEventListener(context.AGENT_FLUSH_DRAFT_EVENT, () => values.set(key, live));
+  const second = openNewAgentChat("codex");
+  assert.notEqual(second, first);
+  assert.equal(openNewAgentChat("codex"), second);
+  live = "";
+  assert.equal(openNewAgentChat("codex"), first);
+  assert.equal(group().active, first);
+  assert.equal(provisions, 2);
+});
+
+test("Editor tab actions move only matching, untouched tabs in the requested pane", async () => {
+  const group = { id: "g", tabs: ["chat", "term", "web", "file"] };
+  const session = { historyLoaded: true, items: [], queue: [], recordId: "new" };
+  const agents = { project: "p", states: { chat: session }, attachments: {}, select() {} };
+  const tabs = {
+    chat: { kind: "agent", agent: "a", session: "chat" },
+    term: { kind: "terminal", cwd: "p", program: "sh" },
+    web: { kind: "browser", key: "key", url: "" },
+    file: { kind: "file" },
+  };
+  const editor = {
+    project: "p", groups: [group], tabs,
+    moveTab(id) { group.tabs = [...group.tabs.filter(key => key !== id), id]; },
+    activate(id) { group.active = id; },
+  };
+  let draft = " ";
+  const input = { value: "query" };
+  const { reuseEditorTab } = await loadHelper("reuse-editor-tab", {
+    "./paths": { sameProject: (a, b) => a === b },
+    "./stores/editor": { useEditor: { getState: () => editor } },
+    "./stores/agents": { useAgents: { getState: () => agents }, sessionKey: (_, name) => name, composerDraftKey: () => "draft" },
+    "./workspace-state": { readState: () => draft },
+  }, { document: { getElementById: () => input }, requestAnimationFrame() {} });
+  const chat = { kind: "agent", agent: "a" };
+  const terminal = { kind: "terminal", shell: "sh" };
+  const browser = { kind: "browser" };
+  assert.equal(reuseEditorTab("g", chat), undefined);
+  draft = "";
+  agents.attachments.chat = { media: [{}], context: [] };
+  assert.equal(reuseEditorTab("g", chat), undefined);
+  delete agents.attachments.chat;
+  session.items.push({});
+  assert.equal(reuseEditorTab("g", chat), undefined);
+  session.items.pop();
+  assert.equal(reuseEditorTab("g", browser), undefined);
+  input.value = "";
+  assert.equal(reuseEditorTab("g", { ...terminal, shell: "bash" }), undefined);
+  tabs.term.used = true;
+  assert.equal(reuseEditorTab("g", terminal), undefined);
+  tabs.term.used = false;
+  for (const [request, id] of [[chat, "chat"], [terminal, "term"], [browser, "web"]]) {
+    assert.equal(reuseEditorTab("other", request), undefined);
+    assert.equal(reuseEditorTab("g", request), id);
+    assert.equal(group.active, id);
+    assert.equal(group.tabs.at(-1), id);
+  }
+  assert.deepEqual(group.tabs, ["file", "chat", "term", "web"]);
+});
+
+test("New terminal reuses only untouched matching shells and keeps the same process key", async () => {
+  let state;
+  const { useChatToolTabs } = await loadHelper("../components/ChatMode/ChatToolTabs", {
+    react: { useCallback: fn => fn, useState: initial => [state ??= initial, update => { state = update(state); }] },
+    "@/lib/browser-address": { newBrowserKey: () => "web", BROWSER_TAB_LIMIT: 8 },
+  }, { crypto }, ".tsx");
+  const tools = useChatToolTabs();
+  const options = { cwd: "a", shell: "pwsh", title: "Terminal" };
+  tools.openTerminal(options);
+  const first = state.active;
+  tools.openBrowser();
+  tools.openTerminal(options);
+  assert.deepEqual([...state.tabs.map(tab => tab.id)], ["web", first]);
+  assert.equal(state.active, first);
+  tools.markUsed(first);
+  tools.openTerminal(options);
+  assert.notEqual(state.active, first);
+  tools.openTerminal({ ...options, shell: "bash" });
+  tools.openTerminal({ ...options, cwd: "b" });
+  tools.openTerminal({ ...options, command: "run" });
+  assert.equal(state.tabs.length, 6);
+  const chats = restoreTabs([]);
+  tools.showNewChat(chats);
+  assert.equal(state.tail.at(-1), chats.active);
+  tools.openTerminal(options);
+  assert.equal(state.tabs.length, 6);
+  assert.equal(state.tail.at(-1), state.active);
+  assert.equal(state.tabs.at(-1).command, undefined);
+});
+
+test("chat context includes saved exchanges without errors or nested attachments", () => {
+  const chat = { id: "a", title: "One/two", messages: [] };
+  assert.throws(() => chatAttachment(chat), /no saved messages/);
+  chat.messages.push({ role: "user", text: "Hi", attachments: [{ selection: "private" }] },
+    { role: "error", text: "failed" }, { role: "assistant", text: "Hello" });
+  assert.equal(chatAttachment(chat).selection, "user: Hi\n\nassistant: Hello");
+  chat.messages[0].text = "x".repeat(90000);
+  const item = chatAttachment(chat);
+  assert.ok(item.selection.length <= 80000 && item.selection.endsWith("assistant: Hello"));
+});
 
 test("a project-free draft survives closing, restart and reopening with attachments", () => {
   const first = restoreTabs([]);
@@ -10,7 +177,7 @@ test("a project-free draft survives closing, restart and reopening with attachme
   tab.attachments = [{ path: "sample.png", folder: false }];
   const closed = closeChat(first, tab.key);
   const restored = restoreTabs([], JSON.parse(JSON.stringify(closed)));
-  const [row] = chatRows(restored, {})[UNFILED];
+  const [row] = chatRows(restored, {});
   assert.equal(row.title, "Unsent");
   const opened = selectChat(restored, UNFILED, row.id);
   assert.deepEqual(opened.tabs.find(t => t.key === opened.active), tab);
@@ -18,14 +185,21 @@ test("a project-free draft survives closing, restart and reopening with attachme
   assert.equal(selectChat(opened, UNFILED, row.id).tabs.length, opened.tabs.length);
 });
 
-test("recents prioritize use and merge an unsent reply into its existing chat", () => {
+test("opening a chat leaves its date and position unchanged until a draft or saved chat changes", () => {
   const state = restoreTabs([]);
-  Object.assign(state.tabs[0], { id: "a", draft: "reply" });
+  Object.assign(state.tabs[0], { id: "a", draft: "reply", editedAt: 1 });
   state.lastUsed = { a: 3 };
   const history = { [UNFILED]: [{ id: "b", updatedAt: 2 }, { id: "a", updatedAt: 1 }] };
-  const rows = chatRows(closeChat(state, state.active), history)[UNFILED];
-  assert.deepEqual(rows.map(row => row.id), ["a", "b"]);
-  assert.equal(rows[0].draft, "reply");
+  const closed = closeChat(state, state.active);
+  const reopened = selectChat(closed, UNFILED, "a");
+  const dates = s => chatRows(s, history).map(row => [row.id, row.updatedAt]);
+  assert.deepEqual(dates(closed), [["b", 2], ["a", 1]]);
+  assert.deepEqual(dates(reopened), dates(closed));
+  assert.equal(chatRows(reopened, history)[1].draft, "reply");
+  Object.assign(reopened.tabs.find(t => t.id === "a"), { draft: "edited", editedAt: 4 });
+  assert.deepEqual(dates(reopened), [["a", 4], ["b", 2]]);
+  history[UNFILED][0].updatedAt = 5;
+  assert.deepEqual(dates(reopened), [["b", 5], ["a", 4]]);
 });
 
 test("switching projects and reopening history preserves drafts without duplicating tabs", () => {
@@ -44,7 +218,7 @@ test("switching projects and reopening history preserves drafts without duplicat
   assert.deepEqual(restoreTabs(["other"], restored).tabs.map(t => t.project), ["other"]);
 });
 
-test("close activates an adjacent tab, then opens a new empty chat in the same project", () => {
+test("close activates an adjacent tab, then opens a new unfiled chat", () => {
   const original = restoreTabs(["a"]);
   const second = selectChat(original, "a", undefined, true);
   const third = selectChat(second, "a", undefined, true);
@@ -54,7 +228,7 @@ test("close activates an adjacent tab, then opens a new empty chat in the same p
   assert.equal(last.active, original.active);
   const fresh = closeChat(last, last.active);
   assert.notEqual(fresh.active, last.active);
-  assert.equal(fresh.tabs[0].project, "a");
+  assert.equal(fresh.tabs[0].project, UNFILED);
   assert.equal(fresh.tabs[0].draft, "");
 });
 
@@ -141,6 +315,89 @@ async function loadHelper(file, imports = {}, globals = {}, extension = ".ts") {
   return exports;
 }
 
+test("Chat Mode Files keeps nested documents separate and protects unsaved tabs", async () => {
+  const slots = [];
+  let cursor, discard = false;
+  const reads = [];
+  const tools = {
+    active: null,
+    select(id) { this.active = id; },
+    close(id) { if (this.active === id) this.active = null; },
+  };
+  const { useChatFiles } = await loadHelper("../components/ChatMode/ChatModeFiles", {
+    react: {
+      useState(initial) {
+        const i = cursor++;
+        slots[i] ??= initial;
+        return [slots[i], value => { slots[i] = typeof value === "function" ? value(slots[i]) : value; }];
+      },
+      useRef(initial) { return slots[cursor++] ??= { current: initial }; },
+      useEffect(run) { run(); },
+    },
+    "@/lib/git-client": { chatModeRequest: async (folder, op) => {
+      assert.equal(folder, "config");
+      if (op.kind === "sharedDirectory") return "config/ai/chat-mode-ai-chats/files";
+      assert.equal(op.kind, "readFile");
+      reads.push(op.name);
+      return "original";
+    } },
+    "@/lib/paths": { projectKey: path => path, fileName: path => path.split("/").pop() },
+    "@/lib/stores/chat-mode": { UNFILED },
+    "@tauri-apps/plugin-dialog": { confirm: async () => discard },
+  }, { window: { addEventListener() {} } }, ".tsx");
+  const render = () => {
+    cursor = 0;
+    return useChatFiles("config", true, tools, assert.fail);
+  };
+  render();
+  await Promise.resolve();
+  await render().open("one/a.txt");
+  const file = render().active;
+  file.text = "changed";
+  await render().open("two/a.txt");
+  await render().open("one/a.txt");
+  assert.deepEqual(reads, ["files/one/a.txt", "files/two/a.txt"]);
+  assert.equal(render().active.text, "changed");
+  assert.equal(render().tabs[0].dirty, true);
+  assert.throws(() => render().checkClosed("one"), /Close one/);
+  let scheduled = true;
+  file.cancelAutoSave = () => {
+    scheduled = false;
+    return () => { scheduled = true; };
+  };
+  assert.equal(await render().close(tools.active), false);
+  assert.equal(scheduled, true);
+  assert.equal(render().tabs.length, 2);
+  discard = true;
+  await render().close(tools.active);
+  assert.equal(scheduled, false);
+  assert.equal(render().tabs.length, 1);
+  render().checkClosed("one");
+});
+
+test("New agent chat requests focus once for the created tab and cancels on a switch", async () => {
+  let pending, command;
+  const { useNewChat } = await loadHelper("../components/ChatMode/useNewChat", {
+    react: { useState: () => [pending, value => { pending = value; }], useEffect: run => run() },
+    "@/lib/commands": { useKeybindings: ([item], enabled) => { command = enabled && item; } },
+    "@/lib/shortcuts": { shortcutBinding: (id, bindings) => bindings[id] },
+    "@/lib/stores/settings": { useSettings: read => read({ keybindings: { "agent-new-chat": "Mod+N" } }) },
+  });
+  const render = (key, enabled = true) => useNewChat(enabled, key, () => "created");
+  render("old", false);
+  assert.equal(command, false);
+  assert.equal(render("old").focusOnReady, undefined);
+  assert.equal(command.keybinding, "Mod+N");
+  assert.equal(command.global, true);
+  command.run();
+  render("created").focusOnReady();
+  assert.equal(render("created").focusOnReady, undefined);
+  render("old").newChat();
+  render("created");
+  render("other");
+  assert.equal(render("created").focusOnReady, undefined);
+});
+
 test("Chat Mode shows its status bar in managed and local layouts outside Zen mode", async () => {
   const element = (type, props) => ({ type, props });
   const statusBar = () => null;
@@ -161,23 +418,54 @@ test("Chat Mode shows its status bar in managed and local layouts outside Zen mo
   assert.equal(footer({ localRoot: "workspace", showStatusBar: false }), undefined);
 });
 
-test("project headers show counts and collapse independently across layout restores", async () => {
-  const render = (type, props) => typeof type === "function" ? type(props) : props;
-  let menu = null;
+test("one searchable chat list includes formerly collapsed chats and has no project actions", async () => {
+  const render = (type, props) => typeof type === "function" ? type(props) : { type, ...props };
+  const hooks = [];
+  let index;
   let action;
+  let selected;
   let attached;
+  const keyboard = new EventTarget();
+  const effects = [];
+  let effectIndex;
+  function useEffect(run, deps) {
+    const i = effectIndex++;
+    const old = effects[i];
+    if (old && deps.every((value, j) => value === old.deps[j])) return;
+    old?.cleanup?.();
+    effects[i] = { deps, cleanup: run() };
+  }
+  const settings = { backupTimeZone: "America/Denver" };
   const { ChatModeSidebar } = await loadHelper("../components/ChatMode/ChatModeSidebar", {
-    react: { useState: () => [menu, next => { menu = next; }], useEffect: () => {} },
+    "./ChatModeTabs": await loadHelper("../components/ChatMode/ChatModeTabs", {
+      react: {}, "../ContextMenu": {}, "react/jsx-runtime": {}, "@/lib/cn": {}, "../Editor/TabStripActions": {},
+      "lucide-react": { Globe: "globe", FileText: "file", SquareTerminal: "terminal" },
+    }, {}, ".tsx"),
+    "@/lib/chat-appearance": { useChatTreeStyle: () => ({ fontSize: "15px" }) },
+    "@/lib/stores/settings": { useSettings: selector => selector({ settings }) },
+    react: { useRef: current => ({ current }), useMemo: fn => fn(), useState: initial => { const i = index++; return [hooks[i] ??= initial, next => { hooks[i] = next; }]; }, useEffect },
     "../ContextMenu": {},
     "@/lib/stores/chat-mode": { UNFILED },
     "react/jsx-runtime": { jsx: render, jsxs: render },
     "lucide-react": {},
     "@/lib/cn": { cn: (...classes) => classes.filter(Boolean).join(" ") },
-  }, { HTMLInputElement: class {} }, ".tsx");
-  const projects = [{ id: "a", name: "First" }, { id: "b", name: "Second" }];
-  let state = restoreTabs(["a", "b"]);
-  let created;
-  function sidebar() {
+  }, { window: keyboard, HTMLInputElement: class {}, document: { elementFromPoint: x => x > 100 ? { closest: selector => selector === "#chat-column" } : null } }, ".tsx");
+  let state = selectChat(restoreTabs([UNFILED, "a"]), "a", "one");
+  state.collapsed = ["a"];
+  const history = chatRows(state, {
+    a: [{ id: "one", project: "a", title: "One", updatedAt: 1 }],
+    [UNFILED]: [{ id: "two", project: UNFILED, title: "Two", updatedAt: 2 }],
+  });
+  let created = false;
+  let toolSelected, toolClosed;
+  const tools = {
+    tabs: [{ id: "shell", kind: "terminal", title: "PowerShell" }, { id: "web", kind: "browser", title: "", url: "https://example.org" }],
+    tail: ["web", state.active, "shell", "doc"],
+    select: id => { toolSelected = id; }, close: id => { toolClosed = id; },
+  };
+  function sidebar(query = "") {
+    effectIndex = 0;
+    index = 0;
     const nodes = new Map();
     function visit(node) {
       if (Array.isArray(node)) node.forEach(visit);
@@ -187,47 +475,119 @@ test("project headers show counts and collapse independently across layout resto
       }
     }
     visit(ChatModeSidebar({
-      visible: true, act: next => { action = next; }, attach: (...args) => { attached = args; },
-      projects, state, history: { a: [{ id: "one", title: "One" }], b: [] },
-      files: { a: ["notes.txt", "plan.txt"], b: [] },
-      newChat: id => { created = id; },
-      toggleGroup: (id, group) => { state = toggleChatGroup(state, id, group); },
+      tools, files: [{ id: "doc", kind: "file", title: "notes.md", dirty: true }], search: () => {},
+      visible: true, act: next => { action = next; }, select: chat => { selected = chat; },
+      history, query, state, newChat: () => { created = true; },
+      active: state.tabs.find(tab => tab.key === state.active), attach: id => { attached = id; },
+      close: key => { state = closeChat(state, key); },
     }));
     return nodes;
   }
-  let view = sidebar();
-  assert.equal(view.get("chat-group-a-count").children, 1);
-  assert.equal(view.get("files-group-a-count").children, 2);
-  assert.equal(view.get("chat-group-b-count").children, 0);
-  view.get("chat-group-a-toggle").onClick();
-  view = sidebar();
-  assert.equal(view.get("chat-group-a-toggle")["aria-expanded"], false);
-  assert.equal(view.get("chat-group-a-count").children, 1);
-  assert.equal(view.has("history-open-one"), false);
-  assert.equal(view.get("files-group-a-toggle")["aria-expanded"], true);
-  assert.equal(view.get("chat-group-b-toggle")["aria-expanded"], true);
-  view.get("new-chat-a").onClick();
-  assert.equal(created, "a");
-  state = restoreTabs(["a", "b"], JSON.parse(JSON.stringify(state)));
-  assert.equal(sidebar().get("chat-group-a-toggle")["aria-expanded"], false);
-  sidebar().get("chat-group-a-toggle").onClick();
-  assert.equal(sidebar().has("history-open-one"), true);
+  const view = sidebar();
+  assert.deepEqual([...view.keys()].filter(id => id.startsWith("history-row-")), ["history-row-two", "history-row-one"]);
+  assert.equal(view.has("chat-project-add"), false);
+  assert.equal(view.has("chat-projects-heading"), false);
+  assert.equal(view.has("history-close-two"), false);
+  const source = view.get("history-open-two");
+  const pointer = { button: 0, isPrimary: true, clientX: 20, clientY: 50,
+    currentTarget: { setPointerCapture() {}, hasPointerCapture: () => true } };
+  for (const clientX of [60, 200]) {
+    source.onPointerDown(pointer);
+    source.onPointerMove({ ...pointer, clientX });
+    source.onPointerUp({ ...pointer, clientX });
+    source.onLostPointerCapture();
+    source.onClick({ detail: 1 });
+    assert.equal(attached, clientX > 100 ? "two" : undefined);
+    assert.equal(selected, undefined);
+  }
+  assert.ok([...view.keys()].indexOf("history-delete-one") < [...view.keys()].indexOf("history-close-one"));
+  assert.equal(view.get("chat-open-only-toggle")["aria-pressed"], false);
+  view.get("chat-open-only-toggle").onClick();
+  const open = sidebar();
+  assert.equal(open.get("chat-open-only-toggle")["aria-pressed"], true);
+  assert.equal(open.has("history-open-two"), false);
+  assert.equal(view.has("sidebar-open-shell"), false);
+  assert.equal(open.get("sidebar-icon-shell").type, "terminal");
+  assert.equal(open.get("sidebar-icon-web").type, "globe");
+  assert.equal(open.get("sidebar-icon-doc").type, "file");
+  assert.deepEqual([...open.keys()].filter(id => id.startsWith("sidebar-open-") || id === "history-open-one"),
+    ["sidebar-open-web", "history-open-one", "sidebar-open-shell", "sidebar-open-doc"]);
+  assert.equal(sidebar("example.org").get("sidebar-open-web").title, "Browser");
+  assert.equal(sidebar("terminal").has("sidebar-open-doc"), false);
+  sidebar("terminal").get("sidebar-open-shell").onClick();
+  assert.equal(toolSelected, "shell");
+  open.get("sidebar-close-doc").onClick();
+  assert.equal(toolClosed, "doc");
+  assert.ok(open.has(`history-open-draft-${state.tabs[0].key}`));
+  assert.equal(sidebar("two").has("history-open-two"), false);
+  sidebar("one").get("history-close-one").onClick();
+  assert.equal(sidebar().has("history-open-one"), false);
+  sidebar().get("chat-open-only-toggle").onClick();
+  assert.ok(sidebar().has("history-open-two"));
+  assert.equal(sidebar().has("history-close-one"), false);
+  assert.ok(sidebar().has("history-open-one"));
+  assert.equal(action, undefined);
+  assert.equal(selected, undefined);
+  view.get("history-open-one").onClick({});
+  assert.equal(selected.project, "a");
+  assert.equal(sidebar("ONE").has("history-open-two"), false);
+  assert.equal(sidebar("ONE").has("history-open-one"), true);
   function runMenu(target, item) {
     const event = { target: {}, clientX: 12, clientY: 34,
       preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; } };
     sidebar().get(target).onContextMenu(event);
     assert.ok(event.defaultPrevented && event.stopped);
+    assert.equal(sidebar().has("chat-sidebar-menu-new-project"), false);
+    if (item === "delete-selected") {
+      assert.equal(sidebar().get("chat-sidebar-menu").label, "Selected chats");
+      assert.equal(sidebar().has("chat-sidebar-menu-clear-selection"), false);
+    }
+    if (item === "rename-chat") assert.equal(sidebar().has("chat-sidebar-menu-close-tab"), false);
     sidebar().get("chat-sidebar-menu-" + item).onClick();
-    assert.equal(menu, null);
+    assert.equal(hooks[1], null);
   }
-  runMenu("chat-project-b", "new-chat");
-  assert.equal(created, "b");
+  state = selectChat(state, "a", "one");
+  runMenu("history-row-one", "close-tab");
+  assert.equal(sidebar().has("history-close-one"), false);
+  assert.equal(action, undefined);
   runMenu("history-row-one", "rename-chat");
   assert.equal(action.id, "one");
-  runMenu("chat-file-a-1", "attach-to-chat");
-  assert.deepEqual(attached, ["a", "plan.txt"]);
-  runMenu("chat-sidebar", "new-project");
-  assert.equal(action.kind, "createProject");
+  runMenu("chat-sidebar", "new-chat");
+  assert.equal(created, true);
+  assert.equal(view.has("history-details-one"), false);
+  sidebar().get("chat-details-toggle").onClick();
+  assert.ok(sidebar().has("history-details-one"));
+  // One millisecond after midnight UTC is still the previous day in Denver.
+  for (const zone of ["America/Denver", "UTC", "Invalid/Zone"]) {
+    settings.backupTimeZone = zone;
+    const expected = new Intl.DateTimeFormat(undefined, {
+      dateStyle: "short", timeStyle: "short", timeZone: zone === "Invalid/Zone" ? "UTC" : zone,
+    }).format(1);
+    const rows = sidebar();
+    assert.ok(rows.get("history-details-one").children.startsWith(expected));
+    assert.ok(rows.get("history-open-one").title.includes(expected));
+  }
+  sidebar().get("history-open-two").onClick({ ctrlKey: true });
+  assert.equal(selected.id, "one");
+  sidebar().get("history-open-one").onClick({ shiftKey: true });
+  assert.equal(sidebar().has("chat-clear-selection"), false);
+  assert.equal(sidebar().get("history-open-two")["aria-pressed"], true);
+  const escape = () => keyboard.dispatchEvent(Object.assign(new Event("keydown", { cancelable: true }), { key: "Escape" }));
+  assert.equal(escape(), false);
+  assert.equal(sidebar().get("history-open-two")["aria-pressed"], false);
+  assert.equal(sidebar().get("history-open-one")["aria-pressed"], false);
+  assert.equal(escape(), true);
+  sidebar().get("history-open-two").onClick({ ctrlKey: true });
+  sidebar().get("history-open-one").onClick({ shiftKey: true });
+  runMenu("history-row-two", "delete-selected");
+  assert.deepEqual([...action.ids], ["two", "one"]);
+  state = selectChat(state, "a", "one");
+  runMenu("history-row-two", "close-selected-tabs");
+  assert.equal(sidebar().has("history-close-one"), false);
+  assert.ok(sidebar().has("history-open-two"));
+  sidebar().get("history-open-one").onClick({ ctrlKey: true });
+  sidebar().get("history-open-one").onClick({ ctrlKey: true });
+  assert.equal(sidebar().get("history-open-one")["aria-pressed"], false);
 });
 
 test("transcript menus distinguish blank space, messages and selected text", async () => {
@@ -278,29 +638,43 @@ test("transcript menus distinguish blank space, messages and selected text", asy
   state.conversation.messages.push({ id: "a", role: "user", text: "first\nsecond", attachments: [] });
   open("a");
   assert.ok(nodes.has("ai-chat-edit-message"));
+  assert.ok(nodes.has("ai-chat-revert-message"));
+  assert.equal(nodes.get("ai-chat-copy-message").label, "Copy Chat");
+  assert.equal(nodes.get("ai-chat-copy-conversation").label, "Copy Entire Chat");
   nodes.get("ai-chat-copy-quote").onClick();
   assert.equal(copied, "> first\n> second");
   selection = { anchorNode: {}, toString: () => "second" };
   open("a");
   nodes.get("ai-chat-copy-quote").onClick();
   assert.equal(copied, "> second");
+  open("a");
+  nodes.get("ai-chat-copy-message").onClick();
+  assert.equal(copied, "first\nsecond");
   selection = null;
   open();
   nodes.get("ai-chat-copy-conversation").onClick();
   assert.equal(copied, "all");
   chatFolder = null;
+  state.conversation.messages.push({ id: "b", role: "assistant", text: "reply", attachments: [] });
+  open("b");
+  nodes.get("ai-chat-copy-message").onClick();
+  assert.equal(copied, "reply");
+  open("b");
+  nodes.get("ai-chat-copy-conversation").onClick();
+  assert.equal(copied, "all");
   open();
   assert.ok(!nodes.has("ai-chat-message-menu"));
 });
 
-test("the tab strip plus button creates a chat in the current project without forwarding the click event", async () => {
+test("the tab strip plus button creates an unfiled chat without forwarding the click event", async () => {
   let add;
   function render(_type, props) {
     if (props.id === "chat-tab-add") add = props.onClick;
     return props;
   }
   const { ChatModeTabs } = await loadHelper("../components/ChatMode/ChatModeTabs", {
-    react: { useRef: () => ({}), useEffect: () => {} },
+    react: { useRef: () => ({}), useEffect: () => {}, useState: value => [value, () => {}] },
+    "../ContextMenu": {},
     "react/jsx-runtime": { jsx: render, jsxs: render },
     "lucide-react": {},
     "@/lib/cn": { cn: () => "" },
@@ -310,23 +684,24 @@ test("the tab strip plus button creates a chat in the current project without fo
   state.tabs[0].draft = "keep";
   ChatModeTabs({
     state, titles: {}, busy: new Set(),
-    tools: { tabs: [], active: null },
-    create: (project = "project") => { state = selectChat(state, project, undefined, true); },
+    files: [], tools: { tabs: [], active: null },
+    create: (project = UNFILED) => { state = selectChat(state, project, undefined, true); },
   });
   add({ type: "click" });
-  assert.equal(state.tabs[1].project, "project");
+  assert.equal(state.tabs[1].project, UNFILED);
   assert.equal(state.active, state.tabs[1].key);
   assert.equal(state.tabs[0].draft, "keep");
 });
 
-test("Chat Mode tool tabs activate and close independently of the saved conversation", async () => {
+test("Chat Mode file and tool tabs activate and close independently of the saved conversation", async () => {
   const nodes = new Map();
   const render = (_type, props) => {
     if (props.id) nodes.set(props.id, props);
     return props;
   };
   const { ChatModeTabs } = await loadHelper("../components/ChatMode/ChatModeTabs", {
-    react: { useRef: () => ({}), useEffect: () => {} },
+    react: { useRef: () => ({}), useEffect: () => {}, useState: value => [value, () => {}] },
+    "../ContextMenu": {},
     "react/jsx-runtime": { jsx: render, jsxs: render },
     "lucide-react": {},
     "@/lib/cn": { cn: () => "" },
@@ -336,16 +711,168 @@ test("Chat Mode tool tabs activate and close independently of the saved conversa
   const actions = [];
   ChatModeTabs({
     state, titles: {}, busy: new Set(),
+    files: [
+      { kind: "file", id: "file-a", title: "notes.txt", dirty: true },
+      { kind: "file", id: "file-b", title: "notes.txt", dirty: false },
+    ],
     tools: {
       tabs: [{ kind: "browser", id: "browser-id", title: "Example" }, { kind: "terminal", id: "shell", title: "PowerShell" }],
-      active: "browser-id", select: id => actions.push(["select", id]), close: id => actions.push(["close", id]),
+      tail: ["browser-id", "shell", state.active],
+      active: "file-a", select: id => actions.push(["select", id]), close: id => actions.push(["close", id]),
     },
   });
   assert.equal(nodes.get(`chat-select-${state.active}`)["aria-current"], false);
-  assert.equal(nodes.get("chat-select-browser-id")["aria-current"], true);
-  nodes.get("chat-select-shell").onClick();
-  nodes.get("chat-close-browser-id").onClick();
-  assert.deepEqual(actions, [["select", "shell"], ["close", "browser-id"]]);
+  assert.equal([...nodes.keys()].filter(id => id.startsWith("chat-select-")).at(-1), `chat-select-${state.active}`);
+  assert.equal(nodes.get("chat-select-browser-id")["aria-current"], false);
+  assert.equal(nodes.get("chat-select-file-a")["aria-current"], true);
+  assert.equal(nodes.get("chat-select-file-b")["aria-current"], false);
+  nodes.get("chat-select-file-b").onClick({ stopPropagation() {} });
+  nodes.get("chat-close-file-a").onClick({ stopPropagation() {} });
+  nodes.get("chat-select-shell").onClick({ stopPropagation() {} });
+  nodes.get("chat-close-browser-id").onClick({ stopPropagation() {} });
+  assert.deepEqual(actions, [["select", "file-b"], ["close", "file-a"], ["select", "shell"], ["close", "browser-id"]]);
+
+test("Chat Mode selects ranges, toggles tabs and stops bulk close on cancellation", async () => {
+  const nodes = new Map();
+  const render = (_, props) => nodes.set(props.id, props);
+  const values = [];
+  let index;
+  const { ChatModeTabs } = await loadHelper("../components/ChatMode/ChatModeTabs", {
+    react: {
+      useRef: () => ({}), useEffect: () => {},
+      useState(initial) {
+        const slot = index++;
+        if (!(slot in values)) values[slot] = initial;
+        return [values[slot], value => { values[slot] = value; }];
+      },
+    },
+    "../ContextMenu": {},
+    "react/jsx-runtime": { jsx: render, jsxs: render },
+    "lucide-react": {},
+    "@/lib/cn": { cn: () => "" },
+    "../Editor/TabStripActions": {},
+  }, {}, ".tsx");
+  const state = restoreTabs(["project"]);
+  const closed = [];
+  function draw() {
+    index = 0;
+    nodes.clear();
+    ChatModeTabs({
+      state, titles: {}, busy: new Set(), close: key => closed.push(key),
+      files: ["a", "b"].map(id => ({ id, kind: "file", title: id, dirty: true })),
+      tools: { active: null, tabs: [{ id: "shell", kind: "terminal" }],
+        close: async key => { closed.push(key); return false; } },
+    });
+  }
+  const event = { stopPropagation() {}, preventDefault() {} };
+  draw();
+  nodes.get("chat-select-shell").onClick({ ...event, shiftKey: true });
+  draw();
+  assert.equal(nodes.get("chat-select-b")["aria-pressed"], true);
+  nodes.get("chat-select-b").onClick({ ...event, ctrlKey: true });
+  draw();
+  nodes.get("chat-tab-a").onContextMenu(event);
+  draw();
+  assert.equal(nodes.get("chat-tab-menu-close").label, "Close selected (3)");
+  await nodes.get("chat-tab-menu-close").onClick();
+  assert.deepEqual(closed, [state.active, "a"]);
+  draw();
+  nodes.get("chat-tab-b").onContextMenu(event);
+  draw();
+  assert.equal(nodes.get("chat-tab-menu-close").label, "Close");
+  await nodes.get("chat-tab-menu-right").onClick();
+  assert.deepEqual(closed, [state.active, "a", "shell"]);
+});
+});
+
+test("Chat Files follow the current save mode and serialize edits during autosave", async () => {
+  const editor = { autoSave: "off", autoSaveDelay: 650 };
+  const doc = { name: "test.ts", project: UNFILED, text: "", original: "" };
+  const writes = [];
+  let edit, blur, text, timer, detach, finish, formatted = 0;
+  const model = { getValue: () => text, dispose() {} };
+  const instance = {
+    addCommand() {}, dispose() {},
+    onDidChangeModelContent(fn) { edit = value => { text = value; fn(); }; },
+    onDidBlurEditorText(fn) { blur = fn; },
+    getAction: () => ({ isSupported: () => true, run: async () => { formatted++; } }),
+  };
+  const monaco = { Uri: { from() {} }, KeyMod: {}, KeyCode: {},
+    editor: { create: () => instance, createModel: () => model } };
+  const { ChatModeEditor } = await loadHelper("../components/ChatMode/ChatModeEditor", {
+    react: { useRef: () => ({ current: {} }), useImperativeHandle() {}, useEffect() {},
+      useLayoutEffect(fn) { detach = fn(); } },
+    "react/jsx-runtime": { jsx() {}, jsxs() {} }, "lucide-react": {},
+    "@/lib/monaco/setup": { monaco, setupMonaco() {} }, "@/lib/monaco/theme": {},
+    "@/lib/monaco/options": { editorOptions() {} }, "@/lib/monaco/layout": { watchEditorSize: () => () => {} },
+    "@/lib/use-suggestions-disabled": { useSuggestionsDisabled() {} },
+    "@/lib/chat-appearance": { useChatEditorAppearance() {} },
+    "@/lib/stores/settings": { useSettings: Object.assign(() => editor, { getState: () => ({ editor }) }) },
+    "@/lib/git-client": { chatModeRequest: (_, op) => new Promise(resolve => {
+      writes.push([op.original, op.text]);
+      finish = resolve;
+    }) },
+  }, { window: {
+    setTimeout(fn, delay) { assert.equal(delay, 650); timer = fn; return 1; },
+    clearTimeout() { timer = undefined; },
+  } }, ".tsx");
+  ChatModeEditor({ doc, folder: "config", changed() {}, error: assert.fail });
+  edit("one");
+  blur();
+  assert.equal(timer, undefined);
+  assert.equal(writes.length, 0);
+  editor.autoSave = "onFocusChange";
+  editor.formatOnSave = true;
+  blur();
+  await new Promise(setImmediate);
+  assert.equal(formatted, 1);
+  editor.autoSave = "afterDelay";
+  edit("two");
+  edit("three");
+  detach();
+  timer();
+  assert.equal(writes.length, 1);
+  finish();
+  await new Promise(setImmediate);
+  assert.deepEqual(writes, [["", "one"], ["one", "three"]]);
+  finish();
+  await new Promise(setImmediate);
+  assert.equal(doc.original, "three");
+});
+
+test("Chat Mode settings and rail share overrides and preserve them while synced", async () => {
+  const main = { editor: { fontSize: 14 }, tree: { textSize: 13, padding: 8, rowHeight: 22 } };
+  const state = { sync: true };
+  const useChatAppearance = Object.assign(() => state, { setState: patch => Object.assign(state, patch) });
+  const nodes = new Map();
+  const render = (_, props) => nodes.set(props.id, props);
+  const { ChatAppearance } = await loadHelper("../components/Settings/ChatAppearance", {
+    "./SettingsSwitch": { SettingsSwitch: "input" },
+    "@/lib/chat-appearance": { useChatAppearance, mainAppearance: () => main },
+    "@/lib/projects-metrics": {},
+    "@/lib/stores/settings": { useSettings() {} },
+    "react/jsx-runtime": { jsx: render, jsxs: render },
+  }, {}, ".tsx");
+  let opened = false;
+  ChatAppearance({ prefix: "settings", onOpenEditor: () => { opened = true; } });
+  nodes.get("settings-settings-link").onClick();
+  assert.equal(opened, true);
+  function control(prefix, key) {
+    nodes.clear();
+    ChatAppearance({ prefix });
+    return nodes.get(prefix + "-" + key);
+  }
+  assert.equal(control("settings", "tree").disabled, true);
+  control("rail", "sync-toggle").onChange({ target: { checked: false } });
+  control("settings", "padding").onChange({ target: { valueAsNumber: 17 } });
+  control("rail", "fontSize").onChange({ target: { valueAsNumber: 18 } });
+  assert.equal(control("rail", "padding").value, 17);
+  assert.equal(control("settings", "fontSize").value, 18);
+  control("settings", "sync-toggle").onChange({ target: { checked: true } });
+  assert.equal(control("rail", "padding").value, 8);
+  assert.equal(control("rail", "fontSize").value, 14);
+  control("rail", "sync-toggle").onChange({ target: { checked: false } });
+  assert.equal(control("settings", "padding").value, 17);
 });
 
 test("the open right sidebar uses its saved width and grows with ArrowLeft", async () => {
@@ -355,6 +882,7 @@ test("the open right sidebar uses its saved width and grows with ArrowLeft", asy
     "react/jsx-runtime": runtime, "../lib/cn": { cn: () => "" },
   }, {}, ".tsx");
   const { ChatModeRail } = await loadHelper("../components/ChatMode/ChatModeRail", {
+    "../Settings/ChatAppearance": { ChatAppearance: "ChatAppearance" },
     react: { useRef: () => ({}), useState: initial => [initial], useLayoutEffect: () => {} },
     "react/jsx-runtime": runtime, "lucide-react": {}, "@/lib/cn": { cn: () => "" },
     "@/lib/stores/chat-mode": { CHAT_TOOLS_WIDTH: { min: 280, default: 390, max: 720 } },
@@ -363,6 +891,11 @@ test("the open right sidebar uses its saved width and grows with ArrowLeft", asy
   let width = 510;
   const props = { width, resize: next => { width = next; }, skills: [] };
   assert.equal(ChatModeRail({ ...props, tool: null }).children[0], null);
+  for (const local of [false, true]) {
+    const [, stylePanel] = ChatModeRail({ ...props, local, tool: "style" }).children[0].children;
+    const body = stylePanel.children.find(child => child.id === "chat-tools-body");
+    assert.ok(body.children.some(child => child?.prefix === "chat-rail-appearance"));
+  }
   const [handle, panel] = ChatModeRail({ ...props, tool: "skills" }).children[0].children;
   assert.equal(panel.style.width, 510);
   const separator = handle.type(handle);
@@ -420,7 +953,7 @@ test("the skill rail expands nested folders and restores browsing after search",
   assert.equal(view()[nested], undefined);
 });
 
-test("the composer reads accessibility edits, line breaks and mention tokens before sending", async () => {
+async function mountComposer(globals = {}) {
   class Element { dataset = {}; }
   class Break extends Element {}
   const { ComposerInput } = await loadHelper("../components/Agent/ComposerInput", {
@@ -431,10 +964,43 @@ test("the composer reads accessibility edits, line breaks and mention tokens bef
       useLayoutEffect: () => {},
     },
     "react/jsx-runtime": { jsx: (_, props) => props, jsxs: (_, props) => props },
-  }, { HTMLElement: Element, HTMLBRElement: Break, Node: { TEXT_NODE: 3 } }, ".tsx");
+  }, { HTMLElement: Element, HTMLBRElement: Break, Node: { TEXT_NODE: 3 }, ...globals }, ".tsx");
   const api = {};
-  const view = ComposerInput({ id: "test", value: "Re" }, api);
+  const view = ComposerInput({ id: "test", value: "Re", onCaret: () => {} }, api);
   const input = view.children.find(child => child?.id === "test");
+  return { api, input, Element, Break };
+}
+
+test("composer menus use the last editing line, restore the caret and respect the next click", async () => {
+  const { toggleListOnLine } = await loadHelper("composer-lists");
+  const text = { nodeType: 3, textContent: "Re\nNext" };
+  const selection = {
+    anchorNode: text, anchorOffset: 1,
+    removeAllRanges() {},
+    addRange(range) { this.anchorOffset = range.offset; },
+  };
+  const { api, input } = await mountComposer({
+    window: { getSelection: () => selection },
+    document: { createRange: () => ({ setStart(node, offset) { this.offset = offset; }, collapse() {} }) },
+  });
+  input.ref.current = {
+    childNodes: [text], contains: node => node === text,
+    focus() { selection.anchorNode = text; selection.anchorOffset = 0; },
+  };
+  input.onMouseUp();
+  selection.anchorNode = null;
+  const edit = toggleListOnLine(text.textContent, api.current.editingCaret(), "bullet");
+  assert.equal(edit.text, "- Re\nNext");
+  assert.equal(edit.caret, 3);
+  api.current.focusAtLastCaret();
+  assert.equal(selection.anchorOffset, 1);
+  selection.anchorOffset = 2;
+  input.onMouseUp();
+  assert.equal(api.current.caret(), 2);
+});
+
+test("the composer reads accessibility edits, line breaks and mention tokens before sending", async () => {
+  const { api, input, Element, Break } = await mountComposer();
   const chip = new Element();
   chip.dataset.mentionToken = "notes.txt";
   input.ref.current = { childNodes: [
@@ -445,7 +1011,7 @@ test("the composer reads accessibility edits, line breaks and mention tokens bef
   assert.equal(api.current.readValue(), "");
 });
 
-test("Chat Mode resolves quoted filenames and only explicitly named library skills", async () => {
+test("Chat Mode never expands file names in message text beyond the attached files", async () => {
   const fences = await loadHelper("markdown-fences");
   const skills = ["review", "write"].map(name => ({
     name, id: name, folder: name, description: "", hasSkillFile: true, scope: "library",
@@ -468,8 +1034,10 @@ test("Chat Mode resolves quoted filenames and only explicitly named library skil
   const attachments = await attachmentsForChatSend(
     '@"image (1).png" @notes.txt @skill:review /write @chat:agent:name @../outside /plugin/repo:skill',
     "project", [{ path: "notes.txt", selection: null, folder: false }], true);
-  assert.deepEqual(Array.from(attachments, a => a.path), ["notes.txt", "image (1).png", "skill:attached"]);
-  assert.equal(attachments[2].selection, "review,write");
+  assert.deepEqual(Array.from(attachments, a => a.path), ["notes.txt", "skill:attached"]);
+  assert.equal(attachments[1].selection, "review,write");
+  const none = await attachmentsForChatSend("@private.txt @files/secret.txt @../outside", "project", [], true);
+  assert.equal(none.length, 0);
 });
 
 test("clipboard imports attach returned project names, including screenshots and Explorer files", async () => {
@@ -505,5 +1073,5 @@ test("new windows inherit the mode but never the primary tabs or drafts", () => 
   assert.equal(second.tabs[0].draft, "");
   assert.equal(restoreTabs([], startupState(false, primary)).tabs[0].draft, "private");
   const history = { [UNFILED]: [{ id: "one", project: UNFILED, title: "Shared", updatedAt: 1 }] };
-  assert.equal(chatRows(second, history)[UNFILED][0].title, "Shared");
+  assert.equal(chatRows(second, history)[0].title, "Shared");
 });

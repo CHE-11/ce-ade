@@ -1,3 +1,4 @@
+import { SettingsSwitch } from "./SettingsSwitch";
 import { ChevronRight, ListTree, Loader2, RefreshCw, Search, Star, X } from "lucide-react";
 import { Fragment, memo, useEffect, useMemo, useState } from "react";
 import type { AiChatModel, AiChatProvider, AiChatSettings as AiChatSettingsData, AiChatStatus } from "../../../../types/git";
@@ -667,14 +668,12 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
                     key={model.id}
                     className={cn("flex items-center gap-2.5 px-3 py-2", isDefault && shown && "bg-sky-500/10", !shown && "opacity-55")}
                   >
-                    <input
+                    <SettingsSwitch
                       id={`${rowId}-show`}
-                      type="checkbox"
                       checked={shown}
                       disabled={busy}
                       aria-label={`Show ${model.name || model.id} in AI Chat`}
                       onChange={(event) => setModelShown(model.id, event.target.checked)}
-                      className="size-4 shrink-0 accent-sky-500"
                     />
                     <button
                       id={`${rowId}-default`}

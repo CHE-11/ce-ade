@@ -30,6 +30,7 @@ export type StashTab = TabBase & { kind: "stash"; repo: string; stashId: string;
 export type SettingsSection =
   | "app"
   | "appearance"
+  | "chat-mode"
   | "editor"
   | "runner"
   | "chat"
@@ -59,6 +60,7 @@ export type TerminalEditorTab = TabBase & {
   exitCode: number | null;
   /** A task or command moved here from the terminal panel. */
   hasCommand: boolean;
+  used?: boolean;
 };
 /** A sidebar tool opened beside the rail. Each open is its own tab; the side panel stays mounted. */
 export type ViewEditorTab = TabBase & { kind: "view"; tool: ToolId; key: string };
@@ -154,7 +156,7 @@ type EditorStore = {
   openTerminal: (cwd: string, options?: OpenOptions & { shell?: string; title?: string; index?: number; shellName?: string } & Partial<Pick<TerminalEditorTab, "exited" | "exitCode" | "hasCommand">>) => string;
   /** Records the shell that started, or that it exited. */
   restartTerminal: (tabId: string) => void;
-  setTerminal: (tabId: string, patch: { shell?: string; exited?: boolean; exitCode?: number | null }) => void;
+  setTerminal: (tabId: string, patch: { shell?: string; exited?: boolean; exitCode?: number | null; used?: boolean }) => void;
   /** Focuses the session's tab, or opens one. A session has at most one tab. */
   openPlan: (agent: string, session: string) => string;
   openAgent: (agent: string, session: string, options?: OpenOptions) => string;
@@ -1109,7 +1111,7 @@ export const useEditor = create<EditorStore>((set, get) => {
       const tab = state.tabs[tabId];
       const group = groupOf(tabId);
       if (tab?.kind !== "terminal" || !group) return;
-      const next = { ...tab, key: newTerminalKey(), shell: "", exited: false, exitCode: null, hasCommand: false };
+      const next = { ...tab, key: newTerminalKey(), shell: "", exited: false, exitCode: null, hasCommand: false, used: false };
       const id = `${tabIdentity(next)}@${group.id}`;
       const tabs = { ...state.tabs, [id]: { ...next, id } };
       delete tabs[tabId];
@@ -1126,8 +1128,9 @@ export const useEditor = create<EditorStore>((set, get) => {
       const shell = patch.shell !== undefined ? patch.shell.replace(/[\u0000-\u001f]/g, "").slice(0, 260) : tab.shell;
       const exited = patch.exited ?? tab.exited;
       const exitCode = exited ? patch.exitCode ?? tab.exitCode : null;
-      if (shell === tab.shell && exited === tab.exited && exitCode === tab.exitCode) return;
-      commit({ tabs: { ...get().tabs, [tabId]: { ...tab, shell, exited, exitCode } } });
+      const used = patch.used ?? tab.used;
+      if (shell === tab.shell && exited === tab.exited && exitCode === tab.exitCode && used === tab.used) return;
+      commit({ tabs: { ...get().tabs, [tabId]: { ...tab, shell, exited, exitCode, used } } });
     },
     retargetAgent: (tabId, agent, session) => {
       const state = get();

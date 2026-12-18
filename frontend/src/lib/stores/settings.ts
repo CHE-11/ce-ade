@@ -28,7 +28,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   wordWrap: true,
   wrapGlobs: "",
   noWrapGlobs: "",
-  completionProjects: [],
+  completionEnabled: true,
   completionAlwaysIgnore: "",
   completionModel: "",
   completionDelay: 350,
@@ -148,6 +148,7 @@ type SettingsStore = {
   agents: AgentSettings;
   keybindings: Record<string, string>;
   singleProjectOpen: boolean;
+  iconOnlyTabs: boolean;
   linkTarget: LinkTarget;
   chat: ChatSettings;
   aiChat: AiChatSettings;
@@ -158,6 +159,7 @@ type SettingsStore = {
   saveAgents: (agents: AgentSettings) => Promise<void>;
   saveKeybindings: (keybindings: Record<string, string>) => Promise<void>;
   saveSingleProjectOpen: (singleProjectOpen: boolean) => Promise<void>;
+  saveIconOnlyTabs: (iconOnlyTabs: boolean) => Promise<void>;
   saveLinkTarget: (linkTarget: LinkTarget) => Promise<void>;
   saveChat: (chat: ChatSettings) => Promise<void>;
   saveAiChat: (aiChat: AiChatSettings) => Promise<void>;
@@ -190,6 +192,7 @@ export const useSettings = create<SettingsStore>((set, get) => ({
   agents: DEFAULT_AGENT_SETTINGS,
   keybindings: {},
   singleProjectOpen: false,
+  iconOnlyTabs: false,
   linkTarget: "internal",
   chat: DEFAULT_CHAT_SETTINGS,
   aiChat: DEFAULT_AI_CHAT_SETTINGS,
@@ -225,6 +228,7 @@ export const useSettings = create<SettingsStore>((set, get) => ({
       },
       keybindings: cleanKeybindings(settings.keybindings),
       singleProjectOpen: settings.singleProjectOpen === true,
+      iconOnlyTabs: settings.iconOnlyTabs === true,
       linkTarget: normalizeLinkTarget(settings.linkTarget),
       chat: {
         ...DEFAULT_CHAT_SETTINGS,
@@ -262,6 +266,18 @@ export const useSettings = create<SettingsStore>((set, get) => ({
     const next = cleanKeybindings(keybindings);
     set({ keybindings: next });
     await patchAppSettings({ keybindings: next });
+    await get().load();
+  },
+  saveIconOnlyTabs: async (iconOnlyTabs) => {
+    const previous = get().iconOnlyTabs;
+    if (previous === iconOnlyTabs) return;
+    set({ iconOnlyTabs });
+    try {
+      await patchAppSettings({ iconOnlyTabs });
+    } catch (error) {
+      if (get().iconOnlyTabs === iconOnlyTabs) set({ iconOnlyTabs: previous });
+      throw error;
+    }
     await get().load();
   },
   saveSingleProjectOpen: async (singleProjectOpen) => {

@@ -17,6 +17,7 @@ type Props = {
 
 export function AiChatHistory({ sid, width, resizable, onCollapse }: Props) {
   const history = useAiChat((state) => state.history);
+  const refresh = useAiChat(state => state.refresh);
   const historyLoading = useAiChat((state) => state.historyLoading);
   const openingId = useAiChat((state) => state.openingId);
   const generatingId = useAiChat((state) => (state.phase !== "idle" ? state.turnConversationId ?? "" : ""));
@@ -46,6 +47,8 @@ export function AiChatHistory({ sid, width, resizable, onCollapse }: Props) {
       )}
     >
       <div id={sid("ai-chat-history-tools")} className="flex items-center gap-1 px-2 py-1.5">
+        <button id={sid("ai-chat-history-refresh")} type="button" disabled={historyLoading} onClick={() => void refresh(true)}
+          title="Check the conversation folder for changes" className="text-xs text-zinc-400 hover:text-white">Refresh</button>
         <label id={sid("ai-chat-history-search-label")} className="flex min-w-0 flex-1 items-center gap-1 rounded border border-zinc-800 bg-zinc-950 px-1.5">
           <Search id={sid("ai-chat-history-search-icon")} size={12} className="text-zinc-500" />
           <input
@@ -116,7 +119,7 @@ export function AiChatHistory({ sid, width, resizable, onCollapse }: Props) {
                   setTitle(item.title);
                 }}
                 className="min-w-0 flex-1 truncate text-left text-[11px] text-zinc-200"
-                title={item.title}
+                title={[item.title, item.sourceDevice, new Date(item.updatedAt).toLocaleString(), item.receivedBy?.length ? "Received by " + item.receivedBy.join(", ") : "Saved to folder"].filter(Boolean).join(" - ")}
               >
                 {item.unread ? <span id={sid(`ai-chat-history-${item.id}-unread`)} className="mr-1 inline-block size-1.5 rounded-full bg-sky-400" /> : null}
                 <span id={sid(`ai-chat-history-${item.id}-title`)} className="truncate">{item.title || "New chat"}</span>

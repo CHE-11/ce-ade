@@ -279,6 +279,7 @@ export function patchAppSettings(patch: {
   lastOpenedRepo?: string;
   keybindings?: Record<string, string>;
   singleProjectOpen?: boolean;
+  iconOnlyTabs?: boolean;
   backupTimeZone?: string;
   linkTarget?: LinkTarget;
   chat?: ChatSettings;
@@ -642,7 +643,11 @@ export function openChange(repo: string, path: string, mode: ChangeOpenMode) {
   return invoke<void>("open_change", { repo, path, mode });
 }
 
-import type { BrowserCapabilities, BrowserClearTarget, BrowserSurfaceLayout } from "../../../types/git";
+import type { BrowserCapabilities, BrowserClearTarget, BrowserReference, BrowserSurfaceLayout } from "../../../types/git";
+
+export function browserReference(label: string, url: string) {
+  return invoke<BrowserReference>("browser_reference", { label, url });
+}
 
 export function browserClearData(label: string, target: BrowserClearTarget, url: string) {
   return invoke<void>("browser_clear_data", { label, target, url });
@@ -666,8 +671,8 @@ export function freeHandSetup(target: FreeHandTarget | null = null, disconnect: 
 }
 
 
-export function agentTranscripts(project: string, exportAgents: string[] = [], record?: string, model?: string, destination?: string) {
-  return invoke<import("../../../types/git").PortableTranscript[]>("agent_transcripts", { project, exportAgents, record, model, destination });
+export function agentTranscripts(project: string, exportAgents: string[] = [], record?: string, model?: string, destination?: string, remove?: string, running?: boolean, parentId?: string) {
+  return invoke<import("../../../types/git").PortableTranscript[]>("agent_transcripts", { project, exportAgents, record, model, destination, remove, running, parentId });
 }
 
 
@@ -675,8 +680,8 @@ export function chatMaintenance(days: number, review?: string, legacy?: string, 
   return invoke<import("../../../types/git").ChatMaintenance>("chat_maintenance", { days, review, legacy, projectId });
 }
 
-export function transcriptSettings(auto?: boolean) {
-  return invoke<import("../../../types/git").TranscriptSettings>("transcript_settings", { auto });
+export function transcriptSettings(auto?: boolean, moveHistory?: boolean, destination?: string) {
+  return invoke<import("../../../types/git").TranscriptSettings>("transcript_settings", { auto, moveHistory, destination });
 }
 
 export function migrationStatus(choice?: string, token?: string) {
@@ -692,7 +697,7 @@ export function chatModeRequest<T extends ModeOp>(folder: string, operation: T) 
     state: import("../../../types/git").ChatModeState | null;
   } : T["kind"] extends "createProject" | "renameProject" ? ModeProjects
     : T["kind"] extends "files" | "pasteFiles" | "searchChats" ? string[]
-    : T["kind"] extends "readFile" | "previewImage" | "importFile" | "fileDirectory" | "projectDirectory" ? string : void>("chat_mode", { folder, operation });
+    : T["kind"] extends "readFile" | "previewImage" | "importFile" | "fileDirectory" | "projectDirectory" | "sharedDirectory" ? string : void>("chat_mode", { folder, operation });
 }
 import type { ComponentSelection, WindowSelection } from "../../../types/git";
 

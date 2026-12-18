@@ -126,3 +126,28 @@ export type Command = CommandOwner & {
 export function commandKey(owner: CommandOwner, turnId: string, id: string) {
   return JSON.stringify([owner.project, owner.agent, owner.session, turnId, id]);
 }
+
+export type CommandSelection = { keys: Set<string>; anchor: string | null };
+
+export function selectCommand(rows: Command[], current: CommandSelection, key: string, range: boolean, additive: boolean) {
+  const start = range ? rows.findIndex(row => row.key === current.anchor) : -1;
+  if (start >= 0) {
+    const end = rows.findIndex(row => row.key === key);
+    const keys = new Set(additive ? current.keys : []);
+    for (const row of rows.slice(Math.min(start, end), Math.max(start, end) + 1)) keys.add(row.key);
+    return { keys, anchor: current.anchor };
+  }
+  const keys = new Set(current.keys);
+  if (!keys.delete(key)) keys.add(key);
+  return { keys, anchor: key };
+}
+
+export function commandClipboard(rows: Command[], withOutput: boolean) {
+  return rows.map(({ tool }) => {
+    const { command, summary } = commandDetails(tool);
+    const text = command ?? summary;
+    if (!withOutput) return text;
+    const { output } = commandResult(tool);
+    return [text, output].filter(Boolean).join("\n");
+  }).join(withOutput ? "\n\n" : "\n");
+}

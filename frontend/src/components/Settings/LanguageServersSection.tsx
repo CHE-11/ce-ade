@@ -1,3 +1,4 @@
+import { SettingsSwitch } from "./SettingsSwitch";
 import { useEffect, useState } from "react";
 import sqlServers from "../../../../types/sql-servers.json";
 import { Plus, RotateCw, Trash2 } from "lucide-react";
@@ -305,13 +306,11 @@ export function LanguageServersSection({ busy, enabled, servers, onEnabledChange
         </div>
         <label id="editor-settings-lsp-enabled-label" htmlFor="editor-settings-lsp-enabled" className={cn("flex shrink-0 cursor-pointer items-center gap-2 text-sm text-zinc-200", useChangedClass("editor-settings-lsp-enabled-label"))}>
           <ChangedMark id="editor-settings-lsp-enabled-label" />
-          <input
+          <SettingsSwitch
             id="editor-settings-lsp-enabled"
-            type="checkbox"
             checked={enabled}
             disabled={busy}
             onChange={(event) => onEnabledChange(event.target.checked)}
-            className="size-4 accent-sky-500"
           />
           On
         </label>
@@ -331,13 +330,11 @@ export function LanguageServersSection({ busy, enabled, servers, onEnabledChange
           return (
             <div id={rowId} key={server.id} className="rounded-md border border-zinc-800 bg-zinc-900/40 px-3 py-2.5">
               <div id={`${rowId}-top`} className="flex items-center gap-2">
-                <input
+                <SettingsSwitch
                   id={`${rowId}-enabled`}
-                  type="checkbox"
                   checked={server.enabled}
                   disabled={busy || !enabled}
                   onChange={(event) => update(index, { enabled: event.target.checked })}
-                  className="size-4 accent-sky-500"
                   aria-label={`Use ${server.label}`}
                 />
                 {builtIn ? (

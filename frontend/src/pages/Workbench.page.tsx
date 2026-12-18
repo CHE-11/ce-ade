@@ -27,6 +27,7 @@ import { TopBar } from "../components/TopBar";
 import { WelcomeView } from "../components/WelcomeView";
 import { WorkbenchStatusBar } from "../components/StatusBar/WorkbenchStatusBar";
 import { AGENT_CONTEXT_EVENT, AGENT_FOCUS_EVENT, type AgentContextRequest } from "../lib/agent-context";
+import { openNewAgentChat } from "../lib/reuse-editor-tab";
 import { startBrowserAgent } from "../lib/browser-agent";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { chooseFile, confirmFileExit, dirtyFile, leaveFile, openFiles, restoreFiles, useFiles } from "../lib/standalone";
@@ -61,6 +62,7 @@ import { useSkills } from "../lib/stores/skills";
 import { CheckoutConflict } from "../components/Dialogs/CheckoutConflict";
 import { useActiveProject, useAllProjectsActive, useProjects } from "../lib/stores/projects";
 import { useSettings } from "../lib/stores/settings";
+import { useTranscriptSync } from "../lib/use-transcript-sync";
 import { toggleTagRename } from "../lib/monaco/tag-pairs";
 import { toggleFileWrap } from "../lib/word-wrap";
 import { dismissToast, showToast } from "../lib/stores/toasts";
@@ -221,6 +223,7 @@ export function WorkbenchPage() {
   const localFileScopeRef = useRef(localFileScope);
   localFileScopeRef.current = localFileScope;
   const settingsFolder = useSettings(state => state.settings?.settingsFolder);
+  useTranscriptSync(active?.localPath && active.path === agentProject ? active.path : null, settingsFolder);
   const [chatStarted, setChatStarted] = useState(chatMode);
   const [gitToken, setGitToken] = useState("0");
   const [quick, setQuick] = useState<QuickOpenState>({ open: false, initial: "", nonce: 0, picker: null });
@@ -610,16 +613,13 @@ export function WorkbenchPage() {
       const detail = (event as CustomEvent<AgentContextRequest>).detail;
       if (!detail?.contexts.length) return;
       const agents = useAgents.getState();
-      const { agent, name } = agents.active;
-      let session = name;
       if (detail.newChatForProject) {
         if (!agents.project || !sameProject(agents.project, detail.newChatForProject)) return;
-        const created = agents.createSession(agent);
-        if (!created) return;
-        session = created;
+        if (!openNewAgentChat(agents.active.agent)) return;
       }
+      const { agent, name: session } = useAgents.getState().active;
       for (const context of detail.contexts) agents.addContext(context, undefined, { agent, session });
-      focusAgent();
+      if (!detail.newChatForProject) focusAgent();
     };
     window.addEventListener(AGENT_CONTEXT_EVENT, onContext);
     return () => window.removeEventListener(AGENT_CONTEXT_EVENT, onContext);
@@ -891,8 +891,7 @@ export function WorkbenchPage() {
     } },
     { id: "agent-add-selection", label: "Add selection to agent", group: "Agent", keybinding: "Mod+L", disabled: !hasTabs, run: () => runEditorAction("ce-ade.addSelectionToAgent") },
     { id: "agent-new-chat", label: "New agent chat", group: "Agent", keybinding: "Mod+N", global: true, disabled: !hasProject || !runtimeReady, run: () => {
-      useAgents.getState().createSession(useAgents.getState().active.agent);
-      focusAgent();
+      openNewAgentChat(useAgents.getState().active.agent);
     } },
     { id: "agent-cancel", label: "Stop the agent", group: "Agent", disabled: !agentCommand.running, run: () => void useAgents.getState().cancel() },
     { id: "agent-clear", label: "Clear agent transcript", group: "Agent", disabled: !agentCommand.hasSession || !agentCommand.hasItems, run: () => useAgents.getState().clearTranscript() },
@@ -1054,7 +1053,7 @@ export function WorkbenchPage() {
         canDeepSearch={projects.some((item) => item.localPath && item.path)}
         onCommands={() => openQuick(">")}
       />
-      {chatStarted && <ChatMode key={settingsFolder} folder={settingsFolder} visible={chatMode}
+      {chatStarted && <ChatMode key={settingsFolder} folder={settingsFolder} visible={chatMode} workspace={workspace}
         localRoot={localRoot} localFileScope={localFileScope} localPath={standalone || undefined}
         showStatusBar={!zen} updates={updates} onOpenEditorSettings={() => {
           modeRef.current = "agent";

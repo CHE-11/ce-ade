@@ -2525,7 +2525,7 @@ pub(crate) fn portable_record(project:&str,agent:&str,name:&str,id:&str)->Result
             append_saved_message(&mut entries,message,project,index);
         }
     }
-    Ok(json!({"entries":entries}))
+    Ok(json!({"entries":entries, "createdAt":record.get("createdAt").or_else(||record.get("created_at"))}))
 }
 
 pub(crate) fn transcript_from_record(value: &Value, project: &str, limit: u32) -> Value {

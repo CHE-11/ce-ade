@@ -105,7 +105,7 @@ export function EditorDropOverlay({ groupId }: { groupId: string }) {
   return <DropOverlay id={`editor-drop-${groupId}`} zone={zone} />;
 }
 
-function TabDragGhost() {
+export function TabDragGhost() {
   const drag = useTabDrag();
   if (!drag) return null;
   return (
@@ -306,6 +306,7 @@ const EditorGroup = memo(function EditorGroup({
               visible={tab?.id === item.id}
               focusNonce={tab?.id === item.id ? 1 : 0}
               clearNonce={0}
+              onFirstInput={() => useEditor.getState().setTerminal(item.id, { used: true })}
               onOpened={(_key, _id, shell) => useEditor.getState().setTerminal(item.id, { shell, exited: false })}
               onExit={(_key, exitCode) => useEditor.getState().setTerminal(item.id, { exited: true, exitCode })}
               onError={(message) => workspace.reportError(message)}

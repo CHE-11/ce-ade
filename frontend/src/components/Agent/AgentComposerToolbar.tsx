@@ -67,7 +67,7 @@ export function AgentComposerToolbar({
     .filter((tab): tab is BrowserEditorTab => tab?.kind === "browser" && !!tab.url) ?? [];
   const setModel = useCallback((next: string) => {
     void useAgents.getState().setModel(next, target);
-    requestAnimationFrame(() => inputRef.current?.focusAtEnd());
+    inputRef.current?.focusAtLastCaret();
   }, [target, inputRef]);
   const agentSettings = useSettings((state) => state.agents);
   const permission = AGENT_PERMISSIONS.find((item) => item.mode === agentSettings.permissionMode) ?? AGENT_PERMISSIONS[1];
@@ -92,22 +92,33 @@ export function AgentComposerToolbar({
   const sentSkills = useSentSkillCount();
   const work = WORK_MODES.find((item) => item.id === workMode) ?? WORK_MODES[1];
 
+  const closeMenu = () => {
+    setMenu(null);
+    inputRef.current?.focusAtLastCaret();
+  };
+  const menuDismiss = {
+    onClose: () => setMenu(null),
+    onEscape: () => {
+      closeMenu();
+      return true;
+    },
+  };
+
   const setPermission = (mode: AgentPermissionMode) => {
     void saveAgentPermission(mode).catch((error) => {
       useAgents.getState().showNotice(`Could not change permissions. ${String(error)}`);
     });
-    setMenu(null);
+    closeMenu();
   };
 
   const setThinking = (level: ThinkingMode | null) => {
     useAgents.getState().setThinking(level, target);
-    setMenu(null);
+    closeMenu();
   };
 
   const chooseList = (kind: "bullet" | "number" | "checklist") => {
     toggleList(kind);
-    setMenu(null);
-    inputRef.current?.focus();
+    closeMenu();
   };
 
   return (
@@ -168,7 +179,10 @@ export function AgentComposerToolbar({
         </button>
         {canFast && !modelUnavailable && (
           <FastToggle id={sid("agent-fast")} active={agentFast(agentSettings, agent, model, session?.fast)}
-            onChange={fast => useAgents.getState().setFast(fast, target)} />
+            onChange={fast => {
+              useAgents.getState().setFast(fast, target);
+              inputRef.current?.focusAtLastCaret();
+            }} />
         )}
         <button
           id={sid("agent-permission")}
@@ -191,7 +205,10 @@ export function AgentComposerToolbar({
           title="Summarize this chat into a new tab"
           aria-label="Summarize this chat into a new tab"
           disabled={!onSummarize}
-          onClick={onSummarize}
+          onClick={() => {
+            inputRef.current?.focusAtLastCaret();
+            onSummarize?.();
+          }}
           className="flex size-6 items-center justify-center rounded text-zinc-400 enabled:hover:bg-zinc-800 enabled:hover:text-zinc-200 disabled:text-zinc-700"
         >
           <FileText id={sid("agent-summarize-icon")} size={13} />
@@ -201,7 +218,10 @@ export function AgentComposerToolbar({
           type="button"
           title={sentSkills > 0 ? `${sentSkills} ${sentSkills === 1 ? "skill is" : "skills are"} sent with each message` : "Skills and information for the agent"}
           aria-label="Skills"
-          onClick={() => useLayout.getState().showTool("skills")}
+          onClick={() => {
+            inputRef.current?.focusAtLastCaret();
+            useLayout.getState().showTool("skills");
+          }}
           className="flex h-6 items-center gap-1 rounded px-1 text-[11px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
         >
           <Library id={sid("agent-skills-icon")} size={13} />
@@ -217,7 +237,10 @@ export function AgentComposerToolbar({
             type="button"
             title="Stop (Esc)"
             aria-label="Stop the agent"
-            onClick={() => void useAgents.getState().cancel(target)}
+            onClick={() => {
+              void useAgents.getState().cancel(target);
+              inputRef.current?.focusAtLastCaret();
+            }}
             className="flex size-7 items-center justify-center rounded-md bg-zinc-700 text-zinc-100 hover:bg-zinc-600"
           >
             <Square id={sid("agent-stop-icon")} size={11} fill="currentColor" />
@@ -250,7 +273,7 @@ export function AgentComposerToolbar({
           </button>
         )}
         {menu?.kind === "pick" && (
-          <ContextMenu id={sid("agent-pick-menu")} label="Select a UI element" x={menu.x} y={menu.y} anchorRight={menu.right} above onClose={() => setMenu(null)}>
+          <ContextMenu id={sid("agent-pick-menu")} label="Select a UI element" x={menu.x} y={menu.y} anchorRight={menu.right} above {...menuDismiss}>
             {dev && <ContextMenuItem id={sid("pick-dev")} label="ce-ade Dev Mode" icon={<MousePointerSquareDashed />} onClick={() => choosePick("dev")} />}
             <ContextMenuItem id={sid("pick-desktop")} label="Windows app or website · Click or drag to crop" icon={<Crop />} onClick={() => choosePick("desktop")} />
             <ContextMenuItem id={sid("pick-window")} label="Windows app or website · Full window" icon={<Monitor />} onClick={() => choosePick("desktop", true)} />
@@ -261,7 +284,10 @@ export function AgentComposerToolbar({
             )))}
           </ContextMenu>
         )}
-        <ToolbarButton id={sid("agent-attach-media")} label="Upload a file, image, or video" onClick={pickMedia}>
+        <ToolbarButton id={sid("agent-attach-media")} label="Upload a file, image, or video" onClick={() => {
+          inputRef.current?.focusAtLastCaret();
+          pickMedia();
+        }}>
           <Paperclip size={13} />
         </ToolbarButton>
         <button
@@ -277,7 +303,7 @@ export function AgentComposerToolbar({
         </button>
       </div>
         {menu?.kind === "permission" ? (
-          <ContextMenu id={sid("agent-permission-menu")} label="Permission mode" x={menu.x} y={menu.y} anchorRight={menu.right} above className="max-w-md" onClose={() => setMenu(null)}>
+          <ContextMenu id={sid("agent-permission-menu")} label="Permission mode" x={menu.x} y={menu.y} anchorRight={menu.right} above className="max-w-md" {...menuDismiss}>
             {AGENT_PERMISSIONS.map((item) => {
               const selected = item.mode === permission.mode;
               const locked = item.mode === "policy" && !agentSettings.policyJson.trim();
@@ -298,7 +324,7 @@ export function AgentComposerToolbar({
           </ContextMenu>
         ) : null}
         {menu?.kind === "thinking" ? (
-          <ContextMenu id={sid("agent-thinking-menu")} label="Thinking" x={menu.x} y={menu.y} anchorRight={menu.right} above onClose={() => setMenu(null)}>
+          <ContextMenu id={sid("agent-thinking-menu")} label="Thinking" x={menu.x} y={menu.y} anchorRight={menu.right} above {...menuDismiss}>
             <ContextMenuItem
               id={sid("agent-thinking-default")}
               icon={<Brain className={thinkingOverride ? undefined : "text-sky-400"} />}
@@ -318,14 +344,14 @@ export function AgentComposerToolbar({
           </ContextMenu>
         ) : null}
         {menu?.kind === "list" ? (
-          <ContextMenu id={sid("agent-list-menu")} label="Lists" x={menu.x} y={menu.y} anchorRight={menu.right} above onClose={() => setMenu(null)}>
+          <ContextMenu id={sid("agent-list-menu")} label="Lists" x={menu.x} y={menu.y} anchorRight={menu.right} above {...menuDismiss}>
             <ContextMenuItem id={sid("agent-list-bullet")} icon={<List size={14} />} label="Bullet list" title="Start or toggle a bullet list (- )" onClick={() => chooseList("bullet")} />
             <ContextMenuItem id={sid("agent-list-number")} icon={<ListOrdered size={14} />} label="Numbered list" title="Start or toggle a numbered list (1. )" onClick={() => chooseList("number")} />
             <ContextMenuItem id={sid("agent-list-checklist")} icon={<CheckSquare size={14} />} label="Checklist" title="Start or toggle a checklist (- [ ] )" onClick={() => chooseList("checklist")} />
           </ContextMenu>
         ) : null}
         {menu?.kind === "work" ? (
-          <ContextMenu id={sid("agent-work-mode-menu")} label="Work mode" x={menu.x} y={menu.y} anchorRight={menu.right} above onClose={() => setMenu(null)}>
+          <ContextMenu id={sid("agent-work-mode-menu")} label="Work mode" x={menu.x} y={menu.y} anchorRight={menu.right} above {...menuDismiss}>
             {WORK_MODES.map((item) => (
               <ContextMenuItem
                 id={sid(`agent-work-mode-${item.id}`)}
@@ -337,7 +363,7 @@ export function AgentComposerToolbar({
                 trailing={item.id === work.id ? <Check id={sid(`agent-work-mode-${item.id}-check`)} className="size-3.5 text-zinc-300" /> : null}
                 onClick={() => {
                   useAgents.getState().setWorkMode(item.id, target);
-                  setMenu(null);
+                  closeMenu();
                 }}
               />
             ))}

@@ -1,3 +1,4 @@
+import { SettingsSwitch } from "./SettingsSwitch";
 import { useState } from "react";
 import type { FreeHandSetup, FreeHandTarget } from "../../../../types/git";
 import { freeHandSetup } from "../../lib/git-client";
@@ -71,7 +72,7 @@ export function FreeHandSettings({ isEnabled, onEnabledChange }: {
         <button id="freehand-refresh" type="button" className="rounded bg-zinc-800 p-2" onClick={() => void refresh(false)}>Refresh distributions</button>
         {configured && (
           <label id="freehand-enabled-label" className="flex items-center gap-2 py-1 sm:col-span-2">
-            <input id="freehand-enabled" type="checkbox" checked={isEnabled(agent)}
+            <SettingsSwitch id="freehand-enabled" checked={isEnabled(agent)}
               onChange={(event) => onEnabledChange(agent, event.target.checked)} />
             Show Microsoft FreeHand ({target.distro}) in the agent selector
           </label>

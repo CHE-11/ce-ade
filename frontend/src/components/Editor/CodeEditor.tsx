@@ -11,7 +11,6 @@ import { fixAllPaths, missingPath, missingSymbol, touchesImport } from "../../li
 import { installEndpointer } from "../../lib/Endpointer";
 import { installMultiTagRename } from "../../lib/monaco/tag-renaming";
 import { watchEditorSize } from "../../lib/monaco/layout";
-import { projectKey } from "../../lib/paths";
 import { attachCompletions } from "../../lib/monaco/inline-completion";
 import { documentModel, loadDocument, saveAllOnBlur } from "../../lib/monaco/documents";
 import { BASE_EDITOR_OPTIONS, editorOptions } from "../../lib/monaco/options";
@@ -407,7 +406,7 @@ export function CodeEditor({ project, groupId, tab, ready, focused, visible, rep
     return attachCompletions(instance, project, settings);
   }, [groupId, project, tab?.id, tab?.path, modelPath, visible, focused, ready,
     settings.completionModel, settings.completionDelay, settings.completionTokens, settings.completionMultiline,
-    settings.completionAlwaysIgnore, settings.completionProjects.includes(projectKey(project))]);
+    settings.completionAlwaysIgnore, settings.completionEnabled]);
 
   useEffect(() => {
     if (focused && visible && modelPath && !document.activeElement?.matches("[data-explorer-tree]")) editorRef.current?.focus();

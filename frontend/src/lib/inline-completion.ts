@@ -1,6 +1,6 @@
-export function completionSkipReason(root: string, file: string, projects: string[]) {
+export function completionSkipReason(root: string, file: string, enabled: boolean) {
   if (!root || !file.startsWith(root + "/")) return "Skipped file outside the active project";
-  if (!projects.includes(root)) return "Skipped because inline completion is disabled for this project";
+  if (!enabled) return "Skipped because inline completion is disabled in Settings";
   const relative = file.slice(root.length + 1);
   if (/(^|\/)\.\.(\/|$)/.test(relative)) return "Skipped file outside the active project";
   return undefined;

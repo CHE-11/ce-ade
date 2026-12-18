@@ -6,7 +6,7 @@ import { TerminalShellControl } from "../BottomPanel/Terminal/TerminalShellContr
 export type TabStripActionsProps = {
   canRun: boolean;
   canOpenTerminal: boolean;
-  run: () => void;
+  run?: () => void;
   openBrowser: () => void;
   openTerminal: (shell?: ShellOption) => void;
 };
@@ -17,11 +17,11 @@ export function TabStripActions({ prefix, suffix = "", canRun, canOpenTerminal, 
   TabStripActionsProps & { prefix: string; suffix?: string }) {
   const id = (action: string) => `${prefix}-${action}${suffix}`;
   return <>
-    <button id={id("run")} type="button" title={canRun ? "Run file" : "Open a file to run it"}
+    {run && <button id={id("run")} type="button" title={canRun ? "Run file" : "Open a file to run it"}
       aria-label="Run file" disabled={!canRun} onClick={run}
       className={cn(tool, canRun && "text-emerald-400 hover:text-emerald-300")}>
       <Play id={id("run-icon")} size={14} strokeWidth={1.75} />
-    </button>
+    </button>}
     <button id={id("browser")} type="button" title="Open browser" aria-label="Open browser"
       onClick={openBrowser} className={tool}>
       <Globe id={id("browser-icon")} size={14} strokeWidth={1.75} />

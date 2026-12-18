@@ -594,7 +594,8 @@ export type EditorAutoSave = "off" | "afterDelay" | "onFocusChange";
 
 export interface SuggestionIgnoreRequest {
   project: string;
-  relativePath: string;
+  /** Omit to check only the project-wide wildcard. */
+  relativePath?: string;
   alwaysIgnore?: string;
 }
 
@@ -610,7 +611,7 @@ export interface EditorSettings {
   wordWrap: boolean;
   wrapGlobs: string;
   noWrapGlobs: string;
-  completionProjects: string[];
+  completionEnabled: boolean;
   completionAlwaysIgnore: string;
   completionModel: string;
   completionDelay: number;
@@ -1052,6 +1053,9 @@ export interface AiChatMessage {
 }
 
 export interface AiChatSummary {
+  revision?: string | null;
+  sourceDevice?: string | null;
+  receivedBy?: string[];
   id: string;
   title: string;
   project: string;
@@ -1062,6 +1066,9 @@ export interface AiChatSummary {
 }
 
 export interface AiChatConversation {
+  revision?: string | null;
+  sourceDevice?: string | null;
+  receivedBy?: string[];
   id: string;
   title: string;
   project: string;
@@ -1098,6 +1105,7 @@ export interface ChatModeState {
   collapsedGroups?: Record<string, ChatModeGroup[]>;
 }
 export type ChatModeOperation =
+  | { kind: "sharedDirectory" }
   | { kind: "fileDirectory"; project: string; name: string }
   | { kind: "projectDirectory"; project: string }
   | { kind: "open" }
@@ -1109,6 +1117,7 @@ export type ChatModeOperation =
   | { kind: "importFile"; project: string; name: string; data: string }
   | { kind: "previewImage"; project: string; name: string }
   | { kind: "createFile" | "readFile"; project: string; name: string }
+  | { kind: "applyEdit"; project: string; conversation: string; grant: string; name: string; original: string; text: string; saved?: string }
   | { kind: "saveFile"; project: string; name: string; original: string; text: string };
 
 export interface AiChatSend {
@@ -1151,6 +1160,7 @@ export interface AiChatPrepared {
 }
 
 export interface EditableChatFile {
+  grant: string;
   path: string;
   original: string;
 }
@@ -1263,6 +1273,7 @@ export interface AppSettings {
   folderIndicator: boolean;
   /** Expanding a project in the Projects tree collapses every other project. */
   singleProjectOpen: boolean;
+  iconOnlyTabs: boolean;
   backupTimeZone: string;
   /** Height of a row in the projects tree and the file explorer, in pixels. */
   projectsRowHeight: number;
@@ -1348,6 +1359,7 @@ export interface CommitDiff {
   truncated: boolean;
 }
 
+export type BrowserReference = { url: string; text: string };
 export type BrowserCapabilities = { supported: boolean; enabled: boolean; reopen: boolean };
 export type BrowserDownload = {
   label: string;
@@ -1385,6 +1397,10 @@ export type BrowserSurfaceLayout = {
 
 
 export interface PortableTranscript {
+  runningOn?: string[];
+  parentId?: string;
+  sourceDevice?: string | null;
+  receivedBy?: string[];
   id: string;
   title: string;
   projectId: string;

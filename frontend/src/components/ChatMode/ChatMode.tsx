@@ -1,30 +1,37 @@
 import { startupState } from "@/lib/window-state";
 import { secondaryWindow } from "@/lib/workspace-state";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { confirm } from "@tauri-apps/plugin-dialog";
-import { PanelLeft, X } from "lucide-react";
+import { Files, MessagesSquare, X } from "lucide-react";
+import { cn } from "@/lib/cn";
 import type { AiChatSummary, ChatFileEdit, ChatModeState, ChatModeTab, ChatProject } from "../../../../types/git";
 import type { ShellOption } from "../../../../types/workbench";
 import { chatModeRequest } from "@/lib/git-client";
-import { aiChatDelete, aiChatList, aiChatRename, listenChatModeChanged } from "@/lib/chat-client";
+import { aiChatDelete, aiChatList, aiChatLoad, aiChatRename, listenChatModeChanged } from "@/lib/chat-client";
+import { chatAttachment } from "@/lib/stores/chat-mode";
 import { createChatSession } from "@/lib/stores/ai-chat";
-import { CHAT_TOOLS_WIDTH, UNFILED, chatRows, closeChat, restoreTabs, selectChat, toggleChatGroup } from "@/lib/stores/chat-mode";
+import { CHAT_TOOLS_WIDTH, UNFILED, chatRows, closeChat, openBlankChat, reorderChatTabs, restoreTabs, selectChat } from "@/lib/stores/chat-mode";
 import { chatLibrary, type Skill } from "@/lib/stores/skills";
-import type { AppUpdates } from "@/lib/use-git-ui";
+import type { AppUpdates, Workspace } from "@/lib/use-git-ui";
+import { ChatModeFiles, useChatFiles } from "./ChatModeFiles";
+import { ChatModeEditor, ChatRunner } from "./ChatModeEditor";
 import { ChatModeStatusBar } from "../StatusBar/WorkbenchStatusBar";
 import { ChatModeRail, type ChatTool } from "./ChatModeRail";
 import { AiChatPanel } from "../SidePanels/AiChat/AiChatPanel";
 import { ChatResources, ChatSession } from "../SidePanels/AiChat/ChatSession";
 import { Splitter } from "../Splitter";
-import { ChatModeTabs } from "./ChatModeTabs";
+import { ChatPanes } from "./ChatPanes";
+import { browserLabel } from "@/lib/browser-address";
+import { browserReference } from "@/lib/git-client";
+import { blankTab, tabReference } from "@/lib/stores/chat-mode";
+import { useNewChat } from "./useNewChat";
 import { ChatModeSidebar, type Action } from "./ChatModeSidebar";
-import { ChatModeEditor, type ChatDocument, type ChatModeEditorHandle } from "./ChatModeEditor";
 import { ChatToolTabs, useChatToolTabs } from "./ChatToolTabs";
 import { LocalChatWorkspace } from "./LocalChatWorkspace";
 import { ChatEditReview } from "./ChatEditReview";
 
 type Props = { folder: string; visible: boolean };
 type LayoutProps = {
+  workspace: Workspace;
   visible: boolean;
   folder?: string;
   localRoot?: string;
@@ -35,9 +42,10 @@ type LayoutProps = {
   onOpenEditorSettings: () => void;
 };
 type Session = ReturnType<typeof createChatSession>;
-const labels = { createProject: "New project", createFile: "New file", renameProject: "Rename project", rename: "Rename chat", delete: "Delete chat" };
+const labels = { rename: "Rename chat", delete: "Delete chat" };
 
-function Conversation({ folder, tab, session, visible, settings, apply, error }: Props & {
+function Conversation({ folder, tab, session, visible, settings, apply, error, focusOnReady }: Props & {
+  focusOnReady?: () => void;
   tab: ChatModeTab; session: Session; settings: () => void; apply: (edit: ChatFileEdit) => Promise<void>; error: (message: string) => void;
 }) {
   const { useAiChat } = session;
@@ -46,30 +54,29 @@ function Conversation({ folder, tab, session, visible, settings, apply, error }:
     if (tab.id && !chat.conversation && !chat.openingId) void chat.openConversation(tab.id);
   }, [tab.id, useAiChat]);
   return <ChatSession.Provider value={session}>
-    <AiChatPanel project={tab.project} instance={`mode-${tab.key}`} visible={visible && folder === session.chatFolder} onOpenSettings={settings} />
+    <AiChatPanel project={tab.project} instance={`mode-${tab.key}`} visible={visible && folder === session.chatFolder} onOpenSettings={settings} focusOnReady={focusOnReady} />
     <ChatEditReview apply={apply} error={error} />
   </ChatSession.Provider>;
 }
 
-export function ChatMode({ visible, folder, localRoot, localFileScope, localPath, showStatusBar, updates, onOpenEditorSettings }: LayoutProps) {
+export function ChatMode({ visible, folder, workspace, localRoot, localFileScope, localPath, showStatusBar, updates, onOpenEditorSettings }: LayoutProps) {
   const local = localRoot ?? localFileScope;
   const [managedStarted, setManagedStarted] = useState(!local);
   useEffect(() => {
     if (visible && !local) setManagedStarted(true);
   }, [visible, local]);
   return <div id="chat-mode" className={visible ? "flex min-h-0 flex-1 flex-col" : "hidden"} inert={!visible}>
-    {managedStarted && folder && <ManagedChatWorkspace visible={visible && !local} folder={folder} />}
+    {managedStarted && folder && <ManagedChatWorkspace visible={visible && !local} folder={folder} workspace={workspace} />}
     {local && <LocalChatWorkspace key={local} visible={visible} root={localRoot} fileScope={localFileScope} path={localPath} />}
     {!folder && !local && <p id="chat-folder-error" role="alert" className="flex-1">Settings folder unavailable.</p>}
     {visible && showStatusBar && <ChatModeStatusBar updates={updates} onOpenEditorSettings={onOpenEditorSettings} />}
   </div>;
 }
 
-function ManagedChatWorkspace({ visible, folder }: Props) {
+function ManagedChatWorkspace({ visible, folder, workspace }: Props & { workspace: Workspace }) {
   const [projects, setProjects] = useState<ChatProject[]>([]);
   const [state, set] = useState<ChatModeState>(() => restoreTabs([]));
   const tools = useChatToolTabs();
-  const fileEditor = useRef<ChatModeEditorHandle>(null);
   const [loaded, setLoaded] = useState(false);
   const [retry, setRetry] = useState(0);
   const [error, setError] = useState("");
@@ -79,8 +86,8 @@ function ManagedChatWorkspace({ visible, folder }: Props) {
   const [tool, showTool] = useState<ChatTool | null>(null);
   const [skills, setSkills] = useState<Skill[]>([]);
   const [catalogVersion, reloadSkills] = useState(0);
-  const [pendingAttachment, queueAttachment] = useState<{ project: string; path: string }>();
-  const [sidebar, showSidebar] = useState(true);
+  const [sidebar, showSidebar] = useState<"chats" | "files" | null>("chats");
+  const documents = useChatFiles(folder, visible && sidebar === "files", tools, setError);
   const [history, setHistory] = useState<Record<string, AiChatSummary[]>>({});
   const [query, setQuery] = useState("");
   const [matches, setMatches] = useState<string[]>();
@@ -88,27 +95,24 @@ function ManagedChatWorkspace({ visible, folder }: Props) {
   const [files, setFiles] = useState<Record<string, string[]>>({});
   const [revision, refresh] = useState(0);
   const [busy, setBusy] = useState(new Set<string>());
-  const [documents, setDocuments] = useState<Record<string, ChatDocument>>({});
-  const documentsRef = useRef(documents);
-  documentsRef.current = documents;
   useEffect(() => {
     const check = (event: Event) => {
       if (busy.size) event.preventDefault();
-      if (Object.values(documents).some(doc => doc.text !== doc.original) ||
-          (secondaryWindow() && state.tabs.some(tab => tab.draft || tab.attachments.length))) {
+      if (secondaryWindow() && state.tabs.some(tab => tab.draft || tab.attachments.length)) {
         (event as CustomEvent<{ dirty: boolean }>).detail.dirty = true;
       }
     };
     window.addEventListener("check-window-close", check);
     return () => window.removeEventListener("check-window-close", check);
-  }, [busy, documents, state.tabs]);
+  }, [busy, state.tabs]);
   const sessions = useRef(new Map<string, Session>());
-  const readSequence = useRef(0);
   const writes = useRef(Promise.resolve());
   const active = state.tabs.find(t => t.key === state.active);
   const project = active?.project;
-  const doc = project ? documents[project] : undefined;
-  const [current, setCurrent] = useState<Session>();
+  const [shown, setShown] = useState<string[]>([]);
+  const outputReaders = useRef(new Map<string, () => string>());
+  const current = sessions.current.get(state.active);
+  const visibleProjects = JSON.stringify([...new Set(state.tabs.filter(t => shown.includes(t.key)).map(t => t.project))]);
   const fail = (e: unknown) => setError(String(e));
 
   useEffect(() => {
@@ -170,11 +174,14 @@ function ManagedChatWorkspace({ visible, folder }: Props) {
   useEffect(() => {
     if (!visible) return;
     let stale = false;
-    void Promise.all([UNFILED, ...projects.map(p => p.id)].map(async id => [id, await chatModeRequest(folder, { kind: "files", project: id })] as const))
-      .then(rows => { if (!stale) setFiles(Object.fromEntries(rows)); })
-      .catch(e => { if (!stale) fail(e); });
+    if (!loaded) return;
+    for (const project of JSON.parse(visibleProjects) as string[]) {
+      void chatModeRequest(folder, { kind: "files", project })
+        .then(names => { if (!stale) setFiles(old => ({ ...old, [project]: names })); })
+        .catch(e => { if (!stale) fail(e); });
+    }
     return () => { stale = true; };
-  }, [folder, projects, revision, visible]);
+  }, [folder, visibleProjects, loaded, revision, visible]);
 
   useEffect(() => {
     if (!visible) return;
@@ -185,19 +192,17 @@ function ManagedChatWorkspace({ visible, folder }: Props) {
   }, [visible, catalogVersion]);
 
   // Only visited tabs need a store. A single native pump routes completions by turn ID.
-  useLayoutEffect(() => {
-    if (!active) { setCurrent(undefined); return; }
-    let session = sessions.current.get(active.key);
-    if (!session) {
-      session = createChatSession(folder);
-      session.useAiChat.setState({ project: active.project, draft: active.draft, attachments: active.attachments });
-      sessions.current.set(active.key, session);
-    }
-    setCurrent(session);
-  }, [folder, state.active, active?.project]);
-
   const tabKeys = state.tabs.map(t => t.key).join(",");
   useLayoutEffect(() => {
+    let created = false;
+    for (const tab of state.tabs) {
+      if (sessions.current.has(tab.key) || (tab.key !== state.active && !shown.includes(tab.key))) continue;
+      const session = createChatSession(folder, false, documents.openDraft);
+      session.useAiChat.setState({ project: tab.project, draft: tab.draft, attachments: tab.attachments });
+      sessions.current.set(tab.key, session);
+      created = true;
+    }
+    if (created) set(old => ({ ...old }));
     const stops: (() => void)[] = [];
     for (const [key, session] of sessions.current) {
       if (!state.tabs.some(t => t.key === key)) { sessions.current.delete(key); continue; }
@@ -210,26 +215,26 @@ function ManagedChatWorkspace({ visible, folder }: Props) {
             return keys;
           });
         }
-        if (next.draft !== prev.draft || next.attachments !== prev.attachments || next.conversation?.id !== prev.conversation?.id) {
-          set(old => ({ ...old, tabs: old.tabs.map(t => t.key !== key ? t : {
-            ...t, id: next.conversation?.id ?? t.id, draft: next.draft, attachments: next.attachments, editedAt: Date.now(),
-          }) }));
+        const draftChanged = next.draft !== prev.draft || next.attachments !== prev.attachments;
+        const id = next.conversation?.id;
+        if (draftChanged || (id && id !== prev.conversation?.id)) {
+          const editedAt = draftChanged ? Date.now() : undefined;
+          set(old => {
+            const tab = old.tabs.find(t => t.key === key);
+            if (!tab || (!draftChanged && id === tab.id)) return old;
+            const updated = { ...tab, id: id ?? tab.id, draft: next.draft, attachments: next.attachments,
+              editedAt: editedAt ?? tab.editedAt };
+            return { ...old, tabs: old.tabs.map(t => t === tab ? updated : t) };
+          });
         }
       }));
     }
     return () => stops.forEach(stop => stop());
-  }, [tabKeys, state.active]);
-
-  useEffect(() => {
-    const id = active?.id ?? (active && "draft-" + active.key);
-    if (!id || !loaded || project !== UNFILED) return;
-    const timestamp = Date.now();
-    set(s => ({ ...s, lastUsed: { ...s.lastUsed, [id]: timestamp } }));
-  }, [active?.id, active?.key, loaded, project]);
+  }, [folder, tabKeys, state.active, shown]);
 
   useEffect(() => {
     setMatches(undefined);
-    if (!visible || !sidebar || !search) return;
+    if (!visible || sidebar !== "chats" || !search) return;
     let stale = false;
     const timer = setTimeout(() => {
       void chatModeRequest(folder, { kind: "searchChats", query: search }).then(ids => {
@@ -241,16 +246,18 @@ function ManagedChatWorkspace({ visible, folder }: Props) {
 
   const rows = chatRows(state, history);
   const titles: Record<string, string> = {};
-  for (const chat of Object.values(rows).flat()) titles[chat.id] = chat.title;
+  for (const chat of rows) titles[chat.id] = chat.title;
 
-  function newChat(projectId = UNFILED) {
-    tools.select(null);
+  const { newChat, focusOnReady } = useNewChat(visible && loaded && !action, state.active, () => {
     setQuery("");
-    set(s => selectChat(s, projectId, undefined, true));
-  }
+    const next = openBlankChat(state, UNFILED, sessions.current);
+    tools.showNewChat(next);
+    set(next);
+    return next.active;
+  });
 
   function begin(next: Action) {
-    setName("name" in next ? next.name : "");
+    setName(next.name);
     act(next);
   }
 
@@ -258,11 +265,6 @@ function ManagedChatWorkspace({ visible, folder }: Props) {
     if (sessions.current.get(key)?.useAiChat.getState().importing) return setError("Wait for the files to finish importing.");
     if (busy.has(key)) return setError("Stop the reply before closing this tab.");
     set(s => closeChat(s, key));
-  }
-
-  function activateProject(id: string) {
-    tools.select(null);
-    if (project !== id) set(s => selectChat(s, id));
   }
 
   const terminalProject = useRef<string | null>(null);
@@ -278,41 +280,46 @@ function ManagedChatWorkspace({ visible, folder }: Props) {
     }
   }
 
-  async function openFile(name?: string, target = project) {
-    if (!target) return;
-    activateProject(target);
-    const project = target;
-    const doc = documentsRef.current[project];
-    if (name && doc?.name === name) return;
-    const sequence = ++readSequence.current;
-    const image = name && /\.(png|jpe?g|gif|webp|bmp|avif|ico|heic|heif)$/i.test(name)
-      ? await chatModeRequest(folder, { kind: "previewImage", project, name }) : undefined;
-    const [text, directory] = name && !image ? await Promise.all([
-      chatModeRequest(folder, { kind: "readFile", project, name }),
-      chatModeRequest(folder, { kind: "fileDirectory", project, name }),
-    ]) : ["", undefined];
-    if (sequence !== readSequence.current) return;
-    if (doc && doc.text !== doc.original && !await confirm(`Discard unsaved changes to ${doc.name}?`)) return;
-    if (sequence !== readSequence.current) return;
-    setDocuments(old => {
-      const next = { ...old };
-      if (name) next[project] = { name, project, text, original: text, image, directory };
-      else delete next[project];
-      return next;
-    });
-  }
-
-  async function applyFileEdit(project: string, edit: ChatFileEdit) {
-    const open = documentsRef.current[project];
-    if (open?.name === edit.path && open.text !== open.original) {
-      throw new Error("Save or discard your editor changes before applying the proposal.");
+  async function applyFileEdit(tab: ChatModeTab, edit: ChatFileEdit) {
+    const chat = sessions.current.get(tab.key)?.useAiChat.getState();
+    const conversation = chat?.conversation?.id;
+    if (!conversation || !chat.editFiles || chat.phase !== "idle" || !chat.fileEdits.includes(edit) ||
+        chat.project !== tab.project || conversation !== tab.id) {
+      throw new Error("This proposal is no longer active.");
     }
-    await chatModeRequest(folder, { kind: "saveFile", project, name: edit.path, original: edit.original, text: edit.text });
-    setDocuments(current => {
-      const doc = current[project];
-      if (doc?.name !== edit.path || doc.text !== doc.original || doc.original !== edit.original) return current;
-      return { ...current, [project]: { ...doc, original: edit.text, text: edit.text } };
-    });
+    const doc = documents.docs.find(d => "files/" + d.name === edit.path);
+    if (doc && (doc.saving || doc.confirmingClose || doc.text !== edit.original)) {
+      throw new Error("The open file changed. Reattach it and request a fresh edit.");
+    }
+    if (doc) {
+      doc.cancelAutoSave?.();
+      doc.saving = true;
+      documents.changed();
+    }
+    try {
+      await chatModeRequest(folder, { kind: "applyEdit", project: tab.project, conversation,
+        grant: edit.grant, name: edit.path, original: edit.original, saved: doc?.original, text: edit.text });
+      if (!doc) return;
+      doc.original = edit.text;
+      // Preserve any typing that arrived while the native save was in flight.
+      if (doc.text === edit.original) {
+        const editor = doc.instance;
+        const model = editor?.getModel();
+        if (editor && model) {
+          editor.pushUndoStop();
+          editor.executeEdits("chat.apply", [{ range: model.getFullModelRange(), text: edit.text }]);
+          editor.pushUndoStop();
+        } else doc.text = edit.text;
+      }
+    } finally {
+      if (doc) {
+        doc.saving = false;
+        const queued = doc.queuedSave;
+        doc.queuedSave = undefined;
+        documents.changed();
+        queued?.();
+      }
+    }
   }
 
   async function submit() {
@@ -320,34 +327,47 @@ function ManagedChatWorkspace({ visible, folder }: Props) {
     setWorking(true);
     setError("");
     const title = name.trim();
+    if (action.kind === "rename" && title === action.name) {
+      act(undefined);
+      setWorking(false);
+      return;
+    }
     try {
-      if (action.kind === "createProject" || action.kind === "renameProject") {
-        const list = await chatModeRequest(folder, action.kind === "createProject"
-          ? { kind: "createProject", name: title } : { ...action, name: title });
-        setProjects(list);
-        if (action.kind === "createProject") set(s => selectChat(s, list[list.length - 1].id));
-      } else if (action.kind === "createFile") {
-        await chatModeRequest(folder, { kind: "createFile", project: action.project, name: title });
-        await openFile(title, action.project);
-      } else if ("id" in action) {
-        const matchesId = (t: ChatModeTab) => (t.id ?? "draft-" + t.key) === action.id;
-        const tab = state.tabs.find(matchesId);
-        const local = action.id.startsWith("draft-");
-        if (action.kind === "delete") {
-          if (tab && busy.has(tab.key)) throw new Error("Stop the reply before deleting this conversation.");
-          if (!local) await aiChatDelete(action.id, folder);
-          set(s => {
-            const open = s.tabs.find(matchesId);
-            const next = open ? closeChat(s, open.key, false) : s;
-            return { ...next, closedDrafts: next.closedDrafts?.filter(t => !matchesId(t)) };
-          });
-        } else if (local) {
-          const rename = (t: ChatModeTab) => matchesId(t) ? { ...t, draftTitle: title } : t;
-          set(s => ({ ...s, tabs: s.tabs.map(rename), closedDrafts: s.closedDrafts?.map(rename) }));
-        } else {
-          const conversation = await aiChatRename(action.id, title, folder);
-          if (tab) sessions.current.get(tab.key)?.useAiChat.setState({ conversation });
+      const matchesId = (t: ChatModeTab) => (t.id ?? "draft-" + t.key) === action.id;
+      const tab = state.tabs.find(matchesId);
+      const local = action.id.startsWith("draft-");
+      if (action.kind === "delete") {
+        const ids = action.ids ?? [action.id];
+        for (const t of state.tabs) {
+          if (!ids.includes(t.id ?? "draft-" + t.key)) continue;
+          if (busy.has(t.key) || sessions.current.get(t.key)?.useAiChat.getState().importing)
+            throw new Error("Stop replies and finish imports before deleting chats.");
         }
+        const deleted = new Set<string>();
+        try {
+          for (const id of ids) {
+            if (!id.startsWith("draft-")) await aiChatDelete(id, folder);
+            deleted.add(id);
+          }
+        } finally {
+          if (deleted.size) {
+            const removed = (t: ChatModeTab) => deleted.has(t.id ?? "draft-" + t.key);
+            set(s => {
+              const next = s.tabs.filter(removed).reduce((current, t) => closeChat(current, t.key, false), s);
+              return { ...next, closedDrafts: next.closedDrafts?.filter(t => !removed(t)) };
+            });
+            if (deleted.size < ids.length) {
+              act(undefined);
+              refresh(n => n + 1);
+            }
+          }
+        }
+      } else if (local) {
+        const rename = (t: ChatModeTab) => matchesId(t) ? { ...t, draftTitle: title, editedAt: Date.now() } : t;
+        set(s => ({ ...s, tabs: s.tabs.map(rename), closedDrafts: s.closedDrafts?.map(rename) }));
+      } else {
+        const conversation = await aiChatRename(action.id, title, folder);
+        if (tab) sessions.current.get(tab.key)?.useAiChat.setState({ conversation });
       }
       act(undefined);
       refresh(n => n + 1);
@@ -356,14 +376,65 @@ function ManagedChatWorkspace({ visible, folder }: Props) {
   }
 
   const ready = active && current && current === sessions.current.get(active.key);
-  useLayoutEffect(() => {
-    if (!pendingAttachment || !ready || project !== pendingAttachment.project) return;
-    current.useAiChat.getState().addAttachment({ path: pendingAttachment.path, folder: false, selection: null });
-    queueAttachment(undefined);
-  }, [pendingAttachment, ready, project, current]);
+
+  async function attachChat(id: string) {
+    if (!ready || !active || id === active.id || id.startsWith("draft-")) return;
+    const store = current.useAiChat;
+    store.setState(s => ({ importing: s.importing + 1 }));
+    try {
+      const item = chatAttachment(await aiChatLoad(id, folder));
+      if (sessions.current.get(active.key) !== current) return;
+      const chat = store.getState();
+      if (!chat.attachments.some(a => a.path.startsWith(`chat:${id}/`))) chat.addAttachment(item);
+      document.getElementById(`mode-${active.key}-ai-chat-input`)?.focus();
+    } catch (error) {
+      store.setState({ error: error instanceof Error ? error.message : String(error) });
+    } finally {
+      store.setState(s => ({ importing: s.importing - 1 }));
+    }
+  }
+
+  async function attachTabs(keys: string[], target: string) {
+    const session = sessions.current.get(target);
+    if (!session) return;
+    const store = session.useAiChat;
+    store.setState(s => ({ importing: s.importing + 1 }));
+    try {
+      for (const key of keys) {
+        if (key === target) continue;
+        const tab = state.tabs.find(t => t.key === key);
+        const tool = tools.tabs.find(t => t.id === key);
+        const doc = documents.docs.find(d => "file-" + encodeURIComponent(d.name) === key);
+        try {
+          let item;
+          if (doc) {
+            item = { path: "files/" + doc.name, folder: false, selection: null };
+          } else if (tab?.id) {
+            item = chatAttachment(await aiChatLoad(tab.id, folder));
+          } else if (tab) {
+            item = tabReference(key, "Draft · " + (titles["draft-" + key] || "New chat"),
+              sessions.current.get(key)?.useAiChat.getState().draft ?? tab.draft);
+          } else if (tool?.kind === "terminal") {
+            item = tabReference(key, "Terminal · " + tool.title, outputReaders.current.get(key)?.() ?? "");
+          } else if (tool?.kind === "browser") {
+            if (!tool.url) throw new Error("Open a page before attaching this browser tab.");
+            const page = await browserReference(browserLabel(tool.key), tool.url);
+            item = tabReference(key, "Page · " + (tool.title || tool.url), page.url + "\n\n" + page.text);
+          } else continue;
+          if (sessions.current.get(target) !== session) return;
+          store.getState().addAttachment(item);
+        } catch (error) {
+          store.setState({ error: error instanceof Error ? error.message : String(error) });
+        }
+      }
+    } finally {
+      store.setState(s => ({ importing: s.importing - 1 }));
+    }
+  }
 
   function insertSkill(command: string) {
     if (!current || !active) return;
+    tools.select(null);
     current.useAiChat.setState(s => ({
       draft: s.draft + (s.draft && !/\s$/.test(s.draft) ? " " : "") + "/" + command + " ",
       draftNonce: s.draftNonce + 1,
@@ -373,53 +444,75 @@ function ManagedChatWorkspace({ visible, folder }: Props) {
   }
 
   return <main id="chat-managed-workspace" className={visible ? "relative flex min-h-0 flex-1" : "hidden"} inert={!visible}>
+    <nav id="chat-left-rail" aria-label="Chat navigation" className="flex w-11 shrink-0 flex-col items-center gap-1 border-r border-zinc-800 bg-chrome py-1">
+      {([
+        ["chats", "Chats", MessagesSquare, "chat-toggle-sidebar", "chat-sidebar"],
+        ["files", "Files", Files, "chat-toggle-files", "chat-mode-files"],
+      ] as const).map(([panel, title, Icon, id, controls]) =>
+        <button id={id} key={panel} title={title} aria-label={title} aria-expanded={sidebar === panel}
+          aria-controls={sidebar === panel ? controls : undefined} onClick={() => showSidebar(sidebar === panel ? null : panel)}
+          className={cn("rounded-md p-2 text-zinc-400 hover:bg-zinc-800 hover:text-white", sidebar === panel && "bg-zinc-800 text-sky-300")}>
+          <Icon id={panel === "chats" ? "chat-toggle-icon" : "chat-files-icon"} size={18} />
+        </button>)}
+    </nav>
     {sidebar && <>
-      <ChatModeSidebar visible={visible} projects={projects} history={rows} active={active} state={state}
+      {sidebar === "files" ? <ChatModeFiles files={documents} workspace={workspace} width={state.sidebar} visible={visible}
+        error={setError} terminal={cwd => tools.openTerminal({ cwd, title: "Terminal" })}
+        attach={(path, folder) => {
+          if (folder) return setError("Attach individual files. Folders are not shared with chat.");
+          if (!ready) return setError("Open a chat before attaching files.");
+          current.useAiChat.getState().addAttachment({ path: "files/" + path, folder, selection: null });
+          tools.select(null);
+        }} /> : <ChatModeSidebar key={folder} visible={visible} history={rows} active={tools.active ? undefined : active} state={state}
         query={query} search={setQuery} matches={matches}
-        files={files} file={doc?.name}
-        act={begin} newChat={newChat}
-        select={(id, chat) => { tools.select(null); setQuery(""); set(s => selectChat(s, id, chat)); }}
-        toggle={id => set(s => ({ ...s, collapsed: s.collapsed.includes(id) ? s.collapsed.filter(p => p !== id) : [...s.collapsed, id] }))}
-        toggleGroup={(id, group) => set(s => toggleChatGroup(s, id, group))}
-        open={(id, name) => void openFile(name, id).catch(fail)}
-        attach={(id, path) => { activateProject(id); queueAttachment({ project: id, path }); }} />
+        files={documents.tabs} tools={{ ...tools, close: documents.close }}
+        act={begin} newChat={newChat} close={close} attach={ready && !tools.active ? attachChat : undefined}
+        openMany={chats => {
+          tools.select(null);
+          setQuery("");
+          set(s => chats.reduce((next, chat) => selectChat(next, chat.project, chat.id), s));
+        }}
+        select={chat => { tools.select(null); setQuery(""); set(s => selectChat(s, chat.project, chat.id)); }} />}
       <Splitter id="chat-sidebar-resize" orientation="vertical" size={state.sidebar} min={164} max={420}
         label="Resize chat sidebar" onResize={sidebar => set(s => ({ ...s, sidebar }))} />
     </>}
-    <div id="chat-content" className="flex min-w-0 flex-1 flex-col">
-      <div id="chat-navigation" className="flex shrink-0 bg-chrome">
-        <button id="chat-toggle-sidebar" aria-label="Toggle sidebar" aria-expanded={sidebar} className="border-b border-zinc-800 px-3 text-zinc-400 hover:text-white" onClick={() => showSidebar(v => !v)}><PanelLeft id="chat-toggle-icon" size={16} /></button>
-        <div id="chat-tab-area" className="min-w-0 flex-1">
-          <ChatModeTabs state={state} titles={titles} busy={busy} create={() => newChat(project)}
-            tools={tools} actions={{ canRun: !!doc?.directory && !doc.image, canOpenTerminal: loaded,
-              run: () => fileEditor.current?.run(), openBrowser: tools.openBrowser, openTerminal: shell => void openTerminal(shell) }}
-            activate={active => { tools.select(null); set(s => ({ ...s, active })); }} close={key => void close(key)} />
-        </div>
-      </div>
-      <div id="chat-reading-area" className="flex min-h-0 flex-1">
-        <div id="chat-column" className={tools.active ? "hidden" : "mx-auto flex min-w-0 max-w-4xl flex-1 flex-col px-1 pb-3 sm:px-4"}
+    <ChatPanes state={state} titles={titles} busy={busy} create={newChat} onShown={setShown}
+      blank={() => {
+        const tab = blankTab(UNFILED);
+        set(s => ({ ...s, tabs: [...s.tabs, tab] }));
+        return tab.key;
+      }}
+      attach={attachTabs}
+      reorder={order => { tools.reorder(order); set(s => reorderChatTabs(s, order)); }}
+      files={documents.tabs} tools={{ ...tools, close: documents.close }}
+      actions={{ canOpenTerminal: loaded, openBrowser: tools.openBrowser, openTerminal: shell => void openTerminal(shell) }}
+      activate={active => { tools.select(null); set(s => ({ ...s, active })); }} close={close}
+      content={(key, displayed, primary) => {
+        const tool = tools.tabs.find(t => t.id === key);
+        if (tool) return <ChatToolTabs tools={{ ...tools, tabs: [tool], active: key }} visible={visible && displayed}
+          outputReaders={outputReaders.current} error={setError} />;
+        const doc = documents.docs.find(d => "file-" + encodeURIComponent(d.name) === key);
+        if (doc) return <div id={"chat-file-pane-" + key} className="flex min-h-0 min-w-0 flex-1 flex-col">
+          {displayed && <ChatModeEditor folder={folder} doc={doc} changed={documents.changed} visible={visible}
+            suffix={primary ? "" : "-" + key} close={() => void documents.close(key)} error={setError} />}
+          {doc.runner && <ChatRunner doc={doc} visible={visible && displayed} changed={documents.changed} error={setError} />}
+        </div>;
+        const tab = state.tabs.find(t => t.key === key);
+        if (!displayed || !tab) return null;
+        const session = sessions.current.get(key);
+        return <div id={primary ? "chat-column" : "chat-column-" + key} data-chat-column=""
+          className="mx-auto flex min-w-0 max-w-4xl flex-1 flex-col px-1 pb-3 sm:px-4"
           data-bubbles={state.appearance?.bubbles}
           style={state.appearance && { maxWidth: state.appearance.width, "--chat-text-size": state.appearance.size + "px",
             "--chat-line-height": state.appearance.spacing } as React.CSSProperties}>
           {!loaded ? <p id="chat-loading" className="m-auto text-sm text-zinc-400">Opening Chat Mode…</p>
-            : !active ? <div id="chat-start" className="m-auto text-center">
-              <h1 id="chat-start-title" className="text-xl font-semibold">Start a conversation</h1>
-              <button id="chat-first-chat" className="rounded-md bg-sky-600 px-4 py-2 text-sm hover:bg-sky-500" onClick={() => newChat()}>New chat</button>
-            </div> : ready && <ChatResources.Provider value={{ skills, files: files[active.project] ?? [], imported: () => refresh(n => n + 1) }}>
-              <Conversation key={active.key} folder={folder} tab={active} session={current}
-              visible={visible && !tools.active} settings={() => showTool("models")}
-              apply={edit => applyFileEdit(active.project, edit)} error={setError} />
+            : session && <ChatResources.Provider value={{ skills, filesRoot: documents.root, files: files[tab.project] ?? [], imported: () => refresh(n => n + 1) }}>
+              <Conversation folder={folder} tab={tab} session={session} focusOnReady={key === state.active ? focusOnReady : undefined}
+                visible={visible} settings={() => showTool("models")}
+                apply={edit => applyFileEdit(tab, edit)} error={setError} />
             </ChatResources.Provider>}
-        </div>
-        <ChatToolTabs tools={tools} visible={visible} error={setError} />
-        {doc && <>
-          <Splitter id="chat-editor-resize" label="Resize file editor" orientation="vertical" size={state.editor} min={180} max={1100}
-            invert onResize={editor => set(s => ({ ...s, editor }))} />
-          <ChatModeEditor key={doc.project + doc.name} ref={fileEditor} folder={folder} doc={doc} width={state.editor} visible={visible}
-            close={() => void openFile().catch(fail)} error={setError} onRun={tools.openTerminal} />
-        </>}
-      </div>
-    </div>
+        </div>;
+      }} />
     {visible && <ChatModeRail tool={tool} width={state.toolsWidth ?? CHAT_TOOLS_WIDTH.default}
       appearance={state.appearance} changeAppearance={appearance => set(s => ({ ...s, appearance }))}
       resize={toolsWidth => set(s => ({ ...s, toolsWidth }))} show={next => {
@@ -431,11 +524,11 @@ function ManagedChatWorkspace({ visible, folder }: Props) {
       <form id="chat-form" className="w-80 rounded-lg border border-zinc-700 bg-zinc-900 p-4 text-sm shadow-xl"
         onKeyDown={e => { if (e.key === "Escape" && !working) act(undefined); }}
         onSubmit={e => { e.preventDefault(); void submit(); }}>
-        <label id="chat-action-label" htmlFor="chat-name" className="font-medium">{labels[action.kind]}</label>
-        {action.kind === "delete" ? <p id="chat-delete-confirm" className="mt-3 break-words">Delete “{name}” and its drafts?</p>
+        <label id="chat-action-label" htmlFor="chat-name" className="font-medium">{action.ids ? "Delete selected chats" : labels[action.kind]}</label>
+        {action.kind === "delete" ? <p id="chat-delete-confirm" className="mt-3 break-words"> {action.ids ? "Delete " + action.ids.length + " selected chats and their drafts?" : <>Delete &ldquo;{name}&rdquo; and its drafts?</>}</p>
           : <input id="chat-name" autoFocus required maxLength={100} value={name} onChange={e => setName(e.target.value)} className="mt-3 w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5" />}
         <div id="chat-form-actions" className="mt-4 flex justify-end gap-3">
-          <button id="chat-cancel" disabled={working} type="button" onClick={() => act(undefined)}>Cancel</button>
+          <button id="chat-cancel" autoFocus={action.kind === "delete"} disabled={working} type="button" onClick={() => act(undefined)}>Cancel</button>
           <button id="chat-confirm" type="submit" disabled={working || (!name.trim() && action.kind !== "delete")} className="rounded bg-sky-700 px-3 py-1.5 disabled:opacity-50">{action.kind === "delete" ? "Delete" : "Save"}</button>
         </div>
       </form>

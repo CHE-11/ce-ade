@@ -1,5 +1,6 @@
+import { SettingsSwitch } from "./SettingsSwitch";
 import { useSettings } from "@/lib/stores/settings";
-import { backupSettingsNow, chatMaintenance, migrationStatus, patchAppSettings } from "@/lib/git-client";
+import { backupSettingsNow, migrationStatus, patchAppSettings, transcriptSettings } from "@/lib/git-client";
 import { fileManagerLabel } from "@/lib/changes";
 import { cn } from "@/lib/cn";
 import { FileJson, FolderOpen, FolderSearch, Keyboard, Loader2, RefreshCcw, Trash2 } from "lucide-react";
@@ -9,6 +10,7 @@ import { indexIgnore, saveIndexIgnore } from "../../lib/workbench-client";
 import { writeProjectsTreeView as updateTreeView } from "../SidePanels/ProjectsPanel/projects-tree-view";
 import { useProjectsTreeView } from "../SidePanels/ProjectsPanel/useProjectsTreeView";
 import { ChangedMark, useChangedClass } from "./setting-changed";
+import { TimeZoneCombobox } from "./TimeZoneCombobox";
 
 type AppSettingsProps = {
   busy: boolean;
@@ -66,6 +68,23 @@ export const AppSettings = memo(function AppSettings({
   const settingsFile = settingsFilePath(activeFolder);
   const revealLabel = fileManagerLabel();
   const treeView = useProjectsTreeView();
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [savingZone, setSavingZone] = useState<string | null>(null);
+  const zone = useSettings(state => state.settings?.backupTimeZone ?? "UTC");
+  const [zoneError, setZoneError] = useState("");
+
+  async function saveZone(backupTimeZone: string) {
+    setSavingZone(backupTimeZone);
+    setZoneError("");
+    try {
+      await patchAppSettings({ backupTimeZone });
+      await useSettings.getState().load();
+    } catch (caught) {
+      setZoneError(`Couldn’t save the time zone. ${String(caught)}`);
+    } finally {
+      setSavingZone(null);
+    }
+  }
 
   return (
     <>
@@ -134,7 +153,7 @@ export const AppSettings = memo(function AppSettings({
         <SettingsSection
           id="app-settings-location"
           title="App Config"
-          hint="Settings, themes, keybindings, skills, plugins and conversations share this folder. Workspace state and temporary files stay on this computer."
+          hint="This folder stores settings, themes, keybindings, skills, plugins and any chats you choose to sync."
         >
           <div id="app-settings-folder-field" className={useChangedClass("app-settings-folder-field")}>
             <label id="app-settings-folder-label" htmlFor="app-settings-folder-input" className="mb-1 flex items-center text-xs font-medium text-zinc-400">
@@ -212,10 +231,13 @@ export const AppSettings = memo(function AppSettings({
               </div>
             </div>
           </div>
+          <TranscriptPreference key={`autosave-${savedFolder}`} folder={savedFolder} disabled={busy || pendingFolder} />
           <SettingsBackup
             key={activeFolder}
             folder={savedFolder}
-            disabled={busy || pendingFolder || !savedFolder}
+            disabled={busy || pendingFolder || !savedFolder || savingZone !== null}
+            running={backupBusy}
+            setRunning={setBackupBusy}
           />
         </SettingsSection>
 
@@ -225,8 +247,18 @@ export const AppSettings = memo(function AppSettings({
           </p>
         ) : null}
         <MigrationNotice key={`migration-${activeFolder}`} />
-        <SettingsSection id="app-settings-chat-history" title="AI Chat history">
-          <HistoryMaintenance key={activeFolder} />
+        <SettingsSection id="app-settings-time-zone" title="Time Zone"
+          hint="Used for dates and times in the chat sidebar and for settings backups.">
+          <div id="app-settings-time-zone-row" className="space-y-2 text-xs">
+            <TimeZoneCombobox
+              id="app-settings-time-zone-select"
+              labelId="app-settings-time-zone-heading"
+              value={savingZone ?? zone}
+              disabled={busy || pendingFolder || !savedFolder || backupBusy || savingZone !== null}
+              onChange={saveZone}
+            />
+            {zoneError && <p id="app-settings-time-zone-error" role="alert" className="text-red-300">{zoneError}</p>}
+          </div>
         </SettingsSection>
         <SettingsSection id="app-settings-projects" title="Projects">
           <div className="flex flex-col gap-3">
@@ -236,13 +268,12 @@ export const AppSettings = memo(function AppSettings({
               className={`flex cursor-pointer items-start gap-2.5 text-sm text-zinc-200 ${useChangedClass("app-settings-single-project-label")}`}
             >
               <ChangedMark id="app-settings-single-project-label" />
-              <input
+              <SettingsSwitch
                 id="app-settings-single-project"
-                type="checkbox"
                 checked={singleProjectOpen}
                 disabled={busy}
                 onChange={(event) => onSingleProjectOpenChange(event.target.checked)}
-                className="mt-0.5 size-4 shrink-0 accent-sky-500"
+                className="mt-0.5"
               />
               <span id="app-settings-single-project-text">
                 <span className="block text-sm text-zinc-100">Keep one project open at a time</span>
@@ -255,13 +286,12 @@ export const AppSettings = memo(function AppSettings({
               htmlFor="app-settings-all-projects"
               className="flex cursor-pointer items-start gap-2.5 text-sm text-zinc-200"
             >
-              <input
+              <SettingsSwitch
                 id="app-settings-all-projects"
-                type="checkbox"
                 checked={treeView.showAllProjects}
                 disabled={busy}
                 onChange={(event) => updateTreeView({ showAllProjects: event.target.checked })}
-                className="mt-0.5 size-4 shrink-0 accent-sky-500"
+                className="mt-0.5"
               />
               <span>
                 <span className="block text-sm text-zinc-100">Show "All Projects" folder</span>
@@ -274,13 +304,12 @@ export const AppSettings = memo(function AppSettings({
               htmlFor="app-settings-pinned-first"
               className="flex cursor-pointer items-start gap-2.5 text-sm text-zinc-200"
             >
-              <input
+              <SettingsSwitch
                 id="app-settings-pinned-first"
-                type="checkbox"
                 checked={treeView.pinnedFirst}
                 disabled={busy}
                 onChange={(event) => updateTreeView({ pinnedFirst: event.target.checked })}
-                className="mt-0.5 size-4 shrink-0 accent-sky-500"
+                className="mt-0.5"
               />
               <span>
                 <span className="block text-sm text-zinc-100">Pin favorite projects first</span>
@@ -293,13 +322,12 @@ export const AppSettings = memo(function AppSettings({
               htmlFor="app-settings-running-first"
               className="flex cursor-pointer items-start gap-2.5 text-sm text-zinc-200"
             >
-              <input
+              <SettingsSwitch
                 id="app-settings-running-first"
-                type="checkbox"
                 checked={treeView.runningFirst}
                 disabled={busy}
                 onChange={(event) => updateTreeView({ runningFirst: event.target.checked })}
-                className="mt-0.5 size-4 shrink-0 accent-sky-500"
+                className="mt-0.5"
               />
               <span>
                 <span className="block text-sm text-zinc-100">Show running chats first</span>
@@ -312,13 +340,12 @@ export const AppSettings = memo(function AppSettings({
               htmlFor="app-settings-chat-details"
               className="flex cursor-pointer items-start gap-2.5 text-sm text-zinc-200"
             >
-              <input
+              <SettingsSwitch
                 id="app-settings-chat-details"
-                type="checkbox"
                 checked={treeView.chatDetails}
                 disabled={busy}
                 onChange={(event) => updateTreeView({ chatDetails: event.target.checked })}
-                className="mt-0.5 size-4 shrink-0 accent-sky-500"
+                className="mt-0.5"
               />
               <span>
                 <span className="block text-sm text-zinc-100">Wrap long chat titles</span>
@@ -363,28 +390,12 @@ export const AppSettings = memo(function AppSettings({
   );
 });
 
-function SettingsBackup({ folder, disabled }: { folder: string; disabled: boolean }) {
+function SettingsBackup({ folder, disabled, running, setRunning }: {
+  folder: string; disabled: boolean; running: boolean; setRunning: (running: boolean) => void;
+}) {
   const devBuild = import.meta.env.DEV;
-  const zone = useSettings(state => state.settings?.backupTimeZone ?? "UTC");
-  const [zones] = useState(() => Intl.supportedValuesOf("timeZone"));
-  const [savingZone, setSavingZone] = useState<string | null>(null);
-  const [running, setRunning] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
-
-  async function saveZone(backupTimeZone: string) {
-    setSavingZone(backupTimeZone);
-    setMessage("");
-    setError("");
-    try {
-      await patchAppSettings({ backupTimeZone });
-      await useSettings.getState().load();
-    } catch (caught) {
-      setError(`Couldn’t save the backup time zone. ${String(caught)}`);
-    } finally {
-      setSavingZone(null);
-    }
-  }
 
   async function backup() {
     setRunning(true);
@@ -402,26 +413,6 @@ function SettingsBackup({ folder, disabled }: { folder: string; disabled: boolea
 
   return (
     <div id="app-settings-backups" className="mt-3 space-y-2 border-t border-zinc-800 pt-3 text-xs text-zinc-400">
-      <div id="app-settings-backup-zone-row" className="flex flex-wrap items-center justify-between gap-2">
-        <label id="app-settings-backup-zone-label" htmlFor="app-settings-backup-zone">Backup time zone</label>
-        <select
-          id="app-settings-backup-zone"
-          className="min-w-0 max-w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-zinc-100"
-          value={savingZone ?? zone}
-          disabled={disabled || running || savingZone !== null}
-          onChange={event => void saveZone(event.target.value)}
-        >
-          <option id="app-settings-backup-zone-utc" value="UTC">UTC</option>
-          {zone !== "UTC" && !zones.includes(zone) && (
-            <option id="app-settings-backup-zone-saved" value={zone}>{zone}</option>
-          )}
-          {zones.map(name => (
-            <option id={`app-settings-backup-zone-${name}`} key={name} value={name}>
-              {name.replaceAll("_", " ")}
-            </option>
-          ))}
-        </select>
-      </div>
       <div id="app-settings-backup-row" className="flex items-center gap-3">
         <p id="app-settings-backup-description" className="flex-1">
           {devBuild
@@ -429,13 +420,70 @@ function SettingsBackup({ folder, disabled }: { folder: string; disabled: boolea
             : "While running, ce-ade backs up settings hourly to .backups. It keeps hourly backups for 24 hours, daily backups through day 7, then weekly backups for up to 3 months from creation. Older automatic backups are deleted. Manual backups never expire. Snapshots exclude .git, .backups and links."}
         </p>
         <Button id="app-settings-backup-now" type="button" size="sm" variant="outline"
-          disabled={devBuild || disabled || running || savingZone !== null} aria-busy={running} onClick={backup}>
+          disabled={devBuild || disabled || running} aria-busy={running} onClick={backup}>
           {running && <Loader2 id="app-settings-backup-spinner" className="size-3.5 animate-spin" aria-hidden="true" />}
           {running ? "Backing up…" : "Back up now"}
         </Button>
       </div>
       {message && <p id="app-settings-backup-result" role="status" className="break-all">{message}</p>}
       {error && <p id="app-settings-backup-error" role="alert" className="text-red-300">{error}</p>}
+    </div>
+  );
+}
+
+function TranscriptPreference({ disabled, folder }: { disabled: boolean; folder: string }) {
+  const [choosing, setChoosing] = useState(false);
+  const [auto, setAuto] = useState<boolean>();
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    void transcriptSettings().then(info => setAuto(info.autoTranscripts), reason => setError(String(reason)));
+  }, []);
+
+  async function change(value: boolean, moveHistory = false) {
+    setSaving(true);
+    setError("");
+    try {
+      const info = await transcriptSettings(value, moveHistory, folder);
+      setChoosing(false);
+      setAuto(info.autoTranscripts);
+      window.dispatchEvent(new Event("transcript-settings-changed"));
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div id="chat-autosave" className="mt-5 space-y-3">
+      <label id="agent-transcript-label" className="flex items-start gap-2 text-sm text-zinc-100">
+        <SettingsSwitch id="agent-auto-transcripts" className="mt-1" disabled={disabled || saving || choosing || auto === undefined}
+          checked={!!auto} onChange={event => event.target.checked ? setChoosing(true) : void change(false)} />
+        <span id="agent-transcript-copy">
+          Automatically save chats in App Config
+          <span id="agent-transcript-description" className="block text-xs text-zinc-500">
+            Applies to Agent Chat, AI Chat in the sidebar, and Chat Mode. When off, new messages stay on this computer.
+            Turning this off leaves previously synced copies in place.
+          </span>
+          {error && <span id="agent-transcript-error" role="alert" className="text-red-300">{error}</span>}
+        </span>
+      </label>
+      {choosing && (
+        <fieldset id="chat-history-choice" disabled={disabled || saving} className="ml-5 space-y-2 rounded-md border border-zinc-700 p-3 text-xs">
+          <legend id="chat-history-question" className="px-1 text-zinc-100">Move existing chat history to the sync location?</legend>
+          <p id="chat-history-location" className="break-all text-zinc-400">{folder}</p>
+          <p id="chat-history-warning" className="text-zinc-400">
+            Keep history local to sync only brand-new chats. Replies in older chats stay local.
+            Moving history shares private messages with devices that sync this folder. Enabled agents copy their history as you open each project.
+          </p>
+          <div id="chat-history-actions" className="flex flex-wrap gap-2">
+            <Button id="chat-history-local" type="button" size="sm" onClick={() => void change(true)}>Keep history local (recommended)</Button>
+            <Button id="chat-history-move" type="button" size="sm" variant="outline" onClick={() => void change(true, true)}>Move all history</Button>
+            <Button id="chat-history-cancel" type="button" size="sm" variant="outline" onClick={() => setChoosing(false)}>Cancel</Button>
+          </div>
+        </fieldset>
+      )}
     </div>
   );
 }
@@ -536,45 +584,6 @@ function settingsChildPath(folder: string, name: string) {
   }
   const separator = trimmed.includes("/") && !trimmed.includes("\\") ? "/" : "\\";
   return `${trimmed}${separator}${name}`;
-}
-
-function HistoryMaintenance() {
-  const projects = useSettings(state => state.settings?.projects);
-  const [days, setDays] = useState(0);
-  const [preview, setPreview] = useState<Awaited<ReturnType<typeof chatMaintenance>>>();
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState("");
-  async function run(review?: string, legacy?: string, projectId?: string) {
-    setBusy(true);
-    setPreview(undefined);
-    try {
-      const result = await chatMaintenance(days, review, legacy, projectId);
-      setMessage(review ? "Removed " + result.expired + " chats." : legacy ? "Project linked." : "History checked.");
-      if (!review) setPreview(result);
-    } catch (error) {
-      setMessage(String(error));
-    } finally { setBusy(false); }
-  }
-  return <details id="history-maintenance" className="text-xs text-zinc-300">
-    <summary id="history-maintenance-title" className="cursor-pointer">Recover and clean up AI Chat history</summary>
-    <p id="history-retention-info" className="my-2">Keep all chats by default. Cleanup deletes older AI chats across all synced devices. Agent transcripts are separate.</p>
-    <select id="history-age" aria-label="AI Chat cleanup age" disabled={busy} className="mr-2 rounded bg-zinc-900 p-1" value={days}
-      onChange={e => { setDays(Number(e.target.value)); setPreview(undefined); setMessage(""); }}>
-      <option id="history-keep" value="0">Keep all</option>
-      {[30,90,180,365].map(n => <option id={"history-age-" + n} key={n} value={n}>Older than {n} days</option>)}
-    </select>
-    <Button id="history-preview" type="button" disabled={busy} onClick={() => void run()}>Scan and preview</Button>
-    {preview && preview.expired > 0 && <Button id="history-prune" type="button" disabled={busy} onClick={() => void run(preview.review)}>Delete {preview.expired} old chats</Button>}
-    <p id="history-maintenance-message" role="status" className="mt-2">{message}</p>
-    {preview?.legacy.map((path,i) => <label id={"legacy-path-" + i} key={path} className="mt-2 block break-all">
-      Link chats from {path}
-      <select id={"legacy-choice-" + i} defaultValue="" disabled={busy} className="ml-2 rounded bg-zinc-900 p-1"
-        onChange={e => { if (e.target.value) void run(undefined,path,e.target.value); }}>
-        <option id={"legacy-none-" + i} value="">Choose project</option>
-        {projects?.filter(p => p.localPath).map(p => <option id={"legacy-" + i + "-" + p.id} key={p.id} value={p.id}>{p.name}</option>)}
-      </select>
-    </label>)}
-  </details>;
 }
 
 function MigrationNotice() {

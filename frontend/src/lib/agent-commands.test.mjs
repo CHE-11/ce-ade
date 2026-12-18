@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { commandDetails, commandDirectory, commandKey, commandResult, commandText, isCommand, mergeCommandDetails } from "./agent-commands.ts";
+import { commandClipboard, commandDetails, commandDirectory, commandKey, commandResult, commandText, isCommand, mergeCommandDetails, selectCommand } from "./agent-commands.ts";
 import { useCommands } from "./stores/commands.ts";
 
 const owner = { project: "one", agent: "codex", session: "alpha" };
@@ -10,6 +10,28 @@ const tool = {
 };
 const key = commandKey(owner, tool.turnId, tool.id);
 const store = useCommands.getState;
+
+test("command selection toggles and extends ranges in visible order", () => {
+  const rows = ["a", "c", "d", "e"].map(key => ({ key }));
+  let state = { keys: new Set(), anchor: null };
+  const click = (key, shift = false, ctrl = false) => {
+    state = selectCommand(rows, state, key, shift, ctrl);
+    return rows.filter(row => state.keys.has(row.key)).map(row => row.key);
+  };
+  assert.deepEqual(click("e"), ["e"]);
+  assert.deepEqual(click("c", true), ["c", "d", "e"]);
+  assert.deepEqual(click("d", true), ["d", "e"]);
+  assert.deepEqual(click("a", false, true), ["a", "d", "e"]);
+  assert.deepEqual(click("c", true, true), ["a", "c", "d", "e"]);
+  assert.deepEqual(click("d", false, true), ["a", "c", "e"]);
+});
+
+test("batch copy preserves multiline commands and includes output only on request", () => {
+  const rows = [{ tool: { ...tool, rawOutput: { stdout: "result" } } },
+    { tool: { ...tool, title: "mcp.tasks.run_task", rawInput: { name: "TS Check" } } }];
+  assert.equal(commandClipboard(rows, false), tool.rawInput.command + "\nRun task TS Check");
+  assert.equal(commandClipboard(rows, true), tool.rawInput.command + "\nresult\n\nRun task TS Check");
+});
 
 test("running tasks disclose names before output and preserve custom commands and intent", () => {
   const task = { ...tool, title: "mcp.tasks.run_task", rawInput: { name: "TS Check" } };

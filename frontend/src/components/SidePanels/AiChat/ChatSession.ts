@@ -6,6 +6,7 @@ export const ChatSession = createContext(defaultChat);
 export const useChatSession = () => useContext(ChatSession);
 
 export const ChatResources = createContext<{
+  filesRoot?: string;
   files: string[];
   skills: Skill[];
   imported: () => void;

@@ -153,6 +153,7 @@ function readyMatcher(pattern: string | undefined) {
 }
 
 type Props = {
+  outputReaders?: Map<string, () => string>;
   terminalKey: string;
   panelSessionKey?: string;
   editorTabId?: string;
@@ -178,6 +179,7 @@ type Props = {
   /** Outlines the pane that can accept a terminal dropped from the list. */
   dropHighlight?: boolean;
   onActivate?: () => void;
+  onFirstInput?: (key: string) => void;
   onOpened: (key: string, id: number, shell: string) => void;
   onExit: (key: string, code: number | null) => void;
   onReady?: (key: string) => void;
@@ -191,6 +193,7 @@ function watchVisibility(notify: () => void) {
 const skipVisibility = () => () => {};
 
 export const TerminalView = memo(function TerminalView({
+  outputReaders,
   terminalKey,
   panelSessionKey,
   editorTabId,
@@ -207,6 +210,7 @@ export const TerminalView = memo(function TerminalView({
   highlighted = false,
   dropHighlight = false,
   onActivate,
+  onFirstInput,
   onOpened,
   onExit,
   onReady,
@@ -216,6 +220,23 @@ export const TerminalView = memo(function TerminalView({
   useViewMetrics("terminal", visible);
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
+  useEffect(() => {
+    if (!outputReaders) return;
+    outputReaders.set(terminalKey, () => {
+      const buffer = termRef.current?.buffer.active;
+      if (!buffer) return "";
+      const lines: string[] = [];
+      let size = 0;
+      for (let i = buffer.length - 1; i >= 0 && size < 80_000; i--) {
+        const line = buffer.getLine(i);
+        const text = line?.translateToString(true) ?? "";
+        lines.push((line?.isWrapped ? "" : "\n") + text);
+        size += text.length + 1;
+      }
+      return lines.reverse().join("").trim();
+    });
+    return () => { outputReaders.delete(terminalKey); };
+  }, [outputReaders, terminalKey]);
   const attachView = useRef<(() => () => void) | null>(null);
   const searchRef = useRef<SearchAddon | null>(null);
   const webglRef = useRef<WebglAddon | null>(null);
@@ -237,8 +258,8 @@ export const TerminalView = memo(function TerminalView({
   findQueryRef.current = findQuery;
   findCaseRef.current = findCase;
   findOpenRef.current = findOpen;
-  const callbacks = useRef({ onOpened, onExit, onReady, onError });
-  callbacks.current = { onOpened, onExit, onReady, onError };
+  const callbacks = useRef({ onOpened, onExit, onReady, onError, onFirstInput });
+  callbacks.current = { onOpened, onExit, onReady, onError, onFirstInput };
   const initialFiniteTask = Boolean(command?.trim()) && !longRunning;
 
   useEffect(() => {
@@ -257,6 +278,7 @@ export const TerminalView = memo(function TerminalView({
       isVisible: () => boolean;
       getHost: () => HTMLDivElement | null;
       onOpened: (id: number, openedShell: string) => void;
+      onFirstInput: () => void;
       onExit: (code: number | null) => void;
       onReady: () => void;
       onError: (message: string) => void;
@@ -273,6 +295,7 @@ export const TerminalView = memo(function TerminalView({
       isVisible: () => visibleRef.current,
       getHost: () => hostRef.current,
       onOpened: (id, openedShell) => callbacks.current.onOpened(terminalKey, id, openedShell),
+      onFirstInput: () => callbacks.current.onFirstInput?.(terminalKey),
       onExit: (code) => callbacks.current.onExit(terminalKey, code),
       onReady: () => callbacks.current.onReady?.(terminalKey),
       onError: (message) => callbacks.current.onError(message),
@@ -510,7 +533,13 @@ export const TerminalView = memo(function TerminalView({
         }
       };
 
+      let receivedInput = false;
       const input = term.onData((data) => {
+        // xterm also emits automatic cursor, device and focus reports during shell startup.
+        if (!receivedInput && data && !/^\x1b\[(?:\??\d+;\d+R|[?>][\d;]+c|[IO])$/.test(data)) {
+          receivedInput = true;
+          liveBinding.onFirstInput();
+        }
         if (!opened) {
           pendingInput.push(data);
           return;
