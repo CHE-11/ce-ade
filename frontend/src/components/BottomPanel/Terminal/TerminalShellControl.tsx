@@ -48,7 +48,8 @@ function shellGroups(options: ShellOption[]) {
 type Props = {
   id: string;
   disabled?: boolean;
-  /** Opens the default shell. */
+  menuLabel?: string;
+  menuActions?: (close: () => void) => ReactNode;
   label: string;
   icon: ReactNode;
   buttonClassName: string;
@@ -57,8 +58,9 @@ type Props = {
   onChoose: (option: ShellOption) => void;
 };
 
-/** A shell button with a chevron. The button starts the default shell. The chevron opens the shell list. */
-export function TerminalShellControl({ id, disabled = false, label, icon, buttonClassName, chevronClassName, onOpen, onChoose }: Props) {
+/** Split button with optional actions above the available terminal shells. */
+export function TerminalShellControl({ id, disabled = false, label, menuLabel = "Choose a shell", menuActions,
+  icon, buttonClassName, chevronClassName, onOpen, onChoose }: Props) {
   const [anchor, setAnchor] = useState<Anchor | null>(null);
   const [options, setOptions] = useState<ShellOption[] | null>(null);
   const [error, setError] = useState("");
@@ -90,8 +92,8 @@ export function TerminalShellControl({ id, disabled = false, label, icon, button
       <button
         id={`${id}-chevron`}
         type="button"
-        title="Choose a shell"
-        aria-label="Choose a shell"
+        title={menuLabel}
+        aria-label={menuLabel}
         aria-haspopup="menu"
         aria-expanded={anchor !== null}
         disabled={disabled}
@@ -104,6 +106,8 @@ export function TerminalShellControl({ id, disabled = false, label, icon, button
         <TerminalShellMenu
           id={`${id}-menu`}
           anchor={anchor}
+          menuLabel={menuLabel}
+          menuActions={menuActions}
           options={options}
           error={error}
           onClose={() => setAnchor(null)}
@@ -120,6 +124,8 @@ export function TerminalShellControl({ id, disabled = false, label, icon, button
 function TerminalShellMenu({
   id,
   anchor,
+  menuLabel,
+  menuActions,
   options,
   error,
   onClose,
@@ -127,6 +133,8 @@ function TerminalShellMenu({
 }: {
   id: string;
   anchor: Anchor;
+  menuLabel: string;
+  menuActions?: Props["menuActions"];
   options: ShellOption[] | null;
   error: string;
   onClose: () => void;
@@ -138,13 +146,17 @@ function TerminalShellMenu({
     <ContextMenu
       key={ready === null ? "loading" : String(ready.length)}
       id={id}
-      label="Open terminal"
+      label={menuLabel}
       x={anchor.x}
       y={anchor.y}
       anchorRight={anchor.right}
       className="max-h-80 min-w-60 overflow-y-auto"
       onClose={onClose}
     >
+      {menuActions && <>
+        {menuActions(onClose)}
+        <ContextMenuSeparator id={`${id}-actions-separator`} />
+      </>}
       <div id={`${id}-title`} className="px-2 pt-1 pb-0.5 text-[10px] font-semibold tracking-wide text-zinc-500 uppercase">
         Open terminal
       </div>

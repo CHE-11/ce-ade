@@ -1739,7 +1739,8 @@ export const useAgents = create<AgentStore>((set, get) => {
       const { project, states } = get();
       const chat = states[key];
       if (!project || !chat || (chat.plan && chat.plan.turnId !== id)) return;
-      if (build && planBuildAction(chat.workMode).disabled) return;
+      const action = planBuildAction(chat.workMode);
+      if (build && action.disabled) return;
       const { agent, name: session } = chat;
       const plan = chat.plan ?? savedPlans(project, agent, session).completed?.find(p => p.turnId === id);
       if (!plan || ((build || !chat.plan) && (chat.running || chat.queue.length))) return;
@@ -1751,7 +1752,7 @@ export const useAgents = create<AgentStore>((set, get) => {
       if (!plan.markdown.trim() || (!get().runtime?.ready && !agent.startsWith("freehand-wsl-"))) return;
       const target = { agent, session };
       get().send("Build plan: " + planDetails(plan.markdown).name, {
-        ...target, workMode: chat.workMode, buildPlan: true, context: [], media: [],
+        ...target, workMode: action.workMode, buildPlan: true, context: [], media: [],
       });
     },
     editPlan: (key, markdown) => {

@@ -9,6 +9,11 @@ test("Cheap follows Agent and uses its permissions and plan build support", () =
   assert.equal(workModeOf("obsolete").id, "agent");
   for (const { id } of WORK_MODES) {
     assert.ok(isWorkMode(id));
-    assert.equal(planBuildAction(id).disabled, id === "ask" || id === "plan");
+    assert.equal(planBuildAction(id).disabled, id === "ask");
+    if (id !== "ask") assert.equal(planBuildAction(id).workMode, id === "plan" ? "agent" : id);
   }
+});
+
+test("Build in Plan mode advertises the same action as Agent", () => {
+  assert.deepEqual(planBuildAction("plan"), planBuildAction("agent"));
 });

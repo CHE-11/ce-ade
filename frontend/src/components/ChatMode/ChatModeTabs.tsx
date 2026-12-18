@@ -23,7 +23,7 @@ type Props = {
     cancel: () => void;
   };
   prefix?: string;
-  actions: Omit<TabStripActionsProps, "run" | "canRun">;
+  actions: TabStripActionsProps;
   files: { id: string; kind: "file"; title: string; dirty: boolean }[];
   tools: {
     tabs: ChatToolTab[];
@@ -248,7 +248,7 @@ export function ChatModeTabs({ state, titles, busy, activate, close, create, reo
       {closeAction("all", "Close all", ids, <XCircle />)}
     </ContextMenu>}
     <div id={`${prefix}-tab-actions`} data-chat-actions="" className="flex shrink-0 items-center gap-0.5 px-1">
-      <TabStripActions prefix={`${prefix}-tab`} canRun={false} {...actions} />
+      <TabStripActions prefix={`${prefix}-tab`} {...actions} />
       <button id={`${prefix}-tab-add`} type="button" aria-label="New chat" title="New chat" onClick={() => create()}
         className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"><MessageSquarePlus id={`${prefix}-add-icon`} size={14} strokeWidth={1.75} /></button>
     </div>

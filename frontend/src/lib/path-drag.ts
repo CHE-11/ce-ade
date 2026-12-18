@@ -20,7 +20,6 @@ export type PathPoint = {
 type PathDrag = PathHover & PathPoint & { composerId: string | null; composerKind: "agent" | "aichat" | null };
 
 type Gesture = {
-  explorerOnly?: boolean;
   explorerKey: string;
   pointerId: number;
   sourcePanelId: string;
@@ -46,7 +45,6 @@ type PointerDown = {
 };
 
 type Start = {
-  explorerOnly?: boolean;
   explorerKey: string;
   panelId: string;
   project: string;
@@ -152,9 +150,9 @@ function placeAt(x: number, y: number): Pick<PathDrag, "composerId" | "composerK
   if (!(el instanceof Element) || !gesture) return empty;
   const chat = el.closest<HTMLElement>("[data-ai-chat-composer]")
     ?? el.closest("[data-chat-column]")?.querySelector<HTMLElement>("[data-ai-chat-composer]");
-  if (!gesture.explorerOnly && chat?.id) return { composerId: chat.id, composerKind: "aichat", hoverPanelId: null, explorerFolder: null };
+  if (chat?.id) return { composerId: chat.id, composerKind: "aichat", hoverPanelId: null, explorerFolder: null };
   const composer = el.closest<HTMLElement>("[data-agent-composer]");
-  if (!gesture.explorerOnly && composer?.id) return { composerId: composer.id, composerKind: "agent", hoverPanelId: null, explorerFolder: null };
+  if (composer?.id) return { composerId: composer.id, composerKind: "agent", hoverPanelId: null, explorerFolder: null };
   const panel = el.closest<HTMLElement>("[data-explorer-panel]");
   if (!panel || panel.dataset.explorerProject !== gesture.explorerKey) return empty;
   const hoverPanelId = panel.dataset.explorerPanel;
@@ -256,9 +254,8 @@ export function cancelPathDrag(panelId: string) {
 export function startPathDrag(event: PointerDown, spec: Start) {
   if (event.button !== 0 || gesture) return;
   if (!(event.currentTarget instanceof HTMLElement)) return;
-  if (event.target instanceof Element && event.target.closest("input, textarea, button") && !spec.explorerOnly) return;
+  if (event.target instanceof Element && event.target.closest("input, textarea, button")) return;
   gesture = {
-    explorerOnly: spec.explorerOnly,
     explorerKey: spec.explorerKey,
     pointerId: event.pointerId,
     sourcePanelId: spec.panelId,

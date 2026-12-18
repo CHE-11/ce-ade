@@ -182,7 +182,7 @@ export function TopBar({ onNewWindow, chatMode, onToggleMode, active, commands, 
       </>}
       <button id="top-bar-new-window" type="button" onClick={onNewWindow}
         aria-label="New Window" title={`New Window ${shortcutLabel("new-window", keybindings)}`}
-        className={cn(toggleClass, "shrink-0 focus-visible:outline-2 focus-visible:outline-sky-500")}>
+        className={cn(toggleClass, "h-7 w-auto shrink-0 px-3 focus-visible:outline-2 focus-visible:outline-sky-500")}>
         <AppWindow id="top-bar-new-window-icon" size={16} />
       </button>
       <div id="top-bar-window-controls" className="flex shrink-0">

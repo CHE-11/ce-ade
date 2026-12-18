@@ -316,15 +316,18 @@ async function loadHelper(file, imports = {}, globals = {}, extension = ".ts") {
 }
 
 test("Chat Mode Files keeps nested documents separate and protects unsaved tabs", async () => {
+  const moves = [];
   const slots = [];
   let cursor, discard = false;
   const reads = [];
   const tools = {
     active: null,
     select(id) { this.active = id; },
+    moveFileTabs(ids) { this.active = ids.get(this.active) ?? this.active; },
     close(id) { if (this.active === id) this.active = null; },
   };
   const { useChatFiles } = await loadHelper("../components/ChatMode/ChatModeFiles", {
+    "@/lib/workbench-client": { renameProjectPath: async (...args) => { moves.push(args); } },
     react: {
       useState(initial) {
         const i = cursor++;
@@ -360,6 +363,12 @@ test("Chat Mode Files keeps nested documents separate and protects unsaved tabs"
   assert.equal(render().active.text, "changed");
   assert.equal(render().tabs[0].dirty, true);
   assert.throws(() => render().checkClosed("one"), /Close one/);
+  await assert.rejects(render().move("one", "two", true), /Close two/);
+  await render().move("one", "nested/one", false);
+  assert.deepEqual(structuredClone(moves), [["config/ai/chat-mode-ai-chats/files", "one", "nested/one", [], false]]);
+  assert.equal(render().active.name, "nested/one/a.txt");
+  assert.equal(render().openDraft("nested/one/a.txt"), "changed");
+  assert.equal(render().tabs[1].dirty, false);
   let scheduled = true;
   file.cancelAutoSave = () => {
     scheduled = false;
@@ -372,7 +381,7 @@ test("Chat Mode Files keeps nested documents separate and protects unsaved tabs"
   await render().close(tools.active);
   assert.equal(scheduled, false);
   assert.equal(render().tabs.length, 1);
-  render().checkClosed("one");
+  render().checkClosed("nested/one");
 });
 
 test("New agent chat requests focus once for the created tab and cancels on a switch", async () => {

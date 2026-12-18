@@ -493,14 +493,6 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
           <FileCode2 size={13} />
         </HeaderButton>
         <HeaderButton
-          id={sid("agent-rules")}
-          label="Edit .ce-ade/rules/rules.mdc. All .mdc files in .ce-ade/rules/ are included."
-          disabled={!project}
-          onClick={() => void openRules(project)}
-        >
-          <ScrollText size={14} />
-        </HeaderButton>
-        <HeaderButton
           id={sid("agent-clear")}
           label="Clear the transcript (the agent keeps its memory)"
           disabled={!header.hasSession || header.itemCount === 0}

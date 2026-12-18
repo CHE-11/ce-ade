@@ -83,6 +83,7 @@ type Props = {
     active?: string;
     attach: (path: string, folder: boolean) => void;
     checkClosed: (path: string) => void;
+    move: (from: string, to: string, replace: boolean) => Promise<void>;
   };
   /** Path to expand to and select, with a nonce so the same path can be revealed twice. */
   reveal: { path: string; nonce: number; expand?: boolean } | null;
@@ -820,7 +821,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
     });
   };
 
-  const movePaths = async (paths: string[], folder: string) => {
+  const movePaths = async (paths: string[], folder: string, cut = false) => {
     if (moving || copying || pendingChoice.current || !paths.length) return;
     const destination = resolveLocation(folder);
     if (!destination.rootProject || paths.some(path => resolveLocation(path).rootId !== destination.rootId)) {
@@ -828,10 +829,10 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
       return;
     }
     if (paths.some(path => folder === path || folder.startsWith(path + "/"))) {
-      if (paths === cutPaths) workspace.reportError("Cannot move a folder into itself.");
+      if (cut) workspace.reportError("Cannot move a folder into itself.");
       return;
     }
-    if (paths === cutPaths) setCutPaths([]);
+    if (cut) setCutPaths([]);
     const moved: string[] = [];
     const refresh = new Set<string>();
     setMoving(true);
@@ -846,9 +847,8 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
         const to = folder ? folder + "/" + dest.name : dest.name;
         refresh.add(dirName(path));
         refresh.add(folder);
-        chatFiles?.checkClosed(from.relativePath);
-        chatFiles?.checkClosed(resolveLocation(to).relativePath);
-        await moveExplorerPath(destination.rootProject, from.relativePath, resolveLocation(to).relativePath, dest.replace);
+        if (chatFiles) await chatFiles.move(path, to, dest.replace);
+        else await moveExplorerPath(destination.rootProject, from.relativePath, resolveLocation(to).relativePath, dest.replace);
         moved.push(to);
       }
     } catch (caught) {
@@ -1084,7 +1084,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
         await importExternal(folder, paths, true);
         return;
       }
-      await movePaths(cutPaths, folder);
+      await movePaths(cutPaths, folder, true);
     } catch (error) {
       workspace.reportError(messageOf(error));
     }

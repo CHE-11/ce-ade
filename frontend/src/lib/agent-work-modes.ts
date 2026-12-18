@@ -78,9 +78,9 @@ export function workModeOf(value: string | null | undefined): WorkMode {
 }
 
 export function planBuildAction(mode: WorkModeId) {
-  if (mode === "plan") return { disabled: true, title: "Send changes to the plan in the composer. Switch to Agent, Cheap, Debug, or Swarm to build." };
   if (mode === "ask") return { disabled: true, title: "Ask about the project or plan in the composer. Switch to Agent, Cheap, Debug, or Swarm to build." };
-  return { disabled: false, title: `Run this plan in ${workModeOf(mode).label} mode` };
+  const workMode = mode === "plan" ? "agent" : mode;
+  return { disabled: false, workMode, title: `Run this plan in ${workModeOf(workMode).label} mode` } as const;
 }
 
 export function nextWorkMode(value: string | null | undefined): WorkMode {

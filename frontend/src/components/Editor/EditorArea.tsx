@@ -1,4 +1,5 @@
-import { Columns2, FileText, GitCompare, Rows2 } from "lucide-react";
+import { Columns2, FileText, GitCompare, Play, Rows2 } from "lucide-react";
+import { runEditorFile } from "../../lib/run-file";
 import { memo, useCallback, useEffect, useMemo, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { AgentChat } from "../Agent/AgentChat";
@@ -338,7 +339,18 @@ const EditorGroup = memo(function EditorGroup({
               projectName={projectName}
               path={activeFile.path}
               onReveal={onReveal}
-              actions={
+              actions={<>
+                <button
+                  id={`editor-tab-run-${group.id}`}
+                  type="button"
+                  title="Run file"
+                  aria-label="Run file"
+                  disabled={!project}
+                  onClick={() => void runEditorFile(project, group.id)}
+                  className="rounded p-1 text-emerald-400 hover:bg-zinc-800 hover:text-emerald-300 disabled:opacity-40"
+                >
+                  <Play id={`editor-tab-run-icon-${group.id}`} size={14} strokeWidth={1.75} />
+                </button>
                 <button
                   id={`file-diff-${group.id}`}
                   type="button"
@@ -349,7 +361,7 @@ const EditorGroup = memo(function EditorGroup({
                 >
                   <GitCompare id={`file-diff-icon-${group.id}`} size={13} />
                 </button>
-              }
+              </>}
             />
             {doc ? <DiskChangedBar project={project} path={activeFile.path} doc={doc} /> : null}
             {activeFileStatus === "image" ? <ImagePreview project={project} path={activeFile.path} mtimeMs={doc?.mtimeMs ?? 0} /> : null}

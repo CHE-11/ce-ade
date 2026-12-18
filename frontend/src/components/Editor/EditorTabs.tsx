@@ -3,7 +3,6 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { useShallow } from "zustand/react/shallow";
 import { TOOL_ICONS } from "../tool-icons";
 import { closeTabsGuarded, diffDocumentPath, requestNewFile } from "../../lib/editor-actions";
-import { runEditorFile } from "../../lib/run-file";
 import { openNewAgentChat, reuseEditorTab } from "../../lib/reuse-editor-tab";
 import { cn } from "../../lib/cn";
 import { filePath, sameProject } from "../../lib/paths";
@@ -25,7 +24,7 @@ import { useSettings } from "../../lib/stores/settings";
 import { showToast } from "../../lib/stores/toasts";
 import { AgentBrandIcon, hasAgentBrand } from "../Agent/AgentBrandIcon";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "../ContextMenu";
-import { TabStripActions } from "./TabStripActions";
+import { TerminalShellControl } from "../BottomPanel/Terminal/TerminalShellControl";
 import { FileIcon } from "./FileIcon";
 import { Dialog } from "../Dialogs/Dialog";
 import { Button } from "../Button";
@@ -90,8 +89,9 @@ function tabPath(tab: Tab, project: string) {
   return null;
 }
 
-/** Width of the pinned run, browser, terminal, shell menu, and new-chat controls, including the fade tabs slide under. */
-const TAB_PIN_WIDTH = "12.2rem";
+/** Reserve the Agent split button and the fade tabs slide under. */
+const TAB_PIN_WIDTH = "6.5rem";
+const tabTool = "rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-40";
 
 function revealTab(groupId: string, tabId: string) {
   const scroller = document.getElementById(`editor-tabs-scroll-${groupId}`);
@@ -357,8 +357,6 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
     }
   }
   const menuPath = menuTab ? tabPath(menuTab, project) : null;
-  const activeTab = group.active ? tabs[group.active] : null;
-  const canRun = Boolean(project && activeTab?.kind === "file");
   const closeMenu = () => setMenu(null);
   const run = (work: () => void) => () => {
     closeMenu();
@@ -464,27 +462,38 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
       <div id={`editor-tab-new-pin-${group.id}`} className="pointer-events-none absolute top-0 right-0 bottom-0.5 z-10 flex" style={{ width: TAB_PIN_WIDTH }}>
         <div id={`editor-tab-new-fade-${group.id}`} className="w-4 shrink-0 bg-gradient-to-r from-transparent to-zinc-950" />
         <div id={`editor-tab-new-plate-${group.id}`} className="pointer-events-auto flex min-w-0 flex-1 items-center justify-end gap-0.5 bg-zinc-950 pr-1">
-          <TabStripActions prefix="editor-tab" suffix={`-${group.id}`} canRun={canRun} canOpenTerminal={Boolean(project)}
-            run={() => { if (project) void runEditorFile(project, group.id); }}
-            openBrowser={() => {
-              if (!reuseEditorTab(group.id, { kind: "browser" })) useEditor.getState().openBrowser("", { group: group.id });
-            }}
-            openTerminal={shell => {
-              if (project && !reuseEditorTab(group.id, { kind: "terminal", shell: shell?.id })) {
-                useEditor.getState().openTerminal(project, { group: group.id, shell: shell?.id, title: shell?.label });
-              }
-            }} />
-          <button
+          <TerminalShellControl
             id={`editor-tab-new-${group.id}`}
-            type="button"
-            title="New chat"
-            aria-label="New chat"
+            label="Agent: New chat"
+            menuLabel="New tab"
             disabled={!project}
-            onClick={() => addChat(group)}
-            className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-40"
-          >
-            <MessageSquarePlus id={`editor-tab-new-icon-${group.id}`} size={14} strokeWidth={1.75} />
-          </button>
+            icon={<>
+              <MessageSquarePlus id={`editor-tab-new-icon-${group.id}`} size={14} strokeWidth={1.75} />
+              Agent
+            </>}
+            buttonClassName={cn(tabTool, "flex items-center gap-1 text-xs")}
+            chevronClassName={cn(tabTool, "p-0.5")}
+            onOpen={() => addChat(group)}
+            menuActions={close => <>
+              <ContextMenuItem id={`editor-tab-chat-${group.id}`} icon={<MessageSquarePlus />} label="New chat"
+                onClick={() => { close(); addChat(group); }} />
+              <ContextMenuItem id={`editor-tab-browser-${group.id}`} icon={<Globe />} label="Browser"
+                onClick={() => {
+                  close();
+                  if (!reuseEditorTab(group.id, { kind: "browser" })) useEditor.getState().openBrowser("", { group: group.id });
+                }} />
+              <ContextMenuItem id={`editor-tab-terminal-${group.id}`} icon={<SquareTerminal />} label="Terminal"
+                onClick={() => {
+                  close();
+                  if (!reuseEditorTab(group.id, { kind: "terminal" })) useEditor.getState().openTerminal(project, { group: group.id });
+                }} />
+            </>}
+            onChoose={shell => {
+              if (!reuseEditorTab(group.id, { kind: "terminal", shell: shell.id })) {
+                useEditor.getState().openTerminal(project, { group: group.id, shell: shell.id, title: shell.label });
+              }
+            }}
+          />
         </div>
       </div>
       {menu && menuTab ? (

@@ -55,6 +55,13 @@ export function useChatToolTabs() {
   return {
     ...state,
     markUsed,
+    moveFileTabs(ids: Map<string, string>) {
+      set(current => ({
+        ...current,
+        active: current.active ? ids.get(current.active) ?? current.active : null,
+        tail: current.tail.map(id => ids.get(id) ?? id),
+      }));
+    },
     reorder(order: string[]) {
       set(current => ({ ...current, tail: order }));
     },

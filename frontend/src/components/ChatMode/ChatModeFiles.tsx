@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { chatModeRequest } from "@/lib/git-client";
 import { fileName, projectKey } from "@/lib/paths";
 import { acquireProjectWatch } from "@/lib/project-watch";
-import { indexProject } from "@/lib/workbench-client";
+import { indexProject, renameProjectPath } from "@/lib/workbench-client";
 import { UNFILED } from "@/lib/stores/chat-mode";
 import type { Workspace } from "@/lib/use-git-ui";
 import { ExplorerPanel } from "../SidePanels/Explorer/ExplorerPanel";
@@ -26,6 +26,7 @@ export function useChatFiles(folder: string, visible: boolean, tools: Tools, err
   }, []);
   const active = docs.find(doc => fileId(doc.name) === tools.active);
   const request = useRef(0);
+  const moving = useRef(false);
   const changed = () => setDocs(current => [...current]);
 
   useEffect(() => {
@@ -55,6 +56,7 @@ export function useChatFiles(folder: string, visible: boolean, tools: Tools, err
 
   async function open(name: string) {
     if (!root) return;
+    if (moving.current) return error("Wait for the file move to finish.");
     const ticket = ++request.current;
     const existing = docs.find(doc => projectKey(doc.name) === projectKey(name));
     if (existing) return tools.select(fileId(existing.name));
@@ -97,8 +99,44 @@ export function useChatFiles(folder: string, visible: boolean, tools: Tools, err
 
   function checkClosed(path: string) {
     const key = projectKey(path);
-    const open = docs.find(doc => projectKey(doc.name) === key || projectKey(doc.name).startsWith(key + "/"));
+    const open = openDocs.current.find(doc => projectKey(doc.name) === key || projectKey(doc.name).startsWith(key + "/"));
     if (open) throw new Error(`Close ${open.name} before changing this path.`);
+  }
+
+  async function move(from: string, to: string, replace: boolean) {
+    if (!root || moving.current) throw new Error("Wait for the current move to finish.");
+    checkClosed(to);
+    const key = projectKey(from);
+    const affected = openDocs.current.filter(doc => {
+      const path = projectKey(doc.name);
+      return path === key || path.startsWith(key + "/");
+    });
+    if (affected.some(doc => doc.saving || doc.confirmingClose)) {
+      throw new Error("Finish saving or closing the selected files before moving them.");
+    }
+    moving.current = true;
+    request.current++;
+    // Keep the document objects alive for pending autosaves and unsaved text.
+    for (const doc of affected) doc.saving = true;
+    try {
+      await renameProjectPath(root, from, to, [], replace);
+      const ids = new Map<string, string>();
+      for (const doc of affected) {
+        const previous = fileId(doc.name);
+        doc.name = to + doc.name.slice(from.length);
+        ids.set(previous, fileId(doc.name));
+      }
+      if (ids.size) tools.moveFileTabs(ids);
+    } finally {
+      moving.current = false;
+      for (const doc of affected) {
+        doc.saving = false;
+        const queued = doc.queuedSave;
+        doc.queuedSave = undefined;
+        queued?.();
+      }
+      if (affected.length) changed();
+    }
   }
 
   // Sessions outlive the render in which a file was opened.
@@ -110,7 +148,7 @@ export function useChatFiles(folder: string, visible: boolean, tools: Tools, err
   const tabs = docs.map(doc => ({
     id: fileId(doc.name), kind: "file" as const, title: fileName(doc.name), dirty: doc.original !== doc.text,
   }));
-  return { root, active, docs, open, close, changed, tabs, checkClosed, openDraft };
+  return { root, active, docs, open, close, changed, tabs, checkClosed, move, openDraft };
 }
 
 export function ChatModeFiles({ files, workspace, visible, width, attach, terminal, error }: {
@@ -136,7 +174,7 @@ export function ChatModeFiles({ files, workspace, visible, width, attach, termin
   return <aside id="chat-mode-files" aria-label="Files" style={{ width }} className="flex min-w-0 shrink-0 flex-col overflow-hidden bg-chrome">
     {files.root && <ExplorerPanel instance="chat-files" project={files.root} projectName="Files"
       workspace={{ ...workspace, diff: null, reportError: error }} visible={visible} reveal={null}
-      chatFiles={{ active: files.active?.name, attach, checkClosed: files.checkClosed }}
+      chatFiles={{ active: files.active?.name, attach, checkClosed: files.checkClosed, move: files.move }}
       onOpenFile={name => void files.open(name)} onOpenTerminal={terminal} />}
   </aside>;
 }
