@@ -98,6 +98,7 @@ import type {
 import type { ThinkingMode } from "../../../../types/git";
 import { releasePreview, type AgentMedia } from "../agent-media";
 import { formatAgentContext, type AgentContext } from "../agent-context";
+import { transcriptPrompt, withAttachments } from "../transcript-prompt";
 import { appendAttachments, sameContext, type ComposerTransfer } from "../composer-transfer";
 import {
   agentRuntimeStatus,
@@ -180,7 +181,7 @@ export type AgentPermissionRequest = {
 };
 
 export type TranscriptItem =
-  | { kind: "user"; cheapId?: string; swarmId?: string; planId?: string; id: string; turnId: string; text: string; context: AgentContext[]; media: AgentAttachment[]; at: number }
+  | { kind: "user"; historyLabels?: string[]; cheapId?: string; swarmId?: string; planId?: string; id: string; turnId: string; text: string; context: AgentContext[]; media: AgentAttachment[]; at: number }
   | { kind: "message"; id: string; turnId: string; text: string }
   | { kind: "thought"; id: string; turnId: string; text: string }
   | ToolItem
@@ -534,15 +535,15 @@ function historyItems(raw: unknown): TranscriptItem[] {
     const id = typeof record.id === "string" && record.id ? record.id : newId(kind || "history");
     const text = typeof record.text === "string" ? record.text : typeof record.textPreview === "string" ? record.textPreview : "";
     if (kind === "user" || (!kind && String(record.role ?? "").toLowerCase() === "user")) {
-      const body = text.trim();
+      const { text: body, labels } = transcriptPrompt(text.trim());
       const swarm = body.match(/\r?\n<!-- ce-ade-swarm:(turn-[\w-]+) -->$/);
       const swarmId = swarm?.[1];
       const cheap = body.match(/\r?\n<!-- ce-ade-cheap:(turn-[\w-]+) -->$/);
       const message = cheap ? body.slice(0, cheap.index) : swarm ? body.slice(0, swarm.index) : body;
       const build = message.match(/^Build plan: (.+)\r?\n<!-- ce-ade-build:([\w-]+) -->$/);
       const shown = build ? "Build plan: " + build[1] : message;
-      if (!shown) continue;
-      items.push({ kind: "user", id, swarmId, cheapId: cheap?.[1], planId: build?.[2], turnId: "history", text: shown, context: [], media: [], at: 0 });
+      if (!shown && !labels.length) continue;
+      items.push({ kind: "user", id, historyLabels: labels, swarmId, cheapId: cheap?.[1], planId: build?.[2], turnId: "history", text: shown, context: [], media: [], at: 0 });
       continue;
     }
     if (kind === "thought") {
@@ -1045,7 +1046,7 @@ export const useAgents = create<AgentStore>((set, get) => {
       if (modeForTurn.id === "cheap") body += `\n<!-- ce-ade-cheap:${next.turnId} -->`;
       const context = kept.map(formatAgentContext).join("\n\n");
       const compressed = active() && modeForTurn.id !== "cheap" ? await compressAttachments(project, agentName, context, next.turnId) : undefined;
-      const content = composePrompt(compressed ? compressed+"\n\n"+body : body, compressed ? [] : kept);
+      const content = withAttachments(body, compressed || context, kept);
       const prompt = composePrompt(syncedPrompt(state.synced, content), [], instruction, skills);
       useChatStats.getState().noteInputs(next.turnId, kept, keptMedia, [...standing, ...slash.skills].map((skill) => skill.name));
       const creating = pendingSession.get(activityKey(project, agentName, sessionName));
@@ -2392,9 +2393,9 @@ export function syncedPrompt(chat: SyncedChat | undefined, content: string) {
 function syncedItems(name: string, item: SyncedChat) {
   return item.messages.map((message, index): TranscriptItem => {
     const common = { id: name + "-" + index, turnId: "history", text: message.text };
-    return message.role === "user"
-      ? { ...common, kind: "user", context: [], media: [], at: 0 }
-      : { ...common, kind: "message" };
+    if (message.role !== "user") return { ...common, kind: "message" };
+    const { text, labels } = transcriptPrompt(message.text);
+    return { ...common, kind: "user", text, historyLabels: labels, context: [], media: [], at: 0 };
   });
 }
 

@@ -319,8 +319,13 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
                 ))}
               </div>
             ) : null}
-            {attached.length > 0 ? (
+            {attached.length > 0 || item.historyLabels?.length ? (
               <div id={`${id}-context`} className="flex flex-wrap justify-end gap-1">
+                {item.historyLabels?.map((label, index) => (
+                  <span id={`${id}-history-${index}`} key={index} title={label} className="max-w-60 truncate rounded bg-zinc-800 px-1.5 py-0.5 text-[10.5px] text-sky-300">
+                    {fileName(label) || label}
+                  </span>
+                ))}
                 {attached.map((context) => {
                   if (context.page) {
                     return (

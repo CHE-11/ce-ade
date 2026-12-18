@@ -1,5 +1,6 @@
 import { ArrowDown, ArrowUp, Copy, CopyPlus, Loader2, MessageSquare, Pencil, Quote, RotateCcw, Undo2, X } from "lucide-react";
-import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { transcriptPrompt } from "@/lib/transcript-prompt";
 import { createPortal } from "react-dom";
 import { TRANSCRIPT_OVERSCAN, TRANSCRIPT_VIRTUAL_THRESHOLD, transcriptOffset, transcriptWindow } from "@/lib/agent-transcript-rows";
 import { attachmentShownInline } from "@/lib/ai-chat-mentions";
@@ -43,7 +44,7 @@ const AiChatMessageRow = memo(function AiChatMessageRow({
   project,
 }: {
   sid: (id: string) => string;
-  message: AiChatMessage;
+  message: AiChatMessage & { historyLabels?: string[] };
   project: string | null;
 }) {
   const mine = message.role === "user";
@@ -66,8 +67,13 @@ const AiChatMessageRow = memo(function AiChatMessageRow({
               : "w-full max-w-[92%] px-0.5 py-0.5"
         }
       >
-        {shownAttachments.length > 0 ? (
+        {shownAttachments.length > 0 || message.historyLabels?.length ? (
           <div id={sid(`ai-chat-message-${message.id}-attachments`)} className={`mb-1.5 flex flex-wrap gap-1 ${mine ? "justify-end" : ""}`}>
+            {message.historyLabels?.map((label, index) => (
+              <span id={sid(`ai-chat-message-${message.id}-history-${index}`)} key={index} title={label} className="max-w-60 truncate rounded-full bg-zinc-900/80 px-2 py-0.5 text-[11px] text-zinc-300">
+                {fileName(label) || label}
+              </span>
+            ))}
             {shownAttachments.map((item, index) => (
               <span
                 id={sid(`ai-chat-message-${message.id}-attachment-${index}`)}
@@ -264,7 +270,11 @@ export function AiChatTranscript({ sid, project, visible, onCopyConversation }: 
   const rewinding = useAiChat((state) => state.rewinding);
   const [menu, setMenu] = useState<{ x: number; y: number; message?: AiChatMessage; text: string; selection: string; chip: ComposerTransfer | null } | null>(null);
   const [pending, setPending] = useState<{ message: AiChatMessage; mode: "edit" | "revert" } | null>(null);
-  const messages = conversation?.messages ?? [];
+  const messages = useMemo(() => conversation?.messages.map(message => {
+    if (message.role !== "user") return message;
+    const { text, labels } = transcriptPrompt(message.text);
+    return text === message.text ? message : { ...message, text, historyLabels: labels };
+  }) ?? [], [conversation?.messages]);
   const target = menu?.message;
   const locked = rewinding || !!openingId || !!turnId || phase !== "idle";
 

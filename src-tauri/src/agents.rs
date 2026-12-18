@@ -2330,13 +2330,24 @@ fn user_message_text(project: &str, message: &Value) -> String {
         project,
         &joined_text(user.and_then(|value| value.get("content"))),
     );
+    let shown = attachment_body(&shown).unwrap_or(&shown);
     if let Some((body, marker)) = shown.rsplit_once("\n<!-- ce-ade-cheap:turn-") {
         if marker.ends_with(" -->") { return body.trim().to_string(); }
     }
     if let Some((body, marker)) = shown.rsplit_once("\n<!-- ce-ade-swarm:turn-") {
         if marker.ends_with(" -->") { return body.trim().to_string(); }
     }
-    shown
+    shown.to_owned()
+}
+
+// Match the text used by the composer for rewind and keep attachment contents
+// out of portable transcripts. Local history decodes the labels for chips.
+fn attachment_body(prompt: &str) -> Option<&str> {
+    let rest = prompt.strip_prefix("<!-- ce-ade-attachments -->\n")?;
+    let (labels, rest) = rest.split_once('\n')?;
+    serde_json::from_str::<Vec<String>>(labels).ok()?;
+    let (_, body) = rest.split_once("\n<!-- /ce-ade-attachments -->")?;
+    Some(body.trim_start_matches('\n'))
 }
 
 /// Keeps `keep_users` user turns. The agent reply after the last kept user is dropped when `drop_last_reply` is set.
@@ -2573,6 +2584,13 @@ pub(crate) fn portable_record(project:&str,agent:&str,name:&str,id:&str)->Result
         }
     }
     let parent = expand_synced_history(&record, &mut entries);
+    for entry in &mut entries {
+        if entry["kind"] == "user" {
+            if let Some(body) = entry["text"].as_str().and_then(attachment_body) {
+                entry["text"] = Value::String(body.to_owned());
+            }
+        }
+    }
     Ok(json!({"entries":entries, "parent":parent, "createdAt":record.get("createdAt").or_else(||record.get("created_at"))}))
 }
 
@@ -2921,6 +2939,14 @@ fn is_continue_prompt(text: &str) -> bool {
 
 /// The words the user typed. Rules, ignore lines, skills, and mode instructions stay off the bubble.
 fn display_user_text(project: &str, text: &str) -> String {
+    // Providers may persist Windows line endings even for LF-delimited prompts.
+    let normalized;
+    let text = if text.contains("\r\n") {
+        normalized = text.replace("\r\n", "\n");
+        normalized.as_str()
+    } else {
+        text
+    };
     if is_continue_prompt(text) {
         return String::new();
     }
@@ -2928,9 +2954,19 @@ fn display_user_text(project: &str, text: &str) -> String {
     let text = crate::agent_ignore::unwrap_prompt(text);
     let rules = crate::agent_rules::read_rules(Path::new(project));
     let text = crate::agent_rules::unwrap_prompt(text, &rules);
-    let text = crate::project_ade::unwrap_task_guidance(&text);
+    let text = crate::project_ade::unwrap_task_guidance(text.trim_start());
     if is_continue_prompt(text) {
         return String::new();
+    }
+    let text = text.trim_start();
+    // A plugin or memory provider may precede the catalog. The generated
+    // mode block still delimits the end of the standing instructions.
+    if let Some((prefix, mode)) = text.split_once("\n\n<!-- ce-ade-mode -->\n") {
+        if prefix.ends_with(SKILL_GROUP_END) {
+            if let Some((_, body)) = mode.split_once("\n<!-- /ce-ade-mode -->\n\n") {
+                return body.trim().to_string();
+            }
+        }
     }
     strip_standing(text).trim().to_string()
 }
@@ -2969,6 +3005,14 @@ fn strip_standing(text: &str) -> &str {
 }
 
 fn strip_one_skill_group(text: &str) -> Option<&str> {
+    // The catalog wording has changed over time. Its closing marker is stable.
+    if text.starts_with("Skills from the user.") || text.starts_with("The user invoked these skills for this message.") {
+        if let Some((catalog, body)) = text.split_once(SKILL_GROUP_END) {
+            if catalog.contains("\n### ") {
+                return Some(body.trim_start_matches(['\r', '\n']));
+            }
+        }
+    }
     let lead = SKILL_LEADS.iter().find(|lead| text.starts_with(**lead))?;
     let mut cursor = &text[lead.len()..];
     if !cursor.starts_with("### ") {
@@ -3023,10 +3067,9 @@ fn normalize_cli_history(value: Value, project: &str) -> Value {
         .enumerate()
         .filter_map(|(index, entry)| {
             let role = entry.get("role").and_then(Value::as_str).unwrap_or("agent");
-            let text = entry
-                .get("textPreview")
-                .or_else(|| entry.get("text"))
-                .and_then(Value::as_str)
+            let text = entry.get("text").and_then(Value::as_str)
+                .filter(|text| !text.is_empty())
+                .or_else(|| entry.get("textPreview").and_then(Value::as_str))
                 .unwrap_or("");
             if text.is_empty() {
                 return None;
@@ -6230,6 +6273,18 @@ fn grok_entry_is_generic(entry: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn history_prefers_the_request_after_a_long_catalog_over_a_clipped_preview() {
+        let catalog = format!("Skills from the user. Older instructions.\r\n\r\n### Test\r\n{}", "description ".repeat(2000));
+        let prompt = format!("{catalog}\r\n<!-- end of skills -->\r\n\r\n<!-- ce-ade-mode -->\r\nWork\r\n<!-- /ce-ade-mode -->\r\n\r\nFix this");
+        let history = super::normalize_cli_history(json!({"entries":[
+            {"role":"user", "textPreview":&catalog[..1000], "text":prompt},
+            {"role":"agent", "textPreview":"Reply"}
+        ]}), ".");
+        assert_eq!(history["entries"][0]["text"], "Fix this");
+        assert_eq!(history["entries"][1]["text"], "Reply");
+    }
+
     #[test]
     fn skill_groups_with_blank_lines_are_stripped_from_the_bubble() {
         let text = format!(
