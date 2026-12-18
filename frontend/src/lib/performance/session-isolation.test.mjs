@@ -84,3 +84,10 @@ test("stream batches share sidebar metadata until session state changes", () => 
   assert.equal(done.runningCount,0);
   assert.equal(done.menu.get("a"),"main:0");
 });
+
+import { currentDelivery } from "../window-state.ts";
+test("cross-window updates stop after takeover or a session switch", () => {
+  assert.equal(currentDelivery("a", "a", false), true);
+  assert.equal(currentDelivery("a", "a", true), false);
+  assert.equal(currentDelivery("a", "b", false), false);
+});

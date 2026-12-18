@@ -4,7 +4,7 @@ import { pluginCommands } from "@/lib/plugins/configuration";
 import { memo, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { insertPathMentions, pathMentionToken, type AgentContext } from "../../lib/agent-context";
-import { mediaInfo, releasePreview, type AgentMedia } from "../../lib/agent-media";
+import { mediaInfo, mediaFromFile, releasePreview, type AgentMedia } from "../../lib/agent-media";
 import { ComposerHistory } from "../../lib/composer-history";
 import { pastedDraft, type ComposerTransfer } from "../../lib/composer-transfer";
 import { chatMentionToken, contextMentionToken, mentionFilter, mentionSpans, parseMention, type ParsedMention } from "../../lib/agent-mentions";
@@ -25,6 +25,10 @@ import { readState, writeState } from "../../lib/workspace-state";
 import { AgentComposerAttachments } from "./AgentComposerAttachments";
 import { MentionPopover, SlashPopover, useAgentMentionItems, type MentionItem } from "./AgentComposerSuggestions";
 import { AgentComposerToolbar } from "./AgentComposerToolbar";
+import { componentPrompt, pickComponent } from "../../lib/component-picker";
+import { pickDevComponent, pickWindowElement } from "../../lib/git-client";
+import { browserPick, browserPickCancel } from "../../lib/browser-client";
+import { desktopContext, pageContext, selectionFile, type Capture, type PickSource } from "../../lib/selection-capture";
 import { AgentPlan } from "./AgentPlan";
 import { AgentQueue } from "./AgentQueue";
 import { ComposerInput, type ComposerInputHandle } from "./ComposerInput";
@@ -39,6 +43,7 @@ export type ComposerActions = {
 };
 
 type Props = {
+  onDirty?: (dirty: boolean) => void;
   actions?: Ref<ComposerActions>;
   project: string | null;
   sessionId: string | null;
@@ -72,7 +77,7 @@ function dropRemovedMentionContext(previous: string, next: string, target?: { ag
   }
 }
 
-export const AgentComposer = memo(function AgentComposer({ actions, project, sessionId, disabled, onSummarize, focusNonce, scope = "", visible = true }: Props) {
+export const AgentComposer = memo(function AgentComposer({ onDirty, actions, project, sessionId, disabled, onSummarize, focusNonce, scope = "", visible = true }: Props) {
   const sid = (id: string) => (scope ? `${scope}-${id}` : id);
   const session = useSessionSlice(
     sessionId,
@@ -119,9 +124,76 @@ export const AgentComposer = memo(function AgentComposer({ actions, project, ses
   const [slash, setSlash] = useState<Slash | null>(null);
   const [selected, setSelected] = useState(0);
   const inputRef = useRef<ComposerInputHandle>(null);
+  const picker = useRef<AbortController | null>(null);
+  const [picking, setPicking] = useState(false);
+  useLayoutEffect(() => {
+    setPicking(false);
+    return () => {
+      picker.current?.abort();
+      picker.current = null;
+    };
+  }, [draftId, visible, disabled, session?.recordId]);
+  const startPick = async (source: PickSource, full = false) => {
+    if (!project || !draftId || disabled || !visible || picker.current) return;
+    const controller = new AbortController();
+    picker.current = controller;
+    setPicking(true);
+    try {
+      let prompt = "";
+      let capture: Capture | null = null;
+      let page: ReturnType<typeof pageContext>["context"] | undefined;
+      if (source === "dev") {
+        const selection = import.meta.env.DEV
+          ? await pickComponent(controller.signal)
+          : await pickDevComponent(project);
+        if (selection) prompt = componentPrompt(selection);
+      } else if (source === "desktop") {
+        const selection = await pickWindowElement(full);
+        if (selection) ({ text: prompt, capture } = desktopContext(selection));
+      } else {
+        const cancel = () => void browserPickCancel(source.label).catch(() => {});
+        controller.signal.addEventListener("abort", cancel);
+        try {
+          const selection = await browserPick(source.label, true, full);
+          if (selection) ({ context: page, capture } = pageContext(selection));
+        } finally {
+          controller.signal.removeEventListener("abort", cancel);
+        }
+      }
+      if (controller.signal.aborted || draftIdRef.current !== draftId) return;
+      if (capture) {
+        const file = await selectionFile(capture, full);
+        if (controller.signal.aborted) return;
+        const result = await mediaFromFile(project, file);
+        if (controller.signal.aborted || draftIdRef.current !== draftId) {
+          if ("media" in result) releasePreview(result.media.previewUrl);
+          return;
+        }
+        if ("error" in result) throw new Error(result.error);
+        useAgents.getState().addMedia(result.media, target);
+      }
+      if (page) useAgents.getState().addPageContext(page, target);
+      if (prompt) {
+        const current = textRef.current;
+        setDraftText(current + (current && !current.endsWith("\n") ? "\n" : "") + prompt);
+      }
+      requestAnimationFrame(() => {
+        if (draftIdRef.current === draftId) inputRef.current?.focusAtEnd();
+      });
+    } catch (error) {
+      if (!controller.signal.aborted) useAgents.getState().showNotice(String(error));
+    } finally {
+      if (picker.current === controller) {
+        picker.current = null;
+        setPicking(false);
+      }
+    }
+  };
   const mentionRef = useRef<ParsedMention | null>(null);
   const target = useMemo(() => (session ? { agent: session.agent, session: session.name } : undefined), [session?.agent, session?.name]);
   const attachments = useAgents((state) => session ? state.attachments[session.key] : undefined);
+  const dirty = !!text || !!attachments?.context.length || !!attachments?.media.length;
+  useEffect(() => onDirty?.(dirty), [onDirty, dirty]);
   const context = attachments?.context ?? EMPTY_CONTEXT;
   const mentionedTokens = useMemo(() => new Set(mentionSpans(text).map((span) => span.token)), [text]);
   const visibleContext = useMemo(
@@ -413,7 +485,7 @@ export const AgentComposer = memo(function AgentComposer({ actions, project, ses
           onBuild={() => useAgents.getState().usePlan(session.key, session.plan!.turnId, true)}
         />
       )}
-      {queue.length > 0 ? <AgentQueue id={sid("agent-queue")} queue={queue} target={target} /> : null}
+      {queue.length > 0 && session && target ? <AgentQueue id={sid("agent-queue")} queue={queue} target={target} project={project} recordId={session.recordId} /> : null}
       <div id={sid("agent-composer-box")} className={cn("relative rounded-lg border border-zinc-700 focus-within:border-zinc-500", (pathOver || tabOver || pointerOver) && "border-sky-500 bg-sky-500/5")}>
         {notice ? (
           <p id={sid("agent-ignore-notice")} className="px-2.5 pt-2 text-[11px] text-amber-200/90">
@@ -613,6 +685,8 @@ export const AgentComposer = memo(function AgentComposer({ actions, project, ses
           submitHint={submitHint}
           send={send}
           pickMedia={pickMedia}
+          pickComponent={draftId && !disabled ? startPick : undefined}
+          picking={picking}
           toggleList={toggleList}
         />
       </div>

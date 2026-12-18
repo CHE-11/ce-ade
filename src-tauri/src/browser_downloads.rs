@@ -56,7 +56,7 @@ pub(super) fn handler(app: &AppHandle, label: &str) -> impl Fn(DownloadEvent<'_>
     let source = NEXT.fetch_add(1, Ordering::Relaxed);
     move |event| {
         let send = |id: usize, name: &str, status: &str, path: Option<&Path>| {
-            let _ = app.emit_to(EventTarget::webview("main"), "browser-download",
+            let _ = app.emit_to(EventTarget::webview(app.get_webview(&label).map(|v| v.window().label().to_owned()).unwrap_or_else(|| "main".into())), "browser-download",
                 json!({ "label": label, "id": id, "name": name, "status": status, "path": path }));
         };
         match event {

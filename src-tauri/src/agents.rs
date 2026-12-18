@@ -515,7 +515,7 @@ fn emit_log(turn_id: &str, stream: &str, line: String) {
     let Some(app) = emitter() else {
         return;
     };
-    let _ = app.emit(
+    let _ = crate::windows::emit_turn(&app, turn_id,
         "agent-log",
         AgentLog {
             turn_id,
@@ -4576,7 +4576,7 @@ fn run_turn_with_mcp(
                     if !quiet || request.turn_id.starts_with("swarm-") {
                         note_tool_events(&request.turn_id, &message);
                         if !cheap::forward(request, &mut message) { continue; }
-                        let _ = app.emit(
+                        let _ = crate::windows::emit_turn(&app, &request.turn_id,
                             "agent-event",
                             AgentEvent {
                                 turn_id: &request.turn_id,
@@ -5079,7 +5079,7 @@ fn run_interactive_turn(
                         tracker.observe(&message);
                         note_tool_events(&request.turn_id, &message);
                         if !cheap::forward(request, &mut message) { continue; }
-                        let _ = app.emit("agent-event", AgentEvent { turn_id: &request.turn_id, message });
+                        let _ = crate::windows::emit_turn(&app, &request.turn_id,"agent-event", AgentEvent { turn_id: &request.turn_id, message });
                     }
                     PtyPiece::Text(text) => {
                         if permission_preview.len() < STDERR_LIMIT {
@@ -5123,7 +5123,7 @@ fn run_interactive_turn(
                                             rule,
                                         },
                                     );
-                                    let _ = app.emit("agent-permission-request", json!({
+                                    let _ = crate::windows::emit_turn(&app, &request.turn_id, "agent-permission-request", json!({
                                         "turnId": request.turn_id,
                                         "requestId": request_id,
                                         "toolCall": tool_call,
@@ -5704,7 +5704,7 @@ fn run_turn_with_session(
 ) -> Result<Attempt, String> {
     let (mut attempt, _) = run_turn(app, request, record_id.as_deref(), false)?;
     if attempt.code == Some(4) && !attempt.cancelled {
-        let _ = app.emit(
+        let _ = crate::windows::emit_turn(&app, &request.turn_id,
             "agent-log",
             AgentLog {
                 turn_id: &request.turn_id,
@@ -5786,7 +5786,7 @@ pub fn prompt(app: &AppHandle, mut request: PromptRequest) -> Result<TurnResult,
             "Agent ended after announcing next steps without acting; continuing automatically."
                 .into(),
         );
-        let _ = app.emit(
+        let _ = crate::windows::emit_turn(&app, &request.turn_id,
             "agent-event",
             AgentEvent {
                 turn_id: &request.turn_id,

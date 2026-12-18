@@ -21,6 +21,9 @@ import { checkOnline, useOnlineState } from "../../lib/use-online";
 import { indexStatus } from "../../lib/workbench-client";
 import { TaskStatusItems } from "./TaskStatusItems";
 import { CompletionModelSelector } from "../Settings/CompletionModelSelector";
+import { NumberInput } from "../NumberInput";
+
+const completionNumberClass = "h-7 w-full rounded border border-zinc-700 bg-zinc-950 px-2 text-zinc-100 outline-none focus:border-sky-500 disabled:opacity-50";
 
 type Props = {
   workspace: Workspace;
@@ -63,7 +66,7 @@ function Item({ id, title, onClick, children, className }: { id: string; title?:
   );
 }
 
-function InlineCompletionItem() {
+function InlineCompletionItem({ onOpenEditorSettings }: { onOpenEditorSettings: () => void }) {
   const project = useActiveProject();
   const root = projectKey(project?.path ?? "");
   const editor = useSettings(state => state.editor);
@@ -75,7 +78,7 @@ function InlineCompletionItem() {
   const [failedRoot, setFailedRoot] = useState<string | null>(null);
   const title = root ? `Inline AI completion for ${project?.name} is ${enabled ? "on" : "off"}` : "Select a project to manage inline AI completion";
 
-  async function saveCompletion(patch: Partial<Pick<typeof editor, "completionModel" | "completionProjects">>) {
+  async function saveCompletion(patch: Partial<Pick<typeof editor, "completionModel" | "completionProjects" | "completionDelay" | "completionTokens">>) {
     if (!root || saving || !loaded) return;
     const { editor, saveEditor } = useSettings.getState();
     setSaving(true);
@@ -127,12 +130,26 @@ function InlineCompletionItem() {
         {openRoot === root && <CompletionModelSelector id="status-completion-model" dense
           value={editor.completionModel} disabled={saving || !loaded}
           onChange={completionModel => saveCompletion({ completionModel })} />}
+        {openRoot === root && <div id="status-completion-limits" className="mt-2 grid grid-cols-2 gap-2">
+          <div id="status-completion-delay-field">
+            <label id="status-completion-delay-label" htmlFor="status-completion-delay" className="mb-1 block text-zinc-400">Maximum typing delay (ms)</label>
+            <NumberInput id="status-completion-delay" className={completionNumberClass} min={100} max={3000} step={50}
+              commitOnBlur value={editor.completionDelay} disabled={saving || !loaded}
+              onChange={completionDelay => saveCompletion({ completionDelay: Math.round(completionDelay) })} />
+          </div>
+          <div id="status-completion-tokens-field">
+            <label id="status-completion-tokens-label" htmlFor="status-completion-tokens" className="mb-1 block text-zinc-400">Maximum output tokens</label>
+            <NumberInput id="status-completion-tokens" className={completionNumberClass} min={16} max={1024} step={1}
+              commitOnBlur value={editor.completionTokens} disabled={saving || !loaded}
+              onChange={completionTokens => saveCompletion({ completionTokens: Math.round(completionTokens) })} />
+          </div>
+        </div>}
         {!enabled && <p id="status-completion-hint" className="mt-1 text-zinc-400">Sends the filename and up to 32,000 characters of file text to Vercel AI Gateway. Charges may apply.</p>}
         {failedRoot === root && <p id="status-completion-error" role="alert" className="text-red-400">Couldn’t save the setting. Try again.</p>}
         <button id="status-completion-settings" type="button" className="mt-2 text-sky-400 hover:underline"
           onClick={() => {
             panel.current?.hidePopover();
-            useEditor.getState().openSettings("editor");
+            onOpenEditorSettings();
           }}>Editor settings</button>
       </div>
     </>
@@ -305,11 +322,96 @@ function IndexStatusItem({ index }: { index: IndexStatus | null }) {
   );
 }
 
+function StatusBar({ id, className, children }: { id: string; className: string; children: ReactNode }) {
+  return (
+    <footer
+      id={id}
+      style={{ fontSize: "var(--status-bar-text-size)", minHeight: "max(1.5rem, calc(var(--status-bar-text-size) + 0.5rem))" }}
+      className={cn("flex min-h-6 shrink-0 items-stretch border-t border-zinc-800 bg-zinc-950 leading-none text-zinc-400 select-none", className)}
+    >
+      {children}
+    </footer>
+  );
+}
+
+type StatusControlsProps = { updates: AppUpdates; onOpenEditorSettings: () => void };
+
+function StatusControls({ updates, onOpenEditorSettings }: StatusControlsProps) {
+  const zoom = useFontZoom();
+  const [version, setVersion] = useState<string | null>(null);
+
+  useEffect(() => {
+    appVersion()
+      .then(setVersion)
+      .catch(() => setVersion(null));
+  }, []);
+
+  return (
+    <>
+      <InlineCompletionItem onOpenEditorSettings={onOpenEditorSettings} />
+      <Group id="status-group-zoom">
+        <span id="status-zoom" className="flex h-full items-center px-1">
+          <button
+            id="status-zoom-out"
+            type="button"
+            title="Smaller font (Ctrl+-)"
+            aria-label="Smaller font"
+            disabled={zoom.atMin}
+            onClick={zoom.decrease}
+            className="flex size-5 items-center justify-center rounded hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-40"
+          >
+            <Minus id="status-zoom-out-icon" className="size-[1em]" />
+          </button>
+          <button
+            id="status-zoom-reset"
+            type="button"
+            title="Reset font size (Ctrl+0)"
+            onClick={zoom.reset}
+            className="h-5 min-w-10 rounded px-1 tabular-nums hover:bg-zinc-800 hover:text-zinc-100"
+          >
+            {zoom.zoom}%
+          </button>
+          <button
+            id="status-zoom-in"
+            type="button"
+            title="Larger font (Ctrl++)"
+            aria-label="Larger font"
+            disabled={zoom.atMax}
+            onClick={zoom.increase}
+            className="flex size-5 items-center justify-center rounded hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-40"
+          >
+            <Plus id="status-zoom-in-icon" className="size-[1em]" />
+          </button>
+        </span>
+      </Group>
+      {updates.availableVersion ? (
+        <Group id="status-group-version">
+          <Item id="status-update" onClick={updates.showPending} className="text-sky-300" title={`Update to v${updates.availableVersion}`}>
+            Update to v{updates.availableVersion}
+          </Item>
+        </Group>
+      ) : version ? (
+        <Group id="status-group-version">
+          <Item id="status-version" className="text-zinc-600" title={`ce-ade ${version}`}>
+            v{version}
+          </Item>
+        </Group>
+      ) : null}
+    </>
+  );
+}
+
+export function ChatModeStatusBar(props: StatusControlsProps) {
+  return (
+    <StatusBar id="chat-mode-status-bar" className="justify-end gap-[var(--status-bar-group-gap)]">
+      <StatusControls {...props} />
+    </StatusBar>
+  );
+}
+
 export function WorkbenchStatusBar({ workspace, ui, updates, hasProject, allProjects }: Props) {
   const index = useProjectIndex((state) => state.status);
   const { online, checking } = useOnlineState();
-  const zoom = useFontZoom();
-  const [version, setVersion] = useState<string | null>(null);
   const tab = useEditor((state) => activeTabOf(state));
   const doc = useEditor((state) => {
     const active = activeTabOf(state);
@@ -318,12 +420,6 @@ export function WorkbenchStatusBar({ workspace, ui, updates, hasProject, allProj
   const project = useEditor((state) => state.project);
   const editorSettings = useSettings((state) => state.editor);
   const status = workspace.activeStatus;
-
-  useEffect(() => {
-    appVersion()
-      .then(setVersion)
-      .catch(() => setVersion(null));
-  }, []);
 
   const showDoc = tab?.kind === "file" && doc?.status === "ready";
   const languageServer =
@@ -335,11 +431,7 @@ export function WorkbenchStatusBar({ workspace, ui, updates, hasProject, allProj
   const lspTitle = liveServer?.message ? `${languageServer?.label}: ${liveServer.message}` : `${languageServer?.label ?? ""} language server`;
 
   return (
-    <footer
-      id="workbench-status-bar"
-      style={{ fontSize: "var(--status-bar-text-size)", minHeight: "max(1.5rem, calc(var(--status-bar-text-size) + 0.5rem))" }}
-      className="flex min-h-6 shrink-0 items-stretch justify-between border-t border-zinc-800 bg-zinc-950 leading-none text-zinc-400 select-none"
-    >
+    <StatusBar id="workbench-status-bar" className="justify-between">
       <div id="status-left" className="flex min-w-0 items-stretch gap-[var(--status-bar-group-gap)] overflow-hidden">
         {!online ? (
           <Group id="status-group-offline">
@@ -436,56 +528,8 @@ export function WorkbenchStatusBar({ workspace, ui, updates, hasProject, allProj
             </Item>
           </Group>
         ) : null}
-        <InlineCompletionItem />
-        <Group id="status-group-zoom">
-          <span id="status-zoom" className="flex h-full items-center px-1">
-            <button
-              id="status-zoom-out"
-              type="button"
-              title="Smaller font (Ctrl+-)"
-              aria-label="Smaller font"
-              disabled={zoom.atMin}
-              onClick={zoom.decrease}
-              className="flex size-5 items-center justify-center rounded hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-40"
-            >
-              <Minus id="status-zoom-out-icon" className="size-[1em]" />
-            </button>
-            <button
-              id="status-zoom-reset"
-              type="button"
-              title="Reset font size (Ctrl+0)"
-              onClick={zoom.reset}
-              className="h-5 min-w-10 rounded px-1 tabular-nums hover:bg-zinc-800 hover:text-zinc-100"
-            >
-              {zoom.zoom}%
-            </button>
-            <button
-              id="status-zoom-in"
-              type="button"
-              title="Larger font (Ctrl++)"
-              aria-label="Larger font"
-              disabled={zoom.atMax}
-              onClick={zoom.increase}
-              className="flex size-5 items-center justify-center rounded hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-40"
-            >
-              <Plus id="status-zoom-in-icon" className="size-[1em]" />
-            </button>
-          </span>
-        </Group>
-        {updates.availableVersion ? (
-          <Group id="status-group-version">
-            <Item id="status-update" onClick={updates.showPending} className="text-sky-300" title={`Update to v${updates.availableVersion}`}>
-              Update to v{updates.availableVersion}
-            </Item>
-          </Group>
-        ) : version ? (
-          <Group id="status-group-version">
-            <Item id="status-version" className="text-zinc-600" title={`ce-ade ${version}`}>
-              v{version}
-            </Item>
-          </Group>
-        ) : null}
+        <StatusControls updates={updates} onOpenEditorSettings={() => useEditor.getState().openSettings("editor")} />
       </div>
-    </footer>
+    </StatusBar>
   );
 }

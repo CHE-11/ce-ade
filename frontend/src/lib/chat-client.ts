@@ -73,28 +73,28 @@ export function aiChatCancel(turnId: string) {
   return invoke<void>("ai_chat_cancel", { turnId });
 }
 
-export function aiChatList(project: string) {
-  return invoke<AiChatSummary[]>("ai_chat_list", { project });
+export function aiChatList(project: string, chatFolder?: string) {
+  return invoke<AiChatSummary[]>("ai_chat_list", { chatFolder, project });
 }
 
-export function aiChatLoad(id: string) {
-  return invoke<AiChatConversation>("ai_chat_load", { id });
+export function aiChatLoad(id: string, chatFolder?: string) {
+  return invoke<AiChatConversation>("ai_chat_load", { chatFolder, id });
 }
 
-export function aiChatSave(conversation: AiChatConversation) {
-  return invoke<AiChatConversation>("ai_chat_save", { conversation });
+export function aiChatSave(conversation: AiChatConversation, chatFolder?: string) {
+  return invoke<AiChatConversation>("ai_chat_save", { chatFolder, conversation });
 }
 
-export function aiChatDelete(id: string) {
-  return invoke<void>("ai_chat_delete", { id });
+export function aiChatDelete(id: string, chatFolder?: string) {
+  return invoke<void>("ai_chat_delete", { chatFolder, id });
 }
 
-export function aiChatRename(id: string, title: string) {
-  return invoke<AiChatConversation>("ai_chat_rename", { id, title });
+export function aiChatRename(id: string, title: string, chatFolder?: string) {
+  return invoke<AiChatConversation>("ai_chat_rename", { chatFolder, id, title });
 }
 
-export function aiChatMarkRead(id: string) {
-  return invoke<void>("ai_chat_mark_read", { id });
+export function aiChatMarkRead(id: string, chatFolder?: string) {
+  return invoke<void>("ai_chat_mark_read", { chatFolder, id });
 }
 
 export function aiChatWatch() {
@@ -111,4 +111,8 @@ export function listenAiChatEvents(handler: (event: AiChatEvent) => void): Promi
 
 export function listenAiChatChanged(handler: () => void): Promise<UnlistenFn> {
   return listen("ai-chat-changed", () => handler());
+}
+
+export function listenChatModeChanged(handler: () => void) {
+  return listen("chat-mode-changed", handler);
 }

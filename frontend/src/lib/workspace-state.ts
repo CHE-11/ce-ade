@@ -3,6 +3,11 @@ import { projectKey, projectOwners as owners } from "./paths";
 
 type State = Record<string, unknown>;
 
+// Secondary windows own ephemeral layouts. Only main restores and saves the startup workspace.
+export function secondaryWindow() {
+  return typeof window !== "undefined" && "__ceSecondary" in window;
+}
+
 const SAVE_DELAY_MS = 400;
 
 let state: State = {};
@@ -77,7 +82,7 @@ export function beforeWorkspaceFlush(fn: () => void) {
 
 /** Loads saved tabs, layout, and the last project once. Later calls share the same result. */
 export function loadWorkspaceState() {
-  loading ??= workspaceState()
+  loading ??= (secondaryWindow() ? Promise.resolve<State>({}) : workspaceState())
     .then((loaded) => {
       state = loaded && typeof loaded === "object" && !Array.isArray(loaded) ? loaded : {};
       return state;
@@ -108,6 +113,7 @@ export function stateEntries(prefix: string): [string, unknown][] {
 function flush() {
   timer = null;
   const snapshot = { ...state };
+  if (secondaryWindow()) return;
   saving = saving.then(() => saveWorkspaceState(snapshot)).catch(() => undefined);
 }
 

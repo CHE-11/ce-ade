@@ -1,3 +1,19 @@
+import type { ConversationKey, WriterAction } from "../../../types/git";
+
+export function conversationAccess(key: ConversationKey, action: WriterAction, dirty: boolean) {
+  return invoke<boolean>("conversation_access", { key, action, dirty });
+}
+
+import type { WindowActivity, WindowMode } from "../../../types/git";
+
+export function windowActivity() {
+  return invoke<WindowActivity>("window_activity");
+}
+
+export function newWindow(mode: WindowMode, launch?: CliOpen) {
+  return invoke<string>("new_window", { mode, launch });
+}
+
 import { getVersion } from "@tauri-apps/api/app";
 import type { FreeHandSetup, FreeHandTarget, SwarmOptions, SwarmAction } from "../../../types/git";
 import type { PromptRequest as SwarmRequest, TurnResult as SwarmResult } from "../../../types/agents";
@@ -140,7 +156,7 @@ export function standaloneDocument(path: string, change?: { previous: string; mt
 }
 
 export function takeCliOpen() {
-  return invoke<CliOpen>("take_cli_open");
+  return invoke<CliOpen[]>("take_cli_open");
 }
 
 export function gitAvailable() {
@@ -263,6 +279,7 @@ export function patchAppSettings(patch: {
   lastOpenedRepo?: string;
   keybindings?: Record<string, string>;
   singleProjectOpen?: boolean;
+  backupTimeZone?: string;
   linkTarget?: LinkTarget;
   chat?: ChatSettings;
   aiChat?: import("../../../types/git").AiChatSettings;
@@ -664,4 +681,25 @@ export function transcriptSettings(auto?: boolean) {
 
 export function migrationStatus(choice?: string, token?: string) {
   return invoke<import("../../../types/git").MigrationStatus>("migration_status", { choice, token });
+}
+
+type ModeOp = import("../../../types/git").ChatModeOperation;
+type ModeProjects = import("../../../types/git").ChatProject[];
+
+export function chatModeRequest<T extends ModeOp>(folder: string, operation: T) {
+  return invoke<T["kind"] extends "open" ? {
+    projects: ModeProjects;
+    state: import("../../../types/git").ChatModeState | null;
+  } : T["kind"] extends "createProject" | "renameProject" ? ModeProjects
+    : T["kind"] extends "files" | "pasteFiles" | "searchChats" ? string[]
+    : T["kind"] extends "readFile" | "previewImage" | "importFile" | "fileDirectory" | "projectDirectory" ? string : void>("chat_mode", { folder, operation });
+}
+import type { ComponentSelection, WindowSelection } from "../../../types/git";
+
+export function pickWindowElement(full: boolean) {
+  return invoke<WindowSelection | null>("pick_window_element", { full });
+}
+
+export function pickDevComponent(project: string) {
+  return invoke<ComponentSelection | null>("pick_dev_component", { project });
 }

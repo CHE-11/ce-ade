@@ -1,4 +1,8 @@
 import { FastToggle } from "../FastToggle";
+import { Crop, Monitor, MousePointerSquareDashed } from "lucide-react";
+import { useEditor, type BrowserEditorTab } from "../../lib/stores/editor";
+import { browserLabel } from "../../lib/browser-address";
+import type { PickSource } from "../../lib/selection-capture";
 import { useAgentCatalog } from "../../lib/stores/agent-catalog";
 import { agentFast, supportsFast } from "../../lib/fast-mode";
 import { SwarmControls } from "./SwarmControls";
@@ -30,7 +34,7 @@ const WORK_MODE_COLORS: Record<WorkModeId, string> = {
 const MemoModelCombobox = memo(ModelCombobox);
 
 export function AgentComposerToolbar({
-  sid, project, multiProject, session, target, inputRef, agent, workMode, visible, running, onSummarize, sendDisabled, submitHint, send, pickMedia, toggleList,
+  sid, project, multiProject, session, target, inputRef, agent, workMode, visible, running, onSummarize, sendDisabled, submitHint, send, pickMedia, pickComponent, picking, toggleList,
 }: {
   sid: (id: string) => string;
   project: string | null;
@@ -47,9 +51,20 @@ export function AgentComposerToolbar({
   submitHint: string;
   send: () => void;
   pickMedia: () => void;
+  pickComponent?: (source: PickSource, full?: boolean) => void;
+  picking: boolean;
   toggleList: (kind: "bullet" | "number" | "checklist") => void;
 }) {
-  const [menu, setMenu] = useState<{ kind: "permission" | "work" | "thinking" | "list"; x: number; y: number; right: number } | null>(null);
+  const [menu, setMenu] = useState<{ kind: "permission" | "work" | "thinking" | "list" | "pick"; x: number; y: number; right: number } | null>(null);
+  const windows = navigator.platform.startsWith("Win");
+  const dev = import.meta.env.DEV || /(?:^|[\\/])ce-ade[\\/]?$/i.test(project ?? "");
+  const choosePick = (source: PickSource, full = false) => {
+    setMenu(null);
+    pickComponent?.(source, full);
+  };
+  const editor = menu?.kind === "pick" ? useEditor.getState() : null;
+  const browsers = editor?.groups.map(group => group.active ? editor.tabs[group.active] : null)
+    .filter((tab): tab is BrowserEditorTab => tab?.kind === "browser" && !!tab.url) ?? [];
   const setModel = useCallback((next: string) => {
     void useAgents.getState().setModel(next, target);
     requestAnimationFrame(() => inputRef.current?.focusAtEnd());
@@ -221,6 +236,31 @@ export function AgentComposerToolbar({
         >
           <List id={sid("agent-list-menu-icon")} size={13} />
         </button>
+        {pickComponent && (dev || windows) && (
+          <button id={sid("agent-pick-component")} type="button" disabled={picking}
+            title={picking ? "Click a control, drag to crop, or press Esc to cancel" : "Select a UI element"}
+            aria-label="Select a UI element" aria-expanded={menu?.kind === "pick"}
+            className="flex size-6 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
+            onClick={event => {
+              if (!windows) return choosePick("dev");
+              const rect = event.currentTarget.getBoundingClientRect();
+              setMenu({ kind: "pick", x: rect.left, y: rect.top, right: rect.right });
+            }}>
+            <MousePointerSquareDashed size={14} className={picking ? "animate-pulse text-sky-400" : undefined} />
+          </button>
+        )}
+        {menu?.kind === "pick" && (
+          <ContextMenu id={sid("agent-pick-menu")} label="Select a UI element" x={menu.x} y={menu.y} anchorRight={menu.right} above onClose={() => setMenu(null)}>
+            {dev && <ContextMenuItem id={sid("pick-dev")} label="ce-ade Dev Mode" icon={<MousePointerSquareDashed />} onClick={() => choosePick("dev")} />}
+            <ContextMenuItem id={sid("pick-desktop")} label="Windows app or website · Click or drag to crop" icon={<Crop />} onClick={() => choosePick("desktop")} />
+            <ContextMenuItem id={sid("pick-window")} label="Windows app or website · Full window" icon={<Monitor />} onClick={() => choosePick("desktop", true)} />
+            {browsers.flatMap(tab => [false, true].map(full => (
+              <ContextMenuItem id={sid(`pick-${tab.key}-${full}`)} key={tab.key + full}
+                label={`${(tab.title || tab.url).slice(0, 30)} · ${full ? "Full viewport" : "DOM + click or drag to crop"}`}
+                icon={full ? <Monitor /> : <Crop />} onClick={() => choosePick({ label: browserLabel(tab.key) }, full)} />
+            )))}
+          </ContextMenu>
+        )}
         <ToolbarButton id={sid("agent-attach-media")} label="Upload a file, image, or video" onClick={pickMedia}>
           <Paperclip size={13} />
         </ToolbarButton>

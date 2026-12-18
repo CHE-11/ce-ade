@@ -6,6 +6,7 @@ import { domId } from "../../lib/tree";
 import { MentionChipFace, mentionChipClass } from "./MentionChip";
 
 export type ComposerInputHandle = {
+  readValue: () => string;
   focus: () => void;
   focusAtEnd: () => void;
   caret: () => number;
@@ -469,6 +470,10 @@ export const ComposerInput = forwardRef<ComposerInputHandle, Props>(function Com
   };
 
   useImperativeHandle(ref, () => ({
+    readValue() {
+      const root = rootRef.current;
+      return root && !composing.current ? readText(root) : valueRef.current;
+    },
     focus() {
       rootRef.current?.focus({ preventScroll: true });
     },

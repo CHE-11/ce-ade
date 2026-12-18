@@ -1,6 +1,8 @@
 import { themeMetrics } from "./monaco/theme";
 import { invoke } from "./performance/ipc";
-import { listen } from "@tauri-apps/api/event";
+import { emit, listen } from "@tauri-apps/api/event";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { pickComponent } from "./component-picker";
 import { useEffect, useRef } from "react";
 import { inputBusy } from "./input-gate";
 import { interactionMetrics } from "./interaction-metrics";
@@ -222,6 +224,18 @@ function formatArgs(args: unknown[]) {
 }
 
 export function useDevFeedback(input: DevWorkspaceInput) {
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    const controller = new AbortController();
+    const subscription = getCurrentWebviewWindow().listen<string>("pick-component", async ({ payload }) => {
+      if (controller.signal.aborted || !/^component-picked-[a-f0-9-]{36}$/.test(payload)) return;
+      await emit(payload, await pickComponent(controller.signal));
+    });
+    return () => {
+      controller.abort();
+      void subscription.then(unlisten => unlisten());
+    };
+  }, []);
   const latest = useRef(input);
   latest.current = input;
   const status = input.activeStatus;

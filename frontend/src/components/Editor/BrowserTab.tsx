@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { browserCapabilities, browserClearData, browserInspector } from "@/lib/git-client";
 import type { BrowserClearTarget } from "../../../../types/git";
 import { Camera, Check, Cookie, Eraser, LoaderCircle } from "lucide-react";
@@ -16,10 +17,12 @@ import {
   DEFAULT_BROWSER_ZOOM,
   MAX_BROWSER_ZOOM,
   MIN_BROWSER_ZOOM,
+  browserAddress,
   browserAddressBarTarget,
   browserLabel,
   clampBrowserZoom,
   consumeBrowserLocation,
+  markBrowserLocation,
 } from "../../lib/browser-address";
 import { browserLayout, browserNavigate, browserOpen, browserOpenExternal, browserPick, browserPickCancel, browserReload, browserDevtools, browserZoom, releaseBrowser, retainBrowser, type BrowserBounds, type BrowserElement } from "../../lib/browser-client";
 import { useTabDragging } from "../../lib/tab-drag";
@@ -27,6 +30,9 @@ import { useTerminalDragActive } from "../../lib/terminal-drag";
 import { messageOf } from "../../lib/tree";
 import { observeResize } from "../../lib/observe-resize";
 import { useAgents } from "../../lib/stores/agents";
+import { mediaFromFile, releasePreview } from "../../lib/agent-media";
+import { pageContext, selectionFile } from "../../lib/selection-capture";
+import type { PickedPage } from "../../lib/browser-client";
 import { useEditor, type AgentEditorTab, type BrowserEditorTab } from "../../lib/stores/editor";
 
 const HIDDEN: BrowserBounds = { x: 0, y: 0, width: 1, height: 1 };
@@ -34,6 +40,7 @@ const HIDDEN: BrowserBounds = { x: 0, y: 0, width: 1, height: 1 };
 type Props = {
   tab: BrowserEditorTab;
   active: boolean;
+  updateTab?: (id: string, patch: Partial<Pick<BrowserEditorTab, "url" | "title" | "zoom">>) => void;
 };
 
 function useBrowserCovered(dragging: boolean, active: boolean) {
@@ -84,7 +91,7 @@ function openAgentTarget() {
   return null;
 }
 
-export function BrowserTab({ tab, active }: Props) {
+export function BrowserTab({ tab, active, updateTab }: Props) {
   useViewMetrics("browser", active);
   const tabDragging = useTabDragging(active);
   const terminalDragging = useTerminalDragActive(active);
@@ -106,14 +113,49 @@ export function BrowserTab({ tab, active }: Props) {
     return () => window.clearTimeout(timer);
   }, [cleared]);
   const [picking, setPicking] = useState(false);
-  const [picked, setPicked] = useState<BrowserElement | null>(null);
+  const [picked, setPicked] = useState<PickedPage | null>(null);
+  const [attaching, setAttaching] = useState(false);
   const pickGen = useRef(0);
+  useLayoutEffect(() => {
+    setPicked(null);
+    setPicking(false);
+    setAttaching(false);
+    return () => { pickGen.current++; };
+  }, [tab.key, tab.url, active]);
   const [history, setHistory] = useState<{ pages: string[]; index: number }>(() => ({ pages: tab.url ? [tab.url] : [], index: 0 }));
   const fromHistory = useRef(false);
   const visible = active && !covered && Boolean(tab.url);
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
   const label = browserLabel(tab.key);
+  const urlRef = useRef(tab.url);
+  urlRef.current = tab.url;
+  useEffect(() => {
+    if (!updateTab) return;
+    let disposed = false;
+    const location = listen<{ label: string; url: string }>("browser-location", ({ payload }) => {
+      if (disposed || payload.label !== label) return;
+      const url = browserAddress(payload.url);
+      if (!url || url === urlRef.current) return;
+      markBrowserLocation(tab.key, url);
+      updateTab(tab.id, { url });
+    }).catch(() => undefined);
+    const title = listen<{ label: string; title: string }>("browser-title", ({ payload }) => {
+      if (!disposed && payload.label === label) {
+        updateTab(tab.id, { title: payload.title.replace(/[\u0000-\u001f]/g, "").slice(0, 180).trim() });
+      }
+    }).catch(() => undefined);
+    return () => {
+      disposed = true;
+      for (const subscription of [location, title]) void subscription.then(stop => stop?.());
+    };
+  }, [label, tab.id, tab.key, updateTab]);
+
+  function update(patch: Partial<Pick<BrowserEditorTab, "url" | "title" | "zoom">>) {
+    if (!updateTab) return useEditor.getState().setBrowser(tab.id, patch);
+    updateTab(tab.id, patch);
+    return true;
+  }
   const dock = useSyncExternalStore(subscribeDock, () => getDock(label));
   const docked = dock.status !== "closed";
   const rowRef = useRef<HTMLDivElement>(null);
@@ -322,7 +364,7 @@ export function BrowserTab({ tab, active }: Props) {
     if (preview || clamped === zoom) return;
     zoomRef.current = clamped;
     setProblem(null);
-    useEditor.getState().setBrowser(tab.id, { zoom: clamped });
+    update({ zoom: clamped });
     if (opened.current || opening.current) {
       void browserZoom(label, clamped / 100).catch((caught) => {
         if (mounted.current) setProblem(messageOf(caught));
@@ -346,7 +388,7 @@ export function BrowserTab({ tab, active }: Props) {
       fromHistory.current = false;
     }
     if (!record) fromHistory.current = true;
-    if (!useEditor.getState().setBrowser(tab.id, { url: address })) {
+    if (!update({ url: address })) {
       setProblem("That address cannot be opened.");
     }
   };
@@ -356,7 +398,7 @@ export function BrowserTab({ tab, active }: Props) {
     if (!page) return;
     fromHistory.current = true;
     setHistory((current) => ({ ...current, index: next }));
-    useEditor.getState().setBrowser(tab.id, { url: page });
+    update({ url: page });
   };
 
   const startPick = () => {
@@ -365,7 +407,7 @@ export function BrowserTab({ tab, active }: Props) {
     setPicking(true);
     setPicked(null);
     setProblem(null);
-    void browserPick(label)
+    void browserPick(label, navigator.platform.startsWith("Win"))
       .then((result) => {
         if (pickGen.current !== gen) return;
         setPicking(false);
@@ -397,9 +439,32 @@ export function BrowserTab({ tab, active }: Props) {
     return true;
   };
 
-  const sendPicked = () => {
-    if (!picked) return;
-    if (attachToOpenAgent(picked)) setPicked(null);
+  const sendPicked = async (full: boolean) => {
+    if (!picked || attaching) return;
+    const target = openAgentTarget();
+    if (!target) return setProblem("Open an agent chat first.");
+    const gen = pickGen.current;
+    const project = useAgents.getState().project;
+    setAttaching(true);
+    try {
+      const { context, capture } = pageContext(picked);
+      if (capture) {
+        const result = await mediaFromFile(project, await selectionFile(capture, full));
+        if ("error" in result) throw new Error(result.error);
+        const current = openAgentTarget();
+        if (gen !== pickGen.current || project !== useAgents.getState().project ||
+            target.agent !== current?.agent || target.session !== current?.session) {
+          releasePreview(result.media.previewUrl);
+          return;
+        }
+        useAgents.getState().addMedia(result.media, target);
+      }
+      if (attachToOpenAgent(context)) setPicked(null);
+    } catch (error) {
+      if (gen === pickGen.current) setProblem(messageOf(error));
+    } finally {
+      if (gen === pickGen.current) setAttaching(false);
+    }
   };
 
   const attachCurrentPage = () => {
@@ -548,6 +613,7 @@ export function BrowserTab({ tab, active }: Props) {
         >
           <Bug id={`browser-devtools-icon-${tab.key}`} size={14} />
         </button>
+        {!updateTab && <>
         <button
           id={`browser-attach-${tab.key}`}
           type="button"
@@ -571,28 +637,37 @@ export function BrowserTab({ tab, active }: Props) {
         >
           <Crosshair id={`browser-select-icon-${tab.key}`} size={14} />
         </button>
+        </>}
       </form>
       {picking || picked ? (
         <div id={`browser-pick-${tab.key}`} className="flex shrink-0 items-center gap-2 border-b border-zinc-800 bg-zinc-950 px-2 py-1 text-xs text-zinc-300">
           <Crosshair id={`browser-pick-icon-${tab.key}`} size={12} className="shrink-0 text-sky-300" />
           <span id={`browser-pick-label-${tab.key}`} className="min-w-0 flex-1 truncate" title={picked ? `${picked.selector}\n${picked.url}` : undefined}>
-            {picking ? "Click an element in the page. Escape cancels." : `${picked?.role ?? ""} ${picked?.name ?? ""}`.trim()}
+            {picking ? (navigator.platform.startsWith("Win") ? "Click an element or drag to crop. Esc cancels." : "Click an element. Esc cancels.") : `${picked?.role ?? ""} ${picked?.name ?? ""}`.trim()}
           </span>
+          {picked?.image && (
+            <button id={`browser-send-full-${tab.key}`} type="button" disabled={attaching}
+              onClick={() => void sendPicked(true)} className="text-zinc-400 hover:text-white">
+              Attach full viewport
+            </button>
+          )}
           {picked ? (
             <button
               id={`browser-send-${tab.key}`}
               type="button"
-              onClick={sendPicked}
+              disabled={attaching}
+              onClick={() => void sendPicked(false)}
               className="flex shrink-0 items-center gap-1 rounded bg-sky-800 px-2 py-0.5 text-sky-100 hover:bg-sky-700"
             >
               <Send id={`browser-send-icon-${tab.key}`} size={12} />
-              Send to agent
+              {picked.image ? "Attach crop to agent" : "Send to agent"}
             </button>
           ) : null}
           <button
             id={`browser-pick-dismiss-${tab.key}`}
             type="button"
             aria-label={picking ? "Cancel selection" : "Dismiss selection"}
+            disabled={attaching}
             onClick={() => {
               if (picking) stopPick();
               setPicked(null);

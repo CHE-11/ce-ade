@@ -14,12 +14,9 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
-#[cfg(debug_assertions)]
-use tauri::Emitter;
+use tauri::{Emitter, Listener};
 
-#[cfg(debug_assertions)]
 const FIRST_PORT: u16 = 47321;
-#[cfg(debug_assertions)]
 const PORT_ATTEMPTS: u16 = 10;
 const MAX_SNAPSHOT_BYTES: usize = 512 * 1024;
 const MAX_REQUEST_BYTES: usize = 16 * 1024;
@@ -299,10 +296,11 @@ fn route(raw: &str, feedback: &DevFeedback, token: &str) -> (u16, String) {
     let mut parts = request.split_whitespace();
     let method = parts.next().unwrap_or("");
     let path = parts.next().unwrap_or("").split('?').next().unwrap_or("");
-    if method != "GET" {
+    let pick = method == "POST" && path == "/pick-component";
+    if !pick && method != "GET" {
         return (405, r#"{"error":"method not allowed"}"#.into());
     }
-    if path != "/feedback" {
+    if !pick && path != "/feedback" && path != "/screenshot" {
         return (404, r#"{"error":"not found"}"#.into());
     }
     let mut authorization = "";
@@ -320,8 +318,83 @@ fn route(raw: &str, feedback: &DevFeedback, token: &str) -> (u16, String) {
     if !bearer_matches(authorization, token) {
         return (401, r#"{"error":"unauthorized"}"#.into());
     }
+    if pick {
+        return request_component(feedback);
+    }
+    if path == "/screenshot" {
+        use tauri::Manager;
+        let Some(view) = feedback.app.as_ref().and_then(|app| crate::windows::target(app).and_then(|w| app.get_webview(w.label()))) else {
+            return (503, r#"{"error":"The main webview is unavailable."}"#.into());
+        };
+        return match crate::browser::capture_image(&view, "png", 100, false) {
+            Ok(data) => (200, serde_json::json!({ "data": data }).to_string()),
+            Err(error) => (503, serde_json::json!({ "error": error }).to_string()),
+        };
+    }
     feedback.refresh_ui_if_stale();
     (200, feedback.current())
+}
+
+// One short-lived reply listener per request. Never accept a script or a
+// selector from the caller. Only a click in the debug window supplies data.
+fn request_component(feedback: &DevFeedback) -> (u16, String) {
+    let Some(app) = feedback.app.as_ref() else {
+        return (503, "null".into());
+    };
+    let Some(window) = crate::windows::target(app) else {
+        return (503, "null".into());
+    };
+    if !window.is_visible().unwrap_or(false) {
+        return (503, "null".into());
+    }
+    let reply = format!("component-picked-{}", uuid::Uuid::new_v4());
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let listener = app.listen(reply.clone(), move |event| {
+        let _ = tx.try_send(event.payload().to_owned());
+    });
+    let _ = window.unminimize();
+    let _ = window.set_focus();
+    let result = window.emit_to(window.label(), "pick-component", reply).ok()
+        .and_then(|_| rx.recv_timeout(Duration::from_secs(62)).ok());
+    app.unlisten(listener);
+    result.map_or((503, "null".into()), |body| (200, body))
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct ComponentSelection {
+    element: String,
+    components: Vec<String>,
+    source: Option<String>,
+}
+
+#[tauri::command]
+pub async fn pick_dev_component(
+    project: String,
+    window: tauri::WebviewWindow,
+) -> Result<Option<ComponentSelection>, String> {
+    let unavailable = "Start Run Dev in the ce-ade checkout with a visible, up-to-date debug window.";
+    let path = Path::new(&project).join("src-tauri/target/ce-ade-dev.json");
+    let bytes = tauri::async_runtime::spawn_blocking(move || std::fs::read(path))
+        .await.map_err(|_| unavailable)?.map_err(|_| unavailable)?;
+    let config: Value = serde_json::from_slice(&bytes).map_err(|_| unavailable)?;
+    let port = config["port"].as_u64().ok_or(unavailable)?;
+    if !(u64::from(FIRST_PORT)..u64::from(FIRST_PORT + PORT_ATTEMPTS)).contains(&port) {
+        return Err(unavailable.into());
+    }
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(65))
+        .build().map_err(|_| unavailable)?;
+    let response = client.post(format!("http://127.0.0.1:{port}/pick-component"))
+        .bearer_auth(config["token"].as_str().ok_or(unavailable)?)
+        .send().await.and_then(|r| r.error_for_status()).map_err(|_| unavailable)?;
+    if response.content_length().is_none_or(|len| len > 8192) {
+        return Err(unavailable.into());
+    }
+    let selection = response.json().await.map_err(|_| unavailable)?;
+    let _ = window.set_focus();
+    Ok(selection)
 }
 
 fn bearer_matches(value: &str, token: &str) -> bool {
@@ -350,6 +423,7 @@ fn write_json(stream: &mut TcpStream, status: u16, body: &str) -> std::io::Resul
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        503 => "Service Unavailable",
         _ => "Error",
     };
     let header = format!(
@@ -504,8 +578,80 @@ mod tests {
         }
     }
 
+    #[cfg(all(windows, debug_assertions))]
+    #[test]
+    #[ignore = "runs an isolated WebView2 event loop"]
+    fn hidden_webview_png() {
+        use base64::Engine;
+        use tauri::Manager;
+
+        let mut context = tauri::generate_context!();
+        context.config_mut().build.dev_url = None;
+        context.config_mut().app.windows.clear();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let app = tauri::Builder::default()
+            .any_thread()
+            .register_uri_scheme_protocol("fixture", |_, _| {
+                tauri::http::Response::builder()
+                    .header("Content-Type", "text/html")
+                    .body(b"<!doctype html><body style='background:#123456'>".to_vec())
+                    .unwrap()
+            })
+            .setup(move |app| {
+                let (loaded, ready) = std::sync::mpsc::channel();
+                let url = tauri::WebviewUrl::CustomProtocol("fixture://localhost/".parse()?);
+                tauri::WebviewWindowBuilder::new(app, "main", url)
+                    .visible(false)
+                    .focused(false)
+                    .data_directory(port_file_path().with_file_name("hidden-png-test"))
+                    .on_page_load(move |_, payload| {
+                        if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+                            let _ = loaded.send(());
+                        }
+                    })
+                    .build()?;
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    let feedback = DevFeedback::enabled_with_app(handle.clone());
+                    if ready.recv_timeout(Duration::from_secs(15)).is_ok() {
+                        let result = route(
+                            "GET /screenshot HTTP/1.1\r\nAuthorization: Bearer test\r\n\r\n",
+                            &feedback,
+                            "test",
+                        );
+                        let window = handle.get_webview_window("main").unwrap();
+                        let visible = window.is_visible().unwrap();
+                        tx.send((result, visible)).unwrap();
+                    }
+                    handle.exit(0);
+                });
+                Ok(())
+            })
+            .build(context)
+            .unwrap();
+        app.run_return(|_, _| {});
+        let ((status, body), visible) = rx.recv().unwrap();
+        assert!(!visible);
+        assert_eq!(status, 200, "{body}");
+        let response: Value = serde_json::from_str(&body).unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(response["data"].as_str().unwrap())
+            .unwrap();
+        let image = tauri::image::Image::from_bytes(&bytes).unwrap();
+        assert_eq!(&image.rgba()[..4], &[18, 52, 86, 255]);
+    }
+
     #[test]
     fn route_requires_the_bearer_token() {
+        let picker = DevFeedback::enabled();
+        assert_eq!(route("POST /pick-component HTTP/1.1\r\n\r\n", &picker, "secret").0, 401);
+        assert_eq!(route("POST /pick-component HTTP/1.1\r\nAuthorization: Bearer secret\r\n\r\n", &picker, "secret").0, 503);
+        let (status, _) = route(
+            "GET /screenshot HTTP/1.1\r\n\r\n",
+            &DevFeedback::enabled(),
+            "secret-token",
+        );
+        assert_eq!(status, 401);
         let feedback = DevFeedback::enabled();
         let (status, _) = route("GET /feedback HTTP/1.1\r\n\r\n", &feedback, "secret-token");
         assert_eq!(status, 401);

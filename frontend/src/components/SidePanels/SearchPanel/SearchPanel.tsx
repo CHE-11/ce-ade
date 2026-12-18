@@ -2,7 +2,7 @@ import { observeResize } from "../../../lib/observe-resize";
 import { refreshedTop, searchIndex, searchWindow, type SearchSection } from "../../../lib/search-window";
 import { searchResults, type FileHits } from "../../../lib/search-results";
 import { listen } from "@tauri-apps/api/event";
-import { CaseSensitive, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Ellipsis, List, ListTree, Loader2, Regex, Replace, ReplaceAll, TextSearch, WholeWord, X } from "lucide-react";
+import { CaseSensitive, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Ellipsis, FileText, List, ListTree, Loader2, Regex, Replace, ReplaceAll, TextSearch, WholeWord, X } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from "react";
 import type { Project } from "../../../../../types/git";
 import type { FsChanged, SearchBatch, SearchHit, SearchOptions, SearchSummary } from "../../../../../types/workbench";
@@ -372,9 +372,11 @@ export function SearchPanel({ project, projects, seed, active, instance }: Props
     }
   };
 
-  const openHit = (file: FileHits, hit: SearchHit, preview: boolean) => {
-    const first = hit.ranges[0];
-    const location = { preview, line: hit.line, column: hit.column, endColumn: first ? hit.column + (first[1] - first[0]) : undefined };
+  const openSearchFile = (file: FileHits, preview: boolean, hit?: SearchHit) => {
+    const first = hit?.ranges[0];
+    const location = hit
+      ? { preview, line: hit.line, column: hit.column, endColumn: first ? hit.column + (first[1] - first[0]) : undefined }
+      : { preview };
     const editorProject = useEditor.getState().project;
     const sourceProject = file.project;
     if (!project && sourceProject && editorProject && workspaceProjects(editorProject)?.some((item) => sameProject(item.path, sourceProject))) {
@@ -387,8 +389,8 @@ export function SearchPanel({ project, projects, seed, active, instance }: Props
     }
     useEditor.getState().openFile(file.path, location);
   };
-  const openHitRef = useRef(openHit);
-  openHitRef.current = openHit;
+  const openSearchFileRef = useRef(openSearchFile);
+  openSearchFileRef.current = openSearchFile;
   const replaceRef = useRef(replacePaths);
   replaceRef.current = replacePaths;
   const toggleResult = useCallback((key: string) => setCollapsed((current) => ({ ...current, [key]: !current[key] })), []);
@@ -400,7 +402,7 @@ export function SearchPanel({ project, projects, seed, active, instance }: Props
       return next;
     });
   }, []);
-  const openResult = useCallback((file: FileHits, hit: SearchHit, preview: boolean) => openHitRef.current(file, hit, preview), []);
+  const openResult = useCallback((file: FileHits, preview: boolean, hit?: SearchHit) => openSearchFileRef.current(file, preview, hit), []);
   const replaceResults = useCallback((targets: { project: string; path: string }[]) => void replaceRef.current(targets), []);
 
   if (!active) return null;
@@ -625,7 +627,7 @@ const SearchResults = memo(function SearchResults({
   onDismissFile: (key: string) => void;
   onDismissFiles: (keys: string[]) => void;
   onReplaceFiles: (targets: { project: string; path: string }[]) => void;
-  onOpen: (file: FileHits, hit: SearchHit, preview: boolean) => void;
+  onOpen: (file: FileHits, preview: boolean, hit?: SearchHit) => void;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const probe = useRef<HTMLDivElement>(null);
@@ -799,7 +801,7 @@ function SearchFile({
   onToggle: () => void;
   onDismiss: () => void;
   onReplace: () => void;
-  onOpen: (file: FileHits, hit: SearchHit, preview: boolean) => void;
+  onOpen: (file: FileHits, preview: boolean, hit?: SearchHit) => void;
 }) {
   const path = file.path;
   const directory = dirName(path);
@@ -834,9 +836,22 @@ function SearchFile({
           <ChevronDown id={domId("search-file-chevron", file.key)} size={12} className="shrink-0 text-zinc-500" style={searchIconStyle} />
         )}
         <SearchGlyph id={domId("search-file-icon", file.key)} path={path} />
-        <span id={domId("search-file-name", file.key)} className={cn("truncate text-zinc-300", showPath ? "max-w-[60%] shrink-0" : "min-w-0 flex-1")}>
+        <span id={domId("search-file-name", file.key)} className={cn("min-w-0 truncate text-zinc-300", showPath && "max-w-[60%]")}>
           {fileName(path)}
         </span>
+        <button
+          id={domId("search-file-open", file.key)}
+          type="button"
+          title="Open file"
+          aria-label={`Open ${fileName(path)}`}
+          onClick={(event) => {
+            event.stopPropagation();
+            onOpen(file, false);
+          }}
+          className="pointer-events-none shrink-0 rounded p-0.5 text-zinc-400 opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 hover:bg-zinc-700 hover:text-zinc-100 focus-visible:pointer-events-auto focus-visible:opacity-100"
+        >
+          <FileText id={domId("search-file-open-icon", file.key)} aria-hidden="true" size={12} style={searchIconStyle} />
+        </button>
         {showPath && directory ? (
           <span
             id={domId("search-file-dir", file.key)}
@@ -848,9 +863,9 @@ function SearchFile({
           >
             {`\u202D${directory}\u202C`}
           </span>
-        ) : showPath ? (
+        ) : (
           <span id={domId("search-file-dir", file.key)} className="min-w-0 flex-1" />
-        ) : null}
+        )}
         {showReplace ? (
           <button
             id={domId("search-file-replace", file.key)}
@@ -896,8 +911,8 @@ function SearchFile({
                 draggable
                 onDragStart={dragFile}
                 onDragEnd={() => endPathDrag()}
-                onClick={() => onOpen(file, hit, true)}
-                onDoubleClick={() => onOpen(file, hit, false)}
+                onClick={() => onOpen(file, true, hit)}
+                onDoubleClick={() => onOpen(file, false, hit)}
                 className="flex w-full text-left hover:bg-zinc-800/60"
                 style={searchRowStyle(hitIndent(indent), detailed ? "detail" : "hit")}
                 title={`${path}:${hit.line}:${hit.column}`}

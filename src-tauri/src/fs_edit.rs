@@ -311,6 +311,9 @@ pub fn write_text_file(
     eol: &str,
     expected_mtime_ms: Option<u64>,
 ) -> Result<WriteResult, String> {
+    // Serialize the version check and replacement across editor windows.
+    static SAVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = SAVE.lock().unwrap_or_else(|e| e.into_inner());
     let path = resolve(project, relative)?;
     if path.is_dir() {
         return Err(format!("{} is a folder.", display_path(&path).display()));

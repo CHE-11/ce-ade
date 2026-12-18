@@ -12,14 +12,14 @@ type Session = StandaloneDocument & {
   saving?: boolean;
   proposal?: { text: string; snapshot: string; conversation: string };
 };
-type Files = { active: string; recent: string[]; docs: Map<string, Session> };
-export const useFiles = create<Files>(() => ({ active: "", recent: [], docs: new Map() }));
+type Files = { active: string; recent: string[]; docs: Map<string, Session>; openNonce: number };
+export const useFiles = create<Files>(() => ({ active: "", recent: [], docs: new Map(), openNonce: 0 }));
 const key = "standalone-files";
 let sequence = 0;
 
 function select(active: string, recent = useFiles.getState().recent) {
   writeState(key, { active, recent });
-  useFiles.setState({ active, recent });
+  useFiles.setState(state => ({ active, recent, openNonce: active ? state.openNonce + 1 : state.openNonce }));
 }
 export function leaveFile() {
   sequence++;
@@ -99,7 +99,7 @@ export async function chooseFile() {
 export function restoreFiles() {
   const saved = fileHistory(readState(key, null));
   useFiles.setState({ recent: saved.recent });
-  if (saved.active) void openFiles([saved.active]);
+  return saved.active;
 }
 export async function forgetFile(path: string) {
   const doc = useFiles.getState().docs.get(path);

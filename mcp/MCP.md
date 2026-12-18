@@ -2,14 +2,14 @@
 
 The ce-ade MCP gives a local AI client read-only information about the running debug window: the current workspace, visible UI elements, and recent console warnings and errors. It cannot operate the UI or change repositories. It is intended for development and is unavailable in release builds.
 
-The installed app can edit this repository and launch that debug window with the **Run Dev** task. `.ce-ade/mcp.json` registers this server for the agent in the installed app, and `.ce-ade/rules/rules.mdc` tells that agent how to start the window and read it. The debug window keeps its own tabs and bridges.
+The installed app can edit this repository and launch that debug window with the **Run Dev Hidden** task. `.ce-ade/mcp.json` registers this server for the agent in the installed app, and `.ce-ade/rules/rules.mdc` tells that agent how to start the window and read it. The debug window keeps its own tabs and bridges.
 
 ## Connect
 
 **There is no MCP URL to add.** This server uses standard input/output (stdio), so configure your MCP client to launch Node with the server script. A client that only accepts HTTP or SSE MCP URLs cannot connect to this server as it currently exists.
 
 1. Install Node.js and pnpm, then run `pnpm install` in the repository root.
-2. Start the desktop debug app from the repository root with `pnpm tauri dev` (or the **Run Dev** task). `pnpm dev` alone starts the web page, not the desktop app or its feedback bridge.
+2. Reuse either running dev task. Start **Run Dev Hidden** for agent checks or **Run Dev** for interactive testing. Both use the same port and instance lock.
 3. Configure your client to start `node` with the absolute path to this checkout's `mcp/dev-server.mjs`. For example, in a client using the `mcpServers` format on Windows:
 
    ```json
@@ -33,6 +33,7 @@ The repository already includes [ce-ade configuration](../.ce-ade/mcp.json), [Cu
 - `app_status`: reports whether the debug app is reachable, its PID, title, readiness, and snapshot age.
 - `workspace`: returns workspace roots, selection, active repository, dialogs, changed file names, and recent activity.
 - `ui_tree`: returns visible elements with IDs, including their tag, role, text, and disabled state. Optionally pass `idPrefix` to filter IDs.
+- `screenshot` returns the main WebView2 viewport as a PNG on Windows, even for hidden runs. It captures rendered content on demand, including visible text. Native dialogs and embedded browser webviews are separate.
 - `console`: returns recent console warnings, errors, and unhandled exceptions.
 
 ## How it works

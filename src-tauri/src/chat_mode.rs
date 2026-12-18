@@ -1,0 +1,323 @@
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{fs, path::{Path, PathBuf}};
+use uuid::Uuid;
+
+pub const ROOT: &str = "chat-mode-ai-chats";
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Project {
+    id: Uuid,
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Operation {
+    Open,
+    SearchChats { query: String },
+    Persist { state: Value },
+    CreateProject { name: String },
+    RenameProject { project: Uuid, name: String },
+    Files { project: Uuid },
+    ImportFile { project: Uuid, name: String, data: String },
+    PasteFiles { project: Uuid },
+    PreviewImage { project: Uuid, name: String },
+    FileDirectory { project: Uuid, name: String },
+    ProjectDirectory { project: Uuid },
+    CreateFile { project: Uuid, name: String },
+    ReadFile { project: Uuid, name: String },
+    SaveFile { project: Uuid, name: String, text: String, original: String },
+}
+
+fn checked(path: PathBuf) -> Result<PathBuf, String> {
+    match path.symlink_metadata() {
+        Ok(meta) => {
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                if meta.file_attributes() & 0x400 != 0 {
+                    return Err("Chat Mode cannot use linked files or folders.".into());
+                }
+            }
+            if meta.is_symlink() { return Err("Chat Mode cannot follow links.".into()); }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e.to_string()),
+    }
+    Ok(path)
+}
+
+fn directory(parent: &Path, name: &str) -> Result<PathBuf, String> {
+    let path = checked(parent.join(name))?;
+    if !path.exists() {
+        fs::create_dir_all(&path).map_err(|e| e.to_string())?;
+    }
+    if !path.is_dir() { return Err("Chat Mode folder unavailable.".into()); }
+    Ok(path)
+}
+
+fn initialize(config: &Path) -> Result<PathBuf, String> {
+    if !config.is_dir() { return Err("Settings folder unavailable.".into()); }
+    let root = directory(config, ROOT)?;
+    for name in ["projects", "conversations", "deleted", "pending", "read"] {
+        directory(&root, name)?;
+    }
+    directory(&root.join("pending"), "last-written")?;
+    Ok(root)
+}
+
+pub fn root(app: &tauri::AppHandle, expected: &str) -> Result<PathBuf, String> {
+    let config = crate::app_storage::config(app)?;
+    if config != Path::new(expected) { return Err("Settings folder changed. Reopen Chat Mode.".into()); }
+    initialize(&config)
+}
+
+fn read<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Result<T, String> {
+    match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn projects(root: &Path) -> Result<Vec<Project>, String> {
+    read(&checked(root.join("projects.json"))?)
+}
+
+pub fn files(root: &Path, id: &str) -> Result<PathBuf, String> {
+    let project = Uuid::parse_str(id).map_err(|_| "Invalid Chat Mode project.")?;
+    if project.is_nil() {
+        return directory(&directory(root, "unfiled")?, "files");
+    }
+    if !projects(root)?.iter().any(|p| p.id == project) { return Err("Unknown Chat Mode project.".into()); }
+    let path = directory(&root.join("projects"), &project.to_string())?;
+    directory(&path, "files")
+}
+
+pub fn file(dir: &Path, name: &str) -> Result<PathBuf, String> {
+    let stem = name.split('.').next().unwrap_or("").trim().to_ascii_uppercase();
+    if name.is_empty() || name != name.trim() || name.ends_with('.') ||
+        name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) ||
+        name.chars().any(char::is_control) || matches!(stem.as_str(), "CON"|"PRN"|"AUX"|"NUL"|"CONIN$"|"CONOUT$") ||
+        (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.len() == 4 {
+        return Err("Use a valid file name without a directory.".into());
+    }
+    checked(dir.join(name))
+}
+
+const IMPORT_LIMIT: usize = 20 * 1024 * 1024;
+
+fn import_bytes(dir: &Path, name: &str, bytes: &[u8]) -> Result<String, String> {
+    use std::io::Write;
+    if bytes.len() > IMPORT_LIMIT { return Err("Chat attachments must be 20 MB or smaller.".into()); }
+    let path = file(dir, name)?;
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let suffix = path.extension().map(|s| format!(".{}", s.to_string_lossy())).unwrap_or_default();
+    for i in 0..10000 {
+        let candidate = if i == 0 { name.to_owned() } else { format!("{stem} ({i}){suffix}") };
+        let target = file(dir, &candidate)?;
+        let mut handle = match fs::File::create_new(&target) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+        };
+        if let Err(e) = handle.write_all(bytes) {
+            drop(handle);
+            let _ = fs::remove_file(target);
+            return Err(e.to_string());
+        }
+        return Ok(candidate);
+    }
+    Err("Too many files with the same name.".into())
+}
+
+fn read_attachment(path: &Path) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let meta = path.symlink_metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() { return Err("Paste individual files, not folders or links.".into()); }
+    if meta.len() > IMPORT_LIMIT as u64 { return Err("Chat attachments must be 20 MB or smaller.".into()); }
+    let mut bytes = Vec::new();
+    fs::File::open(path).map_err(|e| e.to_string())?.take(IMPORT_LIMIT as u64 + 1)
+        .read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    Ok(bytes)
+}
+
+fn screenshot_png(image: arboard::ImageData<'_>) -> Result<Vec<u8>, String> {
+    if image.bytes.len() > 128 * 1024 * 1024 { return Err("Clipboard image too large.".into()); }
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, image.width as u32, image.height as u32);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_compression(png::Compression::Fast);
+        let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
+        writer.write_image_data(&image.bytes).map_err(|e| e.to_string())?;
+    }
+    Ok(bytes)
+}
+
+fn execute(root: &Path, op: Operation) -> Result<Value, String> {
+    use Operation::*;
+    let state_path = checked(root.join("state.json"))?;
+    let project_path = checked(root.join("projects.json"))?;
+    match op {
+        SearchChats { query } => return Ok(json!(crate::ai_chat::search_chat_mode(root, &query)?)),
+        Open => return Ok(json!({"projects":projects(root)?, "state":read::<Value>(&state_path)?})),
+        Persist { state } => crate::ai_chat::write_json(&state_path, &state)?,
+        CreateProject { name } | RenameProject { name, .. } if name.trim().is_empty() =>
+            return Err("Enter a project name.".into()),
+        CreateProject { name } => {
+            let mut list = projects(root)?;
+            let id = Uuid::new_v4();
+            directory(&directory(&root.join("projects"), &id.to_string())?, "files")?;
+            list.push(Project { id, name });
+            crate::ai_chat::write_json(&project_path, &list)?;
+            return Ok(json!(list));
+        }
+        RenameProject { project, name } => {
+            let mut list = projects(root)?;
+            list.iter_mut().find(|p| p.id == project).ok_or("Unknown project.")?.name = name;
+            crate::ai_chat::write_json(&project_path, &list)?;
+            return Ok(json!(list));
+        }
+        Files { project } => {
+            let dir = files(root, &project.to_string())?;
+            let mut names = vec![];
+            for entry in fs::read_dir(&dir).map_err(|e| e.to_string())? {
+                let name = entry.map_err(|e| e.to_string())?.file_name().to_string_lossy().into_owned();
+                if file(&dir, &name)?.is_file() { names.push(name); }
+            }
+            names.sort();
+            return Ok(json!(names));
+        }
+        ImportFile { project, name, data } => {
+            if data.len() > IMPORT_LIMIT.div_ceil(3) * 4 { return Err("Chat attachments must be 20 MB or smaller.".into()); }
+            let bytes = STANDARD.decode(data).map_err(|_| "Invalid clipboard data.")?;
+            return import_bytes(&files(root, &project.to_string())?, &name, &bytes).map(Value::String);
+        }
+        PasteFiles { project } => {
+            let dir = files(root, &project.to_string())?;
+            let mut clipboard = arboard::Clipboard::new().map_err(|e| e.to_string())?;
+            let paths = match clipboard.get().file_list() {
+                Err(arboard::Error::ContentNotAvailable) => Vec::new(),
+                result => result.map_err(|e| e.to_string())?,
+            };
+            let mut names = Vec::new();
+            if paths.is_empty() {
+                match clipboard.get_image() {
+                    Ok(image) => names.push(import_bytes(&dir, "image.png", &screenshot_png(image)?)?),
+                    Err(arboard::Error::ContentNotAvailable) => (),
+                    Err(e) => return Err(e.to_string()),
+                }
+            }
+            drop(clipboard);
+            for path in paths {
+                let path = checked(path)?;
+                let name = path.file_name().and_then(|s| s.to_str()).ok_or("Invalid file name.")?;
+                names.push(import_bytes(&dir, name, &read_attachment(&path)?)?);
+            }
+            return Ok(json!(names));
+        }
+        PreviewImage { project, name } => {
+            let mime = crate::ai_chat::image_mime(&name).ok_or("Unsupported image.")?;
+            let path = file(&files(root, &project.to_string())?, &name)?;
+            let data = STANDARD.encode(read_attachment(&path)?);
+            return Ok(Value::String(format!("data:{mime};base64,{data}")));
+        }
+        FileDirectory { project, name } => {
+            let dir = files(root, &project.to_string())?;
+            if !file(&dir, &name)?.is_file() {
+                return Err("The file is no longer on disk.".into());
+            }
+            return Ok(json!(dir));
+        }
+        ProjectDirectory { project } => return Ok(json!(files(root, &project.to_string())?)),
+        CreateFile { project, name } => {
+            let path = file(&files(root, &project.to_string())?, &name)?;
+            fs::File::create_new(path).map_err(|e| e.to_string())?;
+        }
+        ReadFile { project, name } => {
+            let path = file(&files(root, &project.to_string())?, &name)?;
+            return fs::read_to_string(path).map(Value::String).map_err(|e| e.to_string());
+        }
+        SaveFile { project, name, text, original } => {
+            use std::io::Write;
+            let dir = files(root, &project.to_string())?;
+            let path = file(&dir, &name)?;
+            if fs::read_to_string(&path).map_err(|e| e.to_string())? != original {
+                return Err("File changed on disk. Copy your edits before reopening.".into());
+            }
+            let tmp = dir.join(Uuid::new_v4().to_string());
+            let mut handle = fs::File::create_new(&tmp).map_err(|e| e.to_string())?;
+            handle.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+            drop(handle);
+            fs::rename(tmp, path).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(Value::Null)
+}
+
+#[tauri::command]
+pub async fn chat_mode(app: tauri::AppHandle, folder: String, operation: Operation) -> Result<Value, String> {
+    crate::blocking(move || {
+        let _guard = crate::app_storage::storage_lock()?;
+        execute(&root(&app, &folder)?, operation)
+    }).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Operation::*;
+
+    #[test]
+    fn chat_mode_paste_preserves_bytes_and_existing_files() {
+        let config = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        fs::create_dir(&config).unwrap();
+        let root = initialize(&config).unwrap();
+        execute(&root, CreateProject { name: "Paste".into() }).unwrap();
+        let project = projects(&root).unwrap()[0].id;
+        let pixels = arboard::ImageData { width: 1, height: 1, bytes: std::borrow::Cow::Borrowed(&[5, 6, 7, 255]) };
+        assert!(screenshot_png(pixels).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
+        let paste = |name: &str, data: &str| execute(&root, ImportFile { project, name: name.into(), data: data.into() });
+        assert_eq!(paste("image.png", "iVBORw==").unwrap(), "image.png");
+        assert_eq!(paste("image.png", "YQ==").unwrap(), "image (1).png");
+        assert_eq!(execute(&root, PreviewImage { project, name: "image.png".into() }).unwrap(), "data:image/png;base64,iVBORw==");
+        assert!(paste("../oops", "YQ==").is_err());
+        assert!(paste("invalid", "???").is_err());
+        fs::remove_dir_all(config).unwrap();
+    }
+
+    #[test]
+    fn chat_mode_projects_own_their_files() {
+        let config = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        fs::create_dir(&config).unwrap();
+        let root = initialize(&config).unwrap();
+        let name = "notes.txt".to_owned();
+        for title in ["First", "Second"] {
+            let list = execute(&root, CreateProject { name: title.into() }).unwrap();
+            let project = serde_json::from_value(list.as_array().unwrap().last().unwrap()["id"].clone()).unwrap();
+            let create = || CreateFile { project, name: name.clone() };
+            execute(&root, create()).unwrap();
+            assert!(execute(&root, create()).is_err());
+            execute(&root, SaveFile { project, name: name.clone(), original: String::new(), text: title.into() }).unwrap();
+            assert!(execute(&root, SaveFile { project, name: name.clone(), original: String::new(), text: "stale".into() }).is_err());
+        }
+        for p in projects(&initialize(&config).unwrap()).unwrap() {
+            assert_eq!(execute(&root, ReadFile { project: p.id, name: name.clone() }).unwrap(), p.name);
+            let directory = execute(&root, ProjectDirectory { project: p.id }).unwrap();
+            let directory: PathBuf = serde_json::from_value(directory).unwrap();
+            assert_eq!(directory, files(&root, &p.id.to_string()).unwrap());
+        }
+        assert!(files(&root, &Uuid::new_v4().to_string()).is_err());
+        assert!(execute(&root, ProjectDirectory { project: Uuid::new_v4() }).is_err());
+        for invalid in ["..", "../outside", "x\\y", "c:foo", "nul.txt", "trailing."] {
+            assert!(file(&root, invalid).is_err());
+        }
+        assert!(!config.join("ai-chat").exists());
+        fs::remove_dir_all(config).unwrap();
+    }
+}

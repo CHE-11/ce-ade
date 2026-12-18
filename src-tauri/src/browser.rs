@@ -62,7 +62,7 @@ struct Browser {
     directory: PathBuf,
     waiters: Mutex<HashMap<String, Sender<Result<Value, String>>>>,
     pages: Mutex<HashMap<String, PageLoadState>>,
-    tabs: Mutex<Vec<BrowserTabSnapshot>>,
+    tabs: Mutex<HashMap<String, Vec<BrowserTabSnapshot>>>,
 }
 
 fn host() -> &'static Mutex<Option<Arc<Browser>>> {
@@ -85,7 +85,7 @@ pub fn install(app: &AppHandle) {
         directory: state_folder().join("browsers"),
         waiters: Mutex::new(HashMap::new()),
         pages: Mutex::new(HashMap::new()),
-        tabs: Mutex::new(Vec::new()),
+        tabs: Mutex::new(HashMap::new()),
     });
     *host()
         .lock()
@@ -134,6 +134,7 @@ fn executable() -> Result<String, String> {
 
 #[tauri::command]
 pub async fn browser_open(
+    window: tauri::Window,
     app: AppHandle,
     label: String,
     url: String,
@@ -143,7 +144,7 @@ pub async fn browser_open(
     height: f64,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        open_webview(&app, &label, &url, x, y, width, height)
+        open_webview(&app, window.label(), &label, &url, x, y, width, height)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -334,10 +335,30 @@ pub async fn browser_devtools(app: AppHandle, label: String) -> Result<(), Strin
 }
 
 #[tauri::command]
-pub async fn browser_pick(app: AppHandle, label: String) -> Result<Option<Value>, String> {
-    tauri::async_runtime::spawn_blocking(move || pick_element(&app, &label))
+pub async fn browser_pick(app: AppHandle, label: String, screenshot: Option<bool>, full: Option<bool>) -> Result<Option<Value>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut picked = pick_element(&app, &label, screenshot == Some(true) && full != Some(true))?;
+        if let Some(element) = picked.as_mut() {
+            // Never trust an image supplied by page JavaScript.
+            element.as_object_mut().ok_or("Invalid selection.")?.remove("image");
+            if screenshot == Some(true) {
+                let page = app.get_webview(&require_label(&label)?).ok_or("Browser tab closed.")?;
+                if webview_url(&page).as_deref() != element["url"].as_str() {
+                    return Err("Page changed during selection. Please pick again.".into());
+                }
+                element["image"] = Value::String(capture_image(&page, "png", 100, false)?);
+            }
+        }
+        Ok(picked)
+    })
         .await
         .map_err(|error| error.to_string())?
+}
+
+pub fn release_window(label: &str) {
+    if let Ok(browser) = current() {
+        browser.tabs.lock().unwrap_or_else(|e| e.into_inner()).remove(label);
+    }
 }
 
 pub fn open_tab_snapshots(project: &str) -> Vec<BrowserTabSnapshot> {
@@ -348,7 +369,7 @@ pub fn open_tab_snapshots(project: &str) -> Vec<BrowserTabSnapshot> {
         .tabs
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .iter()
+        .values().flatten()
         .filter(|tab| crate::project_ade::project_key(&tab.project) == crate::project_ade::project_key(project)
             && tab.project_id.as_ref().is_none_or(|id| *id == crate::project_identity::owner(project)))
         .cloned()
@@ -356,12 +377,9 @@ pub fn open_tab_snapshots(project: &str) -> Vec<BrowserTabSnapshot> {
 }
 
 #[tauri::command]
-pub fn browser_sync_tabs(tabs: Vec<BrowserTabSnapshot>) -> Result<(), String> {
+pub fn browser_sync_tabs(window: tauri::Window, tabs: Vec<BrowserTabSnapshot>) -> Result<(), String> {
     let browser = current()?;
-    *browser
-        .tabs
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = tabs;
+    browser.tabs.lock().unwrap_or_else(|e| e.into_inner()).insert(window.label().into(), tabs);
     Ok(())
 }
 
@@ -393,6 +411,7 @@ window.addEventListener('keydown', event => {
 
 fn open_webview(
     app: &AppHandle,
+    parent: &str,
     label: &str,
     url: &str,
     x: f64,
@@ -410,7 +429,7 @@ fn open_webview(
         return Ok(());
     }
     let window = app
-        .get_window("main")
+        .get_window(parent)
         .ok_or_else(|| "The window is not open.".to_string())?;
     let parsed = Url::parse(&page).map_err(|_| "That address cannot be opened.".to_string())?;
     mark_page_loading(&label, Some(&page));
@@ -594,6 +613,7 @@ fn install_quick_open(webview: &tauri::Webview) {
     }
 
     let app = webview.app_handle().clone();
+    let parent = webview.window().label().to_owned();
     let _ = webview.with_webview(move |platform| unsafe {
         let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
             let Some(args) = args else { return Ok(()) };
@@ -618,10 +638,11 @@ fn install_quick_open(webview: &tauri::Webview) {
                 if !status.WasKeyDown.as_bool() {
                     // Return from the synchronous accelerator callback before changing focus.
                     let app = app.clone();
+                    let parent = parent.clone();
                     let _ = app.clone().run_on_main_thread(move || {
-                        if let Some(main) = app.get_webview("main") {
+                        if let Some(main) = app.get_webview(&parent) {
                             let _ = main.set_focus();
-                            let _ = main.emit_to("main", "browser-quick-open", ());
+                            let _ = main.emit_to(parent, "browser-quick-open", ());
                         }
                     });
                 }
@@ -996,6 +1017,11 @@ impl Browser {
         let project = payload.get("project").and_then(Value::as_str)
             .filter(|path| !path.is_empty())
             .ok_or_else(|| "Browser project missing. Start a new agent session.".to_string())?;
+        let target = self.tabs.lock().unwrap_or_else(|e| e.into_inner()).iter()
+            .find(|(_, tabs)| tabs.iter().any(|tab| key == Some(tab.key.as_str()) && tab.project == project))
+            .map(|(owner, _)| owner.clone())
+            .or_else(|| crate::windows::target(&self.app).map(|window| window.label().to_owned()))
+            .ok_or("No application window is available")?;
         let id = random_id();
         let (tx, rx) = mpsc::channel();
         self.waiters
@@ -1003,7 +1029,7 @@ impl Browser {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(id.clone(), tx);
         self.app
-            .emit(
+            .emit_to(target,
                 "browser-request",
                 json!({ "project": project, "id": id, "action": action, "url": url, "key": key }),
             )
@@ -1663,8 +1689,8 @@ fn page_ready(app: &AppHandle, label: &str, waiting_target: bool) -> bool {
     width >= 20.0 && ready != "loading"
 }
 
-fn pick_element(app: &AppHandle, label: &str) -> Result<Option<Value>, String> {
-    let armed = format!("{PAGE_SCRIPT}\nceAdePick();\n");
+fn pick_element(app: &AppHandle, label: &str, allow_crop: bool) -> Result<Option<Value>, String> {
+    let armed = format!("{PAGE_SCRIPT}\nceAdePick({allow_crop});\n");
     let first = eval_page(app, label, &armed, Duration::from_secs(120))?;
     if let Some(done) = finished_pick(&first) {
         return done;

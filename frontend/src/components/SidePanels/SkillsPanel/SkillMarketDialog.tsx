@@ -1,4 +1,4 @@
-import { Check, ExternalLink, Search, Store } from "lucide-react";
+import { Check, ExternalLink, Search, Store, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { SkillInstallReport, SkillMarketGroup, SkillMarketHit, SkillMarketPreview, SkillMarketSkill, SkillScope } from "../../../../../types/workbench";
 import { messageOf } from "../../../lib/tree";
@@ -91,7 +91,9 @@ export function SkillMarketDialog({
   skills,
   sid,
   onClose,
+  libraryOnly = false,
 }: {
+  libraryOnly?: boolean;
   project: string | null;
   skills: { scope: SkillScope; folder: string }[];
   sid: (id: string) => string;
@@ -288,7 +290,10 @@ export function SkillMarketDialog({
   };
 
   return (
-    <Dialog id={sid("skills-market-dialog")} title="Add skills" open onClose={onClose} panelClassName="max-w-3xl">
+    <Dialog id={sid("skills-market-dialog")} title="Add skills" open onClose={onClose} panelClassName="max-w-3xl"
+      headerActions={libraryOnly && <button id={sid("skills-market-close")} type="button" aria-label="Close marketplace" onClick={onClose} className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white">
+        <X id={sid("skills-market-x")} size={16} />
+      </button>}>
       <div id={sid("skills-market-layout")} className="flex flex-col gap-3">
         <div id={sid("skills-market-toolbar")} className="flex flex-wrap items-center gap-2">
           <div id={sid("skills-market-tabs")} className="flex rounded-md border border-zinc-700 p-0.5">
@@ -311,7 +316,7 @@ export function SkillMarketDialog({
               On this computer
             </button>
           </div>
-          <div id={sid("skills-market-scope")} className="flex min-w-48 flex-1 rounded-md border border-zinc-700 p-0.5">
+          {!libraryOnly && <div id={sid("skills-market-scope")} className="flex min-w-48 flex-1 rounded-md border border-zinc-700 p-0.5">
             {(["library", "project", "always"] as const).map((item) => (
               <button
                 id={sid(`skills-market-scope-${item}`)}
@@ -330,10 +335,10 @@ export function SkillMarketDialog({
                 {SCOPE_LABEL[item]}
               </button>
             ))}
-          </div>
+          </div>}
         </div>
         <p id={sid("skills-market-note")} className="text-xs leading-5 text-zinc-500">
-          {scope === "library" ? "Save to Library only. Drag a skill into a project section later to use it." : `Save to Library and ${SCOPE_LABEL[scope]}. Replace updates both copies.`}
+          {libraryOnly ? "Install skills into the shared Skill Library for use with / or @skill:." : scope === "library" ? "Save to Library only. Drag a skill into a project section later to use it." : `Save to Library and ${SCOPE_LABEL[scope]}. Replace updates both copies.`}
         </p>
         {banner ? (
           <p id={sid("skills-market-banner")} className={cn("text-xs leading-5", banner.tone === "ok" ? "text-emerald-300" : "text-amber-300")}>

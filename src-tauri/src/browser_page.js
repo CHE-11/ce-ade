@@ -313,6 +313,10 @@ function inspectPage(store, action) {
   const found = resolveTarget(store, action);
   if (found.error) return found;
   const el = found.el;
+  return inspectElement(el);
+}
+
+function inspectElement(el) {
   const rect = box(el);
   let styles = null;
   try {
@@ -928,14 +932,14 @@ function serializeEvalValue(value) {
   }
 }
 
-function ceAdePick() {
-  ceAdeArmPick();
+function ceAdePick(allowCrop = true) {
+  ceAdeArmPick(allowCrop);
   return new Promise((resolve) => {
     window.__ceAdePickResolve = resolve;
   });
 }
 
-function ceAdeArmPick() {
+function ceAdeArmPick(allowCrop = true) {
   if (window.__ceAdePickOn) return { status: "armed" };
   const root = document.documentElement;
   if (!root) return { status: "cancelled", error: "The page is not ready." };
@@ -945,7 +949,8 @@ function ceAdeArmPick() {
   overlay.id = "ce-ade-pick";
   overlay.style.cssText = "position:fixed;z-index:2147483646;pointer-events:none;box-sizing:border-box;border:2px solid #38bdf8;background:rgba(56,189,248,0.18);display:none;";
   const tag = document.createElement("div");
-  tag.style.cssText = "position:absolute;left:0;top:0;transform:translateY(-100%);background:#0c4a6e;color:#e0f2fe;font:12px/1.4 sans-serif;padding:1px 6px;white-space:nowrap;max-width:360px;overflow:hidden;";
+  tag.id = "ce-ade-pick-label";
+  tag.style.cssText = "position:fixed;background:#0c4a6e;color:#e0f2fe;font:12px/1.4 sans-serif;padding:2px 6px;white-space:nowrap;max-width:min(360px,95vw);overflow:hidden;";
   overlay.appendChild(tag);
   root.appendChild(overlay);
   const previousCursor = root.style.cursor;
@@ -955,45 +960,96 @@ function ceAdeArmPick() {
     if (!el || el === overlay || overlay.contains(el)) return null;
     return el;
   };
-  const move = (event) => {
-    if (!window.__ceAdePickOn) return;
-    const el = targetAt(event);
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    overlay.style.display = "block";
-    overlay.style.left = `${rect.left}px`;
-    overlay.style.top = `${rect.top}px`;
-    overlay.style.width = `${Math.max(rect.width, 2)}px`;
-    overlay.style.height = `${Math.max(rect.height, 2)}px`;
-    const described = ceAdeDescribe(el);
-    tag.textContent = `${described.role} ${described.name}`.trim();
-    window.__ceAdePick = { status: "hover", ...described };
-  };
-  const choose = (event) => {
-    if (!window.__ceAdePickOn) return;
+  let anchor = null;
+  const down = (event) => {
+    if (event.button !== 0 || anchor) return;
     const el = targetAt(event);
     if (!el) return;
     event.preventDefault();
     event.stopPropagation();
+    anchor = { el, x: event.clientX, y: event.clientY, id: event.pointerId };
+    root.setPointerCapture(event.pointerId);
+  };
+  const area = (event) => {
+    if (!anchor || !allowCrop) return;
+    const x = Math.max(0, Math.min(window.innerWidth, event.clientX));
+    const y = Math.max(0, Math.min(window.innerHeight, event.clientY));
+    const width = Math.abs(x - anchor.x);
+    const height = Math.abs(y - anchor.y);
+    if (width < 4 || height < 4) return;
+    return { x: Math.min(x, anchor.x), y: Math.min(y, anchor.y), width, height };
+  };
+  const move = (event) => {
+    if (!window.__ceAdePickOn) return;
+    const el = anchor?.el ?? targetAt(event);
+    if (!el) return;
+    const crop = area(event);
+    const rect = crop ?? el.getBoundingClientRect();
+    overlay.style.display = "block";
+    overlay.style.left = `${rect.x}px`;
+    overlay.style.top = `${rect.y}px`;
+    overlay.style.width = `${Math.max(rect.width, 2)}px`;
+    overlay.style.height = `${Math.max(rect.height, 2)}px`;
+    overlay.style.boxShadow = crop ? "0 0 0 100vmax rgba(0,0,0,.32)" : "none";
+    overlay.style.background = crop ? "transparent" : "rgba(56,189,248,.18)";
+    const role = roleOf(el);
+    tag.textContent = crop
+      ? `${crop.width} × ${crop.height} · Release to crop · Esc cancels`
+      : `${role} ${selectorOf(el)}${allowCrop ? " · Click or drag" : ""}`;
+    tag.style.left = Math.max(0, Math.min(rect.x, window.innerWidth - tag.offsetWidth)) + "px";
+    tag.style.top = Math.max(0, Math.min(window.innerHeight - 24, rect.y >= 24 ? rect.y - 24 : rect.y + 3)) + "px";
+    window.__ceAdePick = { status: "hover", role, crop };
+  };
+  const choose = (event) => {
+    if (!window.__ceAdePickOn) return;
+    const el = anchor?.el ?? targetAt(event);
+    if (!el) return;
+    event.preventDefault();
+    event.stopPropagation();
     const described = ceAdeDescribe(el);
-    const result = { status: "selected", ...described };
+    const { rect, styles } = inspectElement(el);
+    const tree = [];
+    for (let node = el; node && tree.length < 10; node = node.parentElement) {
+      tree.push(node.tagName.toLowerCase() + (node.id ? "#" + node.id.slice(0, 100) : ""));
+    }
+    const result = {
+      status: "selected", ...described, rect, styles, tree, crop: area(event),
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+    };
+    if (el.matches("input, textarea, select, [contenteditable]")) {
+      result.name = el.getAttribute("aria-label") || result.role;
+    }
+    // Avoid copying raw markup containing form values, hidden fields or tokens.
+    result.text = "";
+    result.html = "";
     window.__ceAdePick = result;
     finish();
     if (window.__ceAdePickResolve) window.__ceAdePickResolve(result);
   };
+  const cancel = () => ceAdeCancelPick();
   const key = (event) => {
-    if (event.key === "Escape") ceAdeCancelPick();
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      cancel();
+    }
   };
   const finish = () => {
     window.__ceAdePickOn = false;
-    document.removeEventListener("mousemove", move, true);
+    document.removeEventListener("pointerdown", down, true);
+    document.removeEventListener("pointermove", move, true);
+    document.removeEventListener("pointercancel", cancel, true);
+    if (anchor && root.hasPointerCapture(anchor.id)) root.releasePointerCapture(anchor.id);
+    anchor = null;
     document.removeEventListener("click", choose, true);
     document.removeEventListener("keydown", key, true);
     root.style.cursor = previousCursor;
     overlay.remove();
   };
   window.__ceAdePickFinish = finish;
-  document.addEventListener("mousemove", move, true);
+  document.addEventListener("pointerdown", down, true);
+  document.addEventListener("pointermove", move, true);
+  document.addEventListener("pointercancel", cancel, true);
   document.addEventListener("click", choose, true);
   document.addEventListener("keydown", key, true);
   return { status: "armed" };

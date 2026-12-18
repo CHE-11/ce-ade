@@ -64,6 +64,7 @@ impl Pending {
 }
 
 struct Root {
+    windows: std::collections::HashSet<String>,
     path: PathBuf,
     label: String,
     pending: Pending,
@@ -262,7 +263,7 @@ fn start(app: AppHandle) -> Result<ProjectWatcher, String> {
     Ok(ProjectWatcher { watcher, roots })
 }
 
-pub fn watch_project(app: AppHandle, project: &str) -> Result<(), String> {
+pub fn watch_project(app: AppHandle, owner: &str, project: &str) -> Result<(), String> {
     let path = PathBuf::from(project);
     if !path.is_dir() {
         return Err(format!("Project folder does not exist: {project}"));
@@ -275,10 +276,12 @@ pub fn watch_project(app: AppHandle, project: &str) -> Result<(), String> {
     let Some(shared) = service.as_mut() else { unreachable!() };
     {
         let mut roots = shared.roots.lock().unwrap_or_else(|e| e.into_inner());
-        if roots.contains_key(&key) {
+        if let Some(root) = roots.get_mut(&key) {
+            root.windows.insert(owner.into());
             return Ok(());
         }
         roots.insert(key.clone(), Root {
+            windows: [owner.to_owned()].into(),
             path: path.clone(),
             label: project.to_string(),
             pending: Pending::default(),
@@ -300,12 +303,24 @@ pub fn watch_project(app: AppHandle, project: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn unwatch_project(project: &str) {
+pub fn release_window(owner: &str) {
+    let projects: Vec<_> = {
+        let service = WATCHER.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(shared) = service.as_ref() else { return };
+        let roots = shared.roots.lock().unwrap_or_else(|e| e.into_inner());
+        roots.values().filter(|r| r.windows.contains(owner)).map(|r| r.label.clone()).collect()
+    };
+    for project in projects { unwatch_project(owner, &project); }
+}
+
+pub fn unwatch_project(owner: &str, project: &str) {
     let key = crate::index::project_key(Path::new(project));
     let mut service = WATCHER.lock().unwrap_or_else(|e| e.into_inner());
     let Some(shared) = service.as_mut() else { return };
     let (removed, empty) = {
         let mut roots = shared.roots.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(root) = roots.get_mut(&key) else { return };
+        if !root.windows.remove(owner) || !root.windows.is_empty() { return; }
         (roots.remove(&key), roots.is_empty())
     };
     if let Some(root) = removed {
@@ -341,7 +356,7 @@ mod tests {
         for label in (0..30).map(|i| format!("/p{i}")).chain(["/p0/sub".to_string()]) {
             let path = PathBuf::from(&label);
             roots.insert(crate::index::project_key(&path), Root {
-                path, label, pending: Pending::default(),
+                windows: Default::default(), path, label, pending: Pending::default(),
             });
         }
         assert!(collect_path(&mut roots, Path::new("/p0/sub/code.rs"), false));

@@ -6,7 +6,22 @@ import { useAgents, type SessionState } from "../../lib/stores/agents";
 import { useSettings } from "../../lib/stores/settings";
 import { domId } from "../../lib/tree";
 
-type QueueTarget = { agent: string; session: string } | undefined;
+import { THINKING_LEVELS, isThinkingLevel } from "../../lib/agent-models";
+import { WORK_MODES, workModeOf } from "../../lib/agent-work-modes";
+import { supportsFast } from "../../lib/fast-mode";
+import { useAgentCatalog } from "../../lib/stores/agent-catalog";
+import { FastToggle } from "../FastToggle";
+import { ModelCombobox } from "../Settings/ModelCombobox";
+import { useAgentComposerModels } from "./useAgentComposerModels";
+
+type QueueTarget = { agent: string; session: string };
+type QueueProps = {
+  id: string;
+  queue: SessionState["queue"];
+  target: QueueTarget;
+  project: string | null;
+  recordId: SessionState["recordId"];
+};
 
 function indexInQueue(list: HTMLElement, y: number) {
   const rows = list.querySelectorAll<HTMLElement>("[data-queue-turn]");
@@ -31,7 +46,14 @@ type QueueGesture = {
   frame: number;
 };
 
-export const AgentQueue = memo(function AgentQueue({ id, queue, target }: { id: string; queue: SessionState["queue"]; target: QueueTarget }) {
+export const AgentQueue = memo(function AgentQueue({ id, queue, target, project, recordId }: QueueProps) {
+  const { agent } = target;
+  const hiddenModels = useSettings(state => state.agents.hiddenModels?.[agent]);
+  const advertised = useAgentCatalog(state => state.advertised);
+  const freeHand = agent.startsWith("freehand-wsl-");
+  const { accessible, catalog, modelsLoading } = useAgentComposerModels({
+    agent, project, session: { name: target.session, recordId }, model: "", hiddenModels, running: true, visible: false,
+  });
   const sendKey = useSettings((state) => state.chat.sendKey);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
@@ -228,13 +250,17 @@ export const AgentQueue = memo(function AgentQueue({ id, queue, target }: { id: 
     <ul id={id} ref={listRef} aria-label="Queued messages" className="mb-1.5 flex max-h-40 flex-col gap-1 overflow-y-auto">
       {queue.map((item, index) => {
         const editing = editingId === item.turnId;
+        const row = domId("agent-queue-item", item.turnId);
+        const configure = (changes: Parameters<ReturnType<typeof useAgents.getState>["configureQueued"]>[1]) =>
+          useAgents.getState().configureQueued(item.turnId, changes, target);
+        const modeLocked = Boolean(item.modeCommand || item.buildPlan || item.swarm?.resumeFrom || item.isAutoFix || item.handoff);
         return (
           <li
-            id={domId("agent-queue-item", item.turnId)}
+            id={row}
             key={item.turnId}
             data-queue-turn={item.turnId}
             className={cn(
-              "flex items-center gap-0.5 rounded bg-zinc-900 px-1 py-0.5 text-[11px] text-zinc-400 select-none",
+              "flex shrink-0 flex-wrap items-center gap-0.5 rounded bg-zinc-900 px-1 py-0.5 text-[11px] text-zinc-400 select-none",
               editing && "items-start",
               dragId === item.turnId && "opacity-40",
               dropIndex === index && "shadow-[inset_0_2px_0_0_#38bdf8]",
@@ -357,6 +383,29 @@ export const AgentQueue = memo(function AgentQueue({ id, queue, target }: { id: 
               >
                 <X id={domId("agent-queue-remove-icon", item.turnId)} size={11} />
               </button>
+            </div>
+            <div id={row + "-options"} className="flex min-w-0 basis-full flex-wrap items-center gap-1 pl-6">
+              <span id={row + "-provider"} className="max-w-28 truncate text-zinc-500" title={agent}>{agent}</span>
+              <select id={row + "-mode"} aria-label="Queued work mode" value={item.workMode} disabled={modeLocked}
+                title={item.modeCommand ? "Edit the slash command to change mode" : workModeOf(item.workMode).label}
+                className="rounded bg-zinc-900 text-sky-300 hover:bg-zinc-800"
+                onChange={event => configure({ workMode: workModeOf(event.target.value).id })}>
+                {WORK_MODES.map(mode => <option id={row + "-mode-" + mode.id} key={mode.id} value={mode.id}>{mode.label}</option>)}
+              </select>
+              {!freeHand && <>
+                {item.workMode === "cheap" && <span id={row + "-cap"} title="Maximum model and thinking level">Max</span>}
+                <ModelCombobox id={row + "-model"} compact value={item.model} models={catalog} loading={modelsLoading}
+                  disabled={false} allowCustom={accessible == null} title={item.model || "Provider default"}
+                  onChange={model => configure({ model })} />
+                <select id={row + "-thinking"} aria-label="Queued thinking level" title="Thinking level"
+                  className="rounded bg-zinc-900 hover:bg-zinc-800" value={item.thinking ?? ""}
+                  onChange={({ target: { value } }) => configure({ thinking: isThinkingLevel(value) ? value : null })}>
+                  <option id={row + "-default"} value="">Auto think</option>
+                  {THINKING_LEVELS.map(level => <option id={row + "-think-" + level.id} key={level.id} value={level.id}>{level.label}</option>)}
+                </select>
+                {supportsFast(advertised, agent, item.model) &&
+                  <FastToggle id={row + "-fast"} active={item.fast} onChange={fast => configure({ fast })} />}
+              </>}
             </div>
           </li>
         );

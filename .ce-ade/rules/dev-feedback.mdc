@@ -5,11 +5,11 @@ alwaysApply: true
 
 # Dev feedback
 
-When ce-ade is running from `pnpm tauri dev` (the **Run Dev** task), use the `ce-ade` MCP tools to check UI work. The installed app gets this server from `.ce-ade/mcp.json` and can start that task itself.
+Use the ce-ade MCP with either debug task. Prefer `Run Dev Hidden` for automated verification.
 
 - `app_status` — whether the debug window is up, and how old the snapshot is
 - `workspace` — roots, selection, active repo, dialogs, activity log
 - `ui_tree` — visible elements and their ids. Pass `idPrefix` to narrow the list
 - `console` — recent warnings and errors
 
-Do not open the Vite URL, use browser tools, or run `vite preview`. These tools are read-only. They do not click, commit, push, or change settings. If `app_status` says the app is not running and you have the `tasks` MCP tools, check `task_status` for `Run Dev`, start `Run Dev` with `run_task` if no run is active, wait until `task_log` confirms the dev profile finished, and then re-run `app_status`, `workspace`, `ui_tree`, and `console` in the same turn. Only ask the user to start `Run Dev` if no task-runner tools are available.
+Never use the Vite URL, browser tools or `vite preview` for verification. If `app_status` is unavailable or stale, check both dev tasks and wait for the active run. If neither is active, start `Run Dev Hidden` with Tasks MCP. Confirm the dev profile finished in `task_log`, then call `app_status`, `workspace`, `ui_tree` and `console` in this turn. On Windows, inspect `screenshot` alongside `ui_tree` for visual changes.

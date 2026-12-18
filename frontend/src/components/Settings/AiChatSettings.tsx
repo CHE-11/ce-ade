@@ -21,6 +21,7 @@ const PROVIDERS: { id: AiChatProvider; label: string; hint: string }[] = [
 ];
 
 type Props = {
+  modelsOnly?: boolean;
   busy: boolean;
   value: AiChatSettingsData;
   error: string | null;
@@ -31,7 +32,7 @@ type KeyAction = "saving" | "testing" | "removing";
 type KeyFeedback = { kind: "ok" | "error"; message: string };
 type ModelFilter = "all" | "visible" | "hidden";
 
-export const AiChatSettings = memo(function AiChatSettings({ busy, value, error, onChange }: Props) {
+export const AiChatSettings = memo(function AiChatSettings({ busy, value, error, onChange, modelsOnly }: Props) {
   const [status, setStatus] = useState<AiChatStatus | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [keyError, setKeyError] = useState<string | null>(null);
@@ -42,8 +43,8 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
   const [modelsError, setModelsError] = useState<string | null>(null);
   const [modelQuery, setModelQuery] = useState("");
   const [modelFilter, setModelFilter] = useState<ModelFilter>("all");
-  const [groupByProvider, setGroupByProvider] = useState(false);
-  const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(() => new Set());
+  const [groupByProvider, setGroupByProvider] = useState(true);
+  const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<string>>(() => new Set());
   const [modelsNonce, setModelsNonce] = useState(0);
   const cloudflareChanged = useChangedClass("ai-chat-settings-cloudflare-account");
   const requestyChanged = useChangedClass("ai-chat-settings-requesty-region");
@@ -240,7 +241,8 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
   };
 
   return (
-    <form id="settings-panel-ai-chat" role="tabpanel" aria-labelledby="settings-tab-ai-chat" className="mt-4 flex flex-col gap-3" onSubmit={(event) => event.preventDefault()}>
+    <form id="settings-panel-ai-chat" role="tabpanel" aria-labelledby={modelsOnly ? "chat-tools-title" : "settings-tab-ai-chat"} className="mt-4 flex flex-col gap-3" onSubmit={(event) => event.preventDefault()}>
+      {(!modelsOnly || !providerConfigured) && <>
       <p id="ai-chat-settings-intro" className="text-sm leading-5 text-zinc-400">
         AI Chat uses the Vercel AI Gateway through the AI SDK. It does not use acpx, and it cannot change files. Keys stay in the system credential manager.
       </p>
@@ -429,6 +431,7 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
           })}
         </div>
       </section>
+      </>}
 
       <section id="ai-chat-settings-models" className={cn("rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-3", modelsChanged)}>
         <div id="ai-chat-settings-models-header" className="flex flex-wrap items-start justify-between gap-2">
@@ -552,7 +555,7 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
                     id="ai-chat-settings-models-expand-all"
                     type="button"
                     title="Expand all provider groups"
-                    onClick={() => setCollapsedGroups(new Set())}
+                    onClick={() => setExpandedGroups(new Set(groupModelsByProvider(listedModels).map((bucket) => bucket.group.id)))}
                     className="ml-auto rounded px-2 py-0.5 text-[11px] text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-200"
                   >
                     Expand all
@@ -561,7 +564,7 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
                     id="ai-chat-settings-models-collapse-all"
                     type="button"
                     title="Collapse all provider groups"
-                    onClick={() => setCollapsedGroups(new Set(groupModelsByProvider(visibleRows).map((bucket) => bucket.group.id)))}
+                    onClick={() => setExpandedGroups(new Set())}
                     className="rounded px-2 py-0.5 text-[11px] text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-200"
                   >
                     Collapse all
@@ -612,7 +615,7 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
                 const shownInGroup = bucket.group ? bucket.models.filter((model) => !hidden.has(model.id)).length : 0;
                 const allShown = bucket.group !== null && shownInGroup === bucket.models.length && bucket.models.length > 0;
                 const groupDom = bucket.group ? `ai-chat-settings-models-group-${bucket.group.id.replace(/[^a-z0-9]+/gi, "-")}` : "";
-                const collapsed = bucket.group ? collapsedGroups.has(bucket.group.id) : false;
+                const collapsed = bucket.group ? !expandedGroups.has(bucket.group.id) : false;
                 return (
                   <Fragment key={bucket.group?.id ?? "flat"}>
                     {bucket.group ? (
@@ -631,7 +634,7 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
                           aria-expanded={!collapsed}
                           title={collapsed ? `Expand ${bucket.group.label}` : `Collapse ${bucket.group.label}`}
                           onClick={() =>
-                            setCollapsedGroups((current) => {
+                            setExpandedGroups((current) => {
                               const next = new Set(current);
                               if (bucket.group && next.has(bucket.group.id)) next.delete(bucket.group.id);
                               else if (bucket.group) next.add(bucket.group.id);

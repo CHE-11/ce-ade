@@ -84,6 +84,47 @@ pub fn list_windows(args: &Value) -> Result<Value, String> {
     }
 }
 
+#[tauri::command]
+pub async fn pick_window_element(window: tauri::WebviewWindow, full: bool) -> Result<Option<Value>, String> {
+    #[cfg(not(windows))]
+    {
+        let _ = (window, full);
+        Err("Desktop selection requires Windows.".into())
+    }
+    #[cfg(windows)]
+    {
+        let result = tauri::async_runtime::spawn_blocking(move || select_window_element(full))
+            .await.map_err(|error| error.to_string())?;
+        let _ = window.set_focus();
+        result
+    }
+}
+
+#[cfg(windows)]
+fn select_window_element(full: bool) -> Result<Option<Value>, String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+    let shell = std::env::var_os("SystemRoot").ok_or("Windows system folder unavailable.")?;
+    let output = Command::new(Path::new(&shell).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
+        .creation_flags(0x08000000)
+        .env("CE_ADE_PICK_FULL_WINDOW", if full { "1" } else { "0" })
+        .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", include_str!("pick_window.ps1")])
+        .output().map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err("Cannot inspect this control. Select a regular, non-password control in a visible window.".into());
+    }
+    if output.stdout.is_empty() {
+        return Ok(None);
+    }
+    let mut selected: Value = serde_json::from_slice(&output.stdout).map_err(|_| "Invalid Windows selection.")?;
+    let mut shot = win::screenshot_window(&json!({
+        "hwnd": selected["hwnd"], "maxWidth": 3840, "windowOnly": true
+    }))?;
+    shot.as_object_mut().unwrap().remove("text");
+    selected["capture"] = shot;
+    Ok(Some(selected))
+}
+
 pub fn screenshot_window(args: &Value) -> Result<Value, String> {
     #[cfg(windows)]
     {
@@ -1295,6 +1336,8 @@ mod win {
         let ok = unsafe { PrintWindow(win.hwnd, mem.0, PW_RENDERFULLCONTENT) };
         let bgra = if ok != 0 {
             read_dib_bgra(mem.0, bmp.0, width, height)?
+        } else if args["windowOnly"] == true {
+            return Err("This app did not allow a window screenshot.".into());
         } else {
             capture_rect_bgra(rect.left, rect.top, width, height)?
         };

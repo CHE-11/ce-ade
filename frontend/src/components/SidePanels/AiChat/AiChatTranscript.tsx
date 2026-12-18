@@ -1,4 +1,4 @@
-import { ArrowDown, Copy, Loader2, Pencil, RotateCcw, Undo2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Copy, CopyPlus, Loader2, MessageSquare, Pencil, Quote, RotateCcw, Undo2, X } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { TRANSCRIPT_OVERSCAN, TRANSCRIPT_VIRTUAL_THRESHOLD, transcriptOffset, transcriptWindow } from "@/lib/agent-transcript-rows";
@@ -8,15 +8,17 @@ import { copyDraft, type ComposerTransfer } from "@/lib/composer-transfer";
 import { fileName } from "@/lib/paths";
 import { observeResize } from "@/lib/observe-resize";
 import { registerTranscriptFind } from "@/lib/transcript-find";
-import { reportStreamReveal, setStreamRevealMounted, useAiChat, type AiChatPhase } from "@/lib/stores/ai-chat";
+import { useChatSession } from "./ChatSession";
+import type { AiChatPhase } from "@/lib/stores/ai-chat";
 import type { AiChatMessage } from "../../../../../types/git";
 import { MentionText } from "../../Agent/MentionChip";
 import { AgentMarkdown } from "../../Agent/AgentMarkdown";
-import { ContextMenu, ContextMenuItem } from "../../ContextMenu";
+import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "../../ContextMenu";
 import { ActionConfirmDialog } from "../../Dialogs/ActionConfirmDialog";
 import { FileIcon } from "../../Editor/FileIcon";
 
 type Props = {
+  onCopyConversation: () => void;
   visible: boolean;
   sid: (id: string) => string;
   project: string | null;
@@ -58,7 +60,7 @@ const AiChatMessageRow = memo(function AiChatMessageRow({
         id={sid(`ai-chat-message-${message.id}-bubble`)}
         className={
           mine
-            ? "max-w-[85%] rounded-2xl rounded-br-md bg-zinc-800 px-3 py-2"
+            ? "max-w-[85%] rounded-2xl rounded-br-md bg-zinc-800 px-3 py-2 [[data-bubbles=false]_&]:bg-transparent"
             : message.role === "error"
               ? "max-w-[92%] rounded-2xl rounded-bl-md border border-red-900/60 bg-red-950/35 px-3 py-2"
               : "w-full max-w-[92%] px-0.5 py-0.5"
@@ -149,6 +151,7 @@ const StreamMarkdown = memo(function StreamMarkdown({ id, source, project }: { i
 });
 
 function AiChatStreamReveal({ id, text, project }: { id: string; text: string; project: string | null }) {
+  const { reportStreamReveal, setStreamRevealMounted } = useChatSession();
   const root = useRef<HTMLDivElement>(null);
   const shownRef = useRef(Math.min(text.length, 24));
   const prefixRef = useRef(text.slice(0, Math.min(text.length, 24)));
@@ -235,7 +238,8 @@ function estimateMessageHeight(message: AiChatMessage) {
   return 28 + lines * 18 + (shown > 0 ? 22 : 0);
 }
 
-export function AiChatTranscript({ sid, project, visible }: Props) {
+export function AiChatTranscript({ sid, project, visible, onCopyConversation }: Props) {
+  const { useAiChat, chatFolder, scroll } = useChatSession();
   const conversation = useAiChat((state) => state.conversation);
   const streaming = useAiChat(state => visible && (state.conversation?.id ?? "") === (state.turnConversationId ?? "") ? state.streaming : "");
   const reasoning = useAiChat(state => visible && (state.conversation?.id ?? "") === (state.turnConversationId ?? "") ? state.reasoning : "");
@@ -248,10 +252,10 @@ export function AiChatTranscript({ sid, project, visible }: Props) {
   const clearError = useAiChat((state) => state.clearError);
   const retryLast = useAiChat((state) => state.retryLast);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const stickRef = useRef(true);
+  const stickRef = useRef(chatFolder ? scroll.pinned : true);
   const heightsRef = useRef<Record<string, number>>({});
   const windowStartRef = useRef(0);
-  const [scrollTop, setScrollTop] = useState(0);
+  const [scrollTop, setScrollTop] = useState(chatFolder ? scroll.top : 0);
   const [viewport, setViewport] = useState(480);
   const [gap, setGap] = useState(8);
   const [findOpen, setFindOpen] = useState(false);
@@ -294,7 +298,18 @@ export function AiChatTranscript({ sid, project, visible }: Props) {
     return observeResize(scroller, () => setViewport(scroller.clientHeight));
   }, [conversation?.id]);
 
+  useLayoutEffect(() => {
+    const node = scrollRef.current;
+    if (!chatFolder || !node) return;
+    if (!scroll.pinned) node.scrollTop = scroll.top;
+    return () => {
+      scroll.top = node.scrollTop;
+      scroll.pinned = stickRef.current;
+    };
+  }, [chatFolder, scroll]);
+
   useEffect(() => {
+    if (chatFolder) return;
     stickRef.current = true;
     setAway(false);
   }, [conversation?.id]);
@@ -387,7 +402,7 @@ export function AiChatTranscript({ sid, project, visible }: Props) {
       {visible && menu ? (
         <ContextMenu
           id={sid("ai-chat-message-menu")}
-          label="Chat message"
+          label={target ? "Chat message" : "Chat transcript"}
           x={menu.x}
           y={menu.y}
           scrollParentId={sid("ai-chat-transcript")}
@@ -405,7 +420,12 @@ export function AiChatTranscript({ sid, project, visible }: Props) {
           {menu.selection ? (
             <ContextMenuItem id={sid("ai-chat-copy-selection")} icon={<Copy />} label="Copy selection" onClick={() => copy(menu.selection)} />
           ) : null}
-          <ContextMenuItem id={sid("ai-chat-copy-message")} icon={<Copy />} label="Copy" disabled={!menu.text} onClick={() => copy(menu.text)} />
+          {(!chatFolder || menu.text) && <ContextMenuItem id={sid("ai-chat-copy-message")} icon={<Copy />}
+            label={chatFolder ? "Copy message" : "Copy"} disabled={!menu.text} onClick={() => copy(menu.text)} />}
+          {chatFolder && (menu.selection || menu.text) && (
+            <ContextMenuItem id={sid("ai-chat-copy-quote")} icon={<Quote />} label="Copy as quote"
+              onClick={() => copy((menu.selection || menu.text).replace(/^/gm, "> "))} />
+          )}
           {target?.role === "user" ? (
             <ContextMenuItem
               id={sid("ai-chat-edit-message")}
@@ -442,6 +462,24 @@ export function AiChatTranscript({ sid, project, visible }: Props) {
               }}
             />
           ) : null}
+          {chatFolder && <>
+            {(target || menu.text || menu.selection) && <ContextMenuSeparator id={sid("ai-chat-transcript-divider")} />}
+            <ContextMenuItem id={sid("ai-chat-focus-composer")} icon={<MessageSquare />} label="Focus composer"
+              onClick={() => {
+                setMenu(null);
+                document.getElementById(sid("ai-chat-input"))?.focus();
+              }} />
+            <ContextMenuItem id={sid("ai-chat-copy-conversation")} icon={<CopyPlus />} label="Copy conversation"
+              disabled={!messages.length && !streaming} onClick={() => { setMenu(null); onCopyConversation(); }} />
+            <ContextMenuItem id={sid("ai-chat-scroll-first")} icon={<ArrowUp />} label="Jump to top"
+              disabled={!scrollTop} onClick={() => {
+                setMenu(null);
+                stickRef.current = false;
+                scrollRef.current?.scrollTo({ top: 0 });
+              }} />
+            <ContextMenuItem id={sid("ai-chat-scroll-last")} icon={<ArrowDown />} label="Jump to latest"
+              disabled={!away} onClick={() => { setMenu(null); jumpLatest(); }} />
+          </>}
         </ContextMenu>
       ) : null}
       {visible && pending && !locked && messages.includes(pending.message) ? (
@@ -474,7 +512,7 @@ export function AiChatTranscript({ sid, project, visible }: Props) {
           const selection = window.getSelection();
           const selected = selection?.anchorNode && event.currentTarget.contains(selection.anchorNode) ? selection.toString() : "";
           const text = message?.text ?? (event.target.closest("[aria-live=polite]") ? streaming : "");
-          if (!message && !text && !selected) return;
+          if (!chatFolder && !message && !text && !selected) return;
           event.preventDefault();
           event.stopPropagation();
           const chip = event.target.closest<HTMLElement>("[data-attachment-id], [data-mention-token]");
@@ -527,7 +565,7 @@ export function AiChatTranscript({ sid, project, visible }: Props) {
             <div id={sid("ai-chat-transcript-empty")} className="flex flex-1 flex-col items-center justify-center gap-2 px-6 py-6 text-center">
               <p id={sid("ai-chat-transcript-empty-title")} className="text-sm font-medium text-zinc-300">Ask AI Chat</p>
               <p id={sid("ai-chat-transcript-empty-copy")} className="max-w-sm text-xs leading-5 text-zinc-500">
-                Mention a file with @, filter with @dir: or @skill:, paste or drop files, or add the current selection with Ctrl+L. This chat can read what you attach and cannot change files.
+                {chatFolder ? "Paste a file or image, type @ to mention a file, or / to use a skill." : "Mention a file with @, filter with @dir: or @skill:, paste or drop files, or add the current selection with Ctrl+L. This chat can read what you attach and cannot change files."}
               </p>
             </div>
           ) : null}

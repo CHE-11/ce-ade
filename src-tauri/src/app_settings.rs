@@ -216,6 +216,7 @@ pub struct AppSettings {
     pub folder_indicator: bool,
     /// Expanding a project in the Projects tree collapses every other project.
     pub single_project_open: bool,
+    pub backup_time_zone: String,
     /// Height of a row in the projects tree and the file explorer, in pixels.
     pub projects_row_height: u32,
     /// Horizontal inset of a row in the projects tree and the file explorer, in pixels.
@@ -906,6 +907,7 @@ pub struct AppSettingsPatch {
     pub last_opened_repo: Option<String>,
     pub keybindings: Option<BTreeMap<String, String>>,
     pub single_project_open: Option<bool>,
+    pub backup_time_zone: Option<String>,
     pub link_target: Option<String>,
     pub chat: Option<ChatSettings>,
     pub ai_chat: Option<AiChatSettings>,
@@ -928,6 +930,7 @@ impl Default for AppSettingsPatch {
             last_opened_repo: None,
             keybindings: None,
             single_project_open: None,
+            backup_time_zone: None,
             link_target: None,
             chat: None,
             ai_chat: None,
@@ -963,6 +966,8 @@ struct PortableFile {
     folder_font_color_unique: bool,
     folder_indicator: bool,
     single_project_open: bool,
+    #[serde(deserialize_with = "crate::settings_backup::read_zone")]
+    backup_time_zone: String,
     projects_row_height: u32,
     projects_padding: u32,
     projects_text_size: u32,
@@ -1016,6 +1021,7 @@ impl Default for PortableFile {
             folder_font_color_unique: false,
             folder_indicator: false,
             single_project_open: false,
+            backup_time_zone: "UTC".into(),
             projects_row_height: DEFAULT_PROJECTS_ROW_HEIGHT,
             projects_padding: DEFAULT_PROJECTS_PADDING,
             projects_text_size: DEFAULT_PROJECTS_TEXT_SIZE,
@@ -1281,6 +1287,10 @@ pub fn patch_app_settings(app: &AppHandle, patch: AppSettingsPatch) -> Result<()
         }
         if let Some(single) = patch.single_project_open {
             file.single_project_open = single;
+        }
+        if let Some(zone) = patch.backup_time_zone {
+            jiff::tz::TimeZone::get(&zone).map_err(|_| "Choose a valid backup time zone.")?;
+            file.backup_time_zone = zone;
         }
         if let Some(target) = patch.link_target {
             file.link_target = target;
@@ -1552,6 +1562,7 @@ fn view_of(loaded: &Loaded) -> AppSettings {
         folder_font_color_unique: file.folder_font_color_unique,
         folder_indicator: file.folder_indicator,
         single_project_open: file.single_project_open,
+        backup_time_zone: file.backup_time_zone.clone(),
         projects_row_height: file.projects_row_height,
         projects_padding: file.projects_padding,
         projects_text_size: file.projects_text_size,

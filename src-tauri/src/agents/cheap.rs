@@ -4,6 +4,7 @@ use crate::agent_models::AgentModelQuote;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 #[cfg(all(test, windows))]
 mod desktop;
+mod grouping;
 mod routing;
 
 #[derive(Clone, Serialize)]
@@ -28,6 +29,7 @@ pub struct Progress {
     model: Option<String>,
     thinking: Option<String>,
     worker: Option<String>,
+    estimated_tier: bool,
     fallback: Option<String>,
     stages: Vec<Stage>,
     revision: usize,
@@ -126,7 +128,7 @@ pub(super) fn continuation(app: &AppHandle, req: &PromptRequest) -> Result<(), S
     if req.work_mode.as_deref() == Some("cheap") {
         check(&req.turn_id)?;
         finish_stage(app, &req.turn_id, "done");
-        begin(app, req, "Continuing", &routing::prices(&req.agent))?;
+        begin(app, req, "Continuing", &crate::agent_models::routing_quotes(&req.agent, req.model.iter().map(String::as_str)))?;
     }
     Ok(())
 }
@@ -135,7 +137,7 @@ pub(super) fn retry_session(app: &AppHandle, req: &PromptRequest) -> Result<(), 
     if req.work_mode.as_deref() == Some("cheap") {
         check(&req.turn_id)?;
         finish_stage(app, &req.turn_id, "failed");
-        begin(app, req, "Retrying session", &routing::prices(&req.agent))?;
+        begin(app, req, "Retrying session", &crate::agent_models::routing_quotes(&req.agent, req.model.iter().map(String::as_str)))?;
     }
     Ok(())
 }
@@ -352,9 +354,9 @@ impl Sessions<'_> {
         {
             return Err("Provider did not apply the requested model.".into());
         }
-        if worker {
+        if worker && let Some(limit) = self.root.thinking.as_deref() {
             stage.thinking = Some(
-                routing::worker_level(&options, self.root.thinking.as_deref().unwrap_or_default())
+                routing::worker_level(&options, limit)
                     .ok_or("Worker has no verified thinking setting within the selected limit.")?,
             );
         }
@@ -471,9 +473,11 @@ fn execute(
         root.record_id =
             Some(ensure_session(app, &root.project, &root.agent, &root.session)?.record_id);
     }
+    let mut models = Vec::new();
     if !freehand::is(&root.agent) {
         let options =
             advertised_config(&root.project, &root.agent, &root.session).unwrap_or_default();
+        models = routing::models(&root, &options);
         let current = options
             .iter()
             .find(|option| option.id == "model")
@@ -490,9 +494,16 @@ fn execute(
         });
     }
     check(&id)?;
-    let prices = routing::prices(&root.agent);
-    let assignment = routing::select(app, &root, &prices).and_then(|worker| {
-        publish(app, &id, |run| run.progress.worker = Some(worker.clone()));
+    if !models.is_empty() && root.attachments.is_empty() {
+        tauri::async_runtime::block_on(crate::agent_models::warm_chat_prices());
+        check(&id)?;
+    }
+    let prices = crate::agent_models::routing_quotes(&root.agent, models.iter().map(|m| m.id.as_str()));
+    let assignment = routing::select(app, &root, &models, &prices).and_then(|(worker, estimated)| {
+        publish(app, &id, |run| {
+            run.progress.worker = Some(worker.clone());
+            run.progress.estimated_tier = estimated;
+        });
         Pipeline {
             app,
             root: &root,
@@ -557,6 +568,7 @@ pub fn start(
         model: req.model.clone(),
         thinking: req.thinking.clone(),
         worker: None,
+        estimated_tier: false,
         fallback: None,
         stages: vec![],
         revision: 0,

@@ -1,6 +1,6 @@
 import { gatewayFast } from "../fast-mode";
 import { create } from "zustand";
-import type { AiChatAttachment, AiChatConversation, AiChatEvent, AiChatModel, AiChatPrepared, AiChatStatus, AiChatSummary } from "../../../../types/git";
+import type { AiChatAttachment, AiChatConversation, AiChatEvent, AiChatModel, AiChatPrepared, AiChatStatus, AiChatSummary, ChatFileEdit } from "../../../../types/git";
 import { alertSuppressed, playAgentSound, sendAgentNotification } from "../agent-alerts";
 import { gatewayErrorText, isAbort, listGatewayModels, streamGatewayReply } from "../ai-chat-gateway";
 import {
@@ -21,6 +21,7 @@ import {
 import { ownsTurn, proposedText } from "../standalone-context";
 import { useFiles, updateFile, standaloneAttachments } from "../standalone";
 import { attachmentsForChatSend } from "../ai-chat-mentions";
+import { parseChatFileEdits } from "../chat-file-edits";
 import { chosenAiChatModel, hiddenAiChatModels } from "../ai-chat-models";
 import { readState, writeState } from "../workspace-state";
 import { useLayout, toolIsShowing } from "./layout";
@@ -39,11 +40,14 @@ type AiChatStore = {
   openingId: string | null;
   conversation: AiChatConversation | null;
   draft: string;
+  importing: number;
   /** Bumps when the draft is replaced from outside the composer, such as a new chat. */
   draftNonce: number;
   /** Draft text that the in-flight send is submitting. The composer clears only if it still shows this. */
   sendingDraft: string | null;
   attachments: AiChatAttachment[];
+  editFiles: boolean;
+  fileEdits: ChatFileEdit[];
   streaming: string;
   reasoning: string;
   phase: AiChatPhase;
@@ -124,6 +128,11 @@ async function alertTurn(kind: "done" | "failure" | "cancelled", title: string, 
   if (rule.notify) await sendAgentNotification(clip(`AI Chat ${kind === "done" ? "finished" : kind === "cancelled" ? "was cancelled" : "failed"}`, 100), clip(detail || title, 180));
 }
 
+// One native event listener. Only the store owning a turn receives its reply.
+const scopedTurns = new Map<string, (event: AiChatEvent) => void>();
+
+export function createChatSession(chatFolder?: string, isolated = false) {
+  const scoped = Boolean(chatFolder) || isolated;
 let started = false;
 let activeAbort: AbortController | null = null;
 let pendingText = "";
@@ -135,7 +144,7 @@ let revealCaughtUp = true;
 let revealShown = 0;
 let revealWait: (() => void) | null = null;
 
-export function setStreamRevealMounted(mounted: boolean) {
+function setStreamRevealMounted(mounted: boolean) {
   revealMounts = Math.max(0, revealMounts + (mounted ? 1 : -1));
   revealMounted = revealMounts > 0;
   if (revealMounts === 0) {
@@ -148,7 +157,7 @@ export function setStreamRevealMounted(mounted: boolean) {
   }
 }
 
-export function reportStreamReveal(caughtUp: boolean, shown = 0) {
+function reportStreamReveal(caughtUp: boolean, shown = 0) {
   revealShown = shown;
   revealCaughtUp = caughtUp && shown >= useAiChat.getState().streaming.length;
   if (revealCaughtUp && revealWait) {
@@ -218,7 +227,7 @@ function clearStreamQueue() {
   }
 }
 
-export function startAiChatPump() {
+function startAiChatPump() {
   if (started) return () => undefined;
   started = true;
   let disposed = false;
@@ -233,7 +242,7 @@ export function startAiChatPump() {
   };
   void aiChatWatch().catch(() => undefined);
   subscribe(listenAiChatEvents(event => {
-    if (!disposed) applyEvent(event);
+    if (!disposed) (scopedTurns.get(event.turnId) ?? applyEvent)(event);
   }));
   subscribe(listenAiChatChanged(() => {
     if (!disposed) void useAiChat.getState().refresh();
@@ -285,37 +294,39 @@ function applyEvent(event: AiChatEvent) {
     window.cancelAnimationFrame(deltaFrame);
     flushDelta();
   }
+  scopedTurns.delete(event.turnId);
   flushStreamNow();
   clearStreamQueue();
   const title = state.conversation?.title ?? "AI Chat";
-  const watching = state.visible && aiChatIsShowing();
+  const watching = state.visible && (scoped || aiChatIsShowing());
   const viewing = state.conversation?.id === event.conversationId;
   useAiChat.setState({ streaming: "", reasoning: "", turnId: null, turnConversationId: null, phase: "idle", startedAt: null });
   if (viewing) {
     void state.openConversation(event.conversationId).then(() => {
-      if (watching) void aiChatMarkRead(event.conversationId).then(() => useAiChat.getState().refresh());
+      if (watching) void aiChatMarkRead(event.conversationId, chatFolder).then(() => useAiChat.getState().refresh());
     });
   } else {
     void state.refresh();
   }
+  if (scoped) return;
   if (event.kind === "done") void alertTurn("done", title, event.text, watching);
   else if (event.kind === "cancelled") void alertTurn("cancelled", title, event.message ?? "", watching);
   else void alertTurn("failure", title, event.message ?? "The reply failed.", watching);
 }
 
-export function aiChatIsShowing() {
+function aiChatIsShowing() {
   if (useAiChat.getState().project.startsWith("standalone:")) return true;
   const layout = useLayout.getState();
   return toolIsShowing(layout.left, "aichat") || toolIsShowing(layout.right, "aichat");
 }
 
-export function aiChatBadge() {
+function aiChatBadge() {
   const state = useAiChat.getState();
   const unread = state.history.filter((item) => item.unread).length;
   return { running: state.turnId ? 1 : 0, unread };
 }
 
-export const useAiChat = create<AiChatStore>((set, get) => ({
+const useAiChat = create<AiChatStore>((set, get) => ({
   project: "",
   status: null,
   models: [],
@@ -325,9 +336,12 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
   openingId: null,
   conversation: null,
   draft: "",
+  importing: 0,
   draftNonce: 0,
   sendingDraft: null,
   attachments: [],
+  editFiles: false,
+  fileEdits: [],
   streaming: "",
   reasoning: "",
   phase: "idle",
@@ -335,7 +349,7 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
   turnId: null,
   turnConversationId: null,
   error: null,
-  historyOpen: readHistoryOpen(),
+  historyOpen: !scoped && readHistoryOpen(),
   rewinding: false,
   visible: false,
   visibleIds: {},
@@ -348,7 +362,7 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
       if (turnId) void aiChatCancel(turnId).catch(() => undefined);
     }
     clearStreamQueue();
-    set({ project: next, history: [], openingId: null, sendingDraft: "", conversation: null, draft: "", draftNonce: get().draftNonce + 1, attachments: [], streaming: "", reasoning: "", phase: "idle", startedAt: null, turnId: null, turnConversationId: null, error: null });
+    set({ project: next, history: [], openingId: null, sendingDraft: "", conversation: null, draft: "", draftNonce: get().draftNonce + 1, attachments: [], fileEdits: [], streaming: "", reasoning: "", phase: "idle", startedAt: null, turnId: null, turnConversationId: null, error: null });
     void get().refresh();
   },
   setVisible: (panelId, shown) => {
@@ -359,7 +373,7 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
     set({ visibleIds, visible });
     const id = get().conversation?.id;
     if (visible && id && get().conversation?.unread) {
-      void aiChatMarkRead(id).then(() => get().refresh());
+      void aiChatMarkRead(id, chatFolder).then(() => get().refresh());
     }
   },
   setDraft: (draft) => set({ draft }),
@@ -381,7 +395,7 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
     const folder = useSettings.getState().settings?.settingsFolder;
     set({ historyLoading: get().history.length === 0 });
     try {
-      const [status, history] = await Promise.all([aiChatStatus(), aiChatList(project)]);
+      const [status, history] = await Promise.all([aiChatStatus(), aiChatList(project, chatFolder)]);
       if (get().project !== project || folder !== useSettings.getState().settings?.settingsFolder) return;
       set({ status, history, historyLoading: false });
       const vercelReady = status.keys.find((item) => item.provider === "vercel")?.configured === true;
@@ -399,6 +413,7 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
         set({ modelsLoading: false });
       }
       if (get().project !== project || folder !== useSettings.getState().settings?.settingsFolder) return;
+      if (scoped) return;
       const remembered = readState<string>(stateKey(project), "");
       if (!get().conversation && remembered && history.some(entry => entry.id === remembered)) {
         await get().openConversation(remembered).catch(() => undefined);
@@ -430,19 +445,21 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
     const project = get().project;
     set({ openingId: id });
     try {
-      const conversation = await aiChatLoad(id);
+      const conversation = await aiChatLoad(id, chatFolder);
       if (get().project !== project || get().openingId !== id) return;
-      const keepDraft = get().conversation?.id === id;
+      if (scoped && conversation.project !== project) throw new Error("Conversation belongs to a different project.");
+      const keepDraft = !!chatFolder || get().conversation?.id === id;
       set({
         conversation,
         openingId: null,
+        ...(get().conversation?.id === id ? {} : { fileEdits: [] }),
         draft: keepDraft ? get().draft : "",
         ...(keepDraft ? {} : { attachments: [], draftNonce: get().draftNonce + 1 }),
         error: null,
       });
-      writeState(stateKey(get().project), id);
-      if (get().visible) {
-        await aiChatMarkRead(id).catch(() => undefined);
+      if (!scoped) writeState(stateKey(get().project), id);
+      if (get().visible && !chatFolder) {
+        await aiChatMarkRead(id, chatFolder).catch(() => undefined);
         if (get().project !== project || get().conversation?.id !== id) return;
         set({
           conversation: { ...conversation, unread: false },
@@ -461,14 +478,15 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
       draft: "",
       draftNonce: get().draftNonce + 1,
       attachments: [],
+      fileEdits: [],
       error: null,
       ...(running ? {} : { streaming: "", reasoning: "" }),
     });
-    writeState(stateKey(get().project), "");
+    if (!scoped) writeState(stateKey(get().project), "");
   },
   send: async () => {
     const state = get();
-    if (state.rewinding || state.turnId || state.phase !== "idle") return;
+    if (state.importing || state.openingId || state.rewinding || state.turnId || state.phase !== "idle") return;
     const text = state.draft.trim();
     if (!text && state.attachments.length === 0) return;
     const submitted = state.draft;
@@ -487,7 +505,7 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
     try {
       attachments = state.project.startsWith("standalone:")
         ? await standaloneAttachments(state.project, state.attachments)
-        : await attachmentsForChatSend(state.draft, state.project, state.attachments);
+        : await attachmentsForChatSend(state.draft, state.project, state.attachments, !!chatFolder);
       if (get().project !== state.project || activeAbort !== abort) return;
     } catch (caught) {
       if (get().project !== state.project || activeAbort !== abort) return;
@@ -497,6 +515,8 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
     }
     try {
       prepared = await aiChatSend({
+        chatFolder,
+        editFiles: Boolean(chatFolder) && state.editFiles,
         conversationId: originId,
         project: state.project,
         text,
@@ -509,6 +529,7 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
         await aiChatComplete({ turnId: prepared.turnId, conversationId: prepared.conversation.id, kind: "cancelled", text: "" });
         return;
       }
+      if (scoped) scopedTurns.set(prepared.turnId, applyEvent);
       set({
         ...(stillOnOrigin() ? { conversation: prepared.conversation, draft: "", sendingDraft: submitted, attachments: [] } : {}),
         turnId: prepared.turnId,
@@ -518,7 +539,7 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
         phase: abort.signal.aborted ? "stopping" : "waiting",
       });
       if (stillOnOrigin() || (get().conversation?.id ?? "") === prepared.conversation.id) {
-        writeState(stateKey(state.project), prepared.conversation.id);
+        if (!scoped) writeState(stateKey(state.project), prepared.conversation.id);
       }
       if (abort.signal.aborted) {
         await aiChatComplete({
@@ -554,7 +575,13 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
         await aiChatComplete({ turnId, conversationId: prepared.conversation.id, kind: "cancelled", text: "" });
         return;
       }
-      const replyText = reply.trim() ? reply : get().streaming;
+      let replyText = reply.trim() ? reply : get().streaming;
+      let fileEdits: ChatFileEdit[] = [];
+      if (!abort.signal.aborted && state.editFiles && prepared.editableFiles?.length) {
+        const result = parseChatFileEdits(replyText, prepared.editableFiles);
+        replyText = result.reply;
+        fileEdits = result.edits;
+      }
       if (state.project.startsWith("standalone:")) {
         const path = state.project.slice("standalone:".length);
         const snapshot = attachments[0]?.selection;
@@ -577,6 +604,10 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
           kind: "done",
           text: replyText,
         });
+        if (!abort.signal.aborted && get().conversation?.id === prepared.conversation.id && get().editFiles && fileEdits.length) {
+          const updated = new Set(fileEdits.map(edit => edit.path));
+          set({ fileEdits: [...get().fileEdits.filter(edit => !updated.has(edit.path)), ...fileEdits] });
+        }
       }
       void get().refresh();
     } catch (caught) {
@@ -600,6 +631,7 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
           message: cancelled ? "The reply was cancelled." : gatewayErrorText(caught),
         });
       } catch (completeError) {
+        scopedTurns.delete(prepared.turnId);
         set({ error: gatewayErrorText(completeError), turnId: null, turnConversationId: null, streaming: "", reasoning: "", phase: "idle", startedAt: null });
       }
     } finally {
@@ -623,12 +655,12 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
     const current = () => get().project === state.project && get().conversation?.id === chat.id;
     set({ rewinding: true });
     try {
-      const latest = await aiChatLoad(chat.id);
+      const latest = await aiChatLoad(chat.id, chatFolder);
       if (!current() || get().openingId) return false;
       if (latest.updatedAt !== chat.updatedAt || latest.messages.at(-1)?.id !== chat.messages.at(-1)?.id) {
         throw new Error("The conversation changed. Reopen it before trying again.");
       }
-      const saved = await aiChatSave({ ...latest, messages: latest.messages.slice(0, editing ? index : index + 1) });
+      const saved = await aiChatSave({ ...latest, messages: latest.messages.slice(0, editing ? index : index + 1) }, chatFolder);
       if (!current()) return false;
       set({
         conversation: saved,
@@ -660,13 +692,13 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
     if (turnId) await aiChatCancel(turnId).catch(() => undefined);
   },
   rename: async (id, title) => {
-    const conversation = await aiChatRename(id, title);
+    const conversation = await aiChatRename(id, title, chatFolder);
     if (get().conversation?.id === id) set({ conversation });
     await get().refresh();
   },
   remove: async (id) => {
     if (get().turnConversationId === id && (get().phase !== "idle" || get().turnId)) await get().stop();
-    await aiChatDelete(id);
+    await aiChatDelete(id, chatFolder);
     if (get().conversation?.id === id) get().newConversation();
     await get().refresh();
   },
@@ -689,3 +721,9 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
     void useSettings.getState().saveAiChat({ ...settings, thinking });
   },
 }));
+
+return { scroll: { top: 0, pinned: true }, useAiChat, startAiChatPump, aiChatBadge, aiChatIsShowing, setStreamRevealMounted, reportStreamReveal, chatFolder };
+}
+
+export const defaultChat = createChatSession();
+export const { useAiChat, startAiChatPump, aiChatBadge, aiChatIsShowing, setStreamRevealMounted, reportStreamReveal } = defaultChat;

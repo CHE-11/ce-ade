@@ -7,6 +7,7 @@ type NumberInputProps = Omit<InputHTMLAttributes<HTMLInputElement>, "id" | "type
   max?: number;
   /** Used on blur when the field is left blank. Without it the field goes back to the last value. */
   fallback?: number;
+  commitOnBlur?: boolean;
   onChange: (value: number) => void;
 };
 
@@ -20,7 +21,7 @@ function parse(text: string) {
  * A number field the user can clear while typing. It keeps the typed text as a draft, reports
  * numbers inside min and max as they are typed, and clamps or restores the value on blur.
  */
-export function NumberInput({ id, value, min, max, fallback, onChange, onBlur, onKeyDown, ...props }: NumberInputProps) {
+export function NumberInput({ id, value, min, max, fallback, commitOnBlur = false, onChange, onBlur, onKeyDown, ...props }: NumberInputProps) {
   const [draft, setDraft] = useState<string | null>(null);
 
   const inRange = (next: number) => (min === undefined || next >= min) && (max === undefined || next <= max);
@@ -45,7 +46,7 @@ export function NumberInput({ id, value, min, max, fallback, onChange, onBlur, o
         const text = event.target.value;
         setDraft(text);
         const parsed = parse(text);
-        if (parsed !== null && inRange(parsed) && parsed !== value) onChange(parsed);
+        if (!commitOnBlur && parsed !== null && inRange(parsed) && parsed !== value) onChange(parsed);
       }}
       onBlur={(event) => {
         commit();

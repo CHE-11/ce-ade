@@ -6,20 +6,20 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const NOT_RUNNING =
-  'ce-ade debug window is not running. Check task_status for "Run Dev", start it with run_task("Run Dev") if no run is active, wait via task_status/task_log until the dev profile finishes, then retry in this turn.';
+  'Check task_status for both "Run Dev Hidden" and "Run Dev". Reuse either active run. If neither is active, start "Run Dev Hidden". Wait via task_status and task_log until the dev profile finishes, then retry app_status.';
 const NOT_PUBLISHED = "The window has not published a snapshot yet. Wait a moment and call app_status again.";
 const portFile = join(dirname(fileURLToPath(import.meta.url)), "..", "src-tauri", "target", "ce-ade-dev.json");
 
 const INSTRUCTIONS = `Read-only dev feedback for the ce-ade debug window ("ce-ade (dev)").
-Use app_status, workspace, ui_tree, and console to verify UI and app changes.
-If app_status reports running: false, you can start the debug window yourself using the tasks MCP: call task_status for "Run Dev", call run_task("Run Dev") if no run is active, wait with task_status (waitSeconds: 20) and task_log until "Finished ... dev ... profile" appears, and then call app_status, workspace, ui_tree, and console in the same turn.`;
+Use app_status, workspace, ui_tree, and console to verify app changes. Inspect screenshot alongside ui_tree for visual changes on Windows.
+If app_status reports running: false, use the tasks MCP. ${NOT_RUNNING}`;
 
 const tools = [
   {
     name: "app_status",
     title: "App status",
     description:
-      "Reports whether the ce-ade debug window is running, its process id, and how old the latest snapshot is. If running is false and tasks MCP tools are available, start the Run Dev task and wait for readiness.",
+      "Reports whether the ce-ade debug window is running, its process id, and snapshot age. Prefer Run Dev Hidden when starting a new run.",
     inputSchema: { type: "object", properties: {} },
   },
   {
@@ -45,6 +45,12 @@ const tools = [
     },
   },
   {
+    name: "screenshot",
+    title: "Debug app screenshot",
+    description: "Capture the main ce-ade webview viewport as a PNG on Windows, including in Run Dev Hidden. Excludes native dialogs and separate webviews.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
     name: "console",
     title: "Console",
     description: "Recent console warnings, console errors, and unhandled exceptions from the ce-ade window.",
@@ -53,6 +59,15 @@ const tools = [
 ];
 
 async function runTool(name, args) {
+  if (name === "screenshot") {
+    const loaded = await loadFeedback("screenshot");
+    if (!loaded.ok) return fail(loaded.message);
+    const { data } = loaded.body;
+    if (typeof data !== "string" || !data.startsWith("iVBORw0KGgo")) {
+      return fail("The debug app did not return a PNG.");
+    }
+    return { content: [{ type: "image", mimeType: "image/png", data }] };
+  }
   if (name === "app_status") {
     const loaded = await loadFeedback();
     if (!loaded.ok) {
@@ -90,34 +105,33 @@ async function runTool(name, args) {
   return fail(`Unknown tool ${name}.`);
 }
 
-async function loadFeedback() {
+async function loadFeedback(path = "feedback") {
   const endpoint = await readEndpoint();
   if (!endpoint) {
     return { ok: false, message: NOT_RUNNING };
   }
   try {
-    const response = await fetch(`http://127.0.0.1:${endpoint.port}/feedback`, {
+    const response = await fetch(`http://127.0.0.1:${endpoint.port}/${path}`, {
       headers: { Authorization: `Bearer ${endpoint.token}` },
-      signal: AbortSignal.timeout(2000),
+      signal: AbortSignal.timeout(path === "screenshot" ? 15000 : 2000),
     });
     if (response.status === 401) {
       return {
         ok: false,
-        message: "ce-ade rejected the dev feedback token. Restart the Run Dev task (pnpm tauri dev).",
+        message: "ce-ade rejected the dev feedback token. Check the active debug task.",
       };
     }
     if (!response.ok) {
-      return {
-        ok: false,
-        message: `ce-ade dev bridge returned HTTP ${response.status}. Restart the Run Dev task (pnpm tauri dev).`,
-      };
+      const body = await response.json().catch(() => null);
+      return { ok: false, message: body?.error ?? `ce-ade dev bridge returned HTTP ${response.status}.` };
     }
     const body = await response.json();
     if (!body || typeof body !== "object") {
       return { ok: false, message: NOT_PUBLISHED };
     }
     return { ok: true, body, pid: endpoint.pid };
-  } catch {
+  } catch (error) {
+    if (error.name === "TimeoutError") return { ok: false, message: `Timed out requesting ${path}.` };
     return { ok: false, message: NOT_RUNNING };
   }
 }

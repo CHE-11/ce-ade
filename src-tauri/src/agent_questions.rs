@@ -161,7 +161,14 @@ fn emit_cleared(ids: &[String]) {
     }
 }
 
-#[tauri::command]
+pub fn verify_owner(label: &str, id: &str) -> Result<(), String> {
+    let waiters = registry().waiters.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(turn) = waiters.get(id).and_then(|w| w.turn_id.as_deref()) {
+        crate::windows::verify_turn(label, turn)?;
+    }
+    Ok(())
+}
+
 pub fn agent_question_respond(
     request_id: String,
     answers: Vec<QuestionAnswer>,
@@ -491,7 +498,7 @@ impl QuestionBridge {
             let waiter = waiters.get_mut(&request_id).ok_or("The requesting turn ended.")?;
             waiter.request = Some(request.clone());
         }
-        if let Err(error) = self.app.emit("agent-question-request", &request) {
+        if let Err(error) = crate::windows::emit_turn(&self.app, &owner.turn_id, "agent-question-request", request) {
             registry().remove(&request_id);
             emit_cleared(&[request_id]);
             return Err(error.to_string());

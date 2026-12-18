@@ -1,5 +1,5 @@
 import { useSettings } from "@/lib/stores/settings";
-import { backupSettingsNow, chatMaintenance, migrationStatus } from "@/lib/git-client";
+import { backupSettingsNow, chatMaintenance, migrationStatus, patchAppSettings } from "@/lib/git-client";
 import { fileManagerLabel } from "@/lib/changes";
 import { cn } from "@/lib/cn";
 import { FileJson, FolderOpen, FolderSearch, Keyboard, Loader2, RefreshCcw, Trash2 } from "lucide-react";
@@ -365,9 +365,26 @@ export const AppSettings = memo(function AppSettings({
 
 function SettingsBackup({ folder, disabled }: { folder: string; disabled: boolean }) {
   const devBuild = import.meta.env.DEV;
+  const zone = useSettings(state => state.settings?.backupTimeZone ?? "UTC");
+  const [zones] = useState(() => Intl.supportedValuesOf("timeZone"));
+  const [savingZone, setSavingZone] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+
+  async function saveZone(backupTimeZone: string) {
+    setSavingZone(backupTimeZone);
+    setMessage("");
+    setError("");
+    try {
+      await patchAppSettings({ backupTimeZone });
+      await useSettings.getState().load();
+    } catch (caught) {
+      setError(`Couldn’t save the backup time zone. ${String(caught)}`);
+    } finally {
+      setSavingZone(null);
+    }
+  }
 
   async function backup() {
     setRunning(true);
@@ -385,14 +402,34 @@ function SettingsBackup({ folder, disabled }: { folder: string; disabled: boolea
 
   return (
     <div id="app-settings-backups" className="mt-3 space-y-2 border-t border-zinc-800 pt-3 text-xs text-zinc-400">
+      <div id="app-settings-backup-zone-row" className="flex flex-wrap items-center justify-between gap-2">
+        <label id="app-settings-backup-zone-label" htmlFor="app-settings-backup-zone">Backup time zone</label>
+        <select
+          id="app-settings-backup-zone"
+          className="min-w-0 max-w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-zinc-100"
+          value={savingZone ?? zone}
+          disabled={disabled || running || savingZone !== null}
+          onChange={event => void saveZone(event.target.value)}
+        >
+          <option id="app-settings-backup-zone-utc" value="UTC">UTC</option>
+          {zone !== "UTC" && !zones.includes(zone) && (
+            <option id="app-settings-backup-zone-saved" value={zone}>{zone}</option>
+          )}
+          {zones.map(name => (
+            <option id={`app-settings-backup-zone-${name}`} key={name} value={name}>
+              {name.replaceAll("_", " ")}
+            </option>
+          ))}
+        </select>
+      </div>
       <div id="app-settings-backup-row" className="flex items-center gap-3">
         <p id="app-settings-backup-description" className="flex-1">
           {devBuild
             ? "Settings backups are disabled in development builds."
-            : "ce-ade keeps the latest 24 hourly backups and all manual backups in .backups. Snapshots use UTC and exclude .git, .backups and links."}
+            : "While running, ce-ade backs up settings hourly to .backups. It keeps hourly backups for 24 hours, daily backups through day 7, then weekly backups for up to 3 months from creation. Older automatic backups are deleted. Manual backups never expire. Snapshots exclude .git, .backups and links."}
         </p>
         <Button id="app-settings-backup-now" type="button" size="sm" variant="outline"
-          disabled={devBuild || disabled || running} aria-busy={running} onClick={backup}>
+          disabled={devBuild || disabled || running || savingZone !== null} aria-busy={running} onClick={backup}>
           {running && <Loader2 id="app-settings-backup-spinner" className="size-3.5 animate-spin" aria-hidden="true" />}
           {running ? "Backing up…" : "Back up now"}
         </Button>

@@ -42,6 +42,7 @@ export function CheapRunCard({ id, project, turn, live = false }: {
         </div>
       </details>
       <p id={id + "-limits"} className="mt-1 break-words">Max {model ?? "Provider default"} · {thinking ?? "Default thinking"}{worker && " · Worker " + worker}</p>
+      {run.estimatedTier && <p id={id + "-tier"} className="text-amber-300">Estimated from model names · Comparable prices unavailable</p>}
       {fallback && <p id={id + "-fallback"} className="mt-1 break-words text-amber-300">Using selected model · {fallback}</p>}
     </section>
   );

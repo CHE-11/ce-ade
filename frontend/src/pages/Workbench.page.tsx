@@ -1,3 +1,5 @@
+import { initialMode } from "../lib/window-state";
+import { ChatMode } from "../components/ChatMode/ChatMode";
 import { CommandViewer } from "../components/Agent/CommandViewer";
 import { taskConfigChanged } from "../lib/runtime/task-config";
 import { listen } from "@tauri-apps/api/event";
@@ -27,8 +29,7 @@ import { WorkbenchStatusBar } from "../components/StatusBar/WorkbenchStatusBar";
 import { AGENT_CONTEXT_EVENT, AGENT_FOCUS_EVENT, type AgentContextRequest } from "../lib/agent-context";
 import { startBrowserAgent } from "../lib/browser-agent";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { StandaloneFiles } from "../components/StandaloneFiles";
-import { chooseFile, confirmFileExit, dirtyFile, leaveFile, openFiles, restoreFiles, saveFile, useFiles } from "../lib/standalone";
+import { chooseFile, confirmFileExit, dirtyFile, leaveFile, openFiles, restoreFiles, useFiles } from "../lib/standalone";
 import { useKeybindings, type Command } from "../lib/commands";
 import { applyShortcut } from "../lib/shortcuts";
 import { useDevFeedback } from "../lib/dev-feedback";
@@ -47,10 +48,11 @@ import {
 } from "../lib/editor-actions";
 import { disposeDocument, documentsChangedOnDisk } from "../lib/monaco/documents";
 import { watchMonacoTheme } from "../lib/monaco/theme";
-import { filePath, joinPath, projectKey, repoForPath, sameProject } from "../lib/paths";
+import { fileName, filePath, joinPath, projectKey, relativeTo, repoForPath, sameProject } from "../lib/paths";
 import { useRailDragActive } from "../lib/rail-drag";
 import { sessionKey, startAgentEventPump, useAgents } from "../lib/stores/agents";
-import { startAiChatPump } from "../lib/stores/ai-chat";
+import { installWindowClose, newWindowCommand } from "../lib/window-lifecycle";
+import { startAiChatPump, useAiChat } from "../lib/stores/ai-chat";
 import { useProjectIndex } from "../lib/stores/project-index";
 import { startTaskPump, useTasks } from "../lib/stores/tasks";
 import { activeTabOf, dirtyPaths, useEditor } from "../lib/stores/editor";
@@ -64,7 +66,7 @@ import { toggleFileWrap } from "../lib/word-wrap";
 import { dismissToast, showToast } from "../lib/stores/toasts";
 import { useTerminals } from "../lib/stores/terminals";
 import { equalSettings, refreshQueue, withPreferences } from "../lib/settings-sync";
-import { appSettings, takeCliOpen } from "../lib/git-client";
+import { appSettings, newWindow, takeCliOpen } from "../lib/git-client";
 import { addProjectFolders, bindProjectState, openCommandFolders, openSavedProject } from "../lib/open-project";
 import { messageOf, missingFolderError } from "../lib/tree";
 import { useAppUpdate } from "../lib/use-app-update";
@@ -75,7 +77,7 @@ import { allProjectsWorkspace, deleteProjectPath, projectGroupWorkspace, indexPr
 import { acquireProjectWatch, indexWatchedRoots } from "../lib/project-watch";
 import { documentChanges } from "../lib/runtime/document-changes";
 import { finishInteraction } from "../lib/interaction-metrics";
-import { flushWorkspaceState, loadWorkspaceState } from "../lib/workspace-state";
+import { loadWorkspaceState } from "../lib/workspace-state";
 
 
 type QuickOpenState = { open: boolean; initial: string; nonce: number; picker: QuickOpenPicker };
@@ -143,8 +145,6 @@ function useBootstrap() {
             if (!cancelled) setError(messageOf(error));
           });
         }
-        if (cancelled) return;
-        restoreFiles();
       } catch (caught) {
         if (cancelled) return;
         setError(messageOf(caught));
@@ -212,6 +212,16 @@ export function WorkbenchPage() {
   const runtimeReady = useAgents((state) => state.runtime?.ready ?? false);
   const online = useOnline();
   const terminalCount = useTerminals((state) => state.terminals.length);
+  const [mode, setMode] = useState<"agent" | "chat">(() => initialMode(getCurrentWindow().label));
+  const chatMode = mode === "chat";
+  const modeRef = useRef(mode);
+  const [localRoot, setLocalRoot] = useState<string>();
+  const localRootRef = useRef<string | undefined>(undefined);
+  const [localFileScope, setLocalFileScope] = useState<string>();
+  const localFileScopeRef = useRef(localFileScope);
+  localFileScopeRef.current = localFileScope;
+  const settingsFolder = useSettings(state => state.settings?.settingsFolder);
+  const [chatStarted, setChatStarted] = useState(chatMode);
   const [gitToken, setGitToken] = useState("0");
   const [quick, setQuick] = useState<QuickOpenState>({ open: false, initial: "", nonce: 0, picker: null });
   const [pendingDelete, setPendingDelete] = useState<DeleteFileTarget | null>(null);
@@ -237,12 +247,28 @@ export function WorkbenchPage() {
   }, []);
   const workspace = useWorkspace({ roots, onAddProject: addProject });
   const standalone = useFiles(s => s.active);
+  const fileOpenNonce = useFiles(s => s.openNonce);
+  useEffect(() => {
+    if (!standalone) return;
+    const root = localRootRef.current;
+    if (root && relativeTo(root, standalone) === null) {
+      localRootRef.current = undefined;
+      setLocalRoot(undefined);
+    }
+    if (!localRootRef.current) {
+      localFileScopeRef.current = standalone;
+      setLocalFileScope(standalone);
+    }
+    modeRef.current = "chat";
+    setMode("chat");
+    setChatStarted(true);
+  }, [standalone, fileOpenNonce]);
   useEffect(() => {
     let disposed = false;
     const stop = getCurrentWebview().onDragDropEvent(({payload}) => {
       if (disposed || payload.type !== "drop" || document.querySelector("[aria-modal=true]")) return;
       const target = document.elementFromPoint(payload.position.x / window.devicePixelRatio, payload.position.y / window.devicePixelRatio);
-      if (target?.closest("#single-editor, #welcome-view, #editor-area") && !target.closest("[id*='composer'],[id*='chat-panel'],[id*='projects-tree'],[id*='explorer-panel']")) {
+      if (target?.closest("#local-chat-editor, #welcome-view, #editor-area") && !target.closest("[id*='composer'],[id*='chat-panel'],[id*='projects-tree'],[id*='explorer-panel']")) {
         void openFiles(payload.paths);
       }
     });
@@ -289,9 +315,11 @@ export function WorkbenchPage() {
   useEffect(() => setBottomHeight(bottomHeightStored), [bottomHeightStored]);
 
   useEffect(() => {
-    const base = projectName ? `ce-ade - ${projectName}` : "ce-ade";
+    const local = chatMode ? localRoot ?? localFileScope : undefined;
+    const name = local ? fileName(local) || local : projectName;
+    const base = name ? `ce-ade - ${name}` : "ce-ade";
     document.title = import.meta.env.DEV ? `${base} (DEV MODE)` : base;
-  }, [projectName]);
+  }, [chatMode, localRoot, localFileScope, projectName]);
 
   const workspaceRef = useRef(workspace);
   workspaceRef.current = workspace;
@@ -300,23 +328,53 @@ export function WorkbenchPage() {
     if (!boot.ready) return;
     let cancel = false;
     let unlisten: (() => void) | null = null;
-    const apply = async () => {
-      const request = await takeCliOpen();
-      if (cancel) return;
-      if (request.errors.length > 0) workspaceRef.current.reportError(request.errors.join(" "));
-      try {
-        if (request.folders.length) {
-          leaveFile();
-          await openCommandFolders(request.folders);
+    let applying = Promise.resolve();
+    let restored = false;
+    const apply = () => {
+      applying = applying.then(async () => {
+        if (cancel) return;
+        const requests = await takeCliOpen();
+        if (cancel) return;
+        if (!restored) {
+          restored = true;
+          const previousFile = restoreFiles();
+          if (!requests.length && previousFile) await openFiles([previousFile]);
         }
-        if (request.files?.length) await openFiles(request.files);
-      } catch (caught) {
+        for (const { folders, files, errors, forwarded, mode } of requests) {
+          if (cancel) return;
+          if (errors.length) workspaceRef.current.reportError(errors.join(" "));
+          if (folders.length && mode !== "chat") {
+            modeRef.current = "agent";
+            setMode("agent");
+            await openCommandFolders(folders);
+          }
+          const targets = (mode === "chat" ? folders : []).map(root => ({ folders: [root], files: [] as string[] }));
+          if (files.length) targets.push({ folders: [], files });
+          for (const [index, target] of targets.entries()) {
+            if (index > 0 || (forwarded && (modeRef.current === "agent" || localRootRef.current || localFileScopeRef.current))) {
+              await newWindow("chat", { ...target, mode: "chat", errors: [], forwarded: false });
+              continue;
+            }
+            leaveFile();
+            localRootRef.current = target.folders[0];
+            setLocalRoot(localRootRef.current);
+            modeRef.current = "chat";
+            setMode("chat");
+            setChatStarted(true);
+            if (target.files.length) {
+              await openFiles(target.files);
+              localFileScopeRef.current = useFiles.getState().active || undefined;
+              setLocalFileScope(localFileScopeRef.current);
+            }
+          }
+        }
+      }).catch(caught => {
         if (!cancel) workspaceRef.current.reportError(messageOf(caught));
-      }
+      });
     };
     void listen("cli-open", () => {
       void apply();
-    })
+    }, { target: getCurrentWindow().label })
       .then((stop) => {
         if (cancel) stop();
         else {
@@ -334,23 +392,16 @@ export function WorkbenchPage() {
     };
   }, [boot.ready]);
 
-  useEffect(() => {
-    const appWindow = getCurrentWindow();
-    const stop = appWindow.onCloseRequested(async (event) => {
-      if ([...useFiles.getState().docs.values()].some(doc => dirtyFile(doc) || doc.saving) || dirtyPaths(useEditor.getState().docs).length > 0) {
-        event.preventDefault();
-        if (!await confirmFileExit()) return;
-        if (!(await confirmLeaveProject("quit ce-ade"))) return;
-        await flushWorkspaceState();
-        await appWindow.destroy();
-        return;
-      }
-      await flushWorkspaceState();
-    });
-    return () => {
-      void stop.then((unlisten) => unlisten());
-    };
-  }, []);
+  useEffect(() => installWindowClose(
+    () => useAiChat.getState().phase !== "idle" ||
+      Object.values(useAgents.getState().states).some(s => s.running || s.queue.length),
+    async () => {
+      if (![...useFiles.getState().docs.values()].some(doc => dirtyFile(doc) || doc.saving) &&
+          !dirtyPaths(useEditor.getState().docs).length) return true;
+      return await confirmFileExit() && await confirmLeaveProject("close this window");
+    },
+    message => workspaceRef.current.reportError(message),
+  ), []);
 
   useEffect(() => {
     if (!boot.ready) return;
@@ -703,7 +754,9 @@ export function WorkbenchPage() {
     }
   };
 
+  const openWindow = newWindowCommand(mode, message => workspace.reportError(message));
   const commands: Command[] = ([
+    openWindow,
     ...foldCommands.map(({ id, label, group, level }) => ({
       id, label, group, disabled: !canRunFile,
       run: () => void applyFoldLevel(focusedCodeEditor(), level, useSettings.getState().editor.foldSubLevels),
@@ -867,16 +920,13 @@ export function WorkbenchPage() {
     { id: "settings-browser", label: "Browser settings", group: "Settings", keywords: "links internal default browser url", disabled: busy, run: () => ui.openSettings("browser") },
     { id: "settings-ai", label: "AI commit settings", group: "Settings", keywords: "agent prompt commit", disabled: busy, run: () => ui.openSettings("git") },
     { id: "check-updates", label: "Check for updates", group: "Settings", disabled: updates.checking || updates.installing, run: () => void updates.checkForUpdate() },
-  ] satisfies Command[]).map((command): Command => ({
+  ] satisfies Command[]).map((command: Command): Command => ({
     ...command,
     keybinding: applyShortcut(command.id, command.keybinding, keybindings),
   }));
 
-  commandsRef.current = commands;
-  useKeybindings(standalone ? [
-    ...commands.filter(c => c.id === "open-standalone"),
-    { id: "save-single", label: "Save", group: "File", keybinding: "Mod+S", global: true, run: () => void saveFile(standalone) },
-  ] : commands, boot.ready);
+  commandsRef.current = chatMode ? [] : commands;
+  useKeybindings(chatMode ? commands.filter(c => c.id === "new-window") : commands, boot.ready);
 
   const reportErrorRef = useRef(workspace.reportError);
   reportErrorRef.current = workspace.reportError;
@@ -984,13 +1034,19 @@ export function WorkbenchPage() {
     return <div id="app-shell" className="flex h-full items-center justify-center bg-zinc-950 text-sm text-zinc-500"><CheckoutConflict /></div>;
   }
 
-  if (standalone) return <><CheckoutConflict /><StandaloneFiles path={standalone} settings={() => ui.openSettings("aichat")} /></>;
-
   return (
     <div id="app-shell" className="flex h-full flex-col bg-zinc-950 text-zinc-100">
-      <TextFind />
+      {!chatMode && <TextFind />}
       <CheckoutConflict />
       <TopBar
+        onNewWindow={openWindow.run}
+        chatMode={chatMode}
+        onToggleMode={() => {
+          setChatStarted(true);
+          const next = chatMode ? "agent" : "chat";
+          modeRef.current = next;
+          setMode(next);
+        }}
         active={active ?? (multiProject && projectPath ? { id: group?.id ?? "all-projects", name: projectName, path: projectPath, paths: [], localPath: true, pinned: false, lastOpenedAt: 0 } : null)}
         commands={commands}
         onQuickOpen={() => openQuick("")}
@@ -998,6 +1054,14 @@ export function WorkbenchPage() {
         canDeepSearch={projects.some((item) => item.localPath && item.path)}
         onCommands={() => openQuick(">")}
       />
+      {chatStarted && <ChatMode key={settingsFolder} folder={settingsFolder} visible={chatMode}
+        localRoot={localRoot} localFileScope={localFileScope} localPath={standalone || undefined}
+        showStatusBar={!zen} updates={updates} onOpenEditorSettings={() => {
+          modeRef.current = "agent";
+          setMode("agent");
+          ui.openSettings("editor");
+        }} />}
+      <div id="agent-workspace" inert={chatMode} className={chatMode ? "hidden" : "contents"}>
       {!workspace.gitReady ? (
         <p id="git-missing" className="border-b border-amber-900 bg-amber-950/50 px-3 py-1.5 text-xs text-amber-200">
           Install Git and make sure `git` is on your PATH, then restart ce-ade. Editing and agents still work.
@@ -1233,7 +1297,7 @@ export function WorkbenchPage() {
         ) : null}
       </div>
 
-      {!zen ? <WorkbenchStatusBar workspace={workspace} ui={ui} updates={updates} hasProject={hasProject} allProjects={multiProject} onFocusAgent={focusAgent} /> : null}
+      {!zen && !chatMode ? <WorkbenchStatusBar workspace={workspace} ui={ui} updates={updates} hasProject={hasProject} allProjects={multiProject} onFocusAgent={focusAgent} /> : null}
 
       <EditorPrompts />
       <ActionConfirmDialog
@@ -1251,7 +1315,7 @@ export function WorkbenchPage() {
       <CommandViewer />
       <GitDialogs workspace={workspace} ui={ui} updates={updates} defaultParent={projectPath ?? ""} />
       <QuickOpen
-        open={quick.open}
+        open={!chatMode && quick.open}
         initial={quick.initial}
         nonce={quick.nonce}
         picker={quick.picker}
@@ -1263,6 +1327,7 @@ export function WorkbenchPage() {
       />
       <RailDragGhost />
       <ToastHost />
+      </div>
     </div>
   );
 }

@@ -44,10 +44,17 @@ struct Cache {
     prices: PriceIndex,
 }
 
+#[derive(Clone, Copy)]
+struct Rate {
+    input: f64,
+    output: f64,
+    tool_context: Option<u64>,
+}
+
 #[derive(Clone, Default)]
 struct PriceIndex {
-    by_provider: HashMap<(String, String), (f64, f64)>,
-    unique: HashMap<String, (f64, f64)>,
+    by_provider: HashMap<(String, String), Rate>,
+    unique: HashMap<String, Rate>,
 }
 
 static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
@@ -169,7 +176,7 @@ fn prices_from_catalog(catalog: &Value) -> PriceIndex {
             if id.is_empty() {
                 continue;
             }
-            let price = (input, output);
+            let price = Rate { input, output, tool_context: tool_context(model) };
             index
                 .by_provider
                 .insert((provider_key.clone(), id.to_ascii_lowercase()), price);
@@ -190,18 +197,20 @@ fn remember_unique(
     index: &mut PriceIndex,
     ambiguous: &mut HashSet<String>,
     id: &str,
-    price: (f64, f64),
+    price: Rate,
 ) {
     let key = id.trim().to_ascii_lowercase();
     if key.is_empty() || ambiguous.contains(&key) {
         return;
     }
-    match index.unique.get(&key) {
-        Some(existing) if existing.0 != price.0 || existing.1 != price.1 => {
+    match index.unique.get_mut(&key) {
+        Some(existing) if existing.input != price.input || existing.output != price.output => {
             index.unique.remove(&key);
             ambiguous.insert(key);
         }
-        Some(_) => {}
+        Some(existing) => {
+            existing.tool_context = existing.tool_context.min(price.tool_context);
+        }
         None => {
             index.unique.insert(key, price);
         }
@@ -209,6 +218,27 @@ fn remember_unique(
 }
 
 fn lookup_price(prices: &PriceIndex, provider: &str, model_id: &str) -> Option<(f64, f64)> {
+    lookup_rate(prices, provider, model_id).map(|rate| (rate.input, rate.output))
+}
+
+pub(crate) fn routing_quotes<'a>(agent: &str, ids: impl Iterator<Item = &'a str>) -> Vec<AgentModelQuote> {
+    let Ok(cache) = CACHE.lock() else { return vec![] };
+    let Some(cache) = cache.as_ref().filter(|c| c.at.elapsed() < CACHE_TTL) else {
+        return vec![];
+    };
+    let provider = PROVIDERS.iter().find(|(a, _)| *a == agent)
+        .map_or(agent, |(_, provider)| *provider);
+    ids.filter_map(|id| {
+        let rate = lookup_rate(&cache.prices, provider, id)?;
+        Some(AgentModelQuote {
+            id: id.into(), name: id.into(),
+            input_per_million: rate.input, output_per_million: rate.output,
+            tool_context: rate.tool_context,
+        })
+    }).collect()
+}
+
+fn lookup_rate(prices: &PriceIndex, provider: &str, model_id: &str) -> Option<Rate> {
     let id = model_id.trim().to_ascii_lowercase();
     if id.is_empty() {
         return None;
@@ -285,6 +315,11 @@ fn provider_models(catalog: &Value, provider: &str) -> Vec<AgentModelQuote> {
         .collect()
 }
 
+fn tool_context(model: &Value) -> Option<u64> {
+    model.pointer("/limit/context").and_then(Value::as_u64)
+        .filter(|_| model.get("tool_call").and_then(Value::as_bool) == Some(true))
+}
+
 fn quote(key: &str, model: &Value) -> Option<(String, AgentModelQuote)> {
     let id = model
         .get("id")
@@ -317,8 +352,7 @@ fn quote(key: &str, model: &Value) -> Option<(String, AgentModelQuote)> {
             name: name.to_string(),
             input_per_million: input,
             output_per_million: output,
-            tool_context: model.pointer("/limit/context").and_then(Value::as_u64)
-                .filter(|_| model.get("tool_call").and_then(Value::as_bool) == Some(true)),
+            tool_context: tool_context(model),
         },
     ))
 }

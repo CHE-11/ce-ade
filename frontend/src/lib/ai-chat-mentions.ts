@@ -4,7 +4,7 @@ import { pluginContext } from "./git-client";
 import { slashEffects } from "./agent-slash";
 import { isAbsolutePath } from "./paths";
 import { sessionKey, useAgents } from "./stores/agents";
-import { invokedSkillsPrompt, skillsCatalog } from "./stores/skills";
+import { chatLibrary, invokedSkillsPrompt, skillsCatalog } from "./stores/skills";
 import { fencedCodeRanges } from "./markdown-fences";
 
 export const SKILL_ATTACHMENT_PATH = "skill:attached";
@@ -17,7 +17,7 @@ function sameAttachment(left: AiChatAttachment, right: AiChatAttachment) {
 export function attachmentShownInline(text: string, item: AiChatAttachment) {
   if (item.path === SKILL_ATTACHMENT_PATH) return true;
   const tokens = mentionSpans(text).map((span) => span.token);
-  if (tokens.includes(item.path) || tokens.includes(`${item.path}/`)) return true;
+  if (tokens.includes(JSON.stringify(item.path)) || tokens.includes(item.path) || tokens.includes(`${item.path}/`)) return true;
   const folder = item.path.replace(/[\\/]+$/, "");
   return item.folder && tokens.includes(`${folder}/`);
 }
@@ -37,7 +37,7 @@ function skillCommands(text: string) {
 }
 
 /** File, chat, and skill references named in the current draft. */
-export async function attachmentsForChatSend(text: string, project: string, existing: AiChatAttachment[]) {
+export async function attachmentsForChatSend(text: string, project: string, existing: AiChatAttachment[], chatMode = false) {
   const next = existing.filter((item) => item.path !== SKILL_ATTACHMENT_PATH);
   const add = (item: AiChatAttachment) => {
     if (next.some((current) => sameAttachment(current, item))) return;
@@ -45,9 +45,10 @@ export async function attachmentsForChatSend(text: string, project: string, exis
   };
 
   for (const span of mentionSpans(text)) {
-    const token = span.token;
+    const token = chatMode && span.token.startsWith('"') ? span.token.slice(1, -1) : span.token;
     if (/^skills?:/i.test(token)) continue;
     const chat = parseChatMention(token);
+    if (chatMode && (chat || isAbsolutePath(token) || token.includes("/") || token.includes("\\"))) continue;
     if (chat) {
       const agents = useAgents.getState();
       if (agents.project === project) await agents.prepareSession(chat.agent, chat.session);
@@ -68,10 +69,10 @@ export async function attachmentsForChatSend(text: string, project: string, exis
   }
 
   const { local, plugins } = skillCommands(text);
-  const invoked = local.length ? slashEffects(local.join(" "), skillsCatalog()).skills : [];
+  const invoked = local.length ? slashEffects(local.join(" "), chatMode ? await chatLibrary() : skillsCatalog()).skills : [];
   const skillText = [
-    plugins.length ? await pluginContext(project, "aichat", plugins.join(" ")) : "",
-    invoked.length > 0 ? await invokedSkillsPrompt(project || null, invoked) : "",
+    !chatMode && plugins.length ? await pluginContext(project, "aichat", plugins.join(" ")) : "",
+    invoked.length > 0 ? await invokedSkillsPrompt(chatMode ? null : project || null, invoked) : "",
   ]
     .filter(Boolean)
     .join("\n\n");

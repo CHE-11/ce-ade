@@ -9,6 +9,7 @@ mod agent_rules;
 mod agents;
 mod ai;
 mod ai_chat;
+mod chat_mode;
 mod all_projects;
 mod app_settings;
 mod settings_backup;
@@ -261,14 +262,14 @@ async fn standalone_document(path: String, change: Option<cli::DocumentChange>) 
 }
 
 #[tauri::command]
-fn take_cli_open() -> cli::CliOpen {
-    cli::take()
+fn take_cli_open(window: tauri::WebviewWindow) -> Vec<cli::CliOpen> {
+    cli::take(window.label())
 }
 
-fn reveal_main(app: &tauri::AppHandle) {
-    let Some(window) = app.get_webview_window("main") else {
-        return;
-    };
+mod windows;
+mod window_registry;
+
+fn reveal_main(window: &tauri::WebviewWindow) {
     let _ = window.show();
     let _ = window.unminimize();
     let _ = window.set_focus();
@@ -405,69 +406,88 @@ fn ai_chat_gateway_abort(id: String) -> Result<(), String> {
 
 #[tauri::command]
 async fn ai_chat_send(
+    window: tauri::WebviewWindow,
     app: tauri::AppHandle,
     request: ai_chat::AiChatSend,
 ) -> Result<ai_chat::AiChatPrepared, String> {
-    ai_chat::send(app, request).await
+    let folder = request.chat_folder.clone();
+    let existing = (!request.conversation_id.is_empty())
+        .then(|| windows::chat(&window, &folder, &request.conversation_id)).transpose()?;
+    let prepared = ai_chat::send(app, request).await?;
+    let write = match existing {
+        Some(write) => write,
+        None => windows::chat(&window, &folder, &prepared.conversation.id)?,
+    };
+    write.pin(prepared.turn_id.clone());
+    Ok(prepared)
 }
 
 #[tauri::command]
-async fn ai_chat_complete(app: tauri::AppHandle, request: ai_chat::AiChatComplete) -> Result<(), String> {
+async fn ai_chat_complete(window: tauri::WebviewWindow, app: tauri::AppHandle, request: ai_chat::AiChatComplete) -> Result<(), String> {
+    let _write = windows::finish(&window, &request.turn_id)?;
     tauri::async_runtime::spawn_blocking(move || ai_chat::complete(&app, request))
         .await
         .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-fn ai_chat_cancel(turn_id: String) -> Result<(), String> {
+fn ai_chat_cancel(window: tauri::WebviewWindow, turn_id: String) -> Result<(), String> {
+    windows::verify_chat(window.label(), &turn_id)?;
     ai_chat::cancel(&turn_id)
 }
 
 #[tauri::command]
-async fn ai_chat_list(app: tauri::AppHandle, project: String) -> Result<Vec<ai_chat::AiChatSummary>, String> {
-    tauri::async_runtime::spawn_blocking(move || ai_chat::list(&app, &project))
+async fn ai_chat_list(app: tauri::AppHandle,chat_folder: Option<String>, project: String) -> Result<Vec<ai_chat::AiChatSummary>, String> {
+    tauri::async_runtime::spawn_blocking(move || ai_chat::list(&app, chat_folder.as_deref(), &project))
         .await
         .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-async fn ai_chat_load(app: tauri::AppHandle, id: String) -> Result<ai_chat::AiChatConversation, String> {
-    tauri::async_runtime::spawn_blocking(move || ai_chat::load(&app, &id))
+async fn ai_chat_load(app: tauri::AppHandle,chat_folder: Option<String>, id: String) -> Result<ai_chat::AiChatConversation, String> {
+    tauri::async_runtime::spawn_blocking(move || ai_chat::load(&app, chat_folder.as_deref(), &id))
         .await
         .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
 async fn ai_chat_save(
+    window: tauri::WebviewWindow,
     app: tauri::AppHandle,
+    chat_folder: Option<String>,
     conversation: ai_chat::AiChatConversation,
 ) -> Result<ai_chat::AiChatConversation, String> {
-    tauri::async_runtime::spawn_blocking(move || ai_chat::save(&app, conversation))
+    let _write = windows::chat(&window, &chat_folder, &conversation.id)?;
+    tauri::async_runtime::spawn_blocking(move || ai_chat::save(&app, chat_folder.as_deref(), conversation))
         .await
         .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-async fn ai_chat_delete(app: tauri::AppHandle, id: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || ai_chat::delete(&app, &id))
+async fn ai_chat_delete(window: tauri::WebviewWindow, app: tauri::AppHandle,chat_folder: Option<String>, id: String) -> Result<(), String> {
+    let _write = windows::chat(&window, &chat_folder, &id)?;
+    tauri::async_runtime::spawn_blocking(move || ai_chat::delete(&app, chat_folder.as_deref(), &id))
         .await
         .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
 async fn ai_chat_rename(
+    window: tauri::WebviewWindow,
     app: tauri::AppHandle,
+    chat_folder: Option<String>,
     id: String,
     title: String,
 ) -> Result<ai_chat::AiChatConversation, String> {
-    tauri::async_runtime::spawn_blocking(move || ai_chat::rename(&app, &id, &title))
+    let _write = windows::chat(&window, &chat_folder, &id)?;
+    tauri::async_runtime::spawn_blocking(move || ai_chat::rename(&app, chat_folder.as_deref(), &id, &title))
         .await
         .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-async fn ai_chat_mark_read(app: tauri::AppHandle, id: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || ai_chat::mark_read(&app, &id))
+async fn ai_chat_mark_read(app: tauri::AppHandle,chat_folder: Option<String>, id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || ai_chat::mark_read(&app, chat_folder.as_deref(), &id))
         .await
         .map_err(|error| error.to_string())?
 }
@@ -478,8 +498,8 @@ fn ai_chat_watch(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn ai_chat_unwatch() {
-    ai_chat::unwatch();
+fn ai_chat_unwatch(app: tauri::AppHandle) {
+    if app.webview_windows().len() <= 1 { ai_chat::unwatch(); }
 }
 
 #[tauri::command]
@@ -1331,14 +1351,14 @@ async fn replace_in_files(
 }
 
 #[tauri::command]
-async fn watch_project(app: tauri::AppHandle, project: String) -> Result<(), String> {
-    blocking(move || watcher::watch_project(app, &project)).await
+async fn watch_project(window: tauri::WebviewWindow, app: tauri::AppHandle, project: String) -> Result<(), String> {
+    blocking(move || watcher::watch_project(app, window.label(), &project)).await
 }
 
 #[tauri::command]
-async fn unwatch_project(project: String) -> Result<(), String> {
+async fn unwatch_project(window: tauri::WebviewWindow, project: String) -> Result<(), String> {
     blocking(move || {
-        watcher::unwatch_project(&project);
+        watcher::unwatch_project(window.label(), &project);
         Ok(())
     })
     .await
@@ -1836,32 +1856,38 @@ async fn agent_session_reopen(project: String, agent: String, name: String, reco
 
 #[tauri::command]
 async fn agent_session_new(
+    window: tauri::WebviewWindow,
     app: tauri::AppHandle,
     project: String,
     agent: String,
     name: String,
 ) -> Result<agents::AgentSession, String> {
+    let _write = windows::agent(&window, &project, &agent, &name)?;
     blocking(move || agents::new_session(&app, &project, &agent, &name)).await
 }
 
 #[tauri::command]
-async fn agent_session_close(project: String, agent: String, name: String) -> Result<(), String> {
+async fn agent_session_close(window: tauri::WebviewWindow, project: String, agent: String, name: String) -> Result<(), String> {
+    let _write = windows::agent(&window, &project, &agent, &name)?;
     blocking(move || agents::close_session(&project, &agent, &name)).await
 }
 
 #[tauri::command]
-async fn agent_session_discard_empty(project: String, agent: String, name: String) -> Result<bool, String> {
+async fn agent_session_discard_empty(window: tauri::WebviewWindow, project: String, agent: String, name: String) -> Result<bool, String> {
+    let _write = windows::agent(&window, &project, &agent, &name)?;
     blocking(move || agents::discard_empty_session(&project, &agent, &name)).await
 }
 
 #[tauri::command]
 async fn agent_session_rename(
+    window: tauri::WebviewWindow,
     project: String,
     agent: String,
     name: String,
     record_id: String,
     title: String,
 ) -> Result<(), String> {
+    let _write = windows::agent(&window, &project, &agent, &name)?;
     blocking(move || agents::rename_session(&project, &agent, &name, &record_id, &title)).await
 }
 
@@ -1901,6 +1927,7 @@ async fn agent_session_history(
 
 #[tauri::command]
 async fn agent_session_truncate(
+    window: tauri::WebviewWindow,
     project: String,
     agent: String,
     name: String,
@@ -1910,6 +1937,7 @@ async fn agent_session_truncate(
     text: String,
     drop_last_reply: bool,
 ) -> Result<(), String> {
+    let _write = windows::agent(&window, &project, &agent, &name)?;
     blocking(move || {
         agents::truncate_session(
             &project,
@@ -2032,14 +2060,18 @@ async fn cheap_active(project: String, agent: String, session: String) -> Result
 
 #[tauri::command]
 async fn agent_prompt(
+    window: tauri::WebviewWindow,
     app: tauri::AppHandle,
     request: agents::PromptRequest,
 ) -> Result<agents::TurnResult, String> {
+    let _write = windows::agent(&window, &request.project, &request.agent, &request.session)?;
+    let _turn = windows::Turn::new(window.label(), &request.turn_id);
     blocking(move || agents::prompt(&app, request)).await
 }
 
 #[tauri::command]
 async fn agent_cancel(
+    window: tauri::WebviewWindow,
     app: tauri::AppHandle,
     project: String,
     agent: String,
@@ -2047,35 +2079,47 @@ async fn agent_cancel(
     turn_id: Option<String>,
     cooperative_only: Option<bool>,
 ) -> Result<(), String> {
+    let _write = windows::agent(&window, &project, &agent, &session)?;
     blocking(move || {
         agents::cancel(&app, &project, &agent, &session, turn_id.as_deref(), cooperative_only.unwrap_or_default())
     }).await
 }
 
 #[tauri::command]
-fn agent_permission_respond(turn_id: Option<String>, request_id: String, allow: bool, decision: Option<String>) -> Result<(), String> {
+fn agent_question_respond(window: tauri::WebviewWindow, request_id: String, answers: Vec<agent_questions::QuestionAnswer>, cancelled: bool, note: Option<String>) -> Result<(), String> {
+    agent_questions::verify_owner(window.label(), &request_id)?;
+    agent_questions::agent_question_respond(request_id, answers, cancelled, note)
+}
+
+#[tauri::command]
+fn agent_permission_respond(window: tauri::WebviewWindow, turn_id: Option<String>, request_id: String, allow: bool, decision: Option<String>) -> Result<(), String> {
+    if let Some(id) = &turn_id { windows::verify_turn(window.label(), id)?; }
     agents::respond_permission(turn_id.as_deref(), &request_id, allow, decision)
 }
 
 #[tauri::command]
 async fn agent_set_model(
+    window: tauri::WebviewWindow,
     app: tauri::AppHandle,
     project: String,
     agent: String,
     session: String,
     model: String,
 ) -> Result<serde_json::Value, String> {
+    let _write = windows::agent(&window, &project, &agent, &session)?;
     blocking(move || agents::set_model(&app, &project, &agent, &session, &model)).await
 }
 
 #[tauri::command]
 async fn agent_set_mode(
+    window: tauri::WebviewWindow,
     app: tauri::AppHandle,
     project: String,
     agent: String,
     session: String,
     mode: String,
 ) -> Result<serde_json::Value, String> {
+    let _write = windows::agent(&window, &project, &agent, &session)?;
     blocking(move || agents::set_mode(&app, &project, &agent, &session, &mode)).await
 }
 
@@ -2310,18 +2354,29 @@ fn open_devtools(window: tauri::WebviewWindow) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    #[cfg_attr(not(all(windows, debug_assertions)), allow(unused_mut))]
+    #[cfg_attr(not(debug_assertions), allow(unused_mut))]
     let mut context = tauri::generate_context!();
     #[cfg(all(windows, debug_assertions))]
     separate_dev_instance(&mut context);
+    #[cfg(debug_assertions)]
+    if std::env::var("CE_ADE_DEV_HIDDEN").as_deref() == Ok("1") {
+        for window in &mut context.config_mut().app.windows {
+            window.visible = false;
+            window.focus = false;
+        }
+    }
 
     let mut builder = tauri::Builder::default();
     // Registered first so a second launch exits before the other plugins start.
     // Its folder arguments are delivered to this window.
     builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
-        cli::accept(&args, Path::new(&cwd));
-        let _ = app.emit("cli-open", ());
-        reveal_main(app);
+        if let Some(window) = windows::target(app) {
+            cli::accept(window.label(), &args, Path::new(&cwd), true);
+            let _ = app.emit_to(window.label(), "cli-open", ());
+            if app.config().app.windows.iter().any(|window| window.visible) {
+                reveal_main(&window);
+            }
+        }
     }));
     builder
         .plugin(tauri_plugin_clipboard_manager::init())
@@ -2331,10 +2386,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
-            cli::accept_current();
-            let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/icon.png"))?;
-            #[cfg(debug_assertions)]
-            let icon = dev_taskbar_icon(&icon);
+            cli::accept_current("main");
             let _ = app_settings::with_settings_lock(|| app_storage::migrate(app.handle(),"",""));
             settings_backup::start(app.handle().clone());
             browser::install(app.handle());
@@ -2353,13 +2405,7 @@ pub fn run() {
                 }
             });
             if let Some(window) = app.get_webview_window("main") {
-                window.set_icon(icon)?;
-                #[cfg(windows)]
-                disable_webview_find(&window);
-                // Windows debug builds already suffix the configured title in
-                // `separate_dev_instance`. Other debug builds still need a label.
-                #[cfg(all(debug_assertions, not(windows)))]
-                window.set_title("ce-ade (DEV MODE)")?;
+                windows::configure(&window)?;
             }
             #[cfg(debug_assertions)]
             {
@@ -2379,6 +2425,16 @@ pub fn run() {
                 eprintln!("ce-ade tasks MCP did not start: {error}");
             }
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                let label = window.label().to_owned();
+                cli::take(&label);
+                windows::release(&label);
+                browser::release_window(&label);
+                let _ = window.emit("writer-changed", ());
+                tauri::async_runtime::spawn_blocking(move || watcher::release_window(&label));
+            }
         })
         .invoke_handler(tauri::generate_handler![
             usage::usage_snapshot,
@@ -2401,6 +2457,9 @@ pub fn run() {
             workspace_state,
             save_workspace_state,
             standalone_document,
+            windows::new_window,
+            windows::window_activity,
+            windows::conversation_access,
             take_cli_open,
             openai_configured,
             ai_settings,
@@ -2417,6 +2476,7 @@ pub fn run() {
             ai_chat_complete,
             ai_chat_cancel,
             ai_chat::recovery::chat_maintenance,
+            chat_mode::chat_mode,
             ai_chat_list,
             ai_chat_load,
             ai_chat_save,
@@ -2614,12 +2674,14 @@ pub fn run() {
             agent_plans::agent_plans_list,
             agent_plans::agent_plan_save,
             agent_plans::agent_plan_delete,
-            agent_questions::agent_question_respond,
+            agent_question_respond,
             agent_cancel,
             agent_set_model,
             agent_set_mode,
             agent_status,
             dev_feedback_probe,
+            dev_feedback::pick_dev_component,
+            computer::pick_window_element,
             dev_feedback_push,
             open_devtools,
             browser::browser_open,

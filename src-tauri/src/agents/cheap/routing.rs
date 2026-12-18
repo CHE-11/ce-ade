@@ -7,100 +7,61 @@ fn rank(value: &str) -> Option<usize> {
     LEVELS.iter().position(|&level| level == value)
 }
 
-// Only compare model families within their native provider. A catalog price
-// alone cannot establish relative capability, especially for gateway aliases.
-fn tier(agent: &str, id: &str) -> Option<u8> {
-    let parts: Vec<_> = id.split('-').collect();
-    match agent {
-        "codex" if id.starts_with("gpt-") && parts.get(1)?.starts_with(['4', '5', '6']) => {
-            if parts.contains(&"nano") {
-                Some(0)
-            } else if parts.contains(&"mini") {
-                Some(1)
-            } else if parts.contains(&"pro") {
-                Some(3)
-            } else {
-                Some(2)
-            }
-        }
-        "claude" if id.starts_with("claude-") => ["haiku", "sonnet", "opus"]
-            .iter()
-            .position(|name| parts.contains(name))
-            .map(|i| i as u8),
-        "gemini" if id.starts_with("gemini-") && parts.contains(&"flash") => Some(1),
-        "gemini" if id.starts_with("gemini-") && parts.contains(&"pro") => Some(2),
-        _ => None,
+pub(super) fn models(req: &PromptRequest, options: &[AdvertisedConfig]) -> Vec<AdvertisedModel> {
+    let catalogs = advertised_session_models(std::slice::from_ref(&req.agent));
+    if let Some(row) = catalogs.iter().find(|c| {
+        c.agent == req.agent && c.session == req.session && !c.models.is_empty()
+            && crate::project_ade::project_key(&c.cwd) == crate::project_ade::project_key(&req.project)
+    }) {
+        return row.models.clone();
     }
-}
-
-fn eligible(
-    agent: &str,
-    lead: &AgentModelQuote,
-    candidate: &AgentModelQuote,
-    context: u64,
-) -> bool {
-    matches!((tier(agent, &lead.id), tier(agent, &candidate.id)), (Some(a), Some(b)) if b < a)
-        && candidate.tool_context.is_some_and(|limit| limit >= context)
-        && candidate.input_per_million >= 0.0
-        && candidate.output_per_million >= 0.0
-        && candidate.input_per_million <= lead.input_per_million
-        && candidate.output_per_million <= lead.output_per_million
-        && (candidate.input_per_million < lead.input_per_million
-            || candidate.output_per_million < lead.output_per_million)
-}
-
-pub(super) fn prices(agent: &str) -> Vec<AgentModelQuote> {
-    crate::agent_models::fresh_cache()
-        .unwrap_or_default()
-        .into_iter()
-        .find(|group| group.agent == agent)
-        .map(|group| group.models)
-        .unwrap_or_default()
+    // Cursor's CLI cache replaces per-session rows. Never borrow a different chat's list.
+    let probe = catalogs.into_iter().find(|c| c.agent == req.agent && c.session == MODEL_PROBE_SESSION)
+        .map(|c| c.models).unwrap_or_default();
+    let Some(option) = options.iter().find(|o| o.id == "model" && !o.values.is_empty()) else {
+        return probe;
+    };
+    option.values.iter().map(|id| {
+        probe.iter().find(|m| &m.id == id).cloned().unwrap_or_else(|| AdvertisedModel {
+            id: id.clone(), name: id.clone(), fast: false,
+        })
+    }).collect()
 }
 
 pub(super) fn select(
     app: &AppHandle,
     req: &PromptRequest,
+    models: &[AdvertisedModel],
     prices: &[AgentModelQuote],
-) -> Result<String, String> {
+) -> Result<(String, bool), String> {
     if !req.attachments.is_empty() {
         return Err("Attachments require the selected model.".into());
     }
-    let lead = prices
-        .iter()
-        .find(|q| Some(&q.id) == req.model.as_ref())
-        .ok_or("No verified pricing for the selected model.")?;
-    if req.thinking.as_deref().and_then(rank).is_none() {
-        return Err("Provider default thinking could not be resolved.".into());
+    if req.thinking.as_deref().is_some_and(|level| rank(level).is_none()) {
+        return Err("Cannot compare this thinking limit.".into());
     }
-    let catalogs = advertised_session_models(std::slice::from_ref(&req.agent));
-    let catalog = catalogs
-        .iter()
-        .find(|c| {
-            c.agent == req.agent
-                && c.session == req.session
-                && crate::project_ade::project_key(&c.cwd)
-                    == crate::project_ade::project_key(&req.project)
-        })
-        .ok_or("No verified model list for this session.")?;
-    if !catalog.models.iter().any(|m| m.id == lead.id) {
-        return Err("The selected model is missing from this session’s catalog.".into());
-    }
+    let lead = models.iter().find(|m| Some(&m.id) == req.model.as_ref())
+        .ok_or("No advertised model matches the selection for this session.")?;
     let settings = crate::app_settings::app_settings(app)?;
     let hidden = settings.agents.hidden_models.get(&req.agent);
     let context = (req.prompt.len() as u64).saturating_add(32_768);
-    prices
-        .iter()
-        .filter(|q| eligible(&req.agent, lead, q, context))
-        .filter(|q| catalog.models.iter().any(|m| m.id == q.id))
-        .filter(|q| !hidden.is_some_and(|h| h.contains(&q.id)))
-        .min_by(|a, b| {
-            (a.input_per_million + a.output_per_million)
-                .total_cmp(&(b.input_per_million + b.output_per_million))
-                .then(a.id.cmp(&b.id))
-        })
-        .map(|q| q.id.clone())
-        .ok_or("No verified cheaper tool model for this session.".into())
+    let quotes: HashMap<_, _> = prices.iter().map(|q| (q.id.as_str(), q)).collect();
+    fn describe<'a>(m: &'a AdvertisedModel, quotes: &HashMap<&str, &AgentModelQuote>) -> grouping::Model<'a> {
+        grouping::Model {
+            id: m.id.as_str(),
+            name: m.name.as_str(),
+            price: quotes.get(m.id.as_str()).map(|q| (q.input_per_million, q.output_per_million)),
+        }
+    }
+    let workers = models.iter()
+        .filter(|m| !hidden.is_some_and(|h| h.contains(&m.id)))
+        .filter(|m| quotes.get(m.id.as_str()).is_none_or(|q| {
+            q.tool_context.is_some_and(|limit| limit >= context)
+        }))
+        .map(|m| describe(m, &quotes));
+    grouping::choose(describe(lead, &quotes), workers)
+        .map(|(id, estimated)| (id.to_owned(), estimated))
+        .ok_or("No lower-cost worker found among the available models.".into())
 }
 
 pub(super) fn worker_level(options: &[AdvertisedConfig], ceiling: &str) -> Option<String> {
@@ -126,8 +87,8 @@ pub(super) fn check(
         || root.project != child.project
         || root.turn_id != child.turn_id
         || !(child.model == root.model || model == worker)
-        || !matches!((root.thinking.as_deref().and_then(rank), child.thinking.as_deref().and_then(rank)),
-            (Some(max), Some(value)) if value <= max)
+        || (root.thinking != child.thinking && !matches!((root.thinking.as_deref().and_then(rank), child.thinking.as_deref().and_then(rank)),
+            (Some(max), Some(value)) if value <= max))
     {
         return Err("Refused a stage outside the selected model or thinking limits.".into());
     }
@@ -137,29 +98,6 @@ pub(super) fn check(
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn quote(id: &str, p: f64) -> AgentModelQuote {
-        AgentModelQuote {
-            id: id.into(),
-            name: id.into(),
-            input_per_million: p,
-            output_per_million: p * 2.0,
-            tool_context: Some(65536),
-        }
-    }
-    #[test]
-    fn routing_requires_tools_prices_and_lower_tier() {
-        let lead = quote("gpt-5", 2.0);
-        let mut light = quote("gpt-5-mini", 1.0);
-        assert!(eligible("codex", &lead, &light, 40000));
-        assert!(!eligible("codex", &lead, &light, 70000));
-        assert!(!eligible("claude", &lead, &light, 40000));
-        assert!(!eligible("codex", &light, &quote("gpt-5", 0.1), 100));
-        light.output_per_million = 5.0;
-        assert!(!eligible("codex", &lead, &light, 100));
-        light.output_per_million = 1.0;
-        light.tool_context = None;
-        assert!(!eligible("codex", &lead, &light, 100));
-    }
     #[test]
     fn low_is_a_hard_limit() {
         let options = [AdvertisedConfig {

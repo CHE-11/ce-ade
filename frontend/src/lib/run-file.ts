@@ -11,8 +11,19 @@ const WINDOWS = typeof navigator !== "undefined" && /windows/i.test(navigator.us
 /** The terminal opened by Run, per project, so the next run replaces it. */
 const runnerTerminals = new Map<string, string>();
 
-function shellKind(): ShellKind {
+export function runnerShellKind(): ShellKind {
   return WINDOWS ? "powershell" : "posix";
+}
+
+export function fileRunCommand(workspace: string, path: string, language = "") {
+  const folder = path.slice(0, -fileName(path).length);
+  const directory = /^[a-z]:[\\/]$/i.test(folder) ? folder : dirName(path) || workspace;
+  const extension = extensionOf(path);
+  const executor = resolveExecutor(language, extension, useSettings.getState().codeRunner);
+  if (!executor) throw new Error(extension ? `No run command for ${extension}. Add one in Settings, under Code Runner.` : "No run command for this file. Add one in Settings, under Code Runner.");
+  const command = buildRunCommand(executor, { path, directory, workspace, shell: runnerShellKind() });
+  if (!command) throw new Error("That run command is empty.");
+  return { cwd: directory, title: `Run ${fileName(path)}`.slice(0, 80), command };
 }
 
 function notice(text: string) {
@@ -52,18 +63,11 @@ export async function runEditorFile(project: string, groupId?: string) {
       return;
     }
   }
-  const absolute = filePath(project, relative);
-  const directory = dirName(absolute) || project;
-  const settings = useSettings.getState().codeRunner;
-  const executor = resolveExecutor(doc?.language ?? "", extensionOf(absolute), settings);
-  if (!executor) {
-    const extension = extensionOf(absolute);
-    notice(extension ? `No run command for ${extension}. Add one in Settings, under Code Runner.` : "No run command for this file. Add one in Settings, under Code Runner.");
-    return;
-  }
-  const command = buildRunCommand(executor, { path: absolute, directory, workspace: project, shell: shellKind() });
-  if (!command) {
-    notice("That run command is empty.");
+  let run: ReturnType<typeof fileRunCommand>;
+  try {
+    run = fileRunCommand(project, filePath(project, relative), doc?.language);
+  } catch (caught) {
+    notice(caught instanceof Error ? caught.message : String(caught));
     return;
   }
   const owner = projectKey(project);
@@ -71,7 +75,7 @@ export async function runEditorFile(project: string, groupId?: string) {
   if (previous && useTerminals.getState().terminals.some((terminal) => terminal.key === previous)) {
     useTerminals.getState().remove(previous);
   }
-  const key = useTerminals.getState().add(project, directory, { title: `Run ${fileName(absolute)}`.slice(0, 80), command });
+  const key = useTerminals.getState().add(project, run.cwd, { title: run.title, command: run.command });
   runnerTerminals.set(owner, key);
   revealTerminal(project, key);
 }

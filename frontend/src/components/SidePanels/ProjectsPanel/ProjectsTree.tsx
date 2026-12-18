@@ -70,13 +70,13 @@ import { summarizeTerminals, terminalLabel, terminalStatus, useTerminals, type T
 import { ALL_PROJECTS_ID, groupIdOf, useProjects } from "../../../lib/stores/projects";
 import { useSettings } from "../../../lib/stores/settings";
 import { domId, messageOf, pickedFolderPath } from "../../../lib/tree";
-import { foldersPresent, projectGroupWorkspace, statPath } from "../../../lib/workbench-client";
+import { foldersPresent, projectGroupWorkspace } from "../../../lib/workbench-client";
 import { readState, writeState } from "../../../lib/workspace-state";
 import { AgentBrandIcon, hasAgentBrand } from "../../Agent/AgentBrandIcon";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator, contextMenuPanelClass } from "../../ContextMenu";
 import { ActionConfirmDialog } from "../../Dialogs/ActionConfirmDialog";
 import { chooseFile } from "@/lib/standalone";
-import { RecentFiles } from "../../StandaloneFiles";
+import { RecentFiles } from "../../RecentFiles";
 import { FileIcon } from "../../Editor/FileIcon";
 import { ProjectsTreeSettings } from "./ProjectsTreeSettings";
 import { ProjectsFocus } from "./ProjectsFocus";
@@ -90,6 +90,8 @@ import { writeProjectsTreeView as patchView } from "./projects-tree-view";
 import { useProjectsTreeView } from "./useProjectsTreeView";
 
 type DragKind = "project" | "group" | "chat" | "tab" | "all";
+
+const singleFileDropNotice = "Single files cannot be opened in the Project File Tree.";
 
 type Props = {
   visible?: boolean;
@@ -344,7 +346,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [chats, setChats] = useState<Record<string, ChatCache>>({});
   const [menu, setMenu] = useState<TreeMenu | null>(null);
-  const [dragOver, setDragOver] = useState(false);
+  const [dragOver, setDragOver] = useState<"allowed" | "blocked" | null>(null);
   const [renaming, setRenaming] = useState<{ key: string; value: string } | null>(null);
   const [renamingGroup, setRenamingGroup] = useState<{ id: string; value: string } | null>(null);
   const [moveMenu, setMoveMenu] = useState(false);
@@ -1382,36 +1384,49 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
     const now = Date.now();
     if (now - acceptedDrop.current < 400) return;
     acceptedDrop.current = now;
-    const folders: string[] = [];
-    for (const path of paths) {
-      try {
-        const stat = await statPath(path, "");
-        if (stat.exists && stat.folder) folders.push(path);
-      } catch {
-        // A path that cannot be opened is not a project folder.
-      }
+    try {
+      const isFolder = await foldersPresent(paths);
+      const folders = paths.filter((_, index) => isFolder[index]);
+      if (folders.length > 0) await addProjectFolders(folders, groupId);
+      else if (paths.length === 1) usePrompts.getState().setNotice(singleFileDropNotice);
+    } catch (caught) {
+      usePrompts.getState().setNotice(messageOf(caught));
     }
-    if (folders.length === 0) return;
-    await addProjectFolders(folders, groupId).catch(caught => usePrompts.getState().setNotice(messageOf(caught)));
   }, []);
 
   useEffect(() => {
     let unlisten: (() => void) | null = null;
     let cancel = false;
+    let drag: { inside: boolean; blocked: boolean } | null = null;
     void getCurrentWebview()
       .onDragDropEvent((event) => {
+        if (cancel) return;
         const payload = event.payload;
         if (payload.type === "leave") {
-          setDragOver(false);
+          drag = null;
+          setDragOver(null);
           return;
         }
         const inside = pointInTree(rootRef.current, payload.position);
         if (payload.type === "drop") {
-          setDragOver(false);
+          drag = null;
+          setDragOver(null);
           if (inside) void addDropped(payload.paths, groupAtPoint(payload.position));
           return;
         }
-        setDragOver(inside);
+        if (payload.type === "enter") {
+          const current = { inside, blocked: false };
+          drag = current;
+          if (payload.paths.length === 1) {
+            void foldersPresent(payload.paths).then(([isFolder]) => {
+              if (cancel || drag !== current || isFolder !== false) return;
+              current.blocked = true;
+              if (current.inside) setDragOver("blocked");
+            }).catch(() => undefined);
+          }
+        }
+        if (drag) drag.inside = inside;
+        setDragOver(inside ? (drag?.blocked ? "blocked" : "allowed") : null);
       })
       .then((stop) => {
         if (cancel) stop();
@@ -1426,11 +1441,14 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
 
   const onDomDrop = (event: ReactDragEvent) => {
     event.preventDefault();
-    setDragOver(false);
+    setDragOver(null);
     const paths = [...event.dataTransfer.files]
       .map((file) => (file as File & { path?: string }).path)
       .filter((path): path is string => Boolean(path));
     if (paths.length > 0) void addDropped(paths, groupFromTarget(event.target));
+    else if (event.dataTransfer.items.length === 1 && event.dataTransfer.items[0]?.webkitGetAsEntry()?.isFile) {
+      notice(singleFileDropNotice);
+    }
   };
 
   const taken = new Set(groups.flatMap((group) => group.projectIds));
@@ -2165,12 +2183,14 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
       onDragOver={(event) => {
         if (![...event.dataTransfer.types].includes("Files")) return;
         event.preventDefault();
-        setDragOver(true);
+        const { items } = event.dataTransfer;
+        const isFile = items.length === 1 && items[0]?.webkitGetAsEntry()?.isFile;
+        setDragOver(isFile ? "blocked" : "allowed");
       }}
       onDragLeave={(event) => {
         const next = event.relatedTarget;
         if (next instanceof Node && event.currentTarget.contains(next)) return;
-        setDragOver(false);
+        setDragOver(null);
       }}
       onDrop={onDomDrop}
       onClickCapture={(event) => {
@@ -2185,8 +2205,18 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
         event.preventDefault();
         setMenu({ kind: "panel", x: event.clientX, y: event.clientY });
       }}
-      className={cn("flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden select-none", dragOver && "bg-sky-500/10 ring-1 ring-sky-500 ring-inset")}
+      className={cn(
+        "relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden select-none",
+        dragOver === "allowed" && "bg-sky-500/10 ring-1 ring-sky-500 ring-inset",
+        dragOver === "blocked" && "cursor-not-allowed bg-red-500/10 ring-1 ring-red-500 ring-inset [&_*]:cursor-not-allowed",
+      )}
     >
+      {dragOver === "blocked" && (
+        <div id="projects-drop-blocked" role="status" className="pointer-events-none absolute inset-x-2 bottom-2 z-10 flex items-center gap-2 rounded-md border border-red-500 bg-zinc-950 p-2 text-xs text-red-300">
+          <CircleSlash id="projects-drop-blocked-icon" aria-hidden="true" className="size-4 shrink-0" />
+          {singleFileDropNotice}
+        </div>
+      )}
       <div id="projects-header" className="flex h-8 shrink-0 justify-center items-center gap-1 px-1">
         <HeaderButton
           id="projects-search-toggle"
@@ -2357,6 +2387,11 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
             const editorTerminals = listed.filter(tab => tab.kind === "terminal");
             const projectTerminals = terminalsByProject.get(project.id);
             const terminals = projectTerminals?.panel ?? [];
+            const showTabs = !view.agentsOnly && tabs.length > 0;
+            const showTerminals = !view.hideTerminals && (editorTerminals.length > 0 || terminals.length > 0);
+            const hasChildren = showTabs || showTerminals || flatChats.length > 0
+              || Boolean(cache?.error && !absent)
+              || shown.some(agent => agent.error && (view.agents === "provider" || !absent));
             const terminalSummary = projectTerminals && summarizeTerminals(projectTerminals.statuses);
             const terminalsKey = `${project.id}:terminals`;
             const terminalsOpen = !collapsedAgents[terminalsKey];
@@ -2552,7 +2587,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                   id={domId("project-row", project.id)}
                   data-project-id={project.id}
                   role="treeitem"
-                  aria-expanded={open}
+                  aria-expanded={hasChildren ? open : undefined}
                   aria-selected={selected}
                   aria-current={current || undefined}
                   onClickCapture={event => selectRow(event, project.id)}
@@ -2585,16 +2620,20 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                   )}
                   style={projectsRowStyle(depth)}
                 >
-                  <Chevron
-                    id={domId("project-chevron", project.id)}
-                    open={open}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      if (offerRemoveMissing(project)) return;
-                      setOpen(key, !open);
-                    }}
-                  />
-                  {open ? (
+                  {hasChildren ? (
+                    <Chevron
+                      id={domId("project-chevron", project.id)}
+                      open={open}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        if (offerRemoveMissing(project)) return;
+                        setOpen(key, !open);
+                      }}
+                    />
+                  ) : (
+                    <span id={domId("project-indent", project.id)} className="size-4 shrink-0" aria-hidden />
+                  )}
+                  {hasChildren && open ? (
                     <FolderOpen id={domId("project-icon", project.id)} size={14} className="shrink-0 text-sky-400" />
                   ) : (
                     <Folder id={domId("project-icon-closed", project.id)} size={14} className="shrink-0 text-sky-400" />
@@ -2606,7 +2645,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                       if (suppressProjectClick.current) return;
                       if (offerRemoveMissing(project)) return;
                       if (current) {
-                        setOpen(key, !open);
+                        if (hasChildren) setOpen(key, !open);
                         return;
                       }
                       if (!open) setOpen(key, true);
@@ -2671,9 +2710,9 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                     </button>
                   </RowIcons>
                 </div>
-                {open ? (
+                {hasChildren && open ? (
                   <div id={domId("project-children", project.id)} role="group">
-                    {!view.agentsOnly && view.tabs === "split" && tabs.length > 0 ? (
+                    {showTabs && view.tabs === "split" ? (
                       <div id={domId("project-tabs", project.id)} role="none">
                         <div
                           id={domId("project-tabs-row", project.id)}
@@ -2707,10 +2746,10 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, onAddPr
                         ) : null}
                       </div>
                     ) : null}
-                    {!view.agentsOnly && view.tabs === "flat" ? (
+                    {showTabs && view.tabs === "flat" ? (
                       <PanelRows items={tabs} height="var(--projects-row-height)">{tab => tabRow(tab, depth + 1)}</PanelRows>
                     ) : null}
-                    {!view.hideTerminals && (editorTerminals.length > 0 || terminals.length > 0) && (
+                    {showTerminals && (
                       <div id={domId("project-terminals", project.id)} role="none">
                         <button
                           id={domId("project-terminals-row", project.id)}

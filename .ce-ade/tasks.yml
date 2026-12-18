@@ -8,13 +8,23 @@
 "Install Deps":
   command: "pnpm install"
   color: "#8fbce1"
+"Run Dev Hidden":
+  command: "pnpm tauri dev"
+  detail: "Default for agent testing. Inspect the hidden app with ce-ade ui_tree and screenshot (PNG on Windows). Reuse either active dev task."
+  options:
+    env:
+      CE_ADE_DEV_HIDDEN: "1"
+  presentation:
+    reveal: silent
+  isBackground: true
+  readyPattern: "Finished .*dev.* profile"
+  mcpServer: "ce-ade"
 "Run Dev":
   command: "pnpm tauri dev"
   detail: "Debug window beside this app. The ce-ade MCP tools read it."
   color: "#cef413"
   isBackground: true
   readyPattern: "Finished .*dev.* profile"
-  mcpServer: "ce-ade"
 "TS Check":
   command: "pnpm ts:check"
   color: "#16c498"

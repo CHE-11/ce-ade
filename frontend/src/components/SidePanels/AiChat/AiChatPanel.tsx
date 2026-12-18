@@ -1,8 +1,9 @@
+import { useWriter, WriterNotice } from "@/components/ConversationWriter";
 import { onSecond } from "../../../lib/runtime/shared-clock";
 import { Check, Copy, History, Loader2, MessageSquarePlus, Square } from "lucide-react";
 import { useEffect, useState } from "react";
 import { cn } from "@/lib/cn";
-import { useAiChat } from "@/lib/stores/ai-chat";
+import { useChatSession } from "./ChatSession";
 import { useOnline } from "@/lib/use-online";
 import { useResizableWidth } from "@/lib/use-resizable-width";
 import { AiChatComposer } from "./AiChatComposer";
@@ -26,6 +27,7 @@ type Props = {
 };
 
 export function AiChatPanel({ project, visible, instance, onOpenSettings }: Props) {
+  const { useAiChat, chatFolder } = useChatSession();
   const sid = (id: string) => (instance ? `${instance}-${id}` : id);
   const status = useAiChat((state) => state.status);
   const historyOpen = useAiChat((state) => state.historyOpen);
@@ -41,11 +43,18 @@ export function AiChatPanel({ project, visible, instance, onOpenSettings }: Prop
     (state.conversation?.id ?? "") === (state.turnConversationId ?? ""));
   const startedAt = useAiChat((state) => state.startedAt);
   const stop = useAiChat((state) => state.stop);
+  const loadError = useAiChat(state => state.error);
   const statusLoading = useAiChat((state) => state.status === null);
   const [copied, setCopied] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const online = useOnline();
   const busy = phase !== "idle";
+  const dirty = useAiChat(s => !!s.draft || !!s.attachments.length);
+  const streaming = useAiChat(s => s.streaming);
+  const access = useWriter(conversation ? { kind: "chat", folder: chatFolder ?? null, id: conversation.id } : null,
+    dirty || busy, { conversation, streaming }, update => {
+      if (update.conversation?.id === useAiChat.getState().conversation?.id) useAiChat.setState(update);
+    });
 
   useEffect(() => {
     if (!visible || !startedAt || phase === "idle") {
@@ -94,7 +103,7 @@ export function AiChatPanel({ project, visible, instance, onOpenSettings }: Prop
 
   return (
     <section id={sid("ai-chat-panel")} className="flex min-h-0 min-w-0 flex-1 flex-col" data-text-find="">
-      {statusLoading ? (
+      {statusLoading && loadError ? <button id={sid("retry-status")} className="m-auto text-sm text-red-300" onClick={() => void refresh()}>{loadError} · Retry</button> : statusLoading ? (
         <div id={sid("ai-chat-status-loading")} className="flex flex-1 items-center justify-center gap-2 text-xs text-zinc-400" role="status">
           <Loader2 id={sid("ai-chat-status-loading-icon")} size={14} className="animate-spin" />
           <span id={sid("ai-chat-status-loading-label")}>Loading AI Chat…</span>
@@ -115,7 +124,7 @@ export function AiChatPanel({ project, visible, instance, onOpenSettings }: Prop
           ) : null}
           <div id={sid("ai-chat-main")} className="relative isolate flex min-h-0 min-w-0 flex-1 flex-col">
             <div id={sid("ai-chat-header")} className="flex shrink-0 items-center gap-1 py-2.5 px-3">
-              <button
+              {!chatFolder && <button
                 id={sid("ai-chat-history-toggle")}
                 type="button"
                 title={historyOpen ? "Collapse history" : "Expand history"}
@@ -130,7 +139,7 @@ export function AiChatPanel({ project, visible, instance, onOpenSettings }: Prop
                 ) : (
                   <History id={sid("ai-chat-history-symbol")} x="8" y="5" size={14} strokeWidth={2.6} />
                 )}
-              </button>
+              </button>}
               {conversation?.title ? (
                 <span id={sid("ai-chat-conversation-title")} className="min-w-0 flex-1 truncate text-[11px] text-zinc-500" title={conversation.title}>
                   {conversation.title}
@@ -167,17 +176,19 @@ export function AiChatPanel({ project, visible, instance, onOpenSettings }: Prop
               >
                 {copied ? <Check id={sid("ai-chat-copy-done")} size={14} /> : <Copy id={sid("ai-chat-copy-icon")} size={14} />}
               </button>
-              <button id={sid("ai-chat-new")} type="button" title="New chat" onClick={newConversation} className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100">
+              {!chatFolder && <button id={sid("ai-chat-new")} type="button" title="New chat" onClick={newConversation} className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100">
                 <MessageSquarePlus id={sid("ai-chat-new-icon")} size={14} />
-              </button>
+              </button>}
             </div>
-            <AiChatTranscript sid={sid} project={project?.startsWith("standalone:") ? null : project} visible={visible} />
+            <AiChatTranscript sid={sid} project={chatFolder || project?.startsWith("standalone:") ? null : project}
+              visible={visible} onCopyConversation={copyConversation} />
             {offlineBlocked ? (
               <p id={sid("ai-chat-offline")} role="status" className="mx-2 mb-1.5 rounded border border-amber-900/80 bg-amber-950/50 px-2.5 py-1.5 text-xs text-amber-200">
                 Offline — past conversations stay readable. Connect to the internet to send messages.
               </p>
             ) : null}
-            <AiChatComposer sid={sid} project={project?.startsWith("standalone:") ? null : project} disabled={!configured || offlineBlocked} visible={visible} />
+            <WriterNotice id={sid("chat-writer")} access={access} />
+            <AiChatComposer sid={sid} project={chatFolder || project?.startsWith("standalone:") ? null : project} disabled={!access.writable || !configured || offlineBlocked} visible={visible} />
             {historyOpen ? (
               <button
                 id={sid("ai-chat-history-backdrop")}

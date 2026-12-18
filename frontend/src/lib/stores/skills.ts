@@ -162,6 +162,12 @@ function withState(entries: SkillEntry[], project: string | null, disabled: Reco
   });
 }
 
+/** Read the shared library without switching the Agent workspace's project. */
+export async function chatLibrary() {
+  const listing = await listSkills(null);
+  return withState([...listing.rootSkills, ...listing.skills].filter(entry => entry.scope === "library"), null, {});
+}
+
 /** True when this skill is listed for the agent with each message. */
 export function skillIsSent(skill: Skill) {
   return skill.scope !== "library" && skill.enabled && skill.hasSkillFile && !skill.error;

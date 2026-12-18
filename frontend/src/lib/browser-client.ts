@@ -103,8 +103,10 @@ export function browserDevtools(label: string) {
   return invoke<void>("browser_devtools", { label });
 }
 
-export function browserPick(label: string) {
-  return invoke<BrowserElement | null>("browser_pick", { label });
+export type PickedPage = BrowserElement & import("../../../types/git").PageSelection;
+
+export function browserPick(label: string, screenshot = false, full = false) {
+  return invoke<PickedPage | null>("browser_pick", { label, screenshot, full });
 }
 
 export function browserPickCancel(label: string) {

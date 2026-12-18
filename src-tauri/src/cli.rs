@@ -1,70 +1,76 @@
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::{collections::HashMap, sync::{LazyLock, Mutex}};
 
 /// Local files and folders queued by initial and single-instance launches.
-#[derive(Default, Clone, serde::Serialize)]
+#[derive(Default, Clone, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CliOpen {
     pub folders: Vec<String>,
     pub files: Vec<String>,
     pub errors: Vec<String>,
+    pub mode: Option<Mode>,
+    #[serde(default)]
+    pub forwarded: bool,
 }
 
-static PENDING: Mutex<CliOpen> = Mutex::new(CliOpen {
-    folders: Vec::new(),
-    files: Vec::new(),
-    errors: Vec::new(),
-});
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode { Agent, Chat }
 
-fn pending_lock() -> std::sync::MutexGuard<'static, CliOpen> {
+type Pending = HashMap<String, Vec<CliOpen>>;
+static PENDING: LazyLock<Mutex<Pending>> = LazyLock::new(Default::default);
+
+fn pending_lock() -> std::sync::MutexGuard<'static, Pending> {
     PENDING.lock().unwrap_or_else(|poison| poison.into_inner())
 }
 
 /// Queues folders from this process's own command line. The window reads them once it is ready.
-pub fn accept_current() {
+pub fn accept_current(label: &str) {
     let args: Vec<String> = std::env::args_os()
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
     let cwd = std::env::current_dir().unwrap_or_default();
-    accept(&args, &cwd);
+    accept(label, &args, &cwd, false);
 }
 
 /// Queues folders from a command line. Relative paths resolve against `cwd`.
-pub fn accept(args: &[String], cwd: &Path) {
-    let open = cli_open_from_args(args, cwd);
+pub fn accept(label: &str, args: &[String], cwd: &Path, forwarded: bool) {
+    let mut open = cli_open_from_args(args, cwd);
+    open.forwarded = forwarded;
+    enqueue(label, open);
+}
+
+pub fn enqueue(label: &str, open: CliOpen) {
     if open.folders.is_empty() && open.files.is_empty() && open.errors.is_empty() {
         return;
     }
-    let mut pending = pending_lock();
-    for folder in open.folders {
-        if pending
-            .folders
-            .iter()
-            .any(|existing| same_folder(existing, &folder))
-        {
-            continue;
-        }
-        pending.folders.push(folder);
-    }
-    for file in open.files {
-        if !pending.files.iter().any(|existing| same_folder(existing, &file)) {
-            pending.files.push(file);
-        }
-    }
-    pending.errors.extend(open.errors);
+    pending_lock().entry(label.into()).or_default().push(open);
 }
 
-/// Returns every folder queued since the last take.
-pub fn take() -> CliOpen {
-    std::mem::take(&mut *pending_lock())
+pub fn take(label: &str) -> Vec<CliOpen> {
+    pending_lock().remove(label).unwrap_or_default()
 }
 
 fn cli_open_from_args(args: &[String], cwd: &Path) -> CliOpen {
     let mut open = CliOpen::default();
     let mut positional = false;
-    for arg in args.iter().skip(1) {
+    let mut args = args.iter().skip(1).peekable();
+    while let Some(arg) = args.next() {
         if !positional && arg == "--" {
             positional = true;
+            continue;
+        }
+        if !positional && (arg == "--mode" || arg.starts_with("--mode=")) {
+            let value = arg.strip_prefix("--mode=").or_else(|| {
+                args.next_if(|value| !value.starts_with('-')).map(String::as_str)
+            });
+            open.mode = match value {
+                Some("agent") => Some(Mode::Agent),
+                Some("chat") => Some(Mode::Chat),
+                _ => {
+                    return CliOpen { errors: vec!["Use --mode agent or --mode chat.".into()], ..Default::default() };
+                }
+            };
             continue;
         }
         if !positional && arg.starts_with('-') {
@@ -196,7 +202,7 @@ pub fn document(path: &str, change: Option<DocumentChange>) -> Result<Document, 
 
 #[cfg(test)]
 mod tests {
-    use super::cli_open_from_args;
+    use super::{CliOpen, Mode, cli_open_from_args, enqueue, take};
     use std::fs;
     use std::path::PathBuf;
 
@@ -286,5 +292,37 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn mode_selects_folder_launch_and_invalid_mode_stops_opening() {
+        let cwd = std::env::current_dir().unwrap();
+        for (flags, expected) in [
+            (vec!["--mode", "chat"], Mode::Chat),
+            (vec!["--mode=agent"], Mode::Agent),
+        ] {
+            let args = ["ce-ade"].into_iter().chain(flags).chain(["."]).map(str::to_owned).collect::<Vec<_>>();
+            let open = cli_open_from_args(&args, &cwd);
+            assert_eq!(open.mode, Some(expected));
+            assert_eq!(open.folders.len(), 1);
+            assert!(open.errors.is_empty());
+        }
+        let args = ["ce-ade", ".", "--mode=invalid"].map(str::to_owned);
+        let open = cli_open_from_args(&args, &cwd);
+        assert!(open.folders.is_empty());
+        assert_eq!(open.errors.len(), 1);
+    }
+
+    #[test]
+    fn queued_launches_keep_their_window_and_mode() {
+        enqueue("cli-test-chat", CliOpen { folders: vec!["chat".into()], mode: Some(Mode::Chat), ..Default::default() });
+        enqueue("cli-test-agent", CliOpen { folders: vec!["agent".into()], mode: Some(Mode::Agent), ..Default::default() });
+        enqueue("cli-test-chat", CliOpen { files: vec!["file.txt".into()], forwarded: true, ..Default::default() });
+        assert_eq!(take("cli-test-agent")[0].mode, Some(Mode::Agent));
+        let launches = take("cli-test-chat");
+        assert_eq!(launches[0].mode, Some(Mode::Chat));
+        assert_eq!(launches[1].files, ["file.txt"]);
+        assert!(launches[1].forwarded);
+        assert!(take("cli-test-chat").is_empty());
     }
 }

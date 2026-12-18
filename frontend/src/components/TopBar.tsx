@@ -1,5 +1,5 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Command, FolderSearch, Minus, PanelBottom, PanelLeft, PanelRight, Search, Square, X } from "lucide-react";
+import { AppWindow, Command, FolderSearch, Minus, PanelBottom, PanelLeft, PanelRight, Search, Square, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { Project } from "../../../types/git";
 import type { Command as AppCommand } from "../lib/commands";
@@ -11,6 +11,9 @@ import { AppLogo } from "./AppLogo";
 import { AppMenuBar } from "./AppMenuBar";
 
 type Props = {
+  onNewWindow: () => void;
+  chatMode: boolean;
+  onToggleMode: () => void;
   active: Project | null;
   commands: readonly AppCommand[];
   onQuickOpen: () => void;
@@ -22,7 +25,7 @@ type Props = {
 const toggleClass = "flex size-7 items-center justify-center rounded-md text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200";
 const captionClass = "flex h-10 w-11 items-center justify-center text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100";
 
-export function TopBar({ active, commands, onQuickOpen, onDeepSearch, canDeepSearch, onCommands }: Props) {
+export function TopBar({ onNewWindow, chatMode, onToggleMode, active, commands, onQuickOpen, onDeepSearch, canDeepSearch, onCommands }: Props) {
   const keybindings = useSettings((state) => state.keybindings);
   const quickOpenLabel = shortcutLabel("quick-open", keybindings);
   const commandsLabel = shortcutLabel("command-palette", keybindings);
@@ -57,7 +60,7 @@ export function TopBar({ active, commands, onQuickOpen, onDeepSearch, canDeepSea
     <header id="top-bar" className="relative flex h-10 shrink-0 items-center border-b border-zinc-800 bg-chrome select-none">
       <div id="top-bar-leading" data-tauri-drag-region className="flex h-full min-w-0 items-center gap-1 pl-2">
         <AppLogo id="top-bar-logo" className="pointer-events-none size-5 shrink-0" />
-        <AppMenuBar commands={commands} />
+        {!chatMode && <AppMenuBar commands={commands} />}
         {import.meta.env.DEV ? (
           <div id="tab-strip-dev-mode" className="flex shrink-0 items-center px-1">
             <span
@@ -70,7 +73,7 @@ export function TopBar({ active, commands, onQuickOpen, onDeepSearch, canDeepSea
         ) : null}
       </div>
       <div id="top-bar-drag-left" data-tauri-drag-region className="h-full min-w-2 flex-1" />
-      <div id="top-bar-center" className="flex shrink-0 items-center gap-1">
+      {!chatMode && <><div id="top-bar-center" className="flex shrink-0 items-center gap-1">
         <button
           id="top-bar-quick-open"
           type="button"
@@ -151,6 +154,16 @@ export function TopBar({ active, commands, onQuickOpen, onDeepSearch, canDeepSea
           <PanelRight id="top-bar-toggle-agent-icon" size={15} strokeWidth={1.75} />
         </button>
       </div>
+      </>}
+      <button id="top-bar-new-window" type="button" onClick={onNewWindow}
+        aria-label="New Window" title={`New Window ${shortcutLabel("new-window", keybindings)}`}
+        className={cn(toggleClass, "shrink-0 focus-visible:outline-2 focus-visible:outline-sky-500")}>
+        <AppWindow id="top-bar-new-window-icon" size={16} />
+      </button>
+      <button id="top-bar-mode" type="button" onClick={onToggleMode}
+        className="mx-2 shrink-0 rounded border border-zinc-700 px-2.5 py-1 text-[10px] font-semibold tracking-wider text-zinc-300 hover:bg-zinc-800 hover:text-white focus-visible:outline-2 focus-visible:outline-sky-500">
+        {chatMode ? "CHAT MODE" : "AGENT MODE"}
+      </button>
       <div id="top-bar-window-controls" className="flex shrink-0">
         <button id="top-bar-minimize" type="button" aria-label="Minimize" onClick={() => void appWindow.minimize()} className={captionClass}>
           <Minus id="top-bar-minimize-icon" size={14} strokeWidth={1.75} />

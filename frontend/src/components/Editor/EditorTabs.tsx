@@ -1,4 +1,4 @@
-import { CircleAlert, CircleCheck, CircleDashed, CircleHelp, CircleSlash, CircleX, Columns2, Copy, FolderSearch, GitCompare, GitGraph, GitPullRequest, Globe, Keyboard, Layers, Loader2, MessageSquarePlus, Pin, PinOff, Play, Settings, Sparkles, SquareTerminal, X, XCircle } from "lucide-react";
+import { CircleAlert, CircleCheck, CircleDashed, CircleHelp, CircleSlash, CircleX, Columns2, Copy, FolderSearch, GitCompare, GitGraph, GitPullRequest, Globe, Keyboard, Layers, Loader2, MessageSquarePlus, Pin, PinOff, Settings, Sparkles, SquareTerminal, X, XCircle } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { TOOL_ICONS } from "../tool-icons";
@@ -23,7 +23,7 @@ import { domId } from "../../lib/tree";
 import { requestAgentFocus } from "../../lib/agent-context";
 import { AgentBrandIcon, hasAgentBrand } from "../Agent/AgentBrandIcon";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "../ContextMenu";
-import { TerminalShellControl } from "../BottomPanel/Terminal/TerminalShellControl";
+import { TabStripActions } from "./TabStripActions";
 import { FileIcon } from "./FileIcon";
 import { Dialog } from "../Dialogs/Dialog";
 import { Button } from "../Button";
@@ -455,46 +455,12 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
       <div id={`editor-tab-new-pin-${group.id}`} className="pointer-events-none absolute top-0 right-0 bottom-0.5 z-10 flex" style={{ width: TAB_PIN_WIDTH }}>
         <div id={`editor-tab-new-fade-${group.id}`} className="w-4 shrink-0 bg-gradient-to-r from-transparent to-zinc-950" />
         <div id={`editor-tab-new-plate-${group.id}`} className="pointer-events-auto flex min-w-0 flex-1 items-center justify-end gap-0.5 bg-zinc-950 pr-1">
-          <button
-            id={`editor-tab-run-${group.id}`}
-            type="button"
-            title={canRun ? "Run file" : "Open a file to run it"}
-            aria-label="Run file"
-            disabled={!canRun}
-            onClick={() => {
-              if (project) void runEditorFile(project, group.id);
-            }}
-            className={cn(
-              "rounded p-1 hover:bg-zinc-800 disabled:opacity-40",
-              canRun ? "text-emerald-400 hover:text-emerald-300" : "text-zinc-500",
-            )}
-          >
-            <Play id={`editor-tab-run-icon-${group.id}`} size={14} strokeWidth={1.75} />
-          </button>
-          <button
-            id={`editor-tab-browser-${group.id}`}
-            type="button"
-            title="Open browser"
-            aria-label="Open browser"
-            onClick={() => useEditor.getState().openBrowser("")}
-            className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
-          >
-            <Globe id={`editor-tab-browser-icon-${group.id}`} size={14} strokeWidth={1.75} />
-          </button>
-          <TerminalShellControl
-            id={`editor-tab-terminal-${group.id}`}
-            disabled={!project}
-            label="Open terminal"
-            icon={<SquareTerminal id={`editor-tab-terminal-icon-${group.id}`} size={14} strokeWidth={1.75} />}
-            buttonClassName="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-40"
-            chevronClassName="rounded p-0.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-40"
-            onOpen={() => {
-              if (project) useEditor.getState().openTerminal(project, { group: group.id });
-            }}
-            onChoose={(option) => {
-              if (project) useEditor.getState().openTerminal(project, { group: group.id, shell: option.id, title: option.label });
-            }}
-          />
+          <TabStripActions prefix="editor-tab" suffix={`-${group.id}`} canRun={canRun} canOpenTerminal={Boolean(project)}
+            run={() => { if (project) void runEditorFile(project, group.id); }}
+            openBrowser={() => useEditor.getState().openBrowser("")}
+            openTerminal={shell => {
+              if (project) useEditor.getState().openTerminal(project, { group: group.id, shell: shell?.id, title: shell?.label });
+            }} />
           <button
             id={`editor-tab-new-${group.id}`}
             type="button"

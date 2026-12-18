@@ -1,3 +1,4 @@
+import { useWriter, WriterNotice } from "@/components/ConversationWriter";
 import { captureEdit, editHasSelection, fieldOf, restoreEdit, type SavedEdit } from "@/lib/composer-edit";
 import { projectKey } from "../../lib/paths";
 import { openTaskConfiguration } from "../../lib/open-task-configuration";
@@ -839,6 +840,16 @@ const ChatBody = memo(function ChatBody({
 }) {
   const sid = (id: string) => (scope ? `${scope}-${id}` : id);
   const session = useSessionSlice(visible ? sessionKey(agent, sessionName) : null, current => current);
+  const [draftDirty, setDraftDirty] = useState(false);
+  const access = useWriter(visible && session ? { kind: "agent", project, agent, session: sessionName } : null,
+    draftDirty || !!session?.running || !!session?.queue.length, session?.items, items => {
+      if (!items || !session || useAgents.getState().project !== project) return;
+      useAgents.setState(state => {
+        const local = state.states[session.key];
+        if (!local || local.running) return state;
+        return { states: { ...state.states, [session.key]: { ...local, items } } };
+      });
+    });
   const changedCount = Object.keys(session?.changed ?? {}).length;
   const diagnostics = useProjectDiagnostics(visible ? project : null);
   const editedErrorCount = useMemo(() => {
@@ -1014,7 +1025,7 @@ const ChatBody = memo(function ChatBody({
           ) : null}
         </div>
       ) : null}
-      {permission && preview ? (
+      {access.writable && permission && preview ? (
         <div key={permission.requestId} id={sid("agent-permission-request")} role="group" aria-labelledby={sid("agent-permission-title")} className="mx-3 mb-2 max-h-[45%] shrink-0 overflow-auto rounded-lg border border-amber-500/40 bg-zinc-950/95 p-3 text-xs text-zinc-200 shadow-lg">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
@@ -1071,7 +1082,7 @@ const ChatBody = memo(function ChatBody({
           </div>
         </div>
       ) : null}
-      {question ? (
+      {access.writable && question ? (
         <AgentQuestionCard
           key={question.requestId}
           scope={scope}
@@ -1105,13 +1116,15 @@ const ChatBody = memo(function ChatBody({
           FreeHand runs Bash without ACP approval. WSL can access mounted Windows files. Set model and provider in Agent settings.
         </p>
       )}
+      <WriterNotice id={sid("agent-writer")} access={access} />
       <AgentComposer
+        onDirty={setDraftDirty}
         actions={composer}
         scope={scope}
         project={project}
         sessionId={session?.key ?? null}
         visible={visible}
-        disabled={!runtimeReady}
+        disabled={!runtimeReady || !access.writable}
         focusNonce={focusNonce}
         onSummarize={session?.items.some(item => item.kind === "user" || item.kind === "message")
           ? () => useAgents.getState().send(

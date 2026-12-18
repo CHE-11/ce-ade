@@ -1,3 +1,9 @@
+export type WindowActivity = { busy: boolean; unsavedDraft: boolean };
+export type ConversationKey =
+  | { kind: "agent"; project: string; agent: string; session: string }
+  | { kind: "chat"; folder: string | null; id: string };
+export type WriterAction = "open" | "take" | "release";
+export type WindowMode = "agent" | "chat";
 export type TreeNodeKind = "folder" | "repo";
 
 export interface TreeNode {
@@ -274,6 +280,7 @@ export type CheapProgress = CheapLimits & {
   agent: string;
   session: string;
   worker: string | null;
+  estimatedTier?: boolean;
   fallback: string | null;
   stages: CheapStage[];
   status: CheapStage["status"] | "interrupted";
@@ -531,7 +538,6 @@ export interface AiCommitDraft {
   include: boolean;
 }
 
-/** Folders passed to `ce-ade <folder>`. `errors` are arguments that are not folders. */
 export interface StandaloneDocument {
   path: string;
   file: import("./workbench").TextFile;
@@ -541,6 +547,8 @@ export interface CliOpen {
   files: string[];
   folders: string[];
   errors: string[];
+  mode: WindowMode | null;
+  forwarded: boolean;
 }
 
 /** A folder opened as a project. `id` stays the same when the project is renamed. */
@@ -1065,7 +1073,47 @@ export interface AiChatConversation {
   messages: AiChatMessage[];
 }
 
+export interface ChatProject { id: string; name: string }
+export interface ChatModeTab {
+  key: string;
+  draftTitle?: string;
+  editedAt?: number;
+  project: string;
+  id?: string;
+  draft: string;
+  attachments: AiChatAttachment[];
+}
+export type ChatModeGroup = "chats" | "files";
+
+export interface ChatModeState {
+  tabs: ChatModeTab[];
+  closedDrafts?: ChatModeTab[];
+  lastUsed?: Record<string, number>;
+  appearance?: { size: number; spacing: number; width: number; bubbles: boolean };
+  active: string;
+  sidebar: number;
+  toolsWidth?: number;
+  editor: number;
+  collapsed: string[];
+  collapsedGroups?: Record<string, ChatModeGroup[]>;
+}
+export type ChatModeOperation =
+  | { kind: "fileDirectory"; project: string; name: string }
+  | { kind: "projectDirectory"; project: string }
+  | { kind: "open" }
+  | { kind: "searchChats"; query: string }
+  | { kind: "persist"; state: ChatModeState }
+  | { kind: "createProject"; name: string }
+  | { kind: "renameProject"; project: string; name: string }
+  | { kind: "files" | "pasteFiles"; project: string }
+  | { kind: "importFile"; project: string; name: string; data: string }
+  | { kind: "previewImage"; project: string; name: string }
+  | { kind: "createFile" | "readFile"; project: string; name: string }
+  | { kind: "saveFile"; project: string; name: string; original: string; text: string };
+
 export interface AiChatSend {
+  chatFolder?: string;
+  editFiles?: boolean;
   fast?: boolean;
   conversationId: string;
   project: string;
@@ -1099,6 +1147,16 @@ export interface AiChatPrepared {
   model: string;
   thinking: string;
   messages: AiChatPromptMessage[];
+  editableFiles?: EditableChatFile[];
+}
+
+export interface EditableChatFile {
+  path: string;
+  original: string;
+}
+
+export interface ChatFileEdit extends EditableChatFile {
+  text: string;
 }
 
 export interface AiChatComplete {
@@ -1205,6 +1263,7 @@ export interface AppSettings {
   folderIndicator: boolean;
   /** Expanding a project in the Projects tree collapses every other project. */
   singleProjectOpen: boolean;
+  backupTimeZone: string;
   /** Height of a row in the projects tree and the file explorer, in pixels. */
   projectsRowHeight: number;
   /** Horizontal inset of a row in the projects tree and the file explorer, in pixels. */
@@ -1344,3 +1403,30 @@ export interface ChatMaintenance {
 
 export interface TranscriptSettings { path: string; autoTranscripts: boolean }
 export interface MigrationStatus { message: string; token?: string; both: boolean }
+export type ComponentSelection = {
+  element: string;
+  components: string[];
+  source: string | null;
+};
+
+export type PickRect = { x: number; y: number; width: number; height: number };
+export type WindowSelection = {
+  x: number;
+  y: number;
+  rect: PickRect | null;
+  crop: PickRect;
+  tree: { role: string; name: string; id: string; className: string; enabled: boolean }[];
+  capture: {
+    process: string; title: string; image: string;
+    originX: number; originY: number; windowWidth: number; windowHeight: number;
+  };
+};
+
+export type PageSelection = {
+  image?: string;
+  crop?: PickRect;
+  tree: string[];
+  rect?: PickRect;
+  viewport: { width: number; height: number };
+  styles: Record<string, string> | null;
+};
