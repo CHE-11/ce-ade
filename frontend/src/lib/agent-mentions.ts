@@ -19,7 +19,7 @@ export type MentionFilter = {
 export const MENTION_FILTERS: MentionFilter[] = [
   { id: "file", aliases: ["file", "files"], label: "Files", hint: "Files only", kind: "files" },
   { id: "dir", aliases: ["dir", "dirs", "folder", "folders"], label: "Folders", hint: "Folders only", kind: "folders" },
-  { id: "open", aliases: ["open", "tab", "tabs"], label: "Open chats and files", hint: "Chats and files open in the editor" },
+  { id: "open", aliases: ["open", "tab", "tabs"], label: "Open files", hint: "Files open in the editor" },
   { id: "recent", aliases: ["recent"], label: "Recent files", hint: "Files you opened lately" },
   { id: "image", aliases: ["image", "images", "media"], label: "Images and videos", hint: "Attach an image or video" },
   { id: "skill", aliases: ["skill", "skills"], label: "Skills", hint: "Add a skill or a folder of skills" },
@@ -246,7 +246,7 @@ export function formatChatTranscript(items: readonly { kind: string; text?: stri
   return lines.reverse().join("\n\n").slice(-limit);
 }
 
-/** Shared labels (e.g. the agent name) are indexed once for the open menu. */
+/** Shared labels are indexed once for the open menu. */
 export function indexMentionLabels<T>(items: T[], labelsOf: (item: T) => string[]) {
   const labels = new Map<string, ReturnType<typeof indexLabel>>();
   const rows = items.map(item => Array.from(new Set(labelsOf(item)), text => {

@@ -189,17 +189,15 @@ export const AgentSettings = memo(function AgentSettings({ busy, value, error, o
       aria-labelledby="settings-tab-agents"
       className="mt-4 flex flex-col gap-3"
     >
-      <div id="agent-settings-providers">
-        <AgentSettingsPanel
-          embedded
-          busy={busy}
-          value={value}
-          error={null}
-          onChange={onChange}
-          onSubmit={onSubmit}
-          onOpenAgentSecurity={openSecurity}
-        />
-      </div>
+      <AgentSettingsPanel
+        embedded
+        busy={busy}
+        value={value}
+        error={null}
+        onChange={onChange}
+        onSubmit={onSubmit}
+        onOpenAgentSecurity={openSecurity}
+      />
 
       <section id="agent-settings-security" className={sectionClass}>
         <h3 id="agent-settings-security-heading" className={headingClass}>

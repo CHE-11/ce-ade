@@ -145,7 +145,7 @@ test("indexed chat and file labels preserve local ranking across successive sear
   }
 });
 
-test("mention queries reuse open chat labels and discard stale index results", async () => {
+test("mention queries exclude chats and discard stale index results", async () => {
   let cursor, timer, labels = 0;
   const slots = [];
   const react = {
@@ -165,6 +165,7 @@ test("mention queries reuse open chat labels and discard stale index results", a
   };
   const sessions = Array.from({ length: 30 }, (_, i) => ({ name: "chat" + i }));
   const tabs = Object.fromEntries(sessions.map(({ name }) => [name, { kind: "agent", agent: "a", session: name }]));
+  tabs.file = { kind: "file", path: "chat.ts" };
   const editor = { tabs, groups: [{ tabs: Object.keys(tabs) }], activeGroup: "one", recent: [] };
   const requests = [];
   const { useMentionSearch } = await load("use-mention-search", {
@@ -172,7 +173,7 @@ test("mention queries reuse open chat labels and discard stale index results", a
   }, {
     react, "./agent-mentions": await load("agent-mentions", {}, { "./paths": { fileName: name => name } }),
     "./agent-summary": { chatLabel(item) { labels++; return item.name; } },
-    "./paths": { projectKey: key => key },
+    "./paths": { fileName: path => path, projectKey: key => key },
     "./stores/agents": { useAgents: select => select({ sessions, active: { agent: "a" } }) },
     "./stores/editor": { activeTabOf: () => null, useEditor: Object.assign(select => select(editor), { getState: () => editor }) },
     "./stores/project-index": { useProjectIndex: select => select({ status: { project: "p", ready: true } }) },
@@ -183,7 +184,7 @@ test("mention queries reuse open chat labels and discard stale index results", a
     cursor = 0;
     return useMentionSearch("p", { query, filter }, visible);
   };
-  assert.equal(render("").openMentions.length, 30);
+  assert.deepEqual(Array.from(render("").openMentions, item => item.path), ["chat.ts"]);
   timer();
   render("c");
   timer();
@@ -193,8 +194,8 @@ test("mention queries reuse open chat labels and discard stale index results", a
   await Promise.resolve();
   assert.equal(render("c").hits[0], "new");
   assert.equal(render("ch").hits.length, 0);
-  assert.equal(labels, 30);
-  render("", "open");
+  assert.deepEqual(Array.from(render("chat", "open").openMentions, item => item.path), ["chat.ts"]);
+  assert.equal(labels, 0);
   assert.equal(timer, null);
   render("", null, false);
   assert.equal(timer, null);

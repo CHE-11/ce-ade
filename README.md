@@ -65,7 +65,7 @@ In **Settings → App**, choose **Browse** and select a private folder. An empty
 | `ai/` | Conversations, deletion records and saved agent transcripts |
 | `ai/chat-mode-ai-chats/` | Chat Mode projects, files and conversations |
 
-On Windows the default is `%LOCALAPPDATA%\ce-ade\config`. Workspace state, development state, temporary plans and local profiles use sibling folders `state`, `state-dev`, `temp` and `local`. Credentials and plugin execution approvals stay on each machine.
+On Windows the default is `%LOCALAPPDATA%\ce-ade\config`. Workspace state, temporary plans and local profiles use sibling folders `state`, `temp` and `local`. Debug builds use a separate `%LOCALAPPDATA%\ce-ade-dev` folder with their own `config` and `state-dev` folders. Credentials and plugin execution approvals stay on each machine.
 
 To share settings with MEGA, select an empty synced folder on the first computer. Wait for it to finish syncing before selecting that same folder on the second computer. Keep access private. Conversations can include source code and sensitive messages. Review plugins before enabling them on another computer. Use **Locate folder** to link local project paths.
 

@@ -262,17 +262,18 @@ async fn standalone_document(path: String, change: Option<cli::DocumentChange>) 
 }
 
 #[tauri::command]
-fn take_cli_open(window: tauri::WebviewWindow) -> Vec<cli::CliOpen> {
+fn take_cli_open(window: tauri::Webview) -> Vec<cli::CliOpen> {
     cli::take(window.label())
 }
 
 mod windows;
 mod window_registry;
 
-fn reveal_main(window: &tauri::WebviewWindow) {
-    let _ = window.show();
+fn reveal_main(window: &tauri::Window) -> tauri::Result<()> {
+    window.show()?;
     let _ = window.unminimize();
     let _ = window.set_focus();
+    Ok(())
 }
 
 #[tauri::command]
@@ -406,7 +407,7 @@ fn ai_chat_gateway_abort(id: String) -> Result<(), String> {
 
 #[tauri::command]
 async fn ai_chat_send(
-    window: tauri::WebviewWindow,
+    window: tauri::Webview,
     app: tauri::AppHandle,
     request: ai_chat::AiChatSend,
 ) -> Result<ai_chat::AiChatPrepared, String> {
@@ -423,7 +424,7 @@ async fn ai_chat_send(
 }
 
 #[tauri::command]
-async fn ai_chat_complete(window: tauri::WebviewWindow, app: tauri::AppHandle, request: ai_chat::AiChatComplete) -> Result<(), String> {
+async fn ai_chat_complete(window: tauri::Webview, app: tauri::AppHandle, request: ai_chat::AiChatComplete) -> Result<(), String> {
     let _write = windows::finish(&window, &request.turn_id)?;
     tauri::async_runtime::spawn_blocking(move || ai_chat::complete(&app, request))
         .await
@@ -431,7 +432,7 @@ async fn ai_chat_complete(window: tauri::WebviewWindow, app: tauri::AppHandle, r
 }
 
 #[tauri::command]
-fn ai_chat_cancel(window: tauri::WebviewWindow, turn_id: String) -> Result<(), String> {
+fn ai_chat_cancel(window: tauri::Webview, turn_id: String) -> Result<(), String> {
     windows::verify_chat(window.label(), &turn_id)?;
     ai_chat::cancel(&turn_id)
 }
@@ -452,7 +453,7 @@ async fn ai_chat_load(app: tauri::AppHandle,chat_folder: Option<String>, id: Str
 
 #[tauri::command]
 async fn ai_chat_save(
-    window: tauri::WebviewWindow,
+    window: tauri::Webview,
     app: tauri::AppHandle,
     chat_folder: Option<String>,
     conversation: ai_chat::AiChatConversation,
@@ -464,7 +465,7 @@ async fn ai_chat_save(
 }
 
 #[tauri::command]
-async fn ai_chat_delete(window: tauri::WebviewWindow, app: tauri::AppHandle,chat_folder: Option<String>, id: String) -> Result<(), String> {
+async fn ai_chat_delete(window: tauri::Webview, app: tauri::AppHandle,chat_folder: Option<String>, id: String) -> Result<(), String> {
     let _write = windows::chat(&window, &chat_folder, &id)?;
     tauri::async_runtime::spawn_blocking(move || ai_chat::delete(&app, chat_folder.as_deref(), &id))
         .await
@@ -473,7 +474,7 @@ async fn ai_chat_delete(window: tauri::WebviewWindow, app: tauri::AppHandle,chat
 
 #[tauri::command]
 async fn ai_chat_rename(
-    window: tauri::WebviewWindow,
+    window: tauri::Webview,
     app: tauri::AppHandle,
     chat_folder: Option<String>,
     id: String,
@@ -499,7 +500,7 @@ fn ai_chat_watch(app: tauri::AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 fn ai_chat_unwatch(app: tauri::AppHandle) {
-    if app.webview_windows().len() <= 1 { ai_chat::unwatch(); }
+    if app.windows().len() <= 1 { ai_chat::unwatch(); }
 }
 
 #[tauri::command]
@@ -1354,12 +1355,12 @@ async fn replace_in_files(
 }
 
 #[tauri::command]
-async fn watch_project(window: tauri::WebviewWindow, app: tauri::AppHandle, project: String) -> Result<(), String> {
+async fn watch_project(window: tauri::Webview, app: tauri::AppHandle, project: String) -> Result<(), String> {
     blocking(move || watcher::watch_project(app, window.label(), &project)).await
 }
 
 #[tauri::command]
-async fn unwatch_project(window: tauri::WebviewWindow, project: String) -> Result<(), String> {
+async fn unwatch_project(window: tauri::Webview, project: String) -> Result<(), String> {
     blocking(move || {
         watcher::unwatch_project(window.label(), &project);
         Ok(())
@@ -1859,7 +1860,7 @@ async fn agent_session_reopen(project: String, agent: String, name: String, reco
 
 #[tauri::command]
 async fn agent_session_new(
-    window: tauri::WebviewWindow,
+    window: tauri::Webview,
     app: tauri::AppHandle,
     project: String,
     agent: String,
@@ -1870,20 +1871,20 @@ async fn agent_session_new(
 }
 
 #[tauri::command]
-async fn agent_session_close(window: tauri::WebviewWindow, project: String, agent: String, name: String) -> Result<(), String> {
+async fn agent_session_close(window: tauri::Webview, project: String, agent: String, name: String) -> Result<(), String> {
     let _write = windows::agent(&window, &project, &agent, &name)?;
     blocking(move || agents::close_session(&project, &agent, &name)).await
 }
 
 #[tauri::command]
-async fn agent_session_discard_empty(window: tauri::WebviewWindow, project: String, agent: String, name: String) -> Result<bool, String> {
+async fn agent_session_discard_empty(window: tauri::Webview, project: String, agent: String, name: String) -> Result<bool, String> {
     let _write = windows::agent(&window, &project, &agent, &name)?;
     blocking(move || agents::discard_empty_session(&project, &agent, &name)).await
 }
 
 #[tauri::command]
 async fn agent_session_rename(
-    window: tauri::WebviewWindow,
+    window: tauri::Webview,
     project: String,
     agent: String,
     name: String,
@@ -1930,7 +1931,7 @@ async fn agent_session_history(
 
 #[tauri::command]
 async fn agent_session_truncate(
-    window: tauri::WebviewWindow,
+    window: tauri::Webview,
     project: String,
     agent: String,
     name: String,
@@ -2063,7 +2064,7 @@ async fn cheap_active(project: String, agent: String, session: String) -> Result
 
 #[tauri::command]
 async fn agent_prompt(
-    window: tauri::WebviewWindow,
+    window: tauri::Webview,
     app: tauri::AppHandle,
     request: agents::PromptRequest,
 ) -> Result<agents::TurnResult, String> {
@@ -2074,7 +2075,7 @@ async fn agent_prompt(
 
 #[tauri::command]
 async fn agent_cancel(
-    window: tauri::WebviewWindow,
+    window: tauri::Webview,
     app: tauri::AppHandle,
     project: String,
     agent: String,
@@ -2089,20 +2090,20 @@ async fn agent_cancel(
 }
 
 #[tauri::command]
-fn agent_question_respond(window: tauri::WebviewWindow, request_id: String, answers: Vec<agent_questions::QuestionAnswer>, cancelled: bool, note: Option<String>) -> Result<(), String> {
+fn agent_question_respond(window: tauri::Webview, request_id: String, answers: Vec<agent_questions::QuestionAnswer>, cancelled: bool, note: Option<String>) -> Result<(), String> {
     agent_questions::verify_owner(window.label(), &request_id)?;
     agent_questions::agent_question_respond(request_id, answers, cancelled, note)
 }
 
 #[tauri::command]
-fn agent_permission_respond(window: tauri::WebviewWindow, turn_id: Option<String>, request_id: String, allow: bool, decision: Option<String>) -> Result<(), String> {
+fn agent_permission_respond(window: tauri::Webview, turn_id: Option<String>, request_id: String, allow: bool, decision: Option<String>) -> Result<(), String> {
     if let Some(id) = &turn_id { windows::verify_turn(window.label(), id)?; }
     agents::respond_permission(turn_id.as_deref(), &request_id, allow, decision)
 }
 
 #[tauri::command]
 async fn agent_set_model(
-    window: tauri::WebviewWindow,
+    window: tauri::Webview,
     app: tauri::AppHandle,
     project: String,
     agent: String,
@@ -2115,7 +2116,7 @@ async fn agent_set_model(
 
 #[tauri::command]
 async fn agent_set_mode(
-    window: tauri::WebviewWindow,
+    window: tauri::Webview,
     app: tauri::AppHandle,
     project: String,
     agent: String,
@@ -2293,33 +2294,16 @@ fn chamfer(distance: &mut [u16], width: usize, height: usize) {
     }
 }
 
-/// Windows debug builds otherwise share the installed app's bundle id.
-/// The `.dev` id is only the instance lock. Settings stay in the release
-/// folders. Tabs, the tasks bridge, and the browser bridge use `state-dev`,
-/// and the webview uses its own profile, so both processes can run.
-#[cfg(all(windows, debug_assertions))]
+/// Keep the instance lock, plugin stores and webview data separate from release.
+#[cfg(debug_assertions)]
 fn separate_dev_instance(context: &mut tauri::Context<tauri::Wry>) {
-    use tauri::utils::config::{AppDirectoriesOverride, AppDirectoryOverrides};
-    const RELEASE_ID: &str = "com.ce.ade";
     let config = context.config_mut();
-    config.identifier = format!("{RELEASE_ID}.dev");
+    config.identifier.push_str(".dev");
+    #[cfg(windows)]
     for window in &mut config.app.windows {
         window.data_directory = Some(std::path::PathBuf::from("webview-dev"));
         window.title = format!("{} (dev)", window.title);
     }
-    let roaming = std::env::var_os("APPDATA").map(std::path::PathBuf::from);
-    let local = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from);
-    let (Some(roaming), Some(local)) = (roaming, local) else {
-        return;
-    };
-    config.app.app_directories_override =
-        Some(AppDirectoriesOverride::Directories(AppDirectoryOverrides {
-            config: Some(roaming.join(RELEASE_ID)),
-            data: Some(roaming.join(RELEASE_ID)),
-            local_data: Some(local.join(RELEASE_ID)),
-            cache: None,
-            log: None,
-        }));
 }
 
 /// WebView2 draws its own find bar for Ctrl+F. Browser accelerator keys include
@@ -2348,7 +2332,7 @@ fn disable_webview_find(window: &tauri::WebviewWindow) {
 
 /// Debug builds listen for F12 after browser accelerators are turned off.
 #[tauri::command]
-fn open_devtools(window: tauri::WebviewWindow) {
+fn open_devtools(window: tauri::Webview) {
     #[cfg(debug_assertions)]
     window.open_devtools();
     #[cfg(not(debug_assertions))]
@@ -2359,7 +2343,7 @@ fn open_devtools(window: tauri::WebviewWindow) {
 pub fn run() {
     #[cfg_attr(not(debug_assertions), allow(unused_mut))]
     let mut context = tauri::generate_context!();
-    #[cfg(all(windows, debug_assertions))]
+    #[cfg(debug_assertions)]
     separate_dev_instance(&mut context);
     #[cfg(debug_assertions)]
     if std::env::var("CE_ADE_DEV_HIDDEN").as_deref() == Ok("1") {
@@ -2377,7 +2361,7 @@ pub fn run() {
             cli::accept(window.label(), &args, Path::new(&cwd), true);
             let _ = app.emit_to(window.label(), "cli-open", ());
             if app.config().app.windows.iter().any(|window| window.visible) {
-                reveal_main(&window);
+                let _ = reveal_main(&window);
             }
         }
     }));

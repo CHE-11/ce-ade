@@ -1,5 +1,5 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { AppWindow, Bot, Command, FolderSearch, MessageSquare, Minus, PanelBottom, PanelLeft, PanelRight, Search, Square, X } from "lucide-react";
+import { AppWindow, Bot, Command, Computer, FolderSearch, MessageSquare, Minus, PanelBottom, PanelLeft, PanelRight, Search, Square, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { Project } from "../../../types/git";
 import type { Command as AppCommand } from "../lib/commands";
@@ -10,10 +10,18 @@ import { useLayout } from "../lib/stores/layout";
 import { AppLogo } from "./AppLogo";
 import { AppMenuBar } from "./AppMenuBar";
 
+const modes = [
+  { id: "agent", label: "Agent mode", Icon: Bot },
+  { id: "chat", label: "Chat mode", Icon: MessageSquare },
+  { id: "computer-use", label: "Computer Use", Icon: Computer },
+] as const;
+
+export type WorkspaceMode = (typeof modes)[number]["id"];
+
 type Props = {
   onNewWindow: () => void;
-  chatMode: boolean;
-  onToggleMode: () => void;
+  mode: WorkspaceMode;
+  onModeChange: (mode: WorkspaceMode) => void;
   active: Project | null;
   commands: readonly AppCommand[];
   onQuickOpen: () => void;
@@ -25,7 +33,7 @@ type Props = {
 const toggleClass = "flex size-7 items-center justify-center rounded-md text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200";
 const captionClass = "flex h-10 w-11 items-center justify-center text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100";
 
-export function TopBar({ onNewWindow, chatMode, onToggleMode, active, commands, onQuickOpen, onDeepSearch, canDeepSearch, onCommands }: Props) {
+export function TopBar({ onNewWindow, mode, onModeChange, active, commands, onQuickOpen, onDeepSearch, canDeepSearch, onCommands }: Props) {
   const keybindings = useSettings((state) => state.keybindings);
   const quickOpenLabel = shortcutLabel("quick-open", keybindings);
   const commandsLabel = shortcutLabel("command-palette", keybindings);
@@ -62,29 +70,26 @@ export function TopBar({ onNewWindow, chatMode, onToggleMode, active, commands, 
         <AppLogo id="top-bar-logo" className="pointer-events-none size-5 shrink-0" />
         <div id="top-bar-mode" role="group" aria-label="Workspace mode"
           className="mr-2 ml-4 flex shrink-0 gap-0.5 rounded-md border border-zinc-700 bg-zinc-900 p-0.5">
-          {[
-            { id: "agent", label: "Agent mode", Icon: Bot, selected: !chatMode },
-            { id: "chat", label: "Chat mode", Icon: MessageSquare, selected: chatMode },
-          ].map(({ id, label, Icon, selected }) => (
+          {modes.map(({ id, label, Icon }) => (
             <button
               id={`top-bar-mode-${id}`}
               key={id}
               type="button"
               title={label}
               aria-label={label}
-              aria-pressed={selected}
-              onClick={selected ? undefined : onToggleMode}
+              aria-pressed={mode === id}
+              onClick={() => onModeChange(id)}
               className={cn(
                 "flex h-6 w-8 items-center justify-center rounded focus-visible:outline-2 focus-visible:outline-sky-500",
-                selected ? "bg-sky-500/20 text-sky-300" : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100",
+                mode === id ? "bg-sky-500/20 text-sky-300" : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100",
               )}
             >
-              <Icon id={`top-bar-mode-${id}-icon`} size={16} aria-hidden="true" />
+              <Icon id={`top-bar-mode-${id}-icon`} size={id === "chat" ? 14 : 16} aria-hidden="true" />
             </button>
           ))}
         </div>
 
-        {!chatMode && <AppMenuBar commands={commands} />}
+        {mode === "agent" && <AppMenuBar commands={commands} />}
 
         {import.meta.env.DEV ? (
           <div id="tab-strip-dev-mode" className="flex shrink-0 items-center px-1">
@@ -98,7 +103,7 @@ export function TopBar({ onNewWindow, chatMode, onToggleMode, active, commands, 
         ) : null}
       </div>
       <div id="top-bar-drag-left" data-tauri-drag-region className="h-full min-w-2 flex-1" />
-      {!chatMode && <><div id="top-bar-center" className="flex shrink-0 items-center gap-1">
+      {mode === "agent" && <><div id="top-bar-center" className="flex shrink-0 items-center gap-1">
         <button
           id="top-bar-quick-open"
           type="button"

@@ -3,10 +3,10 @@
 mod desktop;
 
 use crate::window_registry::{Writer, acquire, label};
-use tauri::{AppHandle, Manager, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, Webview, WebviewWindow, WebviewWindowBuilder};
 
-pub fn target(app: &AppHandle) -> Option<WebviewWindow> {
-    let windows = app.webview_windows();
+pub fn target(app: &AppHandle) -> Option<tauri::Window> {
+    let windows = app.windows();
     windows.values().find(|w| w.is_focused().unwrap_or(false)).or_else(|| windows.get("main"))
         .or_else(|| windows.values().next()).cloned()
 }
@@ -24,9 +24,11 @@ pub fn configure(window: &WebviewWindow) -> tauri::Result<()> {
 }
 
 #[tauri::command]
-pub async fn new_window(app: AppHandle, window: WebviewWindow, mode: String, launch: Option<crate::cli::CliOpen>) -> Result<String, String> {
+pub async fn new_window(app: AppHandle, window: tauri::Window, mode: String, launch: Option<crate::cli::CliOpen>) -> Result<String, String> {
     let mut config = app.config().app.windows.first().cloned().ok_or("Missing window configuration")?;
     config.label = label(&mode)?;
+    config.visible = true;
+    config.focus = true;
     if let (Ok(Some(monitor)), Ok(pos)) = (window.current_monitor(), window.outer_position()) {
         let scale = monitor.scale_factor();
         let area = monitor.work_area();
@@ -85,8 +87,10 @@ fn writers() -> std::sync::MutexGuard<'static, Registry> {
     WRITERS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+// Browser tabs add child webviews, so Tauri can no longer inject a WebviewWindow.
+// Keep ownership keyed to the invoking editor webview's own label.
 #[tauri::command]
-pub fn conversation_access(window: WebviewWindow, key: Conversation, action: String, dirty: bool) -> Result<bool, String> {
+pub fn conversation_access(window: Webview, key: Conversation, action: String, dirty: bool) -> Result<bool, String> {
     let key = key.normalized();
     let mut map = writers();
     let label = window.label();
@@ -136,7 +140,7 @@ impl Drop for Write {
     }
 }
 
-fn begin(window: &WebviewWindow, key: Conversation) -> Result<Write, String> {
+fn begin(window: &Webview, key: Conversation) -> Result<Write, String> {
     let key = key.normalized();
     let mut map = writers();
     let owner = acquire(&mut map, key.clone(), window.label(), false)?;
@@ -144,11 +148,11 @@ fn begin(window: &WebviewWindow, key: Conversation) -> Result<Write, String> {
     Ok(Write(key, window.label().into(), window.app_handle().clone()))
 }
 
-pub fn agent(window: &WebviewWindow, project: &str, agent: &str, session: &str) -> Result<Write, String> {
+pub fn agent(window: &Webview, project: &str, agent: &str, session: &str) -> Result<Write, String> {
     begin(window, Conversation::Agent { project: project.into(), agent: agent.into(), session: session.into() })
 }
 
-pub fn chat(window: &WebviewWindow, folder: &Option<String>, id: &str) -> Result<Write, String> {
+pub fn chat(window: &Webview, folder: &Option<String>, id: &str) -> Result<Write, String> {
     begin(window, Conversation::Chat { folder: folder.clone(), id: id.into() })
 }
 
@@ -158,7 +162,7 @@ impl Write {
     }
 }
 
-pub fn finish(window: &WebviewWindow, turn: &str) -> Result<Write, String> {
+pub fn finish(window: &Webview, turn: &str) -> Result<Write, String> {
     let mut map = writers();
     let (key, owner) = map.iter_mut().find(|(_, o)| o.turn.as_deref() == Some(turn) && o.label == window.label())
         .ok_or("This turn is not owned by this window.")?;
@@ -219,7 +223,7 @@ pub struct WindowActivity {
 }
 
 #[tauri::command]
-pub fn window_activity(window: WebviewWindow) -> Result<WindowActivity, String> {
+pub fn window_activity(window: Webview) -> Result<WindowActivity, String> {
     let map = writers();
     let mut owned = map.values().filter(|entry| entry.label == window.label());
     Ok(WindowActivity {

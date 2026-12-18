@@ -1,65 +1,155 @@
-import { Loader2, MonitorDown } from "lucide-react";
-import { useState, type CSSProperties } from "react";
-import type { AgentSession } from "../../../../types/agents";
+import { CloudOff, MessageSquare, Sparkles } from "lucide-react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { createPortal } from "react-dom";
 import type { PortableTranscript } from "../../../../types/git";
-import { savedChats, summarizeSavedChat, transcriptSettings } from "@/lib/git-client";
+import { agentTranscripts, summarizeSavedChat, transcriptSettings } from "@/lib/git-client";
 import { continueTranscript, useAgents } from "@/lib/stores/agents";
 import { useEditor } from "@/lib/stores/editor";
 import { absoluteTime, relativeTime } from "@/lib/time";
+import { messageOf } from "@/lib/tree";
 import { cn } from "@/lib/cn";
+import { AgentBrandIcon, hasAgentBrand } from "./AgentBrandIcon";
 
-export function loadSavedChats(project: string, groups: { name: string; sessions: AgentSession[] }[], copy?: string[]) {
-  const records = groups.flatMap(group => group.sessions.filter(s => s.recordId)
-    .map((s): [string, string] => [group.name, s.recordId]));
-  return savedChats(project, records, copy);
-}
-
-type Props = {
-  id: string;
+type Selection = {
   project: string;
   item: PortableTranscript;
   enabled: boolean;
-  style?: CSSProperties;
   activate?: () => Promise<boolean>;
-  onError: (message: string) => void;
+  onDelete?: () => void;
 };
 
-export function SavedChatRow({ id, project, item, enabled, style, activate, onError }: Props) {
-  const [busy, setBusy] = useState(false);
-  async function resume() {
-    setBusy(true);
+export function useSavedChatDialog(id: string) {
+  const [selection, open] = useState<Selection>();
+  return {
+    open,
+    dialog: selection && createPortal(
+      <SavedChatDialog key={selection.item.id} id={id} {...selection} close={() => open(undefined)} />, document.body,
+    ),
+  };
+}
+
+export function SavedChatRow({ id, item, grouped, style, wrap, onOpen }: {
+  id: string;
+  item: PortableTranscript;
+  grouped: boolean;
+  style?: CSSProperties;
+  wrap?: boolean;
+  onOpen: () => void;
+}) {
+  const brand = hasAgentBrand(item.agent)
+    ? <AgentBrandIcon id={id + "-icon"} agent={item.agent} className="size-3" />
+    : <Sparkles id={id + "-icon"} size={12} className="shrink-0 text-violet-300" />;
+  const title = item.title.trim() || "Untitled chat";
+  const hint = [title, "Not on this device", item.sourceDevice, item.updatedAt && absoluteTime(item.updatedAt)].filter(Boolean).join(" · ");
+  return (
+    <button id={id} type="button" style={style} title={hint} aria-haspopup="dialog"
+      aria-label={title + " — Not on this device. View conversation"} onClick={onOpen}
+      className={cn("flex w-full cursor-pointer items-center text-left select-none hover:bg-zinc-800/60 hover:text-zinc-200 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sky-400",
+        item.archived ? "text-zinc-500" : "text-zinc-400",
+        style ? "gap-1" : "h-[22px] gap-1.5 pr-3 text-xs", !style && (grouped ? "pl-7" : "pl-2"), wrap && "py-1")}>
+      {!style && (grouped ? <MessageSquare id={id + "-icon"} size={12} className="shrink-0 text-zinc-500" /> : brand)}
+      <span id={id + "-name"} className={cn("min-w-0 flex-1", wrap ? "break-words whitespace-normal" : "truncate")}>{title}</span>
+      {style && !grouped && brand}
+      {item.archived && <span id={id + "-closed"} className="text-[10px] text-zinc-600">Closed</span>}
+      {!style && item.updatedAt && <span id={id + "-time"} className="shrink-0 text-[10px] text-zinc-600">{relativeTime(item.updatedAt)}</span>}
+      <CloudOff id={id + "-offline"} size={14} className="shrink-0 text-sky-400" />
+    </button>
+  );
+}
+
+export function SavedChatDialog({ id, item, project, enabled, activate, onDelete, close }: Selection & { id: string; close: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [chat, setChat] = useState<PortableTranscript | undefined>(item.messages.length ? item : undefined);
+  const [parent, setParent] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState<"continue" | "summary" | "delete">();
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  useEffect(() => {
+    const node = dialog.current!;
+    node.showModal();
+    let disposed = false;
+    async function load() {
+      const { path } = await transcriptSettings();
+      const chats = await agentTranscripts(project, [], undefined, undefined, path);
+      const match = chats.find(c => c.projectId === item.projectId && c.id === item.id && c.agent === item.agent);
+      if (!match?.messages.length) throw new Error("This conversation is no longer available.");
+      if (!disposed) {
+        setChat(match);
+        if (match.parentId) setParent(chats.find(c => c.id === match.parentId)?.title || "a shared chat");
+      }
+    }
+    if (!item.messages.length) void load().catch(reason => { if (!disposed) setError(messageOf(reason)); });
+    return () => { disposed = true; node.close(); };
+  }, [project, item]);
+
+  async function run(action: NonNullable<typeof busy>) {
+    if (!chat || busy) return;
+    setBusy(action);
+    setError("");
     try {
-      if (activate && !(await activate())) return;
-      const { contextChars, path } = await transcriptSettings();
-      if (useAgents.getState().project !== project) return;
-      const summary = await summarizeSavedChat({
-        project, projectId: item.projectId, agent: item.agent, transcriptId: item.id, contextChars, destination: path,
-      });
-      const name = continueTranscript(project, item, summary);
-      if (name) useEditor.getState().openAgent(item.agent, name);
-    } catch (error) {
-      if (useAgents.getState().project === project) onError(String(error));
-    } finally {
-      setBusy(false);
+      if (action === "delete") {
+        const { path } = await transcriptSettings();
+        await agentTranscripts(project, [], undefined, undefined, path, chat.id);
+        onDelete?.();
+      } else {
+        if (activate && !(await activate())) throw new Error("Could not open the project.");
+        if (useAgents.getState().project !== project) throw new Error("Open this project to continue.");
+        let summary: string | undefined;
+        if (action === "summary") {
+          const { contextChars, path } = await transcriptSettings();
+          if (useAgents.getState().project !== project) throw new Error("The active project changed.");
+          summary = await summarizeSavedChat({
+            project, projectId: chat.projectId, agent: chat.agent, transcriptId: chat.id, contextChars, destination: path,
+          });
+        }
+        const name = continueTranscript(project, chat, summary);
+        if (!name) throw new Error("Could not create a draft in this project.");
+        useEditor.getState().openAgent(chat.agent, name);
+      }
+      close();
+    } catch (reason) {
+      setError(messageOf(reason));
+      setBusy(undefined);
     }
   }
 
-  const action = busy ? "Summarizing chat…" : enabled
-    ? "Summarize with " + item.agent + " and continue on this computer in a new draft"
-    : "Enable " + item.agent + " to continue";
-  const Icon = busy ? Loader2 : MonitorDown;
+  const disabled = !!busy || !enabled || !chat;
+  const button = "rounded px-3 py-1.5 text-xs font-medium disabled:opacity-50";
   return (
-    <button id={id} type="button" disabled={busy || !enabled} style={style}
-      title={[item.title, item.agent, item.updatedAt && absoluteTime(item.updatedAt), action].filter(Boolean).join(" · ")}
-      aria-busy={busy} aria-label={item.title + " — " + action}
-      onClick={event => { event.stopPropagation(); void resume(); }}
-      className={cn("flex w-full min-w-0 items-center gap-2 text-left text-zinc-300 hover:bg-zinc-800/60 hover:text-white focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sky-400 disabled:opacity-60",
-        !style && "px-3 py-1.5 text-xs")}>
-      <Icon id={id + "-continue"} size={14} className={cn("shrink-0 text-sky-400", busy && "animate-spin")} />
-      <span id={id + "-title"} className="min-w-0 flex-1 truncate">{busy ? "Summarizing… " : !style ? "Summarize into a new draft" : ""}{style && item.title}</span>
-      {item.archived && <span id={id + "-archived"} className="text-[10px] text-zinc-500">Closed</span>}
-      <span id={id + "-agent"} className="max-w-20 truncate text-[10px] text-zinc-400">{item.agent}</span>
-      {item.updatedAt && <time id={id + "-time"} dateTime={item.updatedAt} className="shrink-0 text-[10px] tabular-nums text-zinc-400">{relativeTime(item.updatedAt)}</time>}
-    </button>
+    <dialog id={id} ref={dialog} aria-labelledby={id + "-title"} onCancel={event => { event.preventDefault(); if (!busy) close(); }}
+      className="m-auto max-h-[85vh] w-[min(42rem,92vw)] rounded-lg border border-zinc-700 bg-zinc-900 text-zinc-200 shadow-xl backdrop:bg-black/60 open:flex open:flex-col">
+      <header id={id + "-header"} className="border-b border-zinc-800 px-5 py-3">
+        <h2 id={id + "-title"} className="line-clamp-2 font-semibold wrap-anywhere">{item.title || "Untitled chat"}</h2>
+        <p id={id + "-meta"} className="text-xs text-zinc-400">{[item.agent, item.sourceDevice, item.updatedAt && absoluteTime(item.updatedAt)].filter(Boolean).join(" · ")}</p>
+        {parent && <p id={id + "-parent"} className="truncate text-xs text-zinc-400">Continued from {parent}</p>}
+        {!!item.runningOn?.length && <p id={id + "-running"} className="text-xs text-amber-300">Running on {item.runningOn.join(", ")}</p>}
+      </header>
+      <div id={id + "-messages"} tabIndex={0} className="min-h-0 space-y-4 overflow-y-auto px-5 py-4 text-sm select-text">
+        {!chat && !error && <p id={id + "-loading"}>Loading conversation…</p>}
+        {chat?.messages.map((message, index) => (
+          <div id={id + "-message-" + index} key={index}>
+            <p id={id + "-role-" + index} className={cn("mb-1 text-xs font-semibold capitalize", message.role === "user" ? "text-sky-300" : "text-violet-300")}>{message.role}</p>
+            <p id={id + "-text-" + index} className="wrap-anywhere whitespace-pre-wrap">{message.text}</p>
+          </div>
+        ))}
+        {chat && onDelete && !item.title.endsWith(" (conflict)") && <details id={id + "-details"} className="text-xs text-zinc-400">
+          <summary id={id + "-more"} className="cursor-pointer">Sharing details</summary>
+          {!!chat.receivedBy?.length && <p id={id + "-seen"}>Received by {chat.receivedBy.join(", ")}</p>}
+          <button id={id + "-delete"} type="button" disabled={!!busy} className="py-2 text-red-300"
+            onClick={() => confirmDelete ? void run("delete") : setConfirmDelete(true)}>
+            {confirmDelete ? "Confirm deletion on all computers" : "Delete shared copy"}
+          </button>
+        </details>}
+      </div>
+      {error && <p id={id + "-error"} role="alert" className="px-5 py-2 text-xs text-red-300">{error}</p>}
+      {!enabled && <p id={id + "-disabled"} className="px-5 py-2 text-xs text-amber-300">Open the project and enable {item.agent} to continue.</p>}
+      <footer id={id + "-actions"} className="flex flex-wrap justify-end gap-2 border-t border-zinc-800 px-5 py-3">
+        <button id={id + "-cancel"} type="button" disabled={!!busy} onClick={close} className={cn(button, "hover:bg-zinc-800")}>Cancel</button>
+        <button id={id + "-continue"} type="button" disabled={disabled} onClick={() => void run("continue")}
+          title="Use the last 16,000 characters in a new draft" className={cn(button, "bg-zinc-700 hover:bg-zinc-600")}>{busy === "continue" ? "Opening…" : "Continue"}</button>
+        <button id={id + "-summary"} type="button" disabled={disabled} onClick={() => void run("summary")}
+          className={cn(button, "bg-sky-700 text-white hover:bg-sky-600")}>{busy === "summary" ? "Summarizing…" : "Summarize and Continue"}</button>
+      </footer>
+    </dialog>
   );
 }

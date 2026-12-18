@@ -5,8 +5,8 @@ import { openTaskConfiguration } from "../../lib/open-task-configuration";
 import { watchTaskConfig } from "../../lib/runtime/task-config";
 import { sessionSummary } from "../../lib/agent/session-summary";
 import { useViewMetrics } from "../../lib/performance/resource-tracker";
-import { Check, ChevronDown, ChevronRight, ClipboardPaste, Copy, Eraser, Eye, FileCode2, FilePen, Layers, Loader2, MessageSquarePlus, Pencil, RefreshCw, Scissors, ScrollText, ShieldAlert, ShieldCheck, Sparkles, Square, SquareTerminal, Trash2, Undo2, X } from "lucide-react";
-import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { Check, ChevronDown, ChevronRight, ClipboardPaste, Copy, Eraser, Eye, FileCode2, FilePen, Loader2, MessageSquarePlus, Pencil, RefreshCw, Scissors, ScrollText, ShieldAlert, ShieldCheck, Sparkles, Square, SquareTerminal, Trash2, Undo2, X } from "lucide-react";
+import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { BUILTIN_AGENTS, builtinAgentLabel, selectableAgents } from "../../lib/agent-models";
 import { chatLabel } from "../../lib/agent-summary";
@@ -221,7 +221,6 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
   const [rename, setRename] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<WorkspaceDrawerTab>("checks");
-  const verificationStatus = useWorkspace((state) => state.verifications[sessionKey(agent, sessionName)]?.status ?? "idle");
   const renameRef = useRef<HTMLInputElement>(null);
   const skipRename = useRef(false);
   const target = { agent, session: sessionName };
@@ -457,49 +456,6 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
             <ChevronDown id={sid("session-picker-chevron")} size={12} className="shrink-0 text-zinc-500" />
           </button>
         )}
-        <div id={sid("agent-header-spacer")} className="flex-1" />
-        <HeaderButton
-          id={sid("agent-new-chat")}
-          label="Start a new chat"
-          disabled={!project}
-          onClick={createChat}
-        >
-          <MessageSquarePlus size={13} />
-        </HeaderButton>
-        <HeaderButton
-          id={sid("agent-workspace-toggle")}
-          label={drawerOpen ? "Hide workspace cockpit" : "Show workspace cockpit (checks, servers, diagnostics)"}
-          disabled={!project}
-          active={drawerOpen}
-          onClick={() => setDrawerOpen((v) => !v)}
-        >
-          <span className="relative flex items-center justify-center">
-            <Layers size={13} />
-            {verificationStatus === "failed" ? (
-              <span className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-red-400" />
-            ) : verificationStatus === "running" ? (
-              <span className="absolute -top-0.5 -right-0.5 size-1.5 animate-pulse rounded-full bg-sky-400" />
-            ) : verificationStatus === "verified" ? (
-              <span className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-emerald-400" />
-            ) : null}
-          </span>
-        </HeaderButton>
-        <HeaderButton
-          id={sid("agent-edit-tasks")}
-          label="Edit Tasks"
-          disabled={!project}
-          onClick={() => { if (project) void openTaskConfiguration(project); }}
-        >
-          <FileCode2 size={13} />
-        </HeaderButton>
-        <HeaderButton
-          id={sid("agent-clear")}
-          label="Clear the transcript (the agent keeps its memory)"
-          disabled={!header.hasSession || header.itemCount === 0}
-          onClick={() => useAgents.getState().clearTranscript(target)}
-        >
-          <Eraser size={13} />
-        </HeaderButton>
       </header>
       {project ? (
         <AgentWorkspaceStrip
@@ -1129,22 +1085,3 @@ const ChatBody = memo(function ChatBody({
     </>
   );
 });
-
-function HeaderButton({ id, label, disabled, active, onClick, children }: { id: string; label: string; disabled?: boolean; active?: boolean; onClick: () => void; children: ReactNode }) {
-  return (
-    <button
-      id={id}
-      type="button"
-      title={label}
-      aria-label={label}
-      disabled={disabled}
-      onClick={onClick}
-      className={cn(
-        "flex size-6 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-30 disabled:hover:bg-transparent",
-        active && "bg-zinc-800 text-zinc-100",
-      )}
-    >
-      {children}
-    </button>
-  );
-}

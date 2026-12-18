@@ -4,6 +4,37 @@ import { readFile } from "node:fs/promises";
 import vm from "node:vm";
 import ts from "../../../node_modules/typescript/lib/typescript.js";
 
+test("new tab keys follow displayed actions and grouped shells", async () => {
+  const source = await readFile(new URL("../../components/BottomPanel/Terminal/TerminalShellControl.tsx", import.meta.url), "utf8");
+  const { outputText } = ts.transpileModule(source + "\nexport { TerminalShellMenu };", {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+  });
+  const exports = {};
+  const items = [];
+  function jsx(type, props) {
+    if (type === "ContextMenuItem") items.push({ ...props, click: props.onClick });
+    return props;
+  }
+  const imports = { jsx, jsxs: jsx, ContextMenuItem: "ContextMenuItem", domId: (prefix, id) => prefix + id };
+  vm.runInNewContext(outputText, { exports, require: () => imports });
+  const chosen = [];
+  const menu = exports.TerminalShellMenu({
+    id: "new", anchor: { x: 100, right: 100, y: 40 }, onClose() {},
+    menuActions: ["chat", "browser", "terminal"].map(id => ({ id, run: () => chosen.push(id) })),
+    options: [{ group: "Unix", id: "bash" }, { group: "Windows", id: "cmd" }],
+    onChoose: option => chosen.push(option.id),
+  });
+  assert.equal(menu.alignRight, true);
+  assert.deepEqual(items.map(item => (item.trailing.children.at?.(-1)?.children ?? item.trailing.children)), ["1", "2", "3", "4", "5"]);
+  const press = (key, extra = {}) => menu.onKeyDown({
+    key, nativeEvent: {}, currentTarget: { querySelectorAll: () => items }, preventDefault() {}, stopPropagation() {}, ...extra,
+  });
+  for (const key of "123456") press(key);
+  press("1", { ctrlKey: true });
+  press("2", { repeat: true });
+  assert.deepEqual(chosen, ["chat", "browser", "terminal", "cmd", "bash"]);
+});
+
 test("icon-only tabs keep provider and status together and leave file labels visible", async () => {
   const source = await readFile(new URL("../../components/Editor/EditorTabs.tsx", import.meta.url), "utf8");
   const { outputText } = ts.transpileModule(source, {

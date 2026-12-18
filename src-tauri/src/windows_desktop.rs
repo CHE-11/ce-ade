@@ -45,6 +45,17 @@ fn exercise(app: &AppHandle, profile: &Path, restart: bool) {
         return;
     }
     assert_eq!(call(&main, "save"), "primary");
+    // Exercise conversation access and activity while a browser child is attached.
+    let child = app.get_window("main").unwrap().add_child(
+        tauri::webview::WebviewBuilder::new("fixture-child", WebviewUrl::External("about:blank".parse().unwrap())),
+        tauri::LogicalPosition::new(0., 0.),
+        tauri::LogicalSize::new(10., 10.),
+    ).unwrap();
+    call(&main, "shared");
+    until("first writer", || call(&main, "status") == "writer");
+    assert_eq!(call(&main, "busy"), "false");
+    child.close().unwrap();
+    eprintln!("Conversation access and activity with child webview passed");
     call(&main, "toggle");
     call(&main, "shortcut");
     let second = ready("workspace-chat-1");
@@ -67,15 +78,13 @@ fn exercise(app: &AppHandle, profile: &Path, restart: bool) {
     assert_eq!(call(&second, "write-file"), "conflict");
     assert_eq!(std::fs::read_to_string(profile.join("shared.txt")).unwrap(), "main");
 
-    call(&main, "shared");
-    until("first writer", || call(&main, "status") == "writer");
     call(&second, "shared");
     call(&third, "independent");
     until("second writer", || call(&third, "status") == "writer");
     let key = Some("fixture".to_string());
-    let active = chat(&main, &key, "shared").unwrap();
-    let independent = chat(&third, &key, "independent").unwrap();
-    assert!(chat(&second, &key, "shared").is_err());
+    let active = chat(&app.get_webview(main.label()).unwrap(), &key, "shared").unwrap();
+    let independent = chat(&app.get_webview(third.label()).unwrap(), &key, "independent").unwrap();
+    assert!(chat(&app.get_webview(second.label()).unwrap(), &key, "shared").is_err());
     assert_eq!(call(&main, "busy"), "true");
     assert_eq!(call(&second, "busy"), "false");
     call(&main, "publish");
@@ -85,8 +94,8 @@ fn exercise(app: &AppHandle, profile: &Path, restart: bool) {
     drop(active);
     call(&second, "take");
     until("idle takeover", || call(&second, "status") == "writer" && call(&main, "status") == "reader");
-    assert!(chat(&main, &key, "shared").is_err());
-    assert!(chat(&second, &key, "shared").is_ok());
+    assert!(chat(&app.get_webview(main.label()).unwrap(), &key, "shared").is_err());
+    assert!(chat(&app.get_webview(second.label()).unwrap(), &key, "shared").is_ok());
     call(&second, "publish");
     until("reverse update", || call(&main, "value") == "from-workspace-chat-1");
     drop(independent);

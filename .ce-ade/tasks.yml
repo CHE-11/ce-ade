@@ -20,8 +20,8 @@
   readyPattern: "Finished .*dev.* profile"
   mcpServer: "ce-ade"
 "Run Dev":
-  command: "pnpm tauri dev"
-  detail: "Debug window beside this app. The ce-ade MCP tools read it."
+  command: "node scripts/run-dev.mjs"
+  detail: "Show the running debug window or start one. A reused window stays attached to its original task."
   color: "#cef413"
   isBackground: true
   readyPattern: "Finished .*dev.* profile"

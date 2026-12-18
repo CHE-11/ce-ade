@@ -5963,6 +5963,10 @@ pub fn stop_all() {
 /// Writes custom agents into `~/.acpx/config.json` under `agents`, keeping every other key.
 /// acpx needs structured `argv` entries on Windows, so custom agents cannot be passed on the command line.
 pub fn sync_custom_agents(custom: &[CustomAgent]) -> Result<(), String> {
+    // A fresh debug profile must never remove launchers from the shared ACPX config.
+    if cfg!(debug_assertions) {
+        return Ok(());
+    }
     let path = acpx_config_path()?;
     sync_config_file(&path, custom, &builtin_launchers())
 }

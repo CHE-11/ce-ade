@@ -611,9 +611,9 @@ function TranscriptContext() {
     }
   }
   useEffect(() => { void update(); }, []);
-  return <div id="transcript-context" className="space-y-2 text-sm text-zinc-200">
-    <label id="transcript-context-label" htmlFor="transcript-context-limit">Saved context per file (characters)</label>
-    <div id="transcript-context-controls" className="flex flex-wrap items-center gap-3">
+  return <div id="transcript-context" className=" mt-4 text-sm text-zinc-200">
+    <label id="transcript-context-label" htmlFor="transcript-context-limit" className="mb-1 block text-sm font-medium text-zinc-200">Saved context per file (characters)</label>
+    <div id="transcript-context-controls" className="flex flex-wrap items-center gap-3 mb-2">
       <input id="transcript-context-limit" type="number" min={1} step={1} value={value}
         disabled={busy} aria-describedby="transcript-context-help" aria-invalid={!valid && !busy}
         onChange={event => setValue(event.target.value)}

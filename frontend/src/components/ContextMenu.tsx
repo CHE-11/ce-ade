@@ -32,6 +32,7 @@ type ContextMenuProps = {
   above?: boolean;
   /** Right edge of the control that opened the menu. Used when the menu must grow left to stay on screen. */
   anchorRight?: number;
+  alignRight?: boolean;
   onClose: () => void;
   scrollParentId?: string;
   className?: string;
@@ -47,6 +48,7 @@ export function ContextMenu({
   y,
   above = false,
   anchorRight,
+  alignRight = false,
   onClose,
   scrollParentId,
   className,
@@ -63,9 +65,9 @@ export function ContextMenu({
       return;
     }
     const rect = menu.getBoundingClientRect();
-    setPoint(placeContextMenu(x, y, rect.width, rect.height, above, anchorRight));
+    setPoint(placeContextMenu(alignRight ? x - rect.width : x, y, rect.width, rect.height, above, anchorRight));
     menu.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus({ preventScroll: true });
-  }, [above, anchorRight, x, y]);
+  }, [above, alignRight, anchorRight, x, y]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {

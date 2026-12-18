@@ -297,10 +297,11 @@ fn route(raw: &str, feedback: &DevFeedback, token: &str) -> (u16, String) {
     let method = parts.next().unwrap_or("");
     let path = parts.next().unwrap_or("").split('?').next().unwrap_or("");
     let pick = method == "POST" && path == "/pick-component";
-    if !pick && method != "GET" {
+    let reveal = method == "POST" && path == "/reveal";
+    if !pick && !reveal && method != "GET" {
         return (405, r#"{"error":"method not allowed"}"#.into());
     }
-    if !pick && path != "/feedback" && path != "/screenshot" {
+    if !pick && !reveal && path != "/feedback" && path != "/screenshot" {
         return (404, r#"{"error":"not found"}"#.into());
     }
     let mut authorization = "";
@@ -317,6 +318,15 @@ fn route(raw: &str, feedback: &DevFeedback, token: &str) -> (u16, String) {
     }
     if !bearer_matches(authorization, token) {
         return (401, r#"{"error":"unauthorized"}"#.into());
+    }
+    if reveal {
+        let Some(window) = feedback.app.as_ref().and_then(crate::windows::target) else {
+            return (503, "null".into());
+        };
+        return match crate::reveal_main(&window) {
+            Ok(()) => (200, "true".into()),
+            Err(_) => (503, "null".into()),
+        };
     }
     if pick {
         return request_component(feedback);
@@ -344,7 +354,7 @@ fn request_component(feedback: &DevFeedback) -> (u16, String) {
     let Some(window) = crate::windows::target(app) else {
         return (503, "null".into());
     };
-    if !window.is_visible().unwrap_or(false) {
+    if crate::reveal_main(&window).is_err() {
         return (503, "null".into());
     }
     let reply = format!("component-picked-{}", uuid::Uuid::new_v4());
@@ -352,8 +362,6 @@ fn request_component(feedback: &DevFeedback) -> (u16, String) {
     let listener = app.listen(reply.clone(), move |event| {
         let _ = tx.try_send(event.payload().to_owned());
     });
-    let _ = window.unminimize();
-    let _ = window.set_focus();
     let result = window.emit_to(window.label(), "pick-component", reply).ok()
         .and_then(|_| rx.recv_timeout(Duration::from_secs(62)).ok());
     app.unlisten(listener);
@@ -370,7 +378,7 @@ pub struct ComponentSelection {
 #[tauri::command]
 pub async fn pick_dev_component(
     project: String,
-    window: tauri::WebviewWindow,
+    window: tauri::Window,
 ) -> Result<Option<ComponentSelection>, String> {
     let unavailable = "Start Run Dev in the ce-ade checkout with a visible, up-to-date debug window.";
     let path = Path::new(&project).join("src-tauri/target/ce-ade-dev.json");
@@ -644,6 +652,8 @@ mod tests {
     #[test]
     fn route_requires_the_bearer_token() {
         let picker = DevFeedback::enabled();
+        assert_eq!(route("POST /reveal HTTP/1.1\r\n\r\n", &picker, "secret").0, 401);
+        assert_eq!(route("POST /reveal HTTP/1.1\r\nAuthorization: Bearer secret\r\n\r\n", &picker, "secret").0, 503);
         assert_eq!(route("POST /pick-component HTTP/1.1\r\n\r\n", &picker, "secret").0, 401);
         assert_eq!(route("POST /pick-component HTTP/1.1\r\nAuthorization: Bearer secret\r\n\r\n", &picker, "secret").0, 503);
         let (status, _) = route(

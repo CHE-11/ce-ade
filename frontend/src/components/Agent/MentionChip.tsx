@@ -79,5 +79,5 @@ export function MentionText({ id, text, className }: { id: string; text: string;
 }
 
 export function mentionChipClass(interactive: boolean) {
-  return cn(MENTION_CHIP_CLASS, interactive && "cursor-pointer hover:bg-zinc-700");
+  return cn(MENTION_CHIP_CLASS, interactive && "text-[length:var(--chat-text-size)] cursor-pointer hover:bg-zinc-700");
 }

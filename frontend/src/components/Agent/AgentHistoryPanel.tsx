@@ -1,4 +1,5 @@
-import { SavedTranscripts } from "./SavedTranscripts";
+import { useSavedChats, withSavedChats, type ChatListItem } from "./SavedTranscripts";
+import { SavedChatRow, useSavedChatDialog } from "./SavedChatRow";
 import { sessionSummary } from "../../lib/agent/session-summary";
 import { useTaskApprovalChats } from "../../lib/agent/use-task-approval-chats";
 import { AgentTaskApprovalIcon } from "./AgentTaskApprovalIcon";
@@ -466,7 +467,13 @@ export function AgentHistoryPanel({ project, active }: Props) {
     });
   }, [active, agents, listStamp, runningStamp]);
 
-  const groups = useMemo(() => displayed.filter(agent => agent.sessions.length > 0), [displayed]);
+  const saved = useSavedChats(active && !loading ? project : null, displayed);
+  const conversation = useSavedChatDialog("history-conversation");
+  const groups = useMemo(() => {
+    const running = new Set(runningStamp ? runningStamp.split("|").filter(Boolean) : []);
+    return withSavedChats(displayed, saved.items ?? []).filter(agent => agent.sessions.length > 0)
+      .map(agent => ({ ...agent, sessions: agent.sessions.sort(byRecent(agent.name, running)) }));
+  }, [displayed, saved.items, runningStamp]);
   const labelOf = (name: string) => customAgents.find((agent) => agent.name === name)?.label || name;
   const filteredGroups = useMemo(() => {
     const needle = query.trim().toLocaleLowerCase();
@@ -474,7 +481,7 @@ export function AgentHistoryPanel({ project, active }: Props) {
     return groups.map(agent => {
       const provider = labelOf(agent.name);
       const sessions = agent.sessions.filter(session =>
-        [provider, chatLabel(session), session.name, session.requestSummary ?? ""].join(" ").toLocaleLowerCase().includes(needle));
+        [provider, chatLabel(session), session.name, session.requestSummary, session.transcript?.sourceDevice].join(" ").toLocaleLowerCase().includes(needle));
       return { ...agent, sessions };
     }).filter(agent => agent.sessions.length > 0);
   }, [groups, query, customAgents]);
@@ -592,8 +599,13 @@ export function AgentHistoryPanel({ project, active }: Props) {
   if (!active) return null;
   const current = useAgents.getState();
 
-  const renderChatRow = (agentName: string, session: AgentSession, provider: string | null, groupedRow: boolean) => {
+  const renderChatRow = (agentName: string, session: ChatListItem, provider: string | null, groupedRow: boolean) => {
     const chatKey = `${agentName}:${session.name}`;
+    const item = session.transcript;
+    if (item) return project && <SavedChatRow key={chatKey} id={domId("agent-history-chat", chatKey)}
+      item={item} grouped={groupedRow} onOpen={() => conversation.open({
+        project, item, enabled: agentNames.includes(agentName), onDelete: saved.refresh,
+      })} />;
     const editing = renaming?.key === chatKey;
     return (
       <ChatRow
@@ -733,8 +745,8 @@ export function AgentHistoryPanel({ project, active }: Props) {
       ) : null}
 
       <div id="agent-history-list" ref={scrollRef} data-panel-scroll="" className="min-h-0 flex-1 overflow-y-auto pb-2">
-        {active && project && <SavedTranscripts key={project} project={project} agents={agentNames}
-          query={query} local={displayed} />}
+        {conversation.dialog}
+        {saved.error && <p id="saved-transcript-error" role="alert" className="px-3 text-xs text-red-300">{saved.error}</p>}
         {grouped
           ? filteredGroups.map((agent) => {
               const open = !collapsed[agent.name];

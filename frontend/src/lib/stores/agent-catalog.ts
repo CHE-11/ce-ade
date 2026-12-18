@@ -20,6 +20,7 @@ type AgentCatalogState = {
   modelsError: string | null;
   loadedOnce: boolean;
   lastOnline: boolean | null;
+  ensureModels: (online: boolean, refresh?: boolean) => Promise<SessionModelCatalog[] | null>;
   ensureLoaded: (listed: readonly string[], isOnline: boolean) => void;
   refreshAll: (listed: readonly string[], isOnline: boolean) => void;
   probeProvider: (agent: string, showErrors?: boolean) => void;
@@ -36,6 +37,10 @@ function mergeAdvertised(current: SessionModelCatalog[] | null, found: SessionMo
     ),
   ];
 }
+
+let catalogVersion = 0;
+let pendingSessions: Promise<SessionModelCatalog[] | null> | null = null;
+let cliOnline: boolean | null = null;
 
 export const useAgentCatalog = create<AgentCatalogState>((set, get) => ({
   catalog: {},
@@ -145,39 +150,48 @@ export const useAgentCatalog = create<AgentCatalogState>((set, get) => ({
       });
   },
 
-  ensureLoaded: (listed, isOnline) => {
+  ensureModels: (isOnline, refresh = false) => {
     const state = get();
-    const cameOnline = state.lastOnline === false && isOnline;
-    if (state.loadedOnce && !cameOnline) return;
+    if (!refresh && state.loadedOnce && (state.lastOnline || !isOnline)) return pendingSessions ?? Promise.resolve(state.advertised);
+    const version = ++catalogVersion;
     set({ loadedOnce: true, lastOnline: isOnline, modelsError: null });
-
     if (isOnline) {
       set({ modelsLoading: true });
-      void listAgentModels(false)
+      void listAgentModels(refresh)
         .then((groups) => {
-          set({ catalog: Object.fromEntries(groups.map((group) => [group.agent, group.models])) });
+          if (version === catalogVersion) set({ catalog: Object.fromEntries(groups.map((group) => [group.agent, group.models])) });
         })
         .catch((caught) => {
-          set({ modelsError: caught instanceof Error ? caught.message : String(caught) });
+          if (version === catalogVersion) set({ modelsError: caught instanceof Error ? caught.message : String(caught) });
         })
         .finally(() => {
-          set({ modelsLoading: false });
+          if (version === catalogVersion) set({ modelsLoading: false });
         });
     } else {
       set({ modelsLoading: false });
     }
 
     const sessions = agentAdvertisedModels().catch(() => null);
-    const statuses = agentCliVersions(false, !isOnline).catch(() => [] as AgentCliStatus[]);
-    void statuses.then((found) => {
-      set({ clis: Object.fromEntries(found.map((status) => [status.agent, status])) });
-    });
+    pendingSessions = sessions;
     void sessions.then((rows) => {
+      if (pendingSessions !== sessions) return;
+      pendingSessions = null;
       // The composer may already have probed account tiers before Settings opened.
       set(state => {
         const probe = state.advertised?.find(row => row.agent === "codex" && row.session === "ce-ade-models" && !row.cwd);
         return { advertised: probe ? mergeAdvertised(rows, probe) : rows };
       });
+    });
+    return sessions;
+  },
+
+  ensureLoaded: (listed, isOnline) => {
+    const sessions = get().ensureModels(isOnline);
+    if (cliOnline === isOnline) return;
+    cliOnline = isOnline;
+    const statuses = agentCliVersions(false, !isOnline).catch(() => [] as AgentCliStatus[]);
+    void statuses.then((found) => {
+      set({ clis: Object.fromEntries(found.map((status) => [status.agent, status])) });
     });
     if (!isOnline) return;
     void Promise.all([sessions, statuses]).then(([rows, found]) => {
@@ -191,30 +205,15 @@ export const useAgentCatalog = create<AgentCatalogState>((set, get) => ({
   },
 
   refreshAll: (listed, isOnline) => {
-    set({ loadedOnce: true, lastOnline: isOnline, modelsError: null });
-    if (isOnline) {
-      set({ modelsLoading: true });
-      void listAgentModels(true)
-        .then((groups) => {
-          set({ catalog: Object.fromEntries(groups.map((group) => [group.agent, group.models])) });
-        })
-        .catch((caught) => {
-          set({ modelsError: caught instanceof Error ? caught.message : String(caught) });
-        })
-        .finally(() => {
-          set({ modelsLoading: false });
-        });
-    } else {
-      set({ modelsLoading: false });
-    }
-
-    const sessions = agentAdvertisedModels().catch(() => null);
+    cliOnline = isOnline;
+    const sessions = get().ensureModels(isOnline, true);
     const statuses = agentCliVersions(true, !isOnline).catch(() => [] as AgentCliStatus[]);
     void statuses.then((found) => {
       set({ clis: Object.fromEntries(found.map((status) => [status.agent, status])) });
     });
-    void sessions.then((rows) => {
-      set({ advertised: rows });
+    const version = catalogVersion;
+    void sessions.then(() => {
+      if (version !== catalogVersion) return;
       get().probeMany(listed, true);
     });
   },

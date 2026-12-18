@@ -1,24 +1,19 @@
 import { useEffect, useMemo, useState } from "react";
 import type { MentionHit, MentionKind } from "../../../types/workbench";
 import { indexMentionLabels, mediaHits, mentionFilter, type ParsedMention } from "./agent-mentions";
-import { chatLabel } from "./agent-summary";
 import { fileName, projectKey } from "./paths";
-import { useAgents } from "./stores/agents";
 import { activeTabOf, useEditor, type Tab } from "./stores/editor";
 import { useProjectIndex } from "./stores/project-index";
 import { useProjects } from "./stores/projects";
 import { mentionSearch, mentionSearchProjects } from "./workbench-client";
 
-export type OpenMention =
-  | { kind: "file"; key: string; path: string; focused: boolean }
-  | { kind: "chat"; key: string; agent: string; session: string; title: string; detail: string; focused: boolean };
+export type OpenMention = { kind: "file"; key: string; path: string; focused: boolean };
 
 export const MENTION_LIMIT = 12;
 
 function openTabKey(tab: Tab) {
   if (tab.kind === "file" || tab.kind === "diff") return `file:${tab.path}`;
   if (tab.kind === "skill") return `skill:${tab.root}\0${tab.path}`;
-  if (tab.kind === "agent") return `chat:${tab.agent}\0${tab.session}`;
   return null;
 }
 
@@ -26,7 +21,6 @@ function collectOpenMentions(
   tabs: Record<string, Tab>,
   groups: { tabs: string[]; active: string | null }[],
   focused: Tab | null,
-  titleOf: (agent: string, session: string) => string,
 ): OpenMention[] {
   const focusedKey = focused ? openTabKey(focused) : null;
   const seen = new Set<string>();
@@ -41,9 +35,6 @@ function collectOpenMentions(
       const isFocused = key === focusedKey;
       if (tab.kind === "file" || tab.kind === "diff" || tab.kind === "skill") {
         items.push({ kind: "file", key, path: tab.path, focused: isFocused });
-      } else if (tab.kind === "agent") {
-        const title = titleOf(tab.agent, tab.session);
-        items.push({ kind: "chat", key, agent: tab.agent, session: tab.session, title, detail: tab.agent, focused: isFocused });
       }
     }
   }
@@ -75,23 +66,16 @@ export function useMentionSearch(project: string | null, mention: ParsedMention 
   const query = active?.query ?? "";
   const media = active?.filter === "image";
   const includeOpen = Boolean(active && (!active.filter || active.filter === "open"));
-  const sessions = useAgents(state => includeOpen ? state.sessions : null);
-  const provider = useAgents(state => includeOpen ? state.active.agent : null);
   const tabs = useEditor(state => includeOpen ? state.tabs : null);
   const groups = useEditor(state => includeOpen ? state.groups : null);
   const group = useEditor(state => includeOpen ? state.activeGroup : null);
   const open = useMemo(() => {
-    if (!tabs || !groups || group === null || !sessions) return [];
-    const byName = new Map(sessions.map(session => [session.name, session]));
-    return collectOpenMentions(tabs, groups, activeTabOf({ tabs, groups, activeGroup: group }), (agent, name) => {
-      const listed = agent === provider ? byName.get(name) : undefined;
-      return listed ? chatLabel(listed) : name || "Chat";
-    });
-  }, [tabs, groups, group, provider, sessions]);
-  const scoreOpen = useMemo(() => indexMentionLabels(open, item => item.kind === "file"
-    ? [item.path, fileName(item.path)] : [item.title, item.session, item.agent]), [open]);
+    if (!tabs || !groups || group === null) return [];
+    return collectOpenMentions(tabs, groups, activeTabOf({ tabs, groups, activeGroup: group }));
+  }, [tabs, groups, group]);
+  const scoreOpen = useMemo(() => indexMentionLabels(open, item => [item.path, fileName(item.path)]), [open]);
   const openMentions = useMemo(() => rankOpenMentions(open, scoreOpen(query)), [open, scoreOpen, query]);
-  const openFiles = useMemo(() => new Set(open.flatMap(item => item.kind === "file" ? [item.path] : [])), [open]);
+  const openFiles = useMemo(() => new Set(open.map(item => item.path)), [open]);
 
   const key = project && searchKind ? projectKey(project) : null;
   const indexForProject = useProjectIndex(state => key && state.status?.project === key ? state.status : null);

@@ -26,7 +26,7 @@ export function AgentComposerAttachments({ sid, project, context, media, onRemov
   return (
     <div id={sid("agent-context")} className="flex flex-wrap gap-1 px-2 pt-2">
       {context.map((item) => (
-        <span id={domId(sid("agent-context-chip"), item.id)} key={item.id} data-attachment-id={item.id} title={item.chat || item.page ? undefined : item.path} className="flex max-w-full items-center gap-1 rounded bg-zinc-800 py-0.5 pr-0.5 pl-1.5 text-[11px] text-zinc-300">
+        <span id={domId(sid("agent-context-chip"), item.id)} key={item.id} data-attachment-id={item.id} title={item.chat || item.page ? undefined : item.path} className="flex max-w-full items-center gap-1 rounded bg-zinc-800 py-0.5 pr-0.5 pl-1.5 text-[length:var(--chat-text-size)] text-zinc-300">
           {item.chat ? (
             <MessageCircle id={domId("agent-context-icon", item.id)} size={11} className="shrink-0 text-sky-300" />
           ) : item.page ? (
@@ -65,7 +65,7 @@ export function AgentComposerAttachments({ sid, project, context, media, onRemov
         </span>
       ))}
       {media.map((item) => (
-        <span id={domId(sid("agent-media"), item.id)} key={item.id} data-attachment-id={item.id} title={item.path} className="flex max-w-full items-center gap-1 rounded bg-zinc-800 py-0.5 pr-0.5 pl-1.5 text-[11px] text-zinc-300">
+        <span id={domId(sid("agent-media"), item.id)} key={item.id} data-attachment-id={item.id} title={item.path} className="flex max-w-full items-center gap-1 rounded bg-zinc-800 py-0.5 pr-0.5 pl-1.5 text-[length:var(--chat-text-size)] text-zinc-300">
           {item.previewUrl ? (
             <img id={domId(sid("agent-media-preview"), item.id)} src={item.previewUrl} alt="" className="size-4 rounded-sm object-cover" />
           ) : item.kind === "video" ? (

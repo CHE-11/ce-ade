@@ -23,14 +23,12 @@ import {
   X,
 } from "lucide-react";
 import { Fragment, memo, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import type { AgentModelQuote } from "../../../../types/git";
 import {
-  advertisedModelsFor,
+  providerModels,
   BUILTIN_AGENTS,
   builtinAgentLabel,
   isThinkingLevel,
   priceTone,
-  quotesForAdvertised,
   selectableAgents,
   orderAgents,
   THINKING_LEVELS,
@@ -256,16 +254,8 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ordered, providerQuery, providerFilter, clis, customSet, value.enabledAgents, value.customAgents]);
 
-  const modelsForProvider = (agent: string) => {
-    const defaultModelId = value.models[agent] ?? "";
-    const accessible = advertised == null ? null : advertisedModelsFor(advertised, agent);
-    const quotes = agent === "codex" && accessible == null ? [] : quotesForAdvertised(catalog[agent] ?? [], accessible);
-    const rows: AgentModelQuote[] =
-      agent !== "codex" && defaultModelId && !quotes.some((model) => model.id === defaultModelId)
-        ? [...quotes, { id: defaultModelId, name: defaultModelId, inputPerMillion: Number.NaN, outputPerMillion: Number.NaN }]
-        : quotes;
-    return { rows, quotes, accessible, defaultModelId };
-  };
+  const modelsForProvider = (agent: string) =>
+    providerModels(agent, value.models[agent] ?? "", catalog[agent] ?? [], advertised);
 
   const activeData = useMemo(() => modelsForProvider(provider), [provider, advertised, catalog, value.models]);
   const defaultAgentData = useMemo(() => modelsForProvider(value.defaultAgent), [value.defaultAgent, advertised, catalog, value.models]);
@@ -623,6 +613,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
 
   return (
     <>
+    <div id="agent-settings-providers">
     <div
       id={embedded ? "agent-settings-providers-studio" : "settings-panel-agent-providers"}
       role={embedded ? undefined : "tabpanel"}
@@ -694,7 +685,6 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
           }}
         >
           {/* Overview */}
-          {navigator.userAgent.includes("Windows") && <FreeHandSettings isEnabled={agentOn} onEnabledChange={setAgentEnabled} />}
           <section id="agent-providers-overview" className="flex flex-col gap-2.5">
             <div id="agent-providers-runtime" className="flex w-full items-center justify-between gap-3 rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2.5">
               <div id="agent-providers-runtime-text" className="min-w-0 flex-1">
@@ -708,7 +698,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                   ) : (
                     <p id="agent-providers-runtime-missing" className="flex shrink-0 items-center gap-1.5 text-xs font-medium text-amber-300" title={runtime?.message ?? undefined}>
                       <AlertCircle id="agent-providers-runtime-missing-icon" size={13} className="shrink-0" />
-                      <span id="agent-providers-runtime-missing-label">{runtime ? "Not ready" : "Checking…"}</span>
+                      <span id="agent-providers-runtime-missing-label">{runtime ? "Not ready" : "Checkingâ€¦"}</span>
                     </p>
                   )}
                   <span
@@ -792,6 +782,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
               </div>
             </div>
 
+
             <div id="agent-providers-timeout-row" className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
               <div id="agent-settings-timeout-field" className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2.5">
                 <label id="agent-settings-timeout-label" htmlFor="agent-settings-timeout" className="text-[11px] font-medium text-zinc-500 uppercase" title="Zero lets a turn run until the agent finishes.">
@@ -835,7 +826,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
 
           {!online ? (
             <p className="rounded-md border border-amber-900/80 bg-amber-950/50 px-3 py-2 text-xs text-amber-200" role="status">
-              Offline mode — installed CLIs are shown locally. Online model catalog pricing and remote version checks require internet access.
+              Offline mode â€” installed CLIs are shown locally. Online model catalog pricing and remote version checks require internet access.
             </p>
           ) : null}
 
@@ -874,7 +865,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                 type="text"
                 value={providerQuery}
                 spellCheck={false}
-                placeholder="Filter providers…"
+                placeholder="Filter providersâ€¦"
                 onChange={(event) => setProviderQuery(event.target.value)}
                 className={cn(inputClass, "h-7 pr-7 pl-8 text-xs")}
               />
@@ -964,7 +955,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                             {cli ? (
                               <>
                                 {cli.installed}
-                                {cli.latest ? <span className="text-amber-300"> → {cli.latest}</span> : null}
+                                {cli.latest ? <span className="text-amber-300"> &rarr; {cli.latest}</span> : null}
                               </>
                             ) : (
                               agent.startsWith("freehand-wsl-") ? "WSL2 configured" : "CLI not detected"
@@ -998,7 +989,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
 
                     {agent.startsWith("freehand-wsl-") ? (
                       <p id={`agent-providers-${agent}-help`} className="text-xs text-zinc-400">
-                        Set defaults in Microsoft FreeHand above. Run freehand login inside WSL to sign in.
+                        Set defaults in the Microsoft FreeHand section. Run freehand login inside WSL to sign in.
                       </p>
                     ) : (
                     <div className="flex flex-col gap-1.5 rounded-md border border-zinc-800/80 bg-zinc-900/50 px-2.5 py-2 text-xs">
@@ -1022,7 +1013,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                         <span className="text-zinc-500">Auth</span>
                         {checking ? (
                           <span className="flex items-center gap-1 text-zinc-400">
-                            <Loader2 size={11} className="animate-spin" /> Checking…
+                            <Loader2 size={11} className="animate-spin" /> Checkingâ€¦
                           </span>
                         ) : agentAuth ? (
                           <span
@@ -1180,7 +1171,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                             {cli ? (
                               <>
                                 {cli.installed}
-                                {cli.latest ? <span className="text-amber-300"> → {cli.latest}</span> : null}
+                                {cli.latest ? <span className="text-amber-300"> &rarr; {cli.latest}</span> : null}
                               </>
                             ) : (
                               `${visibleCount}/${data.rows.length} models`
@@ -1298,7 +1289,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                               {providerCli ? (
                                 <span className="rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-[11px] text-zinc-400">
                                   {providerCli.installed}
-                                  {providerCli.latest ? <span className="text-amber-300"> → {providerCli.latest}</span> : null}
+                                  {providerCli.latest ? <span className="text-amber-300"> &rarr; {providerCli.latest}</span> : null}
                                 </span>
                               ) : null}
                             </div>
@@ -1379,7 +1370,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                             <div className="min-w-0 flex-1">
                               <p className="font-medium">
                                 {providerAuthChecking
-                                  ? `Checking ${labelFor(provider)} sign-in status…`
+                                  ? `Checking ${labelFor(provider)} sign-in statusâ€¦`
                                   : providerAuthError
                                     ? "Sign-in check failed"
                                     : providerAuth
@@ -1458,7 +1449,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                             type="text"
                             value={modelQuery}
                             spellCheck={false}
-                            placeholder="Search models by name or ID…"
+                            placeholder="Search models by name or IDâ€¦"
                             onChange={(event) => setModelQuery(event.target.value)}
                             className={cn(inputClass, "h-7 pr-7 pl-8 text-xs")}
                           />
@@ -1483,9 +1474,9 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                             className={cn(inputClass, "h-7 w-auto px-2 text-xs")}
                           >
                             <option value="default">Default order</option>
-                            <option value="name">Name (A–Z)</option>
-                            <option value="price-asc">Price (Low → High)</option>
-                            <option value="price-desc">Price (High → Low)</option>
+                            <option value="name">Name (Aâ€“Z)</option>
+                            <option value="price-asc">Price (Low â†’ High)</option>
+                            <option value="price-desc">Price (High â†’ Low)</option>
                             <option value="visible-first">Visible first</option>
                           </select>
 
@@ -1770,7 +1761,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                       {visibleModelRows.length === 0 ? (
                         <p className="px-3 py-5 text-center text-xs text-zinc-500">
                           {modelsLoading || providerProbing
-                            ? "Loading models…"
+                            ? "Loading modelsâ€¦"
                             : activeData.rows.length === 0
                               ? "No models reported yet. Click Probe Models above or enter a custom model ID below."
                               : "No models match your filter."}
@@ -1785,7 +1776,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                           disabled={busy}
                           spellCheck={false}
                           aria-label="Custom model id"
-                          placeholder="Enter any custom model ID (e.g. claude-sonnet-4-5)…"
+                          placeholder="Enter any custom model ID (e.g. claude-sonnet-4-5)â€¦"
                           onChange={(event) => setCustomModel(event.target.value)}
                           onKeyDown={(event) => {
                             if (event.key !== "Enter") return;
@@ -1823,6 +1814,10 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
           ) : null}
         </form>
     </div>
+    </div>
+
+    {navigator.userAgent.includes("Windows") && <FreeHandSettings isEnabled={agentOn} onEnabledChange={setAgentEnabled} />}
+
     <Dialog
       id="agent-providers-custom-modal"
       title={editingCustom ? "Edit Custom ACP" : "Add Custom ACP"}

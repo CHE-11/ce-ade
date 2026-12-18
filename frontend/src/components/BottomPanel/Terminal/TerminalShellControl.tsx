@@ -49,7 +49,7 @@ type Props = {
   id: string;
   disabled?: boolean;
   menuLabel?: string;
-  menuActions?: (close: () => void) => ReactNode;
+  menuActions?: { id: string; icon: ReactNode; label: string; run: () => void }[];
   label: string;
   icon: ReactNode;
   buttonClassName: string;
@@ -142,6 +142,13 @@ function TerminalShellMenu({
 }) {
   const ready = options === null ? null : options.length > 0 ? options : fallbackShells();
   const groups = ready ? shellGroups(ready) : [];
+  const keys = "1234567890ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  const shortcut = (index: number) => menuActions && keys[index] ? (
+    <kbd id={`${id}-key-${index}`} className="rounded border border-zinc-700 px-1 font-mono text-[0.85em] text-zinc-400">
+      {keys[index]}
+    </kbd>
+  ) : null;
+  let shellIndex = menuActions?.length ?? 0;
   return (
     <ContextMenu
       key={ready === null ? "loading" : String(ready.length)}
@@ -150,11 +157,24 @@ function TerminalShellMenu({
       x={anchor.x}
       y={anchor.y}
       anchorRight={anchor.right}
-      className="max-h-80 min-w-60 overflow-y-auto"
+      alignRight={Boolean(menuActions)}
+      className={menuActions ? "max-h-[calc(100vh-16px)] min-w-64 overflow-y-auto" : "max-h-80 min-w-60 overflow-y-auto"}
+      onKeyDown={event => {
+        if (!menuActions || event.ctrlKey || event.metaKey || event.altKey || event.nativeEvent.isComposing || event.key.length !== 1) return;
+        const index = keys.indexOf(event.key.toUpperCase());
+        if (index < 0) return;
+        const item = event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')[index];
+        if (!item) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) item.click();
+      }}
       onClose={onClose}
     >
       {menuActions && <>
-        {menuActions(onClose)}
+        {menuActions.map(({ run, ...action }, index) => (
+          <ContextMenuItem key={action.id} {...action} trailing={shortcut(index)} onClick={() => { onClose(); run(); }} />
+        ))}
         <ContextMenuSeparator id={`${id}-actions-separator`} />
       </>}
       <div id={`${id}-title`} className="px-2 pt-1 pb-0.5 text-[10px] font-semibold tracking-wide text-zinc-500 uppercase">
@@ -186,8 +206,11 @@ function TerminalShellMenu({
                   label={option.label}
                   title={option.program}
                   trailing={
-                    <span id={`${itemId}-hint`} className="pl-3 text-[0.85em] text-zinc-500">
-                      {option.defaultShell ? "Default" : option.detail}
+                    <span id={`${itemId}-hint`} className="flex items-center gap-2 pl-3">
+                      <span id={`${itemId}-detail`} className="text-[0.85em] text-zinc-500">
+                        {option.defaultShell ? "Default" : option.detail}
+                      </span>
+                      {shortcut(shellIndex++)}
                     </span>
                   }
                   onClick={() => onChoose(option)}

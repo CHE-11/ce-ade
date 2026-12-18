@@ -85,7 +85,7 @@ pub fn list_windows(args: &Value) -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub async fn pick_window_element(window: tauri::WebviewWindow, full: bool) -> Result<Option<Value>, String> {
+pub async fn pick_window_element(window: tauri::Window, full: bool) -> Result<Option<Value>, String> {
     #[cfg(not(windows))]
     {
         let _ = (window, full);

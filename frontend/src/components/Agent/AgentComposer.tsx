@@ -7,7 +7,7 @@ import { AGENT_FLUSH_DRAFT_EVENT, insertPathMentions, pathMentionToken, type Age
 import { mediaInfo, mediaFromFile, releasePreview, type AgentMedia } from "../../lib/agent-media";
 import { ComposerHistory } from "../../lib/composer-history";
 import { pastedDraft, type ComposerTransfer } from "../../lib/composer-transfer";
-import { chatMentionToken, contextMentionToken, mentionFilter, mentionSpans, parseMention, type ParsedMention } from "../../lib/agent-mentions";
+import { contextMentionToken, mentionFilter, mentionSpans, parseMention, type ParsedMention } from "../../lib/agent-mentions";
 import { planFileName } from "../../lib/agent-plan";
 import { filterSlashCommands, slashCommands, type SlashCommand } from "../../lib/agent-slash";
 import { nextWorkMode } from "../../lib/agent-work-modes";
@@ -382,28 +382,6 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
       setMention(null);
       return;
     }
-    if (item.kind === "chat") {
-      const token = chatMentionToken(item.agent, item.session);
-      const next = `${value.slice(0, mention.start)}@${token} ${value.slice(caret)}`;
-      inputRef.current?.placeCaret(mention.start + token.length + 2);
-      setDraftText(next);
-      mentionRef.current = null;
-      setMention(null);
-      void useAgents.getState().prepareSession(item.agent, item.session);
-      useAgents.getState().addContext(
-        {
-          path: token,
-          startLine: null,
-          endLine: null,
-          text: null,
-          language: "",
-          chat: { agent: item.agent, session: item.session, title: item.title },
-        },
-        () => mentionSpans(textRef.current).some((span) => span.token === token),
-        target,
-      );
-      return;
-    }
     const hit = item.hit;
     if (hit.folder && descendFolder) {
       const token = `@${hit.path}/`;
@@ -496,7 +474,7 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
           onBuild={() => useAgents.getState().usePlan(session.key, session.plan!.turnId, true)}
         />
       )}
-      {queue.length > 0 && session && target ? <AgentQueue id={sid("agent-queue")} queue={queue} target={target} project={project} recordId={session.recordId} /> : null}
+      {queue.length > 0 && session && target ? <AgentQueue id={sid("agent-queue")} queue={queue} target={target} /> : null}
       <div id={sid("agent-composer-box")} className={cn("relative rounded-lg border border-zinc-700 focus-within:border-zinc-500", (pathOver || tabOver || pointerOver) && "border-sky-500 bg-sky-500/5")}>
         {notice ? (
           <p id={sid("agent-ignore-notice")} className="px-2.5 pt-2 text-[11px] text-amber-200/90">
@@ -525,11 +503,11 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
           spellCheck={chatSettings.spellCheck}
           placeholder={
             disabled ? "Set up acpx to talk to an agent"
-              : running ? "Queue a follow-up…"
-              : workMode === "cheap" ? "Describe the task. Cheap mode will route routine work to lower-cost models…"
-              : workMode === "swarm" ? "Describe the goal. Swarm will coordinate research, changes and verification…"
-              : workMode === "plan" ? (session?.plan ? "Ask for changes to the plan…" : "What should we plan?")
-              : `Ask ${agent}… (@ for mentions, Ctrl/⌘+Shift+V to paste as code, /plan)`
+              : running ? "Queue a follow-upâ€¦"
+              : workMode === "cheap" ? "Describe the task. Cheap mode will route routine work to lower-cost modelsâ€¦"
+              : workMode === "swarm" ? "Describe the goal. Swarm will coordinate research, changes and verificationâ€¦"
+              : workMode === "plan" ? (session?.plan ? "Ask for changes to the planâ€¦" : "What should we plan?")
+              : `Ask ${agent}â€¦ (@ for mentions, Ctrl/âŒ˜+Shift+V to paste as code, /plan)`
           }
           onValue={(value, caret, type) => {
             inputType.current = type;

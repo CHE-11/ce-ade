@@ -95,7 +95,7 @@ pub(super) async fn check_health(client:&reqwest::Client,id:&str,port:u16)->Resu
 }
 
 fn credential()->Result<keyring::Entry,String>{
-    keyring::Entry::new("ce-ade.plugins","hindsight-api").map_err(|e|e.to_string())
+    keyring::Entry::new(&format!("{}.plugins", crate::app_settings::PROFILE),"hindsight-api").map_err(|e|e.to_string())
 }
 
 fn isolated_command(program:PathBuf,dir:&Path)->Command{

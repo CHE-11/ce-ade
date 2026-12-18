@@ -19,8 +19,6 @@ type QueueProps = {
   id: string;
   queue: SessionState["queue"];
   target: QueueTarget;
-  project: string | null;
-  recordId: SessionState["recordId"];
 };
 
 function indexInQueue(list: HTMLElement, y: number) {
@@ -46,14 +44,11 @@ type QueueGesture = {
   frame: number;
 };
 
-export const AgentQueue = memo(function AgentQueue({ id, queue, target, project, recordId }: QueueProps) {
+export const AgentQueue = memo(function AgentQueue({ id, queue, target }: QueueProps) {
   const { agent } = target;
-  const hiddenModels = useSettings(state => state.agents.hiddenModels?.[agent]);
   const advertised = useAgentCatalog(state => state.advertised);
   const freeHand = agent.startsWith("freehand-wsl-");
-  const { accessible, catalog, modelsLoading } = useAgentComposerModels({
-    agent, project, session: { name: target.session, recordId }, model: "", hiddenModels, running: true, visible: false,
-  });
+  const { catalog, modelsLoading, resolve } = useAgentComposerModels(agent);
   const sendKey = useSettings((state) => state.chat.sendKey);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
@@ -394,8 +389,8 @@ export const AgentQueue = memo(function AgentQueue({ id, queue, target, project,
               </select>
               {!freeHand && <>
                 {item.workMode === "cheap" && <span id={row + "-cap"} title="Maximum model and thinking level">Max</span>}
-                <ModelCombobox id={row + "-model"} compact value={item.model} models={catalog} loading={modelsLoading}
-                  disabled={false} allowCustom={accessible == null} title={item.model || "Provider default"}
+                <ModelCombobox id={row + "-model"} compact value={resolve(item.model)} models={catalog} loading={modelsLoading}
+                  disabled={false} allowCustom={false} title={resolve(item.model) || "Provider default"}
                   onChange={model => configure({ model })} />
                 <select id={row + "-thinking"} aria-label="Queued thinking level" title="Thinking level"
                   className="rounded bg-zinc-900 hover:bg-zinc-800" value={item.thinking ?? ""}
@@ -403,7 +398,7 @@ export const AgentQueue = memo(function AgentQueue({ id, queue, target, project,
                   <option id={row + "-default"} value="">Auto think</option>
                   {THINKING_LEVELS.map(level => <option id={row + "-think-" + level.id} key={level.id} value={level.id}>{level.label}</option>)}
                 </select>
-                {supportsFast(advertised, agent, item.model) &&
+                {supportsFast(advertised, agent, resolve(item.model)) &&
                   <FastToggle id={row + "-fast"} active={item.fast} onChange={fast => configure({ fast })} />}
               </>}
             </div>

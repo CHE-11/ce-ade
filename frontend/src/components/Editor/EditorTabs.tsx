@@ -89,8 +89,8 @@ function tabPath(tab: Tab, project: string) {
   return null;
 }
 
-/** Reserve the Agent split button and the fade tabs slide under. */
-const TAB_PIN_WIDTH = "6.5rem";
+/** Reserve the new chat split button and the fade tabs slide under. */
+const TAB_PIN_WIDTH = "4rem";
 const tabTool = "rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-40";
 
 function revealTab(groupId: string, tabId: string) {
@@ -464,30 +464,22 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
         <div id={`editor-tab-new-plate-${group.id}`} className="pointer-events-auto flex min-w-0 flex-1 items-center justify-end gap-0.5 bg-zinc-950 pr-1">
           <TerminalShellControl
             id={`editor-tab-new-${group.id}`}
-            label="Agent: New chat"
+            label="New chat"
             menuLabel="New tab"
             disabled={!project}
-            icon={<>
-              <MessageSquarePlus id={`editor-tab-new-icon-${group.id}`} size={14} strokeWidth={1.75} />
-              Agent
-            </>}
+            icon={<MessageSquarePlus id={`editor-tab-new-icon-${group.id}`} size={14} strokeWidth={1.75} />}
             buttonClassName={cn(tabTool, "flex items-center gap-1 text-xs")}
             chevronClassName={cn(tabTool, "p-0.5")}
             onOpen={() => addChat(group)}
-            menuActions={close => <>
-              <ContextMenuItem id={`editor-tab-chat-${group.id}`} icon={<MessageSquarePlus />} label="New chat"
-                onClick={() => { close(); addChat(group); }} />
-              <ContextMenuItem id={`editor-tab-browser-${group.id}`} icon={<Globe />} label="Browser"
-                onClick={() => {
-                  close();
-                  if (!reuseEditorTab(group.id, { kind: "browser" })) useEditor.getState().openBrowser("", { group: group.id });
-                }} />
-              <ContextMenuItem id={`editor-tab-terminal-${group.id}`} icon={<SquareTerminal />} label="Terminal"
-                onClick={() => {
-                  close();
-                  if (!reuseEditorTab(group.id, { kind: "terminal" })) useEditor.getState().openTerminal(project, { group: group.id });
-                }} />
-            </>}
+            menuActions={[
+              { id: `editor-tab-chat-${group.id}`, icon: <MessageSquarePlus />, label: "New chat", run: () => addChat(group) },
+              { id: `editor-tab-browser-${group.id}`, icon: <Globe />, label: "Browser", run: () => {
+                if (!reuseEditorTab(group.id, { kind: "browser" })) useEditor.getState().openBrowser("", { group: group.id });
+              } },
+              { id: `editor-tab-terminal-${group.id}`, icon: <SquareTerminal />, label: "Terminal", run: () => {
+                if (!reuseEditorTab(group.id, { kind: "terminal" })) useEditor.getState().openTerminal(project, { group: group.id });
+              } },
+            ]}
             onChoose={shell => {
               if (!reuseEditorTab(group.id, { kind: "terminal", shell: shell.id })) {
                 useEditor.getState().openTerminal(project, { group: group.id, shell: shell.id, title: shell.label });

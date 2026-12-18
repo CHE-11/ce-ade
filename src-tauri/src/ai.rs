@@ -9,7 +9,7 @@ use crate::git::{collect_ai_context, collect_pull_request_context};
 
 const STORE_FILE: &str = "openai.json";
 const KEY_NAME: &str = "apiKey";
-const KEYRING_SERVICE: &str = "ce-ade";
+const KEYRING_SERVICE: &str = crate::app_settings::PROFILE;
 const KEYRING_USER: &str = "openai-api-key";
 const MODEL_NAME: &str = "model";
 const THINKING_NAME: &str = "thinking";

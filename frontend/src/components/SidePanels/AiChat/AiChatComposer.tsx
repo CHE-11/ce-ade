@@ -15,7 +15,6 @@ import type { AgentModelQuote, AiChatAttachment } from "../../../../../types/git
 import type { MentionHit } from "../../../../../types/workbench";
 import { clipboardMediaFiles, mediaFromFile, mediaInfo } from "@/lib/agent-media";
 import {
-  chatMentionToken,
   localScore,
   mentionFilter,
   parseMention,
@@ -31,7 +30,6 @@ import { cn } from "@/lib/cn";
 import { backspaceEmptyListMarker, continueListOnEnter, indentListOnTab, toggleListOnLine } from "@/lib/composer-lists";
 import { fileName, isAbsolutePath, joinPath, relativeTo, sameProject } from "@/lib/paths";
 import { usePathDragComposer } from "@/lib/path-drag";
-import { useAgents } from "@/lib/stores/agents";
 import { importChatFiles } from "@/lib/chat-mode-paste";
 import { useChatResources, useChatSession } from "./ChatSession";
 import { useEditor } from "@/lib/stores/editor";
@@ -73,15 +71,13 @@ type Slash = { start: number; query: string };
 type MentionItem =
   | { kind: "filter"; key: string; filter: MentionFilter }
   | { kind: "path"; key: string; hit: MentionHit }
-  | { kind: "skill"; key: string; command: SlashCommand }
-  | { kind: "chat"; key: string; agent: string; session: string; title: string; detail: string };
+  | { kind: "skill"; key: string; command: SlashCommand };
 
 function pathItem(hit: MentionHit): MentionItem {
   return { kind: "path", key: `${hit.folder ? "folder" : "file"}:${hit.path}`, hit };
 }
 
 function openMentionItem(item: OpenMention): MentionItem {
-  if (item.kind === "chat") return { kind: "chat", key: item.key, agent: item.agent, session: item.session, title: item.title, detail: item.detail };
   return pathItem({ path: item.path, score: 0, indices: [], folder: false });
 }
 
@@ -99,7 +95,7 @@ function mentionTokenFor(path: string, folder: boolean) {
 }
 
 const EMPTY_FILTER_LABEL: Partial<Record<MentionFilter["id"], string>> = {
-  open: "No open chats or files match",
+  open: "No open files match",
   recent: "No recent files match",
   skill: "No skills match. Add one in the Skills panel.",
 };
@@ -351,9 +347,7 @@ export function AiChatComposer({ sid, project, disabled, visible }: Props) {
     const openItems = openMentions.map(openMentionItem);
     const files = hits.filter((hit) => !hit.folder && !openFiles.has(hit.path)).map(pathItem);
     const folders = hits.filter((hit) => hit.folder).map(pathItem);
-    const openFilesFirst = openItems.filter((item) => item.kind === "path");
-    const chats = openItems.filter((item) => item.kind === "chat");
-    return [...openFilesFirst, ...files, ...folders, ...chats, ...filters];
+    return [...openItems, ...files, ...folders, ...filters];
   }, [mention, hits, openMentions, openFiles, allSlashCommands, chatFolder, resources.files]);
   const mentionIndexing = Boolean(mention && searchKind && project && !indexReady);
   const mentionLocal = Boolean(mention && !searchKind);
@@ -607,15 +601,6 @@ export function AiChatComposer({ sid, project, disabled, visible }: Props) {
       fieldRef.current?.setText(next, mention.start + token.length + 1);
       mentionRef.current = null;
       setMention(null);
-      return;
-    }
-    if (item.kind === "chat") {
-      const token = chatMentionToken(item.agent, item.session);
-      const next = `${value.slice(0, mention.start)}@${token} ${value.slice(caret)}`;
-      fieldRef.current?.setText(next, mention.start + token.length + 2);
-      mentionRef.current = null;
-      setMention(null);
-      void useAgents.getState().prepareSession(item.agent, item.session);
       return;
     }
     const hit = item.hit;
@@ -930,7 +915,7 @@ export function AiChatComposer({ sid, project, disabled, visible }: Props) {
         {!!reattach?.length && <div id={sid("ai-chat-reattach")} className="flex flex-wrap gap-1 px-2 pt-2">
           {reattach.map((item, index) => (
             <button id={sid(`ai-chat-reattach-${index}`)} key={item.path} type="button" title={`Reattach ${item.path}`}
-              className="flex max-w-full items-center gap-1 rounded border border-dashed border-zinc-700 px-1.5 py-0.5 text-[11px] text-zinc-400 hover:border-sky-500 hover:text-sky-300"
+              className="flex max-w-full items-center gap-1 rounded border border-dashed border-zinc-700 px-1.5 py-0.5 text-[length:var(--chat-text-size)] text-zinc-400 hover:border-sky-500 hover:text-sky-300"
               onClick={() => {
                 addAttachment({ path: item.path, folder: false, selection: null });
                 fieldRef.current?.focus();
@@ -947,7 +932,7 @@ export function AiChatComposer({ sid, project, disabled, visible }: Props) {
                 id={sid(`ai-chat-attachment-${index}`)}
                 data-attachment-id={index}
                 key={`${item.path}:${item.selection ?? ""}:${index}`}
-                className="flex max-w-full items-center gap-1 rounded bg-zinc-800 py-0.5 pr-0.5 pl-1.5 text-[11px] text-zinc-300"
+                className="flex max-w-full items-center gap-1 rounded bg-zinc-800 py-0.5 pr-0.5 pl-1.5 text-[length:var(--chat-text-size)] text-zinc-300"
               >
                 <button
                   id={sid(`ai-chat-attachment-${index}-view`)}
@@ -1319,19 +1304,6 @@ function MentionRow({ id, item }: { id: string; item: MentionItem }) {
         </span>
         <span id={`${id}-path`} className="truncate text-zinc-500">
           {item.command.hint}
-        </span>
-      </>
-    );
-  }
-  if (item.kind === "chat") {
-    return (
-      <>
-        <MessageCircle id={`${id}-icon`} size={12} className="shrink-0 text-sky-300" />
-        <span id={`${id}-name`} className="min-w-0 truncate">
-          {item.title}
-        </span>
-        <span id={`${id}-path`} className="min-w-0 flex-1 truncate text-zinc-500">
-          {item.detail}
         </span>
       </>
     );

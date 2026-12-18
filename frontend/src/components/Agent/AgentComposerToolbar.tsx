@@ -71,10 +71,10 @@ export function AgentComposerToolbar({
   }, [target, inputRef]);
   const agentSettings = useSettings((state) => state.agents);
   const permission = AGENT_PERMISSIONS.find((item) => item.mode === agentSettings.permissionMode) ?? AGENT_PERMISSIONS[1];
-  const model = session?.model ?? agentSettings.models[agent] ?? "";
-  const { accessible, catalog, modelsLoading, modelsError, modelUnavailable } = useAgentComposerModels({
-    agent, project, session, model, hiddenModels: agentSettings.hiddenModels?.[agent], running, visible: visible && !agent.startsWith("freehand-wsl-"),
-  });
+  const { accessible, catalog, modelsLoading, modelsError, resolve } = useAgentComposerModels(agent);
+  const requested = session?.model ?? agentSettings.models[agent] ?? "";
+  const model = resolve(requested);
+  const modelUnavailable = Boolean(model && accessible && !accessible.some(item => item.id === model));
   const freeHand = agent.startsWith("freehand-wsl-");
   const canFast = useAgentCatalog(state => supportsFast(state.advertised, agent, model));
   useEffect(() => {
@@ -86,7 +86,7 @@ export function AgentComposerToolbar({
   }, [agent, visible]);
   const savedThinking = defaultThinking(agentSettings, agent, model);
   const savedThinkingLevel = savedThinking ? THINKING_LEVELS.find((level) => level.id === savedThinking) : undefined;
-  const thinkingOverride = session?.thinking ?? null;
+  const thinkingOverride = model === requested ? session?.thinking ?? null : null;
   const thinkingValue = thinkingOverride ?? savedThinking;
   const thinking = thinkingValue ? THINKING_LEVELS.find((level) => level.id === thinkingValue) : undefined;
   const sentSkills = useSentSkillCount();
@@ -123,7 +123,7 @@ export function AgentComposerToolbar({
 
   return (
     <>
-      <SwarmControls id={sid("agent-swarm-options")} scope={JSON.stringify([project,agent,session?.name])} agent={agent} active={workMode==="swarm"} multiProject={multiProject} models={accessible?.filter(m=>!agentSettings.hiddenModels?.[agent]?.includes(m.id))??null} />
+      <SwarmControls id={sid("agent-swarm-options")} scope={JSON.stringify([project,agent,session?.name])} agent={agent} active={workMode==="swarm"} multiProject={multiProject} models={catalog} />
       <div id={sid("agent-toolbar")} className="flex flex-wrap items-center gap-0.5 px-1.5 pb-1.5">
         <button
           id={sid("agent-work-mode")}
@@ -142,7 +142,7 @@ export function AgentComposerToolbar({
         </button>
         {workMode === "cheap" && !freeHand && (
           <span id={sid("agent-cheap-limit")} className="text-[10px] text-zinc-400"
-            title={`Maximum for this run · ${model || "Provider default"} · ${thinking?.label ?? "Default thinking"}`}>Max</span>
+            title={`Maximum for this run Ã‚Â· ${model || "Provider default"} Ã‚Â· ${thinking?.label ?? "Default thinking"}`}>Max</span>
         )}
         {!freeHand && <>
         <MemoModelCombobox
@@ -152,7 +152,7 @@ export function AgentComposerToolbar({
           loading={modelsLoading}
           disabled={false}
           compact
-          allowCustom={accessible == null}
+          allowCustom={false}
           title={modelsError ?? (modelUnavailable ? `${model} is not available for ${agent}` : accessible ? "Models this agent can use" : "Model for this agent")}
           onChange={setModel}
         />
@@ -178,7 +178,7 @@ export function AgentComposerToolbar({
           </span>
         </button>
         {canFast && !modelUnavailable && (
-          <FastToggle id={sid("agent-fast")} active={agentFast(agentSettings, agent, model, session?.fast)}
+          <FastToggle id={sid("agent-fast")} active={agentFast(agentSettings, agent, model, model === requested ? session?.fast : null)}
             onChange={fast => {
               useAgents.getState().setFast(fast, target);
               inputRef.current?.focusAtLastCaret();
@@ -275,11 +275,11 @@ export function AgentComposerToolbar({
         {menu?.kind === "pick" && (
           <ContextMenu id={sid("agent-pick-menu")} label="Select a UI element" x={menu.x} y={menu.y} anchorRight={menu.right} above {...menuDismiss}>
             {dev && <ContextMenuItem id={sid("pick-dev")} label="ce-ade Dev Mode" icon={<MousePointerSquareDashed />} onClick={() => choosePick("dev")} />}
-            <ContextMenuItem id={sid("pick-desktop")} label="Windows app or website · Click or drag to crop" icon={<Crop />} onClick={() => choosePick("desktop")} />
-            <ContextMenuItem id={sid("pick-window")} label="Windows app or website · Full window" icon={<Monitor />} onClick={() => choosePick("desktop", true)} />
+            <ContextMenuItem id={sid("pick-desktop")} label="Windows app or website Ã‚Â· Click or drag to crop" icon={<Crop />} onClick={() => choosePick("desktop")} />
+            <ContextMenuItem id={sid("pick-window")} label="Windows app or website Ã‚Â· Full window" icon={<Monitor />} onClick={() => choosePick("desktop", true)} />
             {browsers.flatMap(tab => [false, true].map(full => (
               <ContextMenuItem id={sid(`pick-${tab.key}-${full}`)} key={tab.key + full}
-                label={`${(tab.title || tab.url).slice(0, 30)} · ${full ? "Full viewport" : "DOM + click or drag to crop"}`}
+                label={`${(tab.title || tab.url).slice(0, 30)} Ã‚Â· ${full ? "Full viewport" : "DOM + click or drag to crop"}`}
                 icon={full ? <Monitor /> : <Crop />} onClick={() => choosePick({ label: browserLabel(tab.key) }, full)} />
             )))}
           </ContextMenu>

@@ -23,7 +23,7 @@ use tauri::{AppHandle, Emitter};
 
 use crate::app_settings::{self, AiChatSettings};
 
-const KEYRING_SERVICE: &str = "ce-ade";
+const KEYRING_SERVICE: &str = crate::app_settings::PROFILE;
 pub(crate) const FOLDER_NAME: &str = "ai";
 const MAX_MESSAGES: usize = 200;
 const MAX_FILE_CHARS: usize = 80_000;

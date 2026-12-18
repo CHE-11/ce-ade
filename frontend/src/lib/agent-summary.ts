@@ -42,9 +42,14 @@ function clip(text: string) {
   return `${sentence.slice(0, LIMIT - 1).trimEnd()}…`;
 }
 
+const generatedChatName = /^(?:chat-)?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+
 /** A saved title stays fixed as the latest request changes. */
 export function chatLabel(session: { title?: string | null; requestSummary?: string | null; name?: string | null }) {
   const title = session.title?.trim() ?? "";
   const summary = session.requestSummary?.trim() ?? "";
-  return title || (summary.startsWith("<!-- ce-ade-") ? "" : summary) || session.name?.trim() || "Chat";
+  if (title) return title;
+  if (summary && !summary.startsWith("<!-- ce-ade-")) return summary;
+  const name = session.name?.trim() || "Chat";
+  return generatedChatName.test(name) ? "New Chat" : name;
 }

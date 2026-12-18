@@ -1,6 +1,6 @@
 # Develop ce-ade in ce-ade
 
-The installed app can edit this repo and run a debug window beside it. They share settings. The debug window keeps its own tabs, tasks bridge, and browser bridge under `state-dev`.
+The installed app can edit this repo and run a debug window beside it. Debug builds use a separate ce-ade-dev profile for settings, tabs and bridges. Run Dev can reveal an existing hidden debug window while Run Dev Hidden continues to own the process.
 
 Run the agent in the installed app. The debug window is the app under test. Starting the same chat there takes that session away from this window.
 

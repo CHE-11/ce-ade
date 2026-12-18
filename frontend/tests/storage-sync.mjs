@@ -59,7 +59,7 @@ assert.equal(readdirSync(join(shared,"ai-chat","agents",id)).length,1);
 const legacy=home();
 const root=join(legacy,"config");
 const old=join(legacy,"separate");
-const local=join(legacy,"AppData","Local","ce-ade");
+const local=join(legacy,"AppData","Local","ce-ade-dev");
 const write=(file,data)=>{
   mkdirSync(join(file,".."),{recursive:true});
   writeFileSync(file,JSON.stringify(data));

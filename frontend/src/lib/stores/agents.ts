@@ -119,7 +119,7 @@ import {
   setAgentMode,
   setAgentModel,
 } from "../agent-client";
-import { agentEnabled, defaultThinking, isThinkingLevel } from "../agent-models";
+import { agentEnabled, composerModels, providerModels, defaultThinking, isThinkingLevel } from "../agent-models";
 import { pluginContext, pluginMemory } from "../git-client";
 import { compressAttachments, usePlugins } from "./plugins";
 import { pluginEnabled } from "../plugins/configuration";
@@ -194,10 +194,13 @@ type QueueOptions = { model: string; thinking: ThinkingMode | null; fast: boolea
 
 function queueOptions(chat: Pick<SessionState, "agent" | "model" | "thinking" | "fast" | "workMode">, cheap?: CheapLimits): QueueOptions {
   const settings = useSettings.getState().agents;
-  const model = cheap ? cheap.model ?? "" : chat.model.trim();
+  const { catalog, advertised } = useAgentCatalog.getState();
+  const provider = providerModels(chat.agent, settings.models[chat.agent] ?? "", catalog[chat.agent] ?? [], advertised);
+  const { resolve } = composerModels(provider, settings.hiddenModels?.[chat.agent]);
+  const model = resolve(cheap ? cheap.model ?? "" : chat.model.trim());
   return {
     model,
-    thinking: cheap ? cheap.thinking : chat.thinking ?? defaultThinking(settings, chat.agent, model),
+    thinking: cheap ? cheap.thinking : (model === chat.model.trim() ? chat.thinking : null) ?? defaultThinking(settings, chat.agent, model),
     fast: agentFast(settings, chat.agent, model, model === chat.model.trim() ? chat.fast : null),
     workMode: chat.workMode,
   };
@@ -919,11 +922,13 @@ export const useAgents = create<AgentStore>((set, get) => {
       items: [...current.items, { kind: "user" as const, cheapId: next.workMode === "cheap" ? next.turnId : undefined, planId: next.buildPlan ? current.plan?.turnId : undefined, id: newId("user"), turnId: next.turnId, text: next.text, context: next.context, media: next.media, at: startedAt }].slice(-ITEM_LIMIT),
     }));
     remember(project, agentName, sessionName, { kind: "running", label: "Running", detail: null }, true);
-    const turnModel = next.model || null;
+    const resolved = queueOptions({ ...next, agent: agentName });
+    const turnModel = resolved.model || null;
+    const options = resolved.model === next.model ? next : resolved;
     updateChatTitle(project, agentName, sessionName, next, turnModel, null);
     const turnFast = turnModel && supportsFast(useAgentCatalog.getState().advertised, agentName, turnModel)
-      ? next.fast : undefined;
-    const turnThinking = next.thinking;
+      ? options.fast : undefined;
+    const turnThinking = options.thinking;
     useChatStats.getState().beginTurn(project, agentName, sessionName, {
       turnId: next.turnId,
       startedAt,

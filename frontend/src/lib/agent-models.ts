@@ -84,28 +84,10 @@ export function selectableAgents(known: readonly string[], enabledAgents: readon
   return unique.filter((name) => agentEnabled(name, enabledAgents));
 }
 
-function sameDir(left: string, right: string) {
-  const clean = (value: string) => value.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
-  return clean(left) === clean(right);
-}
-
-/**
- * Models a picker may offer.
- * The open chat's own catalog wins. Otherwise the agent's saved chats are combined, newest first.
- * Codex settings use the latest probe so old chat catalogs cannot add retired models.
- * `null` means no suitable catalog has arrived yet.
- */
-export function advertisedModelsFor(
-  rows: readonly SessionModelCatalog[],
-  agent: string,
-  session?: { name: string; cwd?: string | null },
-): AdvertisedModel[] | null {
+/** Both Settings and chat pickers use the provider-wide catalog. */
+export function advertisedModelsFor(rows: readonly SessionModelCatalog[], agent: string): AdvertisedModel[] | null {
   const mine = rows.filter((row) => row.agent.toLowerCase() === agent.trim().toLowerCase());
-  if (session?.name) {
-    const exact = mine.find((row) => row.session === session.name && (!session.cwd || !row.cwd || sameDir(row.cwd, session.cwd)));
-    if (exact) return exact.models;
-  }
-  if (!session && agent.trim().toLowerCase() === "codex") {
+  if (agent.trim().toLowerCase() === "codex") {
     const probe = mine.find((row) => row.session === "ce-ade-models" && !row.cwd);
     return probe?.models ?? null;
   }
@@ -130,6 +112,25 @@ export function quotesForAdvertised(catalog: readonly AgentModelQuote[], adverti
   return advertised.map(
     (model) => byId.get(model.id) ?? { id: model.id, name: model.name || model.id, inputPerMillion: Number.NaN, outputPerMillion: Number.NaN },
   );
+}
+
+export function providerModels(agent: string, defaultModelId: string, catalog: readonly AgentModelQuote[], advertised: readonly SessionModelCatalog[] | null) {
+  const accessible = advertised && advertisedModelsFor(advertised, agent);
+  const quotes = agent === "codex" && accessible == null ? [] : quotesForAdvertised(catalog, accessible);
+  const rows = agent !== "codex" && defaultModelId && !quotes.some(model => model.id === defaultModelId)
+    ? [...quotes, { id: defaultModelId, name: defaultModelId, inputPerMillion: Number.NaN, outputPerMillion: Number.NaN }]
+    : quotes;
+  return { rows, quotes, accessible, defaultModelId };
+}
+
+export function composerModels(provider: ReturnType<typeof providerModels>, hiddenIds: readonly string[] = []) {
+  const hidden = new Set(hiddenIds);
+  const catalog = provider.rows.filter(model => !hidden.has(model.id));
+  // Keep saved choices during discovery. An authoritative provider response can retire them.
+  const discovering = !provider.accessible && provider.quotes.length === 0;
+  const allowed = (id: string) => !hidden.has(id) && (discovering || catalog.some(model => model.id === id));
+  const fallback = allowed(provider.defaultModelId) ? provider.defaultModelId : "";
+  return { catalog, resolve: (id: string) => !id || allowed(id) ? id : fallback };
 }
 
 /** Output price per million tokens, used to color a model. */

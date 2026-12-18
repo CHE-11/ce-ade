@@ -14,11 +14,9 @@ export type MentionItem =
   | SkillFolderMention
   | { kind: "filter"; key: string; filter: MentionFilter }
   | { kind: "path"; key: string; hit: MentionHit }
-  | { kind: "skill"; key: string; command: SlashCommand }
-  | { kind: "chat"; key: string; agent: string; session: string; title: string; detail: string };
+  | { kind: "skill"; key: string; command: SlashCommand };
 
 function openMentionItem(item: OpenMention): MentionItem {
-  if (item.kind === "chat") return { kind: "chat", key: item.key, agent: item.agent, session: item.session, title: item.title, detail: item.detail };
   return pathItem({ path: item.path, score: 0, indices: [], folder: false });
 }
 
@@ -73,9 +71,7 @@ export function useAgentMentionItems(project: string | null, mention: ParsedMent
     const openItems = openMentions.map(openMentionItem);
     const files = hits.filter((hit) => !hit.folder && !openFiles.has(hit.path)).map(pathItem);
     const folders = hits.filter((hit) => hit.folder).map(pathItem);
-    const openFilesFirst = openItems.filter((item) => item.kind === "path");
-    const chats = openItems.filter((item) => item.kind === "chat");
-    return [...skills, ...openFilesFirst, ...files, ...folders, ...chats, ...otherSkills, ...filters];
+    return [...skills, ...openItems, ...files, ...folders, ...otherSkills, ...filters];
   }, [mention, hits, openMentions, openFiles, allSlashCommands, skillFolders]);
   const mentionIndexing = Boolean(mention && searchKind && !indexReady);
   const mentionLocal = Boolean(mention && !searchKind);
@@ -83,7 +79,7 @@ export function useAgentMentionItems(project: string | null, mention: ParsedMent
 }
 
 const EMPTY_FILTER_LABEL: Partial<Record<MentionFilter["id"], string>> = {
-  open: "No open chats or files match",
+  open: "No open files match",
   recent: "No recent files match",
   skill: "No skills match. Add one in the Skills panel.",
 };
@@ -194,19 +190,6 @@ function MentionRow({ item }: { item: MentionItem }) {
         </span>
         <span id={domId("agent-mention-path", item.key)} className="truncate text-zinc-500">
           {item.command.hint}
-        </span>
-      </>
-    );
-  }
-  if (item.kind === "chat") {
-    return (
-      <>
-        <MessageCircle id={domId("agent-mention-icon", item.key)} size={12} className="shrink-0 text-sky-300" />
-        <span id={domId("agent-mention-name", item.key)} className="min-w-0 truncate">
-          {item.title}
-        </span>
-        <span id={domId("agent-mention-path", item.key)} className="min-w-0 flex-1 truncate text-zinc-500">
-          {item.detail}
         </span>
       </>
     );

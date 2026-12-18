@@ -1,7 +1,7 @@
 import { createPortal } from "react-dom";
-import { SavedTranscripts } from "../../Agent/SavedTranscripts";
+import { loadSavedChats, useSavedChats, withSavedChats, type ChatListItem } from "../../Agent/SavedTranscripts";
 import { sessionSummary } from "../../../lib/agent/session-summary";
-import { loadSavedChats, SavedChatRow } from "../../Agent/SavedChatRow";
+import { SavedChatRow, useSavedChatDialog } from "../../Agent/SavedChatRow";
 import { useTaskApprovalChats } from "../../../lib/agent/use-task-approval-chats";
 import { AgentTaskApprovalIcon } from "../../Agent/AgentTaskApprovalIcon";
 import { useQuestionChats } from "../../../lib/agent/use-question-chats";
@@ -149,6 +149,7 @@ function sameProcessUpdates(current: Record<string, AgentProcessStatus>, updates
 }
 
 type AgentChats = { name: string; sessions: AgentSession[]; error: string | null };
+const EMPTY_AGENTS: AgentChats[] = [];
 
 type ChatCache = {
   saved?: Awaited<ReturnType<typeof loadSavedChats>>;
@@ -900,8 +901,13 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
     return chatStatus(activity[activityKey(projectPath, agent, session)], processStatus[activityKey(projectPath, agent, session)], live);
   };
 
-  const displayedChats = (project: Project) => {
-    const agents = chats[projectKey(project.path)]?.agents ?? [];
+  const conversation = useSavedChatDialog("project-conversation");
+  const liveCache = liveProject ? chats[projectKey(liveProject)] : undefined;
+  const liveSaved = useSavedChats(visible && liveProject && expanded[projectKey(liveProject)] && liveCache ? liveProject : null,
+    liveCache?.agents ?? EMPTY_AGENTS);
+
+  const displayedChats = (project: Project, saved: ChatCache["saved"] = []) => {
+    const agents = withSavedChats(chats[projectKey(project.path)]?.agents ?? [], saved.filter(item => !item.archived));
     const cutoff = view.chatAge === "all" ? null : Date.now() - Number(view.chatAge) * 86_400_000;
     const open = new Set(view.chatAge === "all" ? [] : listedAgentTabs(project.path).map((tab) => activityKey(project.path, tab.agent, tab.session)));
     const rank = (agent: string, session: AgentSession) => statusFor(project.path, agent, session.name)?.kind === "running" ? 0 : 1;
@@ -914,6 +920,9 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
         return open.has(activityKey(project.path, agent.name, session.name)) || hasWork(project.path, agent.name, session.name)
           || plans.has(activityKey(project.path, agent.name, session.name)) || status?.kind === "attention" || status?.kind === "failure";
       });
+      if (sessions.some(session => session.transcript)) {
+        sessions.sort((a, b) => (b.lastUsedAt ?? "\uffff").localeCompare(a.lastUsedAt ?? "\uffff"));
+      }
       if (view.runningFirst) sessions.sort((a, b) => rank(agent.name, a) - rank(agent.name, b));
       return { ...agent, sessions };
     }).filter((agent) => agent.sessions.length || agent.error);
@@ -2183,6 +2192,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
         dragOver && "bg-sky-500/10 ring-1 ring-sky-500 ring-inset",
       )}
     >
+      {conversation.dialog}
       <div id="projects-header" className="flex h-8 shrink-0 justify-center items-center gap-1 px-1">
         <HeaderButton
           id="projects-search-toggle"
@@ -2343,10 +2353,11 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
             const absent = folderAbsent(project);
             const open = Boolean(expanded[key]);
             const cache = chats[key];
-            const { shown, flatChats } = displayedChats(project);
             const current = activeId === project.id;
+            const live = current && liveProject === project.path && !absent;
+            const { shown, flatChats } = displayedChats(project, (live && liveSaved.items) || cache?.saved);
             const selected = selection?.has(project.id) ?? current;
-            const sessions = flatChats.map((row) => ({ agent: row.agentName, session: row.session.name }));
+            const sessions = flatChats.filter(row => !row.session.transcript).map((row) => ({ agent: row.agentName, session: row.session.name }));
             const summary = rollupActivity(projectChatStatuses(project.path, sessions, activity, processStatus, liveProject, liveRunning));
             const listed = tabsByProject.get(project.id) ?? [];
             const tabs = listed.filter(tab => tab.kind !== "terminal");
@@ -2355,10 +2366,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
             const terminals = projectTerminals?.panel ?? [];
             const showTabs = !view.agentsOnly && tabs.length > 0;
             const showTerminals = !view.hideTerminals && (editorTerminals.length > 0 || terminals.length > 0);
-            const sharedChats = current && !absent && project.localPath && liveProject === project.path;
-            const saved = sharedChats ? [] : cache?.saved?.filter(item => !item.archived && (view.chatAge === "all" ||
-              !item.updatedAt || Date.parse(item.updatedAt) >= Date.now() - Number(view.chatAge) * 86_400_000)) ?? [];
-            const hasChildren = sharedChats || saved.length > 0 || showTabs || showTerminals || flatChats.length > 0
+            const hasChildren = live || showTabs || showTerminals || flatChats.length > 0
               || Boolean(cache?.error && !absent)
               || shown.some(agent => agent.error && (view.agents === "provider" || !absent));
             const terminalSummary = projectTerminals && summarizeTerminals(projectTerminals.statuses);
@@ -2429,7 +2437,18 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
                 </div>
               );
             };
-            const chatRow = (agentName: string, session: AgentSession, depth: number) => {
+            const chatRow = (agentName: string, session: ChatListItem, depth: number) => {
+              const item = session.transcript;
+              if (item) return (
+                <SavedChatRow key={item.id} id={domId("project-saved", project.id + item.id)}
+                  item={item} grouped={view.agents === "provider"} wrap={view.chatDetails}
+                  style={projectsRowStyle(depth, view.chatDetails)}
+                  onOpen={() => conversation.open({
+                    project: project.path, item, enabled: !absent && agentNames.includes(item.agent),
+                    activate: live ? undefined : () => openSavedProject(project.id),
+                    onDelete: live ? () => { liveSaved.refresh(); loadProject(project); } : undefined,
+                  })} />
+              );
               const agentKey = `${project.id}:${agentName}`;
               const chatKey = `${agentKey}:${session.name}`;
               const editing = renaming?.key === chatKey;
@@ -2780,8 +2799,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
                         {cache.error}
                       </p>
                     ) : null}
-                    {sharedChats && visible && <SavedTranscripts key={project.id} tree project={project.path}
-                      agents={agentNames} local={cache?.agents ?? []} query="" />}
+                    {live && liveSaved.error && <p id="tree-saved-error" role="alert" className="px-3 text-xs text-red-300">{liveSaved.error}</p>}
                     {view.agents === "provider" ? shown.map((agent) => {
                       const agentKey = `${project.id}:${agent.name}`;
                       const agentOpen = !collapsedAgents[agentKey];
@@ -2888,12 +2906,6 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
                         )}
                       </>
                     )}
-                    {saved.map(item => (
-                      <SavedChatRow key={item.id} id={domId("project-saved", project.id + item.id)}
-                        project={project.path} item={item} style={projectsRowStyle(depth + 1)}
-                        enabled={!absent && agentNames.includes(item.agent)}
-                        activate={() => openSavedProject(project.id)} onError={notice} />
-                    ))}
                   </div>
                 ) : null}
               </div>

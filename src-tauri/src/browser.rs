@@ -601,7 +601,7 @@ const INIT_SCRIPT: &str = r#"
             #[cfg(windows)]
             {
                 media::install(&webview);
-                install_quick_open(&webview);
+                install_workbench_shortcuts(&webview);
                 watch_in_document_navigation(&webview);
             }
             #[cfg(not(windows))]
@@ -626,9 +626,9 @@ fn emit_browser_location(app: &AppHandle, label: &str, url: &str) {
     }
 }
 
-// WebView2 handles print before the workbench can see the key, including in frames.
+// WebView2 handles these keys before the workbench can see them, including in frames.
 #[cfg(windows)]
-fn install_quick_open(webview: &tauri::Webview) {
+fn install_workbench_shortcuts(webview: &tauri::Webview) {
     use webview2_com::{
         AcceleratorKeyPressedEventHandler, Microsoft::Web::WebView2::Win32::COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
     };
@@ -645,7 +645,8 @@ fn install_quick_open(webview: &tauri::Webview) {
             let Some(args) = args else { return Ok(()) };
             let mut key = 0;
             args.VirtualKey(&mut key)?;
-            if key != u32::from(b'P') {
+            let new_tab = key == u32::from(b'N');
+            if !new_tab && key != u32::from(b'P') {
                 return Ok(());
             }
             let mut kind = Default::default();
@@ -655,7 +656,7 @@ fn install_quick_open(webview: &tauri::Webview) {
             const VK_MENU: i32 = 0x12;
             if kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
                 && GetKeyState(VK_CONTROL) < 0
-                && GetKeyState(VK_SHIFT) >= 0
+                && (GetKeyState(VK_SHIFT) < 0) == new_tab
                 && GetKeyState(VK_MENU) >= 0
             {
                 args.SetHandled(true)?;
@@ -668,7 +669,8 @@ fn install_quick_open(webview: &tauri::Webview) {
                     let _ = app.clone().run_on_main_thread(move || {
                         if let Some(main) = app.get_webview(&parent) {
                             let _ = main.set_focus();
-                            let _ = main.emit_to(parent, "browser-quick-open", ());
+                            let event = if new_tab { "browser-new-tab" } else { "browser-quick-open" };
+                            let _ = main.emit_to(parent, event, ());
                         }
                     });
                 }

@@ -345,6 +345,11 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
           { id: "agent-providers-custom", label: "Custom ACP Agents", keywords: "acp stdio argv command", revealedBy: "custom" },
         ],
       },
+      ...(typeof navigator !== "undefined" && navigator.userAgent.includes("Windows") ? [{
+        id: "freehand-settings",
+        label: "Microsoft FreeHand",
+        keywords: "wsl wsl2 distribution linux acpx executable provider model",
+      }] : []),
       {
         id: "agent-settings-security",
         label: "Security",

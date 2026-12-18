@@ -4,8 +4,6 @@ use std::hash::{Hash, Hasher};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-#[cfg(debug_assertions)]
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
@@ -15,7 +13,7 @@ use tauri_plugin_store::StoreExt;
 const POINTER_STORE: &str = "settings.json";
 const POINTER_KEY: &str = "settingsFolder";
 const SETTINGS_FILE_NAME: &str = "ce-ade.json";
-const DEFAULT_FOLDER_NAME: &str = ".ce-ade";
+pub(crate) const PROFILE: &str = if cfg!(debug_assertions) { "ce-ade-dev" } else { "ce-ade" };
 const STATE_FOLDER_NAME: &str = "state";
 const WORKSPACE_STATE_FILE: &str = "workspace-state.json";
 const MAX_WORKSPACE_STATE_BYTES: usize = 4 * 1024 * 1024;
@@ -1605,7 +1603,7 @@ pub(crate) fn legacy_folder() -> PathBuf {
         .or_else(|| std::env::var_os("HOME"))
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    home.join(DEFAULT_FOLDER_NAME)
+    home.join(format!(".{PROFILE}"))
 }
 
 pub fn default_settings_folder() -> PathBuf { app_data_root() }
@@ -1614,7 +1612,7 @@ pub(crate) fn app_data_root() -> PathBuf {
     #[cfg(windows)]
     {
         let base = if cfg!(test) { None } else { std::env::var_os("LOCALAPPDATA").map(PathBuf::from) };
-        base.unwrap_or_else(|| legacy_folder().parent().unwrap().join("AppData/Local")).join("ce-ade")
+        base.unwrap_or_else(|| legacy_folder().parent().unwrap().join("AppData/Local")).join(PROFILE)
     }
     #[cfg(not(windows))]
     legacy_folder()
@@ -1673,9 +1671,7 @@ pub(crate) fn settings_folder(app: &AppHandle) -> Result<String, String> {
 
 /// Open tabs, the tasks bridge, and the browser bridge.
 ///
-/// A debug build uses `state-dev` so `pnpm tauri dev` can run beside the
-/// installed app. Settings stay in the shared folder. The first debug launch
-/// copies `workspace-state.json` once, then the two windows save separately.
+/// Debug builds start with an independent profile, including the first launch.
 pub fn state_folder() -> PathBuf {
     default_settings_folder().join(state_folder_name())
 }
@@ -1689,47 +1685,7 @@ fn state_folder_name() -> &'static str {
 }
 
 fn workspace_state_path() -> PathBuf {
-    let folder = state_folder();
-    ensure_dev_workspace(&folder);
-    folder.join(WORKSPACE_STATE_FILE)
-}
-
-/// Copies the installed app's tabs into the debug state folder when that
-/// folder has none yet. Later saves stay on whichever window wrote them.
-fn ensure_dev_workspace(dev_state: &Path) {
-    #[cfg(debug_assertions)]
-    {
-        static STARTED: AtomicBool = AtomicBool::new(false);
-        if STARTED.swap(true, Ordering::Relaxed) {
-            return;
-        }
-        copy_workspace_if_missing(
-            dev_state,
-            &default_settings_folder().join(STATE_FOLDER_NAME),
-        );
-    }
-    #[cfg(not(debug_assertions))]
-    {
-        let _ = dev_state;
-    }
-}
-
-#[cfg(debug_assertions)]
-fn copy_workspace_if_missing(dev_state: &Path, release_state: &Path) {
-    let destination = dev_state.join(WORKSPACE_STATE_FILE);
-    if destination.exists() {
-        return;
-    }
-    let source = release_state.join(WORKSPACE_STATE_FILE);
-    if !source.is_file() {
-        return;
-    }
-    if let Some(parent) = destination.parent() {
-        if fs::create_dir_all(parent).is_err() {
-            return;
-        }
-    }
-    let _ = fs::copy(&source, &destination);
+    state_folder().join(WORKSPACE_STATE_FILE)
 }
 
 /// Open tabs, pane sizes, and the last project. It stays on this computer even when
@@ -4364,25 +4320,12 @@ mod tests {
 
     #[test]
     #[cfg(debug_assertions)]
-    fn a_debug_window_copies_tabs_once() {
-        let directory = temp_folder("state-split");
-        let release = directory.join("state");
-        let dev = directory.join("state-dev");
-        std::fs::create_dir_all(&release).unwrap();
-        let body = br#"{"activeProject":"ce-ade"}"#;
-        std::fs::write(release.join("workspace-state.json"), body).unwrap();
-        super::copy_workspace_if_missing(&dev, &release);
-        assert_eq!(
-            std::fs::read(dev.join("workspace-state.json")).unwrap(),
-            body
-        );
-        std::fs::write(dev.join("workspace-state.json"), b"{\"kept\":true}").unwrap();
-        super::copy_workspace_if_missing(&dev, &release);
-        assert_eq!(
-            std::fs::read(dev.join("workspace-state.json")).unwrap(),
-            b"{\"kept\":true}"
-        );
-        let _ = std::fs::remove_dir_all(&directory);
+    fn debug_storage_stays_in_the_dev_profile() {
+        assert!(super::legacy_folder().ends_with(".ce-ade-dev"));
+        let home = super::app_data_root();
+        assert!(home.ends_with(if cfg!(windows) { "ce-ade-dev" } else { ".ce-ade-dev" }));
+        assert!(super::config_default().starts_with(&home));
+        assert_eq!(super::workspace_state_path(), home.join("state-dev/workspace-state.json"));
     }
 
     #[test]

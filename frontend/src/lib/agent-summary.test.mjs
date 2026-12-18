@@ -22,6 +22,16 @@ test("temporary labels stay short and never show injected security guidance", ()
   assert.equal(chatLabel({ requestSummary: wrapped, name: "chat-2" }), "chat-2");
 });
 
+test("chatLabel hides UUID session names until a summary or title is available", () => {
+  const uuid = "4347e663-dcee-4343-9abd-1bdf250c108a";
+  const name = `chat-${uuid}`;
+  assert.equal(chatLabel({ name: uuid }), "New Chat");
+  assert.equal(chatLabel({ name }), "New Chat");
+  assert.equal(chatLabel({ name, requestSummary: "First prompt" }), "First prompt");
+  assert.equal(chatLabel({ name, title: "My chat" }), "My chat");
+  assert.equal(chatLabel({ name: `review-${uuid}` }), `review-${uuid}`);
+});
+
 test("chatLabel keeps the custom title when the latest request changes", () => {
   assert.equal(
     chatLabel({

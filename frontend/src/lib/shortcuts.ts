@@ -41,7 +41,8 @@ const MODIFIERS = new Set(["Mod", "Ctrl", "Alt", "Shift"]);
 /** Commands the Keyboard Shortcuts panel can show and change. */
 export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
   { id: "new-window", label: "New Window", group: "File", binding: "Mod+Alt+Shift+N" },
-  { id: "new-file", label: "New file", group: "File", binding: "Mod+Shift+N" },
+  { id: "new-tab", label: "New tab", group: "File", binding: "Mod+Shift+N" },
+  { id: "new-file", label: "New file", group: "File", binding: "" },
   { id: "new-folder", label: "New folder", group: "File", binding: "" },
   { id: "save", label: "Save", group: "File", binding: "Mod+S" },
   { id: "save-all", label: "Save all", group: "File", binding: "Mod+K S" },

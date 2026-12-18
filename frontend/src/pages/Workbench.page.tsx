@@ -24,9 +24,9 @@ import { BottomPanel } from "../components/BottomPanel/BottomPanel";
 import { SidePanel } from "../components/SidePanels/SidePanel";
 import { ProjectsFilesPanel, resolveProjectsExplorerTarget } from "../components/SidePanels/ProjectsPanel/ProjectsFilesPanel";
 import { Splitter } from "../components/Splitter";
-import { TopBar } from "../components/TopBar";
+import { TopBar, type WorkspaceMode } from "../components/TopBar";
 import { WelcomeView } from "../components/WelcomeView";
-import { WorkbenchStatusBar } from "../components/StatusBar/WorkbenchStatusBar";
+import { ComputerUseStatusBar, WorkbenchStatusBar } from "../components/StatusBar/WorkbenchStatusBar";
 import { AGENT_CONTEXT_EVENT, AGENT_FOCUS_EVENT, type AgentContextRequest } from "../lib/agent-context";
 import { openNewAgentChat } from "../lib/reuse-editor-tab";
 import { startBrowserAgent } from "../lib/browser-agent";
@@ -215,7 +215,8 @@ export function WorkbenchPage() {
   const runtimeReady = useAgents((state) => state.runtime?.ready ?? false);
   const online = useOnline();
   const terminalCount = useTerminals((state) => state.terminals.length);
-  const [mode, setMode] = useState<"agent" | "chat">(() => initialMode(getCurrentWindow().label));
+  const [mode, setMode] = useState<WorkspaceMode>(() => initialMode(getCurrentWindow().label));
+  const agentMode = mode === "agent";
   const chatMode = mode === "chat";
   const modeRef = useRef(mode);
   const [localRoot, setLocalRoot] = useState<string>();
@@ -365,7 +366,7 @@ export function WorkbenchPage() {
           const targets = (mode === "chat" ? folders : []).map(root => ({ folders: [root], files: [] as string[] }));
           if (files.length) targets.push({ folders: [], files });
           for (const [index, target] of targets.entries()) {
-            if (index > 0 || (forwarded && (modeRef.current === "agent" || localRootRef.current || localFileScopeRef.current))) {
+            if (index > 0 || (forwarded && (modeRef.current !== "chat" || localRootRef.current || localFileScopeRef.current))) {
               await newWindow("chat", { ...target, mode: "chat", errors: [], forwarded: false });
               continue;
             }
@@ -539,6 +540,11 @@ export function WorkbenchPage() {
     };
 
     const stops = [
+      listen("browser-new-tab", () => {
+        if (!active) return;
+        const command = commandsRef.current.find((item) => item.id === "new-tab");
+        if (command && !command.disabled && command.keybinding === "Mod+Shift+N") command.run();
+      }),
       listen("browser-quick-open", () => {
         if (!active) return;
         const command = commandsRef.current.find((item) => item.id === "quick-open");
@@ -765,7 +771,7 @@ export function WorkbenchPage() {
     }
   };
 
-  const openWindow = newWindowCommand(mode, message => workspace.reportError(message));
+  const openWindow = newWindowCommand(chatMode ? "chat" : "agent", message => workspace.reportError(message));
   const commands: Command[] = ([
     openWindow,
     ...foldCommands.map(({ id, label, group, level }) => ({
@@ -782,7 +788,11 @@ export function WorkbenchPage() {
     { id: "next-tab-page", label: "Next tab (page)", group: "Go", keybinding: "Mod+PageDown", global: true, run: () => cycleTab(1) },
     { id: "previous-tab-page", label: "Previous tab (page)", group: "Go", keybinding: "Mod+PageUp", global: true, run: () => cycleTab(-1) },
 
-    { id: "new-file", label: "New file", group: "File", keybinding: "Mod+Shift+N", global: true, disabled: !hasSingleProject, run: () => requestNewFile(false) },
+    { id: "new-tab", label: "New tab", group: "File", keybinding: "Mod+Shift+N", global: true, disabled: !hasProject, run: () => {
+      const trigger = document.getElementById(`editor-tab-new-${useEditor.getState().activeGroup}-chevron`);
+      if (trigger?.getAttribute("aria-expanded") === "false") trigger.click();
+    } },
+    { id: "new-file", label: "New file", group: "File", global: true, disabled: !hasSingleProject, run: () => requestNewFile(false) },
     { id: "new-folder", label: "New folder", group: "File", disabled: !hasSingleProject, run: () => requestNewFile(true) },
     { id: "delete-file", label: "Delete file", group: "File", keywords: "remove trash recycle bin", disabled: !deleteLocation || deletingFile, run: () => {
       if (!projectPath || !activeFileAbsolute || !deleteLocation || useEditor.getState().project !== projectPath) return;
@@ -935,8 +945,8 @@ export function WorkbenchPage() {
     keybinding: applyShortcut(command.id, command.keybinding, keybindings),
   }));
 
-  commandsRef.current = chatMode ? [] : commands;
-  useKeybindings(chatMode ? commands.filter(c => c.id === "new-window") : commands, boot.ready);
+  commandsRef.current = agentMode ? commands : [];
+  useKeybindings(agentMode ? commands : commands.filter(c => c.id === "new-window"), boot.ready);
 
   const reportErrorRef = useRef(workspace.reportError);
   reportErrorRef.current = workspace.reportError;
@@ -1046,14 +1056,13 @@ export function WorkbenchPage() {
 
   return (
     <div id="app-shell" className="flex h-full flex-col bg-zinc-950 text-zinc-100">
-      {!chatMode && <TextFind />}
+      {agentMode && <TextFind />}
       <CheckoutConflict />
       <TopBar
         onNewWindow={openWindow.run}
-        chatMode={chatMode}
-        onToggleMode={() => {
-          setChatStarted(true);
-          const next = chatMode ? "agent" : "chat";
+        mode={mode}
+        onModeChange={(next) => {
+          if (next === "chat") setChatStarted(true);
           modeRef.current = next;
           setMode(next);
         }}
@@ -1071,7 +1080,11 @@ export function WorkbenchPage() {
           setMode("agent");
           ui.openSettings("editor");
         }} />}
-      <div id="agent-workspace" inert={chatMode} className={chatMode ? "hidden" : "contents"}>
+      {mode === "computer-use" && <>
+        <main id="computer-use-workspace" aria-label="Computer Use" className="min-h-0 flex-1" />
+        {!zen && <ComputerUseStatusBar />}
+      </>}
+      <div id="agent-workspace" inert={!agentMode} className={agentMode ? "contents" : "hidden"}>
       {!workspace.gitReady ? (
         <p id="git-missing" className="border-b border-amber-900 bg-amber-950/50 px-3 py-1.5 text-xs text-amber-200">
           Install Git and make sure `git` is on your PATH, then restart ce-ade. Editing and agents still work.
@@ -1309,7 +1322,7 @@ export function WorkbenchPage() {
         ) : null}
       </div>
 
-      {!zen && !chatMode ? <WorkbenchStatusBar workspace={workspace} ui={ui} updates={updates} hasProject={hasProject} allProjects={multiProject} onFocusAgent={focusAgent} /> : null}
+      {!zen && agentMode ? <WorkbenchStatusBar workspace={workspace} ui={ui} updates={updates} hasProject={hasProject} allProjects={multiProject} onFocusAgent={focusAgent} /> : null}
 
       <EditorPrompts />
       <ActionConfirmDialog
@@ -1327,7 +1340,7 @@ export function WorkbenchPage() {
       <CommandViewer />
       <GitDialogs workspace={workspace} ui={ui} updates={updates} defaultParent={projectPath ?? ""} />
       <QuickOpen
-        open={!chatMode && quick.open}
+        open={agentMode && quick.open}
         initial={quick.initial}
         nonce={quick.nonce}
         picker={quick.picker}
