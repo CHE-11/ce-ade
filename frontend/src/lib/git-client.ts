@@ -215,6 +215,7 @@ export function saveAppSettings(settings: {
   folderIndicator: boolean;
   projectsRowHeight: number;
   projectsPadding: number;
+  projectsBottomPadding: number;
   projectsTextSize: number;
   explorerRowHeight: number;
   explorerPadding: number;
@@ -670,6 +671,10 @@ export function freeHandSetup(target: FreeHandTarget | null = null, disconnect: 
   return invoke<FreeHandSetup>("freehand_setup", { target, disconnect, inspect });
 }
 
+
+export function deleteAgentSession(target: import("../../../types/git").DeleteAgentSession) {
+  return invoke<void>("agent_session_delete", { ...target });
+}
 
 export function agentTranscripts(project: string, exportAgents: string[] = [], record?: string, model?: string, destination?: string, remove?: string, running?: boolean, parentId?: string) {
   return invoke<import("../../../types/git").PortableTranscript[]>("agent_transcripts", { project, exportAgents, record, model, destination, remove, running, parentId });

@@ -50,7 +50,10 @@ import { cn } from "@/lib/cn";
 import { defaultCodeRunner, normalizeCodeRunner } from "@/lib/code-runner";
 import { withDefaultPrompts } from "@/lib/commit-prompts";
 import {
+  DEFAULT_EXPLORER_METRICS,
   ExplorerMetrics,
+  explorerMetricsFrom,
+  explorerMetricsFromSettings,
   applyExplorerMetrics,
   readExplorerMetrics,
   sameExplorerMetrics,
@@ -75,6 +78,8 @@ import { normalizeLinkTarget } from "@/lib/link-target";
 import { openAppLink } from "@/lib/open-link";
 import {
   ProjectsMetrics,
+  projectsMetricsFrom,
+  projectsMetricsFromSettings,
   applyProjectsMetrics,
   readProjectsMetrics,
   sameProjectsMetrics,
@@ -122,15 +127,6 @@ import {
   terminalMetricsFromSettings,
 } from "@/lib/terminal-metrics";
 import { messageOf, pickedFolderPath } from "@/lib/tree";
-import {
-  DEFAULT_TREE_METRICS,
-  asExplorerMetrics,
-  asProjectsMetrics,
-  sharedTreeMetrics,
-  sharedTreeMetricsFromSettings,
-  unifyTreeMetrics,
-  type TreeMetrics,
-} from "@/lib/tree-metrics";
 import { TreeStyle, publishTreeStyle, readTreeStyle, treeStyleFrom } from "@/lib/tree-style";
 import {
   DEFAULT_BASE_FONT,
@@ -257,9 +253,9 @@ export function SettingsPanel({
   const [theme, setTheme] = useState<ThemeId>(openedAppearance.current.theme);
   const [colorMode, setColorMode] = useState<ColorMode>(openedAppearance.current.colorMode);
   const [toolbarLabels, setToolbarLabels] = useState(readToolbarLabels);
-  const openedProjects = useRef(asProjectsMetrics(unifyTreeMetrics(readProjectsMetrics(), readExplorerMetrics())));
+  const openedProjects = useRef(readProjectsMetrics());
   const [projects, setProjects] = useState<ProjectsMetrics>(openedProjects.current);
-  const openedExplorer = useRef(asExplorerMetrics(openedProjects.current));
+  const openedExplorer = useRef(readExplorerMetrics());
   const [explorer, setExplorer] = useState<ExplorerMetrics>(openedExplorer.current);
   const openedSearch = useRef(readSearchMetrics());
   const [search, setSearch] = useState<SearchMetrics>(openedSearch.current);
@@ -610,9 +606,8 @@ export function SettingsPanel({
           publishBaseFont(nextBase);
           setToolbarLabels(settings.toolbarLabels);
           setTreeStyle(nextTree);
-          const nextSharedTree = sharedTreeMetricsFromSettings(settings);
-          const nextProjects = asProjectsMetrics(nextSharedTree);
-          const nextExplorer = asExplorerMetrics(nextSharedTree);
+          const nextProjects = projectsMetricsFromSettings(settings);
+          const nextExplorer = explorerMetricsFromSettings(settings);
           const nextSearch = searchMetricsFromSettings(settings);
           const nextSkills = skillsMetricsFromSettings(settings);
           snapshot.zoom = nextZoom;
@@ -843,15 +838,17 @@ export function SettingsPanel({
     [scheduleAutosave],
   );
 
-  const chooseTree = useCallback(
-    (patch: Partial<TreeMetrics>) => {
-      const next = sharedTreeMetrics({ ...liveRef.current.projects, ...patch });
-      const nextProjects = asProjectsMetrics(next);
-      const nextExplorer = asExplorerMetrics(next);
-      setProjects(nextProjects);
-      setExplorer(nextExplorer);
-      applyProjectsMetrics(nextProjects);
-      applyExplorerMetrics(nextExplorer);
+  const chooseProjects = useCallback(
+    (patch: Partial<ProjectsMetrics>) => {
+      setProjects(applyProjectsMetrics({ ...liveRef.current.projects, ...patch }));
+      scheduleAutosave();
+    },
+    [scheduleAutosave],
+  );
+
+  const chooseExplorer = useCallback(
+    (patch: Partial<ExplorerMetrics>) => {
+      setExplorer(applyExplorerMetrics({ ...liveRef.current.explorer, ...patch }));
       scheduleAutosave();
     },
     [scheduleAutosave],
@@ -934,7 +931,7 @@ export function SettingsPanel({
             : {
                 baseFont: DEFAULT_BASE_FONT,
                 zoom: DEFAULT_ZOOM,
-                tree: DEFAULT_TREE_METRICS,
+                tree: DEFAULT_EXPLORER_METRICS,
                 search: DEFAULT_SEARCH_METRICS,
                 skills: DEFAULT_SKILLS_METRICS,
                 terminal: DEFAULT_TERMINAL_METRICS,
@@ -944,9 +941,8 @@ export function SettingsPanel({
 
       const nextBase = clampBaseFont(config.baseFont);
       const nextZoom = clampDialogZoom(config.zoom);
-      const nextTree = sharedTreeMetrics(config.tree);
-      const nextProjects = asProjectsMetrics(nextTree);
-      const nextExplorer = asExplorerMetrics(nextTree);
+      const nextProjects = projectsMetricsFrom(config.tree);
+      const nextExplorer = explorerMetricsFrom(config.tree);
       const nextSearch = searchMetricsFrom(config.search);
       const nextSkills = skillsMetricsFrom(config.skills);
       const nextTerminal = terminalMetricsFrom(config.terminal);
@@ -1082,11 +1078,10 @@ export function SettingsPanel({
     const nextTreeStyle = treeStyleFrom(preview);
     setTreeStyle(nextTreeStyle);
     publishTreeStyle(nextTreeStyle);
-    const nextSharedTree = sharedTreeMetricsFromSettings(preview);
-    const nextProjects = asProjectsMetrics(nextSharedTree);
+    const nextProjects = projectsMetricsFromSettings(preview);
     setProjects(nextProjects);
     applyProjectsMetrics(nextProjects);
-    const nextExplorer = asExplorerMetrics(nextSharedTree);
+    const nextExplorer = explorerMetricsFromSettings(preview);
     setExplorer(nextExplorer);
     applyExplorerMetrics(nextExplorer);
     const nextSearch = searchMetricsFromSettings(preview);
@@ -1181,11 +1176,12 @@ export function SettingsPanel({
         toolbarLabels: live.toolbarLabels,
         ...live.treeStyle,
         projectsRowHeight: live.projects.rowHeight,
+        projectsBottomPadding: live.projects.bottomPadding,
         projectsPadding: live.projects.padding,
         projectsTextSize: live.projects.textSize,
-        explorerRowHeight: live.projects.rowHeight,
-        explorerPadding: live.projects.padding,
-        explorerTextSize: live.projects.textSize,
+        explorerRowHeight: live.explorer.rowHeight,
+        explorerPadding: live.explorer.padding,
+        explorerTextSize: live.explorer.textSize,
         searchRowHeight: live.search.rowHeight,
         searchSpacing: live.search.spacing,
         searchTextSize: live.search.textSize,
@@ -1209,9 +1205,8 @@ export function SettingsPanel({
         void usePlugins.getState().run("Refreshing plugins");
       }
       ifMounted(() => setActiveSettingsFolder(saved.settingsFolder));
-      const nextSharedTree = sharedTreeMetricsFromSettings(saved);
-      const nextProjects = asProjectsMetrics(nextSharedTree);
-      const nextExplorer = asExplorerMetrics(nextSharedTree);
+      const nextProjects = projectsMetricsFromSettings(saved);
+      const nextExplorer = explorerMetricsFromSettings(saved);
       const nextSearch = searchMetricsFromSettings(saved);
       const nextSkills = skillsMetricsFromSettings(saved);
       const nextTerminal = terminalMetricsFromSettings(saved);
@@ -1718,7 +1713,8 @@ export function SettingsPanel({
         zoom,
         theme,
         colorMode,
-        tree: projects,
+        projects,
+        explorer,
         search,
         skills,
         terminal,
@@ -1742,6 +1738,7 @@ export function SettingsPanel({
       theme,
       colorMode,
       projects,
+      explorer,
       search,
       skills,
       terminal,
@@ -2242,7 +2239,8 @@ export function SettingsPanel({
                       iconOnlyTabs={iconOnlyTabs}
                       onIconOnlyTabsChange={chooseIconOnlyTabs}
                       treeStyle={treeStyle}
-                      tree={projects}
+                      projects={projects}
+                      explorer={explorer}
                       search={search}
                       skills={skills}
                       terminal={terminal}
@@ -2263,7 +2261,8 @@ export function SettingsPanel({
                       onColorModeChange={chooseColorMode}
                       onToolbarLabelsChange={chooseToolbarLabels}
                       onTreeStyleChange={chooseTreeStyle}
-                      onTreeChange={chooseTree}
+                      onProjectsChange={chooseProjects}
+                      onExplorerChange={chooseExplorer}
                       onSearchChange={chooseSearch}
                       onSkillsChange={chooseSkills}
                       onTerminalChange={chooseTerminal}
@@ -2381,8 +2380,8 @@ function openedSnapshot(theme: ThemeId, colorMode: ColorMode): SettingsSnapshot 
     theme,
     colorMode,
     toolbarLabels: readToolbarLabels(),
-    projects: asProjectsMetrics(unifyTreeMetrics(readProjectsMetrics(), readExplorerMetrics())),
-    explorer: asExplorerMetrics(unifyTreeMetrics(readProjectsMetrics(), readExplorerMetrics())),
+    projects: readProjectsMetrics(),
+    explorer: readExplorerMetrics(),
     search: readSearchMetrics(),
     skills: readSkillsMetrics(),
     terminal: readTerminalMetrics(),

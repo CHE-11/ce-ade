@@ -503,11 +503,11 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
           spellCheck={chatSettings.spellCheck}
           placeholder={
             disabled ? "Set up acpx to talk to an agent"
-              : running ? "Queue a follow-upâ€¦"
-              : workMode === "cheap" ? "Describe the task. Cheap mode will route routine work to lower-cost modelsâ€¦"
-              : workMode === "swarm" ? "Describe the goal. Swarm will coordinate research, changes and verificationâ€¦"
-              : workMode === "plan" ? (session?.plan ? "Ask for changes to the planâ€¦" : "What should we plan?")
-              : `Ask ${agent}â€¦ (@ for mentions, Ctrl/âŒ˜+Shift+V to paste as code, /plan)`
+              : running ? "Queue a follow-up¦"
+              : workMode === "cheap" ? "Describe the task. Cheap mode will route routine work to lower-cost models¦"
+              : workMode === "swarm" ? "Describe the goal. Swarm will coordinate research, changes and verification¦"
+              : workMode === "plan" ? (session?.plan ? "Ask for changes to the plan¦" : "What should we plan?")
+              : `Ask ${agent}¦ (@ for mentions, Ctrl/âŒ˜+Shift+V to paste as code, /plan)`
           }
           onValue={(value, caret, type) => {
             inputType.current = type;

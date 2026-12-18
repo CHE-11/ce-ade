@@ -1,3 +1,5 @@
+import { confirm } from "@tauri-apps/plugin-dialog";
+import { agentTranscripts, transcriptSettings } from "../../lib/git-client";
 import { useSavedChats, withSavedChats, type ChatListItem } from "./SavedTranscripts";
 import { SavedChatRow, useSyncedChat } from "./SavedChatRow";
 import { sessionSummary } from "../../lib/agent/session-summary";
@@ -246,7 +248,7 @@ function ChatRow({
         if (!session.closed || session.recordId) onMenu(event.clientX, event.clientY);
       }}
       className={cn(
-        "group flex h-[22px] w-full cursor-pointer items-center gap-1.5 pr-3 text-left text-xs select-none",
+        "group flex h-[22px] w-full cursor-pointer items-center gap-1.5 pr-3 text-left select-none",
         grouped ? "pl-7" : "pl-2",
         selected ? "row-selected text-zinc-100" : session.closed ? "text-zinc-500 hover:bg-zinc-800/60 hover:text-zinc-200" : "text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-200",
       )}
@@ -329,9 +331,9 @@ function ChatRow({
               <Pencil id={`${chatId}-rename-icon`} size={12} />
             </button>
           ) : null}
-          {session.closed ? <span id={`${chatId}-closed`} className="shrink-0 text-[10px] text-zinc-600">Closed</span> : null}
+          {session.closed ? <span id={`${chatId}-closed`} className="shrink-0 text-zinc-600">Closed</span> : null}
           {when ? (
-            <span id={`${chatId}-time`} className="shrink-0 text-[10px] text-zinc-600">
+            <span id={`${chatId}-time`} className="shrink-0 text-zinc-600">
               {when}
             </span>
           ) : null}
@@ -366,7 +368,7 @@ export function AgentHistoryPanel({ project, active }: Props) {
   const [collapsedTimes, setCollapsedTimes] = useState<Partial<Record<TimeGroup, boolean>>>({});
   const [grouped, setGrouped] = useState(readGroupedByProvider);
   const [query, setQuery] = useState("");
-  const [menu, setMenu] = useState<{ agent: string; session: AgentSession; x: number; y: number } | null>(null);
+  const [menu, setMenu] = useState<{ agent: string; session: ChatListItem; x: number; y: number } | null>(null);
   const [renaming, setRenaming] = useState<{ key: string; value: string } | null>(null);
   const renamingRef = useRef<{ key: string; value: string } | null>(null);
   const renameArmed = useRef(false);
@@ -536,6 +538,39 @@ export function AgentHistoryPanel({ project, active }: Props) {
     useEditor.getState().openAgent(agent, name);
   };
 
+  const deleteConversation = async (agent: string, session: ChatListItem) => {
+    setMenu(null);
+    if (!project) return;
+    const { transcript, name, recordId } = session;
+    const scope = transcript ? "the shared copy on all computers" : "the local session and any shared copy on all computers";
+    try {
+      if (!await confirm(`Permanently delete “${chatLabel(session)}”?\n\nThis removes ${scope}. This cannot be undone.`,
+        { title: "Delete conversation", kind: "warning", okLabel: "Delete", cancelLabel: "Cancel" })) return;
+      if (seenProject.current !== project) return;
+      if (transcript) {
+        const { path } = await transcriptSettings();
+        await agentTranscripts(project, [], undefined, undefined, path, transcript.id);
+      } else {
+        await useAgents.getState().deleteSession({ project, agent, name, recordId });
+        if (seenProject.current !== project || useAgents.getState().project !== project) return;
+        closeChatTabs(agent, name);
+      }
+      if (seenProject.current !== project) return;
+      setNotice(null);
+      saved.refresh();
+      load();
+    } catch (caught) {
+      if (seenProject.current === project) setNotice(messageOf(caught));
+    }
+  };
+
+  const closeChatTabs = (agent: string, name: string) => {
+    const ids = Object.values(useEditor.getState().tabs)
+      .filter((tab) => tab.kind === "agent" && tab.agent === agent && tab.session === name)
+      .map((tab) => tab.id);
+    if (ids.length > 0) useEditor.getState().closeTabs(ids);
+  };
+
   const closeChat = (agent: string, name: string) => {
     const key = sessionKey(agent, name);
     void useAgents.getState().closeSession(agent, name).then(() => {
@@ -545,10 +580,7 @@ export function AgentHistoryPanel({ project, active }: Props) {
         return;
       }
       setNotice(null);
-      const ids = Object.values(useEditor.getState().tabs)
-        .filter((tab) => tab.kind === "agent" && tab.agent === agent && tab.session === name)
-        .map((tab) => tab.id);
-      if (ids.length > 0) useEditor.getState().closeTabs(ids);
+      closeChatTabs(agent, name);
       load();
     });
   };
@@ -603,7 +635,8 @@ export function AgentHistoryPanel({ project, active }: Props) {
     const chatKey = `${agentName}:${session.name}`;
     const item = session.transcript;
     if (item) return project && <SavedChatRow key={chatKey} id={domId("agent-history-chat", chatKey)}
-      item={item} grouped={groupedRow} onOpen={details => conversation.open({ details,
+      item={item} grouped={groupedRow} onMenu={(x, y) => setMenu({ agent: agentName, session, x, y })}
+      onOpen={details => conversation.open({ details,
         project, item, enabled: agentNames.includes(agentName), onDelete: saved.refresh,
       })} />;
     const editing = renaming?.key === chatKey;
@@ -744,7 +777,7 @@ export function AgentHistoryPanel({ project, active }: Props) {
         </p>
       ) : null}
 
-      <div id="agent-history-list" ref={scrollRef} data-panel-scroll="" className="min-h-0 flex-1 overflow-y-auto pb-2">
+      <div id="agent-history-list" ref={scrollRef} data-panel-scroll="" className="min-h-0 flex-1 overflow-y-auto pb-2 text-base">
         {conversation.dialog}
         {saved.error && <p id="saved-transcript-error" role="alert" className="px-3 text-xs text-red-300">{saved.error}</p>}
         {grouped
@@ -837,6 +870,14 @@ export function AgentHistoryPanel({ project, active }: Props) {
 
       {menu ? (
         <ContextMenu id="agent-history-menu" label={chatLabel(menu.session)} x={menu.x} y={menu.y} onClose={() => setMenu(null)}>
+          {menu.session.transcript ? (
+            <ContextMenuItem id="agent-history-menu-details" icon={<MessageSquare />} label="Sharing details"
+              onClick={() => {
+                setMenu(null);
+                if (project && menu.session.transcript) void conversation.open({ details: true, project,
+                  item: menu.session.transcript, enabled: agentNames.includes(menu.agent), onDelete: saved.refresh });
+              }} />
+          ) : (
           <ContextMenuItem
             id="agent-history-menu-rename"
             icon={<Pencil />}
@@ -849,7 +890,8 @@ export function AgentHistoryPanel({ project, active }: Props) {
               startRename(`${target.agent}:${target.session.name}`, target.session);
             }}
           />
-          {!menu.session.closed ? (
+          )}
+          {!menu.session.transcript && !menu.session.closed ? (
             <ContextMenuItem
               id="agent-history-menu-close"
               icon={<Trash2 />}
@@ -863,6 +905,16 @@ export function AgentHistoryPanel({ project, active }: Props) {
               }}
             />
           ) : null}
+          <ContextMenuItem
+            id="agent-history-menu-delete"
+            icon={<Trash2 />}
+            label="Delete conversation"
+            danger
+            disabled={menu.session.transcript
+              ? Boolean(menu.session.transcript.runningOn?.length || menu.session.transcript.title.endsWith(" (conflict)"))
+              : !menu.session.recordId || Boolean(current.states[sessionKey(menu.agent, menu.session.name)]?.running)}
+            onClick={() => void deleteConversation(menu.agent, menu.session)}
+          />
         </ContextMenu>
       ) : null}
     </div>

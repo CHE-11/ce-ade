@@ -153,10 +153,16 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
       },
       { id: "appearance-settings-editor", label: "Editor", keywords: "font minimap word wrap" },
       {
-        id: "appearance-settings-projects-explorer",
-        label: "Projects & File Explorer",
-        keywords: "projects tree list sidebar files explorer context menu",
-        controls: [metric("tree-row-height", "Row height"), metric("tree-padding", "Padding"), metric("tree-text-size", "Text size", "font")],
+        id: "appearance-settings-projects",
+        label: "Project Tree",
+        keywords: "projects tree list sidebar spacing",
+        controls: [metric("projects-row-height", "Row height"), metric("projects-padding", "Padding"), metric("projects-text-size", "Text size", "font"), metric("projects-bottom-padding", "Project Bottom Padding", "spacing gap")],
+      },
+      {
+        id: "appearance-settings-explorer",
+        label: "Explorer Tree",
+        keywords: "explorer tree list sidebar files context menu",
+        controls: [metric("explorer-row-height", "Row height"), metric("explorer-padding", "Padding"), metric("explorer-text-size", "Text size", "font")],
       },
       {
         id: "appearance-settings-search",

@@ -133,6 +133,7 @@ async fn save_app_settings(
     folder_indicator: bool,
     projects_row_height: u32,
     projects_padding: u32,
+    projects_bottom_padding: u32,
     projects_text_size: u32,
     explorer_row_height: u32,
     explorer_padding: u32,
@@ -171,6 +172,7 @@ async fn save_app_settings(
         folder_indicator,
         projects_row_height,
         projects_padding,
+        projects_bottom_padding,
         projects_text_size,
         explorer_row_height,
         explorer_padding,
@@ -1877,6 +1879,12 @@ async fn agent_session_close(window: tauri::Webview, project: String, agent: Str
 }
 
 #[tauri::command]
+async fn agent_session_delete(app: tauri::AppHandle, window: tauri::Webview, project: String, agent: String, name: String, record_id: String) -> Result<(), String> {
+    let _write = windows::agent(&window, &project, &agent, &name)?;
+    blocking(move || agents::delete_session(&app, &project, &agent, &name, &record_id)).await
+}
+
+#[tauri::command]
 async fn agent_session_discard_empty(window: tauri::Webview, project: String, agent: String, name: String) -> Result<bool, String> {
     let _write = windows::agent(&window, &project, &agent, &name)?;
     blocking(move || agents::discard_empty_session(&project, &agent, &name)).await
@@ -2640,6 +2648,7 @@ pub fn run() {
             agent_session_reopen,
             agent_session_new,
             agent_session_close,
+            agent_session_delete,
             agent_session_discard_empty,
             agent_session_rename,
             agent_session_summary,

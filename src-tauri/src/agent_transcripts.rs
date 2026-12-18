@@ -148,11 +148,7 @@ pub async fn agent_transcripts(
             if destination.is_none() || key.len() != 64 || !key.bytes().all(|c| c.is_ascii_hexdigit()) {
                 return Err("Invalid shared chat".into());
             }
-            let path = dir.join(format!("{key}.json"));
-            let marker = dir.join(format!("{key}.deleted"));
-            if !path.is_file() || path.is_symlink() || marker.is_symlink() { return Err("Invalid transcript path".into()); }
-            crate::fs_edit::atomic_write(&marker, b"deleted")?;
-            fs::remove_file(path).map_err(|e| e.to_string())?;
+            remove_shared(&dir, &key)?;
         }
         let store = app.store("settings.json").map_err(|e| e.to_string())?;
         let auto_save = || store.get("autoTranscripts") == Some(serde_json::json!(true));
@@ -313,6 +309,30 @@ fn only_visible_text_is_portable() {
     assert!(!serde_json::to_string(&items).unwrap().contains("private"));
 }
 
+fn remove_shared(dir: &std::path::Path, key: &str) -> Result<(), String> {
+    let path = dir.join(format!("{key}.json"));
+    let marker = dir.join(format!("{key}.deleted"));
+    if !path.is_file() || path.is_symlink() || marker.is_symlink() { return Err("Invalid transcript path".into()); }
+    crate::fs_edit::atomic_write(&marker, b"deleted")?;
+    fs::remove_file(path).map_err(|e| e.to_string())
+}
+
+// Called under storage_lock so a concurrent export cannot restore the deleted chat.
+pub(crate) fn remove_session_copy(app: &AppHandle, project: &str, agent: &str, record: &str) -> Result<(), String> {
+    let Some(id) = project_identity::registered_id(project) else { return Ok(()) };
+    uuid::Uuid::parse_str(&id).map_err(|e| e.to_string())?;
+    let root = app_storage::config(app)?;
+    let dir = root.join("ai/agents").join(&id);
+    if !root.is_dir() || root.join("ai").is_symlink() || root.join("ai/agents").is_symlink() || dir.is_symlink() {
+        return Err("Conversation folder unavailable or linked".into());
+    }
+    let key = transcript_key(&id, agent, record);
+    if dir.join(format!("{key}.json")).try_exists().map_err(|e| e.to_string())? {
+        remove_shared(&dir, &key)?;
+    }
+    Ok(())
+}
+
 fn transcript_key(project: &str, agent: &str, record: &str) -> String {
     format!("{:x}", Sha256::digest(format!("{project}\0{agent}\0{record}")))
 }
@@ -404,6 +424,23 @@ fn summary_samples_long_history_without_changing_messages() {
     assert!(sample.starts_with("User: goal") && sample.contains("middle") && sample.ends_with("end\n\n"));
     assert_eq!(sample.replace("\n[… omitted …]\n", "").chars().count(), 64);
     assert_eq!(summary_source(&messages, MAX_SOURCE), full);
+}
+
+#[test]
+fn conversation_deletion_marks_shared_copy_and_rejects_missing_record() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join(uuid::Uuid::new_v4().to_string());
+    fs::create_dir_all(&dir).unwrap();
+    let key = transcript_key("project", "agent", "record");
+    let path = dir.join(format!("{key}.json"));
+    assert!(remove_shared(&dir, &key).is_err());
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    fs::write(&path, b"test").unwrap();
+    remove_shared(&dir, &key).unwrap();
+    assert!(!path.exists());
+    let marker = path.with_extension("deleted");
+    assert_eq!(fs::read(&marker).unwrap(), b"deleted");
+    fs::remove_file(marker).unwrap();
+    fs::remove_dir(dir).unwrap();
 }
 
 #[test]

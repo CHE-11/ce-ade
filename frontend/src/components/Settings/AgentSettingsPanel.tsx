@@ -826,7 +826,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
 
           {!online ? (
             <p className="rounded-md border border-amber-900/80 bg-amber-950/50 px-3 py-2 text-xs text-amber-200" role="status">
-              Offline mode â€” installed CLIs are shown locally. Online model catalog pricing and remote version checks require internet access.
+              Offline mode installed CLIs are shown locally. Online model catalog pricing and remote version checks require internet access.
             </p>
           ) : null}
 

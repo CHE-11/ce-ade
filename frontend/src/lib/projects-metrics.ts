@@ -9,6 +9,7 @@ export const MAX_PROJECTS_ROW_HEIGHT = 40;
 export const DEFAULT_PROJECTS_PADDING = 8;
 export const MIN_PROJECTS_PADDING = 0;
 export const MAX_PROJECTS_PADDING = 24;
+export const MAX_PROJECT_BOTTOM_PADDING = 20;
 
 /** Matches the file explorer so both trees share one default. */
 export const DEFAULT_PROJECTS_TEXT_SIZE = 13;
@@ -18,12 +19,14 @@ export const MAX_PROJECTS_TEXT_SIZE = 18;
 export type ProjectsMetrics = {
   rowHeight: number;
   padding: number;
+  bottomPadding: number;
   textSize: number;
 };
 
 export const DEFAULT_PROJECTS_METRICS: ProjectsMetrics = {
   rowHeight: DEFAULT_PROJECTS_ROW_HEIGHT,
   padding: DEFAULT_PROJECTS_PADDING,
+  bottomPadding: 0,
   textSize: DEFAULT_PROJECTS_TEXT_SIZE,
 };
 
@@ -37,6 +40,7 @@ let applied: ProjectsMetrics = { ...DEFAULT_PROJECTS_METRICS };
 function paintProjectsMetrics(metrics: ProjectsMetrics, zoom?: number) {
   const root = document.documentElement;
   root.style.setProperty("--projects-row-height", scaledPx(metrics.rowHeight, zoom));
+  root.style.setProperty("--projects-bottom-padding", scaledPx(metrics.bottomPadding, zoom));
   root.style.setProperty("--projects-padding", scaledPx(metrics.padding, zoom));
   root.style.setProperty("--projects-text-size", scaledPx(metrics.textSize, zoom));
   root.style.setProperty("--projects-indent", scaledPx(PROJECTS_INDENT, zoom));
@@ -54,6 +58,7 @@ function clampMetric(value: unknown, min: number, max: number, fallback: number)
 export function projectsMetricsFrom(input: Partial<ProjectsMetrics> | null | undefined): ProjectsMetrics {
   return {
     rowHeight: clampMetric(input?.rowHeight, MIN_PROJECTS_ROW_HEIGHT, MAX_PROJECTS_ROW_HEIGHT, DEFAULT_PROJECTS_ROW_HEIGHT),
+    bottomPadding: clampMetric(input?.bottomPadding, 0, MAX_PROJECT_BOTTOM_PADDING, 0),
     padding: clampMetric(input?.padding, MIN_PROJECTS_PADDING, MAX_PROJECTS_PADDING, DEFAULT_PROJECTS_PADDING),
     textSize: clampMetric(input?.textSize, MIN_PROJECTS_TEXT_SIZE, MAX_PROJECTS_TEXT_SIZE, DEFAULT_PROJECTS_TEXT_SIZE),
   };
@@ -95,15 +100,17 @@ export function publishProjectsMetrics(metrics: Partial<ProjectsMetrics> | null 
 export function projectsMetricsFromSettings(settings: {
   projectsRowHeight?: number;
   projectsPadding?: number;
+  projectsBottomPadding?: number;
   projectsTextSize?: number;
 } | null | undefined): ProjectsMetrics {
   return projectsMetricsFrom({
     rowHeight: settings?.projectsRowHeight,
     padding: settings?.projectsPadding,
+    bottomPadding: settings?.projectsBottomPadding,
     textSize: settings?.projectsTextSize,
   });
 }
 
 export function sameProjectsMetrics(left: ProjectsMetrics, right: ProjectsMetrics) {
-  return left.rowHeight === right.rowHeight && left.padding === right.padding && left.textSize === right.textSize;
+  return left.rowHeight === right.rowHeight && left.padding === right.padding && left.bottomPadding === right.bottomPadding && left.textSize === right.textSize;
 }

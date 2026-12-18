@@ -4,7 +4,8 @@ import { DEFAULT_COLOR_MODE, DEFAULT_THEME, type ColorMode, type ThemeId } from 
 import { DEFAULT_CHAT_METRICS, type ChatMetrics } from "../../lib/chat-metrics";
 import { DEFAULT_AGENT_ALERTS, normalizeAgentAlerts } from "../../lib/agent-alerts";
 import { DEFAULT_AI_CHAT_SETTINGS, DEFAULT_CHAT_SETTINGS, DEFAULT_EDITOR_SETTINGS } from "../../lib/stores/settings";
-import { DEFAULT_TREE_METRICS, type TreeMetrics } from "../../lib/tree-metrics";
+import { DEFAULT_PROJECTS_METRICS, type ProjectsMetrics } from "../../lib/projects-metrics";
+import { DEFAULT_EXPLORER_METRICS, type ExplorerMetrics } from "../../lib/explorer-metrics";
 import { DEFAULT_SEARCH_METRICS, type SearchMetrics } from "../../lib/search-metrics";
 import { DEFAULT_SKILLS_METRICS, type SkillsMetrics } from "../../lib/skills-metrics";
 import { DEFAULT_STATUS_BAR_METRICS, type StatusBarMetrics } from "../../lib/status-bar-metrics";
@@ -40,7 +41,8 @@ type ChangedInput = {
   zoom: number;
   theme: ThemeId;
   colorMode: ColorMode;
-  tree: TreeMetrics;
+  projects: ProjectsMetrics;
+  explorer: ExplorerMetrics;
   search: SearchMetrics;
   skills: SkillsMetrics;
   terminal: TerminalMetrics;
@@ -79,10 +81,15 @@ export function changedSettingIds(input: ChangedInput) {
   if (input.theme !== DEFAULT_THEME) ids.add("appearance-settings-theme");
   section("appearance-settings-theme", "app-settings-mode-block");
 
-  mark("tree-row-height-block", input.tree.rowHeight !== DEFAULT_TREE_METRICS.rowHeight);
-  mark("tree-padding-block", input.tree.padding !== DEFAULT_TREE_METRICS.padding);
-  mark("tree-text-size-block", input.tree.textSize !== DEFAULT_TREE_METRICS.textSize);
-  section("appearance-settings-projects-explorer", "tree-row-height-block", "tree-padding-block", "tree-text-size-block");
+  mark("projects-row-height-block", input.projects.rowHeight !== DEFAULT_PROJECTS_METRICS.rowHeight);
+  mark("projects-padding-block", input.projects.padding !== DEFAULT_PROJECTS_METRICS.padding);
+  mark("projects-text-size-block", input.projects.textSize !== DEFAULT_PROJECTS_METRICS.textSize);
+  mark("projects-bottom-padding-block", input.projects.bottomPadding !== DEFAULT_PROJECTS_METRICS.bottomPadding);
+  section("appearance-settings-projects", "projects-row-height-block", "projects-padding-block", "projects-text-size-block", "projects-bottom-padding-block");
+  mark("explorer-row-height-block", input.explorer.rowHeight !== DEFAULT_EXPLORER_METRICS.rowHeight);
+  mark("explorer-padding-block", input.explorer.padding !== DEFAULT_EXPLORER_METRICS.padding);
+  mark("explorer-text-size-block", input.explorer.textSize !== DEFAULT_EXPLORER_METRICS.textSize);
+  section("appearance-settings-explorer", "explorer-row-height-block", "explorer-padding-block", "explorer-text-size-block");
 
   mark("search-text-size-block", input.search.textSize !== DEFAULT_SEARCH_METRICS.textSize);
   mark("search-spacing-block", input.search.spacing !== DEFAULT_SEARCH_METRICS.spacing);

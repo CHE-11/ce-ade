@@ -1992,6 +1992,42 @@ fn close_local_session_records(dir: &Path, project: &str, agent: &str, name: &st
     Ok(())
 }
 
+pub fn delete_session(app: &AppHandle, project: &str, agent: &str, name: &str, record_id: &str) -> Result<(), String> {
+    if running_lock().values().any(|turn| same_dir(&turn.project, project) && turn.agent == agent && turn.session == name) {
+        return Err("Stop the running chat before deleting it.".into());
+    }
+    let _guard = crate::app_storage::storage_lock()?;
+    let path = selected_record_path(project, agent, name, record_id)?;
+    if path.is_symlink() { return Err("Unexpected chat link".into()); }
+    crate::agent_transcripts::remove_session_copy(app, project, agent, record_id)?;
+    remove_session_files(&path)
+}
+
+fn remove_session_files(path: &Path) -> Result<(), String> {
+    for ext in ["ce-ade-summary", "ce-ade-title"] {
+        if let Err(error) = fs::remove_file(path.with_extension(ext))
+            && error.kind() != std::io::ErrorKind::NotFound {
+            return Err(format!("Could not delete chat metadata: {error}"));
+        }
+    }
+    fs::remove_file(path).map_err(|error| format!("Could not delete the chat: {error}"))
+}
+
+#[test]
+fn conversation_deletion_removes_only_selected_record_and_metadata() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join(uuid::Uuid::new_v4().to_string());
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("selected.json");
+    for file in ["selected.json", "selected.ce-ade-title", "selected.ce-ade-summary", "other.json"] {
+        fs::write(dir.join(file), b"test").unwrap();
+    }
+    remove_session_files(&path).unwrap();
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    assert!(remove_session_files(&path).is_err());
+    fs::remove_file(dir.join("other.json")).unwrap();
+    fs::remove_dir(dir).unwrap();
+}
+
 pub fn discard_empty_session(project: &str, agent: &str, name: &str) -> Result<bool, String> {
     let Some(session) = sessions_with_closed(project, agent, true)?
         .into_iter()

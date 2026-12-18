@@ -53,7 +53,6 @@ const MAX_PROJECTS_ROW_HEIGHT: u32 = 40;
 const DEFAULT_PROJECTS_PADDING: u32 = 8;
 const MAX_PROJECTS_PADDING: u32 = 24;
 const DEFAULT_PROJECTS_TEXT_SIZE: u32 = 13;
-const LEGACY_PROJECTS_TEXT_SIZE: u32 = 12;
 const MIN_PROJECTS_TEXT_SIZE: u32 = 8;
 const MAX_PROJECTS_TEXT_SIZE: u32 = 18;
 const DEFAULT_EXPLORER_ROW_HEIGHT: u32 = 22;
@@ -216,17 +215,18 @@ pub struct AppSettings {
     pub single_project_open: bool,
     pub icon_only_tabs: bool,
     pub backup_time_zone: String,
-    /// Height of a row in the projects tree and the file explorer, in pixels.
+    /// Height of a row in the projects tree, in pixels.
     pub projects_row_height: u32,
-    /// Horizontal inset of a row in the projects tree and the file explorer, in pixels.
+    /// Horizontal inset of a row in the projects tree, in pixels.
     pub projects_padding: u32,
-    /// Text size of a row in the projects tree and the file explorer, in pixels.
+    pub projects_bottom_padding: u32,
+    /// Text size of a row in the projects tree, in pixels.
     pub projects_text_size: u32,
-    /// Height of a file row in the explorer sidebar, in pixels. Kept equal to `projects_row_height`.
+    /// Height of a file row in the explorer sidebar, in pixels.
     pub explorer_row_height: u32,
-    /// Horizontal inset of a file row in the explorer sidebar, in pixels. Kept equal to `projects_padding`.
+    /// Horizontal inset of a file row in the explorer sidebar, in pixels.
     pub explorer_padding: u32,
-    /// Text size of a file row in the explorer sidebar, in pixels. Kept equal to `projects_text_size`.
+    /// Text size of a file row in the explorer sidebar, in pixels.
     pub explorer_text_size: u32,
     /// Height of a search result row, in pixels.
     pub search_row_height: u32,
@@ -972,6 +972,8 @@ struct PortableFile {
     backup_time_zone: String,
     projects_row_height: u32,
     projects_padding: u32,
+    #[serde(deserialize_with = "read_project_bottom_padding")]
+    projects_bottom_padding: u32,
     projects_text_size: u32,
     explorer_row_height: u32,
     explorer_padding: u32,
@@ -1027,6 +1029,7 @@ impl Default for PortableFile {
             backup_time_zone: "UTC".into(),
             projects_row_height: DEFAULT_PROJECTS_ROW_HEIGHT,
             projects_padding: DEFAULT_PROJECTS_PADDING,
+            projects_bottom_padding: 0,
             projects_text_size: DEFAULT_PROJECTS_TEXT_SIZE,
             explorer_row_height: DEFAULT_EXPLORER_ROW_HEIGHT,
             explorer_padding: DEFAULT_EXPLORER_PADDING,
@@ -1095,6 +1098,7 @@ pub fn save_app_settings(
     folder_indicator: bool,
     projects_row_height: u32,
     projects_padding: u32,
+    projects_bottom_padding: u32,
     projects_text_size: u32,
     explorer_row_height: u32,
     explorer_padding: u32,
@@ -1179,6 +1183,7 @@ pub fn save_app_settings(
                 file.folder_indicator = folder_indicator;
                 file.projects_row_height = projects_row_height;
                 file.projects_padding = projects_padding;
+                file.projects_bottom_padding = projects_bottom_padding;
                 file.projects_text_size = projects_text_size;
                 file.explorer_row_height = explorer_row_height;
                 file.explorer_padding = explorer_padding;
@@ -1572,6 +1577,7 @@ fn view_of(loaded: &Loaded) -> AppSettings {
         backup_time_zone: file.backup_time_zone.clone(),
         projects_row_height: file.projects_row_height,
         projects_padding: file.projects_padding,
+        projects_bottom_padding: file.projects_bottom_padding,
         projects_text_size: file.projects_text_size,
         explorer_row_height: file.explorer_row_height,
         explorer_padding: file.explorer_padding,
@@ -2107,6 +2113,7 @@ impl PortableFile {
             DEFAULT_PROJECTS_ROW_HEIGHT,
         );
         self.projects_padding = self.projects_padding.min(MAX_PROJECTS_PADDING);
+        self.projects_bottom_padding = self.projects_bottom_padding.min(20);
         self.projects_text_size = clamp_explorer(
             self.projects_text_size,
             MIN_PROJECTS_TEXT_SIZE,
@@ -2126,7 +2133,6 @@ impl PortableFile {
             MAX_EXPLORER_TEXT_SIZE,
             DEFAULT_EXPLORER_TEXT_SIZE,
         );
-        self.share_tree_metrics();
         self.search_row_height = clamp_explorer(
             self.search_row_height,
             MIN_SEARCH_ROW_HEIGHT,
@@ -2205,60 +2211,11 @@ impl PortableFile {
         self.prompts = normalize_prompts(std::mem::take(&mut self.prompts));
         self.keybindings = normalize_keybindings(std::mem::take(&mut self.keybindings));
     }
-
-    /// Projects and the file explorer share one style. Older files that stored them apart are joined here.
-    fn share_tree_metrics(&mut self) {
-        let row_height = share_tree_metric(
-            self.projects_row_height,
-            self.explorer_row_height,
-            DEFAULT_PROJECTS_ROW_HEIGHT,
-            DEFAULT_EXPLORER_ROW_HEIGHT,
-            DEFAULT_EXPLORER_ROW_HEIGHT,
-        );
-        let padding = share_tree_metric(
-            self.projects_padding,
-            self.explorer_padding,
-            DEFAULT_PROJECTS_PADDING,
-            DEFAULT_EXPLORER_PADDING,
-            DEFAULT_EXPLORER_PADDING,
-        );
-        let text_size = share_tree_metric(
-            self.projects_text_size,
-            self.explorer_text_size,
-            LEGACY_PROJECTS_TEXT_SIZE,
-            DEFAULT_EXPLORER_TEXT_SIZE,
-            DEFAULT_EXPLORER_TEXT_SIZE,
-        );
-        self.projects_row_height = row_height;
-        self.explorer_row_height = row_height;
-        self.projects_padding = padding;
-        self.explorer_padding = padding;
-        self.projects_text_size = text_size;
-        self.explorer_text_size = text_size;
-    }
 }
 
-fn share_tree_metric(
-    projects: u32,
-    explorer: u32,
-    projects_default: u32,
-    explorer_default: u32,
-    shared_default: u32,
-) -> u32 {
-    if projects == explorer {
-        return projects;
-    }
-    let projects_custom = projects != projects_default;
-    let explorer_custom = explorer != explorer_default;
-    if projects_custom && !explorer_custom {
-        projects
-    } else if explorer_custom && !projects_custom {
-        explorer
-    } else if projects_custom && explorer_custom {
-        explorer
-    } else {
-        shared_default
-    }
+fn read_project_bottom_padding<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_u64().unwrap_or_default().min(20) as u32)
 }
 
 const MAX_KEYBINDINGS: usize = 200;
@@ -3579,6 +3536,7 @@ mod tests {
         next.folder_indicator = true;
         next.projects_row_height = 99;
         next.projects_padding = 4;
+        next.projects_bottom_padding = 4;
         next.projects_text_size = 0;
         next.explorer_row_height = 99;
         next.explorer_padding = 4;
@@ -3613,6 +3571,7 @@ mod tests {
         assert_eq!(saved.folder_indicator, true);
         assert_eq!(saved.projects_row_height, 40);
         assert_eq!(saved.projects_padding, 4);
+        assert_eq!(saved.projects_bottom_padding, 4);
         assert_eq!(saved.projects_text_size, 13);
         assert_eq!(saved.explorer_row_height, 40);
         assert_eq!(saved.explorer_padding, 4);
@@ -3708,7 +3667,7 @@ mod tests {
     }
 
     #[test]
-    fn separate_projects_and_explorer_styles_share_one_look() {
+    fn project_and_explorer_metrics_stay_independent() {
         let directory = temp_folder("shared-tree");
         let path = directory.join("ce-ade.json");
         std::fs::write(
@@ -3717,31 +3676,33 @@ mod tests {
         )
         .unwrap();
         let loaded = super::read_portable_file(&path).unwrap().normalize();
-        assert_eq!(loaded.projects_row_height, 28);
+        assert_eq!(loaded.projects_row_height, 22);
         assert_eq!(loaded.explorer_row_height, 28);
-        assert_eq!(loaded.projects_padding, 4);
+        assert_eq!(loaded.projects_padding, 8);
+        assert_eq!(loaded.projects_bottom_padding, 0);
         assert_eq!(loaded.explorer_padding, 4);
-        assert_eq!(loaded.projects_text_size, 13);
+        assert_eq!(loaded.projects_text_size, 12);
         assert_eq!(loaded.explorer_text_size, 13);
 
         std::fs::write(
             &path,
-            br#"{"projectsRowHeight":30,"projectsPadding":10,"projectsTextSize":15,"explorerRowHeight":22,"explorerPadding":8,"explorerTextSize":13}"#,
+            br#"{"projectsRowHeight":30,"projectsBottomPadding":30,"projectsPadding":10,"projectsTextSize":15,"explorerRowHeight":22,"explorerPadding":8,"explorerTextSize":13}"#,
         )
         .unwrap();
         let customized = super::read_portable_file(&path).unwrap().normalize();
         assert_eq!(customized.projects_row_height, 30);
-        assert_eq!(customized.explorer_row_height, 30);
+        assert_eq!(customized.explorer_row_height, 22);
         assert_eq!(customized.projects_padding, 10);
-        assert_eq!(customized.explorer_padding, 10);
+        assert_eq!(customized.explorer_padding, 8);
         assert_eq!(customized.projects_text_size, 15);
-        assert_eq!(customized.explorer_text_size, 15);
+        assert_eq!(customized.explorer_text_size, 13);
 
         write_portable_file(&path, &customized).unwrap();
         let again = super::read_portable_file(&path).unwrap().normalize();
         assert_eq!(again.projects_row_height, customized.projects_row_height);
         assert_eq!(again.explorer_row_height, customized.explorer_row_height);
         assert_eq!(again.projects_padding, customized.projects_padding);
+        assert_eq!(again.projects_bottom_padding, 20);
         assert_eq!(again.explorer_padding, customized.explorer_padding);
         assert_eq!(again.projects_text_size, customized.projects_text_size);
         assert_eq!(again.explorer_text_size, customized.explorer_text_size);

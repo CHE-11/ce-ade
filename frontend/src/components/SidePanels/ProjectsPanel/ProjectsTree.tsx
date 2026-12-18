@@ -2603,7 +2603,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
               );
             };
             return (
-              <div id={domId("project-node", project.id)} key={project.id} role="none">
+              <div id={domId("project-node", project.id)} key={project.id} role="none" style={{ paddingBottom: "var(--projects-bottom-padding)" }}>
                 <div
                   id={domId("project-row", project.id)}
                   data-project-id={project.id}
@@ -2955,7 +2955,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
                 if (i > start) {
                   const run = list.slice(start, i);
                   rows.push(
-                    <PanelRows key={`collapsed:${run[0].id}`} items={run} height="var(--projects-row-height)"
+                    <PanelRows key={`collapsed:${run[0].id}`} items={run} height="calc(var(--projects-row-height) + var(--projects-bottom-padding))"
                       pinned={projectDrag?.kind === "project" ? run.findIndex(item => item.id === projectDrag.id) : -1}>
                       {project => renderProject(project, depth)}
                     </PanelRows>,

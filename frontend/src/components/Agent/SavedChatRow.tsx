@@ -61,13 +61,14 @@ export function useSyncedChat(id: string) {
   };
 }
 
-export function SavedChatRow({ id, item, grouped, style, wrap, onOpen }: {
+export function SavedChatRow({ id, item, grouped, style, wrap, onOpen, onMenu }: {
   id: string;
   item: PortableTranscript;
   grouped: boolean;
   style?: CSSProperties;
   wrap?: boolean;
   onOpen: (details: boolean) => void;
+  onMenu?: (x: number, y: number) => void;
 }) {
   const brand = hasAgentBrand(item.agent)
     ? <AgentBrandIcon id={id + "-icon"} agent={item.agent} className="size-3" />
@@ -77,15 +78,20 @@ export function SavedChatRow({ id, item, grouped, style, wrap, onOpen }: {
   return (
     <button id={id} type="button" style={style} title={hint}
       aria-label={title + " - Open synced chat"} onClick={() => onOpen(false)}
-      onContextMenu={event => { event.preventDefault(); event.stopPropagation(); onOpen(true); }}
+      onContextMenu={event => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (onMenu) onMenu(event.clientX, event.clientY);
+        else onOpen(true);
+      }}
       className={cn("flex w-full cursor-pointer items-center text-left select-none hover:bg-zinc-800/60 hover:text-zinc-200 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sky-400",
         item.archived ? "text-zinc-500" : "text-zinc-400",
-        style ? "gap-1" : "h-[22px] gap-1.5 pr-3 text-xs", !style && (grouped ? "pl-7" : "pl-2"), wrap && "py-1")}>
+        style ? "gap-1" : "h-[22px] gap-1.5 pr-3", !style && (grouped ? "pl-7" : "pl-2"), wrap && "py-1")}>
       {!style && (grouped ? <MessageSquare id={id + "-icon"} size={12} className="shrink-0 text-zinc-500" /> : brand)}
       <span id={id + "-name"} className={cn("min-w-0 flex-1", wrap ? "break-words whitespace-normal" : "truncate")}>{title}</span>
       {style && !grouped && brand}
-      {item.archived && <span id={id + "-closed"} className="text-[10px] text-zinc-600">Closed</span>}
-      {!style && item.updatedAt && <span id={id + "-time"} className="shrink-0 text-[10px] text-zinc-600">{relativeTime(item.updatedAt)}</span>}
+      {item.archived && <span id={id + "-closed"} className={cn("shrink-0 text-zinc-600", style && "text-[10px]")}>Closed</span>}
+      {!style && item.updatedAt && <span id={id + "-time"} className="shrink-0 text-zinc-600">{relativeTime(item.updatedAt)}</span>}
       <Cloud id={id + "-synced"} size={14} className="shrink-0 text-sky-400" />
     </button>
   );

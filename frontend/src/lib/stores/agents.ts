@@ -4,7 +4,7 @@ import { activeCheap, cheapPrompt } from "../git-client";
 import { validationFixMode } from "../agent/validation-policy";
 import { updateCheap, useCheap } from "./cheap";
 import type { CheapLimits, CheapProgress } from "../../../../types/git";
-import { agentTranscripts, transcriptSettings } from "../git-client";
+import { agentTranscripts, deleteAgentSession, transcriptSettings } from "../git-client";
 const transcriptActivity = new Map<string, () => void>();
 function signalActivity(turnId: string, project: string, agent: string, record: string, active: () => boolean) {
   let stopped = false;
@@ -279,6 +279,7 @@ type AgentStore = {
   createSession: (agent: string, name?: string) => string | null;
   pasteAttachments: (key: string, draft: ComposerTransfer) => void;
   closeSession: (agent: string, name: string) => Promise<void>;
+  deleteSession: (target: import("../../../../types/git").DeleteAgentSession) => Promise<void>;
   /** Soft-closes every named chat. Chats that fail to close stay in `error`. */
   closeChats: (project: string, agent: string, names: string[]) => Promise<{ closed: string[]; error: string | null }>;
   /** Sets the chat title shown in the projects tree. An empty title clears it. */
@@ -1672,6 +1673,15 @@ export const useAgents = create<AgentStore>((set, get) => {
       if (!get().states[key] || (!draft.context.length && !draft.media.length)) return;
       // Copied references follow the same send-time ignore checks as restored drafts.
       patchAttachments(key, appendAttachments(attachmentsFor(key), draft, newId, projectKey));
+    },
+    deleteSession: async (target) => {
+      const { project, agent, name, recordId } = target;
+      await pendingSession.get(activityKey(project, agent, name));
+      const state = sessionsFor(project)?.[sessionKey(agent, name)];
+      if (state?.running) throw new Error("Stop the running chat before deleting it.");
+      if (state?.recordId && state.recordId !== recordId) throw new Error("Chat changed. Refresh history and try again.");
+      await deleteAgentSession(target);
+      noteClosed(project, agent, [name]);
     },
     closeSession: async (agent, name) => {
       const project = get().project;

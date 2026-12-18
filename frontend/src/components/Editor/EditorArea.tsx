@@ -13,7 +13,9 @@ import { cn } from "../../lib/cn";
 import { finishInteraction } from "../../lib/interaction-metrics";
 import { diffDocumentPath } from "../../lib/editor-actions";
 import { isPdfPath } from "../../lib/paths";
-import { loadDocument } from "../../lib/monaco/documents";
+import { documentModel, loadDocument } from "../../lib/monaco/documents";
+import { openAppLink } from "../../lib/open-link";
+import { PullRequestMarkdown } from "../Git/PullRequests/PullRequestMarkdown";
 import {
   useEditor,
   useDocumentSlice,
@@ -122,6 +124,29 @@ export function TabDragGhost() {
   );
 }
 
+function MarkdownPreview({ groupId, project, path, workspace }: Pick<Shared, "project" | "workspace"> & { groupId: string; path: string }) {
+  const model = documentModel(project, path);
+  const [source, setSource] = useState(() => model?.getValue() ?? "");
+  useEffect(() => {
+    if (!model) return;
+    const refresh = () => setSource(model.getValue());
+    refresh();
+    const subscription = model.onDidChangeContent(refresh);
+    return () => subscription.dispose();
+  }, [model]);
+
+  return (
+    <div id={`markdown-preview-${groupId}`} tabIndex={0} className="min-h-0 flex-1 overflow-auto p-6 select-text">
+      <PullRequestMarkdown
+        id={`markdown-content-${groupId}`}
+        source={source}
+        className="mx-auto max-w-4xl leading-6"
+        onOpenUrl={(url) => void openAppLink(url).catch((error) => workspace.reportError(error))}
+      />
+    </div>
+  );
+}
+
 const EditorGroup = memo(function EditorGroup({
   group,
   focused,
@@ -173,6 +198,11 @@ const EditorGroup = memo(function EditorGroup({
   const activeFileStatus = doc?.status ?? "";
   const activeFileReady = activeFile !== null && activeFileStatus === "ready";
   const activeFilePath = activeFile?.path ?? null;
+  const [previewKey, setPreviewKey] = useState<string | null>(null);
+  const markdownKey = activeFileReady && (doc?.language === "markdown" || /\.(md|markdown|mdx|mdc|mdown|mkd)$/i.test(activeFile.path))
+    ? `${project}\0${activeFile.id}\0${activeFile.path}`
+    : null;
+  const previewing = markdownKey !== null && previewKey === markdownKey;
 
   useEffect(() => {
     if (!project || !activeFilePath || activeFileStatus) return;
@@ -339,6 +369,8 @@ const EditorGroup = memo(function EditorGroup({
               projectName={projectName}
               path={activeFile.path}
               onReveal={onReveal}
+              markdownPreview={previewing}
+              onToggleMarkdown={markdownKey ? () => setPreviewKey(previewing ? null : markdownKey) : undefined}
               actions={<>
                 <button
                   id={`editor-tab-run-${group.id}`}
@@ -380,15 +412,18 @@ const EditorGroup = memo(function EditorGroup({
             {activeFileStatus === "loading" || activeFileStatus === "" ? <DocumentLoading id={domId("document-loading", activeFile.id)} /> : null}
           </div>
         ) : null}
+        {previewing && activeFile ? (
+          <MarkdownPreview key={markdownKey} groupId={group.id} project={project} path={activeFile.path} workspace={workspace} />
+        ) : null}
         {activeFileReady ? (
-          <div id={domId("editor-code-host", group.id)} className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <div id={domId("editor-code-host", group.id)} className={previewing ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
             <CodeEditor
               project={project}
               groupId={group.id}
               tab={activeFile}
               ready={activeFileReady}
-              focused={focused && activeFileReady}
-              visible={activeFileReady}
+              focused={focused && !previewing}
+              visible={!previewing}
               repos={repos}
               gitToken={gitToken}
             />

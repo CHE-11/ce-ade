@@ -1275,17 +1275,18 @@ export interface AppSettings {
   singleProjectOpen: boolean;
   iconOnlyTabs: boolean;
   backupTimeZone: string;
-  /** Height of a row in the projects tree and the file explorer, in pixels. */
+  /** Height of a row in the projects tree, in pixels. */
   projectsRowHeight: number;
-  /** Horizontal inset of a row in the projects tree and the file explorer, in pixels. */
+  /** Horizontal inset of a row in the projects tree, in pixels. */
   projectsPadding: number;
-  /** Text size of a row in the projects tree and the file explorer, in pixels. */
+  projectsBottomPadding: number;
+  /** Text size of a row in the projects tree, in pixels. */
   projectsTextSize: number;
-  /** Height of a file row in the explorer sidebar, in pixels. Kept equal to `projectsRowHeight`. */
+  /** Height of a file row in the explorer sidebar, in pixels. */
   explorerRowHeight: number;
-  /** Horizontal inset of a file row in the explorer sidebar, in pixels. Kept equal to `projectsPadding`. */
+  /** Horizontal inset of a file row in the explorer sidebar, in pixels. */
   explorerPadding: number;
-  /** Text size of a file row in the explorer sidebar, in pixels. Kept equal to `projectsTextSize`. */
+  /** Text size of a file row in the explorer sidebar, in pixels. */
   explorerTextSize: number;
   /** Height of a search result row, in pixels. */
   searchRowHeight: number;
@@ -1395,6 +1396,13 @@ export type BrowserSurfaceLayout = {
   revision: number;
 };
 
+
+export interface DeleteAgentSession {
+  project: string;
+  agent: string;
+  name: string;
+  recordId: string;
+}
 
 export interface PortableTranscript {
   replacedRecords?: string[];
