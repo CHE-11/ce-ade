@@ -185,6 +185,7 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
         running: Boolean(session?.running),
         itemCount: session?.items.length ?? 0,
         hasSession: Boolean(session),
+        syncedTitle: session?.synced?.title,
         recordId: session?.recordId ?? null,
       };
     }),
@@ -451,7 +452,7 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
             className="flex h-6 min-w-0 items-center gap-1 rounded px-1.5 text-xs text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
           >
             <span id={sid("session-picker-label")} className="truncate">
-              {sessionName}
+              {sessionName.startsWith("synced-") ? header.syncedTitle || listed?.title || listed?.requestSummary || "Synced chat" : sessionName}
             </span>
             <ChevronDown id={sid("session-picker-chevron")} size={12} className="shrink-0 text-zinc-500" />
           </button>

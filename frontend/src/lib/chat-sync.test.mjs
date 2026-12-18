@@ -107,7 +107,7 @@ async function sharing() {
   const preferences = { path: "sync", autoTranscripts: true };
   const entries = new Map();
   const calls = [];
-  const store = { project: "project", createSession: () => "new" };
+  const store = { project: "project", states: {}, select: (agent, name) => store.active = { agent, name } };
   const api = {};
   let online = false;
   const bindings = {
@@ -122,6 +122,7 @@ async function sharing() {
     stateEntries: prefix => [...entries].filter(([key]) => key.startsWith(prefix)),
     useAgents: { getState: () => store, setState: update => Object.assign(store, update) },
     sessionKey: (agent, name) => agent + name,
+    emptySession: () => ({ queue: [] }),
   };
   new Function(...Object.keys(bindings), compiled.outputText)(...Object.values(bindings));
   return { api, calls, entries, preferences, store, online: () => { online = true; } };
@@ -151,15 +152,24 @@ test("agent retry stays bound to the intended folder, project and sharing prefer
   assert.equal([...entries.values()].filter(Boolean).length, 0);
 });
 
-test("a portable agent continuation is an unsent local draft scoped to its project", async () => {
+test("opening a synced chat restores all turns, keeps mentions and sends nothing", async () => {
   const { api, calls, store } = await sharing();
-  const item = { agent: "agent", id: "origin", messages: [{ role: "assistant", text: "history" }] };
+  const item = { agent: "agent", id: "origin", messages: [
+    { role: "user", text: "@src/app.ts @review\nWhat changed?" },
+    { role: "assistant", text: "**Details**" + "x".repeat(20000) },
+  ] };
   assert.equal(api.continueTranscript("other", item), null);
-  assert.equal(api.continueTranscript("project", item), "new");
-  assert.match(store.composerDraft.text, /origin/);
-  assert.match(store.composerDraft.text, /assistant: history/);
-  assert.equal(api.continueTranscript("other", item, "summary"), null);
-  assert.equal(api.continueTranscript("project", item, "summary"), "new");
-  assert.equal(store.composerDraft.text, "summary");
+  assert.equal(api.continueTranscript("project", item), "synced-origin");
+  assert.equal(store.composerDraft, undefined);
+  const session = store.states["agentsynced-origin"];
+  assert.deepEqual(session.items.map(row => row.kind), ["user", "message"]);
+  assert.deepEqual(session.items.map(row => row.text), item.messages.map(row => row.text));
+  assert.equal(api.syncedPrompt(undefined, "reply"), "reply");
+  const prompt = api.syncedPrompt(session.synced, "reply");
+  assert.deepEqual(JSON.parse(prompt.slice(prompt.indexOf("{"), prompt.indexOf("\n"))).messages, item.messages);
+  assert.ok(prompt.endsWith("\n\nreply"));
+  session.running = {};
+  api.continueTranscript("project", item);
+  assert.equal(store.states["agentsynced-origin"], session);
   assert.equal(calls.length, 0);
 });

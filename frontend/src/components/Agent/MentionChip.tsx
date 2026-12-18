@@ -16,7 +16,7 @@ function useChatMentionLabel(agent: string, session: string, fallback: string) {
 }
 
 export const MENTION_CHIP_CLASS =
-  "mx-0.5 inline-flex max-w-full items-center gap-1 rounded bg-zinc-800 px-1 py-0.5 align-middle text-[12px] leading-none whitespace-nowrap text-zinc-100 select-none";
+  "mx-0.5 inline-flex max-w-full items-center gap-1 rounded bg-zinc-800 px-1 py-0.5 align-middle leading-none whitespace-nowrap text-zinc-100 select-none";
 
 export function MentionChipFace({ id, token }: { id: string; token: string }) {
   const view = mentionTokenLabel(token);
@@ -79,5 +79,5 @@ export function MentionText({ id, text, className }: { id: string; text: string;
 }
 
 export function mentionChipClass(interactive: boolean) {
-  return cn(MENTION_CHIP_CLASS, interactive && "text-[length:var(--chat-text-size)] cursor-pointer hover:bg-zinc-700");
+  return cn(MENTION_CHIP_CLASS, interactive && "cursor-pointer hover:bg-zinc-700");
 }

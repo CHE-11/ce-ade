@@ -16,6 +16,7 @@ async function component(name) {
   const exports = {};
   const mocks = {
     "@/lib/cn": { cn: (...classes) => classes.filter(Boolean).join(" ") },
+    "./AgentMarkdown": {},
     "./AgentBrandIcon": { hasAgentBrand: () => false },
   };
   vm.runInNewContext(outputText, { exports, require: id => mocks[id] ?? (id.startsWith("@/") ? {} : require(id)) });
@@ -36,21 +37,20 @@ test("portable rows join the same provider without changing local session lists"
   assert.equal(local[0].sessions.length, 1);
 });
 
-test("both lists keep the transcript and continuation choices inside the dialog", async () => {
-  const { SavedChatRow, SavedChatDialog } = await component("SavedChatRow");
+test("both panels open directly and keep sharing details on right-click", async () => {
+  const { SavedChatRow } = await component("SavedChatRow");
   for (const style of [undefined, { height: "22px" }]) {
     const row = renderToStaticMarkup(createElement(SavedChatRow, { id: "row", item, style, grouped: false }));
     assert.match(row, /Repair keyboard focus/);
-    assert.match(row, /aria-haspopup="dialog"/);
-    assert.match(row, /id="row-offline"/);
-    assert.doesNotMatch(row, /Summarize|Where is focus|>Continue</);
+    assert.match(row, /Open synced chat/);
+    assert.doesNotMatch(row, /aria-haspopup|Summarize|Where is focus|>Continue</);
   }
-  const render = (item, enabled) => renderToStaticMarkup(createElement(SavedChatDialog, { id: "chat", item, enabled }));
-  const dialog = render(item, true);
-  assert.match(dialog, /Where is focus\?[\s\S]*In the editor\./);
-  assert.match(dialog, />Cancel<.*>Continue<.*>Summarize and Continue</);
-  assert.doesNotMatch(dialog, /disabled=/);
-  for (const html of [render(item, false), render({ ...item, messages: [] }, true)]) {
-    assert.equal(html.match(/disabled=/g)?.length, 2);
-  }
+});
+
+test("a continued chat replaces only its local ancestor", async () => {
+  const { withSavedChats } = await component("SavedTranscripts");
+  const local = [{ name: "codex", sessions: [{ recordId: "old" }, { recordId: "other" }] }];
+  const merged = withSavedChats(local, [{ ...item, replacedRecords: ["old"] }]);
+  assert.deepEqual(Array.from(merged[0].sessions, s => s.recordId), ["other", ""]);
+  assert.equal(local[0].sessions.length, 2);
 });

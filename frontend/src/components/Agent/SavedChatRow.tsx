@@ -1,30 +1,67 @@
-import { CloudOff, MessageSquare, Sparkles } from "lucide-react";
+import { Cloud, MessageSquare, Sparkles } from "lucide-react";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import type { PortableTranscript } from "../../../../types/git";
-import { agentTranscripts, summarizeSavedChat, transcriptSettings } from "@/lib/git-client";
+import { agentTranscripts, transcriptSettings } from "@/lib/git-client";
 import { continueTranscript, useAgents } from "@/lib/stores/agents";
 import { useEditor } from "@/lib/stores/editor";
 import { absoluteTime, relativeTime } from "@/lib/time";
 import { messageOf } from "@/lib/tree";
 import { cn } from "@/lib/cn";
+import { AgentMarkdown } from "./AgentMarkdown";
 import { AgentBrandIcon, hasAgentBrand } from "./AgentBrandIcon";
 
 type Selection = {
   project: string;
   item: PortableTranscript;
   enabled: boolean;
+  details?: boolean;
   activate?: () => Promise<boolean>;
   onDelete?: () => void;
 };
 
-export function useSavedChatDialog(id: string) {
-  const [selection, open] = useState<Selection>();
+let latestOpen = 0;
+
+async function fetchChat(project: string, item: PortableTranscript) {
+  const { path } = await transcriptSettings();
+  const chats = await agentTranscripts(project, [], undefined, undefined, path);
+  const chat = chats.find(c => c.projectId === item.projectId && c.id === item.id && c.agent === item.agent);
+  if (!chat?.messages.length) throw new Error("This conversation is no longer available.");
+  return chat;
+}
+
+export function useSyncedChat(id: string) {
+  const request = useRef(0);
+  const [selection, setSelection] = useState<Selection>();
+  const [status, setStatus] = useState("");
+  async function open(target: Selection) {
+    const ticket = ++latestOpen;
+    request.current = ticket;
+    const { project, item, enabled, activate, details } = target;
+    setStatus("");
+    if (!enabled || details) return setSelection(target);
+    setStatus("Opening synced chat...");
+    try {
+      if (activate && !await activate()) return;
+      if (ticket !== latestOpen) return;
+      const before = useAgents.getState().active;
+      const chat = await fetchChat(project, item);
+      if (ticket !== latestOpen || before !== useAgents.getState().active) return;
+      const name = continueTranscript(project, chat);
+      if (!name) throw new Error("Open this project to continue.");
+      useEditor.getState().openAgent(chat.agent, name);
+    } catch (error) {
+      if (ticket === latestOpen) setStatus(messageOf(error));
+      return;
+    } finally {
+      if (request.current === ticket) setStatus(current => current === "Opening synced chat..." ? "" : current);
+    }
+  }
   return {
     open,
-    dialog: selection && createPortal(
-      <SavedChatDialog key={selection.item.id} id={id} {...selection} close={() => open(undefined)} />, document.body,
-    ),
+    dialog: selection ? createPortal(
+      <SavedChatDialog key={selection.item.id} id={id} {...selection} close={() => setSelection(undefined)} />, document.body,
+    ) : status && <p id={id + "-status"} role="status" className="px-3 text-xs text-sky-300">{status}</p>,
   };
 }
 
@@ -34,16 +71,17 @@ export function SavedChatRow({ id, item, grouped, style, wrap, onOpen }: {
   grouped: boolean;
   style?: CSSProperties;
   wrap?: boolean;
-  onOpen: () => void;
+  onOpen: (details: boolean) => void;
 }) {
   const brand = hasAgentBrand(item.agent)
     ? <AgentBrandIcon id={id + "-icon"} agent={item.agent} className="size-3" />
     : <Sparkles id={id + "-icon"} size={12} className="shrink-0 text-violet-300" />;
   const title = item.title.trim() || "Untitled chat";
-  const hint = [title, "Not on this device", item.sourceDevice, item.updatedAt && absoluteTime(item.updatedAt)].filter(Boolean).join(" · ");
+  const hint = [title, "Synced", item.runningOn?.length && "Running on " + item.runningOn.join(", "), "Right-click for sharing details", item.sourceDevice, item.updatedAt && absoluteTime(item.updatedAt)].filter(Boolean).join(" · ");
   return (
-    <button id={id} type="button" style={style} title={hint} aria-haspopup="dialog"
-      aria-label={title + " — Not on this device. View conversation"} onClick={onOpen}
+    <button id={id} type="button" style={style} title={hint}
+      aria-label={title + " - Open synced chat"} onClick={() => onOpen(false)}
+      onContextMenu={event => { event.preventDefault(); event.stopPropagation(); onOpen(true); }}
       className={cn("flex w-full cursor-pointer items-center text-left select-none hover:bg-zinc-800/60 hover:text-zinc-200 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sky-400",
         item.archived ? "text-zinc-500" : "text-zinc-400",
         style ? "gap-1" : "h-[22px] gap-1.5 pr-3 text-xs", !style && (grouped ? "pl-7" : "pl-2"), wrap && "py-1")}>
@@ -52,7 +90,7 @@ export function SavedChatRow({ id, item, grouped, style, wrap, onOpen }: {
       {style && !grouped && brand}
       {item.archived && <span id={id + "-closed"} className="text-[10px] text-zinc-600">Closed</span>}
       {!style && item.updatedAt && <span id={id + "-time"} className="shrink-0 text-[10px] text-zinc-600">{relativeTime(item.updatedAt)}</span>}
-      <CloudOff id={id + "-offline"} size={14} className="shrink-0 text-sky-400" />
+      <Cloud id={id + "-synced"} size={14} className="shrink-0 text-sky-400" />
     </button>
   );
 }
@@ -62,7 +100,7 @@ export function SavedChatDialog({ id, item, project, enabled, activate, onDelete
   const [chat, setChat] = useState<PortableTranscript | undefined>(item.messages.length ? item : undefined);
   const [parent, setParent] = useState("");
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState<"continue" | "summary" | "delete">();
+  const [busy, setBusy] = useState<"continue" | "delete">();
   const [confirmDelete, setConfirmDelete] = useState(false);
   useEffect(() => {
     const node = dialog.current!;
@@ -94,16 +132,8 @@ export function SavedChatDialog({ id, item, project, enabled, activate, onDelete
       } else {
         if (activate && !(await activate())) throw new Error("Could not open the project.");
         if (useAgents.getState().project !== project) throw new Error("Open this project to continue.");
-        let summary: string | undefined;
-        if (action === "summary") {
-          const { contextChars, path } = await transcriptSettings();
-          if (useAgents.getState().project !== project) throw new Error("The active project changed.");
-          summary = await summarizeSavedChat({
-            project, projectId: chat.projectId, agent: chat.agent, transcriptId: chat.id, contextChars, destination: path,
-          });
-        }
-        const name = continueTranscript(project, chat, summary);
-        if (!name) throw new Error("Could not create a draft in this project.");
+        const name = continueTranscript(project, chat);
+        if (!name) throw new Error("Could not open the chat in this project.");
         useEditor.getState().openAgent(chat.agent, name);
       }
       close();
@@ -129,7 +159,7 @@ export function SavedChatDialog({ id, item, project, enabled, activate, onDelete
         {chat?.messages.map((message, index) => (
           <div id={id + "-message-" + index} key={index}>
             <p id={id + "-role-" + index} className={cn("mb-1 text-xs font-semibold capitalize", message.role === "user" ? "text-sky-300" : "text-violet-300")}>{message.role}</p>
-            <p id={id + "-text-" + index} className="wrap-anywhere whitespace-pre-wrap">{message.text}</p>
+            <AgentMarkdown id={id + "-text-" + index} project={project} user={message.role === "user"} source={message.text} />
           </div>
         ))}
         {chat && onDelete && !item.title.endsWith(" (conflict)") && <details id={id + "-details"} className="text-xs text-zinc-400">
@@ -146,9 +176,7 @@ export function SavedChatDialog({ id, item, project, enabled, activate, onDelete
       <footer id={id + "-actions"} className="flex flex-wrap justify-end gap-2 border-t border-zinc-800 px-5 py-3">
         <button id={id + "-cancel"} type="button" disabled={!!busy} onClick={close} className={cn(button, "hover:bg-zinc-800")}>Cancel</button>
         <button id={id + "-continue"} type="button" disabled={disabled} onClick={() => void run("continue")}
-          title="Use the last 16,000 characters in a new draft" className={cn(button, "bg-zinc-700 hover:bg-zinc-600")}>{busy === "continue" ? "Opening…" : "Continue"}</button>
-        <button id={id + "-summary"} type="button" disabled={disabled} onClick={() => void run("summary")}
-          className={cn(button, "bg-sky-700 text-white hover:bg-sky-600")}>{busy === "summary" ? "Summarizing…" : "Summarize and Continue"}</button>
+          className={cn(button, "bg-sky-700 text-white hover:bg-sky-600")}>Open chat</button>
       </footer>
     </dialog>
   );

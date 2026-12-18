@@ -232,7 +232,6 @@ export const AppSettings = memo(function AppSettings({
             </div>
           </div>
           <TranscriptPreference key={`autosave-${savedFolder}`} folder={savedFolder} disabled={busy || pendingFolder} />
-          <TranscriptContext />
           <SettingsBackup
             key={activeFolder}
             folder={savedFolder}
@@ -444,25 +443,29 @@ function TranscriptPreference({ disabled, folder }: { disabled: boolean; folder:
         <SettingsSwitch id="agent-auto-transcripts" className="mt-1" disabled={disabled || saving || choosing || auto === undefined}
           checked={!!auto} onChange={event => event.target.checked ? setChoosing(true) : void change(false)} />
         <span id="agent-transcript-copy">
-          Automatically save chats in App Config
+          Sync chats through App Config
           <span id="agent-transcript-description" className="block text-xs text-zinc-500">
-            Applies to Agent Chat, AI Chat in the sidebar, and Chat Mode. When off, new messages stay on this computer.
+            Includes Agent Chat, sidebar AI Chat and Chat Mode. Open synced agent chats directly in Projects or Agent History. Your first reply sends the visible conversation to the local agent. When off, new messages stay on this computer.
             Turning this off leaves previously synced copies in place.
           </span>
           {error && <span id="agent-transcript-error" role="alert" className="text-red-300">{error}</span>}
         </span>
       </label>
+      {auto && !choosing && (
+        <Button id="chat-sync-existing" type="button" size="sm" variant="outline"
+          disabled={disabled || saving} onClick={() => setChoosing(true)}>Include existing chats...</Button>
+      )}
       {choosing && (
         <fieldset id="chat-history-choice" disabled={disabled || saving} className="ml-5 space-y-2 rounded-md border border-zinc-700 p-3 text-xs">
-          <legend id="chat-history-question" className="px-1 text-zinc-100">Move existing chat history to the sync location?</legend>
+          <legend id="chat-history-question" className="px-1 text-zinc-100">Include existing chats in sync?</legend>
           <p id="chat-history-location" className="break-all text-zinc-400">{folder}</p>
           <p id="chat-history-warning" className="text-zinc-400">
-            Keep history local to sync only brand-new chats. Replies in older chats stay local.
-            Moving history shares private messages with devices that sync this folder. Enabled agents copy their history as you open each project.
+            {!auto && "Keep history local to sync only brand-new chats. Replies in older chats stay local. "}
+            Including history shares private messages with devices that sync this folder. Enabled agents copy their history as you open each project.
           </p>
           <div id="chat-history-actions" className="flex flex-wrap gap-2">
-            <Button id="chat-history-local" type="button" size="sm" onClick={() => void change(true)}>Keep history local (recommended)</Button>
-            <Button id="chat-history-move" type="button" size="sm" variant="outline" onClick={() => void change(true, true)}>Move all history</Button>
+            {!auto && <Button id="chat-history-local" type="button" size="sm" onClick={() => void change(true)}>Sync new chats only</Button>}
+            <Button id="chat-history-move" type="button" size="sm" onClick={() => void change(true, true)}>Sync all history</Button>
             <Button id="chat-history-cancel" type="button" size="sm" variant="outline" onClick={() => setChoosing(false)}>Cancel</Button>
           </div>
         </fieldset>
@@ -586,47 +589,5 @@ function MigrationNotice() {
       {notice.both && <Button id="app-config-both" type="button" onClick={() => load("both")}>Keep both</Button>}
     </div>}
     <Button id="app-config-retry" type="button" onClick={() => load()}>Retry migration</Button>
-  </div>;
-}
-
-function TranscriptContext() {
-  const [value, setValue] = useState("");
-  const [saved, setSaved] = useState<number>();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const limit = Number(value);
-  const valid = Number.isSafeInteger(limit) && limit > 0;
-  async function update(next?: number) {
-    setBusy(true);
-    setError("");
-    try {
-      const { contextChars } = await transcriptSettings(undefined, undefined, undefined, next);
-      if (!contextChars) throw new Error("Restart with the updated app to change saved context.");
-      setSaved(contextChars);
-      setValue(String(contextChars));
-    } catch (reason) {
-      setError(String(reason));
-    } finally {
-      setBusy(false);
-    }
-  }
-  useEffect(() => { void update(); }, []);
-  return <div id="transcript-context" className=" mt-4 text-sm text-zinc-200">
-    <label id="transcript-context-label" htmlFor="transcript-context-limit" className="mb-1 block text-sm font-medium text-zinc-200">Saved context per file (characters)</label>
-    <div id="transcript-context-controls" className="flex flex-wrap items-center gap-3 mb-2">
-      <input id="transcript-context-limit" type="number" min={1} step={1} value={value}
-        disabled={busy} aria-describedby="transcript-context-help" aria-invalid={!valid && !busy}
-        onChange={event => setValue(event.target.value)}
-        onKeyDown={event => { if (event.key === "Enter" && valid && saved !== limit) { event.preventDefault(); void update(limit); } }}
-        className="w-36 rounded border border-zinc-700 bg-zinc-950 px-2 py-1 tabular-nums focus:border-sky-400" />
-      <button id="transcript-context-save" type="button" disabled={busy || !valid || saved === limit}
-        className="rounded bg-sky-700 px-3 py-1 text-white hover:bg-sky-600 disabled:opacity-50"
-        onClick={() => void update(limit)}>{busy ? "Working…" : saved === limit ? "Saved" : "Save"}</button>
-      <button id="transcript-context-reset" type="button" disabled={busy} className="text-xs text-sky-300 hover:underline"
-        onClick={() => setValue("16000")}>Use default (16,000)</button>
-    </div>
-    <p id="transcript-context-help" className="text-xs text-zinc-400">When you choose Summarize, the chat’s agent summarizes up to 48,000 characters within this limit. Only the summary (up to 3,000 characters) goes into your draft. The full conversation stays saved.</p>
-    {error && <p id="transcript-context-error" role="alert" className="text-red-300">{error}</p>}
-    {!busy && !valid && <p id="transcript-context-invalid" className="text-xs text-amber-300">Enter a positive whole number.</p>}
   </div>;
 }

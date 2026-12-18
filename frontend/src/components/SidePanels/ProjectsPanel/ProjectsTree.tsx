@@ -1,7 +1,7 @@
 import { createPortal } from "react-dom";
 import { loadSavedChats, useSavedChats, withSavedChats, type ChatListItem } from "../../Agent/SavedTranscripts";
 import { sessionSummary } from "../../../lib/agent/session-summary";
-import { SavedChatRow, useSavedChatDialog } from "../../Agent/SavedChatRow";
+import { SavedChatRow, useSyncedChat } from "../../Agent/SavedChatRow";
 import { useTaskApprovalChats } from "../../../lib/agent/use-task-approval-chats";
 import { AgentTaskApprovalIcon } from "../../Agent/AgentTaskApprovalIcon";
 import { useQuestionChats } from "../../../lib/agent/use-question-chats";
@@ -901,7 +901,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
     return chatStatus(activity[activityKey(projectPath, agent, session)], processStatus[activityKey(projectPath, agent, session)], live);
   };
 
-  const conversation = useSavedChatDialog("project-conversation");
+  const conversation = useSyncedChat("project-conversation");
   const liveCache = liveProject ? chats[projectKey(liveProject)] : undefined;
   const liveSaved = useSavedChats(visible && liveProject && expanded[projectKey(liveProject)] && liveCache ? liveProject : null,
     liveCache?.agents ?? EMPTY_AGENTS);
@@ -2443,7 +2443,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
                 <SavedChatRow key={item.id} id={domId("project-saved", project.id + item.id)}
                   item={item} grouped={view.agents === "provider"} wrap={view.chatDetails}
                   style={projectsRowStyle(depth, view.chatDetails)}
-                  onOpen={() => conversation.open({
+                  onOpen={details => conversation.open({ details,
                     project: project.path, item, enabled: !absent && agentNames.includes(item.agent),
                     activate: live ? undefined : () => openSavedProject(project.id),
                     onDelete: live ? () => { liveSaved.refresh(); loadProject(project); } : undefined,

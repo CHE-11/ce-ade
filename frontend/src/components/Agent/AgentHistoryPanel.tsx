@@ -1,5 +1,5 @@
 import { useSavedChats, withSavedChats, type ChatListItem } from "./SavedTranscripts";
-import { SavedChatRow, useSavedChatDialog } from "./SavedChatRow";
+import { SavedChatRow, useSyncedChat } from "./SavedChatRow";
 import { sessionSummary } from "../../lib/agent/session-summary";
 import { useTaskApprovalChats } from "../../lib/agent/use-task-approval-chats";
 import { AgentTaskApprovalIcon } from "./AgentTaskApprovalIcon";
@@ -468,7 +468,7 @@ export function AgentHistoryPanel({ project, active }: Props) {
   }, [active, agents, listStamp, runningStamp]);
 
   const saved = useSavedChats(active && !loading ? project : null, displayed);
-  const conversation = useSavedChatDialog("history-conversation");
+  const conversation = useSyncedChat("history-conversation");
   const groups = useMemo(() => {
     const running = new Set(runningStamp ? runningStamp.split("|").filter(Boolean) : []);
     return withSavedChats(displayed, saved.items ?? []).filter(agent => agent.sessions.length > 0)
@@ -603,7 +603,7 @@ export function AgentHistoryPanel({ project, active }: Props) {
     const chatKey = `${agentName}:${session.name}`;
     const item = session.transcript;
     if (item) return project && <SavedChatRow key={chatKey} id={domId("agent-history-chat", chatKey)}
-      item={item} grouped={groupedRow} onOpen={() => conversation.open({
+      item={item} grouped={groupedRow} onOpen={details => conversation.open({ details,
         project, item, enabled: agentNames.includes(agentName), onDelete: saved.refresh,
       })} />;
     const editing = renaming?.key === chatKey;

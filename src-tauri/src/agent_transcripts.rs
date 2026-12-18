@@ -25,10 +25,14 @@ pub struct Transcript {
     parent_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     running_on: Vec<String>,
+    #[serde(default, skip_deserializing, skip_serializing_if = "Vec::is_empty")]
+    replaced_records: Vec<String>,
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    local_record: Option<String>,
     messages: Vec<Message>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, PartialEq)]
 struct Message {
     role: String,
     text: String,
@@ -175,8 +179,10 @@ pub async fn agent_transcripts(
                 if messages.is_empty() { continue; }
                 found = true;
                 let mut transcript = Transcript {
+                    local_record: None,
+                    replaced_records: Vec::new(),
                     running_on: Vec::new(),
-                    parent_id: parent_id.clone().filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())),
+                    parent_id: history["parent"].as_str().map(str::to_owned).or_else(|| parent_id.clone()).filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())),
                     received_by: Vec::new(), source_device: Some(device()), model:model.clone(), version: 1, id: key, project_id: id.clone(), agent: agent.clone(),
                     title: session.title.filter(|s| !s.trim().is_empty()).or(session.request_summary).unwrap_or(session.name), updated_at: session.last_used_at,
                     archived: session.closed, messages
@@ -246,13 +252,42 @@ pub async fn agent_transcripts(
         for item in &mut items { item.running_on = activity.remove(&item.id).unwrap_or_default(); }
         items.sort_by(|a,b| b.updated_at.cmp(&a.updated_at));
         if let Some(records) = local_records {
-            let local: std::collections::HashSet<_> = records.iter()
-                .map(|(agent, record)| transcript_key(&id, agent, record)).collect();
-            items.retain(|item| !local.contains(&item.id));
-            for item in &mut items { item.messages.clear(); }
+            filter_history(&mut items, &id, &records);
         }
         Ok(items)
     }).await
+}
+
+// Only fold exact ancestors. Concurrent replies and older summary-based
+// continuations remain independent rows, even with a shared parent ID.
+fn filter_history(items: &mut Vec<Transcript>, project: &str, records: &[(String, String)]) {
+    use std::collections::{HashMap, HashSet};
+    let local: HashMap<_, _> = records.iter()
+        .map(|(agent, record)| (transcript_key(project, agent, record), record)).collect();
+    let index: HashMap<_, _> = items.iter().map(|chat| (chat.id.as_str(), chat)).collect();
+    let mut parents = HashMap::new();
+    let mut hidden = HashSet::new();
+    for chat in items.iter() {
+        let Some(parent) = chat.parent_id.as_deref().and_then(|id| index.get(id)) else { continue };
+        if chat.agent == parent.agent && chat.messages.len() > parent.messages.len()
+            && chat.messages.starts_with(&parent.messages) && !chat.archived {
+            parents.insert(chat.id.clone(), parent.id.clone());
+            hidden.insert(parent.id.clone());
+        }
+    }
+    items.retain(|chat| !hidden.contains(&chat.id));
+    for chat in items.iter_mut() {
+        chat.local_record = local.get(&chat.id).map(|id| (*id).clone());
+        let mut cursor = &chat.id;
+        while let Some(parent) = parents.get(cursor) {
+            if let Some(record) = local.get(parent) {
+                chat.replaced_records.push((*record).clone());
+            }
+            cursor = parent;
+        }
+        chat.messages.clear();
+    }
+    items.retain(|chat| chat.local_record.is_none() || !chat.replaced_records.is_empty());
 }
 
 fn created_after(value: &serde_json::Value, since: u64) -> bool {

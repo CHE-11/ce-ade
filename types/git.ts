@@ -1397,6 +1397,8 @@ export type BrowserSurfaceLayout = {
 
 
 export interface PortableTranscript {
+  replacedRecords?: string[];
+  localRecord?: string;
   runningOn?: string[];
   parentId?: string;
   sourceDevice?: string | null;
