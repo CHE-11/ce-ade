@@ -54,6 +54,8 @@ async function publishTranscript(key: string, pending: PendingTranscript) {
     await agentTranscripts(project, [agent], record, model, folder, undefined, undefined, parent);
     if (readState<PendingTranscript | null>(key, null) === pending) writeState(key, null);
   } catch (error) {
+    // A new record can precede its first saved message. Leave it queued for retry.
+    if (error === "Session messages are not available yet.") return;
     if (useAgents.getState().project === project) useAgents.setState({ notice: "Transcript sync pending. " + String(error) });
   } finally {
     publishing.delete(key);
@@ -98,7 +100,7 @@ import type {
 import type { ThinkingMode } from "../../../../types/git";
 import { releasePreview, type AgentMedia } from "../agent-media";
 import { formatAgentContext, type AgentContext } from "../agent-context";
-import { transcriptPrompt, withAttachments } from "../transcript-prompt";
+import { rulePaths, transcriptPrompt, withAttachments } from "../transcript-prompt";
 import { appendAttachments, sameContext, type ComposerTransfer } from "../composer-transfer";
 import {
   agentRuntimeStatus,
@@ -181,7 +183,7 @@ export type AgentPermissionRequest = {
 };
 
 export type TranscriptItem =
-  | { kind: "user"; historyLabels?: string[]; cheapId?: string; swarmId?: string; planId?: string; id: string; turnId: string; text: string; context: AgentContext[]; media: AgentAttachment[]; at: number }
+  | { kind: "user"; rules?: string[]; historyLabels?: string[]; cheapId?: string; swarmId?: string; planId?: string; id: string; turnId: string; text: string; context: AgentContext[]; media: AgentAttachment[]; at: number }
   | { kind: "message"; id: string; turnId: string; text: string }
   | { kind: "thought"; id: string; turnId: string; text: string }
   | ToolItem
@@ -275,9 +277,10 @@ type AgentStore = {
   refreshSessions: () => Promise<void>;
   select: (agent: string, name: string, recordId?: string) => void;
   /** Loads a session's transcript without changing the chat the dock is showing. */
+  projectSessions: (project: string) => Record<string, SessionState> | undefined;
   prepareSession: (agent: string, name: string) => Promise<void>;
   /** Allocates a chat immediately. The acpx session is created in the background. */
-  createSession: (agent: string, name?: string) => string | null;
+  createSession: (agent: string, name?: string, detached?: boolean) => string | null;
   pasteAttachments: (key: string, draft: ComposerTransfer) => void;
   closeSession: (agent: string, name: string) => Promise<void>;
   deleteSession: (target: import("../../../../types/git").DeleteAgentSession) => Promise<void>;
@@ -447,6 +450,11 @@ function applyUpdate(items: TranscriptItem[], turnId: string, event: AgentEvent,
   const update = event.message.params?.update;
   if (!update || typeof update !== "object") return items;
   const kind = update.sessionUpdate;
+  if (kind === "ce_ade_rules" && Array.isArray(update.rules)) {
+    const rules = update.rules.filter((v): v is string => typeof v === "string");
+    return items.map(item => item.kind === "user" && item.turnId === turnId
+      ? { ...item, rules } : item);
+  }
   if (kind === "agent_message" || kind === "agent_message_chunk" || kind === "agent_thought_chunk") {
     const content = update.content as AcpContent | AcpContent[];
     const text = Array.isArray(content) ? content.map(textOf).join("") : textOf(content);
@@ -525,7 +533,7 @@ function settleTools(items: TranscriptItem[], turnId: string): TranscriptItem[] 
   );
 }
 
-function historyItems(raw: unknown): TranscriptItem[] {
+export function historyItems(raw: unknown): TranscriptItem[] {
   const entries = raw && typeof raw === "object" && Array.isArray((raw as { entries?: unknown }).entries) ? (raw as { entries: unknown[] }).entries : [];
   const items: TranscriptItem[] = [];
   for (const entry of entries) {
@@ -543,7 +551,8 @@ function historyItems(raw: unknown): TranscriptItem[] {
       const build = message.match(/^Build plan: (.+)\r?\n<!-- ce-ade-build:([\w-]+) -->$/);
       const shown = build ? "Build plan: " + build[1] : message;
       if (!shown && !labels.length) continue;
-      items.push({ kind: "user", id, historyLabels: labels, swarmId, cheapId: cheap?.[1], planId: build?.[2], turnId: "history", text: shown, context: [], media: [], at: 0 });
+      const rules = Array.isArray(record.rules) ? record.rules.filter((v): v is string => typeof v === "string") : undefined;
+      items.push({ kind: "user", id, rules, historyLabels: labels, swarmId, cheapId: cheap?.[1], planId: build?.[2], turnId: "history", text: shown, context: [], media: [], at: 0 });
       continue;
     }
     if (kind === "thought") {
@@ -631,7 +640,7 @@ function migrateProjectWorkMode(project: string, agent: string, name: string) {
   writeState(oldKey, null);
 }
 
-export const useAgents = create<AgentStore>((set, get) => {
+const agentStore = (background=false) => create<AgentStore>((set, get) => {
   const projectSnapshots = new Map<string, { at: number; states: Record<string, SessionState>; sessions: AgentSession[]; agent: string }>();
   const backgroundRunning = new Map<string, Record<string, SessionState>>();
   // Keep recent results for a quick switch back. Only persisted, idle chats
@@ -980,13 +989,21 @@ export const useAgents = create<AgentStore>((set, get) => {
         if (item.chat && item.text == null) {
           const { agent, session, project: source, recordId } = item.chat;
           let items: TranscriptItem[];
-          if (source) {
-            items = historyItems(await agentSessionHistory(source, agent, session, 40, recordId || null));
+          if (source && item.chat.savedId) {
+            const { path } = await transcriptSettings();
+            const chats = await agentTranscripts(source, [], undefined, undefined, path);
+            const saved = chats.find(chat => chat.agent === agent && chat.id === item.chat?.savedId);
+            if (!saved) throw new Error("The mentioned chat is no longer available.");
+            items = syncedItems(session, saved);
+          } else if (source && item.chat.mention && !recordId) {
+            items = sessionsFor(source)?.[sessionKey(agent, session)]?.items ?? [];
+          } else if (source) {
+            items = historyItems(await agentSessionHistory(source, agent, session, item.chat.mention ? 500 : 40, recordId || null));
           } else {
             if (get().project === project) await loadHistory(agent, session);
             items = sessionsFor(project)?.[sessionKey(agent, session)]?.items ?? [];
           }
-          const text = formatChatTranscript(items);
+          const text = formatChatTranscript(items, item.chat.mention ? 20000 : undefined);
           if (text) resolvedChat = true;
           kept.push(text ? { ...item, text } : item);
           continue;
@@ -1084,6 +1101,7 @@ export const useAgents = create<AgentStore>((set, get) => {
         session: sessionName,
         recordId: owner.recordId,
         prompt,
+        rulePaths: rulePaths(next.text, kept, keptMedia),
         permissionMode: next.policyOverride ? permissions.permissionMode : (modeForTurn.permission ?? permissions.permissionMode),
         policyJson: permissions.policyJson,
         alwaysAsk: permissions.alwaysAsk,
@@ -1542,7 +1560,7 @@ export const useAgents = create<AgentStore>((set, get) => {
       }
       projectGeneration += 1;
       restoredHistory.clear();
-      useChatStats.getState().hydrate(project);
+      if (!background) useChatStats.getState().hydrate(project);
       if (!project) {
         releaseAttachments(get().attachments);
         set({ project: null, sessions: [], states: {}, attachments: {}, notice: null, changed: {}, logs: {}, composerDraft: null, plansHydratedFor: null });
@@ -1658,15 +1676,16 @@ export const useAgents = create<AgentStore>((set, get) => {
       void loadHistory(agent, name);
 
     },
+    projectSessions: sessionsFor,
     prepareSession: loadHistory,
-    createSession: (agent, name) => {
+    createSession: (agent, name, detached) => {
       const project = get().project;
       if (!project) return null;
       const requested = name?.trim() ?? "";
       const sessionName = requested || newId("chat");
       const key = ensureState(agent, sessionName);
       if (!requested) patchSession(key, () => ({ historyLoaded: true }));
-      get().select(agent, sessionName);
+      if (!detached) get().select(agent, sessionName);
       void provisionSession(project, agent, sessionName, requested.length > 0);
       return sessionName;
     },
@@ -2280,6 +2299,28 @@ export const useAgents = create<AgentStore>((set, get) => {
   };
 });
 
+export const useAgents = agentStore();
+const workers = new Map<string, typeof useAgents>();
+
+export function companionStore(project: string) {
+  let worker = workers.get(project);
+  if (useAgents.getState().project === project && !Object.values(worker?.getState().states ?? {}).some(s => s.running || s.queue.length)) return useAgents;
+  if (!worker) {
+    worker = agentStore(true);
+    workers.set(project, worker);
+    worker.getState().setProject(project);
+  }
+  return worker;
+}
+
+export function releaseCompanionStores(paths: string[]) {
+  for (const [path, worker] of workers) {
+    if (!paths.includes(path) && !Object.values(worker.getState().states).some(s => s.running || s.queue.length)) {
+      workers.delete(path);
+    }
+  }
+}
+
 export function useActiveSession() {
   return useAgents((state) => state.states[sessionKey(state.active.agent, state.active.name)] ?? null);
 }
@@ -2332,6 +2373,7 @@ export function startAgentEventPump() {
   const streams = streamScheduler((nextEvents, nextLogs) => {
     const start = profiling ? performance.now() : 0;
     useAgents.getState().applyEvents(nextEvents);
+    for (const worker of workers.values()) worker.getState().applyEvents(nextEvents);
     useAgents.getState().applyLogs(nextLogs);
     if (profiling) sample("agent.batch", start);
   });
@@ -2348,16 +2390,20 @@ export function startAgentEventPump() {
   const unlistenPermission = listen<AgentPermissionRequest>("agent-permission-request", (event) => {
     if (event.payload.turnId) streams.flush(event.payload.turnId);
     useAgents.getState().applyPermissionRequest(event.payload);
+    for (const worker of workers.values()) worker.getState().applyPermissionRequest(event.payload);
   });
   const unlistenPermissionCleared = listen<{ requestId: string }>("agent-permission-cleared", (event) => {
     useAgents.getState().clearPermissionRequest(event.payload.requestId);
+    for (const worker of workers.values()) worker.getState().clearPermissionRequest(event.payload.requestId);
   });
   const unlistenQuestion = listen<AgentQuestionRequest>("agent-question-request", (event) => {
     if (event.payload.turnId) streams.flush(event.payload.turnId);
     useAgents.getState().applyQuestionRequest(event.payload);
+    for (const worker of workers.values()) worker.getState().applyQuestionRequest(event.payload);
   });
   const unlistenQuestionCleared = listen<{ requestId: string }>("agent-question-cleared", (event) => {
     useAgents.getState().clearQuestionRequest(event.payload.requestId);
+    for (const worker of workers.values()) worker.getState().clearQuestionRequest(event.payload.requestId);
   });
   return () => {
     clearInterval(retry);

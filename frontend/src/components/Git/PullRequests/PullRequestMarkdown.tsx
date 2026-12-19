@@ -4,16 +4,19 @@ import rehypeRaw from "rehype-raw";
 import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import { cn } from "../../../lib/cn";
+import { markdownSections } from "../../../lib/markdown-sections";
 
 type PullRequestMarkdownProps = {
   id: string;
   source: string;
   className?: string;
   onOpenUrl: (url: string) => void;
+  editorSection?: Components["section"];
 };
 
-function buildComponents(onOpenUrl: (url: string) => void): Components {
+function buildComponents(onOpenUrl: (url: string) => void, editorSection?: Components["section"]): Components {
   return {
+    section: editorSection,
     a: ({ node: _node, href, children, ...props }) => (
       <a
         {...props}
@@ -21,7 +24,7 @@ function buildComponents(onOpenUrl: (url: string) => void): Components {
         className="text-sky-400 hover:text-sky-300 hover:underline"
         onClick={(event) => {
           event.preventDefault();
-          if (href && /^https?:\/\//i.test(href)) onOpenUrl(href);
+          if (href && (editorSection || /^https?:\/\//i.test(href))) onOpenUrl(href);
         }}
       >
         {children}
@@ -55,10 +58,10 @@ function buildComponents(onOpenUrl: (url: string) => void): Components {
   };
 }
 
-export function PullRequestMarkdown({ id, source, className, onOpenUrl }: PullRequestMarkdownProps) {
+export function PullRequestMarkdown({ id, source, className, onOpenUrl, editorSection }: PullRequestMarkdownProps) {
   return (
     <div id={id} className={cn("text-sm wrap-break-word text-zinc-200", className)}>
-      <Markdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeRaw, rehypeSanitize]} components={buildComponents(onOpenUrl)}>
+      <Markdown remarkPlugins={[remarkGfm]} rehypePlugins={editorSection ? [rehypeRaw, rehypeSanitize, markdownSections] : [rehypeRaw, rehypeSanitize]} components={buildComponents(onOpenUrl, editorSection)}>
         {source}
       </Markdown>
     </div>

@@ -1,4 +1,4 @@
----
+﻿---
 title: Contents
 order: 2
 ---
@@ -29,7 +29,7 @@ The bottom panel holds terminals. A task from the Tasks panel opens its own term
 
 ## Quick open
 
-`Ctrl+P` opens any file in the project by fuzzy name. The index respects `.gitignore`, project rules in `.ce-ade/ignore/index.ignore`, and skips build folders. See [Ignore files](skills-and-rules.mdx#ignore-files). In the same box:
+`Ctrl+P` opens any file in the project by fuzzy name. The index respects `.gitignore`, project rules in `.ce-ade/ignore/index.ignore`, and skips build folders. See [Ignore files](rules.mdx#ignore-files). In the same box:
 
 - `>` runs a command
 - `@` jumps to a symbol in the open file
@@ -57,7 +57,7 @@ Type `@` in the composer to attach a file, or press `Ctrl+L` to add the current 
 
 ce-ade needs `acpx` on your PATH, or Node.js 22.13 or later so it can run `npx acpx@latest`. [Prerequisites](prerequisites.mdx) lists the programs that must be on PATH. Install acpx with `npm i -g acpx@latest`. Each agent still signs in through its own CLI. [Agent setup](agent-setup.mdx) covers installing and signing in to each one.
 
-The Skills panel holds extra instructions that can be sent with agent messages. A skill can belong to the open project or to every project. Rules in `.ce-ade/rules/*.mdc` are sent with every message, and ignore files in `.ce-ade/ignore/` control what the agent, index, and inline suggestions skip. See [Skills and rules](skills-and-rules.mdx).
+The Skills panel holds extra instructions that can be sent with agent messages. A skill can belong to the open project or to every project. Rules in `.ce-ade/rules/*.mdc` can apply to every message or to matching files. Expand the rule count below a message to see what was included. Ignore files in `.ce-ade/ignore/` control what the agent, index, and inline suggestions skip. See [Skills](skills.mdx) and [Rules](rules.mdx).
 
 MCP servers the agent can call are described in [MCP](mcp.mdx).
 
@@ -106,4 +106,5 @@ To share settings with MEGA, select an empty synced folder on the first computer
 
 ce-ade copies older history and plugin files when safe and leaves originals in place. For conflicts, review the paths under **Settings → App** and choose which version to keep. You can keep both versions of a chat. If storage is unavailable, reconnect it and choose **Retry migration**. Open chat history again to recover queued replies. Keep the `ai/deleted` folder to prevent deleted conversations from reappearing.
 
-In **Settings ? App ? App Config**, enable **Sync chats through App Config**. Choose whether to include existing chats. Open a synced conversation from Projects or Agent History. The first reply includes the visible conversation as quoted context for a local session. Provider permissions and live processes stay on their original computer. Right-click a synced row for sharing details.
+In **Settings ➜ App ➜ App Config**, enable **Sync chats through App Config**. Choose whether to include existing chats. Open a synced conversation from Projects or Agent History. The first reply includes the visible conversation as quoted context for a local session. Provider permissions and live processes stay on their original computer. Right-click a synced row for sharing details.
+

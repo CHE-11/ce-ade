@@ -8,13 +8,14 @@ import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 
 const require = createRequire(import.meta.url);
-async function component(name) {
+async function component(name, overrides = {}) {
   const source = await readFile(new URL("../components/Agent/" + name + ".tsx", import.meta.url), "utf8");
   const { outputText } = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
   });
   const exports = {};
   const mocks = {
+    ...overrides,
     "@/lib/cn": { cn: (...classes) => classes.filter(Boolean).join(" ") },
     "./AgentMarkdown": {},
     "./AgentBrandIcon": { hasAgentBrand: () => false },
@@ -45,6 +46,20 @@ test("both panels open directly and keep sharing details on right-click", async 
     assert.match(row, /Open synced chat/);
     assert.doesNotMatch(row, /aria-haspopup|Summarize|Where is focus|>Continue</);
   }
+});
+
+test("a closed continuation stays out of Projects along with its local ancestor", async () => {
+  const { loadSavedChats, withSavedChats } = await component("SavedTranscripts", {
+    "@/lib/git-client": { savedChats: (_, records, __, tree) => {
+      assert.equal(tree, true);
+      assert.deepEqual(Array.from(records, pair => pair.join("/")), ["codex/old", "codex/other", "codex/closed"]);
+      return [{ ...item, archived: true, replacedRecords: ["old"] }];
+    } },
+  });
+  const local = [{ name: "codex", sessions: [{ recordId: "old" }, { recordId: "other" }], closedRecords: ["closed"] }];
+  const saved = await loadSavedChats("project", local, true);
+  assert.deepEqual(Array.from(withSavedChats(local, saved, true)[0].sessions, s => s.recordId), ["other"]);
+  assert.equal(withSavedChats(local, saved)[0].sessions[1].transcript, saved[0]);
 });
 
 test("a continued chat replaces only its local ancestor", async () => {

@@ -103,6 +103,8 @@ pub struct PromptRequest {
     pub record_id: Option<String>,
     pub prompt: String,
     #[serde(default)]
+    pub rule_paths: Vec<String>,
+    #[serde(default)]
     pub permission_mode: String,
     #[serde(default)]
     pub policy_json: String,
@@ -2635,14 +2637,12 @@ fn expand_synced_history(record: &Value, entries: &mut Vec<Value>) -> Option<Str
     Some(parent.into())
 }
 
-fn append_saved_message(entries: &mut Vec<Value>, message: &Value, project: &str, index: usize) {
+fn append_saved_message(entries: &mut Vec<Value>, message: &Value, _project: &str, index: usize) {
     let Some(object) = message.as_object() else {
         return;
     };
     if let Some(user) = object.get("User").or_else(|| object.get("user")) {
-        let shown = display_user_text(project, &joined_text(user.get("content")))
-            .trim()
-            .to_string();
+        let (shown, rules) = display_user_message(&joined_text(user.get("content")));
         if shown.is_empty() {
             return;
         }
@@ -2652,7 +2652,7 @@ fn append_saved_message(entries: &mut Vec<Value>, message: &Value, project: &str
             .filter(|id| !id.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| format!("history-user-{index}"));
-        entries.push(json!({ "kind": "user", "id": id, "text": shown }));
+        entries.push(json!({ "kind": "user", "id": id, "text": shown, "rules": rules }));
         return;
     }
     let Some(agent) = object.get("Agent").or_else(|| object.get("agent")) else {
@@ -2938,7 +2938,11 @@ fn is_continue_prompt(text: &str) -> bool {
 }
 
 /// The words the user typed. Rules, ignore lines, skills, and mode instructions stay off the bubble.
-fn display_user_text(project: &str, text: &str) -> String {
+fn display_user_text(_project: &str, text: &str) -> String {
+    display_user_message(text).0
+}
+
+fn display_user_message(text: &str) -> (String, Vec<String>) {
     // Providers may persist Windows line endings even for LF-delimited prompts.
     let normalized;
     let text = if text.contains("\r\n") {
@@ -2948,12 +2952,15 @@ fn display_user_text(project: &str, text: &str) -> String {
         text
     };
     if is_continue_prompt(text) {
-        return String::new();
+        return Default::default();
     }
     let text = unwrap_security_scope(text);
     let text = crate::agent_ignore::unwrap_prompt(text);
-    let rules = crate::agent_rules::read_rules(Path::new(project));
-    let text = crate::agent_rules::unwrap_prompt(text, &rules);
+    let (text, rules) = crate::agent_rules::unwrap_prompt(text);
+    (strip_user_instructions(text), rules)
+}
+
+fn strip_user_instructions(text: &str) -> String {
     let text = crate::project_ade::unwrap_task_guidance(text.trim_start());
     if is_continue_prompt(text) {
         return String::new();
@@ -3058,7 +3065,7 @@ fn strip_one_directive(text: &str) -> Option<&str> {
     Some(rest.strip_prefix("\n\n").unwrap_or(rest))
 }
 
-fn normalize_cli_history(value: Value, project: &str) -> Value {
+fn normalize_cli_history(value: Value, _project: &str) -> Value {
     let Some(entries) = value.get("entries").and_then(Value::as_array) else {
         return json!({ "entries": [] });
     };
@@ -3075,10 +3082,10 @@ fn normalize_cli_history(value: Value, project: &str) -> Value {
                 return None;
             }
             let user = role.eq_ignore_ascii_case("user");
-            let shown = if user {
-                display_user_text(project, text)
+            let (shown, rules) = if user {
+                display_user_message(text)
             } else {
-                text.trim().to_string()
+                (text.trim().to_string(), Vec::new())
             };
             if shown.is_empty() {
                 return None;
@@ -3091,6 +3098,7 @@ fn normalize_cli_history(value: Value, project: &str) -> Value {
                 .unwrap_or_else(|| format!("history-{index}"));
             Some(json!({
                 "kind": if user { "user" } else { "message" },
+                "rules": rules,
                 "id": id,
                 "text": shown,
             }))
@@ -5846,7 +5854,7 @@ fn run_turn_with_session(
 pub mod swarm;
 pub mod cheap;
 
-fn prepare_prompt(request: &mut PromptRequest) -> Result<(), String> {
+fn prepare_prompt(request: &mut PromptRequest) -> Result<Vec<String>, String> {
     validate_token(&request.agent, "agent")?;
     validate_token(&request.session, "session name")?;
     if !Path::new(&request.project).is_dir() {
@@ -5858,9 +5866,6 @@ fn prepare_prompt(request: &mut PromptRequest) -> Result<(), String> {
     if request.prompt.trim().is_empty() && request.attachments.is_empty() {
         return Err("Type a prompt first.".into());
     }
-    if crate::all_projects::is_workspace_root(&request.project) {
-        crate::all_projects::refresh_workspace_rules(&request.project)?;
-    }
     let root = Path::new(&request.project);
     let cwd = record_project(&request.project, &request.agent)?;
     let guided = if freehand::is(&request.agent) {
@@ -5869,10 +5874,11 @@ fn prepare_prompt(request: &mut PromptRequest) -> Result<(), String> {
     } else {
         crate::project_ade::wrap_task_guidance(&request.project, &request.prompt)
     };
+    let (guided, rules) = crate::agent_rules::prepend(root, &guided, &request.rule_paths);
     let text = wrap_security_scope(
         &request.permission_mode,
         &cwd,
-        &crate::agent_ignore::wrap_prompt(root, &crate::agent_rules::prepend(root, &guided)),
+        &crate::agent_ignore::wrap_prompt(root, &guided),
     );
     request.prompt = if freehand::is(&request.agent) {
         let target = freehand::target(&request.agent)?;
@@ -5888,11 +5894,17 @@ fn prepare_prompt(request: &mut PromptRequest) -> Result<(), String> {
     } else {
         prompt_payload(&text, &request.attachments)?
     };
-    Ok(())
+    Ok(rules)
 }
 
 pub fn prompt(app: &AppHandle, mut request: PromptRequest) -> Result<TurnResult, String> {
-    prepare_prompt(&mut request)?;
+    let rules = prepare_prompt(&mut request)?;
+    let _ = crate::windows::emit_turn(app, &request.turn_id, "agent-event", AgentEvent {
+        turn_id: &request.turn_id,
+        message: json!({"method":"session/update","params":{"update":{
+            "sessionUpdate":"ce_ade_rules", "rules":rules
+        }}}),
+    });
     let mut record_id = request.record_id.clone();
     let mut attempt = run_turn_with_session(app, &request, &mut record_id)?;
     for _ in 0..MAX_AUTO_CONTINUATIONS {
@@ -5930,6 +5942,7 @@ pub fn prompt(app: &AppHandle, mut request: PromptRequest) -> Result<TurnResult,
             session: request.session.clone(),
             record_id: record_id.clone(),
             prompt: continue_prompt(attempt.tool_calls == 0),
+            rule_paths: Vec::new(),
             permission_mode: request.permission_mode.clone(),
             policy_json: request.policy_json.clone(),
             always_ask: request.always_ask.clone(),
@@ -5999,6 +6012,7 @@ pub fn ask(
         session: "ce-ade-git".into(),
         record_id: None,
         prompt: prompt.to_string(),
+        rule_paths: Vec::new(),
         permission_mode: "read-project-ask".into(),
         policy_json: String::new(),
         always_ask: Vec::new(),
@@ -6338,6 +6352,7 @@ mod tests {
         let value = super::transcript_from_record(&record, "C:/missing-project", 40);
         let entries = value["entries"].as_array().unwrap();
         assert_eq!(entries[0]["text"], "Open the browser");
+        assert_eq!(entries[0]["rules"], json!(["rules.md"]));
         assert_eq!(entries[0]["kind"], "user");
         assert_eq!(entries[1]["kind"], "message");
         assert_eq!(entries[1]["text"], "I'll open it.");
@@ -6431,6 +6446,7 @@ mod tests {
             session: "main".into(),
             record_id: Some("rec-1".into()),
             prompt: "hi".into(),
+            rule_paths: Vec::new(),
             permission_mode: "read-project-ask".into(),
             policy_json: String::new(),
             always_ask: Vec::new(),

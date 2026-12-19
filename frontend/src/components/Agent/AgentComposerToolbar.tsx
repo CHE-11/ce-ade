@@ -142,7 +142,7 @@ export function AgentComposerToolbar({
         </button>
         {workMode === "cheap" && !freeHand && (
           <span id={sid("agent-cheap-limit")} className="text-[10px] text-zinc-400"
-            title={`Maximum for this run Ã‚Â· ${model || "Provider default"} Ã‚Â· ${thinking?.label ?? "Default thinking"}`}>Max</span>
+            title={`Maximum for this run · ${model || "Provider default"} · ${thinking?.label ?? "Default thinking"}`}>Max</span>
         )}
         {!freeHand && <>
         <MemoModelCombobox
@@ -275,11 +275,11 @@ export function AgentComposerToolbar({
         {menu?.kind === "pick" && (
           <ContextMenu id={sid("agent-pick-menu")} label="Select a UI element" x={menu.x} y={menu.y} anchorRight={menu.right} above {...menuDismiss}>
             {dev && <ContextMenuItem id={sid("pick-dev")} label="ce-ade Dev Mode" icon={<MousePointerSquareDashed />} onClick={() => choosePick("dev")} />}
-            <ContextMenuItem id={sid("pick-desktop")} label="Windows app or website Ã‚Â· Click or drag to crop" icon={<Crop />} onClick={() => choosePick("desktop")} />
-            <ContextMenuItem id={sid("pick-window")} label="Windows app or website Ã‚Â· Full window" icon={<Monitor />} onClick={() => choosePick("desktop", true)} />
+            <ContextMenuItem id={sid("pick-desktop")} label="Windows app or website - Click or drag to crop" icon={<Crop />} onClick={() => choosePick("desktop")} />
+            <ContextMenuItem id={sid("pick-window")} label="Windows app or website - Full window" icon={<Monitor />} onClick={() => choosePick("desktop", true)} />
             {browsers.flatMap(tab => [false, true].map(full => (
               <ContextMenuItem id={sid(`pick-${tab.key}-${full}`)} key={tab.key + full}
-                label={`${(tab.title || tab.url).slice(0, 30)} Ã‚Â· ${full ? "Full viewport" : "DOM + click or drag to crop"}`}
+                label={`${(tab.title || tab.url).slice(0, 30)} · ${full ? "Full viewport" : "DOM + click or drag to crop"}`}
                 icon={full ? <Monitor /> : <Crop />} onClick={() => choosePick({ label: browserLabel(tab.key) }, full)} />
             )))}
           </ContextMenu>

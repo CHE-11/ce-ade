@@ -125,13 +125,6 @@ export function ProjectsTreeSettings({ anchor, view, singleOpen, onClose, onView
           onChange={() => onView({ showFocus: !view.showFocus })}
         />
         <Toggle
-          id="projects-tree-settings-hide-group-chats"
-          label="Hide group chats"
-          hint="Hide group chat entries in this tree."
-          checked={view.hideGroupChats}
-          onChange={() => onView({ hideGroupChats: !view.hideGroupChats })}
-        />
-        <Toggle
           id="projects-tree-settings-single"
           label="One at a time"
           hint="Opening a project collapses the others."

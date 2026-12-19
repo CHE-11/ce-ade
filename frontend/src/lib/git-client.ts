@@ -1,4 +1,4 @@
-import type { ConversationKey, WriterAction } from "../../../types/git";
+import type { AppSettingsPatch, ConversationKey, WriterAction } from "../../../types/git";
 
 export function conversationAccess(key: ConversationKey, action: WriterAction, dirty: boolean) {
   return invoke<boolean>("conversation_access", { key, action, dirty });
@@ -265,7 +265,7 @@ export function bindProjectIdentity(path: string, id: string, previous: string |
   return invoke<void>("bind_project_identity", { path, id, previous });
 }
 
-export function patchAppSettings(patch: {
+export function patchAppSettings(patch: AppSettingsPatch & {
   fontZoom?: number;
   commitVerbosity?: CommitVerbosity;
   selectedPrompt?: number;
@@ -689,8 +689,8 @@ export function chatMaintenance(days: number, review?: string, legacy?: string, 
   return invoke<import("../../../types/git").ChatMaintenance>("chat_maintenance", { days, review, legacy, projectId });
 }
 
-export function savedChats(project: string, localRecords: [string, string][], exportAgents: string[] = []) {
-  return invoke<import("../../../types/git").PortableTranscript[]>("agent_transcripts", { project, exportAgents, localRecords });
+export function savedChats(project: string, localRecords: [string, string][], exportAgents: string[] = [], projectTree = false) {
+  return invoke<import("../../../types/git").PortableTranscript[]>("agent_transcripts", { project, exportAgents, localRecords, projectTree });
 }
 
 export function summarizeSavedChat(input: import("../../../types/git").SavedChatSummaryRequest) {
@@ -724,4 +724,11 @@ export function pickWindowElement(full: boolean) {
 
 export function pickDevComponent(project: string) {
   return invoke<ComponentSelection | null>("pick_dev_component", { project });
+}
+
+export function companionAvailable() {
+  return invoke<boolean>("companion_available");
+}
+export function companionControl<T = unknown>(action: import("../../../types/git").CompanionAction, data: object = {}) {
+  return invoke<T>("companion", {action, data});
 }

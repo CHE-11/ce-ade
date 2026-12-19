@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import ts from "typescript";
 import * as zustand from "zustand";
+import { transcriptPrompt } from "./transcript-prompt.ts";
 
 const source = await readFile(new URL("./stores/ai-chat.ts", import.meta.url), "utf8");
 test("existing chats export only for enabled agents in the current project and folder", async () => {
@@ -97,7 +98,7 @@ test("a delayed directory listing cannot undo a deletion or clear the draft", as
   assert.equal(store.getState().draft, "unsent");
 });
 
-async function sharing() {
+async function sharing(failure = Error("Offline")) {
   const source = await readFile(new URL("./stores/agents.ts", import.meta.url), "utf8");
   const body = source.slice(source.indexOf("const transcriptDestinations ="), source.indexOf("import { commandKey"));
   const parent = source.slice(source.indexOf("function sharedParent("));
@@ -112,10 +113,11 @@ async function sharing() {
   let online = false;
   const bindings = {
     exports: api,
+    transcriptPrompt,
     transcriptSettings: async () => preferences,
     agentTranscripts: async (...args) => {
       calls.push(args);
-      if (!online) throw Error("Offline");
+      if (!online) throw failure;
     },
     readState: (key, fallback) => entries.get(key) ?? fallback,
     writeState: (key, value) => entries.set(key, value),
@@ -127,6 +129,17 @@ async function sharing() {
   new Function(...Object.keys(bindings), compiled.outputText)(...Object.values(bindings));
   return { api, calls, entries, preferences, store, online: () => { online = true; } };
 }
+
+test("a new chat waits quietly for messages and syncs when they arrive", async () => {
+  const { api, calls, entries, store, online } = await sharing("Session messages are not available yet.");
+  await api.saveTranscript(Promise.resolve("sync"), "project", "agent", "record");
+  assert.equal(store.notice, undefined);
+  online();
+  api.retryTranscripts();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 2);
+  assert.equal([...entries.values()].filter(Boolean).length, 0);
+});
 
 test("agent retry stays bound to the intended folder, project and sharing preference", async () => {
   const { api, calls, entries, preferences, store, online } = await sharing();

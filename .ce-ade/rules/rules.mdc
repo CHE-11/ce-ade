@@ -4,6 +4,12 @@ The installed app can edit this repo and run a debug window beside it. Debug bui
 
 Run the agent in the installed app. The debug window is the app under test. Starting the same chat there takes that session away from this window.
 
+## Preserve UTF-8 source text
+
+Always specify UTF-8 when reading or writing source files through PowerShell. Use `Get-Content -LiteralPath $path -Raw -Encoding UTF8` for reads. Prefer targeted patches for edits. For whole-file writes, use `[System.IO.File]::WriteAllText($path, $text, [System.Text.UTF8Encoding]::new($false, $true))` for BOM-free UTF-8. Preserve any existing BOM and line endings.
+
+Windows PowerShell 5.1 can misread UTF-8 files without a BOM as Windows-1252. Never rely on default file encodings, shell redirection or an implicit text pipeline to rewrite source. If the encoding check fails, compare the reported lines with the original text and restore the intended characters.
+
 ## Run the debug window
 
 Call `list_tasks` and check `task_status` for both `Run Dev Hidden` and `Run Dev`. Reuse either active or starting run. They share the dev port, instance lock and feedback bridge. When neither is active, start `Run Dev Hidden` for automated checks. Use `Run Dev` for requested interactive testing that needs a visible window. Wait with `task_status` using the exact name, runId and waitSeconds: 20. Confirm the dev profile finished in `task_log`. Inspect the log after any exit before retrying.
@@ -29,5 +35,5 @@ An agent session keeps the MCP servers it started with. Close it and start anoth
 
 After making changes (when editing is permitted):
 
-1. Run the `TS Check` task (`pnpm ts:check`) to confirm TypeScript checks pass. Run it at most once at a time: if a check is already running, wait for that run to finish instead of starting another.
+1. Run the `TS Check` task (`pnpm ts:check`) to check UI text encoding and TypeScript. If a check is already running, wait for that run to finish instead of starting another.
 2. Verify UI and desktop changes through the ce-ade MCP in this turn using the dev task procedure above.

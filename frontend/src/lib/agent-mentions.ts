@@ -4,7 +4,7 @@ import { pathMentionToken } from "./agent-context";
 import { fencedCodeRanges } from "./markdown-fences";
 import { fileName } from "./paths";
 
-export type MentionFilterId = "file" | "dir" | "open" | "recent" | "image" | "skill";
+export type MentionFilterId = "file" | "dir" | "open" | "recent" | "image" | "skill" | "chat";
 
 export type MentionFilter = {
   id: MentionFilterId;
@@ -17,6 +17,7 @@ export type MentionFilter = {
 };
 
 export const MENTION_FILTERS: MentionFilter[] = [
+  { id: "chat", aliases: ["chat", "chats"], label: "Chats", hint: "Open and saved chats in this project" },
   { id: "file", aliases: ["file", "files"], label: "Files", hint: "Files only", kind: "files" },
   { id: "dir", aliases: ["dir", "dirs", "folder", "folders"], label: "Folders", hint: "Folders only", kind: "folders" },
   { id: "open", aliases: ["open", "tab", "tabs"], label: "Open files", hint: "Files open in the editor" },
@@ -37,8 +38,8 @@ export type ParsedMention = {
 };
 
 /** The `@` token that ends at the caret. `@/name` and `@dir:name` both list folders. */
-export function parseMention(before: string): ParsedMention | null {
-  const match = /(^|\s)@([^\s@]*)$/.exec(before);
+export function parseMention(before: string, includeChats = false): ParsedMention | null {
+  const match = (includeChats && /(^|\s)@(chats?:[^@\r\n:]*)$/i.exec(before)) || /(^|\s)@([^\s@]*)$/.exec(before);
   if (!match) return null;
   const raw = match[2];
   const start = before.length - raw.length - 1;
@@ -48,17 +49,17 @@ export function parseMention(before: string): ParsedMention | null {
   if (prefixed) {
     const word = prefixed[1].toLowerCase();
     const filter = MENTION_FILTERS.find((item) => item.aliases.includes(word));
+    if (filter?.id === "chat" && !includeChats) return { start, query: raw, filter: null };
     if (filter) return { start, query: filter.id === "dir" ? prefixed[2].replace(/\/+$/, "") : prefixed[2], filter: filter.id };
   }
   return { start, query: raw, filter: null };
 }
 
 /** Filters listed with a bare `@`: all of them before anything is typed, then the ones whose name starts with the query. */
-export function suggestFilters(query: string): MentionFilter[] {
+export function suggestFilters(query: string, includeChats = false): MentionFilter[] {
   const needle = query.toLowerCase();
-  if (!needle) return MENTION_FILTERS;
   if (/[/:.\\]/.test(needle)) return [];
-  return MENTION_FILTERS.filter((filter) => filter.aliases.some((alias) => alias.startsWith(needle)));
+  return MENTION_FILTERS.filter(filter => (includeChats || filter.id !== "chat") && filter.aliases.some(alias => alias.startsWith(needle)));
 }
 
 function compactText(value: string) {
@@ -211,26 +212,36 @@ function scoreLabel(label: ReturnType<typeof indexLabel>, query: ReturnType<type
   return null;
 }
 
-/** Token inserted for an open chat. Agent and session names are encoded so the token stays one word. */
-export function chatMentionToken(agent: string, session: string) {
-  return `chat:${encodeURIComponent(agent)}:${encodeURIComponent(session)}`;
+/** Match only the displayed name. Session IDs and transcript text are never search terms. */
+export function rankChatMentions<T extends { chat: { title: string } }>(rows: T[], query: string, limit: number) {
+  return rows.map(item => ({ item, score: localScore(item.chat.title, query) ?? -1 }))
+    .filter(row => row.score >= 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit)
+    .map(row => row.item);
 }
 
-export function parseChatMention(token: string): { agent: string; session: string } | null {
+/** Keep the original two-part token readable while preserving the label for saved chats. */
+export function chatMentionToken(agent: string, session: string, title?: string, recordId = "") {
+  const suffix = title ? `:${encodeURIComponent(recordId)}:${encodeURIComponent(title)}` : "";
+  return `chat:${encodeURIComponent(agent)}:${encodeURIComponent(session)}${suffix}`;
+}
+
+export function parseChatMention(token: string) {
   if (!/^chat:/i.test(token)) return null;
   const rest = token.slice(token.indexOf(":") + 1);
   const split = rest.indexOf(":");
   if (split <= 0 || split === rest.length - 1) return null;
   try {
-    return { agent: decodeURIComponent(rest.slice(0, split)), session: decodeURIComponent(rest.slice(split + 1)) };
+    const [agent, session, , title] = rest.split(":").map(decodeURIComponent);
+    return session ? { agent, session, ...(title && { title }) } : null;
   } catch {
     return null;
   }
 }
 
 /** User and assistant text from a chat, clipped to the latest part when it is long. */
-export function formatChatTranscript(items: readonly { kind: string; text?: string }[]) {
-  const limit = 16000;
+export function formatChatTranscript(items: readonly { kind: string; text?: string }[], limit = 16000) {
   const lines: string[] = [];
   let length = 0;
   for (let i = items.length - 1; i >= 0 && length < limit; i--) {
@@ -359,14 +370,14 @@ export function mentionTokenLabel(token: string) {
   const chat = parseChatMention(token);
   if (chat) {
     return {
-      label: chat.session || "Chat",
+      label: chat.title || chat.session || "Chat",
       title: `${chat.agent} · ${chat.session}`,
       path: token,
       folder: false,
       skill: false,
       chat: true,
       agent: chat.agent,
-      session: chat.session,
+      session: chat.title ? "" : chat.session,
     };
   }
   const skill = /^skill:/i.test(token);
@@ -388,13 +399,14 @@ export function displayMentions(text: string) {
 /** Whole-file context that a composer `@token` stands for, or null for selections and browser elements. */
 export function contextMentionToken(item: {
   page?: unknown;
-  chat?: { agent: string; session: string; project?: string };
+  chat?: { agent: string; session: string; project?: string; mention?: boolean };
   text: string | null;
   startLine: number | null;
   endLine: number | null;
   path: string;
   folder?: boolean;
 }) {
+  if (item.chat?.mention) return item.path;
   if (item.chat) return item.chat.project ? null : chatMentionToken(item.chat.agent, item.chat.session);
   if (item.page || item.text != null || item.startLine != null || item.endLine != null) return null;
   return pathMentionToken(item.path, item.folder);

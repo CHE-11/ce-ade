@@ -111,7 +111,7 @@ const tools = [
   },
   {
     name: "task_log",
-    description: "Recent output lines from a task ce-ade has run in this session.",
+    description: "Read recent output. After exit, reading your own unshared run dismisses its terminal tab and keeps its log available.",
     inputSchema: {
       type: "object",
       properties: { name: { type: "string", description: "Task name from tasks.yml." } },

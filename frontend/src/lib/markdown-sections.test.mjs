@@ -1,0 +1,123 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import test from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import ts from "typescript";
+import { moveFolds } from "./markdown-sections.ts";
+
+function component(path, { react, document } = {}) {
+  const url = new URL(path, import.meta.url);
+  const require = createRequire(url);
+  const { outputText } = ts.transpileModule(readFileSync(url, "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+  });
+  const exports = {};
+  new Function("exports", "require", "document", "window", outputText)(exports, name =>
+    name === "react" && react ? react : require(name.startsWith(".") ? name + ".ts" : name), document, globalThis);
+  return exports;
+}
+
+const { MarkdownFolds, MarkdownSection } = component("../components/Editor/MarkdownSection.tsx");
+const { PullRequestMarkdown } = component("../components/Git/PullRequests/PullRequestMarkdown.tsx");
+const { MarkdownToolbar, MarkdownToc } = component("../components/Editor/MarkdownToolbar.tsx");
+
+test("Markdown toolbar selects one mode and links the TOC toggle to the group", () => {
+  for (const mode of ["edit", "read", "live"]) {
+    const html = renderToStaticMarkup(createElement(MarkdownToolbar, { groupId: "g1", mode, tocOpen: true }));
+    assert.equal(html.match(/type="radio"/g).length, 3);
+    assert.equal(html.match(/ checked=""/g).length, 1);
+    assert.match(html, new RegExp('id="markdown-g1-' + mode + '"[^>]+checked=""'));
+    assert.match(html, /aria-expanded="true" aria-controls="markdown-g1-toc"/);
+  }
+});
+
+test("TOC dismisses once via X, toggle, outside pointer or Escape and cleans up listeners", () => {
+  const handlers = new Map();
+  const cleanup = [];
+  const panel = {};
+  let focused = 0;
+  let closed = 0;
+  const toggle = { focus() { focused++; } };
+  const document = {
+    getElementById: id => id === "markdown-g1-toc-toggle" ? toggle : null,
+    addEventListener: (type, listener, capture) => {
+      assert.equal(capture, true);
+      handlers.set(type, listener);
+    },
+    removeEventListener: (type, listener) => {
+      assert.equal(handlers.get(type), listener);
+      handlers.delete(type);
+    },
+  };
+  const react = {
+    memo: fn => fn, useCallback: fn => fn, useRef: () => ({ current: panel }),
+    useState: initial => [initial()], useEffect: effect => cleanup.push(effect()),
+  };
+  const { MarkdownToc, MarkdownToolbar } = component("../components/Editor/MarkdownToolbar.tsx", { react, document });
+  const model = { getValue: () => "", onDidChangeContent: () => ({ dispose() {} }) };
+  const onClose = () => { closed++; };
+  const nav = MarkdownToc({ groupId: "g1", model, onClose });
+  const bar = MarkdownToolbar({ groupId: "g1", tocOpen: true, onToggleToc: onClose });
+  const press = target => handlers.get("pointerdown")({ composedPath: () => [{}, target] });
+  press(panel);
+  assert.equal(closed, 0);
+  nav.props.children[0].props.children[1].props.onClick();
+  assert.deepEqual([closed, focused], [1, 1]);
+  press(toggle);
+  bar.props.children[1].props.onClick();
+  assert.deepEqual([closed, focused], [2, 1]);
+  press({});
+  assert.deepEqual([closed, focused], [3, 1]);
+  handlers.get("keydown")({ key: "Escape", preventDefault() {}, stopPropagation() {} });
+  assert.deepEqual([closed, focused], [4, 2]);
+  cleanup.forEach(dispose => dispose());
+  assert.equal(handlers.size, 0);
+});
+
+test("TOC entries use source lines for repeated headings, including formatted and Setext titles", () => {
+  const model = { getValue: () => "Intro\n=====\n\n## **Same**\n\n~~~\n# Example\n~~~\n\n## [Same](doc.md)\n\n> # Quote" };
+  const html = renderToStaticMarkup(createElement(MarkdownToc, { groupId: "g1", model }));
+  const entries = [...html.matchAll(/id="markdown-g1-toc-(\d+)-jump"[^>]*>(.*?)<\/button>/g)];
+  assert.deepEqual(entries.map(m => [m[1], m[2]]), [["1", "Intro"], ["4", "Same"], ["10", "Same"]]);
+  assert.doesNotMatch(html, /Example|Quote|<a /);
+});
+
+function render(source, lines = [], offset = 0, continues = false) {
+  const value = { id: "test", folded: new Set(lines), offset, continues, toggle() {} };
+  return renderToStaticMarkup(createElement(MarkdownFolds.Provider, { value },
+    createElement(PullRequestMarkdown, { id: "doc", source, editorSection: MarkdownSection })));
+}
+
+test("a section ends at its next peer or ancestor, including skipped heading levels", () => {
+  const source = "# **Parent**\nIntro\n### Child\nText\n## Peer\nMore\n# Next\nEnd";
+  const html = render(source, [1, 3]);
+  assert.match(html, /aria-label="Expand Parent" aria-expanded="false"/);
+  assert.match(html, /data-md-body="1" hidden=""/);
+  assert.match(html, /data-md-body="3" hidden=""/);
+  const structure = [...html.matchAll(/<section id="test-section-(\d+)"|<\/section>/g)].map(m => m[1] ?? "end");
+  assert.deepEqual(structure, ["1", "3", "end", "5", "end", "end", "7", "end"]);
+  const reopened = render(source, [3]);
+  assert.match(reopened, /aria-label="Collapse Parent" aria-expanded="true"/);
+  assert.match(reopened, /aria-label="Expand Child" aria-expanded="false"/);
+});
+
+test("Setext and ATX headings fold, empty sections and heading-like text do not", () => {
+  const html = render("Title\n=====\n\n> # Quote\n\n~~~\n# Code\n~~~\n\n## Empty\n## Final\ntext\n## End");
+  assert.deepEqual([...html.matchAll(/aria-label="Collapse ([^"]+)"/g)].map(m => m[1]), ["Title", "Final"]);
+  assert.match(html, /data-md-start="1" data-md-end="2"/);
+  assert.match(html, /# Code/);
+});
+
+test("live editor fragments keep heading coordinates and allow folding over the editor", () => {
+  assert.match(render("# First\n", [], 0, true), /aria-label="Collapse First"/);
+  assert.match(render("\n## Later\nBody", [8], 6), /data-md-body="8" hidden=""/);
+  assert.deepEqual([...moveFolds(new Set([1, 3, 7]), 3, 4, 1)], [1, 8]);
+  assert.deepEqual([...moveFolds(new Set([1, 8]), 3, 5, -2)], [1, 6]);
+});
+
+test("pull request rendering has no editor folding controls", () => {
+  const html = renderToStaticMarkup(createElement(PullRequestMarkdown, { id: "pr", source: "# Title\nBody" }));
+  assert.doesNotMatch(html, /<button|data-md-|<section/);
+});

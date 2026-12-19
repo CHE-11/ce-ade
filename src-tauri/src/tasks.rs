@@ -195,6 +195,7 @@ fn request_task_approval(app: &AppHandle, project: &str, task: &ProjectTask) -> 
 #[derive(Default)]
 struct Log {
     project_id: Option<String>,
+    starter: Option<Caller>,
     users: Vec<Caller>,
     tab_id: Option<u64>,
     app: Option<AppHandle>,
@@ -551,6 +552,24 @@ pub fn log_lines(project: &str, name: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+// Snapshot output and tab identity under the same lock. A later run with the
+// same name must never be dismissed by a read of this generation's output.
+pub(crate) fn agent_log(project: &str, name: &str, caller: Option<&Caller>) -> (Vec<String>, Option<(u64, u64)>) {
+    let logs = lock();
+    let Some(log) = logs.get(&run_key(project, name)) else { return Default::default() };
+    let tab = caller.and_then(|owner| {
+        if owner.strong_count() == 0 || !log.starter.as_ref()?.ptr_eq(owner)
+            || !matches!(phase(log), "completed" | "failed")
+            || log.stopped || log.exit_code.is_none()
+            || log.users.iter().any(|user| user.strong_count() > 0 && !user.ptr_eq(owner))
+        {
+            return None;
+        }
+        Some((log.generation, log.tab_id?))
+    });
+    (log.lines.iter().cloned().collect(), tab)
+}
+
 pub fn run(app: AppHandle, project: &str, name: &str) -> Result<(), String> {
     if !Path::new(project).is_dir() {
         return Err(format!("Folder does not exist: {project}"));
@@ -812,7 +831,7 @@ fn start(
         logs.insert(
             key.clone(),
             Log {
-                users: caller.cloned().into_iter().collect(), tab_id: None,
+                starter: caller.cloned(), users: caller.cloned().into_iter().collect(), tab_id: None,
                 app: Some(app.clone()), project: project.into(), restarting: false, draining: false, command_done: false,
                 project_id: crate::project_identity::registered_id(project),
                 graph, group, focus: task.presentation.focus,
@@ -1323,12 +1342,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn final_log_only_dismisses_the_starting_turns_unshared_tab() {
+        let project = "test-final-log";
+        let key = run_key(project, "Check");
+        let owner = std::sync::Arc::new(());
+        let caller = std::sync::Arc::downgrade(&owner);
+        let other = std::sync::Arc::new(());
+        let reader = std::sync::Arc::downgrade(&other);
+        let read = || agent_log(project, "Check", Some(&caller));
+        lock().insert(key.clone(), Log {
+            generation: 7, tab_id: Some(42), exit_code: Some(0),
+            lines: VecDeque::from(["done".into()]), ..Default::default()
+        });
+        assert_eq!(read().1, None);
+        lock().get_mut(&key).unwrap().starter = Some(caller.clone());
+        assert_eq!(agent_log(project, "Check", Some(&reader)).1, None);
+        assert_eq!(read().1, Some((7, 42)));
+        assert_eq!(log_lines(project, "Check"), vec!["done"]);
+        lock().get_mut(&key).unwrap().running = true;
+        assert_eq!(read().1, None);
+        {
+            let mut logs = lock();
+            let run = logs.get_mut(&key).unwrap();
+            run.running = false;
+            run.exit_code = Some(1);
+            run.error = Some("failed".into());
+            run.users.push(reader);
+        }
+        assert_eq!(read().1, None);
+        drop(other);
+        assert_eq!(read().1, Some((7, 42)));
+        lock().remove(&key);
+    }
+
+    #[test]
     fn task_output_is_ordered_and_generation_scoped_without_a_renderer() {
         let project = "test-task-output";
         let name = "background";
         let key = run_key(project, name);
         lock().insert(key.clone(), Log {
-            users: Vec::new(), tab_id: None, app: None, project: project.into(), restarting: false, draining: false, command_done: false, graph: 0, group: String::new(), focus: false,
+            starter: None, users: Vec::new(), tab_id: None, app: None, project: project.into(), restarting: false, draining: false, command_done: false, graph: 0, group: String::new(), focus: false,
             project_id: None,
             temporary: None, source: None, name: name.into(), generation: 12,
             lines: VecDeque::new(), running: true, stopped: false, exit_code: None,

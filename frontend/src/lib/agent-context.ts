@@ -15,7 +15,7 @@ export type AgentContext = {
   /** Set when this chip is an element from the editor browser. */
   page?: { url: string; title: string; selector: string; name: string };
   /** Set when this chip is an open agent chat. `text` holds the transcript sent with the prompt. */
-  chat?: { agent: string; session: string; title: string; project?: string; recordId?: string };
+  chat?: { agent: string; session: string; title: string; project?: string; recordId?: string; mention?: boolean; savedId?: string };
 };
 
 export type ProjectDrop =

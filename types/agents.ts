@@ -51,6 +51,8 @@ export interface PromptRequest {
   session: string;
   recordId: string | null;
   prompt: string;
+  /** File references from this message, before adding generated instructions. */
+  rulePaths?: string[];
   permissionMode: string;
   policyJson: string;
   /** Tool names and command heads that require approval even when the mode would allow them. Ignored when `policyOverride` is set. */
@@ -133,6 +135,7 @@ export interface AcpPlanEntry {
 }
 
 export type AcpUpdate =
+  | { sessionUpdate: "ce_ade_rules"; rules: string[] }
   | { sessionUpdate: "agent_message_chunk" | "agent_thought_chunk" | "user_message_chunk"; content: AcpContent }
   | {
       sessionUpdate: "tool_call" | "tool_call_update";

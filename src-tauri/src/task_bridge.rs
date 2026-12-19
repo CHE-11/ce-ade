@@ -324,7 +324,11 @@ fn route(raw: &str, app: &AppHandle, token: &str) -> (u16, String) {
             let Some(name) = query_value(query, "name") else {
                 return (400, r#"{"error":"name is required"}"#.into());
             };
-            let lines = crate::tasks::log_lines(&project, &name);
+            let (lines, tab) = crate::tasks::agent_log(&project, &name, caller.as_ref());
+            if let Some((id, terminal)) = tab {
+                // Only remove the finished tab. Preserve logs and never stop dependencies.
+                let _ = dismiss(app, &project, &name, id, Some(terminal));
+            }
             (200, json!({ "name": name, "lines": lines }).to_string())
         }
         ("POST", "/tasks/run" | "/tasks/stop" | "/tasks/close") => {

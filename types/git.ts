@@ -1232,6 +1232,19 @@ export interface SettingsBackupRequest {
   settingsFolder: string;
 }
 
+/** Machine profile only. Missing switches are off. A patch inherits omitted fields. */
+export interface TabStyle {
+  width: number; // Zero sizes tabs to their content.
+  showTitle: boolean;
+  textSize: number;
+  padding: number;
+  verticalPadding: number;
+}
+
+export interface AppSettingsPatch {
+  tabStyle?: TabStyle;
+}
+
 export interface AppSettings {
   settingsFolder: string;
   settingsFile: string;
@@ -1274,6 +1287,7 @@ export interface AppSettings {
   /** Expanding a project in the Projects tree collapses every other project. */
   singleProjectOpen: boolean;
   iconOnlyTabs: boolean;
+  tabStyle: TabStyle;
   backupTimeZone: string;
   /** Height of a row in the projects tree, in pixels. */
   projectsRowHeight: number;
@@ -1467,3 +1481,17 @@ export type PageSelection = {
   viewport: { width: number; height: number };
   styles: Record<string, string> | null;
 };
+
+export type CompanionAction = "install" | "network" | "start" | "stop" | "sync" | "history" | "pending" | "details" | "pair" | "removeKey" | "recover" | "refresh" | "revoke" | "testPush";
+export interface CompanionDetails {
+  origin: string;
+  keys: string[];
+  audit: string[];
+  qr: string;
+  trust: boolean;
+  connected: boolean;
+  expiry?: string;
+  idle?: number;
+  version: string;
+  notifications?: { events?: string[] };
+}

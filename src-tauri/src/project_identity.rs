@@ -1,6 +1,6 @@
 use crate::{app_settings, fs_edit::atomic_write, project_ade::project_key};
 use serde_json::Value;
-use std::{fs, path::Path};
+use std::{fs, io::Write, path::Path};
 use uuid::Uuid;
 
 const WARNING: &str = "// DO NOT REMOVE FROM REPO OR THE PROJECT WONT RELINK IN CE-ADE.";
@@ -158,6 +158,39 @@ fn update(
     Ok((id, next))
 }
 
+const STARTER_FILES: &[(&str, &str)] = &[
+    ("tasks.yml", "# Uncomment the example and replace the command with your project's test command.\n# Test:\n#   command: pnpm test\n#   group: test\n"),
+    ("ignore/agent.ignore", "# Block agent access to matching paths. One pattern per line.\n# .env\n"),
+    ("ignore/index.ignore", "# Exclude matching paths from the project index.\n# build/\n"),
+    ("ignore/suggestion.ignore", "# Disable inline suggestions in matching files.\n# *.generated.ts\n"),
+    ("rules/rules.mdc", "---\ndescription: Project conventions\nalwaysApply: true\n---\n\n# Project rules\n\n<!-- Add project conventions, test commands and constraints here. -->\n"),
+    ("skills/template/SKILL.md", "---\nname: template\ndescription: Example only. Replace this with when to use the skill.\n---\n\n# Skill template\n\n<!-- Rename the folder and name together. Describe the goal, steps and how to verify the result. -->\n"),
+];
+
+fn create_starter_file(folder: &Path, relative: &str, contents: &str) -> std::io::Result<()> {
+    let mut path = folder.to_owned();
+    let mut parts = relative.split('/').peekable();
+    while let Some(part) = parts.next() {
+        path.push(part);
+        if parts.peek().is_some() {
+            match fs::create_dir(&path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if !path.symlink_metadata()?.is_dir() {
+                        return Ok(());
+                    }
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    match fs::File::create_new(path) {
+        Ok(mut file) => file.write_all(contents.as_bytes()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 fn resolve(root: &Path, expected: Option<Uuid>, replace: Option<Uuid>) -> Result<String, String> {
     if !root.is_dir() {
         return Err("Project folder is unavailable.".into());
@@ -171,14 +204,27 @@ fn resolve(root: &Path, expected: Option<Uuid>, replace: Option<Uuid>) -> Result
     if file.is_symlink() {
         return Err("Cannot write through a linked ade.json.".into());
     }
-    let text = match fs::read_to_string(&file) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => "{}\n".into(),
+    let (text, new_config) = match fs::read_to_string(&file) {
+        Ok(text) => (text, false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => ("{}\n".into(), true),
         Err(e) => return Err(e.to_string()),
     };
     let (id, next) = update(&text, expected, replace)?;
     if next != text {
         atomic_write(&file, next.as_bytes())?;
+    }
+    if new_config {
+        // Optional templates must never prevent the project from opening.
+        for &(relative, contents) in STARTER_FILES {
+            if relative == "tasks.yml"
+                && (folder.join("tasks.yaml").exists() || crate::workspace_discovery::has_legacy_tasks(root))
+            {
+                continue;
+            }
+            if let Err(error) = create_starter_file(&folder, relative, contents) {
+                eprintln!("Could not create .ce-ade/{relative}: {error}");
+            }
+        }
     }
     Ok(id)
 }
@@ -351,6 +397,53 @@ pub async fn bind_project_identity(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn starter_files_are_only_added_with_a_new_config() {
+        let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let folder = root.join(".ce-ade");
+        fs::create_dir_all(folder.join("ignore")).unwrap();
+        let agent = folder.join("ignore/agent.ignore");
+        fs::write(&agent, "private/").unwrap();
+        let id = resolve(&root, None, None).unwrap();
+        assert_eq!(fs::read_to_string(agent).unwrap(), "private/");
+        let tasks = folder.join("tasks.yml");
+        let template = fs::read_to_string(&tasks).unwrap();
+        let parsed = crate::project_ade::parse_tasks(&template, &root).unwrap();
+        assert!(parsed.tasks.is_empty() && parsed.warnings.is_empty());
+        assert!(folder.join("ignore/index.ignore").is_file());
+        assert!(folder.join("ignore/suggestion.ignore").is_file());
+        let rules = folder.join("rules/rules.mdc");
+        let skill = folder.join("skills/template/SKILL.md");
+        assert!(fs::read_to_string(&rules).unwrap().contains("alwaysApply: true"));
+        assert!(fs::read_to_string(&skill).unwrap().contains("name: template"));
+        fs::remove_file(&skill).unwrap();
+        fs::remove_file(&tasks).unwrap();
+        fs::write(&rules, "custom").unwrap();
+        assert_eq!(resolve(&root, None, None).unwrap(), id);
+        assert!(!skill.exists());
+        assert!(!tasks.exists());
+        assert_eq!(fs::read_to_string(rules).unwrap(), "custom");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn starter_tasks_preserve_existing_task_sources() {
+        for (source, contents) in [
+            (".ce-ade/tasks.yml", "Check: cargo check\n"),
+            (".ce-ade/tasks.yaml", "Check: cargo check\n"),
+            ("ade.json", r#"{"tasks":{"Check":"cargo check"}}"#),
+            ("ade.json", r#"{"hooks":{"beforeTurnComplete":["Check"]}}"#),
+        ] {
+            let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+            fs::create_dir_all(root.join(".ce-ade")).unwrap();
+            fs::write(root.join(source), contents).unwrap();
+            resolve(&root, None, None).unwrap();
+            assert_eq!(fs::read_to_string(root.join(source)).unwrap(), contents);
+            assert_eq!(root.join(".ce-ade/tasks.yml").exists(), source == ".ce-ade/tasks.yml");
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
     #[test]
     fn simultaneous_adds_share_one_id() {
         let root = std::env::temp_dir().join(Uuid::new_v4().to_string());

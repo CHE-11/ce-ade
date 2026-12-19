@@ -1,6 +1,6 @@
 import { Columns2, FileText, GitCompare, Play, Rows2 } from "lucide-react";
 import { runEditorFile } from "../../lib/run-file";
-import { memo, useCallback, useEffect, useMemo, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { AgentChat } from "../Agent/AgentChat";
 import { DocsPanel } from "../Docs/DocsPanel";
@@ -14,8 +14,8 @@ import { finishInteraction } from "../../lib/interaction-metrics";
 import { diffDocumentPath } from "../../lib/editor-actions";
 import { isPdfPath } from "../../lib/paths";
 import { documentModel, loadDocument } from "../../lib/monaco/documents";
-import { openAppLink } from "../../lib/open-link";
-import { PullRequestMarkdown } from "../Git/PullRequests/PullRequestMarkdown";
+import { MarkdownPreview, type MarkdownView } from "./MarkdownPreview";
+import { MarkdownToc, MarkdownToolbar } from "./MarkdownToolbar";
 import {
   useEditor,
   useDocumentSlice,
@@ -124,29 +124,6 @@ export function TabDragGhost() {
   );
 }
 
-function MarkdownPreview({ groupId, project, path, workspace }: Pick<Shared, "project" | "workspace"> & { groupId: string; path: string }) {
-  const model = documentModel(project, path);
-  const [source, setSource] = useState(() => model?.getValue() ?? "");
-  useEffect(() => {
-    if (!model) return;
-    const refresh = () => setSource(model.getValue());
-    refresh();
-    const subscription = model.onDidChangeContent(refresh);
-    return () => subscription.dispose();
-  }, [model]);
-
-  return (
-    <div id={`markdown-preview-${groupId}`} tabIndex={0} className="min-h-0 flex-1 overflow-auto p-6 select-text">
-      <PullRequestMarkdown
-        id={`markdown-content-${groupId}`}
-        source={source}
-        className="mx-auto max-w-4xl leading-6"
-        onOpenUrl={(url) => void openAppLink(url).catch((error) => workspace.reportError(error))}
-      />
-    </div>
-  );
-}
-
 const EditorGroup = memo(function EditorGroup({
   group,
   focused,
@@ -198,11 +175,24 @@ const EditorGroup = memo(function EditorGroup({
   const activeFileStatus = doc?.status ?? "";
   const activeFileReady = activeFile !== null && activeFileStatus === "ready";
   const activeFilePath = activeFile?.path ?? null;
-  const [previewKey, setPreviewKey] = useState<string | null>(null);
+  const [view, setView] = useState<MarkdownView | null>(null);
+  const [tocKey, setTocKey] = useState<string | null>(null);
+  const readingPosition = useRef({ path: "", line: 1 });
   const markdownKey = activeFileReady && (doc?.language === "markdown" || /\.(md|markdown|mdx|mdc|mdown|mkd)$/i.test(activeFile.path))
     ? `${project}\0${activeFile.id}\0${activeFile.path}`
     : null;
-  const previewing = markdownKey !== null && previewKey === markdownKey;
+  const previewing = markdownKey !== null && view?.key === markdownKey;
+  const tocOpen = markdownKey !== null && tocKey === markdownKey;
+  const markdownModel = markdownKey && activeFile && (tocOpen || previewing) ? documentModel(project, activeFile.path) : null;
+  const closeToc = useCallback(() => setTocKey(null), []);
+  useEffect(() => {
+    if (tocKey && tocKey !== markdownKey) closeToc();
+  }, [tocKey, markdownKey, closeToc]);
+  const jumpToHeading = useCallback((line: number) => {
+    if (!markdownKey || !activeFilePath) return;
+    if (previewing) setView({ key: markdownKey, live: !!view?.live, heading: line });
+    else useEditor.getState().openFile(activeFilePath, { group: group.id, line });
+  }, [markdownKey, activeFilePath, previewing, view?.live, group.id]);
 
   useEffect(() => {
     if (!project || !activeFilePath || activeFileStatus) return;
@@ -369,9 +359,16 @@ const EditorGroup = memo(function EditorGroup({
               projectName={projectName}
               path={activeFile.path}
               onReveal={onReveal}
-              markdownPreview={previewing}
-              onToggleMarkdown={markdownKey ? () => setPreviewKey(previewing ? null : markdownKey) : undefined}
               actions={<>
+                {markdownKey ? (
+                  <MarkdownToolbar
+                    groupId={group.id}
+                    mode={previewing ? (view?.live ? "live" : "read") : "edit"}
+                    onMode={mode => setView(mode === "edit" ? null : { key: markdownKey, live: mode === "live" })}
+                    tocOpen={tocOpen}
+                    onToggleToc={tocOpen ? closeToc : () => setTocKey(markdownKey)}
+                  />
+                ) : null}
                 <button
                   id={`editor-tab-run-${group.id}`}
                   type="button"
@@ -412,8 +409,12 @@ const EditorGroup = memo(function EditorGroup({
             {activeFileStatus === "loading" || activeFileStatus === "" ? <DocumentLoading id={domId("document-loading", activeFile.id)} /> : null}
           </div>
         ) : null}
-        {previewing && activeFile ? (
-          <MarkdownPreview key={markdownKey} groupId={group.id} project={project} path={activeFile.path} workspace={workspace} />
+        {tocOpen && activeFile && markdownModel ? (
+          <MarkdownToc key={`toc-${markdownKey}`} groupId={group.id} model={markdownModel} onClose={closeToc} onJump={jumpToHeading} />
+        ) : null}
+        {previewing && activeFile && view ? (
+          <MarkdownPreview key={markdownKey} groupId={group.id} project={project} path={activeFile.path} workspace={workspace}
+            model={markdownModel} view={view} setView={setView} readingPosition={readingPosition} />
         ) : null}
         {activeFileReady ? (
           <div id={domId("editor-code-host", group.id)} className={previewing ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
@@ -424,6 +425,7 @@ const EditorGroup = memo(function EditorGroup({
               ready={activeFileReady}
               focused={focused && !previewing}
               visible={!previewing}
+              readingPosition={readingPosition}
               repos={repos}
               gitToken={gitToken}
             />

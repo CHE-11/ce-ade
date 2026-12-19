@@ -1,5 +1,5 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { AppWindow, Bot, Command, Computer, FolderSearch, MessageSquare, Minus, PanelBottom, PanelLeft, PanelRight, Search, Square, X } from "lucide-react";
+import { AppWindow, Bot, Command, FolderSearch, MessageSquare, Minus, PanelBottom, PanelLeft, PanelRight, Search, Square, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { Project } from "../../../types/git";
 import type { Command as AppCommand } from "../lib/commands";
@@ -13,7 +13,6 @@ import { AppMenuBar } from "./AppMenuBar";
 const modes = [
   { id: "agent", label: "Agent mode", Icon: Bot },
   { id: "chat", label: "Chat mode", Icon: MessageSquare },
-  { id: "computer-use", label: "Computer Use", Icon: Computer },
 ] as const;
 
 export type WorkspaceMode = (typeof modes)[number]["id"];

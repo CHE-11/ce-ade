@@ -27,7 +27,7 @@ async function revealDev() {
 if (await revealDev()) {
   console.log("Showing the existing debug window. Its original task is still running.");
 } else {
-  const result = spawnSync("pnpm tauri dev", {
+  const result = spawnSync(process.argv.includes("--companion") ? "pnpm tauri dev --features companion" : "pnpm tauri dev", {
     shell: true,
     stdio: "inherit",
     env: { ...process.env, CE_ADE_DEV_HIDDEN: "0" },

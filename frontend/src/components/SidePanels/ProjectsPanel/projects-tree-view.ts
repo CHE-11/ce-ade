@@ -23,7 +23,6 @@ export type ProjectsTreeView = {
   chatDetails: boolean;
   recentFirst: boolean;
   runningFirst: boolean;
-  hideGroupChats: boolean;
   editedProjectsOnly: boolean;
   needsAttentionOnly: boolean;
 };
@@ -43,7 +42,6 @@ const DEFAULT_PROJECTS_TREE_VIEW: ProjectsTreeView = {
   chatDetails: false,
   recentFirst: false,
   runningFirst: false,
-  hideGroupChats: false,
   editedProjectsOnly: false,
   needsAttentionOnly: false,
 };
@@ -71,7 +69,6 @@ export function readProjectsTreeView(saved = projectsTreeSnapshot()): ProjectsTr
     chatDetails: saved.chatDetails === true,
     recentFirst: saved.recentFirst === true,
     runningFirst: saved.runningFirst === true,
-    hideGroupChats: saved.hideGroupChats === true,
     editedProjectsOnly: saved.editedProjectsOnly === true,
     needsAttentionOnly: saved.needsAttentionOnly === true,
   };

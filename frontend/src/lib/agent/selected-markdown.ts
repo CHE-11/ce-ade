@@ -1,11 +1,35 @@
+// The menu takes focus before its command runs. Keep the original range for
+// native copy (both HTML and plain text), and snapshot Markdown while opening.
+export function transcriptSelection(panel: Element, selection = window.getSelection()) {
+  if (!selection?.anchorNode || !panel.contains(selection.anchorNode) ||
+      (selection.focusNode && !panel.contains(selection.focusNode))) return null;
+  const text = selection.toString();
+  if (!text) return null;
+  const range = selection.rangeCount === 1 ? selection.getRangeAt(0).cloneRange() : null;
+  return {
+    text,
+    markdown: selectedMarkdown(selection, panel) ?? text,
+    async copy() {
+      if (range && panel.contains(range.commonAncestorContainer)) {
+        selection.removeAllRanges();
+        selection.addRange(range);
+        if (selection.toString() === text && document.execCommand("copy")) return;
+      }
+      await navigator.clipboard.writeText(text);
+    },
+  };
+}
+
 // Walk from the message root so even a selection inside a single text node
 // retains its enclosing formatting. Range.cloneContents() drops those ancestors.
 export function selectedMarkdown(selection: Selection | null, panel: Element) {
   if (!selection || selection.isCollapsed || selection.rangeCount !== 1) return null;
   const range = selection.getRangeAt(0);
   const common = range.commonAncestorContainer;
-  const message = (common.nodeType === 1 ? common as Element : common.parentElement)?.closest(".agent-markdown");
-  if (!message || !panel.contains(message)) return null;
+  const root = common.nodeType === 1 ? common as Element : common.parentElement;
+  if (!root) return null;
+  const message = root.closest(".agent-markdown");
+  if (!panel.contains(message ?? root)) return null;
 
   function render(node: Node): string {
     if (!range.intersectsNode(node)) return "";
@@ -17,6 +41,7 @@ export function selectedMarkdown(selection: Selection | null, panel: Element) {
 
     const el = node as HTMLElement;
     const tag = el.tagName;
+    if (tag === "BUTTON" || el.getAttribute?.("aria-hidden") === "true") return "";
     const parts = Array.from(el.childNodes, render);
     const text = parts.join("");
     if (tag === "BR") return "  \n";
@@ -62,5 +87,7 @@ export function selectedMarkdown(selection: Selection | null, panel: Element) {
     return text;
   }
 
-  return render(message) || null;
+  // Include plain user prompts when the selection spans multiple messages.
+  if (!message && !root.querySelector(".agent-markdown")) return null;
+  return render(message ?? root) || null;
 }

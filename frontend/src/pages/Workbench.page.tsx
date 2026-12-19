@@ -26,7 +26,7 @@ import { ProjectsFilesPanel, resolveProjectsExplorerTarget } from "../components
 import { Splitter } from "../components/Splitter";
 import { TopBar, type WorkspaceMode } from "../components/TopBar";
 import { WelcomeView } from "../components/WelcomeView";
-import { ComputerUseStatusBar, WorkbenchStatusBar } from "../components/StatusBar/WorkbenchStatusBar";
+import { WorkbenchStatusBar } from "../components/StatusBar/WorkbenchStatusBar";
 import { AGENT_CONTEXT_EVENT, AGENT_FOCUS_EVENT, type AgentContextRequest } from "../lib/agent-context";
 import { openNewAgentChat } from "../lib/reuse-editor-tab";
 import { startBrowserAgent } from "../lib/browser-agent";
@@ -1080,10 +1080,6 @@ export function WorkbenchPage() {
           setMode("agent");
           ui.openSettings("editor");
         }} />}
-      {mode === "computer-use" && <>
-        <main id="computer-use-workspace" aria-label="Computer Use" className="min-h-0 flex-1" />
-        {!zen && <ComputerUseStatusBar />}
-      </>}
       <div id="agent-workspace" inert={!agentMode} className={agentMode ? "contents" : "hidden"}>
       {!workspace.gitReady ? (
         <p id="git-missing" className="border-b border-amber-900 bg-amber-950/50 px-3 py-1.5 text-xs text-amber-200">

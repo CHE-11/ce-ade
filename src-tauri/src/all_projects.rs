@@ -87,11 +87,6 @@ fn roots_at(root: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-pub fn refresh_workspace_rules(path: &str) -> Result<(), String> {
-    let root = workspace_root(path).ok_or("Invalid workspace path")?;
-    refresh_rules_at(&root)
-}
-
 /// Keep canonical paths for filesystem checks. In Markdown, a bare backslash
 /// before an underscore would disappear from the rendered project name.
 pub(crate) fn prompt_path(project: &Path) -> String {
@@ -109,6 +104,14 @@ pub(crate) fn prompt_path(project: &Path) -> String {
 }
 
 fn refresh_rules_at(root: &Path) -> Result<(), String> {
+    let rules = workspace_rules(root, &[]);
+    let rules_dir = root.join(".ce-ade").join("rules");
+    std::fs::create_dir_all(&rules_dir).map_err(|error| error.to_string())?;
+    crate::fs_edit::atomic_write(&rules_dir.join("rules.mdc"), rules.as_bytes())?;
+    Ok(())
+}
+
+pub(crate) fn workspace_rules(root: &Path, paths: &[String]) -> String {
     let projects = roots_at(root);
     let labels: Vec<_> = projects.iter().map(|project| prompt_path(project)).collect();
     let mut rules = String::from(
@@ -118,7 +121,7 @@ fn refresh_rules_at(root: &Path) -> Result<(), String> {
         rules.push_str(&format!("- {label}\n"));
     }
     for (project, label) in projects.iter().zip(labels) {
-        let own_rules = crate::agent_rules::read_rules(project);
+        let own_rules = crate::agent_rules::read(project, paths);
         if !own_rules.is_empty() {
             rules.push_str(&format!("\nRules for {label}:\n{own_rules}\n"));
         }
@@ -141,10 +144,7 @@ fn refresh_rules_at(root: &Path) -> Result<(), String> {
             }
         }
     }
-    let rules_dir = root.join(".ce-ade").join("rules");
-    std::fs::create_dir_all(&rules_dir).map_err(|error| error.to_string())?;
-    crate::fs_edit::atomic_write(&rules_dir.join("rules.mdc"), rules.as_bytes())?;
-    Ok(())
+    rules
 }
 
 pub fn project_for_workspace(workspace: &str, path: &str) -> Option<(PathBuf, String)> {
@@ -194,7 +194,7 @@ mod tests {
         sync_at(workspace.clone(), vec![project.display().to_string()]).unwrap();
         let canonical = project.canonicalize().unwrap();
         let roots = roots_at(&workspace);
-        let prompt = crate::agent_rules::prepend(&workspace, "Hello");
+        let (prompt, _) = crate::agent_rules::prepend(&workspace, "Hello", &[]);
         fs::remove_dir_all(dir).unwrap();
 
         assert_eq!(roots, [canonical.clone()]);

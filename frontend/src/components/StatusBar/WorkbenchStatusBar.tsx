@@ -401,14 +401,6 @@ function StatusControls({ updates, onOpenEditorSettings }: StatusControlsProps) 
   );
 }
 
-export function ComputerUseStatusBar() {
-  return (
-    <StatusBar id="computer-use-status-bar" className="items-center px-3">
-      Computer Use
-    </StatusBar>
-  );
-}
-
 export function ChatModeStatusBar(props: StatusControlsProps) {
   return (
     <StatusBar id="chat-mode-status-bar" className="justify-end gap-[var(--status-bar-group-gap)]">

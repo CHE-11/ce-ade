@@ -1,4 +1,5 @@
-import { ArrowDown, ArrowUp, Copy, CopyPlus, Loader2, MessageSquare, Pencil, Quote, RotateCcw, Undo2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Copy, CopyPlus, FileCode2, Loader2, MessageSquare, Pencil, Quote, RotateCcw, Undo2, X } from "lucide-react";
+import { transcriptSelection } from "@/lib/agent/selected-markdown";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { transcriptPrompt } from "@/lib/transcript-prompt";
 import { createPortal } from "react-dom";
@@ -268,7 +269,7 @@ export function AiChatTranscript({ sid, project, visible, onCopyConversation }: 
   const [heightTick, setHeightTick] = useState(0);
   const [away, setAway] = useState(false);
   const rewinding = useAiChat((state) => state.rewinding);
-  const [menu, setMenu] = useState<{ x: number; y: number; message?: AiChatMessage; text: string; selection: string; chip: ComposerTransfer | null } | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; message?: AiChatMessage; text: string; selection: ReturnType<typeof transcriptSelection>; chip: ComposerTransfer | null } | null>(null);
   const [pending, setPending] = useState<{ message: AiChatMessage; mode: "edit" | "revert" } | null>(null);
   const messages = useMemo(() => conversation?.messages.map(message => {
     if (message.role !== "user") return message;
@@ -428,15 +429,22 @@ export function AiChatTranscript({ sid, project, visible, onCopyConversation }: 
             }} />
           )}
           {menu.selection ? (
-            <ContextMenuItem id={sid("ai-chat-copy-selection")} icon={<Copy />} label="Copy selection" onClick={() => copy(menu.selection)} />
+            <ContextMenuItem id={sid("ai-chat-copy-selection")} icon={<Copy />} label="Copy selection" onClick={() => {
+              setMenu(null);
+              void menu.selection?.copy().catch(() => useAiChat.setState({ error: "Could not copy to the clipboard." }));
+            }} />
           ) : null}
+          {(menu.selection || menu.text) && (
+            <ContextMenuItem id={sid("ai-chat-copy-markdown")} icon={<FileCode2 />} label="Copy as Markdown"
+              onClick={() => copy(menu.selection?.markdown ?? menu.text)} />
+          )}
           {menu.text && <ContextMenuItem id={sid("ai-chat-copy-message")} icon={<Copy />}
             label="Copy Chat" onClick={() => copy(menu.text)} />}
           <ContextMenuItem id={sid("ai-chat-copy-conversation")} icon={<CopyPlus />} label="Copy Entire Chat"
             disabled={!messages.length && !streaming} onClick={() => { setMenu(null); onCopyConversation(); }} />
           {chatFolder && (menu.selection || menu.text) && (
             <ContextMenuItem id={sid("ai-chat-copy-quote")} icon={<Quote />} label="Copy as quote"
-              onClick={() => copy((menu.selection || menu.text).replace(/^/gm, "> "))} />
+              onClick={() => copy((menu.selection?.text ?? menu.text).replace(/^/gm, "> "))} />
           )}
           {target?.role === "user" ? (
             <ContextMenuItem
@@ -519,8 +527,7 @@ export function AiChatTranscript({ sid, project, visible, onCopyConversation }: 
           if (event.defaultPrevented || !(event.target instanceof Element)) return;
           const row = event.target.closest<HTMLElement>("[data-ai-chat-row]");
           const message = row ? messages.find((item) => item.id === row.dataset.aiChatRow) : undefined;
-          const selection = window.getSelection();
-          const selected = selection?.anchorNode && event.currentTarget.contains(selection.anchorNode) ? selection.toString() : "";
+          const selected = transcriptSelection(event.currentTarget);
           const text = message?.text ?? (event.target.closest("[aria-live=polite]") ? streaming : "");
           if (!chatFolder && !message && !text && !selected) return;
           event.preventDefault();

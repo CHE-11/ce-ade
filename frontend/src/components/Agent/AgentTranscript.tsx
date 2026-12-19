@@ -30,6 +30,28 @@ import { Button } from "../Button";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { ToolCallCard } from "./ToolCallCard";
 
+function MessageRules({ id, rules }: { id: string; rules?: string[] }) {
+  if (!rules) return null;
+  if (!rules.length) {
+    return <span id={id} className="ml-auto block w-fit text-[11px] text-zinc-400">No rules included</span>;
+  }
+  return (
+    <details id={id} className="group/rules ml-auto w-fit max-w-full text-xs text-zinc-400">
+      <summary
+        id={id + "-toggle"}
+        className="ml-auto flex w-fit cursor-pointer list-none items-center gap-1 rounded px-1 py-0.5 text-[11px] hover:bg-zinc-800 hover:text-zinc-200 focus-visible:outline-2 focus-visible:outline-sky-400"
+      >
+        <ChevronRight id={id + "-arrow"} aria-hidden size={12} className="group-open/rules:rotate-90" />
+        {rules.length} {rules.length === 1 ? "rule" : "rules"} included
+      </summary>
+      <ul id={id + "-list"} className="mt-1 max-h-40 overflow-y-auto border-l border-zinc-700 pl-2 text-zinc-300">
+        {rules.map((rule, index) => (
+          <li id={id + "-" + index} key={index} className="py-0.5 [overflow-wrap:anywhere]">{rule}</li>
+        ))}
+      </ul>
+    </details>
+  );
+}
 
 type Props = {
   session: SessionState;
@@ -294,6 +316,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
                 <Button id={id + "-edit"} size="xs" disabled={blocked || (!active && busy)} onClick={() => run(false)}>Edit</Button>
                 <Button id={id + "-build"} size="xs" variant="primary" title={action.title} disabled={action.disabled || blocked || busy || !plan?.markdown.trim()} onClick={() => run(true)}>Build</Button>
               </div>
+              <MessageRules id={id + "-rules"} rules={item.rules} />
               <SwarmRunCard project={project} id={id + "-swarm"} turn={item.swarmId ?? item.turnId} />
               {item.cheapId && <CheapRunCard project={project} id={id + "-cheap"} turn={item.cheapId} />}
             </div>
@@ -380,6 +403,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
             {item.text ? (
               <AgentMarkdown id={`${id}-text`} source={item.text} project={project} user />
             ) : null}
+            <MessageRules id={id + "-rules"} rules={item.rules} />
           </div>
           <SwarmRunCard project={project} id={id+"-swarm"} turn={item.swarmId??item.turnId} />
           {item.cheapId && <CheapRunCard project={project} id={id + "-cheap"} turn={item.cheapId} />}
@@ -623,7 +647,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
                 Ask {session.agent} about this project
               </p>
               <p id={sid("agent-transcript-empty-copy")} className="max-w-md text-xs text-zinc-500">
-                Type @ to attach files, paste or drop an image or video, or / for plan, ask, and skills. Press Ctrl+L in the editor to add a selection. Rules in .ce-ade/rules/*.mdc are sent with every message. Paths in .ce-ade/ignore/agent.ignore are hidden from the agent.
+                Type @ to attach files, paste or drop an image or video, or / for plan, ask, and skills. Press Ctrl+L in the editor to add a selection. Expand the rule count under a message to see which project rules were included. Paths in .ce-ade/ignore/agent.ignore are hidden from the agent.
               </p>
             </div>
             {profile && (profile.packageManager || profile.frameworks.length > 0) ? (

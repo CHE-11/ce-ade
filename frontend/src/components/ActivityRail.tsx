@@ -1,5 +1,5 @@
 import { sessionSummary } from "../lib/agent/session-summary";
-import { AppWindow, ArrowLeftRight, Baseline, CircleHelp, Keyboard, Settings } from "lucide-react";
+import { AppWindow, ArrowLeftRight, Baseline, CircleHelp, Keyboard, Settings, type LucideIcon } from "lucide-react";
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { cn } from "../lib/cn";
 import { keybindingLabel } from "../lib/commands";
@@ -43,6 +43,58 @@ function railButtonClass(labels: boolean) {
   return cn(
     "relative flex cursor-pointer items-center justify-center text-zinc-500 transition-colors hover:text-zinc-200",
     labels ? "min-h-11 w-full min-w-0 flex-col gap-0.5 py-1" : "size-11",
+  );
+}
+
+function railClass(side: SideId, labels: boolean) {
+  return cn(
+    "flex shrink-0 flex-col items-center bg-chrome select-none",
+    labels ? "w-14 gap-3" : "w-11",
+    side === "left" ? "border-r border-zinc-800" : "border-l border-zinc-800",
+  );
+}
+
+type WorkspaceAction = {
+  id: string;
+  label: string;
+  title: string;
+  icon: LucideIcon;
+  active?: boolean;
+  disabled?: boolean;
+  onClick?: () => void;
+};
+
+// Fixed workspace actions share editor rail styling without registering draggable editor tools.
+export function WorkspaceRail({ id, side, label, top = [], bottom = [] }: {
+  id: string;
+  side: SideId;
+  label: string;
+  top?: WorkspaceAction[];
+  bottom?: WorkspaceAction[];
+}) {
+  const labels = useLayout(state => state.railLabels);
+  function action({ id, label, title, icon: Icon, active, disabled, onClick }: WorkspaceAction) {
+    return (
+      <button id={id} key={id} type="button" title={title} aria-label={label} aria-pressed={active}
+        disabled={disabled || !onClick} onClick={onClick}
+        className={cn(
+          railButtonClass(labels),
+          "w-full shrink-0 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sky-400",
+          "disabled:cursor-default disabled:opacity-60 disabled:hover:text-zinc-500",
+          active && "rail-button-active",
+        )}>
+        <Icon id={id+"-icon"} size={20} strokeWidth={1.5} aria-hidden="true" />
+        {labels && <RailCaption id={id+"-caption"} text={label} />}
+      </button>
+    );
+  }
+  return (
+    <nav id={id} aria-label={label} aria-hidden={!top.length && !bottom.length} className={cn(railClass(side, labels), "overflow-x-hidden overflow-y-auto")}>
+      {top.map(action)}
+      {bottom.length > 0 && <div id={id+"-bottom"} className={cn("mt-auto mb-1 flex w-full shrink-0 flex-col", labels && "gap-3")}>
+        {bottom.map(action)}
+      </div>}
+    </nav>
   );
 }
 
@@ -253,11 +305,7 @@ export function ActivityRail({ side, changedFiles, onOpenSettings, onOpenDocs }:
     <nav
       id={RAIL_ID[side]}
       aria-label={side === "left" ? "Views" : "Secondary views"}
-      className={cn(
-        "flex shrink-0 flex-col items-center bg-chrome select-none",
-        labels ? "w-14 gap-3" : "w-11",
-        side === "left" ? "border-r border-zinc-800" : "border-l border-zinc-800",
-      )}
+      className={railClass(side, labels)}
     >
       <div id={BAND_ID[side].top} className="contents">
         {top.map((tool, index) => renderTool(tool, index, "top", top.length))}

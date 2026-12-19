@@ -324,7 +324,7 @@ fn execute(app: &AppHandle, mut req: PromptRequest, body: String) -> Result<Repo
     req.prompt = wrap_security_scope(
         "read-project-strict",
         &req.project,
-        &crate::agent_ignore::wrap_prompt(root, &crate::agent_rules::prepend(root, &body)),
+        &crate::agent_ignore::wrap_prompt(root, &crate::agent_rules::prepend(root, &body, &req.rule_paths).0),
     );
     req.permission_mode = "policy".into();
     req.policy_override = None;
@@ -535,9 +535,6 @@ fn coordinate(
     let limit = opts.limit.clamp(1, 6);
     let command_rules = crate::app_settings::default_always_ask();
     let multi_project = crate::all_projects::is_workspace_root(&req.project);
-    if multi_project {
-        crate::all_projects::refresh_workspace_rules(&req.project)?;
-    }
     // Draft paths belong to one root. Never integrate them into the synthetic workspace.
     let coding = opts.coding
         && !multi_project

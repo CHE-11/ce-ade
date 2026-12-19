@@ -74,6 +74,30 @@ test("chat mentions read only the transcript suffix and preserve exact truncatio
   const expected = ("Assistant:\n" + "x".repeat(1000) + "\n\n").repeat(16) + "User:\nlast";
   assert.equal(formatChatTranscript(items), expected.slice(-16000));
   assert.equal(reads, 16);
+  reads = 0;
+  const longer = ("Assistant:\n" + "x".repeat(1000) + "\n\n").repeat(20) + "User:\nlast";
+  assert.equal(formatChatTranscript(items, 20000), longer.slice(-20000));
+  assert.equal(reads, 20);
+});
+
+test("agent mentions search only titles and retain distinct saved chat identities", async () => {
+  const m = await load("agent-mentions", {}, {
+    "./paths": { fileName: text => text },
+    "./markdown-fences": await load("markdown-fences"),
+  });
+  const chat = { title: "Build review: @work", session: "secret", get messages() { assert.fail("read chat contents"); } };
+  const rows = [{ chat }];
+  assert.equal(m.rankChatMentions(rows, "secret", 5).length, 0);
+  assert.equal(m.rankChatMentions(rows, "review", 5)[0], rows[0]);
+  assert.equal(m.parseMention("see @chat:build review", true).query, "build review");
+  assert.equal(m.parseMention("see @chat:build", true).filter, "chat");
+  assert.equal(m.parseMention("see @chat:build").filter, null);
+  const token = m.chatMentionToken("codex", chat.session, chat.title, "one");
+  assert.notEqual(token, m.chatMentionToken("codex", chat.session, chat.title, "two"));
+  assert.equal(m.mentionTokenLabel(token).label, chat.title);
+  assert.equal(m.mentionSpans("see @" + token + " now")[0].token, token);
+  assert.equal(m.contextMentionToken({ path: token, chat: { mention: true, project: "p" } }), token);
+  assert.equal(m.parseChatMention("chat:codex:old").session, "old");
 });
 
 test("AI Chat skips standing skills and only reads skills named in the current draft", async () => {

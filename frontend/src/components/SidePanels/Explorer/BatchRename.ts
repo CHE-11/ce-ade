@@ -4,7 +4,7 @@ import { useEditor } from "../../../lib/stores/editor";
 import { messageOf } from "../../../lib/tree";
 import { renameProjectPath, statPath } from "../../../lib/workbench-client";
 
-export type BatchFile = { rootProject: string; relativePath: string };
+export type BatchFile = { rootProject: string; relativePath: string; isFolder: boolean };
 
 function suffix(name: string, count: number) {
   const dot = name.lastIndexOf(".");
@@ -15,11 +15,11 @@ function suffix(name: string, count: number) {
 export async function batchRename(files: BatchFile[], text: string) {
   const names = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   if (names.length !== files.length || !files.length) {
-    throw new Error('Expected ' + files.length + ' file names, found ' + names.length + '.');
+    throw new Error('Expected ' + files.length + ' names, found ' + names.length + '.');
   }
   for (const name of names) {
     if (/[\\/:<>"|?*\x00-\x1f]|\.$/.test(name) || /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(name)) {
-      throw new Error('Invalid file name “' + name + '”. Enter a file name without a folder.');
+      throw new Error('Invalid name “' + name + '”. Enter a file or folder name without a path.');
     }
   }
 
@@ -27,20 +27,20 @@ export async function batchRename(files: BatchFile[], text: string) {
   const sources = new Set<string>();
   const taken = new Set<string>();
   const steps = [];
-  for (const [index, { rootProject: root, relativePath: from }] of files.entries()) {
+  for (const [index, { rootProject: root, relativePath: from, isFolder }] of files.entries()) {
     if (!root || !from) throw new Error("The project has changed.");
     const info = await statPath(root, from);
-    if (!info.exists || info.folder) throw new Error(from + " is no longer a file.");
+    if (!info.exists || info.folder !== isFolder) throw new Error(from + " is no longer a " + (isFolder ? "folder." : "file."));
     const key = projectKey(joinPath(root, from));
-    if (sources.has(key)) throw new Error("Duplicate file in the selection.");
+    if (sources.has(key)) throw new Error("Duplicate item in the selection.");
     sources.add(key);
     if (names[index] === fileName(from)) taken.add(key);
-    else steps.push({ root, from, name: names[index], folder: from.slice(0, from.lastIndexOf("/") + 1) });
+    else steps.push({ root, from, isFolder, name: names[index], folder: from.slice(0, from.lastIndexOf("/") + 1) });
   }
 
   // Reserve unchanged names first. Other sources can be reused, including in cycles.
-  const plan = [];
-  for (const { root, from, name, folder } of steps) {
+  const levels = new Map<number, { root: string; from: string; to: string; temp: string }[]>();
+  for (const { root, from, name, folder, isFolder } of steps) {
     let to = folder + name;
     for (let count = 1; ; count++) {
       const key = projectKey(joinPath(root, to));
@@ -49,10 +49,13 @@ export async function batchRename(files: BatchFile[], text: string) {
         break;
       }
       if (count >= 1000) throw new Error("No available name for " + name);
-      to = folder + suffix(name, count);
+      to = folder + (isFolder ? name + "_" + count : suffix(name, count));
     }
     const temp = folder + ".batch-rename-" + crypto.randomUUID();
+    const depth = projectKey(joinPath(root, from)).split("/").length;
+    const plan = levels.get(depth) ?? [];
     plan.push({ root, from, to, temp });
+    levels.set(depth, plan);
   }
 
   if (useEditor.getState().project !== workspace) throw new Error("The project has changed.");
@@ -71,8 +74,11 @@ export async function batchRename(files: BatchFile[], text: string) {
     }
   }
   try {
-    for (const { root, from, temp } of plan) await move(root, from, temp);
-    for (const { root, temp, to } of plan) await move(root, temp, to);
+    // Finish child swaps before moving their parent. Rollback restores parents first.
+    for (const [, plan] of [...levels].sort(([a], [b]) => b - a)) {
+      for (const { root, from, temp } of plan) await move(root, from, temp);
+      for (const { root, temp, to } of plan) await move(root, temp, to);
+    }
   } catch (error) {
     // Undo final names before restoring originals so swaps can unwind safely.
     const failures = [];

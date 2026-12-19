@@ -1,7 +1,13 @@
 import { AtSign, Folder, Library, ListTree, Loader2, MessageCircle } from "lucide-react";
-import { useLayoutEffect, useMemo, useRef } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { agentSessions } from "../../lib/agent-client";
+import { BUILTIN_AGENTS } from "../../lib/agent-models";
+import { chatLabel } from "../../lib/agent-summary";
+import { sessionKey, useAgents } from "../../lib/stores/agents";
+import { useSettings } from "../../lib/stores/settings";
+import { loadSavedChats, withSavedChats } from "./SavedTranscripts";
 import type { MentionHit } from "../../../../types/workbench";
-import { localScore, rankPaths, suggestFilters, type MentionFilter, type ParsedMention } from "../../lib/agent-mentions";
+import { chatMentionToken, localScore, rankChatMentions, rankPaths, suggestFilters, type MentionFilter, type ParsedMention } from "../../lib/agent-mentions";
 import { skillFolderMentions, type SkillFolderMention, type SlashCommand } from "../../lib/agent-slash";
 import { cn } from "../../lib/cn";
 import { fileName } from "../../lib/paths";
@@ -10,7 +16,70 @@ import { domId } from "../../lib/tree";
 import { MENTION_LIMIT, useMentionSearch, type OpenMention } from "../../lib/use-mention-search";
 import { FileIcon } from "../Editor/FileIcon";
 
+type ChatItem = {
+  kind: "chat";
+  key: string;
+  chat: { project: string; agent: string; session: string; title: string; recordId?: string; savedId?: string };
+};
+
+async function projectChats(project: string, current?: string) {
+  const state = useAgents.getState();
+  if (state.project !== project) return { rows: [], failed: true };
+  const names = new Set(state.runtime?.builtinAgents.length ? state.runtime.builtinAgents : BUILTIN_AGENTS);
+  for (const agent of useSettings.getState().agents.customAgents) if (agent.name.trim()) names.add(agent.name);
+  const open = Object.values(state.states).filter(s => s.recordId || s.running)
+    .map(({ key, name, agent, recordId }) => ({ key, name, agent, recordId }));
+  for (const s of open) names.add(s.agent);
+  let failed = false;
+  const groups = await Promise.all([...names].map(async name => ({
+    name, sessions: await agentSessions(project, name, true).catch(() => {
+      failed = true;
+      return [];
+    }), error: null,
+  })));
+  const saved = await loadSavedChats(project, groups).catch(() => {
+    failed = true;
+    return [];
+  });
+  const rows: ChatItem[] = [];
+  const seen = new Set<string>();
+  for (const group of withSavedChats(groups, saved)) {
+    const agent = group.name;
+    for (const s of group.sessions) {
+      const session = s.transcript ? "synced-" + s.transcript.id : s.name;
+      const id = sessionKey(agent, session);
+      seen.add(id);
+      if (id === current) continue;
+      const title = chatLabel(s);
+      rows.push({ kind: "chat", key: chatMentionToken(agent, session, title, s.recordId),
+        chat: { project, agent, session, title, recordId: s.recordId, savedId: s.transcript?.id } });
+    }
+  }
+  for (const { key, name, agent, recordId } of open) {
+    if (key === current || seen.has(key)) continue;
+    const title = chatLabel({ name });
+    rows.push({ kind: "chat", key: chatMentionToken(agent, name, title, recordId ?? ""),
+      chat: { project, agent, session: name, title, recordId: recordId ?? undefined } });
+  }
+  return { rows, failed };
+}
+
+function useProjectChats(project: string | null, current?: string) {
+  const [result, setResult] = useState<{ project: string; current?: string; rows: ChatItem[]; failed?: boolean }>();
+  useEffect(() => {
+    if (!project) return setResult(undefined);
+    let disposed = false;
+    void projectChats(project, current).then(
+      result => { if (!disposed) setResult({ project, current, ...result }); },
+      () => { if (!disposed) setResult({ project, current, rows: [], failed: true }); },
+    );
+    return () => { disposed = true; };
+  }, [project, current]);
+  return result?.project === project && result?.current === current ? result : undefined;
+}
+
 export type MentionItem =
+  | ChatItem
   | SkillFolderMention
   | { kind: "filter"; key: string; filter: MentionFilter }
   | { kind: "path"; key: string; hit: MentionHit }
@@ -24,12 +93,14 @@ function pathItem(hit: MentionHit): MentionItem {
   return { kind: "path", key: `${hit.folder ? "folder" : "file"}:${hit.path}`, hit };
 }
 
-export function useAgentMentionItems(project: string | null, mention: ParsedMention | null, visible: boolean, allSlashCommands: SlashCommand[]) {
+export function useAgentMentionItems(project: string | null, mention: ParsedMention | null, visible: boolean, allSlashCommands: SlashCommand[], current?: string) {
+  const chats = useProjectChats(visible && mention && (!mention.filter || mention.filter === "chat") ? project : null, current);
   const { openMentions, openFiles, hits, searchKind, indexReady, indexForProject, multiProject } = useMentionSearch(project, mention, visible);
   const skillFolders = useMemo(() => skillFolderMentions(allSlashCommands), [allSlashCommands]);
   const mentionItems = useMemo<MentionItem[]>(() => {
     if (!mention) return [];
-    const filters: MentionItem[] = mention.filter ? [] : suggestFilters(mention.query).map((filter) => ({ kind: "filter", key: `filter:${filter.id}`, filter }));
+    const filters: MentionItem[] = mention.filter ? [] : suggestFilters(mention.query, true).map((filter) => ({ kind: "filter", key: `filter:${filter.id}`, filter }));
+    if (mention.filter === "chat") return rankChatMentions(chats?.rows ?? [], mention.query, MENTION_LIMIT);
     if (mention.filter === "open") return openMentions.map(openMentionItem);
     if (mention.filter === "recent") return rankPaths(useEditor.getState().recent, mention.query, MENTION_LIMIT).map(pathItem);
     const skills: MentionItem[] = [];
@@ -71,21 +142,26 @@ export function useAgentMentionItems(project: string | null, mention: ParsedMent
     const openItems = openMentions.map(openMentionItem);
     const files = hits.filter((hit) => !hit.folder && !openFiles.has(hit.path)).map(pathItem);
     const folders = hits.filter((hit) => hit.folder).map(pathItem);
-    return [...skills, ...openItems, ...files, ...folders, ...otherSkills, ...filters];
-  }, [mention, hits, openMentions, openFiles, allSlashCommands, skillFolders]);
+    const chatHits = mention.query ? rankChatMentions(chats?.rows ?? [], mention.query, 5) : [];
+    return [...skills, ...openItems, ...chatHits, ...files, ...folders, ...otherSkills, ...filters];
+  }, [mention, hits, openMentions, openFiles, allSlashCommands, skillFolders, chats]);
   const mentionIndexing = Boolean(mention && searchKind && !indexReady);
   const mentionLocal = Boolean(mention && !searchKind);
-  return { mentionItems, mentionIndexing, mentionLocal, hits, indexForProject, multiProject };
+  const chatStatus = mention?.filter === "chat" && project && !chats ? "Loading chats…" : null;
+  const chatError = mention?.filter === "chat" && chats?.failed ? "Some chats could not be loaded" : null;
+  return { mentionItems, mentionIndexing, mentionLocal, hits, indexForProject, multiProject, chatStatus, chatError };
 }
 
 const EMPTY_FILTER_LABEL: Partial<Record<MentionFilter["id"], string>> = {
   open: "No open files match",
+  chat: "No chats match",
   recent: "No recent files match",
   skill: "No skills match. Add one in the Skills panel.",
 };
 
 export function MentionPopover({
   id,
+  error,
   indexing,
   filter,
   items,
@@ -94,6 +170,7 @@ export function MentionPopover({
   onHover,
 }: {
   id: string;
+  error?: string | null;
   /** Shown below any filter suggestions while this project's file index is still walking. */
   indexing: string | null;
   filter: MentionFilter | null;
@@ -147,7 +224,9 @@ export function MentionPopover({
           <span id={`${id}-indexing-label`}>{indexing}</span>
         </div>
       ) : null}
-      {!indexing && items.length === 0 && empty ? (
+      {error ? (
+        <div id={`${id}-error`} className="px-2 py-2 text-xs text-amber-400">{error}</div>
+      ) : !indexing && items.length === 0 && empty ? (
         <div id={`${id}-empty`} className="px-2 py-2 text-xs text-zinc-500">
           {empty}
         </div>
@@ -157,6 +236,15 @@ export function MentionPopover({
 }
 
 function MentionRow({ item }: { item: MentionItem }) {
+  if (item.kind === "chat") {
+    return (
+      <>
+        <MessageCircle id={domId("agent-mention-icon", item.key)} size={12} className="shrink-0 text-sky-300" />
+        <span id={domId("agent-mention-name", item.key)} className="truncate" title={item.chat.title}>{item.chat.title}</span>
+        <span id={domId("agent-mention-agent", item.key)} className="shrink-0 text-zinc-400">{item.chat.agent}</span>
+      </>
+    );
+  }
   if (item.kind === "filter") {
     return (
       <>

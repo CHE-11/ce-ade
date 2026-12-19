@@ -118,7 +118,7 @@ When a session starts, the server tells the agent what the `.ce-ade` folder hold
 - `stop_task` requires `name` and `runId`. It shuts down the exact run and keeps its terminal output. Dependencies still in use stay running.
 - `close_task` takes the same arguments. It waits for shutdown and confirms the tab was removed. It also dismisses finished or failed tabs. The task definition remains available for the next run.
 - `task_status` takes an optional `name`. With a name it returns that one task; `waitSeconds` waits up to 30 seconds for exit or background readiness. Pass the previous `runId` to detect replacement: if the returned ID differs, the result belongs to another run. Without a name it returns every task.
-- `task_log` takes `name` and returns output the task has written in this app session. The log keeps the latest 400 lines. A task that has not run yet has none.
+- `task_log` takes `name` and returns the latest 400 lines. When the agent that started a task reads its final output in the same turn, ce-ade dismisses the finished terminal tab and keeps the log available. Running, shared, cancelled and manually started tabs stay open.
 
 The name is the name in the file, such as `Dev`. An unknown name is an error.
 

@@ -1,6 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
+  AppWindow,
   BotOff,
   Check,
   ChevronDown,
@@ -1664,6 +1665,14 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
                   })}
                 />
               ) : null}
+              {!menu.folder ? (
+                <ContextMenuItem
+                  id={sid("explorer-menu-open-default")}
+                  icon={<AppWindow />}
+                  label="Open in default app"
+                  onClick={run(() => void workspace.openChange(menuRoot, menuRel, "default"))}
+                />
+              ) : null}
               <ContextMenuItem
                 id={sid("explorer-menu-agent")}
                 icon={<Sparkles />}
@@ -1694,15 +1703,20 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
               <ContextMenuItem id={sid("explorer-menu-copy-relative")} icon={<Copy />} label="Copy relative path" onClick={run(() => void navigator.clipboard.writeText(menuRel))} />
               <ContextMenuSeparator id={sid("explorer-menu-separator-3")} />
               <ContextMenuItem id={sid("explorer-menu-rename")} icon={<Pencil />} label="Rename…" trailing={<span id={sid("explorer-menu-rename-key")} className="text-[0.85em] text-zinc-500">F2</span>} onClick={() => startDraft("rename", menu.path, menu.folder)} />
-              {!menu.folder && !chatFiles && (
+              {!chatFiles && (
                 <ContextMenuItem
                   id={sid("explorer-menu-batch-rename")}
                   icon={<Pencil />}
                   label="Batch Rename…"
                   onClick={run(() => {
                     const paths = selectedPaths.includes(menu.path) ? selectedPaths : [menu.path];
-                    const files = new Set(rows.filter(({ entry }) => entry.kind === "file").map(({ entry }) => entry.relativePath));
-                    setBatch(paths.filter((path) => files.has(path)).map(resolveLocation));
+                    const entries = new Map(rows.map(({ entry }) => [entry.relativePath, entry]));
+                    setBatch(paths.flatMap((path) => {
+                      const entry = entries.get(path);
+                      const location = resolveLocation(path);
+                      if (!entry || !location.relativePath) return [];
+                      return [{ ...location, isFolder: entry.kind === "folder" }];
+                    }));
                   })}
                 />
               )}

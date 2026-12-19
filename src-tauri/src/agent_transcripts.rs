@@ -115,6 +115,7 @@ pub async fn agent_transcripts(
     running: Option<bool>,
     parent_id: Option<String>,
     local_records: Option<Vec<(String, String)>>,
+    project_tree: Option<bool>,
 ) -> Result<Vec<Transcript>, String> {
     crate::blocking(move || {
         let Some(id) = project_identity::registered_id(&project) else {
@@ -248,15 +249,34 @@ pub async fn agent_transcripts(
         for item in &mut items { item.running_on = activity.remove(&item.id).unwrap_or_default(); }
         items.sort_by(|a,b| b.updated_at.cmp(&a.updated_at));
         if let Some(records) = local_records {
-            filter_history(&mut items, &id, &records);
+            filter_history(&mut items, &id, &records, project_tree.unwrap_or(false));
         }
         Ok(items)
     }).await
 }
 
+#[test]
+fn closing_a_continuation_does_not_restore_its_parent_in_projects() {
+    let parent = transcript_key("project", "codex", "local");
+    let chat = |id: &str, ancestor: Option<&str>, archived: bool| {
+        let mut messages = vec![serde_json::json!({"role":"user","text":"first"})];
+        if archived { messages.push(serde_json::json!({"role":"assistant","text":"reply"})); }
+        serde_json::from_value::<Transcript>(serde_json::json!({
+            "version":1, "projectId":"project", "agent":"codex", "title":"chat",
+            "id":id, "parentId":ancestor, "archived":archived, "messages":messages
+        })).unwrap()
+    };
+    for tree in [false, true] {
+        let mut items = vec![chat(&parent, None, false), chat("child", Some(&parent), true)];
+        filter_history(&mut items, "project", &[("codex".into(), "local".into())], tree);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].replaced_records.contains(&"local".to_string()), tree);
+    }
+}
+
 // Only fold exact ancestors. Concurrent replies and older summary-based
 // continuations remain independent rows, even with a shared parent ID.
-fn filter_history(items: &mut Vec<Transcript>, project: &str, records: &[(String, String)]) {
+fn filter_history(items: &mut Vec<Transcript>, project: &str, records: &[(String, String)], project_tree: bool) {
     use std::collections::{HashMap, HashSet};
     let local: HashMap<_, _> = records.iter()
         .map(|(agent, record)| (transcript_key(project, agent, record), record)).collect();
@@ -266,7 +286,7 @@ fn filter_history(items: &mut Vec<Transcript>, project: &str, records: &[(String
     for chat in items.iter() {
         let Some(parent) = chat.parent_id.as_deref().and_then(|id| index.get(id)) else { continue };
         if chat.agent == parent.agent && chat.messages.len() > parent.messages.len()
-            && chat.messages.starts_with(&parent.messages) && !chat.archived {
+            && chat.messages.starts_with(&parent.messages) && (project_tree || !chat.archived) {
             parents.insert(chat.id.clone(), parent.id.clone());
             hidden.insert(parent.id.clone());
         }
@@ -389,7 +409,7 @@ pub async fn summarize_saved_chat(
 ) -> Result<String, String> {
     // The reader releases the storage lock before we wait for the provider.
     let matches = agent_transcripts(app, project.clone(), vec![], None, None, Some(destination),
-        None, None, None, None).await?;
+        None, None, None, None, None).await?;
     crate::blocking(move || {
         let chat = matches.into_iter().find(|t| t.id == transcript_id &&  t.project_id == project_id && t.agent == agent)
             .ok_or("Saved chat unavailable. Refresh chats and try again.")?;

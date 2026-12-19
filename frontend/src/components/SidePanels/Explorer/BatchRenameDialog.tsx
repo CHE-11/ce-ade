@@ -49,7 +49,7 @@ export function BatchRenameDialog({ id, files, onClose, onApplied }: Props) {
       theme: MONACO_THEME,
       value: files.map((file) => fileName(file.relativePath)).join("\n"),
       language: "plaintext",
-      ariaLabel: "New file names",
+      ariaLabel: "New file and folder names",
       minimap: { enabled: false },
       wordWrap: "off",
       lineNumbers: "on",
@@ -66,7 +66,7 @@ export function BatchRenameDialog({ id, files, onClose, onApplied }: Props) {
   return createPortal(
     <Dialog id={id} title="Batch Rename" open onClose={() => { if (!saving.current) onClose(); }}>
       <p id={id + "-help"} className="mb-3 text-xs text-zinc-300">
-        Edit {files.length} names in selection order, one per line. Taken names get _1, _2 and so on before the extension.
+        Edit {files.length} names in selection order, one per line. Taken names get _1, _2 and so on. For files, the number goes before the extension.
       </p>
       <div
         id={id + "-editor"}

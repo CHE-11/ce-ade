@@ -25,6 +25,18 @@
   color: "#cef413"
   isBackground: true
   readyPattern: "Finished .*dev.* profile"
+"Run Dev with Companion":
+  command: "node scripts/run-dev.mjs --companion"
+  detail: "Build the mobile export and start pnpm tauri dev --features companion. Stop ordinary dev first."
+  isBackground: true
+  readyPattern: "Finished .*dev.* profile"
+  mcpServer: "ce-ade"
+"Test Companion":
+  command: "cargo test --manifest-path src-tauri/Cargo.toml --lib --features companion companion::"
+  options:
+    env:
+      CE_ADE_TEST_MANIFEST: "1"
+  group: test
 "TS Check":
   command: "pnpm ts:check"
   color: "#16c498"

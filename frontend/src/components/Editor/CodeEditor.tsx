@@ -60,13 +60,14 @@ type Props = {
   ready: boolean;
   focused: boolean;
   visible: boolean;
+  readingPosition?: React.RefObject<{ path: string; line: number }>;
   repos: string[];
   /** Changes when commits or checkouts may have moved HEAD. */
   gitToken: string;
 };
 
 /** One persistent Monaco editor per editor group. Switching file tabs swaps models in place for instant transitions. */
-export function CodeEditor({ project, groupId, tab, ready, focused, visible, repos, gitToken }: Props) {
+export function CodeEditor({ project, groupId, tab, ready, focused, visible, readingPosition, repos, gitToken }: Props) {
   useViewMetrics("code", visible && ready);
   const hostRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null);
@@ -398,6 +399,28 @@ export function CodeEditor({ project, groupId, tab, ready, focused, visible, rep
       }
     };
   }, [groupId, project, tab?.id, tab?.path, ready]);
+
+  const wasHidden = useRef(false);
+  useLayoutEffect(() => {
+    const instance = editorRef.current;
+    if (!instance || !readingPosition || !tab) return;
+    const path = project + "\0" + tab.path;
+    if (!visible) {
+      wasHidden.current = true;
+      return;
+    }
+    if (wasHidden.current && readingPosition.current.path === path) {
+      instance.revealLineNearTop(readingPosition.current.line, monaco.editor.ScrollType.Immediate);
+    }
+    wasHidden.current = false;
+    const remember = () => {
+      const line = instance.getVisibleRanges()[0]?.startLineNumber;
+      if (visibleRef.current && line) readingPosition.current = { path, line };
+    };
+    remember();
+    const subscription = instance.onDidScrollChange(remember);
+    return () => subscription.dispose();
+  }, [visible, project, tab?.path, ready, readingPosition]);
 
   useLayoutEffect(() => {
     const instance = editorRef.current;

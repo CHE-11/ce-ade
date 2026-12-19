@@ -95,6 +95,7 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
     keywords: "app ce-ade updates folder shortcuts",
     preambleIds: ["app-settings-intro"],
     sections: [
+      { id: "app-settings-companion", label: "Companion", keywords: "mobile chat iPhone Tailscale YubiKey security key notifications" },
       { id: "app-settings-application", label: "Application", keywords: "executable version updates check path install" },
       { id: "app-settings-location", label: "App Config", keywords: "settings themes skills plugins conversations ai chat history folder ce-ade.json directory path share home drive open reveal agent transcripts autosave sync summary saved context" },
       { id: "app-settings-time-zone", label: "Time Zone", keywords: "timezone chat sidebar dates times settings backups UTC" },
@@ -148,6 +149,18 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
           { id: "appearance-settings-folder-indicator-label", label: "Folder indent guides", keywords: "tree indent lines" },
           { id: "appearance-settings-folder-color-block", label: "Folder color tinting", keywords: "background font color folders" },
           { id: "appearance-settings-folder-unique-label", label: "Unique color per folder", keywords: "palette rainbow folders" },
+        ],
+      },
+      {
+        id: "appearance-settings-tabs",
+        label: "Tab style",
+        keywords: "editor chat tabs",
+        controls: [
+          metric("tabs-width", "Width"),
+          { id: "tabs-title-label", label: "Show title", keywords: "hide names icons" },
+          metric("tabs-text-size", "Text size", "font"),
+          metric("tabs-padding", "Horizontal padding", "spacing"),
+          metric("tabs-vertical-padding", "Vertical padding", "height spacing"),
         ],
       },
       { id: "appearance-settings-editor", label: "Editor", keywords: "font minimap word wrap" },

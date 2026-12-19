@@ -1,97 +1,9 @@
 ---
-title: Skills and rules
-order: 6
+title: Skills
+order: 7
 ---
 
-# Skills and rules
-
-Rules and skills both give the agent your own instructions, so it follows your conventions without you typing them each time. They differ in where they live and how much the agent receives.
-
-- **Rules** are `.mdc` Markdown files in the project's `.ce-ade/rules/` folder. Every message in that project includes their full text. They sit in the repository, so everyone who clones it gets the same rules.
-- **Skills** are folders. Each one has a `SKILL.md` and can hold scripts, reference files, and templates. The agent gets a short list of the skills that are on, with each one's name, description, and path, and reads a skill's files when its description fits the task. Calling a skill with `/name` sends its whole `SKILL.md`.
-
-Neither one shows in your message bubble in the transcript. The agent receives them, but the transcript shows only what you typed.
-
-## When to use each
-
-Use a rule when the instruction belongs to the code and should hold for every task:
-
-- How the project is laid out, and which folder holds what
-- Naming, formatting, and style the code already follows
-- Commands to build, test, and run the project
-- Things the agent must never do here, such as editing generated files or adding dependencies without asking
-
-Use a skill for a procedure or body of knowledge that is only needed for some tasks:
-
-- A procedure with steps, such as writing a migration, cutting a release, or reviewing a pull request
-- Material too long to send on every turn, such as an API's quirks, a schema, or a style guide
-- Scripts the agent should run instead of rewriting, such as a validator or a generator
-- Your own habits for every project, kept in the settings folder
-
-| | Rules | Skills |
-| --- | --- | --- |
-| Stored in | `.ce-ade/rules/*.mdc` | `.ce-ade/skills/<name>/` in the project, or `skills/every-project/<name>/` and `skills/library/<name>/` in the settings folder |
-| Shared through the project repository | Yes | Project skills only |
-| Sent | Full text, every message | Name, description, and path while on. Full `SKILL.md` with `/name` |
-| Size limit | 48,000 characters for all rules together | `SKILL.md` up to 256 KB. `/name` sends the first 12,000 characters |
-
-## Rules
-
-### Create a rules file
-
-Open the agent panel and click the scroll icon in its header. If `.ce-ade/rules/rules.mdc` does not exist yet, ce-ade creates it from a short template and opens it in the editor. You can also create any `.mdc` file in `.ce-ade/rules/` yourself.
-
-```markdown
----
-description: Project rules for the agent.
-alwaysApply: true
----
-
-# Rules
-
-The agent follows these rules on every turn in this project.
-
-- Use pnpm, not npm or yarn.
-- Frontend code is in `frontend/src`. Shared types are in `types/`.
-- Run `pnpm test` after changing anything under `src/`.
-- Do not edit files in `generated/`.
-```
-
-YAML front matter (`description`, `globs`, `alwaysApply`) is optional.
-
-### Split rules into several files
-
-Every `.mdc` file in `.ce-ade/rules/` is included. Use separate files when the rules cover different areas, such as `rules.mdc`, `frontend.mdc`, `rust.mdc`, and `testing.mdc`, so each one stays short and easy to review.
-
-```text
-my-project/
-  .ce-ade/
-    rules/
-      rules.mdc
-      frontend.mdc
-      rust.mdc
-      testing.mdc
-```
-
-`rules.mdc` comes first when present. The remaining `.mdc` files in `rules/` follow in name order, ignoring case. To control the order, start the names with a number, such as `10-style.mdc` and `20-tests.mdc`. The agent sees each file under a header with its name, such as `--- rules/frontend.mdc ---`.
-
-Only files ending in `.mdc` directly inside `.ce-ade/rules/` are read (`.md` files and `.ce-ade/rules.md` are not read). Files that are empty or only whitespace are skipped. Subfolders inside `rules/` are not read. The rules come from the project folder you opened, not from nested repositories inside it.
-
-### When changes take effect
-
-ce-ade reads the rules again for every message. Save the file and the next message uses the new text. You do not need to restart the session.
-
-All rules together can hold 48,000 characters. When they are longer, the text stops at the limit and the agent is told that the rest was left out. Files later in the order are the ones cut, so put the most important rules in `rules.mdc`.
-
-### Writing good rules
-
-- Write one instruction per line, as a plain sentence.
-- Say what to do, not only what to avoid. "Use `cn()` to merge class names" is easier to follow than "don't concatenate class strings".
-- Show a short example when a pattern is hard to describe.
-- Keep rules about this project. Your personal preferences fit better as a skill in the settings folder.
-- Remove rules the project no longer follows. The agent obeys stale rules too.
-
-## Skills
+# Skills
 
 ### What a skill looks like
 
@@ -194,7 +106,7 @@ Skills made before skills were folders are written out once, the first time this
 
 For each message, ce-ade puts the parts in this order:
 
-1. Rules from `.ce-ade/rules/*.mdc` (`rules.mdc` first, then the rest by name)
+1. Matching [project rules](rules.mdx) from `.ce-ade/rules/*.mdc` (`rules.mdc` first, then the rest by name)
 2. The list of skills that are on: name, description, and the path to each `SKILL.md`, project skills first
 3. The full `SKILL.md` of skills you called with `/name` in this message
 4. The instruction for the current mode, such as plan or ask
@@ -251,7 +163,7 @@ If the rules cannot be read or parsed, suggestions pause until you fix them. Ope
 
 ## Troubleshooting
 
-- **The agent ignores a rule.** Check that the file ends in `.mdc` and sits directly in `.ce-ade/rules/` (not `.ce-ade/` or a subfolder). Make the rule more specific, or move it into `rules.mdc` if the rules are near the 48,000 character limit.
+- **The agent ignores a rule.** Expand the rule count under your message. If the file is missing, check its [patterns](rules.mdx#apply-a-rule-to-specific-files), its location directly under `.ce-ade/rules/`, and the combined 48,000-character limit.
 - **The agent does not use a skill.** Make sure it is on and that its `description` names the kind of task you asked for. Call it with `/name` to send the whole `SKILL.md`.
 - **A skill shows a warning.** Add a `SKILL.md` to the folder, or fix its front matter so the lines between the two `---` lines are valid YAML.
 - **A `/` command is missing.** The skill needs a readable `SKILL.md` and a name with letters or digits. Another skill may already use that command, or the name may be `plan` or `ask`.
@@ -259,3 +171,4 @@ If the rules cannot be read or parsed, suggestions pause until you fix them. Ope
 - **A teammate does not get my skill.** Skills in the settings folder stay on your computer. Drag its Library copy onto **This project** and commit `.ce-ade/skills`.
 - **A link will not add.** Use a public github.com or skills.sh link, or `owner/repo`. Private repositories stay on GitHub. If GitHub's rate limit is reached, wait and try again.
 - **Replace is the only way to update.** Adding a skill again asks to replace the folder. The previous folder goes to the Recycle Bin.
+

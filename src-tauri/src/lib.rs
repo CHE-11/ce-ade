@@ -1,3 +1,10 @@
+#[cfg(feature = "companion")]
+mod companion;
+
+#[tauri::command]
+fn companion_available() -> bool {
+    cfg!(feature = "companion")
+}
 mod agent_cli;
 mod agent_permissions;
 mod agent_plans;
@@ -2424,6 +2431,8 @@ pub fn run() {
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 let label = window.label().to_owned();
+                #[cfg(feature = "companion")]
+                companion::closed(&label);
                 cli::take(&label);
                 windows::release(&label);
                 browser::release_window(&label);
@@ -2433,6 +2442,9 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            #[cfg(feature = "companion")]
+            companion::companion,
+            companion_available,
             usage::usage_snapshot,
             drag_folder,
             git_available,

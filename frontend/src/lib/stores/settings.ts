@@ -149,6 +149,8 @@ type SettingsStore = {
   keybindings: Record<string, string>;
   singleProjectOpen: boolean;
   iconOnlyTabs: boolean;
+  tabStyle: AppSettings["tabStyle"];
+  saveTabStyle: (patch: Partial<AppSettings["tabStyle"]>) => Promise<void>;
   linkTarget: LinkTarget;
   chat: ChatSettings;
   aiChat: AiChatSettings;
@@ -185,6 +187,9 @@ export async function currentAgentPermissions() {
   return useSettings.getState().agents;
 }
 
+export const DEFAULT_TAB_STYLE = { width: 0, showTitle: true, textSize: 12, padding: 12, verticalPadding: 0 };
+let savingTabs = false;
+
 export const useSettings = create<SettingsStore>((set, get) => ({
   settings: null,
   editor: DEFAULT_EDITOR_SETTINGS,
@@ -193,6 +198,7 @@ export const useSettings = create<SettingsStore>((set, get) => ({
   keybindings: {},
   singleProjectOpen: false,
   iconOnlyTabs: false,
+  tabStyle: DEFAULT_TAB_STYLE,
   linkTarget: "internal",
   chat: DEFAULT_CHAT_SETTINGS,
   aiChat: DEFAULT_AI_CHAT_SETTINGS,
@@ -229,6 +235,7 @@ export const useSettings = create<SettingsStore>((set, get) => ({
       keybindings: cleanKeybindings(settings.keybindings),
       singleProjectOpen: settings.singleProjectOpen === true,
       iconOnlyTabs: settings.iconOnlyTabs === true,
+      tabStyle: savingTabs ? get().tabStyle : settings.tabStyle ?? DEFAULT_TAB_STYLE,
       linkTarget: normalizeLinkTarget(settings.linkTarget),
       chat: {
         ...DEFAULT_CHAT_SETTINGS,
@@ -267,6 +274,26 @@ export const useSettings = create<SettingsStore>((set, get) => ({
     set({ keybindings: next });
     await patchAppSettings({ keybindings: next });
     await get().load();
+  },
+  saveTabStyle: async (patch) => {
+    let saved = get().tabStyle;
+    set({ tabStyle: { ...saved, ...patch } });
+    // Coalesce slider events while the previous write is in flight.
+    if (savingTabs) return;
+    savingTabs = true;
+    try {
+      while (saved !== get().tabStyle) {
+        const tabStyle = get().tabStyle;
+        await patchAppSettings({ tabStyle });
+        saved = tabStyle;
+      }
+      set(state => ({ settings: state.settings && { ...state.settings, tabStyle: saved } }));
+    } catch (error) {
+      set({ tabStyle: saved });
+      throw error;
+    } finally {
+      savingTabs = false;
+    }
   },
   saveIconOnlyTabs: async (iconOnlyTabs) => {
     const previous = get().iconOnlyTabs;

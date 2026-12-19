@@ -1,5 +1,5 @@
 import { useWriter, WriterNotice } from "@/components/ConversationWriter";
-import { captureEdit, editHasSelection, fieldOf, restoreEdit, type SavedEdit } from "@/lib/composer-edit";
+import { captureEdit, editHasSelection, restoreEdit, type SavedEdit } from "@/lib/composer-edit";
 import { projectKey } from "../../lib/paths";
 import { openTaskConfiguration } from "../../lib/open-task-configuration";
 import { watchTaskConfig } from "../../lib/runtime/task-config";
@@ -37,7 +37,7 @@ import { SwarmRunCard } from "./SwarmRunCard";
 import { AgentTranscript } from "./AgentTranscript";
 import { AgentValidationBanner } from "./AgentValidationBanner";
 import { AgentWorkspaceStrip, type WorkspaceDrawerTab } from "./AgentWorkspaceStrip";
-import { selectedMarkdown } from "../../lib/agent/selected-markdown";
+import { transcriptSelection } from "../../lib/agent/selected-markdown";
 import { permissionForSession } from "../../lib/agent-permissions";
 import { questionForSession } from "../../lib/agent-questions";
 import { AgentFileChange } from "./AgentFileChange";
@@ -202,7 +202,7 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
   const composer = useRef<ComposerActions>(null);
   const savedEdit = useRef<SavedEdit | null>(null);
   const [chatMenu, setChatMenu] = useState<{
-    x: number; y: number; field: boolean; selectedText: string; userId: string | null;
+    x: number; y: number; field: boolean; selection: ReturnType<typeof transcriptSelection>; userId: string | null;
     messageText: string; draft: ComposerTransfer | null; attachment: ComposerTransfer | null;
   } | null>(null);
   useEffect(() => {
@@ -287,8 +287,7 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
     event.preventDefault();
     const edit = captureEdit(event.target);
     savedEdit.current = edit;
-    const selection = window.getSelection();
-    const selectedText = edit ? "" : selectedMarkdown(selection, event.currentTarget) ?? selection?.toString() ?? "";
+    const selection = edit ? null : transcriptSelection(event.currentTarget);
     const element = event.target instanceof Element ? event.target : null;
     const userId = element?.closest<HTMLElement>("[data-chat-user]")?.dataset.chatUser ?? null;
     const messageId = userId ?? element?.closest<HTMLElement>("[data-chat-reply]")?.dataset.chatReply;
@@ -303,7 +302,7 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
       if (source) attachment = attachmentAt(source, chip.dataset, contextMentionToken);
     }
     setMenu(null);
-    setChatMenu({ x: event.clientX, y: event.clientY, field: edit != null, selectedText, userId, messageText, draft, attachment });
+    setChatMenu({ x: event.clientX, y: event.clientY, field: edit != null, selection, userId, messageText, draft, attachment });
   };
 
   const closeChatMenu = () => setChatMenu(null);
@@ -393,13 +392,6 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
         if (event.button === 0) selectPanel();
       }}
       onFocusCapture={selectPanel}
-      onCopy={(event) => {
-        if (event.defaultPrevented || fieldOf(event.target)) return;
-        const markdown = selectedMarkdown(window.getSelection(), event.currentTarget);
-        if (!markdown) return;
-        event.clipboardData.setData("text/plain", markdown);
-        event.preventDefault();
-      }}
     >
       <header id={sid("agent-header")} className="flex h-9 shrink-0 items-center gap-1 border-b border-zinc-800 px-2">
         {hasAgentBrand(agent) ? (
@@ -568,17 +560,23 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
               <ContextMenuItem id={sid("agent-chat-menu-paste")} icon={<ClipboardPaste />} label="Paste" onClick={() => runEdit("paste")} />
               <ContextMenuSeparator id={sid("agent-chat-menu-separator-edit")} />
             </>
-          ) : chatMenu.selectedText ? (
+          ) : chatMenu.selection ? (
             <>
               <ContextMenuItem
                 id={sid("agent-chat-menu-copy-selection")}
                 icon={<Copy />}
                 label="Copy"
-                onClick={() => copyText(chatMenu.selectedText)}
+                onClick={() => {
+                  closeChatMenu();
+                  void chatMenu.selection?.copy().catch(error => useAgents.getState().showNotice(messageOf(error)));
+                }}
               />
-              <ContextMenuSeparator id={sid("agent-chat-menu-separator-selection")} />
             </>
           ) : null}
+          {(chatMenu.selection || chatMenu.messageText) && (
+            <ContextMenuItem id={sid("agent-chat-menu-copy-markdown")} icon={<FileCode2 />} label="Copy as Markdown"
+              onClick={() => copyText(chatMenu.selection?.markdown ?? chatMenu.messageText)} />
+          )}
           {chatMenu.messageText && <ContextMenuItem id={sid("agent-chat-menu-copy-chat")} icon={<Copy />} label="Copy Chat" onClick={() => copyText(chatMenu.messageText)} />}
           <ContextMenuItem id={sid("agent-chat-menu-copy-entire-chat")} icon={<Copy />} label="Copy Entire Chat" disabled={!header.hasSession || header.itemCount === 0} onClick={copyEntireChat} />
           <ContextMenuSeparator id={sid("agent-chat-menu-separator-actions")} />

@@ -698,7 +698,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                   ) : (
                     <p id="agent-providers-runtime-missing" className="flex shrink-0 items-center gap-1.5 text-xs font-medium text-amber-300" title={runtime?.message ?? undefined}>
                       <AlertCircle id="agent-providers-runtime-missing-icon" size={13} className="shrink-0" />
-                      <span id="agent-providers-runtime-missing-label">{runtime ? "Not ready" : "Checkingâ€¦"}</span>
+                      <span id="agent-providers-runtime-missing-label">{runtime ? "Not ready" : "Checking..."}</span>
                     </p>
                   )}
                   <span
@@ -865,7 +865,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                 type="text"
                 value={providerQuery}
                 spellCheck={false}
-                placeholder="Filter providersâ€¦"
+                placeholder="Filter providers..."
                 onChange={(event) => setProviderQuery(event.target.value)}
                 className={cn(inputClass, "h-7 pr-7 pl-8 text-xs")}
               />
@@ -1013,7 +1013,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                         <span className="text-zinc-500">Auth</span>
                         {checking ? (
                           <span className="flex items-center gap-1 text-zinc-400">
-                            <Loader2 size={11} className="animate-spin" /> Checkingâ€¦
+                            <Loader2 size={11} className="animate-spin" /> Checking...
                           </span>
                         ) : agentAuth ? (
                           <span
@@ -1370,7 +1370,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                             <div className="min-w-0 flex-1">
                               <p className="font-medium">
                                 {providerAuthChecking
-                                  ? `Checking ${labelFor(provider)} sign-in statusâ€¦`
+                                  ? `Checking ${labelFor(provider)} sign-in status...`
                                   : providerAuthError
                                     ? "Sign-in check failed"
                                     : providerAuth
@@ -1449,7 +1449,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                             type="text"
                             value={modelQuery}
                             spellCheck={false}
-                            placeholder="Search models by name or IDâ€¦"
+                            placeholder="Search models by name or ID..."
                             onChange={(event) => setModelQuery(event.target.value)}
                             className={cn(inputClass, "h-7 pr-7 pl-8 text-xs")}
                           />
@@ -1474,9 +1474,9 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                             className={cn(inputClass, "h-7 w-auto px-2 text-xs")}
                           >
                             <option value="default">Default order</option>
-                            <option value="name">Name (Aâ€“Z)</option>
-                            <option value="price-asc">Price (Low â†’ High)</option>
-                            <option value="price-desc">Price (High â†’ Low)</option>
+                            <option value="name">Name (A–Z)</option>
+                            <option value="price-asc">Price (Low → High)</option>
+                            <option value="price-desc">Price (High → Low)</option>
                             <option value="visible-first">Visible first</option>
                           </select>
 
@@ -1761,7 +1761,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                       {visibleModelRows.length === 0 ? (
                         <p className="px-3 py-5 text-center text-xs text-zinc-500">
                           {modelsLoading || providerProbing
-                            ? "Loading modelsâ€¦"
+                            ? "Loading models..."
                             : activeData.rows.length === 0
                               ? "No models reported yet. Click Probe Models above or enter a custom model ID below."
                               : "No models match your filter."}
@@ -1776,7 +1776,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                           disabled={busy}
                           spellCheck={false}
                           aria-label="Custom model id"
-                          placeholder="Enter any custom model ID (e.g. claude-sonnet-4-5)â€¦"
+                          placeholder="Enter any custom model ID (e.g. claude-sonnet-4-5)..."
                           onChange={(event) => setCustomModel(event.target.value)}
                           onKeyDown={(event) => {
                             if (event.key !== "Enter") return;

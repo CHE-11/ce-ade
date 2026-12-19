@@ -116,7 +116,7 @@ import { ChatAppearance } from "./ChatAppearance";
 import { useEditor } from "@/lib/stores/editor";
 import { withPreferences } from "@/lib/settings-sync";
 import { useProjects } from "@/lib/stores/projects";
-import { DEFAULT_CHAT_SETTINGS, DEFAULT_EDITOR_SETTINGS, useSettings } from "@/lib/stores/settings";
+import { DEFAULT_CHAT_SETTINGS, DEFAULT_EDITOR_SETTINGS, DEFAULT_TAB_STYLE, useSettings } from "@/lib/stores/settings";
 import {
   DEFAULT_TERMINAL_METRICS,
   TerminalMetrics,
@@ -330,6 +330,7 @@ export function SettingsPanel({
   const [mcpError, setMcpError] = useState<string | null>(null);
   const singleProjectOpen = useSettings((state) => state.singleProjectOpen);
   const iconOnlyTabs = useSettings((state) => state.iconOnlyTabs);
+  const tabStyle = useSettings(state => state.tabStyle);
 
   const baselineRef = useRef<SettingsSnapshot | null>(null);
   const editorBaselineRef = useRef(editorBaseline);
@@ -979,7 +980,15 @@ export function SettingsPanel({
     });
   }, []);
 
+  const chooseTabStyle = useCallback((patch: Partial<typeof DEFAULT_TAB_STYLE>) => {
+    setAppearanceError(null);
+    void useSettings.getState().saveTabStyle(patch).catch(error => {
+      if (mountedRef.current) setAppearanceError(messageOf(error));
+    });
+  }, []);
+
   const resetAppearanceDefaults = useCallback(() => {
+    chooseTabStyle(DEFAULT_TAB_STYLE);
     chooseIconOnlyTabs(false);
     setTheme(DEFAULT_THEME);
     setColorMode(DEFAULT_COLOR_MODE);
@@ -990,7 +999,7 @@ export function SettingsPanel({
     setTreeStyle(nextTreeStyle);
     publishTreeStyle(nextTreeStyle);
     applyDensityPreset("default");
-  }, [applyDensityPreset, chooseIconOnlyTabs]);
+  }, [applyDensityPreset, chooseIconOnlyTabs, chooseTabStyle]);
 
   const chooseLinkTarget = useCallback((next: LinkTarget) => {
     if (next === useSettings.getState().linkTarget) return;
@@ -1709,6 +1718,7 @@ export function SettingsPanel({
         folder,
         singleProjectOpen,
         iconOnlyTabs,
+        tabStyle,
         baseFont,
         zoom,
         theme,
@@ -1733,6 +1743,7 @@ export function SettingsPanel({
       folder,
       singleProjectOpen,
       iconOnlyTabs,
+      tabStyle,
       baseFont,
       zoom,
       theme,
@@ -2237,6 +2248,8 @@ export function SettingsPanel({
                       colorMode={colorMode}
                       toolbarLabels={toolbarLabels}
                       iconOnlyTabs={iconOnlyTabs}
+                      tabStyle={tabStyle}
+                      onTabStyleChange={chooseTabStyle}
                       onIconOnlyTabsChange={chooseIconOnlyTabs}
                       treeStyle={treeStyle}
                       projects={projects}

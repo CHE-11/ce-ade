@@ -1,11 +1,12 @@
 {
   "name": "ce-ade",
   "private": true,
-  "version": "1.0.72",
+  "version": "1.0.73",
   "scripts": {
     "dev": "pnpm --dir frontend dev",
-    "build": "pnpm --dir frontend build",
-    "ts:check": "pnpm --dir frontend exec tsc --noEmit",
+    "check:encoding": "node --test frontend/src/lib/ui-encoding.test.mjs",
+    "build": "pnpm run check:encoding && pnpm --dir frontend build",
+    "ts:check": "pnpm run check:encoding && pnpm --dir frontend exec tsc --noEmit",
     "version:bump": "node scripts/bump-version.mjs",
     "build:exe": "node scripts/build-exe.mjs",
     "publish:exe": "node scripts/publish-exe.mjs",

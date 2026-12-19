@@ -3,21 +3,102 @@
 //! A missing file adds nothing. Empty files are skipped. The text is placed
 //! ahead of the user's message so the agent follows it on every turn.
 
+use ignore::overrides::OverrideBuilder;
 use std::fs;
 use std::path::Path;
 
 const MAX_CHARS: usize = 48_000;
 
 /// Puts project rules ahead of `prompt`. No rules leaves `prompt` unchanged.
-pub fn prepend(root: &Path, prompt: &str) -> String {
-    let rules = read(root);
+pub fn prepend(root: &Path, prompt: &str, paths: &[String]) -> (String, Vec<String>) {
+    let workspace = crate::all_projects::is_workspace_root(&root.to_string_lossy());
+    let rules = collect_rules(root, paths, workspace);
     if rules.is_empty() {
-        return prompt.to_string();
+        return (prompt.to_string(), Vec::new());
     }
-    format!("Follow these project rules from .ce-ade on every turn.\n\n{rules}\n{prompt}")
+    let labels = rule_labels(&rules);
+    (format!("{LEAD}{rules}{END}{prompt}"), labels)
 }
 
-fn read(root: &Path) -> String {
+// Match only the user's file context. Generated instructions and quoted chats
+// frequently mention files unrelated to the current turn.
+fn relative_path(root: &Path, path: &str) -> Option<String> {
+    let path = path.replace('\\', "/");
+    let base = crate::files::display_path(root).to_string_lossy().replace('\\', "/");
+    let base = base.trim_end_matches('/');
+    let path = if path.starts_with('/') || path.as_bytes().get(1) == Some(&b':') {
+        let prefix = path.get(..base.len())?;
+        if prefix != base && !(cfg!(windows) && prefix.eq_ignore_ascii_case(base)) {
+            return None;
+        }
+        path[base.len()..].strip_prefix('/')?
+    } else {
+        &path
+    };
+    let mut parts = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "." | "" => continue,
+            ".." => { parts.pop()?; }
+            _ => parts.push(part),
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+fn applies(text: &str, paths: &[String]) -> bool {
+    let mut lines = text.trim_start_matches('\u{feff}').lines();
+    if lines.next().map(str::trim) != Some("---") {
+        return true;
+    }
+    let mut header = String::new();
+    loop {
+        match lines.next() {
+            Some(line) if line.trim() == "---" => break,
+            Some(line) => {
+                header.push_str(line);
+                header.push('\n');
+            }
+            None => return true,
+        }
+    }
+    let Ok(meta) = serde_yaml::from_str::<serde_yaml::Value>(&header) else {
+        return true;
+    };
+    if meta["alwaysApply"].as_bool() != Some(false) {
+        return true;
+    }
+    let globs = &meta["globs"];
+    let patterns = globs.as_sequence().map(Vec::as_slice).unwrap_or(std::slice::from_ref(globs));
+    let mut builder = OverrideBuilder::new("");
+    let mut any = false;
+    for value in patterns.iter().filter_map(|v| v.as_str()) {
+        // Commas inside brace alternatives or character classes belong to the glob.
+        let mut depth = 0usize;
+        for part in value.split(|c| match c {
+            '{' | '[' => { depth += 1; false }
+            '}' | ']' => { depth = depth.saturating_sub(1); false }
+            ',' | '\n' => depth == 0,
+            _ => false,
+        }) {
+            let pattern = part.trim().trim_start_matches("./");
+            if !pattern.is_empty() && builder.add(pattern).is_ok() {
+                any = true;
+            }
+        }
+    }
+    // Preserve legacy rules with missing, empty or unreadable metadata.
+    !any || builder.build().map_or(true, |set| {
+        paths.iter().any(|path| set.matched(path, false).is_whitelist())
+    })
+}
+
+pub(crate) fn read(root: &Path, paths: &[String]) -> String {
+    collect_rules(root, paths, false)
+}
+
+fn collect_rules(root: &Path, paths: &[String], workspace: bool) -> String {
+    let relative: Vec<_> = paths.iter().filter_map(|p| relative_path(root, p)).collect();
     let mut files = Vec::new();
     let agents_md = root.join("AGENTS.md");
     if agents_md.is_file() {
@@ -78,14 +159,19 @@ fn read(root: &Path) -> String {
             omitted = true;
             break;
         }
-        let Ok(text) = fs::read_to_string(&path) else {
+        let label = label_of(root, &path);
+        let text = if workspace && label == "rules/rules.mdc" {
+            // Generate per turn in memory so concurrent chats cannot swap rule sets.
+            crate::all_projects::workspace_rules(root, paths)
+        } else if let Ok(text) = fs::read_to_string(&path) {
+            text
+        } else {
             continue;
         };
         let text = text.trim();
-        if text.is_empty() {
+        if text.is_empty() || (label.starts_with("rules/") && !applies(text, &relative)) {
             continue;
         }
-        let label = label_of(root, &path);
         let block = format!("--- {label} ---\n{text}\n\n");
         let room = MAX_CHARS.saturating_sub(body.chars().count());
         if block.chars().count() > room {
@@ -126,21 +212,25 @@ fn label_of(root: &Path, path: &Path) -> String {
 const LEAD: &str = "Follow these project rules from .ce-ade on every turn.\n\n";
 const OMITTED: &str = "[Further rules were omitted because .ce-ade rules are too long.]\n\n";
 
-/// Rules text `prepend` would put in front of a prompt. Empty when this project has no rules.
-pub(crate) fn read_rules(root: &Path) -> String {
-    read(root)
+const END: &str = "<!-- /ce-ade-rules -->\n\n";
+
+fn rule_labels(body: &str) -> Vec<String> {
+    body.lines().filter(|line| is_rules_header(line))
+        .map(|line| line[4..line.len() - 4].to_string()).collect()
 }
 
-/// Drops the prefix `prepend` added. `rules` is the project's current rules text; an exact
-/// match wins, and the saved shape is used when the files have changed since the turn.
-pub(crate) fn unwrap_prompt(text: &str, rules: &str) -> String {
-    if !rules.is_empty() {
-        let prefix = format!("{LEAD}{rules}\n");
-        if let Some(rest) = text.strip_prefix(&prefix) {
-            return rest.to_string();
-        }
+/// Read the exact selection from the saved prompt, even after files change.
+pub(crate) fn unwrap_prompt(text: &str) -> (&str, Vec<String>) {
+    let Some(body) = text.strip_prefix(LEAD) else {
+        return (text, Vec::new());
+    };
+    if let Some((rules, message)) = body.split_once(END) {
+        return (message, rule_labels(rules));
     }
-    unwrap_rules(text).unwrap_or(text).to_string()
+    let Some(message) = unwrap_rules(text) else {
+        return (text, Vec::new());
+    };
+    (message, rule_labels(&body[..body.len() - message.len()]))
 }
 
 fn unwrap_rules(text: &str) -> Option<&str> {
@@ -213,12 +303,12 @@ fn next_rules_block(body: &str) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::{prepend, read, unwrap_prompt};
+    use super::{prepend, unwrap_prompt};
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_project(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!(
+        let dir = std::env::current_exe().unwrap().with_extension(format!(
             "ce-ade-agentrules-{name}-{}",
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -230,10 +320,44 @@ mod tests {
     }
 
     #[test]
+    fn conditional_rules_use_only_current_file_references_and_survive_history() {
+        let root = temp_project("match");
+        let dir = root.join(".ce-ade/rules");
+        fs::write(dir.join("rules.mdc"), "Always here").unwrap();
+        fs::write(dir.join("app.mdc"), "---\r\nalwaysApply: false\r\nglobs: frontend/**/*.{ts,tsx}\r\n---\r\nApp\n\n\nMore").unwrap();
+        fs::write(dir.join("rust.mdc"), "---\nalwaysApply: false\nglobs:\n  - 'src-tauri/**/*.rs'\n  - Cargo.toml\n---\nRust").unwrap();
+        fs::write(dir.join("style.mdc"), "---\nalwaysApply: true\nglobs: '*.css'\n---\nStyle").unwrap();
+        let body = "Generated instructions mention frontend/test.tsx";
+        let (_, base) = prepend(&root, body, &[]);
+        assert_eq!(base, ["rules/rules.mdc", "rules/style.mdc"]);
+        let (sent, ui) = prepend(&root, body, &[r".\frontend\src\file.tsx".into()]);
+        assert_eq!(ui, ["rules/rules.mdc", "rules/app.mdc", "rules/style.mdc"]);
+        let absolute = root.join("src-tauri/src/lib.rs").to_string_lossy().into_owned();
+        let (_, rust) = prepend(&root, body, &[absolute]);
+        assert_eq!(rust, ["rules/rules.mdc", "rules/rust.mdc", "rules/style.mdc"]);
+        assert_eq!(prepend(&root, body, &["Cargo.toml".into()]).1, rust);
+        assert_eq!(prepend(&root, body, &["../frontend/main.ts".into()]).1, base);
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(unwrap_prompt(&sent), (body, ui));
+    }
+
+    #[test]
+    fn compatibility_and_multiple_patterns() {
+        for header in ["alwaysApply: false", "alwaysApply: false\nglobs: []",
+                       "globs: '*.ts'", "alwaysApply: false\nglobs: ["] {
+            assert!(super::applies(&format!("---\n{header}\n---\nBody"), &[]));
+        }
+        let rule = "---\nalwaysApply: false\nglobs: frontend/**/*.{ts,tsx}, *.css\n---\nBody";
+        assert!(super::applies(rule, &["frontend/app.ts".into()]));
+        assert!(super::applies(rule, &["nested/file.css".into()]));
+        assert!(!super::applies(rule, &["other/file.ts".into()]));
+    }
+
+    #[test]
     fn missing_rules_leave_the_prompt_unchanged() {
         let root = temp_project("missing");
         let _ = fs::remove_dir_all(root.join(".ce-ade").join("rules"));
-        assert_eq!(prepend(&root, "hello"), "hello");
+        assert_eq!(prepend(&root, "hello", &[]), ("hello".into(), vec![]));
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -275,7 +399,7 @@ mod tests {
             "  \n",
         )
         .unwrap();
-        let prompt = prepend(&root, "fix the bug");
+        let (prompt, labels) = prepend(&root, "fix the bug", &[]);
         let rules = prompt.find("--- rules/rules.mdc ---").expect(&prompt);
         let style = prompt.find("--- rules/a-style.mdc ---").expect(&prompt);
         let tests = prompt.find("--- rules/b-tests.mdc ---").expect(&prompt);
@@ -287,18 +411,17 @@ mod tests {
         assert!(!prompt.contains("Ignore legacy .md."), "{prompt}");
         assert!(!prompt.contains("skip me"), "{prompt}");
         assert!(prompt.ends_with("fix the bug"), "{prompt}");
-        assert_eq!(unwrap_prompt(&prompt, &read(&root)), "fix the bug");
-        assert_eq!(unwrap_prompt(&prompt, ""), "fix the bug");
+        assert_eq!(unwrap_prompt(&prompt), ("fix the bug", labels));
         let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
     fn a_saved_turn_drops_crlf_rules_and_keeps_the_typed_message() {
         let saved = "Follow these project rules from .ce-ade on every turn.\n\n--- rules.md ---\n# Rules\r\n\r\nThe agent follows these rules on every turn in this project.\r\n\r\n-\n\n\nIn that page, click the button";
-        assert_eq!(unwrap_prompt(saved, ""), "In that page, click the button");
+        assert_eq!(unwrap_prompt(saved).0, "In that page, click the button");
         let saved_mdc = "Follow these project rules from .ce-ade on every turn.\n\n--- rules/rules.mdc ---\r\n---\r\ndescription: Project rules\r\nalwaysApply: true\r\n---\r\n\r\n# Rules\r\n\r\nThe agent follows these rules on every turn in this project.\r\n\r\n-\n\n\nIn that page, click the button";
-        assert_eq!(unwrap_prompt(saved_mdc, ""), "In that page, click the button");
-        assert_eq!(unwrap_prompt("hello", ""), "hello");
+        assert_eq!(unwrap_prompt(saved_mdc).0, "In that page, click the button");
+        assert_eq!(unwrap_prompt("hello").0, "hello");
     }
 
     #[test]
@@ -311,13 +434,12 @@ mod tests {
             "Keep functions small.",
         )
         .unwrap();
-        let prompt = prepend(&root, "refactor");
+        let (prompt, labels) = prepend(&root, "refactor", &[]);
         assert!(prompt.contains("--- AGENTS.md ---"));
         assert!(prompt.contains("Always run typecheck."));
         assert!(prompt.contains("--- .cursor/rules/style.mdc ---"));
         assert!(prompt.contains("Keep functions small."));
-        assert_eq!(unwrap_prompt(&prompt, &read(&root)), "refactor");
-        assert_eq!(unwrap_prompt(&prompt, ""), "refactor");
+        assert_eq!(unwrap_prompt(&prompt), ("refactor", labels));
         let _ = fs::remove_dir_all(&root);
     }
 }

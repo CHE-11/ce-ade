@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { transcriptPrompt, withAttachments } from "./transcript-prompt.ts";
+import { rulePaths, transcriptPrompt, withAttachments } from "./transcript-prompt.ts";
+
+test("rule matching uses typed file paths and attached files, excluding quoted context", () => {
+  const text = 'Fix @src/App.tsx, (src/lib.rs:10:2) and "test docs/notes.md". See https://example.org/a.css';
+  const paths = rulePaths(text, [
+    { path: "src/App.tsx" }, { path: "src/main.ts", text: "example.py" },
+    { path: "src/page.vue", page: {} }, { path: "other.cpp", chat: {} },
+  ], [{ path: "img/icon.png" }]);
+  assert.deepEqual(paths, ["src/App.tsx", "src/main.ts", "img/icon.png", "src/lib.rs", "test docs/notes.md"]);
+  assert.deepEqual(rulePaths("What is this project?", [], []), []);
+});
 
 const catalog = "Skills from the user. Read SKILL.md first.\n\n### Review\n" + "details\n".repeat(2000);
 

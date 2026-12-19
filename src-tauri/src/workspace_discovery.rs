@@ -324,6 +324,14 @@ fn parse_ade_task(root: &Path, name: &str, spec: &Value) -> Option<ParsedAdeTask
     }
 }
 
+// Even an empty YAML file takes precedence over legacy tasks and hooks.
+pub(crate) fn has_legacy_tasks(root: &Path) -> bool {
+    let path = root.join("ade.json");
+    path.is_file() && read_limited(&path)
+        .and_then(|text| crate::project_identity::parse(&text))
+        .map_or(true, |doc| doc.get("tasks").is_some() || doc.get("hooks").is_some())
+}
+
 fn load_ade_config(root: &Path, warnings: &mut Vec<String>) -> (Option<String>, Option<Value>) {
     let candidates = [
         (".ce-ade/ade.json", root.join(".ce-ade").join("ade.json")),

@@ -77,6 +77,8 @@ type AppearanceSettingsProps = {
   colorMode: ColorMode;
   toolbarLabels: boolean;
   iconOnlyTabs: boolean;
+  tabStyle: import("../../../../types/git").TabStyle;
+  onTabStyleChange: (patch: Partial<import("../../../../types/git").TabStyle>) => void;
   onIconOnlyTabsChange: (enabled: boolean) => void;
   treeStyle: TreeStyle;
   projects: ProjectsMetrics;
@@ -118,6 +120,8 @@ export const AppearanceSettings = memo(function AppearanceSettings({
   colorMode,
   toolbarLabels,
   iconOnlyTabs,
+  tabStyle,
+  onTabStyleChange,
   onIconOnlyTabsChange,
   treeStyle,
   projects,
@@ -418,7 +422,7 @@ export const AppearanceSettings = memo(function AppearanceSettings({
               <SettingsSwitch
                 id="appearance-settings-icon-only-tabs"
                 checked={iconOnlyTabs}
-                disabled={busy}
+                disabled={busy || !tabStyle.showTitle}
                 onChange={event => onIconOnlyTabsChange(event.target.checked)}
                 className="mt-0.5"
               />
@@ -519,6 +523,30 @@ export const AppearanceSettings = memo(function AppearanceSettings({
               </label>
             ) : null}
           </div>
+        </SettingsSection>
+
+        <SettingsSection id="appearance-settings-tabs" title="Tab style"
+          hint="Customize editor and chat tabs. Move Width all the way left for automatic sizing. Vertical padding adds space above and below each tab’s content.">
+          <MetricSlider id="tabs-width" label="Width" min={88} max={360} step={8}
+            value={tabStyle.width || 88} unit="px" disabled={busy}
+            displayValue={tabStyle.width ? undefined : "Auto"}
+            onChange={width => onTabStyleChange({ width: width === 88 ? 0 : width })} />
+          <label id="tabs-title-label" htmlFor="tabs-title"
+            className={cn("flex items-center gap-2.5 text-sm text-zinc-100", useChangedClass("tabs-title-label"))}>
+            <ChangedMark id="tabs-title-label" />
+            <SettingsSwitch id="tabs-title" checked={tabStyle.showTitle} disabled={busy}
+              onChange={event => onTabStyleChange({ showTitle: event.target.checked })} />
+            Show title{iconOnlyTabs && " (except icon-only tabs)"}
+          </label>
+          <MetricSlider id="tabs-text-size" label="Text size" min={10} max={20}
+            value={tabStyle.textSize} unit="px" disabled={busy || !tabStyle.showTitle}
+            onChange={textSize => onTabStyleChange({ textSize })} />
+          <MetricSlider id="tabs-padding" label="Horizontal padding" min={0} max={20}
+            value={tabStyle.padding} unit="px" disabled={busy}
+            onChange={padding => onTabStyleChange({ padding })} />
+          <MetricSlider id="tabs-vertical-padding" label="Vertical padding" min={0} max={20}
+            value={tabStyle.verticalPadding} unit="px" disabled={busy}
+            onChange={verticalPadding => onTabStyleChange({ verticalPadding })} />
         </SettingsSection>
 
         <SettingsSection id="appearance-settings-editor" title="Editor">
@@ -819,6 +847,7 @@ export const AppearanceSettings = memo(function AppearanceSettings({
 });
 
 function MetricSlider({
+  displayValue,
   id,
   label,
   value,
@@ -836,6 +865,7 @@ function MetricSlider({
   min: number;
   max: number;
   unit: string;
+  displayValue?: string;
   step?: number;
   disabled: boolean;
   className?: string;
@@ -860,12 +890,12 @@ function MetricSlider({
           aria-valuemin={min}
           aria-valuemax={max}
           aria-valuenow={value}
+          aria-valuetext={displayValue}
           onChange={(event) => onChange(Number(event.target.value))}
           className="w-full accent-sky-500 disabled:opacity-50"
         />
         <span id={`${id}-value`} className="w-16 shrink-0 text-right text-sm text-zinc-200 tabular-nums">
-          {value}
-          {unit}
+          {displayValue ?? `${value}${unit}`}
         </span>
       </div>
     </div>

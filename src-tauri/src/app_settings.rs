@@ -177,6 +177,41 @@ const LINK_TARGETS: &[&str] = &["internal", "default"];
 const THINKING_MODES: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 static SETTINGS_LOCK: Mutex<()> = Mutex::new(());
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TabStyle {
+    width: u32,
+    show_title: bool,
+    text_size: u32,
+    padding: u32,
+    vertical_padding: u32,
+}
+
+impl Default for TabStyle {
+    fn default() -> Self {
+        Self { width: 0, show_title: true, text_size: 12, padding: 12, vertical_padding: 0 }
+    }
+}
+
+fn read_tab_style<'de, D: serde::Deserializer<'de>>(d: D) -> Result<TabStyle, D::Error> {
+    let value = JsonValue::deserialize(d)?;
+    let mut style = TabStyle::default();
+    if let Some(width @ 96..=360) = value["width"].as_u64() {
+        style.width = width as u32;
+    }
+    if let Some(size @ 10..=20) = value["textSize"].as_u64() {
+        style.text_size = size as u32;
+    }
+    if let Some(padding @ 0..=20) = value["padding"].as_u64() {
+        style.padding = padding as u32;
+    }
+    if let Some(padding @ 0..=20) = value["verticalPadding"].as_u64() {
+        style.vertical_padding = padding as u32;
+    }
+    style.show_title = value["showTitle"].as_bool().unwrap_or(true);
+    Ok(style)
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -214,6 +249,7 @@ pub struct AppSettings {
     /// Expanding a project in the Projects tree collapses every other project.
     pub single_project_open: bool,
     pub icon_only_tabs: bool,
+    pub tab_style: TabStyle,
     pub backup_time_zone: String,
     /// Height of a row in the projects tree, in pixels.
     pub projects_row_height: u32,
@@ -907,6 +943,7 @@ pub struct AppSettingsPatch {
     pub keybindings: Option<BTreeMap<String, String>>,
     pub single_project_open: Option<bool>,
     pub icon_only_tabs: Option<bool>,
+    pub tab_style: Option<TabStyle>,
     pub backup_time_zone: Option<String>,
     pub link_target: Option<String>,
     pub chat: Option<ChatSettings>,
@@ -931,6 +968,7 @@ impl Default for AppSettingsPatch {
             keybindings: None,
             single_project_open: None,
             icon_only_tabs: None,
+            tab_style: None,
             backup_time_zone: None,
             link_target: None,
             chat: None,
@@ -968,6 +1006,8 @@ struct PortableFile {
     folder_indicator: bool,
     single_project_open: bool,
     icon_only_tabs: bool,
+    #[serde(deserialize_with = "read_tab_style")]
+    tab_style: TabStyle,
     #[serde(deserialize_with = "crate::settings_backup::read_zone")]
     backup_time_zone: String,
     projects_row_height: u32,
@@ -1026,6 +1066,7 @@ impl Default for PortableFile {
             folder_indicator: false,
             single_project_open: false,
             icon_only_tabs: false,
+            tab_style: TabStyle::default(),
             backup_time_zone: "UTC".into(),
             projects_row_height: DEFAULT_PROJECTS_ROW_HEIGHT,
             projects_padding: DEFAULT_PROJECTS_PADDING,
@@ -1298,6 +1339,9 @@ pub fn patch_app_settings(app: &AppHandle, patch: AppSettingsPatch) -> Result<()
         }
         if let Some(enabled) = patch.icon_only_tabs {
             file.icon_only_tabs = enabled;
+        }
+        if let Some(style) = patch.tab_style {
+            file.tab_style = style;
         }
         if let Some(zone) = patch.backup_time_zone {
             jiff::tz::TimeZone::get(&zone).map_err(|_| "Choose a valid backup time zone.")?;
@@ -1574,6 +1618,7 @@ fn view_of(loaded: &Loaded) -> AppSettings {
         folder_indicator: file.folder_indicator,
         single_project_open: file.single_project_open,
         icon_only_tabs: file.icon_only_tabs,
+        tab_style: file.tab_style.clone(),
         backup_time_zone: file.backup_time_zone.clone(),
         projects_row_height: file.projects_row_height,
         projects_padding: file.projects_padding,
@@ -4151,6 +4196,8 @@ mod tests {
         let mut next = loaded;
         next.single_project_open = true;
         next.icon_only_tabs = true;
+        assert_eq!(next.tab_style, super::TabStyle::default());
+        next.tab_style = super::TabStyle { width: 144, show_title: false, text_size: 14, padding: 0, vertical_padding: 8 };
         write_portable_file(&path, &next).unwrap();
         let saved = std::fs::read_to_string(&path).unwrap();
         assert!(saved.contains("\"singleProjectOpen\": true"));

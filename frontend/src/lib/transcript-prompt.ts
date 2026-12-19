@@ -3,6 +3,25 @@ import type { AgentContext } from "./agent-context";
 const start = "<!-- ce-ade-attachments -->";
 const end = "<!-- /ce-ade-attachments -->";
 
+/** Keep generated prompts, attachment contents, chat titles and page URLs out of glob matching. */
+export function rulePaths(text: string, context: AgentContext[], media: { path: string }[]) {
+  const paths = new Set<string>();
+  for (const entry of context) {
+    if (!entry.chat && !entry.page && !entry.folder) paths.add(entry.path);
+  }
+  for (const file of media) paths.add(file.path);
+  // Preserve quoted paths with spaces and accept editor-style line and column suffixes.
+  const tokens = /(?:^|[\s(<,=])@?(?:[\x60"']([^\x60"'\r\n]+)[\x60"']|([^\s<>()"'\x60,]+))/gu;
+  for (const match of text.matchAll(tokens)) {
+    const path = (match[1] ?? match[2]).replace(/[.;!?:\]]+$/, "").replace(/(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)$/, "");
+    if (!path || path.includes("://") || /[*?]|[\\/]$/.test(path)) continue;
+    if (/[\\/]/.test(path) || /\.[\w-]+$/.test(path) || /^(Makefile|Dockerfile|LICENSE|README)$/.test(path)) {
+      paths.add(path);
+    }
+  }
+  return [...paths];
+}
+
 export function withAttachments(body: string, content: string, context: AgentContext[]) {
   if (!content) return body;
   const labels = context.map(item => item.chat?.title || item.page?.name || item.path);

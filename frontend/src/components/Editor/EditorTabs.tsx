@@ -157,6 +157,7 @@ function useChatLabels(project: string, tabs: Record<string, Tab>) {
 
 type TabItemProps = {
   iconOnly: boolean;
+  tabStyle: import("../../../../types/git").TabStyle;
   title: string;
   hasApproval: boolean;
   hasQuestion: boolean;
@@ -173,6 +174,7 @@ type TabItemProps = {
 
 const EditorTabItem = memo(function EditorTabItem({
   iconOnly,
+  tabStyle,
   title,
   hasApproval,
   hasQuestion,
@@ -207,6 +209,14 @@ const EditorTabItem = memo(function EditorTabItem({
       id={domId("editor-tab", tab.id)}
       role="tab"
       aria-label={iconOnly ? title : undefined}
+      style={{
+        width: tabStyle.width || undefined,
+        maxWidth: tabStyle.width ? "none" : undefined,
+        fontSize: `${tabStyle.textSize / 16}rem`,
+        paddingBlock: tabStyle.verticalPadding,
+        paddingLeft: tabStyle.padding,
+        paddingRight: iconOnly ? tabStyle.padding : Math.max(0, tabStyle.padding - 8),
+      }}
       aria-selected={active}
       data-tab-id={tab.id}
       title={tab.kind === "terminal" ? (iconOnly ? `${title}\n${tab.cwd}` : tab.cwd) : (path ?? title)}
@@ -240,7 +250,7 @@ const EditorTabItem = memo(function EditorTabItem({
       }}
       className={cn(
         "editor-tab group relative flex max-w-56 min-w-0 shrink-0 cursor-pointer items-center border-r border-zinc-800/80 text-xs select-none",
-        iconOnly ? "gap-1 px-3.5" : "gap-1.5 pr-1 pl-3",
+        iconOnly ? "min-w-10 justify-center gap-1" : "gap-1.5",
         active ? "editor-tab-active bg-zinc-900 text-zinc-100" : "text-zinc-400 hover:bg-zinc-900/60 hover:text-zinc-200",
         dropBefore && "editor-tab-drop-before",
         dropAfter && "editor-tab-drop-after",
@@ -254,6 +264,7 @@ const EditorTabItem = memo(function EditorTabItem({
         id={domId("editor-tab-title", tab.id)}
         className={cn(
           "truncate",
+          tabStyle.width > 0 && "flex-1",
           preview && "italic",
           (mark === "deleted" || tab.kind === "diff") && "text-amber-200/90",
           (mark === "deleted" || (tab.kind === "terminal" && tab.exited)) && "line-through",
@@ -300,7 +311,7 @@ const EditorTabItem = memo(function EditorTabItem({
           className={cn(
             "flex shrink-0 items-center justify-center rounded hover:bg-zinc-700/70",
             iconOnly ? "absolute top-0 right-0 size-3.5" : "relative ml-0.5 size-5",
-            (iconOnly || (!active && !dirty)) && "opacity-0 group-hover:opacity-100 focus-visible:opacity-100",
+            !dirty && (iconOnly || !active) && "opacity-0 group-hover:opacity-100 focus-visible:opacity-100",
           )}
         >
           {dirty ? (
@@ -315,6 +326,7 @@ const EditorTabItem = memo(function EditorTabItem({
 
 export const EditorTabs = memo(function EditorTabs({ group, focused, project, onReveal }: Props) {
   const iconOnlyTabs = useSettings(state => state.iconOnlyTabs);
+  const tabStyle = useSettings(state => state.tabStyle);
   const questions = useQuestionChats();
   const approvals = useTaskApprovalChats();
   const pickTabs = useMemo(() => {
@@ -408,7 +420,7 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
 
   useLayoutEffect(() => {
     if (group.active) revealTab(group.id, group.active);
-  }, [group.id, group.active, group.tabs, iconOnlyTabs]);
+  }, [group.id, group.active, group.tabs, iconOnlyTabs, tabStyle]);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -431,7 +443,8 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
       id={`editor-tabs-${group.id}`}
       data-tab-strip={group.id}
       role="tablist"
-      className={cn("editor-tabs relative flex h-9 shrink-0 items-stretch border-b border-zinc-800 bg-zinc-950", focused && "editor-tabs-focused")}
+      style={{ height: `calc(2.25rem + ${2 * tabStyle.verticalPadding}px)` }}
+      className={cn("editor-tabs relative flex shrink-0 items-stretch border-b border-zinc-800 bg-zinc-950", focused && "editor-tabs-focused")}
     >
       <div id={`editor-tabs-scroll-${group.id}`} ref={scrollRef} className="editor-tabs-scroll flex min-w-0 flex-1 items-stretch overflow-x-auto overflow-y-hidden">
         {group.tabs.map((tabId, index) => {
@@ -440,7 +453,8 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
           return (
             <EditorTabItem
               key={tabId}
-              iconOnly={iconOnlyTabs && (tab.kind === "agent" || tab.kind === "terminal" || tab.kind === "browser" || tab.kind === "settings")}
+              tabStyle={tabStyle}
+              iconOnly={!tabStyle.showTitle || (iconOnlyTabs && (tab.kind === "agent" || tab.kind === "terminal" || tab.kind === "browser" || tab.kind === "settings"))}
               title={tab.kind === "agent" ? chatTitle(tab) : tabTitle(tab)}
               hasApproval={tab.kind === "agent" && approvals.includes(activityKey(project, tab.agent, tab.session))}
               hasQuestion={tab.kind === "agent" && questions.includes(activityKey(project, tab.agent, tab.session))}
@@ -546,6 +560,7 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
           <ContextMenuItem
             id="editor-tab-menu-icon-only"
             icon={<Layers />}
+            disabled={!tabStyle.showTitle}
             label={iconOnlyTabs ? "Show tab names" : "Use icon-only tabs"}
             onClick={run(() => {
               void useSettings.getState().saveIconOnlyTabs(!iconOnlyTabs).catch(error => {

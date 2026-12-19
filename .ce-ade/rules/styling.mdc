@@ -1,0 +1,26 @@
+---
+description: Linear-inspired visual design and interaction standards for ce-ade
+alwaysApply: true
+---
+
+# Styling and interaction
+
+For UI work, take inspiration from Linear's quiet surfaces, precise alignment and fast keyboard workflows. Keep the user's work visually dominant. Make it easy to see where they are, what changed and what they can do next.
+
+## Build a clear hierarchy
+
+- Align panel titles, row labels and content to a shared left edge. Use a 4 px spacing rhythm, with smaller gaps inside a group and more space between groups. Match neighboring control heights and icon sizes.
+- Keep toolbars and lists compact. Use the app's type scale, sentence case and medium weight for emphasis. Keep secondary text legible. Reserve monospace for technical content such as commands and commit hashes.
+- Start with flat surfaces and whitespace. Add a subtle divider where a boundary matters. Use modest corner radii and reserve shadows for floating surfaces. Avoid nested cards, decorative gradients and rows full of badges.
+- Reuse existing components and theme-aware Tailwind utilities from `frontend/src/index.css` and `themes.css`. Keep chrome neutral and use accent color sparingly for the primary action or active state. Pair status colors with text or distinct icons.
+
+## Make frequent actions effortless
+
+- Keep common actions visible and in stable positions. Give at most one action per group strong visual emphasis. Move occasional actions into a labeled menu. Give icon buttons accessible names and tooltips with existing shortcuts.
+- Make hover, keyboard focus, selection and disabled states distinct. Keep focus visible on selected rows. Reveal hover actions on keyboard focus too, without shifting content. Restore focus when a menu or dialog closes.
+- Give immediate feedback on activation. Preserve input, selection and scroll position during updates. Show progress for slow operations, a useful next step for empty views and a recovery action for failures. Respect reduced motion.
+- Design for narrow, resizable panes. Let secondary details yield first. For long paths, keep the filename visible and make the full path available by pointer and keyboard. Keep essential actions reachable.
+
+## Check the result
+
+Inspect the changed surface in the native debug window at narrow and wide sizes, in light and dark modes. Try the main flow with both keyboard and pointer. Check long labels, contrast, focus, clipping and layout shifts. Report any states you could not verify.

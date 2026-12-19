@@ -190,7 +190,6 @@ pub(crate) fn is_same_path(left: &Path, right: &Path) -> bool {
 }
 
 pub fn reveal_path(path: &Path) -> Result<(), String> {
-    let select_file = path.is_file();
     let target = if path.exists() {
         display_path(path)
     } else {
@@ -200,7 +199,7 @@ pub fn reveal_path(path: &Path) -> Result<(), String> {
             .ok_or_else(|| format!("Path does not exist: {}", path.display()))?;
         display_path(parent)
     };
-    reveal_existing(&target, select_file && path.exists())
+    reveal_existing(&target)
 }
 
 pub fn open_in_terminal(path: &Path, command: Option<&str>) -> Result<(), String> {
@@ -394,19 +393,25 @@ pub fn open_github_url(url: &str) -> Result<(), String> {
     start_default(Path::new(url))
 }
 
-fn reveal_existing(path: &Path, select_file: bool) -> Result<(), String> {
+fn reveal_existing(path: &Path) -> Result<(), String> {
     #[cfg(windows)]
     {
-        return windows_shell::reveal(path, select_file);
+        let directory = if path.is_dir() {
+            path
+        } else {
+            path.parent()
+                .filter(|parent| parent.is_dir())
+                .ok_or_else(|| format!("Cannot find the folder containing {}", path.display()))?
+        };
+        // A null verb respects file managers registered with a custom default folder verb.
+        return windows_shell::execute(directory, None);
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = select_file;
         return spawn_command("open", &["-R", &path.to_string_lossy()]);
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let _ = select_file;
         let directory = if path.is_dir() {
             path.to_path_buf()
         } else {
@@ -419,7 +424,7 @@ fn reveal_existing(path: &Path, select_file: bool) -> Result<(), String> {
 fn start_default(path: &Path) -> Result<(), String> {
     #[cfg(windows)]
     {
-        return windows_shell::open_path(path);
+        return windows_shell::execute(path, Some("open"));
     }
     #[cfg(target_os = "macos")]
     {
@@ -622,22 +627,6 @@ mod windows_shell {
         ) -> isize;
     }
 
-    pub fn reveal(path: &Path, select_file: bool) -> Result<(), String> {
-        let mut command = Command::new("explorer.exe");
-        if select_file {
-            command.arg("/select,").arg(path);
-        } else {
-            command.arg(path);
-        }
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|error| format!("Could not show {} in Explorer: {error}", path.display()))?;
-        Ok(())
-    }
-
     pub fn open_terminal(path: &Path, login: bool) -> Result<(), String> {
         if login {
             return open_encoded_powershell(path, &super::github_login_powershell(path));
@@ -698,13 +687,13 @@ mod windows_shell {
         Ok(())
     }
 
-    pub fn open_path(path: &Path) -> Result<(), String> {
+    pub fn execute(path: &Path, verb: Option<&str>) -> Result<(), String> {
         let file = wide(path.as_os_str());
-        let operation = wide(std::ffi::OsStr::new("open"));
+        let operation = verb.map(|name| wide(std::ffi::OsStr::new(name)));
         let code = unsafe {
             ShellExecuteW(
                 std::ptr::null_mut(),
-                operation.as_ptr(),
+                operation.as_ref().map_or(std::ptr::null(), |name| name.as_ptr()),
                 file.as_ptr(),
                 std::ptr::null(),
                 std::ptr::null(),

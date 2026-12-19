@@ -267,7 +267,7 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
   const allSlashCommands = useMemo(() => [...slashCommands(skills), ...pluginCommands(plugins,project,session?.agent??activeAgent)], [skills,plugins,project,session?.agent,activeAgent]);
   const slashQuery = slash?.query ?? null;
   const slashHits = useMemo(() => (slashQuery == null ? [] : filterSlashCommands(allSlashCommands, slashQuery)), [allSlashCommands, slashQuery]);
-  const { mentionItems, mentionIndexing, mentionLocal, hits, indexForProject, multiProject } = useAgentMentionItems(project, mention, visible, allSlashCommands);
+  const { mentionItems, mentionIndexing, mentionLocal, hits, indexForProject, multiProject, chatStatus, chatError } = useAgentMentionItems(project, mention, visible, allSlashCommands, session?.key);
   useEffect(() => { setSelected(0); }, [hits]);
   const rootId = sid("agent-composer");
   const tabOver = useTabComposerOver(rootId);
@@ -329,7 +329,7 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
   }, [composerDraft, session]);
 
   const updateMention = (value: string, caret: number) => {
-    let next = parseMention(value.slice(0, caret));
+    let next = parseMention(value.slice(0, caret), true);
     if (next && inputRef.current?.ownsMention(next.start, next.start + next.query.length + 1)) next = null;
     const current = mentionRef.current;
     if (current?.start === next?.start && current?.query === next?.query && current?.filter === next?.filter) return;
@@ -374,8 +374,15 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
       setSelected(0);
       return;
     }
-    if (item.kind === "skill" || item.kind === "skillFolder") {
-      const token = item.kind === "skillFolder" ? item.tokens.join(" ") : `@skill:${item.command.id}`;
+    if (item.kind === "skill" || item.kind === "skillFolder" || item.kind === "chat") {
+      const token = item.kind === "chat" ? `@${item.key}` : item.kind === "skillFolder" ? item.tokens.join(" ") : `@skill:${item.command.id}`;
+      if (item.kind === "chat") {
+        if (item.chat.project !== project || project !== useAgents.getState().project) return;
+        useAgents.getState().addContext({
+          path: item.key, chat: { ...item.chat, mention: true },
+          text: null, startLine: null, endLine: null, language: "",
+        }, undefined, target);
+      }
       inputRef.current?.placeCaret(mention.start + token.length + 1);
       setDraftText(`${value.slice(0, mention.start)}${token} ${value.slice(caret)}`);
       mentionRef.current = null;
@@ -503,11 +510,11 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
           spellCheck={chatSettings.spellCheck}
           placeholder={
             disabled ? "Set up acpx to talk to an agent"
-              : running ? "Queue a follow-up¦"
-              : workMode === "cheap" ? "Describe the task. Cheap mode will route routine work to lower-cost models¦"
-              : workMode === "swarm" ? "Describe the goal. Swarm will coordinate research, changes and verification¦"
-              : workMode === "plan" ? (session?.plan ? "Ask for changes to the plan¦" : "What should we plan?")
-              : `Ask ${agent}¦ (@ for mentions, Ctrl/âŒ˜+Shift+V to paste as code, /plan)`
+              : running ? "Queue a follow-up"
+              : workMode === "cheap" ? "Describe the task. Cheap mode will route routine work to lower-cost models..."
+              : workMode === "swarm" ? "Describe the goal. Swarm will coordinate research, changes and verification..."
+              : workMode === "plan" ? (session?.plan ? "Ask for changes to the plan..." : "What should we plan?")
+              : `Ask ${agent} (@ for mentions, Ctrl+Shift+V to paste as code, /plan)`
           }
           onValue={(value, caret, type) => {
             inputType.current = type;
@@ -543,6 +550,10 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
               return;
             }
             const mentionOpen = Boolean(mention && mentionItems.length > 0);
+            if (chatStatus && (event.key === "Enter" || event.key === "Tab")) {
+              event.preventDefault();
+              return;
+            }
             const indexingMention = mentionIndexing || mentionLocal;
             const slashOpen = Boolean(slash && slashHits.length > 0 && !mention);
             if (mentionOpen || slashOpen) {
@@ -647,7 +658,8 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
         {mention && (mentionItems.length > 0 || mentionIndexing || mentionLocal) ? (
           <MentionPopover
             id={sid("agent-mentions")}
-            indexing={mentionIndexing ? indexingLabel(indexForProject) : null}
+            indexing={mentionIndexing ? indexingLabel(indexForProject) : chatStatus}
+            error={chatError}
             filter={mention.filter ? mentionFilter(mention.filter) : null}
             items={mentionItems}
             selected={mentionItems.length > 0 ? selected % mentionItems.length : 0}

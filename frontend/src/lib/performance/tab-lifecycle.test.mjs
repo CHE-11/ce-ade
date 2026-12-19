@@ -44,7 +44,7 @@ test("icon-only tabs keep provider and status together and leave file labels vis
     [kind, { id: kind, kind, path: "test.ts", agent: "codex", session: "chat", cwd: "repo" }]));
   const group = { id: "g", active: "agent", tabs: Object.keys(tabs) };
   const nodes = new Map();
-  const settings = { iconOnlyTabs: false };
+  const settings = { iconOnlyTabs: false, tabStyle: { showTitle: true, width: 0, padding: 12, verticalPadding: 0, textSize: 12 } };
   function jsx(type, props) {
     if (typeof type === "function") return type(props);
     if (props.id) nodes.set(props.id, { type, ...props });
@@ -77,6 +77,17 @@ test("icon-only tabs keep provider and status together and leave file labels vis
       assert.equal(nodes.get("editor-tab-settings")["aria-label"], "settings");
     }
   }
+  settings.tabStyle = { showTitle: false, width: 144, padding: 6, verticalPadding: 8, textSize: 16 };
+  nodes.clear();
+  exports.EditorTabs({ group, project: "repo" });
+  const file = nodes.get("editor-tab-file");
+  assert.equal(nodes.has("editor-tab-title-file"), false);
+  assert.equal(file["aria-label"], "file");
+  assert.equal(file.style.width, 144);
+  assert.equal(file.style.fontSize, "1rem");
+  assert.equal(file.style.paddingLeft, 6);
+  assert.equal(file.style.paddingBlock, 8);
+  assert.equal(nodes.get("editor-tabs-g").style.height, "calc(2.25rem + 16px)");
 });
 
 // Exercise EditorGroup's JSX decisions without creating native WebViews or Monaco.
@@ -96,6 +107,7 @@ test("each pane emits only its selected chat, utility or ready code host", async
   }
   const imports = {
     memo: fn => fn, useEffect() {}, useMemo: fn => fn(), useShallow: fn => fn,
+    useState: initial => [initial, () => {}],
     useDocumentSlice: (path, select) => select(path === null ? undefined : state.docs[path]),
     useEditor: select => select(state), cn: () => "", domId: id => id, jsx, jsxs: jsx,
   };

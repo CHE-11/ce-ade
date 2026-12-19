@@ -600,6 +600,7 @@ test("one searchable chat list includes formerly collapsed chats and has no proj
 });
 
 test("transcript menus distinguish blank space, messages and selected text", async () => {
+  const { transcriptSelection } = await import("./agent/selected-markdown.ts");
   const state = { phase: "idle", conversation: { messages: [] } };
   const nodes = new Map();
   const hooks = [];
@@ -611,7 +612,12 @@ test("transcript menus distinguish blank space, messages and selected text", asy
     }
   }
   const { AiChatTranscript } = await loadHelper("../components/SidePanels/AiChat/AiChatTranscript", {
+    "@/lib/agent/selected-markdown": {
+      transcriptSelection: panel => transcriptSelection(panel, selection ?? null),
+    },
+    "@/lib/transcript-prompt": await import("./transcript-prompt.ts"),
     react: {
+      useMemo: compute => compute(),
       memo: fn => fn, useEffect() {}, useLayoutEffect() {}, useRef: current => ({ current }),
       useState(initial) {
         const key = index++;
@@ -644,6 +650,7 @@ test("transcript menus distinguish blank space, messages and selected text", asy
   assert.ok(nodes.has("ai-chat-focus-composer"));
   assert.equal(nodes.get("ai-chat-copy-conversation").disabled, true);
   assert.ok(!nodes.has("ai-chat-copy-message"));
+  assert.ok(!nodes.has("ai-chat-copy-markdown"));
   state.conversation.messages.push({ id: "a", role: "user", text: "first\nsecond", attachments: [] });
   open("a");
   assert.ok(nodes.has("ai-chat-edit-message"));
@@ -652,7 +659,13 @@ test("transcript menus distinguish blank space, messages and selected text", asy
   assert.equal(nodes.get("ai-chat-copy-conversation").label, "Copy Entire Chat");
   nodes.get("ai-chat-copy-quote").onClick();
   assert.equal(copied, "> first\n> second");
+  open("a");
+  nodes.get("ai-chat-copy-markdown").onClick();
+  assert.equal(copied, "first\nsecond");
   selection = { anchorNode: {}, toString: () => "second" };
+  open("a");
+  nodes.get("ai-chat-copy-markdown").onClick();
+  assert.equal(copied, "second");
   open("a");
   nodes.get("ai-chat-copy-quote").onClick();
   assert.equal(copied, "> second");
@@ -682,6 +695,7 @@ test("the tab strip plus button creates an unfiled chat without forwarding the c
     return props;
   }
   const { ChatModeTabs } = await loadHelper("../components/ChatMode/ChatModeTabs", {
+    "../../lib/stores/settings": { useSettings: select => select({ tabStyle: { showTitle: true, padding: 12, verticalPadding: 0, textSize: 12, width: 0 } }) },
     react: { useRef: () => ({}), useEffect: () => {}, useState: value => [value, () => {}] },
     "../ContextMenu": {},
     "react/jsx-runtime": { jsx: render, jsxs: render },
@@ -709,6 +723,7 @@ test("Chat Mode file and tool tabs activate and close independently of the saved
     return props;
   };
   const { ChatModeTabs } = await loadHelper("../components/ChatMode/ChatModeTabs", {
+    "../../lib/stores/settings": { useSettings: select => select({ tabStyle: { showTitle: false, padding: 4, verticalPadding: 5, textSize: 14, width: 160 } }) },
     react: { useRef: () => ({}), useEffect: () => {}, useState: value => [value, () => {}] },
     "../ContextMenu": {},
     "react/jsx-runtime": { jsx: render, jsxs: render },
@@ -734,6 +749,11 @@ test("Chat Mode file and tool tabs activate and close independently of the saved
   assert.equal([...nodes.keys()].filter(id => id.startsWith("chat-select-")).at(-1), `chat-select-${state.active}`);
   assert.equal(nodes.get("chat-select-browser-id")["aria-current"], false);
   assert.equal(nodes.get("chat-select-file-a")["aria-current"], true);
+  assert.equal(nodes.get("chat-select-file-a")["aria-label"], "notes.txt");
+  assert.ok(nodes.has(`chat-tab-icon-${state.active}`));
+  assert.equal(nodes.get("chat-tab-file-a").style.width, 160);
+  assert.equal(nodes.get("chat-tab-file-a").style.paddingBlock, 5);
+  assert.equal(nodes.get("chat-tabs").style.height, "calc(2.5rem + 10px)");
   assert.equal(nodes.get("chat-select-file-b")["aria-current"], false);
   nodes.get("chat-select-file-b").onClick({ stopPropagation() {} });
   nodes.get("chat-close-file-a").onClick({ stopPropagation() {} });
@@ -748,6 +768,7 @@ test("Chat Mode selects ranges, toggles tabs and stops bulk close on cancellatio
   const values = [];
   let index;
   const { ChatModeTabs } = await loadHelper("../components/ChatMode/ChatModeTabs", {
+    "../../lib/stores/settings": { useSettings: select => select({ tabStyle: { showTitle: true, padding: 12, verticalPadding: 0, textSize: 12, width: 0 } }) },
     react: {
       useRef: () => ({}), useEffect: () => {},
       useState(initial) {

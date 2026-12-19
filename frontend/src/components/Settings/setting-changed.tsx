@@ -52,6 +52,7 @@ type ChangedInput = {
   editor: EditorSettings;
   toolbarLabels?: boolean;
   iconOnlyTabs?: boolean;
+  tabStyle?: import("../../../../types/git").TabStyle;
   treeStyle?: TreeStyle;
   commitVerbosity?: CommitVerbosity;
   agentAlerts?: AgentAlerts;
@@ -181,6 +182,13 @@ export function changedSettingIds(input: ChangedInput) {
     mark("appearance-settings-toolbar-labels-label", input.toolbarLabels !== false);
   }
   mark("appearance-settings-icon-only-tabs-label", input.iconOnlyTabs === true);
+  if (input.tabStyle) {
+    mark("tabs-width-block", input.tabStyle.width !== 0);
+    mark("tabs-title-label", !input.tabStyle.showTitle);
+    mark("tabs-text-size-block", input.tabStyle.textSize !== 12);
+    mark("tabs-padding-block", input.tabStyle.padding !== 12);
+    mark("tabs-vertical-padding-block", input.tabStyle.verticalPadding !== 0);
+  }
   if (input.treeStyle) {
     const colorMode = folderColorMode(input.treeStyle);
     mark("appearance-settings-folder-indicator-label", input.treeStyle.folderIndicator);
