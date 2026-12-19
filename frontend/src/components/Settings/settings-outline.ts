@@ -104,7 +104,6 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
         keywords: "single project open collapse tree pinned running all projects chat details",
         controls: [
           { id: "app-settings-single-project-label", label: "Keep one project open at a time", keywords: "single project collapse" },
-          { id: "app-settings-pinned-first-label", label: "Pin favorite projects first", keywords: "pinned sort" },
           { id: "app-settings-running-first-label", label: "Show running chats first", keywords: "running active sort" },
           { id: "app-settings-chat-details-label", label: "Wrap long chat titles", keywords: "chat details multiline" },
         ],

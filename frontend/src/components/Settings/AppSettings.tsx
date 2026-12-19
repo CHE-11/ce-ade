@@ -282,24 +282,6 @@ export const AppSettings = memo(function AppSettings({
             </label>
 
             <label
-              id="app-settings-pinned-first-label"
-              htmlFor="app-settings-pinned-first"
-              className="flex cursor-pointer items-start gap-2.5 text-sm text-zinc-200"
-            >
-              <SettingsSwitch
-                id="app-settings-pinned-first"
-                checked={treeView.pinnedFirst}
-                disabled={busy}
-                onChange={(event) => updateTreeView({ pinnedFirst: event.target.checked })}
-                className="mt-0.5"
-              />
-              <span>
-                <span className="block text-sm text-zinc-100">Pin favorite projects first</span>
-                <span className="block text-xs text-zinc-500">Keep pinned projects at the top of the project sidebar.</span>
-              </span>
-            </label>
-
-            <label
               id="app-settings-running-first-label"
               htmlFor="app-settings-running-first"
               className="flex cursor-pointer items-start gap-2.5 text-sm text-zinc-200"

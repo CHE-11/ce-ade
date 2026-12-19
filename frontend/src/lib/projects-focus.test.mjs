@@ -188,7 +188,8 @@ test("older view preferences retain their values and Focus settings round trip",
     "../../../lib/workspace-state": { readState: () => saved, writeState: (_, value) => { saved = value; } },
   });
   const initial = view.readProjectsTreeView();
-  assert.equal(initial.pinnedFirst, true);
+  assert.equal("pinnedFirst" in initial, false);
+  assert.equal(initial.agentsOnly, true);
   assert.equal(initial.focusCollapsed, true);
   assert.equal(initial.focusHeight, 150);
   assert.equal(initial.focusModel, "");
@@ -215,7 +216,7 @@ test("Focus log follows model changes, unrelated preference edits and Automatic"
   const updates = [];
   const stop = view.subscribeProjectsTreeView(() => updates.push(render()));
   view.writeProjectsTreeView({ focusModel: "ranker" });
-  view.writeProjectsTreeView({ pinnedFirst: true });
+  view.writeProjectsTreeView({ recentFirst: true });
   view.writeProjectsTreeView({ focusModel: "" });
   stop();
   view.writeProjectsTreeView({ focusModel: "later" });

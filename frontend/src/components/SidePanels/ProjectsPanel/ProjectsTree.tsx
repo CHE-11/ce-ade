@@ -412,10 +412,9 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
   /** Chats whose acpx close is still running. A reload must not bring them back. */
   const closing = useRef(new Set<string>());
   const compareProjects = useCallback((left: Project, right: Project) => {
-    if (view.pinnedFirst && left.pinned !== right.pinned) return left.pinned ? -1 : 1;
     if (view.recentFirst && left.lastOpenedAt !== right.lastOpenedAt) return right.lastOpenedAt - left.lastOpenedAt;
     return (left.name || fileName(left.path)).localeCompare(right.name || fileName(right.path), undefined, { sensitivity: "base" });
-  }, [view.pinnedFirst, view.recentFirst]);
+  }, [view.recentFirst]);
   const ordered = useMemo(() => [...projects].sort(compareProjects), [projects, compareProjects]);
   const projectPathStamp = projects.map((project) => `${project.localPath}:${project.path}`).join("\0");
   const activeProjectRef = useRef(activeId);
@@ -1631,15 +1630,6 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
                       void openInTerminal(project.path).catch((caught) => notice(messageOf(caught)));
                     }}
                   />
-                  <ContextMenuItem
-                    id={domId("project-menu-pin", project.id)}
-                    icon={project.pinned ? <PinOff /> : <Pin />}
-                    label={project.pinned ? "Unpin" : "Pin"}
-                    onClick={() => {
-                      close();
-                      void useProjects.getState().togglePin(project.id);
-                    }}
-                  />
                 </>}
                 {groups.length > 0 ? (
                   <div
@@ -2678,7 +2668,6 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
                   >
                     {project.name || fileName(project.path)}
                   </span>
-                  {project.pinned ? <Pin id={domId("project-pin", project.id)} size={11} className="shrink-0 text-zinc-500" /> : null}
                   {open && cache?.loading ? <Loader2 id={domId("project-loading", project.id)} size={12} className="shrink-0 animate-spin text-zinc-500" /> : null}
                   {terminalSummary && <TerminalStatusIcon id={domId("project-terminal-summary", project.id)} {...terminalSummary} />}
                   <RowIcons id={domId("project-icons", project.id)}>

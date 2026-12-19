@@ -21,7 +21,6 @@ export type ProjectsTreeView = {
   focusAttentionOnly: boolean;
   focusIgnoredUntil: Record<string, number>;
   chatDetails: boolean;
-  pinnedFirst: boolean;
   recentFirst: boolean;
   runningFirst: boolean;
   hideGroupChats: boolean;
@@ -42,7 +41,6 @@ const DEFAULT_PROJECTS_TREE_VIEW: ProjectsTreeView = {
   focusAttentionOnly: false,
   focusIgnoredUntil: {},
   chatDetails: false,
-  pinnedFirst: false,
   recentFirst: false,
   runningFirst: false,
   hideGroupChats: false,
@@ -71,7 +69,6 @@ export function readProjectsTreeView(saved = projectsTreeSnapshot()): ProjectsTr
     focusHeight: typeof saved.focusHeight === "number" && Number.isFinite(saved.focusHeight)
       ? Math.max(72, saved.focusHeight) : DEFAULT_PROJECTS_TREE_VIEW.focusHeight,
     chatDetails: saved.chatDetails === true,
-    pinnedFirst: saved.pinnedFirst === true,
     recentFirst: saved.recentFirst === true,
     runningFirst: saved.runningFirst === true,
     hideGroupChats: saved.hideGroupChats === true,
@@ -89,6 +86,8 @@ export function subscribeProjectsTreeView(listener: () => void) {
 
 export function writeProjectsTreeView(view: Partial<ProjectsTreeView>) {
   const saved = readState<Record<string, unknown>>(PROJECTS_TREE_VIEW_KEY, {});
-  writeState(PROJECTS_TREE_VIEW_KEY, { ...saved, ...view });
+  const next: Record<string, unknown> = { ...saved, ...view };
+  delete next.pinnedFirst;
+  writeState(PROJECTS_TREE_VIEW_KEY, next);
   for (const listener of listeners) listener();
 }

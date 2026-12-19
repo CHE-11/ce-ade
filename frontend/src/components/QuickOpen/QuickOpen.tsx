@@ -1,4 +1,4 @@
-import { ArrowRight, Check, Folder, FolderGit2, Hash, Pin, Search, SquareFunction } from "lucide-react";
+import { ArrowRight, Check, Folder, FolderGit2, Hash, Search, SquareFunction } from "lucide-react";
 import { useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { QuickOpenHit } from "../../../../types/workbench";
 import { cn } from "../../lib/cn";
@@ -228,7 +228,7 @@ export function QuickOpen({ open, initial, nonce, picker, project, commands, onC
     if (mode === "projects" || mode === "commands") {
       const palette = mode === "commands";
       const query = (palette ? listValue.slice(1) : listValue).trim();
-      const projectMatches = [...orderedProjects(projects), ...recentFiles.map(path => ({ path, id: "standalone:" + path, name: fileName(path), pinned: false }))]
+      const projectMatches = [...orderedProjects(projects), ...recentFiles.map(path => ({ path, id: "standalone:" + path, name: fileName(path) }))]
         .filter((item) => !palette || item.id !== activeProjectId)
         .map((item) => ({ item, group: "Project" as const, score: fuzzyScore(`${item.name} ${item.path}`, query) }))
         .filter((entry) => entry.score > 0);
@@ -255,15 +255,10 @@ export function QuickOpen({ open, initial, nonce, picker, project, commands, onC
             detail: <HighlightPath id={domId("quick-open-project-path", item.id)} text={item.path} indices={pathIndices} offset={0} />,
             icon: item.id.startsWith("standalone:") ? <FileIcon id={domId("quick-open-file-project", item.id)} path={item.path}/> : <FolderGit2 id={domId("quick-open-project-icon", item.id)} size={13} className="text-sky-400" />,
             trailing:
-              item.id === activeProjectId || item.pinned ? (
-                <span id={domId("quick-open-project-marks", item.id)} className="flex items-center gap-1.5 text-[10px] text-zinc-500">
-                  {item.id === activeProjectId ? (
-                    <span id={domId("quick-open-project-current", item.id)} className="flex items-center gap-1">
-                      <Check id={domId("quick-open-project-current-icon", item.id)} size={11} />
-                      Current
-                    </span>
-                  ) : null}
-                  {item.pinned ? <Pin id={domId("quick-open-project-pin", item.id)} size={11} /> : null}
+              item.id === activeProjectId ? (
+                <span id={domId("quick-open-project-current", item.id)} className="flex items-center gap-1 text-[10px] text-zinc-500">
+                  <Check id={domId("quick-open-project-current-icon", item.id)} size={11} />
+                  Current
                 </span>
               ) : null,
             run: () => item.id.startsWith("standalone:") ? void openFiles([item.path], "agent") : onSelectProject(item.id),

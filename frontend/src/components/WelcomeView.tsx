@@ -1,4 +1,4 @@
-import { FileInput, FolderGit2, FolderPlus, GitBranchPlus, Pin, Sparkles } from "lucide-react";
+import { FileInput, FolderGit2, FolderPlus, GitBranchPlus, Sparkles } from "lucide-react";
 import type { Project } from "../../../types/git";
 import { cn } from "../lib/cn";
 import { shortcutLabel } from "../lib/shortcuts";
@@ -159,7 +159,6 @@ export function WelcomeView({ project, onOpenProject, onAddProject, onCloneProje
                               {item.path}
                             </span>
                           </span>
-                          {item.pinned ? <Pin id={domId("welcome-project-pin", item.id)} size={11} className="ml-auto shrink-0 text-zinc-500" /> : null}
                         </button>
                       </li>
                     ))}

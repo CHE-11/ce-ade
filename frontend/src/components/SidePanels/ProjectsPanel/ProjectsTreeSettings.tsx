@@ -146,13 +146,6 @@ export function ProjectsTreeSettings({ anchor, view, singleOpen, onClose, onView
           onChange={() => onView({ chatDetails: !view.chatDetails })}
         />
         <Toggle
-          id="projects-tree-settings-pinned"
-          label="Pinned first"
-          hint="Pinned projects stay above the others."
-          checked={view.pinnedFirst}
-          onChange={() => onView({ pinnedFirst: !view.pinnedFirst })}
-        />
-        <Toggle
           id="projects-tree-settings-recent"
           label="Recent first"
           hint="Projects you opened last stay at the top."

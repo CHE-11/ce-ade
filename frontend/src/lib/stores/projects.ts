@@ -34,7 +34,6 @@ type ProjectsStore = {
   close: () => void;
   closeAll: () => Promise<void>;
   remove: (id: string | string[]) => Promise<void>;
-  togglePin: (id: string) => Promise<void>;
   rename: (id: string, name: string) => Promise<void>;
   /** Creates an empty group and returns it. The name defaults to "New group". */
   createGroup: (name?: string) => Promise<ProjectGroup>;
@@ -208,12 +207,8 @@ export function groupIdOf(groups: readonly ProjectGroup[], projectId: string) {
   return groups.find((group) => group.projectIds.includes(projectId))?.id ?? null;
 }
 
-/** Pinned projects stay first. Opening a project leaves it where it is. */
 export function orderedProjects(projects: readonly Project[]) {
   return [...projects].sort((left, right) => {
-    if (left.pinned !== right.pinned) {
-      return left.pinned ? -1 : 1;
-    }
     return right.lastOpenedAt - left.lastOpenedAt || left.name.localeCompare(right.name);
   });
 }
@@ -332,11 +327,6 @@ export const useProjects = create<ProjectsStore>((set, get) => ({
     const activeId = removed.has(get().activeId ?? "") || (get().activeId === ALL_PROJECTS_ID && projects.length < 2) ? null : get().activeId;
     set({ projects, groups, activeId });
     writeState(ACTIVE_KEY, activeId);
-    await persistProjects();
-  },
-  togglePin: async (id) => {
-    const projects = get().projects.map((project) => (project.id === id ? { ...project, pinned: !project.pinned } : project));
-    set({ projects });
     await persistProjects();
   },
   rename: async (id, name) => {
