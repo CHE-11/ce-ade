@@ -2427,6 +2427,7 @@ pub fn run() {
                 cli::take(&label);
                 windows::release(&label);
                 browser::release_window(&label);
+                browser_devtools::release_windows(window.app_handle(), &label);
                 let _ = window.emit("writer-changed", ());
                 tauri::async_runtime::spawn_blocking(move || watcher::release_window(&label));
             }
@@ -2681,6 +2682,7 @@ pub fn run() {
             computer::pick_window_element,
             dev_feedback_push,
             open_devtools,
+            browser_devtools::browser_window,
             browser::browser_open,
             browser::browser_layout,
             browser::browser_navigate,

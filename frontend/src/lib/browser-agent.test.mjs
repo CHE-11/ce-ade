@@ -106,6 +106,10 @@ test("background browser requests stay in the agent project while another editor
   await assert.rejects(request("navigate", { key: before.tabs[visible].key, url: "https://wrong.example" }), /not open/);
   const { key } = await request("open", { url: "https://agent.example" });
   const label = address.browserLabel(key);
+  // Detachment retains the same key independently of the browser view.
+  bridge.retainPage("agent", key);
+  bridge.retainPage("agent", key);
+  assert.equal((await request("list")).tabs.filter(tab => tab.key === key).length, 1);
   assert.ok(opened[0].bounds.x + opened[0].bounds.width < 0);
   await request("show", { key });
   await request("reload", { key });

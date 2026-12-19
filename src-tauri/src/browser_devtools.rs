@@ -5,7 +5,7 @@ use std::{
     path::PathBuf,
     sync::{LazyLock, Mutex},
 };
-use tauri::{AppHandle, Manager, webview::WebviewBuilder};
+use tauri::{AppHandle, Emitter, Manager, webview::WebviewBuilder};
 
 #[cfg(all(test, windows))]
 #[path = "browser_devtools_smoke.rs"]
@@ -24,6 +24,7 @@ fn debug_builder(
 
 #[derive(Default)]
 struct Tab {
+    owner: Option<String>,
     profile: Option<PathBuf>,
     inspector: Option<String>,
     revision: u64,
@@ -77,13 +78,10 @@ pub fn configure(
     Ok((builder, None))
 }
 pub fn register(label: String, profile: Option<PathBuf>) {
-    tabs().insert(
-        label,
-        Tab {
-            profile,
-            ..Default::default()
-        },
-    );
+    // A detached empty tab already has an owner before its first navigation.
+    let mut all = tabs();
+    let owner = all.get(&label).and_then(|tab| tab.owner.clone());
+    all.insert(label, Tab { owner, profile, ..Default::default() });
 }
 pub fn remove(app: &AppHandle, label: &str) {
     let tab = tabs().remove(label);
@@ -225,9 +223,7 @@ fn attach(app: &AppHandle, label: &str, profile: PathBuf, id: &str) -> Result<()
         .on_new_window(|_, _| NewWindowResponse::Deny)
         .on_download(|_, _| false)
         .on_permission_request(|_, _| PermissionResponse::Deny);
-    let view = app
-        .get_window("main")
-        .ok_or("Window closed")?
+    let view = page.window()
         .add_child(
             builder,
             tauri::LogicalPosition::new(-100., -100.),
@@ -340,8 +336,117 @@ pub(crate) fn refresh_preview(page: tauri::Webview) {
     });
 }
 
+pub fn release_windows(app: &AppHandle, owner: &str) {
+    if let Some(label) = owner.strip_prefix("float-") {
+        // Normal docking clears owner before destroying the empty host.
+        let origin = tabs().get_mut(label).and_then(|tab| tab.owner.take());
+        if let Some(origin) = origin {
+            remove(app, label);
+            let _ = app.emit_to(origin, "browser-host-lost", label);
+        }
+        return;
+    }
+    let labels: Vec<_> = tabs().iter().filter(|(_, tab)| tab.owner.as_deref() == Some(owner))
+        .map(|(label, _)| format!("float-{label}")).collect();
+    for label in labels {
+        if let Some(window) = app.get_window(&label) {
+            let _ = window.destroy();
+        }
+    }
+}
+
+fn transfer(app: &AppHandle, label: &str, source: &tauri::Window, target: &tauri::Window) -> Result<(), String> {
+    let page = app.get_webview(label).ok_or("Page closed")?;
+    let lock = tabs().get(label).ok_or("Tab closed")?.placement.clone();
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if page.window().label() != source.label() {
+        return Err("Browser window changed".into());
+    }
+    let id = tabs().get(label).ok_or("Tab closed")?.inspector.clone();
+    let inspector = id.map(|id| app.get_webview(&id).ok_or("Inspector still opening")).transpose()?;
+    let views = std::iter::once(&page).chain(inspector.iter()).collect::<Vec<_>>();
+    for (index, view) in views.iter().enumerate() {
+        if let Err(error) = view.hide().and_then(|_| view.reparent(target)) {
+            for previous in &views[..=index] {
+                let _ = previous.reparent(source);
+                let _ = previous.show();
+            }
+            return Err(error.to_string());
+        }
+    }
+    if let Some(tab) = tabs().get_mut(label) {
+        tab.revision = 0;
+        tab.owner = target.label().starts_with("float-").then(|| source.label().into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn browser_window(app: AppHandle, webview: tauri::Webview, label: String, detach: bool, empty: bool) -> Result<bool, String> {
+    browser::require_label(&label)?;
+    let owner = webview.window();
+    if webview.label() != owner.label() || !(owner.label() == "main" || owner.label().starts_with("workspace-")) {
+        return Err("Only an editor can move a browser".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let name = format!("float-{label}");
+        if !detach {
+            if tabs().get(&label).and_then(|t| t.owner.clone()).as_deref() != Some(owner.label()) {
+                return Err("Browser belongs to another editor".into());
+            }
+            let window = app.get_window(&name).ok_or("Browser window closed")?;
+            let live = app.get_webview(&label).is_some();
+            if live {
+                transfer(&app, &label, &window, &owner)?;
+            } else {
+                tabs().remove(&label);
+            }
+            let _ = window.destroy();
+            return Ok(live);
+        }
+        // Share the editor's configured WebView2 data directory for the control channel.
+        let mut config = app.config().app.windows.first().cloned().ok_or("Missing window configuration")?;
+        config.label = name.clone();
+        config.visible = false;
+        config.decorations = true;
+        config.resizable = true;
+        config.width = 1080.;
+        config.height = 760.;
+        config.min_width = Some(480.);
+        config.min_height = Some(320.);
+        config.title = "Browser".into();
+        let host = tauri::WebviewWindowBuilder::from_config(&app, &config)
+            .and_then(|builder| builder.build()).map_err(|e| e.to_string())?;
+        if let Ok(point) = app.cursor_position() {
+            if let Ok(Some(monitor)) = app.monitor_from_point(point.x, point.y) {
+                let area = monitor.work_area();
+                let scale = monitor.scale_factor();
+                let w = (1080. * scale).min(area.size.width as f64);
+                let h = (760. * scale).min(area.size.height as f64);
+                let x = area.position.x as f64;
+                let y = area.position.y as f64;
+                let _ = host.set_position(tauri::PhysicalPosition::new(
+                    (point.x - w / 2.).clamp(x, x + area.size.width as f64 - w) as i32,
+                    (point.y - 24.).clamp(y, y + area.size.height as f64 - h) as i32));
+                let _ = host.set_size(tauri::PhysicalSize::new(w as u32, h as u32));
+            }
+        }
+        let target = app.get_window(&name).ok_or("Browser window closed")?;
+        if empty && app.get_webview(&label).is_none() {
+            tabs().insert(label, Tab { owner: Some(owner.label().into()), ..Default::default() });
+            return Ok(false);
+        }
+        if let Err(error) = transfer(&app, &label, &owner, &target) {
+            let _ = host.destroy();
+            return Err(error);
+        }
+        Ok(true)
+    }).await.map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 pub async fn browser_surface_layout(
+    window: tauri::Window,
     app: AppHandle,
     label: String,
     layout: Layout,
@@ -355,6 +460,7 @@ pub async fn browser_surface_layout(
             return Ok(());
         };
         let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if page.window().label() != window.label() { return Ok(()); }
         let (id, previous, mut script) = {
             let mut all = tabs();
             let Some(t) = all.get_mut(&label) else {

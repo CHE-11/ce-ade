@@ -23,7 +23,7 @@ function Controls() {
 
 const style = document.createElement("style");
 style.id = "fixture-style";
-style.textContent = "#divider,button[id^=handle-]{display:block;width:50px;height:30px;margin:10px}";
+style.textContent = "#divider,button[id^=handle-]{position:static;display:block;width:50px;height:30px;margin:10px}";
 document.head.append(style);
 const root = createRoot(document.body);
 flushSync(() => root.render(<Controls />));
@@ -73,6 +73,8 @@ export function check() {
     flushSync(() => byId(id).dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })));
   }
   assert(size() === "428x389" && byId("divider").getAttribute("aria-valuenow") === "63", "keyboard resizing");
+  // Keep pointer targets stationary across asynchronous host resizes.
+  byId("device").style.display = "none";
   return size();
 }
 
@@ -125,7 +127,10 @@ export async function editor() {
   }
   if (toggle().checked || !find("settings-browser-debug-warning")) throw Error("Missing opt-in");
   tools().click();
-  await wait("native fallback", () => fixture.native === 1);
+  await wait("opt-in guidance", () => find("browser-native-"+label));
+  if (fixture.native) throw Error("Unexpected native tools");
+  find("browser-native-"+label).click();
+  await wait("explicit native tools", () => fixture.native === 1);
   toggle().click();
   await wait("debug preference", () => toggle().checked && !toggle().disabled);
   fixture.fail = true;

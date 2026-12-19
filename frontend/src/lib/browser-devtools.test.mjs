@@ -76,3 +76,102 @@ test("moving a browser between editor groups preserves its native identity and p
   assert.equal(getDock(address.browserLabel(state().tabs[second].key)).preview.width, 390);
   forgetDock(label);
 });
+
+test("window transfer preserves history, preview and divider without sharing requests", () => {
+  const label = "transfer";
+  getDock(label);
+  updateDock(label, { status: "ready", ratio: .52, preview: { width: 390, height: 844 },
+    history: { pages: ["https://a/", "https://b/"], index: 1 } });
+  const snapshot = structuredClone(getDock(label));
+  forgetDock(label);
+  getDock(label);
+  updateDock(label, snapshot);
+  assert.equal(getDock(label).history.pages[1], "https://b/");
+  assert.equal(getDock(label).ratio, .52);
+  assert.equal(getDock(label).preview.width, 390);
+  forgetDock(label);
+});
+
+test("only completed outside browser drags detach, internal drops still reorder and split", async () => {
+  const source = await readFile(new URL("./tab-drag.ts", import.meta.url), "utf8");
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  });
+  const events = {}, actions = [], exports = {};
+  const editor = { tabs: { a: {kind:"browser"}, b: {kind:"file"} }, groups: [{ id:"g", tabs:["a","b"] }],
+    moveTab: () => actions.push("move"), splitWith: () => actions.push("split") };
+  let hit = null;
+  class Element {
+    closest(selector) { return selector === hit ? this : null; }
+    dataset = {tabStrip:"g",editorBody:"g"};
+    querySelectorAll() { return [this,this]; }
+    getBoundingClientRect() { return {left:0,top:0,width:100,height:100}; }
+  }
+  const window = {innerWidth:100,innerHeight:100, addEventListener(k,fn){events[k]=fn;},
+    removeEventListener(k){delete events[k];}, setTimeout(){}, dispatchEvent(e){actions.push(e.type);} };
+  vm.runInNewContext(outputText, { exports, window, Element, HTMLElement:Element,
+    CustomEvent: class { constructor(type){this.type=type;} },
+    document:{body:{classList:{add(){},remove(){}}},elementFromPoint:()=>hit ? new Element():null},
+    require:()=>({MAX_GROUPS:4,useEditor:{getState:()=>editor}}) });
+  function drag(id,x,type="pointerup") {
+    const pointer = {pointerId:1, button:0, currentTarget:new Element(),clientX:0,clientY:50,preventDefault(){}};
+    exports.startTabGesture(pointer,id,id);
+    pointer.clientX=x;
+    events.pointermove(pointer);
+    events[type]({...pointer,type});
+  }
+  drag("a",101,"pointercancel");
+  drag("b",101);
+  drag("a",-1);
+  drag("a",101);
+  hit="[data-tab-strip]";
+  drag("a",90);
+  hit="[data-editor-body]";
+  drag("a",99);
+  assert.deepEqual(actions,["browser-detach","move","split"]);
+});
+
+test("empty and loaded windows hand back the live page once to the original group", async () => {
+  const source = await readFile(new URL("../components/Editor/BrowserWindow.tsx", import.meta.url), "utf8");
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+  });
+  for (const url of ["", "https://fixture.invalid/"]) {
+    const events = {}, actions = [], exports = {};
+    let host, snapshot, detached = false;
+    const tab = { id: "tab", key: "key", kind: "browser", url };
+    const editor = { project: "one", groups: [{ id: "left", tabs: ["tab"] }], tabs: {tab},
+      activate: (id, group) => actions.push([id, group]) };
+    const services = {
+      listen: async () => () => {}, browserLabel: key => "browser-" + key,
+      useEditor: { getState: () => editor, subscribe: () => () => {} },
+      retainPage() {}, retainBrowser() {}, releaseBrowser() {}, getDock: () => ({status:"closed"}),
+      isDetached: () => detached, setDetached: (_, value) => { detached = value; },
+      browserOpen: async () => actions.push("open"), adoptBrowser: () => actions.push("adopt"),
+      browserWindow: async ({detach, empty}) => {
+        if (detach) host.onmessage({data:"ready"});
+        actions.push(detach ? "detach" : "return");
+        return !empty;
+      },
+    };
+    vm.runInNewContext(outputText, { exports, require: () => services,
+      BroadcastChannel: class {
+        constructor() { host = this; }
+        postMessage(value) { snapshot = value; }
+        close() {}
+      },
+      window: { addEventListener(k,fn){events[k]=fn;}, removeEventListener(){}, setTimeout(){}, clearTimeout(){} },
+    });
+    exports.installBrowserWindows();
+    events["browser-detach"]({detail:"tab"});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(snapshot.live, Boolean(url));
+    assert.equal(detached, true);
+    tab.url = "https://fixture.invalid/next";
+    host.onmessage({data:"dock"});
+    host.onmessage({data:"dock"});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(detached, false);
+    assert.deepEqual(actions, [...(url ? ["open"] : []), "detach", "return", "adopt", ["tab","left"]]);
+  }
+});

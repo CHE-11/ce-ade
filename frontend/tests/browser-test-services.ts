@@ -18,7 +18,7 @@ export async function browserSurfaceLayout(label: string, layout: BrowserSurface
 }
 export async function invoke(command: string) {
   if (command === "browser_devtools") fixture.native++;
-  if (command === "browser_pick") return { selector: "#target", name: "Pick me", role: "button" };
+  if (command === "browser_pick") return { url: "https://fixture.invalid/", tree: ["button"], selector: "#target", name: "Pick me", role: "button" };
 }
 export const useViewMetrics = () => {};
 export const useTabDragging = () => false;
@@ -33,3 +33,8 @@ export const useAgents = { getState: () => ({
   select(agent: string, session: string) { fixture.selected = agent + "/" + session; },
   addPageContext(element: {selector: string}) { fixture.selector = element.selector; },
 }) };
+
+export const normalizePath = (path: string) => path.replaceAll("\\", "/");
+export const workspaceState = async () => ({});
+export const saveWorkspaceState = async () => {};
+export const revealInExplorer = async () => {};

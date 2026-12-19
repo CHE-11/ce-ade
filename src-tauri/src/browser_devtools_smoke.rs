@@ -281,6 +281,26 @@ fn exercise(app: &AppHandle, root: PathBuf) -> Result<(), String> {
     }
     drop(other);
     eprintln!("Two live inspectors connected to distinct page targets");
+    let source = page.window();
+    let floating = tauri::window::WindowBuilder::new(app, "float-test")
+        .visible(false).build().map_err(|e| e.to_string())?;
+    evaluate(&page, r#"window.__transferMarker = 42;
+        const input = document.createElement('input');
+        input.id = 'transfer-input'; input.value = 'unsaved'; document.body.append(input);
+        document.body.style.height = '3000px'; window.scrollTo(0, 120); true"#)?;
+    assert!(transfer(app, label, &floating, &source).is_err());
+    assert!(transfer(app, "unknown", &source, &floating).is_err());
+    transfer(app, label, &source, &floating)?;
+    assert_eq!(app.get_webview(label).unwrap().window().label(), "float-test");
+    assert_eq!(app.get_webview(&first_id).unwrap().window().label(), "float-test");
+    assert!(transfer(app, label, &source, &floating).is_err());
+    assert_eq!(evaluate(&page, "window.__transferMarker")?, 42);
+    transfer(app, label, &floating, &source)?;
+    assert_eq!(evaluate(&page, "window.__transferMarker")?, 42);
+    assert_eq!(evaluate(&page, "[document.getElementById('transfer-input').value, scrollY]")?, json!(["unsaved",120]));
+    evaluate(&page, "document.getElementById('transfer-input').remove(); document.body.style.height=''; window.scrollTo(0,0); true")?;
+    floating.destroy().map_err(|e| e.to_string())?;
+    eprintln!("Live browser and inspector round trip passed");
     browser::place(&inspector, 410., 0., 600., 500., true)?;
     // Edge places its tab strips inside nested shadow roots.
     let read_panels = r#"(() => {
@@ -354,6 +374,7 @@ fn exercise(app: &AppHandle, root: PathBuf) -> Result<(), String> {
             "revision":revision,"visible":visible,"zoom":1.2
         });
         tauri::async_runtime::block_on(browser_surface_layout(
+            page.window(),
             app.clone(),
             label.into(),
             serde_json::from_value(data).unwrap(),
@@ -515,11 +536,20 @@ fn exercise(app: &AppHandle, root: PathBuf) -> Result<(), String> {
             for (const key of ['shift','a','b','back','space','c']) {
                 document.getElementById('ce-ios-key-'+key)?.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));
             }
-            return [innerWidth, innerHeight, navigator.standalone, matchMedia('(display-mode: standalone)').matches,
+            return [screen.width, innerHeight, navigator.standalone, matchMedia('(display-mode: standalone)').matches,
                 document.querySelectorAll('#ce-ade-cutout').length, !!document.getElementById('ce-ade-home'),
                 field.value, getComputedStyle(field).paddingTop, visualViewport.height < innerHeight];
         })()"#)?;
         eprintln!("Mobile preview {observed}");
+        // WebView2 rounds mobile CSS pixels through the host display scale.
+        // Check the exact emulated screen and bound the CSS rounding separately.
+        let scale = page.window().scale_factor().map_err(|e| e.to_string())?;
+        let geometry = evaluate(&page, "[screen.width, innerWidth, visualViewport.width]")?;
+        assert_eq!(geometry[0], 393);
+        let visual = geometry[2].as_f64().ok_or("Missing visual viewport")?;
+        let tolerance = if (393. * scale).fract() == 0. { 0.001 } else { 1. / scale + 0.001 };
+        assert!((visual - 393.).abs() <= tolerance, "Unexpected viewport {geometry}");
+        assert_eq!(geometry[1], visual.ceil() as u32);
         if observed != json!([393,852,true,true,1,true,"A c","59px",true]) {
             return Err(format!("Incorrect mobile preview {observed}"));
         }

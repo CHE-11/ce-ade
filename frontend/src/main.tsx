@@ -1,3 +1,5 @@
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { BrowserWindow, installBrowserWindows } from "./components/Editor/BrowserWindow";
 import { resourceSnapshot } from "./lib/performance/resource-tracker";
 import { installProfiler, profiling, sample } from "./lib/performance/profiler";
 import { invoke } from "./lib/performance/ipc";
@@ -20,7 +22,11 @@ import "./index.css";
 installDisableInputSuggestions();
 installInputGate();
 installProfiler(resourceSnapshot);
-installAgentAlertAudio();
+const floating = getCurrentWindow().label.startsWith("float-browser-");
+if (!floating) {
+  installAgentAlertAudio();
+  installBrowserWindows();
+}
 
 if (import.meta.env.DEV) {
   installDevConsole();
@@ -51,7 +57,7 @@ if (!root) {
 }
 
 createRoot(root).render(
-  <StrictMode>
+  floating ? <BrowserWindow /> : <StrictMode>
     {profiling ? (
       <Profiler id="workbench" onRender={(_, phase, duration, __, start) => sample("react." + phase, start, duration)}>
         <WorkbenchPage />

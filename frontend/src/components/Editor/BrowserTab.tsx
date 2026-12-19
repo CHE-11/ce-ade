@@ -24,7 +24,7 @@ import {
   consumeBrowserLocation,
   markBrowserLocation,
 } from "../../lib/browser-address";
-import { browserLayout, browserNavigate, browserOpen, browserOpenExternal, browserPick, browserPickCancel, browserReload, browserDevtools, browserZoom, releaseBrowser, retainBrowser, type BrowserBounds, type BrowserElement } from "../../lib/browser-client";
+import { hasBrowser, isDetached, subscribeHost, browserLayout, browserNavigate, browserOpen, browserOpenExternal, browserPick, browserPickCancel, browserReload, browserDevtools, browserZoom, releaseBrowser, retainBrowser, type BrowserBounds, type BrowserElement } from "../../lib/browser-client";
 import { useTabDragging } from "../../lib/tab-drag";
 import { useTerminalDragActive } from "../../lib/terminal-drag";
 import { messageOf } from "../../lib/tree";
@@ -122,12 +122,16 @@ export function BrowserTab({ tab, active, updateTab }: Props) {
     setAttaching(false);
     return () => { pickGen.current++; };
   }, [tab.key, tab.url, active]);
-  const [history, setHistory] = useState<{ pages: string[]; index: number }>(() => ({ pages: tab.url ? [tab.url] : [], index: 0 }));
+  const label = browserLabel(tab.key);
+  const detached = useSyncExternalStore(subscribeHost, () => isDetached(label));
+  const dock = useSyncExternalStore(subscribeDock, () => getDock(label));
+  const history = dock.history ?? { pages: tab.url ? [tab.url] : [], index: 0 };
+  const setHistory = (change: (value: typeof history) => typeof history) =>
+    updateDock(label, { history: change(history) });
   const fromHistory = useRef(false);
-  const visible = active && !covered && Boolean(tab.url);
+  const visible = !detached && active && !covered && Boolean(tab.url);
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
-  const label = browserLabel(tab.key);
   const urlRef = useRef(tab.url);
   urlRef.current = tab.url;
   useEffect(() => {
@@ -156,7 +160,6 @@ export function BrowserTab({ tab, active, updateTab }: Props) {
     updateTab(tab.id, patch);
     return true;
   }
-  const dock = useSyncExternalStore(subscribeDock, () => getDock(label));
   const docked = dock.status !== "closed";
   const rowRef = useRef<HTMLDivElement>(null);
   const inspectorRef = useRef<HTMLDivElement>(null);
@@ -174,7 +177,7 @@ export function BrowserTab({ tab, active, updateTab }: Props) {
   }, [focused, tab.url, updateTab]);
 
   useEffect(() => {
-    if (!tab.url) return;
+    if (!tab.url || detached) return;
     if (fromHistory.current) {
       fromHistory.current = false;
       return;
@@ -199,7 +202,9 @@ export function BrowserTab({ tab, active, updateTab }: Props) {
   }, []);
 
   useEffect(() => {
-    if (!tab.url || !visible || opened.current || opening.current) return;
+    if (!tab.url || !visible || opening.current) return;
+    if (opened.current && hasBrowser(label)) return;
+    opened.current = false;
     let cancelled = false;
     const load = async () => {
       const bounds = surfaceRef.current ? boundsOf(surfaceRef.current) : null;
@@ -261,6 +266,10 @@ export function BrowserTab({ tab, active, updateTab }: Props) {
     try {
       const capabilities = await browserCapabilities(label);
       if (!isOpening(label, request)) return;
+      if (capabilities.supported && !capabilities.enabled) {
+        finishOpening(label, request, "Enable Embedded developer tools in Settings > Browser, then reopen this tab.");
+        return;
+      }
       if (!capabilities.enabled) {
         updateDock(label, { status: "closed", request: undefined });
         return native();
@@ -275,6 +284,26 @@ export function BrowserTab({ tab, active, updateTab }: Props) {
       finishOpening(label, request, messageOf(error));
     }
   };
+  useEffect(() => {
+    if (!visible || !loaded) return;
+    const toggle = () => void (docked ? closeDock() : openDock());
+    const shortcut = (event: KeyboardEvent) => {
+      if (event.key !== "F12" && !(event.ctrlKey && event.shiftKey && event.code === "KeyI")) return;
+      if (!updateTab && useEditor.getState().groups.find(g => g.id === useEditor.getState().activeGroup)?.active !== tab.id) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (!event.repeat) toggle();
+    };
+    window.addEventListener("keydown", shortcut, true);
+    const stop = listen<string>("browser-toggle-tools", event => {
+      if (event.payload === label) toggle();
+    }).catch(() => undefined);
+    return () => {
+      window.removeEventListener("keydown", shortcut, true);
+      void stop.then(dispose => dispose?.());
+    };
+  }, [visible, loaded, docked, label, tab.id, updateTab]);
+
   useEffect(() => {
     const failed = (event: Event) => {
       const detail = (event as CustomEvent).detail;
@@ -483,7 +512,9 @@ export function BrowserTab({ tab, active, updateTab }: Props) {
   };
 
   return (
-    <div id={`browser-tab-${tab.key}`} className="flex min-h-0 min-w-0 flex-1 flex-col bg-zinc-900">
+    detached ? <div id={"browser-away-"+tab.key} className="flex flex-1 items-center justify-center">
+      <button id={"browser-return-"+tab.key} className="rounded bg-zinc-800 px-3 py-2 text-sm hover:bg-zinc-700" onClick={() => window.dispatchEvent(new CustomEvent("browser-return", { detail: label }))}>Dock browser back here</button>
+    </div> : <div id={`browser-tab-${tab.key}`} className="flex min-h-0 min-w-0 flex-1 flex-col bg-zinc-900">
       <form
         id={`browser-form-${tab.key}`}
         className="flex h-9 shrink-0 items-center gap-1 border-b border-zinc-800 bg-zinc-950 px-1.5"

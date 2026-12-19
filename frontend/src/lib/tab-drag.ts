@@ -5,6 +5,7 @@ export type TabDropZone = "left" | "right" | "up" | "down" | "center";
 
 export type TabDrag = {
   tabId: string;
+  outside?: boolean;
   title: string;
   x: number;
   y: number;
@@ -168,6 +169,10 @@ function placeAt(x: number, y: number, tabId: string): Pick<TabDrag, "groupId" |
 
 function applyTabDrop(current: TabDrag) {
   const editor = useEditor.getState();
+  if (current.outside && editor.tabs[current.tabId]?.kind === "browser") {
+    openBrowserWindow(current.tabId);
+    return;
+  }
   if (current.composerId) {
     const tab = editor.tabs[current.tabId];
     if (tab?.kind === "file") {
@@ -212,6 +217,15 @@ function endGesture(commit: boolean) {
   if (commit && current) applyTabDrop(current);
 }
 
+export function openBrowserWindow(id: string) {
+  window.dispatchEvent(new CustomEvent("browser-detach", { detail: id }));
+}
+
+function outside(event: PointerEvent, tabId: string) {
+  return useEditor.getState().tabs[tabId]?.kind === "browser" &&
+    (event.clientX < 0 || event.clientY < 0 || event.clientX >= window.innerWidth || event.clientY >= window.innerHeight);
+}
+
 function onMove(event: PointerEvent) {
   if (!gesture || event.pointerId !== gesture.pointerId) return;
   if (!gesture.moved) {
@@ -226,11 +240,12 @@ function onMove(event: PointerEvent) {
   }
   event.preventDefault();
   const place = placeAt(event.clientX, event.clientY, gesture.tabId);
-  setDrag({ tabId: gesture.tabId, title: gesture.title, x: event.clientX, y: event.clientY, ...place });
+  setDrag({ outside: outside(event, gesture.tabId), tabId: gesture.tabId, title: gesture.title, x: event.clientX, y: event.clientY, ...place });
 }
 
 function onUp(event: PointerEvent) {
   if (!gesture || event.pointerId !== gesture.pointerId) return;
+  if (drag && gesture.moved && event.type === "pointerup") onMove(event);
   endGesture(event.type !== "pointercancel");
 }
 

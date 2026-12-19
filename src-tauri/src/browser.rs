@@ -640,13 +640,15 @@ fn install_workbench_shortcuts(webview: &tauri::Webview) {
 
     let app = webview.app_handle().clone();
     let parent = webview.window().label().to_owned();
+    let page_label = webview.label().to_owned();
     let _ = webview.with_webview(move |platform| unsafe {
         let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
             let Some(args) = args else { return Ok(()) };
             let mut key = 0;
             args.VirtualKey(&mut key)?;
             let new_tab = key == u32::from(b'N');
-            if !new_tab && key != u32::from(b'P') {
+            let tools = key == 0x7B || (key == u32::from(b'I') && GetKeyState(0x11) < 0 && GetKeyState(0x10) < 0);
+            if !tools && !new_tab && key != u32::from(b'P') {
                 return Ok(());
             }
             let mut kind = Default::default();
@@ -655,8 +657,8 @@ fn install_workbench_shortcuts(webview: &tauri::Webview) {
             const VK_CONTROL: i32 = 0x11;
             const VK_MENU: i32 = 0x12;
             if kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
-                && GetKeyState(VK_CONTROL) < 0
-                && (GetKeyState(VK_SHIFT) < 0) == new_tab
+                && (tools || (GetKeyState(VK_CONTROL) < 0
+                && (GetKeyState(VK_SHIFT) < 0) == new_tab))
                 && GetKeyState(VK_MENU) >= 0
             {
                 args.SetHandled(true)?;
@@ -666,8 +668,11 @@ fn install_workbench_shortcuts(webview: &tauri::Webview) {
                     // Return from the synchronous accelerator callback before changing focus.
                     let app = app.clone();
                     let parent = parent.clone();
+                    let label = page_label.clone();
                     let _ = app.clone().run_on_main_thread(move || {
-                        if let Some(main) = app.get_webview(&parent) {
+                        if tools {
+                            let _ = app.emit("browser-toggle-tools", label);
+                        } else if let Some(main) = app.get_webview(&parent) {
                             let _ = main.set_focus();
                             let event = if new_tab { "browser-new-tab" } else { "browser-quick-open" };
                             let _ = main.emit_to(parent, event, ());

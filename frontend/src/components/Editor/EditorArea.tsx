@@ -115,10 +115,10 @@ export function TabDragGhost() {
     <div
       id="editor-tab-drag-ghost"
       className="pointer-events-none fixed z-50 flex max-w-56 items-center rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs text-zinc-100 shadow-lg"
-      style={{ left: drag.x + 10, top: drag.y + 14 }}
+      style={{ left: drag.outside ? Math.max(0, Math.min(window.innerWidth - 190, drag.x)) : drag.x + 10, top: drag.outside ? Math.max(0, Math.min(window.innerHeight - 34, drag.y)) : drag.y + 14 }}
     >
       <span id="editor-tab-drag-ghost-title" className="truncate">
-        {drag.title}
+        {drag.outside ? "Open in New Window" : drag.title}
       </span>
     </div>
   );

@@ -1,6 +1,8 @@
 import type { BrowserViewport } from "../../../types/git";
 
+export type BrowserHistory = { pages: string[]; index: number };
 export type Dock = {
+  history?: BrowserHistory;
   status: "closed" | "opening" | "ready" | "error";
   ratio: number;
   preview: BrowserViewport | null;

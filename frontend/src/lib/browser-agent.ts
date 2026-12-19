@@ -83,7 +83,7 @@ function isVisibleProject(project: string) {
 // Keep agent pages alive across editor unmounts. The normal BrowserTab layout
 // takes over placement when the user returns to the owning project.
 const owners = new Map<string, string>();
-function retainPage(project: string, key: string) {
+export function retainPage(project: string, key: string) {
   if (owners.has(key)) return;
   owners.set(key, project);
   retainBrowser(browserLabel(key));

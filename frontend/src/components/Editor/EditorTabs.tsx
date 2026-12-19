@@ -17,7 +17,7 @@ import { sessionKey, useAgents } from "../../lib/stores/agents";
 import { useFileErrors } from "../../lib/monaco/errors";
 import { MAX_GROUPS, tabTitle, useDocumentSlice, useEditor, type Group, type Tab } from "../../lib/stores/editor";
 import { useRailStripDropIndex } from "../../lib/rail-drag";
-import { startTabGesture, useTabDraggingId, useTabStripDropIndex } from "../../lib/tab-drag";
+import { openBrowserWindow, startTabGesture, useTabDraggingId, useTabStripDropIndex } from "../../lib/tab-drag";
 import { useTerminalStripDropIndex } from "../../lib/terminal-drag";
 import { domId, messageOf } from "../../lib/tree";
 import { useSettings } from "../../lib/stores/settings";
@@ -553,6 +553,10 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
               });
             })}
           />
+          {menuTab.kind === "browser" && (
+            <ContextMenuItem id="editor-tab-menu-detach" icon={<FolderSearch />} label="Open in New Window"
+              onClick={run(() => openBrowserWindow(menu.tabId))} />
+          )}
           {menuTab.pinned ? (
             <ContextMenuItem id="editor-tab-menu-unpin" icon={<PinOff />} label="Unpin" onClick={run(() => useEditor.getState().pinTab(menu.tabId, false))} />
           ) : (

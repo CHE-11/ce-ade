@@ -5,6 +5,34 @@ import { forgetDock } from "./browser-devtools";
 import type { BrowserSurfaceBounds as BrowserBounds, BrowserSurfaceLayout } from "../../../types/git";
 export type { BrowserBounds };
 
+// A floating host adopts the existing native page without opening its URL.
+export function adoptBrowser(label: string) {
+  pages.set(label, { opened: Promise.resolve() });
+}
+
+export function discardLostBrowser(label: string) {
+  pages.delete(label);
+  forgetDock(label);
+}
+export function hasBrowser(label: string) { return Boolean(pages.get(label)?.opened); }
+
+const detached = new Set<string>();
+export function setDetached(label: string, value: boolean) {
+  if (value) detached.add(label);
+  else detached.delete(label);
+  const page = pages.get(label);
+  if (page) {
+    page.pending = undefined;
+    page.applied = undefined;
+  }
+  window.dispatchEvent(new Event("browser-host-change"));
+}
+export function isDetached(label: string) { return detached.has(label); }
+export function subscribeHost(listener: () => void) {
+  window.addEventListener("browser-host-change", listener);
+  return () => window.removeEventListener("browser-host-change", listener);
+}
+
 let revision = Date.now() * 1000;
 type Placement = Omit<BrowserSurfaceLayout, "revision">;
 type Page = {
@@ -32,7 +60,7 @@ export function browserOpen(label: string, url: string, bounds: BrowserBounds) {
 // and replace superseded positions while an earlier request is in flight.
 export function browserLayout(label: string, bounds: BrowserBounds, visible: boolean, inspector: BrowserBounds | null = null, viewport: Placement['viewport'] = null, zoom = 1) {
   const page = pages.get(label);
-  if (!page?.opened) return Promise.resolve();
+  if (isDetached(label) || !page?.opened) return Promise.resolve();
   page.pending = { page: bounds, visible, inspector, viewport, zoom };
   if (!page.moving) {
     page.moving = page.opened.then(async () => {

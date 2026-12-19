@@ -1387,6 +1387,8 @@ export type BrowserEnvironment = BrowserMobile & {
   pixelRatio: number;
 };
 export type BrowserSurfaceBounds = { x: number; y: number; width: number; height: number };
+export type BrowserWindowRequest = { label: string; detach: boolean; empty: boolean };
+
 export type BrowserSurfaceLayout = {
   page: BrowserSurfaceBounds;
   inspector: BrowserSurfaceBounds | null;

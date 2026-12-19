@@ -91,7 +91,7 @@ export const BrowserSettings = memo(function BrowserSettings({ busy, value, erro
         <section id="settings-browser-debug" className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-3 text-xs text-zinc-400">
           <h3 id="settings-browser-debug-heading" className="mb-2 font-semibold text-zinc-200">Embedded developer tools</h3>
           <p id="settings-browser-debug-warning" className="mb-2 leading-5">
-            New browser tabs use a separate profile with its own logins and cookies. Other programs on this computer can inspect all pages in that profile through a local debugging port. Close all existing browser tabs and reopen them after changing this setting. Disabling takes full effect when the last debugging tab closes.
+            Enable this to dock DevTools beside the page. New browser tabs use a separate profile with its own logins and cookies. Other programs on this computer can inspect all pages in that profile through a local debugging port. Close all existing browser tabs and reopen them after changing this setting. Disabling takes full effect when the last debugging tab closes.
           </p>
           <label id="settings-browser-debug-label" className="flex items-center gap-2 text-zinc-200">
             <SettingsSwitch id="settings-browser-debug-enabled" checked={enabled} disabled={saving || busy}

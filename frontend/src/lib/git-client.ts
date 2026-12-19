@@ -663,6 +663,10 @@ export function browserDebugPreference(enabled: boolean) {
 export function browserInspector(label: string, open: boolean) {
   return invoke<void>(open ? "browser_devtools_open" : "browser_devtools_close", { label });
 }
+export function browserWindow(request: import("../../../types/git").BrowserWindowRequest) {
+  return invoke<boolean>("browser_window", request);
+}
+
 export function browserSurfaceLayout(label: string, layout: BrowserSurfaceLayout) {
   return invoke<void>("browser_surface_layout", { label, layout });
 }

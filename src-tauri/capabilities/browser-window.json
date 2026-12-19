@@ -1,0 +1,6 @@
+{
+  "identifier": "browser-window",
+  "description": "Local controls for detached browsers",
+  "webviews": ["float-browser-*"],
+  "permissions": ["core:event:default", "core:window:allow-show", "core:window:allow-set-title"]
+}
