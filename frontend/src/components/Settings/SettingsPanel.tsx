@@ -188,6 +188,7 @@ type AppSettingsDialogProps = {
   onSaved: (settings: AppSettingsData) => void;
   onAiSaved: () => void;
   onCheckForUpdates: () => void;
+  lastCheck: import("../../lib/use-app-update").UpdateCheck | null;
   checkingUpdates: boolean;
 };
 
@@ -223,6 +224,7 @@ export function SettingsPanel({
   onSaved,
   onAiSaved,
   onCheckForUpdates,
+  lastCheck,
   checkingUpdates,
 }: AppSettingsDialogProps) {
   const [tab, setTab] = useState<SettingsTab>(() => normalizeSettingsTab(initialTab));
@@ -2213,6 +2215,7 @@ export function SettingsPanel({
                       onFolderCommit={() => void commitFolder(folder)}
                       onRevealExe={() => void revealExe()}
                       onCheckForUpdates={onCheckForUpdates}
+                      lastCheck={lastCheck}
                       checkingUpdates={checkingUpdates}
                       singleProjectOpen={singleProjectOpen}
                       onSingleProjectOpenChange={(next) => {

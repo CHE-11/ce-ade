@@ -639,8 +639,8 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
       );
       const statuses = projectChatStatuses(project.path, sessions, activity, processStatus, liveProject, liveRunning);
       if (approvals.some(approval => approval.startsWith(`${key}\0`)) || questions.some(question => question.startsWith(`${key}\0`)) ||
-          sessions.some(chat => plans.has(activityKey(project.path, chat.agent, chat.session))) ||
-          statuses.some(status => !chatIsFinished(status))) {
+        sessions.some(chat => plans.has(activityKey(project.path, chat.agent, chat.session))) ||
+        statuses.some(status => !chatIsFinished(status))) {
         ids.add(project.id);
       }
     }
@@ -2167,17 +2167,6 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
                 collapseAll();
               }}
             />
-            <ContextMenuSeparator id="projects-panel-menu-separator" />
-            <ContextMenuItem
-              id="projects-panel-menu-single"
-              icon={<FolderOpenDot />}
-              label="Keep one project open"
-              title={singleOpen ? "Keep one project open: on" : "Keep one project open: off"}
-              onClick={() => {
-                close();
-                toggleSingleOpen();
-              }}
-            />
             <ContextMenuSeparator id="projects-panel-menu-close-separator" />
             {closeAllProjects}
           </ContextMenu>
@@ -2353,582 +2342,583 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
         ) : (
           (() => {
             const renderProject = (project: Project, depth: number) => {
-            const key = projectKey(project.path);
-            const absent = folderAbsent(project);
-            const open = Boolean(expanded[key]);
-            const cache = chats[key];
-            const current = activeId === project.id;
-            const live = current && liveProject === project.path && !absent;
-            const { shown, flatChats } = displayedChats(project, (live && liveSaved.items) || cache?.saved);
-            const selected = selection?.has(project.id) ?? current;
-            const sessions = flatChats.filter(row => !row.session.transcript).map((row) => ({ agent: row.agentName, session: row.session.name }));
-            const summary = rollupActivity(projectChatStatuses(project.path, sessions, activity, processStatus, liveProject, liveRunning));
-            const listed = tabsByProject.get(project.id) ?? [];
-            const tabs = listed.filter(tab => tab.kind !== "terminal");
-            const editorTerminals = listed.filter(tab => tab.kind === "terminal");
-            const projectTerminals = terminalsByProject.get(project.id);
-            const terminals = projectTerminals?.panel ?? [];
-            const showTabs = !view.agentsOnly && tabs.length > 0;
-            const showTerminals = !view.hideTerminals && (editorTerminals.length > 0 || terminals.length > 0);
-            const hasChildren = live || showTabs || showTerminals || flatChats.length > 0
-              || Boolean(cache?.error && !absent)
-              || shown.some(agent => agent.error && (view.agents === "provider" || !absent));
-            const terminalSummary = projectTerminals && summarizeTerminals(projectTerminals.statuses);
-            const terminalsKey = `${project.id}:terminals`;
-            const terminalsOpen = !collapsedAgents[terminalsKey];
-            const tabsKey = `${project.id}:tabs`;
-            const tabsOpen = !collapsedAgents[tabsKey];
-            const tabRow = (tab: Tab, depth: number) => {
-              const tabKey = `${project.id}:${tab.id}`;
-              const focused = focusedKey === `tab\0${key}\0${tab.id}`;
-              const iconPath = tab.kind === "file" || tab.kind === "diff" ? tab.path : tab.kind === "stash" ? tab.path : null;
-              const browser = tab.kind === "browser";
-              return (
-                <div
-                  id={domId("project-tab", tabKey)}
-                  key={tabKey}
-                  role="treeitem"
-                  aria-selected={focused}
-                  tabIndex={0}
-                  title={tab.kind === "terminal" ? tab.cwd : tabTitle(tab)}
-                  onPointerDown={(event) => beginPointerDrag(event, "tab", tabKey, tabTitle(tab),
-                    () => projectTabDrop(tab, tabLocations(project.path, tab).reveal, tabTitle(tab)))}
-                  onClick={() => void openSavedProjectTab(project, tab)}
-                  onContextMenu={(event) => showMenu(event, { kind: "tab", project, tab, x: event.clientX, y: event.clientY })}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" && event.target === event.currentTarget) void openSavedProjectTab(project, tab);
-                  }}
-                  className={cn(
-                    "group flex w-full cursor-pointer items-center gap-1 text-left hover:bg-zinc-800/60",
-                    focused ? "font-bold text-zinc-100" : "text-zinc-400 hover:text-zinc-200",
-                  )}
-                  style={projectsRowStyle(depth)}
-                >
-                  {iconPath ? (
-                    <FileIcon id={domId("project-tab-icon", tabKey)} path={iconPath} size={12} />
-                  ) : browser ? (
-                    <Globe id={domId("project-tab-icon", tabKey)} size={12} className="shrink-0 text-sky-300" />
-                  ) : tab.kind === "terminal" ? (
-                    <SquareTerminal id={domId("project-tab-icon", tabKey)} size={12} className="shrink-0" />
-                  ) : (
-                    <Files id={domId("project-tab-icon", tabKey)} size={12} className="shrink-0 text-zinc-500" />
-                  )}
-                  <span id={domId("project-tab-name", tabKey)} className={cn("min-w-0 flex-1 truncate", focused && "underline decoration-zinc-100 underline-offset-2")}>
-                    {tabTitle(tab)}
-                  </span>
-                  {tab.kind === "terminal" && (
-                    <TerminalStatusIcon
-                      id={domId("project-terminal-status", tabKey)}
-                      status={!editorProject || !sameProject(editorProject, project.path) ? "Saved" : terminalStatus(tab)}
-                    />
-                  )}
-                  {tab.kind === "terminal" ? (
-                    <TerminalActions
-                      id={tabKey}
-                      saved={!editorProject || !sameProject(editorProject, project.path)}
-                      onRestart={() => {
-                        const editor = useEditor.getState();
-                        if (editor.project && sameProject(editor.project, project.path)) editor.restartTerminal(tab.id);
-                        else void openSavedProjectTab(project, tab);
-                      }}
-                      onKill={() => void closeProjectTabs(project.path, [tab])}
-                    />
-                  ) : (
-                    <RowAction id={domId("project-tab-close", tabKey)} label="Close tab" onClick={() => void closeProjectTabs(project.path, [tab])}>
-                      <X id={domId("project-tab-close-icon", tabKey)} size={12} />
-                    </RowAction>
-                  )}
-                </div>
-              );
-            };
-            const chatRow = (agentName: string, session: ProjectChat, depth: number) => {
-              const item = session.transcript;
-              if (item) return (
-                <div id={domId("project-saved-row", project.id + item.id)} key={item.id}
-                  className="flex items-center gap-1 hover:bg-zinc-800/60" style={projectsRowStyle(depth, view.chatDetails)}>
-                  <SavedChatRow id={domId("project-saved", project.id + item.id)}
-                    item={item} grouped={view.agents === "provider"} wrap={view.chatDetails}
-                    style={{ minWidth: 0, alignSelf: "stretch" }}
-                    onOpen={details => conversation.open({ details,
-                      project: project.path, item, enabled: !absent && agentNames.includes(item.agent),
-                      activate: live ? undefined : () => openSavedProject(project.id),
-                      onDelete: live ? () => { liveSaved.refresh(); loadProject(project); } : undefined,
-                    })} />
-                  <RowAction id={domId("project-saved-hide", project.id + item.id)} label="Hide synced chat"
-                    onClick={() => hideChat(project.id, item.id)}>
-                    <X id={domId("project-saved-hide-icon", project.id + item.id)} size={12} />
-                  </RowAction>
-                </div>
-              );
-              const agentKey = `${project.id}:${agentName}`;
-              const chatKey = `${agentKey}:${session.name}`;
-              const extras = chatProjects(scopeKey(project.path, agentName, session.name));
-              const editing = renaming?.key === chatKey;
-              const focused = focusedKey === `agent\0${key}\0${agentName}\0${session.name}`;
-              const status = statusFor(project.path, agentName, session.name);
-              const hasApproval = approvals.includes(activityKey(project.path, agentName, session.name));
-              const hasQuestion = questions.includes(activityKey(project.path, agentName, session.name));
-              const hasPlan = plans.has(activityKey(project.path, agentName, session.name));
-              return (
-                <div
-                  id={domId("project-chat", chatKey)}
-                  key={chatKey}
-                  role="treeitem"
-                  aria-selected={focused}
-                  tabIndex={editing ? -1 : 0}
-                  title={editing ? undefined : chatLabel(session)}
-                  onPointerDown={(event) => {
-                    if (!editing && session.recordId) beginPointerDrag(event, "chat", chatKey, chatLabel(session), () => ({
-                      kind: "chat",
-                      chat: { project: project.path, agent: agentName, session: session.name, recordId: session.recordId, title: chatLabel(session) },
-                    }));
-                  }}
-                  onClick={() => {
-                    if (!editing) void openChat(project, agentName, session.name);
-                  }}
-                  onContextMenu={(event) => showMenu(event, { kind: "chat", project, agent: agentName, session, x: event.clientX, y: event.clientY })}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" && event.target === event.currentTarget) void openChat(project, agentName, session.name);
-                  }}
-                  className={cn(
-                    "group flex w-full cursor-pointer items-center gap-1 text-left hover:bg-zinc-800/60",
-                    view.chatDetails && "py-1",
-                    focused ? "font-bold text-zinc-100" : "text-zinc-400 hover:text-zinc-200",
-                  )}
-                  style={projectsRowStyle(depth, view.chatDetails)}
-                >
-                  {editing ? (
-                    <input
-                      id={domId("project-chat-rename-input", chatKey)}
-                      value={renaming.value}
-                      autoFocus
-                      maxLength={120}
-                      aria-label="Chat name"
-                      onClick={(event) => event.stopPropagation()}
-                      onFocus={(event) => {
-                        renameArmed.current = true;
-                        const input = event.currentTarget;
-                        input.setSelectionRange(0, input.value.length, "backward");
-                        input.scrollLeft = 0;
-                        requestAnimationFrame(() => {
-                          input.scrollLeft = 0;
-                        });
-                      }}
-                      onChange={(event) => {
-                        const next = { key: chatKey, value: event.target.value };
-                        renamingRef.current = next;
-                        setRenaming(next);
-                      }}
-                      onKeyDown={(event) => {
-                        event.stopPropagation();
-                        if (event.key === "Enter") {
-                          event.preventDefault();
-                          finishRename(project, agentName, session, chatKey, true);
-                        } else if (event.key === "Escape") {
-                          event.preventDefault();
-                          finishRename(project, agentName, session, chatKey, false);
-                        }
-                      }}
-                      onBlur={() => {
-                        if (!renameArmed.current) return;
-                        finishRename(project, agentName, session, chatKey, true);
-                      }}
-                      className="min-w-0 flex-1 bg-transparent text-zinc-100 outline-none select-text"
-                    />
-                  ) : (
-                    <span
-                      id={domId("project-chat-name", chatKey)}
-                      className={cn("min-w-0 flex-1", view.chatDetails ? "break-words whitespace-normal" : "truncate", focused && "underline decoration-zinc-100 underline-offset-2")}
-                    >
-                      {chatLabel(session)}
-                    </span>
-                  )}
-                  {session.draft && !editing && (
-                    <span id={domId("project-chat-draft", chatKey)} className="shrink-0 text-xs font-medium text-zinc-400">Draft</span>
-                  )}
-                  {extras.length > 0 && <span id={domId("project-chat-projects", chatKey)}
-                    title={extras.map(row => row.path).join("\n")} className="shrink-0 whitespace-nowrap text-[10px] text-zinc-400">
-                    {extras.length + 1} projects
-                  </span>}
-                  <RowIcons id={domId("project-chat-icons", chatKey)}>
-                    <span id={domId("project-chat-status-slot", chatKey)} className="grid place-items-center">
-                      {editing || (!status && !hasApproval && !hasQuestion && !hasPlan) ? null : (
-                        <StatusMark
-                          id={domId("project-chat-status", chatKey)}
-                          hasApproval={hasApproval}
-                          hasQuestion={hasQuestion}
-                          hasPlan={hasPlan}
-                          status={status}
-                          stopLabel="Stop this chat"
-                          stopping={Boolean(stopping[activityKey(project.path, agentName, session.name)])}
-                          onStop={() => stopChats(project, agentName, [session.name])}
-                        />
-                      )}
-                    </span>
-                    <span id={domId("project-chat-badge-slot", chatKey)} className="grid place-items-center">
-                      {view.agents === "flat" ? (
-                        hasAgentBrand(agentName) ? (
-                          <AgentBrandIcon id={domId("project-chat-icon", chatKey)} agent={agentName} className="size-3" />
-                        ) : (
-                          <Sparkles id={domId("project-chat-icon", chatKey)} size={12} className="shrink-0 text-violet-300" />
-                        )
-                      ) : null}
-                    </span>
-                    {editing ? null : (
-                      <>
-                        {session.recordId && (
-                          <RowAction id={domId("project-chat-rename", chatKey)} label="Rename chat" onClick={() => startRename(chatKey, session)}>
-                            <Pencil id={domId("project-chat-rename-icon", chatKey)} size={12} />
-                          </RowAction>
-                        )}
-                        <RowAction id={domId("project-chat-close", chatKey)} label="Close chat" onClick={() => removeChat(project, agentName, session)}>
-                          <X id={domId("project-chat-close-icon", chatKey)} size={12} />
-                        </RowAction>
-                      </>
+              const key = projectKey(project.path);
+              const absent = folderAbsent(project);
+              const open = Boolean(expanded[key]);
+              const cache = chats[key];
+              const current = activeId === project.id;
+              const live = current && liveProject === project.path && !absent;
+              const { shown, flatChats } = displayedChats(project, (live && liveSaved.items) || cache?.saved);
+              const selected = selection?.has(project.id) ?? current;
+              const sessions = flatChats.filter(row => !row.session.transcript).map((row) => ({ agent: row.agentName, session: row.session.name }));
+              const summary = rollupActivity(projectChatStatuses(project.path, sessions, activity, processStatus, liveProject, liveRunning));
+              const listed = tabsByProject.get(project.id) ?? [];
+              const tabs = listed.filter(tab => tab.kind !== "terminal");
+              const editorTerminals = listed.filter(tab => tab.kind === "terminal");
+              const projectTerminals = terminalsByProject.get(project.id);
+              const terminals = projectTerminals?.panel ?? [];
+              const showTabs = !view.agentsOnly && tabs.length > 0;
+              const showTerminals = !view.hideTerminals && (editorTerminals.length > 0 || terminals.length > 0);
+              const hasChildren = live || showTabs || showTerminals || flatChats.length > 0
+                || Boolean(cache?.error && !absent)
+                || shown.some(agent => agent.error && (view.agents === "provider" || !absent));
+              const terminalSummary = projectTerminals && summarizeTerminals(projectTerminals.statuses);
+              const terminalsKey = `${project.id}:terminals`;
+              const terminalsOpen = !collapsedAgents[terminalsKey];
+              const tabsKey = `${project.id}:tabs`;
+              const tabsOpen = !collapsedAgents[tabsKey];
+              const tabRow = (tab: Tab, depth: number) => {
+                const tabKey = `${project.id}:${tab.id}`;
+                const focused = focusedKey === `tab\0${key}\0${tab.id}`;
+                const iconPath = tab.kind === "file" || tab.kind === "diff" ? tab.path : tab.kind === "stash" ? tab.path : null;
+                const browser = tab.kind === "browser";
+                return (
+                  <div
+                    id={domId("project-tab", tabKey)}
+                    key={tabKey}
+                    role="treeitem"
+                    aria-selected={focused}
+                    tabIndex={0}
+                    title={tab.kind === "terminal" ? tab.cwd : tabTitle(tab)}
+                    onPointerDown={(event) => beginPointerDrag(event, "tab", tabKey, tabTitle(tab),
+                      () => projectTabDrop(tab, tabLocations(project.path, tab).reveal, tabTitle(tab)))}
+                    onClick={() => void openSavedProjectTab(project, tab)}
+                    onContextMenu={(event) => showMenu(event, { kind: "tab", project, tab, x: event.clientX, y: event.clientY })}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" && event.target === event.currentTarget) void openSavedProjectTab(project, tab);
+                    }}
+                    className={cn(
+                      "group flex w-full cursor-pointer items-center gap-1 text-left hover:bg-zinc-800/60",
+                      focused ? "font-bold text-zinc-100" : "text-zinc-400 hover:text-zinc-200",
                     )}
-                  </RowIcons>
-                </div>
-              );
-            };
-            return (
-              <div id={domId("project-node", project.id)} key={project.id} role="none" style={{ paddingBottom: "var(--projects-bottom-padding)" }}>
-                <div
-                  id={domId("project-row", project.id)}
-                  data-project-id={project.id}
-                  role="treeitem"
-                  aria-expanded={hasChildren ? open : undefined}
-                  aria-selected={selected}
-                  aria-current={current || undefined}
-                  onClickCapture={event => selectRow(event, project.id)}
-                  title={absent ? `${project.path} — this folder is not on this computer` : project.path}
-                  onClick={(event) => {
-                    if (suppressProjectClick.current) return;
-                    const target = event.target;
-                    const button = target instanceof Element ? target.closest("button") : null;
-                    if (button?.id.startsWith("project-files") || button?.id.startsWith("project-focus") || button?.id.startsWith("project-chevron")) return;
-                    if (offerRemoveMissing(project)) return;
-                    closeAgentFile();
-                    if (!current) {
-                      if (!open) setOpen(key, true);
-                      void openSavedProject(project.id);
-                    }
-                  }}
-                  onContextMenu={(event) => {
-                    showMenu(event, { kind: "project", project, x: event.clientX, y: event.clientY });
-                  }}
-                  onPointerDown={(event) => {
-                    if (event.ctrlKey || event.metaKey || event.shiftKey) return;
-                    const all = project.id === ALL_PROJECTS_ID;
-                    beginPointerDrag(event, all ? "all" : "project", project.id, project.name || fileName(project.path),
-                      () => all ? projectFolders(projects) : projectFolders(projects, selection?.has(project.id) ? selectedIds : [project.id]));
-                  }}
-                  className={cn(
-                    "group flex cursor-pointer select-none items-center gap-1",
-                    selected ? "row-selected text-zinc-100" : "text-zinc-300 hover:bg-zinc-800/60",
-                    dropTarget === `project:${project.id}` && "bg-amber-500/15",
-                  )}
-                  style={projectsRowStyle(depth)}
-                >
-                  {hasChildren ? (
-                    <Chevron
-                      id={domId("project-chevron", project.id)}
-                      open={open}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        if (offerRemoveMissing(project)) return;
-                        setOpen(key, !open);
-                      }}
-                    />
-                  ) : (
-                    <span id={domId("project-indent", project.id)} className="size-4 shrink-0" aria-hidden />
-                  )}
-                  {hasChildren && open ? (
-                    <FolderOpen id={domId("project-icon", project.id)} size={14} className="shrink-0 text-sky-400" />
-                  ) : (
-                    <Folder id={domId("project-icon-closed", project.id)} size={14} className="shrink-0 text-sky-400" />
-                  )}
-                  <span
-                    id={domId("project-name", project.id)}
+                    style={projectsRowStyle(depth)}
+                  >
+                    {iconPath ? (
+                      <FileIcon id={domId("project-tab-icon", tabKey)} path={iconPath} size={12} />
+                    ) : browser ? (
+                      <Globe id={domId("project-tab-icon", tabKey)} size={12} className="shrink-0 text-sky-300" />
+                    ) : tab.kind === "terminal" ? (
+                      <SquareTerminal id={domId("project-tab-icon", tabKey)} size={12} className="shrink-0" />
+                    ) : (
+                      <Files id={domId("project-tab-icon", tabKey)} size={12} className="shrink-0 text-zinc-500" />
+                    )}
+                    <span id={domId("project-tab-name", tabKey)} className={cn("min-w-0 flex-1 truncate", focused && "underline decoration-zinc-100 underline-offset-2")}>
+                      {tabTitle(tab)}
+                    </span>
+                    {tab.kind === "terminal" && (
+                      <TerminalStatusIcon
+                        id={domId("project-terminal-status", tabKey)}
+                        status={!editorProject || !sameProject(editorProject, project.path) ? "Saved" : terminalStatus(tab)}
+                      />
+                    )}
+                    {tab.kind === "terminal" ? (
+                      <TerminalActions
+                        id={tabKey}
+                        saved={!editorProject || !sameProject(editorProject, project.path)}
+                        onRestart={() => {
+                          const editor = useEditor.getState();
+                          if (editor.project && sameProject(editor.project, project.path)) editor.restartTerminal(tab.id);
+                          else void openSavedProjectTab(project, tab);
+                        }}
+                        onKill={() => void closeProjectTabs(project.path, [tab])}
+                      />
+                    ) : (
+                      <RowAction id={domId("project-tab-close", tabKey)} label="Close tab" onClick={() => void closeProjectTabs(project.path, [tab])}>
+                        <X id={domId("project-tab-close-icon", tabKey)} size={12} />
+                      </RowAction>
+                    )}
+                  </div>
+                );
+              };
+              const chatRow = (agentName: string, session: ProjectChat, depth: number) => {
+                const item = session.transcript;
+                if (item) return (
+                  <div id={domId("project-saved-row", project.id + item.id)} key={item.id}
+                    className="flex items-center gap-1 hover:bg-zinc-800/60" style={projectsRowStyle(depth, view.chatDetails)}>
+                    <SavedChatRow id={domId("project-saved", project.id + item.id)}
+                      item={item} grouped={view.agents === "provider"} wrap={view.chatDetails}
+                      style={{ minWidth: 0, alignSelf: "stretch" }}
+                      onOpen={details => conversation.open({
+                        details,
+                        project: project.path, item, enabled: !absent && agentNames.includes(item.agent),
+                        activate: live ? undefined : () => openSavedProject(project.id),
+                        onDelete: live ? () => { liveSaved.refresh(); loadProject(project); } : undefined,
+                      })} />
+                    <RowAction id={domId("project-saved-hide", project.id + item.id)} label="Hide synced chat"
+                      onClick={() => hideChat(project.id, item.id)}>
+                      <X id={domId("project-saved-hide-icon", project.id + item.id)} size={12} />
+                    </RowAction>
+                  </div>
+                );
+                const agentKey = `${project.id}:${agentName}`;
+                const chatKey = `${agentKey}:${session.name}`;
+                const extras = chatProjects(scopeKey(project.path, agentName, session.name));
+                const editing = renaming?.key === chatKey;
+                const focused = focusedKey === `agent\0${key}\0${agentName}\0${session.name}`;
+                const status = statusFor(project.path, agentName, session.name);
+                const hasApproval = approvals.includes(activityKey(project.path, agentName, session.name));
+                const hasQuestion = questions.includes(activityKey(project.path, agentName, session.name));
+                const hasPlan = plans.has(activityKey(project.path, agentName, session.name));
+                return (
+                  <div
+                    id={domId("project-chat", chatKey)}
+                    key={chatKey}
+                    role="treeitem"
+                    aria-selected={focused}
+                    tabIndex={editing ? -1 : 0}
+                    title={editing ? undefined : chatLabel(session)}
+                    onPointerDown={(event) => {
+                      if (!editing && session.recordId) beginPointerDrag(event, "chat", chatKey, chatLabel(session), () => ({
+                        kind: "chat",
+                        chat: { project: project.path, agent: agentName, session: session.name, recordId: session.recordId, title: chatLabel(session) },
+                      }));
+                    }}
+                    onClick={() => {
+                      if (!editing) void openChat(project, agentName, session.name);
+                    }}
+                    onContextMenu={(event) => showMenu(event, { kind: "chat", project, agent: agentName, session, x: event.clientX, y: event.clientY })}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" && event.target === event.currentTarget) void openChat(project, agentName, session.name);
+                    }}
+                    className={cn(
+                      "group flex w-full cursor-pointer items-center gap-1 text-left hover:bg-zinc-800/60",
+                      view.chatDetails && "py-1",
+                      focused ? "font-bold text-zinc-100" : "text-zinc-400 hover:text-zinc-200",
+                    )}
+                    style={projectsRowStyle(depth, view.chatDetails)}
+                  >
+                    {editing ? (
+                      <input
+                        id={domId("project-chat-rename-input", chatKey)}
+                        value={renaming.value}
+                        autoFocus
+                        maxLength={120}
+                        aria-label="Chat name"
+                        onClick={(event) => event.stopPropagation()}
+                        onFocus={(event) => {
+                          renameArmed.current = true;
+                          const input = event.currentTarget;
+                          input.setSelectionRange(0, input.value.length, "backward");
+                          input.scrollLeft = 0;
+                          requestAnimationFrame(() => {
+                            input.scrollLeft = 0;
+                          });
+                        }}
+                        onChange={(event) => {
+                          const next = { key: chatKey, value: event.target.value };
+                          renamingRef.current = next;
+                          setRenaming(next);
+                        }}
+                        onKeyDown={(event) => {
+                          event.stopPropagation();
+                          if (event.key === "Enter") {
+                            event.preventDefault();
+                            finishRename(project, agentName, session, chatKey, true);
+                          } else if (event.key === "Escape") {
+                            event.preventDefault();
+                            finishRename(project, agentName, session, chatKey, false);
+                          }
+                        }}
+                        onBlur={() => {
+                          if (!renameArmed.current) return;
+                          finishRename(project, agentName, session, chatKey, true);
+                        }}
+                        className="min-w-0 flex-1 bg-transparent text-zinc-100 outline-none select-text"
+                      />
+                    ) : (
+                      <span
+                        id={domId("project-chat-name", chatKey)}
+                        className={cn("min-w-0 flex-1", view.chatDetails ? "break-words whitespace-normal" : "truncate", focused && "underline decoration-zinc-100 underline-offset-2")}
+                      >
+                        {chatLabel(session)}
+                      </span>
+                    )}
+                    {session.draft && !editing && (
+                      <span id={domId("project-chat-draft", chatKey)} className="shrink-0 text-xs font-medium text-zinc-400">Draft</span>
+                    )}
+                    {extras.length > 0 && <span id={domId("project-chat-projects", chatKey)}
+                      title={extras.map(row => row.path).join("\n")} className="shrink-0 whitespace-nowrap text-[10px] text-zinc-400">
+                      {extras.length + 1} projects
+                    </span>}
+                    <RowIcons id={domId("project-chat-icons", chatKey)}>
+                      <span id={domId("project-chat-status-slot", chatKey)} className="grid place-items-center">
+                        {editing || (!status && !hasApproval && !hasQuestion && !hasPlan) ? null : (
+                          <StatusMark
+                            id={domId("project-chat-status", chatKey)}
+                            hasApproval={hasApproval}
+                            hasQuestion={hasQuestion}
+                            hasPlan={hasPlan}
+                            status={status}
+                            stopLabel="Stop this chat"
+                            stopping={Boolean(stopping[activityKey(project.path, agentName, session.name)])}
+                            onStop={() => stopChats(project, agentName, [session.name])}
+                          />
+                        )}
+                      </span>
+                      <span id={domId("project-chat-badge-slot", chatKey)} className="grid place-items-center">
+                        {view.agents === "flat" ? (
+                          hasAgentBrand(agentName) ? (
+                            <AgentBrandIcon id={domId("project-chat-icon", chatKey)} agent={agentName} className="size-3" />
+                          ) : (
+                            <Sparkles id={domId("project-chat-icon", chatKey)} size={12} className="shrink-0 text-violet-300" />
+                          )
+                        ) : null}
+                      </span>
+                      {editing ? null : (
+                        <>
+                          {session.recordId && (
+                            <RowAction id={domId("project-chat-rename", chatKey)} label="Rename chat" onClick={() => startRename(chatKey, session)}>
+                              <Pencil id={domId("project-chat-rename-icon", chatKey)} size={12} />
+                            </RowAction>
+                          )}
+                          <RowAction id={domId("project-chat-close", chatKey)} label="Close chat" onClick={() => removeChat(project, agentName, session)}>
+                            <X id={domId("project-chat-close-icon", chatKey)} size={12} />
+                          </RowAction>
+                        </>
+                      )}
+                    </RowIcons>
+                  </div>
+                );
+              };
+              return (
+                <div id={domId("project-node", project.id)} key={project.id} role="none" style={{ paddingBottom: "var(--projects-bottom-padding)" }}>
+                  <div
+                    id={domId("project-row", project.id)}
+                    data-project-id={project.id}
+                    role="treeitem"
+                    aria-expanded={hasChildren ? open : undefined}
+                    aria-selected={selected}
+                    aria-current={current || undefined}
+                    onClickCapture={event => selectRow(event, project.id)}
+                    title={absent ? `${project.path} — this folder is not on this computer` : project.path}
                     onClick={(event) => {
-                      event.stopPropagation();
                       if (suppressProjectClick.current) return;
+                      const target = event.target;
+                      const button = target instanceof Element ? target.closest("button") : null;
+                      if (button?.id.startsWith("project-files") || button?.id.startsWith("project-focus") || button?.id.startsWith("project-chevron")) return;
                       if (offerRemoveMissing(project)) return;
                       closeAgentFile();
-                      if (current) {
-                        if (hasChildren) setOpen(key, !open);
-                        return;
+                      if (!current) {
+                        if (!open) setOpen(key, true);
+                        void openSavedProject(project.id);
                       }
-                      if (!open) setOpen(key, true);
-                      void openSavedProject(project.id);
                     }}
-                    className={cn("min-w-0 flex-1 truncate", absent && "text-red-400")}
-                  >
-                    {project.name || fileName(project.path)}
-                  </span>
-                  {open && cache?.loading ? <Loader2 id={domId("project-loading", project.id)} size={12} className="shrink-0 animate-spin text-zinc-500" /> : null}
-                  {terminalSummary && <TerminalStatusIcon id={domId("project-terminal-summary", project.id)} {...terminalSummary} />}
-                  <RowIcons id={domId("project-icons", project.id)}>
-                    <span id={domId("project-status-slot", project.id)} className="grid place-items-center">
-                      <StatusMark id={domId("project-status", project.id)} status={summary?.activity} count={summary?.count}
-                        hasApproval={projectHasApproval(project.path)} hasQuestion={projectHasQuestion(project.path)} hasPlan={projectHasPlan(project.path)} />
-                    </span>
-                    <span id={domId("project-badge-slot", project.id)} className="grid place-items-center">
-                      {gitStatuses[key]?.dirty ? <GitBranch id={domId("project-git-dirty", project.id)} size={12} className="shrink-0 text-red-400" aria-label="Uncommitted Git changes" /> : null}
-                    </span>
-                    <button
-                      id={domId("project-focus", project.id)}
-                      type="button"
-                      aria-pressed={focusedProjectId === project.id}
-                      aria-label={focusedProjectId === project.id ? "Unfocus this project" : "Focus this project"}
-                      title={focusedProjectId === project.id ? "Unfocus this project" : "Focus this project"}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        setFocusedGroupId(null);
-                        setFocusedProjectId((current) => (current === project.id ? null : project.id));
-                      }}
-                      className={cn(
-                        "relative z-10 flex size-4 shrink-0 items-center justify-center rounded transition-opacity",
-                        focusedProjectId === project.id
-                          ? "bg-sky-500/20 text-sky-300 opacity-100"
-                          : "text-zinc-500 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-zinc-800 hover:text-zinc-200",
-                      )}
-                    >
-                      <Focus id={domId("project-focus-icon", project.id)} size={12} />
-                    </button>
-                    <button
-                      id={domId("project-files", project.id)}
-                      type="button"
-                      aria-pressed={filesProjectId === project.id}
-                      aria-label={filesProjectId === project.id ? "Hide files" : "Show files"}
-                      title={filesProjectId === project.id ? "Hide files" : "Show files"}
-                      onMouseDown={(event) => event.preventDefault()}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        if (offerRemoveMissing(project)) return;
-                        toggleFiles(project);
-                      }}
-                      onContextMenu={(event) => showMenu(event, { kind: "files", project, x: event.clientX, y: event.clientY })}
-                      className={cn(
-                        "relative z-10 flex size-4 shrink-0 items-center justify-center rounded transition-opacity",
-                        filesProjectId === project.id
-                          ? "bg-sky-500/20 text-sky-300 opacity-100"
-                          : "text-zinc-500 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-zinc-800 hover:text-zinc-200",
-                      )}
-                    >
-                      <Files id={domId("project-files-icon", project.id)} size={13} />
-                    </button>
-                  </RowIcons>
-                </div>
-                {hasChildren && open ? (
-                  <div id={domId("project-children", project.id)} role="group">
-                    {showTabs && view.tabs === "split" ? (
-                      <div id={domId("project-tabs", project.id)} role="none">
-                        <div
-                          id={domId("project-tabs-row", project.id)}
-                          role="treeitem"
-                          aria-expanded={tabsOpen}
-                          onClick={() => setCollapsedAgents((current) => ({ ...current, [tabsKey]: tabsOpen }))}
-                          onContextMenu={(event) => showMenu(event, { kind: "tabs", project, x: event.clientX, y: event.clientY })}
-                          className="group flex cursor-pointer items-center gap-1 text-zinc-300 hover:bg-zinc-800/60"
-                          style={projectsRowStyle(depth + 1)}
-                        >
-                          <Chevron
-                            id={domId("project-tabs-chevron", project.id)}
-                            open={tabsOpen}
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              setCollapsedAgents((current) => ({ ...current, [tabsKey]: tabsOpen }));
-                            }}
-                          />
-                          <Files id={domId("project-tabs-icon", project.id)} size={13} className="shrink-0 text-zinc-400" />
-                          <span id={domId("project-tabs-name", project.id)} className="min-w-0 flex-1 truncate">
-                            Open tabs
-                          </span>
-                          <RowAction id={domId("project-tabs-close", project.id)} label="Close tabs" onClick={() => void closeProjectTabs(project.path, tabs)}>
-                            <X id={domId("project-tabs-close-icon", project.id)} size={12} />
-                          </RowAction>
-                        </div>
-                        {tabsOpen ? (
-                          <div id={domId("project-tabs-list", project.id)} role="group">
-                            <PanelRows items={tabs} height="var(--projects-row-height)">{tab => tabRow(tab, depth + 2)}</PanelRows>
-                          </div>
-                        ) : null}
-                      </div>
-                    ) : null}
-                    {showTabs && view.tabs === "flat" ? (
-                      <PanelRows items={tabs} height="var(--projects-row-height)">{tab => tabRow(tab, depth + 1)}</PanelRows>
-                    ) : null}
-                    {showTerminals && (
-                      <div id={domId("project-terminals", project.id)} role="none">
-                        <button
-                          id={domId("project-terminals-row", project.id)}
-                          type="button"
-                          role="treeitem"
-                          aria-expanded={terminalsOpen}
-                          onClick={() => setCollapsedAgents(current => ({ ...current, [terminalsKey]: terminalsOpen }))}
-                          onContextMenu={(event) => showMenu(event, { kind: "terminals", project, x: event.clientX, y: event.clientY })}
-                          className="flex w-full items-center gap-1 text-left text-zinc-300 hover:bg-zinc-800/60"
-                          style={projectsRowStyle(depth + 1)}
-                        >
-                          {terminalsOpen
-                            ? <ChevronDown id={domId("project-terminals-chevron", project.id)} size={13} className="w-4 text-zinc-500" />
-                            : <ChevronRight id={domId("project-terminals-chevron", project.id)} size={13} className="w-4 text-zinc-500" />}
-                          <SquareTerminal id={domId("project-terminals-icon", project.id)} size={13} className="text-zinc-400" />
-                          Terminals
-                        </button>
-                        {terminalsOpen && (
-                          <div id={domId("project-terminals-list", project.id)} role="group">
-                            {editorTerminals.map(tab => tabRow(tab, depth + 2))}
-                            {terminals.map(tab => (
-                              <div
-                                id={domId("project-terminal", tab.key)}
-                                key={tab.key}
-                                role="treeitem"
-                                tabIndex={0}
-                                onKeyDown={(event) => {
-                                  if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
-                                    event.preventDefault();
-                                    event.currentTarget.click();
-                                  }
-                                }}
-                                title={tab.cwd}
-                                onClick={() => void openPanelTerminal(project, tab)}
-                                className="flex w-full cursor-pointer items-center gap-1 text-left text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-200"
-                                style={projectsRowStyle(depth + 2)}
-                              >
-                                <SquareTerminal id={domId("project-terminal-icon", tab.key)} size={12} className="shrink-0" />
-                                <span id={domId("project-terminal-name", tab.key)} className="min-w-0 flex-1 truncate">{terminalLabel(tab)}</span>
-                                <TerminalStatusIcon id={domId("project-terminal-status", tab.key)} status={terminalStatus(tab)} />
-                                <TerminalActions
-                                  id={tab.key}
-                                  onRestart={() => {
-                                    if (tab.task) void useTasks.getState().rerun(project.path, tab.task).catch((caught) => notice(messageOf(caught)));
-                                    else useTerminals.getState().restartShell(tab.key);
-                                  }}
-                                  onKill={() => useTerminals.getState().remove(tab.key)}
-                                />
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
+                    onContextMenu={(event) => {
+                      showMenu(event, { kind: "project", project, x: event.clientX, y: event.clientY });
+                    }}
+                    onPointerDown={(event) => {
+                      if (event.ctrlKey || event.metaKey || event.shiftKey) return;
+                      const all = project.id === ALL_PROJECTS_ID;
+                      beginPointerDrag(event, all ? "all" : "project", project.id, project.name || fileName(project.path),
+                        () => all ? projectFolders(projects) : projectFolders(projects, selection?.has(project.id) ? selectedIds : [project.id]));
+                    }}
+                    className={cn(
+                      "group flex cursor-pointer select-none items-center gap-1",
+                      selected ? "row-selected text-zinc-100" : "text-zinc-300 hover:bg-zinc-800/60",
+                      dropTarget === `project:${project.id}` && "bg-amber-500/15",
                     )}
-                    {cache?.error && !absent ? (
-                      <p id={domId("project-chats-error", project.id)} className="py-1 text-red-300" style={projectsNoteStyle(depth)}>
-                        {cache.error}
-                      </p>
-                    ) : null}
-                    {live && liveSaved.error && <p id="tree-saved-error" role="alert" className="px-3 text-xs text-red-300">{liveSaved.error}</p>}
-                    {view.agents === "provider" ? shown.map((agent) => {
-                      const agentKey = `${project.id}:${agent.name}`;
-                      const agentOpen = !collapsedAgents[agentKey];
-                      const agentHasApproval = approvals.some(key => key.startsWith(activityKey(project.path, agent.name, "")));
-                      const agentHasQuestion = questions.some(key => key.startsWith(activityKey(project.path, agent.name, "")));
-                      const agentHasPlan = agent.sessions.some(session => plans.has(activityKey(project.path, agent.name, session.name)));
-                      const agentSummary = rollupActivity(agent.sessions.flatMap((session) => {
-                        const status = statusFor(project.path, agent.name, session.name);
-                        return status ? [status] : [];
-                      }));
-                      return (
-                        <div id={domId("project-agent", agentKey)} key={agentKey} role="none">
+                    style={projectsRowStyle(depth)}
+                  >
+                    {hasChildren ? (
+                      <Chevron
+                        id={domId("project-chevron", project.id)}
+                        open={open}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          if (offerRemoveMissing(project)) return;
+                          setOpen(key, !open);
+                        }}
+                      />
+                    ) : (
+                      <span id={domId("project-indent", project.id)} className="size-4 shrink-0" aria-hidden />
+                    )}
+                    {hasChildren && open ? (
+                      <FolderOpen id={domId("project-icon", project.id)} size={14} className="shrink-0 text-sky-400" />
+                    ) : (
+                      <Folder id={domId("project-icon-closed", project.id)} size={14} className="shrink-0 text-sky-400" />
+                    )}
+                    <span
+                      id={domId("project-name", project.id)}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        if (suppressProjectClick.current) return;
+                        if (offerRemoveMissing(project)) return;
+                        closeAgentFile();
+                        if (current) {
+                          if (hasChildren) setOpen(key, !open);
+                          return;
+                        }
+                        if (!open) setOpen(key, true);
+                        void openSavedProject(project.id);
+                      }}
+                      className={cn("min-w-0 flex-1 truncate", absent && "text-red-400")}
+                    >
+                      {project.name || fileName(project.path)}
+                    </span>
+                    {open && cache?.loading ? <Loader2 id={domId("project-loading", project.id)} size={12} className="shrink-0 animate-spin text-zinc-500" /> : null}
+                    {terminalSummary && <TerminalStatusIcon id={domId("project-terminal-summary", project.id)} {...terminalSummary} />}
+                    <RowIcons id={domId("project-icons", project.id)}>
+                      <span id={domId("project-status-slot", project.id)} className="grid place-items-center">
+                        <StatusMark id={domId("project-status", project.id)} status={summary?.activity} count={summary?.count}
+                          hasApproval={projectHasApproval(project.path)} hasQuestion={projectHasQuestion(project.path)} hasPlan={projectHasPlan(project.path)} />
+                      </span>
+                      <span id={domId("project-badge-slot", project.id)} className="grid place-items-center">
+                        {gitStatuses[key]?.dirty ? <GitBranch id={domId("project-git-dirty", project.id)} size={12} className="shrink-0 text-red-400" aria-label="Uncommitted Git changes" /> : null}
+                      </span>
+                      <button
+                        id={domId("project-focus", project.id)}
+                        type="button"
+                        aria-pressed={focusedProjectId === project.id}
+                        aria-label={focusedProjectId === project.id ? "Unfocus this project" : "Focus this project"}
+                        title={focusedProjectId === project.id ? "Unfocus this project" : "Focus this project"}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          setFocusedGroupId(null);
+                          setFocusedProjectId((current) => (current === project.id ? null : project.id));
+                        }}
+                        className={cn(
+                          "relative z-10 flex size-4 shrink-0 items-center justify-center rounded transition-opacity",
+                          focusedProjectId === project.id
+                            ? "bg-sky-500/20 text-sky-300 opacity-100"
+                            : "text-zinc-500 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-zinc-800 hover:text-zinc-200",
+                        )}
+                      >
+                        <Focus id={domId("project-focus-icon", project.id)} size={12} />
+                      </button>
+                      <button
+                        id={domId("project-files", project.id)}
+                        type="button"
+                        aria-pressed={filesProjectId === project.id}
+                        aria-label={filesProjectId === project.id ? "Hide files" : "Show files"}
+                        title={filesProjectId === project.id ? "Hide files" : "Show files"}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          if (offerRemoveMissing(project)) return;
+                          toggleFiles(project);
+                        }}
+                        onContextMenu={(event) => showMenu(event, { kind: "files", project, x: event.clientX, y: event.clientY })}
+                        className={cn(
+                          "relative z-10 flex size-4 shrink-0 items-center justify-center rounded transition-opacity",
+                          filesProjectId === project.id
+                            ? "bg-sky-500/20 text-sky-300 opacity-100"
+                            : "text-zinc-500 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-zinc-800 hover:text-zinc-200",
+                        )}
+                      >
+                        <Files id={domId("project-files-icon", project.id)} size={13} />
+                      </button>
+                    </RowIcons>
+                  </div>
+                  {hasChildren && open ? (
+                    <div id={domId("project-children", project.id)} role="group">
+                      {showTabs && view.tabs === "split" ? (
+                        <div id={domId("project-tabs", project.id)} role="none">
                           <div
-                            id={domId("project-agent-row", agentKey)}
+                            id={domId("project-tabs-row", project.id)}
                             role="treeitem"
-                            aria-expanded={agentOpen}
-                            title={agent.name}
-                            onClick={() => {
-                              if (!agentOpen) loadProject(project);
-                              setCollapsedAgents((current) => ({ ...current, [agentKey]: agentOpen }));
-                            }}
-                            onContextMenu={(event) => showMenu(event, { kind: "agent", project, agent: agent.name, x: event.clientX, y: event.clientY })}
+                            aria-expanded={tabsOpen}
+                            onClick={() => setCollapsedAgents((current) => ({ ...current, [tabsKey]: tabsOpen }))}
+                            onContextMenu={(event) => showMenu(event, { kind: "tabs", project, x: event.clientX, y: event.clientY })}
                             className="group flex cursor-pointer items-center gap-1 text-zinc-300 hover:bg-zinc-800/60"
                             style={projectsRowStyle(depth + 1)}
                           >
                             <Chevron
-                              id={domId("project-agent-chevron", agentKey)}
-                              open={agentOpen}
+                              id={domId("project-tabs-chevron", project.id)}
+                              open={tabsOpen}
                               onClick={(event) => {
                                 event.stopPropagation();
-                                setCollapsedAgents((current) => ({ ...current, [agentKey]: agentOpen }));
+                                setCollapsedAgents((current) => ({ ...current, [tabsKey]: tabsOpen }));
                               }}
                             />
-                            {hasAgentBrand(agent.name) ? (
-                              <AgentBrandIcon id={domId("project-agent-icon", agentKey)} agent={agent.name} className="size-[13px]" />
-                            ) : (
-                              <Sparkles id={domId("project-agent-icon", agentKey)} size={13} className="shrink-0 text-violet-300" />
-                            )}
-                            <span id={domId("project-agent-name", agentKey)} className="min-w-0 flex-1 truncate">
-                              {agent.name}
+                            <Files id={domId("project-tabs-icon", project.id)} size={13} className="shrink-0 text-zinc-400" />
+                            <span id={domId("project-tabs-name", project.id)} className="min-w-0 flex-1 truncate">
+                              Open tabs
                             </span>
-                            <RowIcons id={domId("project-agent-icons", agentKey)}>
-                              <span id={domId("project-agent-status-slot", agentKey)} className="grid place-items-center">
-                                {agentSummary || agentHasApproval || agentHasQuestion || agentHasPlan ? (
-                                  <StatusMark
-                                    id={domId("project-agent-status", agentKey)}
-                                    hasApproval={agentHasApproval}
-                                    hasQuestion={agentHasQuestion}
-                                    hasPlan={agentHasPlan}
-                                    status={agentSummary?.activity}
-                                    count={agentSummary?.count}
-                                    stopLabel={agentSummary && agentSummary.count > 1 ? `Stop ${agentSummary.count} running ${agent.name} chats` : `Stop running ${agent.name} chat`}
-                                    stopping={agent.sessions.some((session) => stopping[activityKey(project.path, agent.name, session.name)])}
-                                    onStop={() => stopChats(project, agent.name, runningChats(project, agent))}
-                                  />
-                                ) : null}
-                              </span>
-                              <span id={domId("project-agent-spacer", agentKey)} className="col-span-2" aria-hidden="true" />
-                              <RowAction
-                                id={domId("project-agent-new-chat", agentKey)}
-                                label={`New ${agent.name} chat`}
-                                onClick={() => startAgentChat(project, agent.name)}
-                              >
-                                <MessageSquarePlus id={domId("project-agent-new-chat-icon", agentKey)} size={12} />
-                              </RowAction>
-                            </RowIcons>
+                            <RowAction id={domId("project-tabs-close", project.id)} label="Close tabs" onClick={() => void closeProjectTabs(project.path, tabs)}>
+                              <X id={domId("project-tabs-close-icon", project.id)} size={12} />
+                            </RowAction>
                           </div>
-                          {agentOpen ? (
-                            <div id={domId("project-agent-chats", agentKey)} role="group">
-                              {agent.error && !absent ? (
-                                <p id={domId("project-agent-error", agentKey)} className="py-1 text-red-300" style={projectsNoteStyle(depth + 1)}>
-                                  {agent.error}
-                                </p>
-                              ) : null}
-                              {view.chatDetails ? agent.sessions.map(session => chatRow(agent.name, session, depth + 2)) : (
-                                <PanelRows items={agent.sessions} height="var(--projects-row-height)"
-                                  pinned={renaming ? agent.sessions.findIndex(session => renaming.key === `${agentKey}:${session.name}`) : -1}>
-                                  {session => chatRow(agent.name, session, depth + 2)}
-                                </PanelRows>
-                              )}
+                          {tabsOpen ? (
+                            <div id={domId("project-tabs-list", project.id)} role="group">
+                              <PanelRows items={tabs} height="var(--projects-row-height)">{tab => tabRow(tab, depth + 2)}</PanelRows>
                             </div>
                           ) : null}
                         </div>
-                      );
-                    }) : (
-                      <>
-                        {shown
-                          .filter((agent) => agent.error && !absent)
-                          .map((agent) => (
-                            <p
-                              id={domId("project-agent-error", `${project.id}:${agent.name}`)}
-                              key={agent.name}
-                              className="py-1 text-red-300"
-                              style={projectsNoteStyle(depth)}
+                      ) : null}
+                      {showTabs && view.tabs === "flat" ? (
+                        <PanelRows items={tabs} height="var(--projects-row-height)">{tab => tabRow(tab, depth + 1)}</PanelRows>
+                      ) : null}
+                      {showTerminals && (
+                        <div id={domId("project-terminals", project.id)} role="none">
+                          <button
+                            id={domId("project-terminals-row", project.id)}
+                            type="button"
+                            role="treeitem"
+                            aria-expanded={terminalsOpen}
+                            onClick={() => setCollapsedAgents(current => ({ ...current, [terminalsKey]: terminalsOpen }))}
+                            onContextMenu={(event) => showMenu(event, { kind: "terminals", project, x: event.clientX, y: event.clientY })}
+                            className="flex w-full items-center gap-1 text-left text-zinc-300 hover:bg-zinc-800/60"
+                            style={projectsRowStyle(depth + 1)}
+                          >
+                            {terminalsOpen
+                              ? <ChevronDown id={domId("project-terminals-chevron", project.id)} size={13} className="w-4 text-zinc-500" />
+                              : <ChevronRight id={domId("project-terminals-chevron", project.id)} size={13} className="w-4 text-zinc-500" />}
+                            <SquareTerminal id={domId("project-terminals-icon", project.id)} size={13} className="text-zinc-400" />
+                            Terminals
+                          </button>
+                          {terminalsOpen && (
+                            <div id={domId("project-terminals-list", project.id)} role="group">
+                              {editorTerminals.map(tab => tabRow(tab, depth + 2))}
+                              {terminals.map(tab => (
+                                <div
+                                  id={domId("project-terminal", tab.key)}
+                                  key={tab.key}
+                                  role="treeitem"
+                                  tabIndex={0}
+                                  onKeyDown={(event) => {
+                                    if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
+                                      event.preventDefault();
+                                      event.currentTarget.click();
+                                    }
+                                  }}
+                                  title={tab.cwd}
+                                  onClick={() => void openPanelTerminal(project, tab)}
+                                  className="flex w-full cursor-pointer items-center gap-1 text-left text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-200"
+                                  style={projectsRowStyle(depth + 2)}
+                                >
+                                  <SquareTerminal id={domId("project-terminal-icon", tab.key)} size={12} className="shrink-0" />
+                                  <span id={domId("project-terminal-name", tab.key)} className="min-w-0 flex-1 truncate">{terminalLabel(tab)}</span>
+                                  <TerminalStatusIcon id={domId("project-terminal-status", tab.key)} status={terminalStatus(tab)} />
+                                  <TerminalActions
+                                    id={tab.key}
+                                    onRestart={() => {
+                                      if (tab.task) void useTasks.getState().rerun(project.path, tab.task).catch((caught) => notice(messageOf(caught)));
+                                      else useTerminals.getState().restartShell(tab.key);
+                                    }}
+                                    onKill={() => useTerminals.getState().remove(tab.key)}
+                                  />
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                      {cache?.error && !absent ? (
+                        <p id={domId("project-chats-error", project.id)} className="py-1 text-red-300" style={projectsNoteStyle(depth)}>
+                          {cache.error}
+                        </p>
+                      ) : null}
+                      {live && liveSaved.error && <p id="tree-saved-error" role="alert" className="px-3 text-xs text-red-300">{liveSaved.error}</p>}
+                      {view.agents === "provider" ? shown.map((agent) => {
+                        const agentKey = `${project.id}:${agent.name}`;
+                        const agentOpen = !collapsedAgents[agentKey];
+                        const agentHasApproval = approvals.some(key => key.startsWith(activityKey(project.path, agent.name, "")));
+                        const agentHasQuestion = questions.some(key => key.startsWith(activityKey(project.path, agent.name, "")));
+                        const agentHasPlan = agent.sessions.some(session => plans.has(activityKey(project.path, agent.name, session.name)));
+                        const agentSummary = rollupActivity(agent.sessions.flatMap((session) => {
+                          const status = statusFor(project.path, agent.name, session.name);
+                          return status ? [status] : [];
+                        }));
+                        return (
+                          <div id={domId("project-agent", agentKey)} key={agentKey} role="none">
+                            <div
+                              id={domId("project-agent-row", agentKey)}
+                              role="treeitem"
+                              aria-expanded={agentOpen}
+                              title={agent.name}
+                              onClick={() => {
+                                if (!agentOpen) loadProject(project);
+                                setCollapsedAgents((current) => ({ ...current, [agentKey]: agentOpen }));
+                              }}
+                              onContextMenu={(event) => showMenu(event, { kind: "agent", project, agent: agent.name, x: event.clientX, y: event.clientY })}
+                              className="group flex cursor-pointer items-center gap-1 text-zinc-300 hover:bg-zinc-800/60"
+                              style={projectsRowStyle(depth + 1)}
                             >
-                              {agent.error}
-                            </p>
-                          ))}
-                        {view.chatDetails ? flatChats.map(row => chatRow(row.agentName, row.session, depth + 1)) : (
-                          <PanelRows items={flatChats} height="var(--projects-row-height)"
-                            pinned={renaming ? flatChats.findIndex(row => renaming.key === `${project.id}:${row.agentName}:${row.session.name}`) : -1}>
-                            {row => chatRow(row.agentName, row.session, depth + 1)}
-                          </PanelRows>
-                        )}
-                      </>
-                    )}
-                  </div>
-                ) : null}
-              </div>
-            );
+                              <Chevron
+                                id={domId("project-agent-chevron", agentKey)}
+                                open={agentOpen}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  setCollapsedAgents((current) => ({ ...current, [agentKey]: agentOpen }));
+                                }}
+                              />
+                              {hasAgentBrand(agent.name) ? (
+                                <AgentBrandIcon id={domId("project-agent-icon", agentKey)} agent={agent.name} className="size-[13px]" />
+                              ) : (
+                                <Sparkles id={domId("project-agent-icon", agentKey)} size={13} className="shrink-0 text-violet-300" />
+                              )}
+                              <span id={domId("project-agent-name", agentKey)} className="min-w-0 flex-1 truncate">
+                                {agent.name}
+                              </span>
+                              <RowIcons id={domId("project-agent-icons", agentKey)}>
+                                <span id={domId("project-agent-status-slot", agentKey)} className="grid place-items-center">
+                                  {agentSummary || agentHasApproval || agentHasQuestion || agentHasPlan ? (
+                                    <StatusMark
+                                      id={domId("project-agent-status", agentKey)}
+                                      hasApproval={agentHasApproval}
+                                      hasQuestion={agentHasQuestion}
+                                      hasPlan={agentHasPlan}
+                                      status={agentSummary?.activity}
+                                      count={agentSummary?.count}
+                                      stopLabel={agentSummary && agentSummary.count > 1 ? `Stop ${agentSummary.count} running ${agent.name} chats` : `Stop running ${agent.name} chat`}
+                                      stopping={agent.sessions.some((session) => stopping[activityKey(project.path, agent.name, session.name)])}
+                                      onStop={() => stopChats(project, agent.name, runningChats(project, agent))}
+                                    />
+                                  ) : null}
+                                </span>
+                                <span id={domId("project-agent-spacer", agentKey)} className="col-span-2" aria-hidden="true" />
+                                <RowAction
+                                  id={domId("project-agent-new-chat", agentKey)}
+                                  label={`New ${agent.name} chat`}
+                                  onClick={() => startAgentChat(project, agent.name)}
+                                >
+                                  <MessageSquarePlus id={domId("project-agent-new-chat-icon", agentKey)} size={12} />
+                                </RowAction>
+                              </RowIcons>
+                            </div>
+                            {agentOpen ? (
+                              <div id={domId("project-agent-chats", agentKey)} role="group">
+                                {agent.error && !absent ? (
+                                  <p id={domId("project-agent-error", agentKey)} className="py-1 text-red-300" style={projectsNoteStyle(depth + 1)}>
+                                    {agent.error}
+                                  </p>
+                                ) : null}
+                                {view.chatDetails ? agent.sessions.map(session => chatRow(agent.name, session, depth + 2)) : (
+                                  <PanelRows items={agent.sessions} height="var(--projects-row-height)"
+                                    pinned={renaming ? agent.sessions.findIndex(session => renaming.key === `${agentKey}:${session.name}`) : -1}>
+                                    {session => chatRow(agent.name, session, depth + 2)}
+                                  </PanelRows>
+                                )}
+                              </div>
+                            ) : null}
+                          </div>
+                        );
+                      }) : (
+                        <>
+                          {shown
+                            .filter((agent) => agent.error && !absent)
+                            .map((agent) => (
+                              <p
+                                id={domId("project-agent-error", `${project.id}:${agent.name}`)}
+                                key={agent.name}
+                                className="py-1 text-red-300"
+                                style={projectsNoteStyle(depth)}
+                              >
+                                {agent.error}
+                              </p>
+                            ))}
+                          {view.chatDetails ? flatChats.map(row => chatRow(row.agentName, row.session, depth + 1)) : (
+                            <PanelRows items={flatChats} height="var(--projects-row-height)"
+                              pinned={renaming ? flatChats.findIndex(row => renaming.key === `${project.id}:${row.agentName}:${row.session.name}`) : -1}>
+                              {row => chatRow(row.agentName, row.session, depth + 1)}
+                            </PanelRows>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  ) : null}
+                </div>
+              );
             };
             // Expanded projects can contain wrapped text and arbitrary child
             // heights. Window only the fixed-height runs on either side.
@@ -3273,8 +3263,8 @@ function StatusMark({ id, status, count, hasApproval, hasQuestion, hasPlan, onSt
       >
         {hasApproval && !stopping ? <AgentTaskApprovalIcon id={`${id}-icon`} className="group-hover/stop:hidden" /> :
           hasQuestion && !stopping ? <AgentQuestionIcon id={`${id}-icon`} className="group-hover/stop:hidden" /> :
-          hasPlan && !stopping ? <AgentPlanIcon id={`${id}-icon`} className="group-hover/stop:hidden" /> :
-          <Loader2 id={`${id}-icon`} size={12} className={cn("animate-spin", !stopping && "group-hover/stop:hidden")} />}
+            hasPlan && !stopping ? <AgentPlanIcon id={`${id}-icon`} className="group-hover/stop:hidden" /> :
+              <Loader2 id={`${id}-icon`} size={12} className={cn("animate-spin", !stopping && "group-hover/stop:hidden")} />}
         {stopping ? null : <Square id={`${id}-stop-icon`} size={9} className="hidden fill-current group-hover/stop:block" />}
       </button>
     );
@@ -3307,10 +3297,10 @@ function TerminalStatusIcon({ id, status, label = status }: { id: string; status
   const running = status === "Running" || status === "Ready";
   const Icon = status === "Complete" ? CircleCheck
     : status === "Starting" ? Loader2
-    : status === "Idle" ? CircleDashed
-    : status === "Saved" ? Save
-    : status === "Exited" ? CircleSlash
-    : CircleX;
+      : status === "Idle" ? CircleDashed
+        : status === "Saved" ? Save
+          : status === "Exited" ? CircleSlash
+            : CircleX;
   return (
     <span
       id={id}

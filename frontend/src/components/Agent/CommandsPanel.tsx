@@ -3,7 +3,8 @@ import { CheckCircle2, CircleAlert, Clock3, Loader2 } from "lucide-react";
 import { isRunTask, matchesLiveRun, outputText, commandClipboard, commandDetails, commandStatus, commandStatusLabel, formatCommandPreview, selectCommand, type Command, type CommandSelection } from "../../lib/agent-commands";
 import { formatDuration } from "../../lib/chat-stats";
 import { cn } from "../../lib/cn";
-import { fileName } from "../../lib/paths";
+import { fileName, sameProject } from "../../lib/paths";
+import { useActiveProject } from "../../lib/stores/projects";
 import { taskProgressFrom } from "../../lib/agent-task-progress";
 import { taskRunKey, useTasks } from "../../lib/stores/tasks";
 import { stopTask } from "../../lib/workbench-client";
@@ -83,6 +84,7 @@ const CommandRow = memo(function CommandRow({ command, task, id, now, selected, 
   );
 });
 
+const CURRENT_PROJECT = ":current-project:";
 const control = "min-w-0 rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-sm text-zinc-200 focus-visible:outline-sky-500";
 const emptySelection: CommandSelection = { keys: new Set(), anchor: null };
 
@@ -95,6 +97,8 @@ export function CommandsPanel({ visible, instance }: { visible: boolean; instanc
   const storageError = useCommands(state => state.storageError);
   const [query, setQuery] = useState("");
   const [project, setProject] = useState("");
+  const activeProject = useActiveProject();
+  const projectPath = project === CURRENT_PROJECT ? activeProject?.path : project;
   const [status, setStatus] = useState("");
   const [confirm, setConfirm] = useState(false);
   const [selection, setSelection] = useState(emptySelection);
@@ -117,13 +121,14 @@ export function CommandsPanel({ visible, instance }: { visible: boolean; instanc
   const rows = useMemo(() => {
     const term = query.trim().toLowerCase();
     return all.filter(item => {
-      if ((project && item.project !== project) || (status && (liveTasks.has(item.key) ? "in_progress" : commandStatus(item)) !== status)) return false;
+      if (projectPath !== "" && (!projectPath || !sameProject(item.project, projectPath))) return false;
+      if (status && (liveTasks.has(item.key) ? "in_progress" : commandStatus(item)) !== status) return false;
       if (!term) return true;
       const { summary, command, purpose } = commandDetails(item.tool);
       return [item.project, item.session, item.title, item.tool.title, summary, command, purpose]
         .some(value => value?.toLowerCase().includes(term));
     });
-  }, [all, project, status, query, liveTasks]);
+  }, [all, projectPath, status, query, liveTasks]);
   const selected = useMemo(() => rows.filter(row => selection.keys.has(row.key)), [rows, selection]);
   useEffect(() => {
     if (selected.length !== selection.keys.size || (selection.anchor && !rows.some(row => row.key === selection.anchor))) {
@@ -165,7 +170,7 @@ export function CommandsPanel({ visible, instance }: { visible: boolean; instanc
           onClick={() => {
             if (!confirm) return setConfirm(true);
             useCommands.getState().clearHistory();
-            setProject("");
+            if (project !== CURRENT_PROJECT) setProject("");
             setConfirm(false);
           }}>{confirm ? "Clear all projects?" : "Clear history"}</button>
       </div>
@@ -174,9 +179,10 @@ export function CommandsPanel({ visible, instance }: { visible: boolean; instanc
         <input id={`${id}-search`} type="search" aria-label="Search commands, projects or chats" placeholder="Search command, project or chat"
           className={cn(control, "grow basis-52")} value={query} onChange={event => setQuery(event.target.value)} />
         <select id={`${id}-project`} aria-label="Project" className={cn(control, "flex-1 basis-24 truncate")}
-          value={project} onChange={event => setProject(event.target.value)}>
+          title={projectPath || undefined} value={project} onChange={event => setProject(event.target.value)}>
           <option id={`${id}-all-projects`} value="">All projects</option>
-          {[...new Set([...projects, project])].filter(Boolean).map((path, index) =>
+          <option id={`${id}-current-project`} value={CURRENT_PROJECT}>Current Selected Project</option>
+          {[...new Set([...projects, project === CURRENT_PROJECT ? "" : project])].filter(Boolean).map((path, index) =>
             <option id={`${id}-project-${index}`} key={path} value={path} title={path}>{fileName(path) || path}</option>)}
         </select>
         <select id={`${id}-status`} aria-label="Status" className={cn(control, "grow basis-24")}
@@ -210,7 +216,7 @@ export function CommandsPanel({ visible, instance }: { visible: boolean; instanc
             id={`${id}-row-${encodeURIComponent(command.key)}`} />)}
         </div>
       ) : (
-        <div id={`${id}-empty`} className="m-auto px-4 text-sm text-zinc-500">{all.length ? "No matching commands" : "No commands yet"}</div>
+        <div id={`${id}-empty`} className="m-auto px-4 text-sm text-zinc-500">{project === CURRENT_PROJECT && !projectPath ? "Select a project in the Projects tree" : all.length ? "No matching commands" : "No commands yet"}</div>
       )}
     </div>
   );

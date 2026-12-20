@@ -76,18 +76,21 @@ function CodeModeSelector() {
       setSaving(false);
     }
   }
-  return <div className="mt-3 text-sm">
-    <label className="flex items-center justify-between gap-2">Code Mode
+  return <section id="agent-settings-code-mode-section" className={sectionClass}>
+    <div id="agent-settings-code-mode-row" className="flex items-center justify-between gap-2 text-sm">
+      <h3 id="agent-settings-code-mode-heading" className={headingClass}>
+        <label id="agent-settings-code-mode-label" htmlFor="agent-settings-code-mode">Code Mode</label>
+      </h3>
       <select id="agent-settings-code-mode" className="rounded border border-zinc-700 bg-zinc-900 px-2 py-1" value={mode} disabled={saving}
         onChange={e => void change(e.target.value as AgentSettingsData["codeMode"])}>
         <option value="off">Off</option><option value="readOnly">Read-only</option><option value="full">Full</option>
       </select>
-    </label>
-    <p className="mt-1 text-xs text-zinc-400">Combine operations in compatible MCP chats. Off restores ordinary tools. Changes save immediately.</p>
-    {mode !== "off" && <p className="mt-1 text-xs text-zinc-400">Use a new chat if the provider caches tools. Custom permission rules can restrict availability.</p>}
-    {mode === "full" && <p className="mt-1 text-xs text-zinc-400">Full mode saves local recovery data. Scoped commits skip Git hooks.</p>}
-    {error && <p role="alert">{error}</p>}
-  </div>;
+    </div>
+    <p id="agent-settings-code-mode-hint" className="mt-1 text-xs text-zinc-400">Combine operations in compatible MCP chats. Off restores ordinary tools. Changes save immediately.</p>
+    {mode !== "off" && <p id="agent-settings-code-mode-cache" className="mt-1 text-xs text-zinc-400">Use a new chat if the provider caches tools. Custom permission rules can restrict availability.</p>}
+    {mode === "full" && <p id="agent-settings-code-mode-full" className="mt-1 text-xs text-zinc-400">Full mode saves local recovery data. Scoped commits skip Git hooks.</p>}
+    {error && <p id="agent-settings-code-mode-error" role="alert">{error}</p>}
+  </section>;
 }
 
 export function agentDraftFrom(settings: AgentSettingsData): AgentSettingsDraft {
@@ -232,6 +235,31 @@ export const AgentSettings = memo(function AgentSettings({ busy, value, error, o
         onOpenAgentSecurity={openSecurity}
       />
 
+      <CodeModeSelector />
+
+      <section id="agent-settings-computer-use-section" className={sectionClass}>
+        <h3 id="agent-settings-computer-use-heading" className={headingClass}>
+          Computer use
+        </h3>
+        <label id="agent-settings-computer-use-label" htmlFor="agent-settings-computer-use" className="mt-3 flex cursor-pointer items-start gap-2 rounded-md border border-zinc-800 px-2.5 py-2 hover:border-zinc-700">
+          <SettingsSwitch
+            id="agent-settings-computer-use"
+            checked={value.computerUse !== false}
+            disabled={busy}
+            onChange={(event) => onChange({ computerUse: event.target.checked })}
+            className="mt-0.5"
+          />
+          <span id="agent-settings-computer-use-text" className="flex flex-col">
+            <span id="agent-settings-computer-use-title" className="text-sm text-zinc-100">
+              Allow agent computer use
+            </span>
+            <span id="agent-settings-computer-use-hint" className="text-xs text-zinc-500">
+              Expose screen capture, window management, program launching, mouse, and keyboard MCP tools (`ce-ade-computer`) to agents.
+            </span>
+          </span>
+        </label>
+      </section>
+
       <section id="agent-settings-security" className={sectionClass}>
         <h3 id="agent-settings-security-heading" className={headingClass}>
           Security
@@ -274,24 +302,6 @@ export const AgentSettings = memo(function AgentSettings({ busy, value, error, o
             </label>
           ))}
         </div>
-        <CodeModeSelector />
-        <label id="agent-settings-computer-use-label" htmlFor="agent-settings-computer-use" className="mt-3 flex cursor-pointer items-start gap-2 rounded-md border border-zinc-800 px-2.5 py-2 hover:border-zinc-700">
-          <SettingsSwitch
-            id="agent-settings-computer-use"
-            checked={value.computerUse !== false}
-            disabled={busy}
-            onChange={(event) => onChange({ computerUse: event.target.checked })}
-            className="mt-0.5"
-          />
-          <span id="agent-settings-computer-use-text" className="flex flex-col">
-            <span id="agent-settings-computer-use-title" className="text-sm text-zinc-100">
-              Allow agent computer use
-            </span>
-            <span id="agent-settings-computer-use-hint" className="text-xs text-zinc-500">
-              Expose screen capture, window management, program launching, mouse, and keyboard MCP tools (`ce-ade-computer`) to agents.
-            </span>
-          </span>
-        </label>
         </div>
         <div id="agent-settings-security-ask" className="mt-4">
           <h4 id="agent-settings-security-ask-heading" className={headingClass}>

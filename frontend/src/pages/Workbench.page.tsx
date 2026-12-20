@@ -1397,6 +1397,7 @@ export function WorkbenchPage() {
                   }}
                   onAiSaved={() => void workspace.refreshAi()}
                   onCheckForUpdates={handleCheckForUpdates}
+                  lastCheck={updates.lastCheck}
                   checkingUpdates={updates.checking || updates.installing}
                 />
               ) : utility.kind === "docs" ? (
