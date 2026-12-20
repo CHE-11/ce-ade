@@ -8,6 +8,7 @@
 "Install Deps":
   command: "pnpm install"
   color: "#8fbce1"
+
 "Run Dev Hidden":
   command: "pnpm tauri dev"
   detail: "Default for agent testing. Inspect the hidden app with ce-ade ui_tree and screenshot (PNG on Windows). Reuse either active dev task."
@@ -19,51 +20,57 @@
   isBackground: true
   readyPattern: "Finished .*dev.* profile"
   mcpServer: "ce-ade"
+
 "Run Dev":
   command: "node scripts/run-dev.mjs"
   detail: "Show the running debug window or start one. A reused window stays attached to its original task."
   color: "#cef413"
   isBackground: true
   readyPattern: "Finished .*dev.* profile"
+
 "Run Dev with Companion":
   command: "node scripts/run-dev.mjs --companion"
   detail: "Build the mobile export and start pnpm tauri dev --features companion. Stop ordinary dev first."
   isBackground: true
   readyPattern: "Finished .*dev.* profile"
   mcpServer: "ce-ade"
+
 "Test Companion":
   command: "cargo test --manifest-path src-tauri/Cargo.toml --lib --features companion companion::"
   options:
     env:
       CE_ADE_TEST_MANIFEST: "1"
   group: test
+
 "TS Check":
   command: "pnpm ts:check"
   color: "#16c498"
-"Bump":
-  command: |
-    node scripts/bump-version.mjs
-    exit $LASTEXITCODE
-  color: "#c49816"
+
 "Build":
   command: "pnpm build:exe"
   detail: "Signed Windows installer. This does not start the debug window."
   color: "#35f835"
-"Publish":
-  command: "pnpm publish:exe"
-  color: "#c084fc"
+
 "Cargo Audit":
   command: |
     cd src-tauri
     cargo audit --file "Cargo.lock"
   color: "#ffb22d"
+
 "Cargo Clean":
   command: |
     cd src-tauri
     cargo clean
   color: "#ff0202"
+  
 "Cargo Check":
   command: "cargo check"
   options:
     cwd: "src-tauri"
   color: "#16c498"
+
+"Bump":
+  command: |
+    node scripts/bump-version.mjs
+    exit $LASTEXITCODE
+  color: "#c49816"
