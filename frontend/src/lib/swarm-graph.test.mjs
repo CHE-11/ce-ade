@@ -6,6 +6,18 @@ function worker(state, ...after) {
   return { state, task: { after } };
 }
 
+test("worktree dependents wait for review of the current attempt", () => {
+  const owner={...worker("done"),branch:{name:"swarm/example"},attempt:2};
+  const review={...worker("queued",1),reviewFor:1,attempt:1,result:"PASS"};
+  const team=[worker("done"),owner,worker("queued",1),review];
+  const {nodes}=taskGraph(team);
+  assert.equal(taskStatus(team,nodes[3],false),"queued");
+  review.state="done";
+  assert.equal(taskStatus(team,nodes[2],false),"awaiting review");
+  review.attempt=2;
+  assert.equal(taskStatus(team,nodes[2],false),"queued");
+});
+
 test("fit uses the limiting axis and zoom steps stay within bounds", () => {
   const wide = taskGraph([worker("done"), ...Array.from({length:8}, () => worker("running"))]);
   const tall = taskGraph([worker("done"), worker("done"), worker("done",1), worker("queued",2)]);

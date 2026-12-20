@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SavedTask {
+    #[serde(default)]
+    pub branch: Option<super::worktree::Branch>,
     pub task: Task,
     #[serde(default)]
     pub proposals: Vec<super::workspace::Saved>,
@@ -21,6 +23,8 @@ pub struct SavedTask {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Checkpoint {
+    #[serde(default)]
+    pub worktree: Option<(super::worktree::Settings, String, String)>,
     pub project: String,
     pub agent: String,
     pub session: String,
@@ -55,7 +59,11 @@ impl Checkpoint {
         let mut owners = std::collections::HashSet::new();
         for (i, w) in self.tasks.iter().enumerate() {
             let mut task = w.task.clone();
-            task.claim(&mut owners)?;
+            if self.worktree.is_some() {
+                task.claim_worktree()?;
+            } else {
+                task.claim(&mut owners)?;
+            }
             if w.attempt > 3
                 || (!self.coding && (task.file.is_some() || !w.proposals.is_empty()))
                 || (!w.proposals.is_empty()
@@ -98,6 +106,7 @@ mod tests {
     use super::*;
     fn fixture() -> Checkpoint {
         let first = SavedTask {
+            branch: None,
             proposals: vec![],
             attempt: 1,
             task: Task {
@@ -120,6 +129,7 @@ mod tests {
         second.state = "queued".into();
         second.result.clear();
         Checkpoint {
+            worktree: None,
             coding: false,
             validation_attempt: 0,
             project: "p".into(),

@@ -805,9 +805,10 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
           : [...state.items, { kind: "user" as const, id: newId("user"), turnId, text, context: [], media: [], at: startedAt }],
       }));
       // Complete through the same queue as a locally submitted turn, even after switching projects.
-      void waitForSwarm(project, agent, name, turnId).then(result => {
+      void waitForSwarm(project, agent, name, turnId).then(async result => {
         if (result) {
-          settleSwarm(turnId, result.status === "done" ? "Lead finished" : result.status === "cancelled" ? "Cancelled" : "Failed");
+          if (result.stopReason==="swarm-worktree") await waitForSummary(project,agent,name,key,result);
+          settleSwarm(turnId, result.status === "done" ? (result.stopReason==="swarm-worktree"?"Verified":"Lead finished") : result.status === "cancelled" ? "Cancelled" : "Failed");
           finish(project, agent, name, key, result, turn, startedAt);
           return;
         }
@@ -1149,6 +1150,12 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
 
   const waitForSummary = async (project: string, agent: string, session: string, key: string, result: TurnResult): Promise<TurnResult> => {
     const { turnId } = result;
+    if (result.stopReason === "swarm-worktree" && result.message) {
+      const text = result.message;
+      patchOwnedSession(project, key, state => state.running?.turnId === turnId && finalReplyIndex(state.items, turnId) < 0
+        ? {items:[...state.items,{kind:"message", id:newId("message"),turnId,text}]} : {});
+      return result;
+    }
     const deadline = Date.now() + 5 * 60_000;
     let delay = 250;
     let saved: TranscriptItem[] = [];
@@ -1360,7 +1367,7 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
       const proposals = reviewRows(swarmRun?.workers ?? []).map(row => row.worker);
       const applied = appliedFiles(proposals);
       const editedFiles = [...new Set([...changes, ...applied, ...(turn.validationFiles ?? [])])];
-      if (swarmRun && !editedFiles.length) recordVerification(result.turnId, undefined, "No edits detected.");
+      if (swarmRun && !editedFiles.length) recordVerification(result.turnId, undefined, result.stopReason==="swarm-worktree" ? result.message ?? "Worktree checks passed" : "No edits detected.");
       if (editedFiles.length > 0) {
         void runPostTurnValidation({
           project,

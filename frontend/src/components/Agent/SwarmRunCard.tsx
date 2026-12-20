@@ -7,7 +7,7 @@ import { SwarmDraftReview } from "./SwarmDraftReview";
 import { SwarmVerification, useSwarmCheck } from "./SwarmVerification";
 import { Users, Loader2, CheckCircle2, Circle, AlertCircle } from "lucide-react";
 import type { SwarmAction } from "../../../../types/git";
-import { swarmControl } from "../../lib/git-client";
+import { cleanupSwarmWorktree, revealInExplorer, swarmControl } from "../../lib/git-client";
 import { countTokens, history, useRuns } from "../../lib/stores/swarm";
 import { cn } from "../../lib/cn";
 
@@ -20,6 +20,7 @@ export function SwarmRunCard({id,turn,project,compact=false}:{id:string;turn:str
   const [filter,setFilter]=useState("");
   const [tab,setTab]=useState("Agents");
   const [error,setError]=useState("");
+  const [removed,setRemoved]=useState<string[]>([]);
   const inspect = useCallback((index: number) => {
     setTab("Agents");
     requestAnimationFrame(() => {
@@ -33,7 +34,7 @@ export function SwarmRunCard({id,turn,project,compact=false}:{id:string;turn:str
   if(!run) return null;
   const {workers,phase,ended,usage,activity}=run;
   const paused=phase==="Paused";
-  const active=!ended && ["Paused","Planning","Researching","Reviewing code"].includes(phase);
+  const active=!ended && ["Paused","Planning","Researching","Reviewing code","Coding in worktrees"].includes(phase);
   const act=(action:SwarmAction)=>{
     setError("");
     void swarmControl(turn,action).catch(e=>setError(String(e)));
@@ -103,6 +104,19 @@ export function SwarmRunCard({id,turn,project,compact=false}:{id:string;turn:str
           {i>0 && run.replies?.[w.id] && <details id={key+"-stream"} open={busy}>
             <summary id={key+"-stream-title"} className="cursor-pointer text-violet-300">Worker response</summary>
             <p id={key+"-stream-content"} className="max-h-60 overflow-auto whitespace-pre-wrap break-words">{run.replies[w.id]}</p>
+          </details>}
+          {w.branch && <details className="mt-1 break-all">
+            <summary className="cursor-pointer">{w.branch.name} · {w.branch.commit.slice(0,8) || "Preparing"}</summary>
+            <p className="select-text">{w.branch.path}</p>
+            {removed.includes(w.branch.name) ? <span>Removed</span> : <>
+              <button type="button" className={button} onClick={()=>void revealInExplorer(w.branch!.path).catch(e=>setError(String(e)))}>Show worktree</button>
+              {ended && project && w.branch.commit && <button type="button" className={button} onClick={()=>{
+                const {name,commit}=w.branch!;
+                void cleanupSwarmWorktree(project,name,commit).then(()=>{setRemoved(old=>[...old,name]);setError("");}).catch(e=>setError(String(e)));
+              }}>Remove merged worktree and branch</button>}
+            </>}
+            {w.branch.checks.map((line,i)=><p key={i}>{line}</p>)}
+            <pre className="max-h-64 overflow-auto select-text">{w.branch.diff}</pre>
           </details>}
           {w.result && <p id={key+"-result"} className="mt-2 whitespace-pre-wrap break-words">{w.result}</p>}
           {active && (busy||w.state==="queued") && <button id={key+"-stop"} className={button} onClick={()=>act({kind:"cancel",index:i})}>Stop worker</button>}

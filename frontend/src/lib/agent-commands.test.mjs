@@ -1,6 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { commandClipboard, commandDetails, commandDirectory, commandKey, commandResult, commandText, isCommand, mergeCommandDetails, selectCommand } from "./agent-commands.ts";
+import { commandClipboard, commandDetails, commandDirectory, commandKey, commandResult, commandText, formatCommandPreview, isCommand, mergeCommandDetails, selectCommand } from "./agent-commands.ts";
+
+test("command previews separate PowerShell statements without changing the clipboard", () => {
+  const read = "((Get-Content -LiteralPath 'a;b.rs' -Raw -Encoding UTF8) -split '\\n')[39..112]";
+  const next = 'Write-Output "a;b";\nforeach ($x in $xs) { echo $x; echo done }';
+  const command = read + "; " + next;
+  assert.equal(formatCommandPreview(command), read + ";\n" + next);
+  assert.equal(commandClipboard([{ tool: { ...tool, rawInput: { command } } }], false), command);
+});
 import { useCommands } from "./stores/commands.ts";
 import { commandStatus, commandStatusLabel, matchesCommandApproval } from "./agent-commands.ts";
 

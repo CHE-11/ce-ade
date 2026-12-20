@@ -2044,6 +2044,16 @@ async fn swarm_prompt(app: tauri::AppHandle, request: agents::PromptRequest, opt
 }
 
 #[tauri::command]
+async fn swarm_worktree_tasks(project:String, repo:String) -> Result<serde_json::Value, String> {
+    blocking(move || agents::swarm::worktree_tasks(&project,&repo)).await
+}
+
+#[tauri::command]
+async fn swarm_cleanup(project:String, name:String, commit:String) -> Result<(), String> {
+    blocking(move || agents::swarm::cleanup_worktree(&project,&name,&commit)).await
+}
+
+#[tauri::command]
 async fn swarm_recovery(
     project: String,
     agent: String,
@@ -2683,6 +2693,8 @@ pub fn run() {
             project_group_workspace,
             save_agent_media,
             swarm_prompt,
+            swarm_cleanup,
+            swarm_worktree_tasks,
             swarm_control,
             swarm_recovery,
             swarm_active,

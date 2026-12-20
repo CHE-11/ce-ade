@@ -707,6 +707,7 @@ export interface LspApplyEditEvent {
 }
 
 export interface SwarmRecovery {
+  worktree?: { settings: NonNullable<SwarmOptions["worktree"]>; branch: string; base: string } | null;
   coding?: boolean;
   turnId: string;
   brief: string;
@@ -714,7 +715,13 @@ export interface SwarmRecovery {
   tasks: { role: string; state: "queued" | "done" | "cancelled" }[];
 }
 
+export interface SwarmWorktreeTasks {
+  check: string[];
+  install: string[];
+}
+
 export interface SwarmOptions {
+  worktree?: { repo: string; check: string; install?: string; autoMerge: boolean; strategy?: string };
   workerBudget?: number;
   repairs?: { role: string; file: string; goal: string; difficulty: number }[];
   validationAttempt?: number;
@@ -747,6 +754,7 @@ export interface SwarmSnapshot {
   phase: string;
   note: string;
   workers: {
+    branch?: { name: string; path: string; base: string; commit: string; diff: string; checks: string[] };
     task: { role: string; file?: string | null; files?: string[]; goal: string; difficulty: number; after: number[] };
     routingReason?: string;
     drafts?: { id:string; file:string; status:string; isNew:boolean; edits:{before:string; after:string}[] }[];
@@ -769,7 +777,7 @@ export interface SwarmSnapshot {
 }
 
 export interface SwarmAction {
-  kind: "pause" | "resume" | "finish" | "cancel" | "retry" | "redirect" | "budget" | "workerBudget" | "applyDrafts" | "discard" | "reviseDraft";
+  kind: "pause" | "resume" | "finish" | "cancel" | "retry" | "redirect" | "budget" | "workerBudget" | "applyDrafts" | "discard" | "reviseDraft" | "promote";
   selected?: string[];
   revision?: number;
   index?: number;

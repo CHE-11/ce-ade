@@ -123,7 +123,7 @@ export function AgentComposerToolbar({
 
   return (
     <>
-      <SwarmControls id={sid("agent-swarm-options")} scope={JSON.stringify([project,agent,session?.name])} agent={agent} active={workMode==="swarm"} multiProject={multiProject} models={catalog} />
+      <SwarmControls id={sid("agent-swarm-options")} project={project} scope={JSON.stringify([project,agent,session?.name])} agent={agent} active={workMode==="swarm"} multiProject={multiProject} models={catalog} />
       <div id={sid("agent-toolbar")} className="flex flex-wrap items-center gap-0.5 px-1.5 pb-1.5">
         <button
           id={sid("agent-work-mode")}

@@ -1003,7 +1003,7 @@ fn looks_persistent(name: &str, command: &str) -> bool {
         || c.contains("--watch")
 }
 
-fn categorize_task(name: &str, command: &str, group: &str, persistent: bool) -> String {
+pub(crate) fn categorize_task(name: &str, command: &str, group: &str, persistent: bool) -> String {
     if persistent || group == "dev" || looks_persistent(name, command) {
         return "dev".into();
     }

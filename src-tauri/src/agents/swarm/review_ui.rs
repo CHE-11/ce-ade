@@ -18,6 +18,7 @@ fn register(id: &str) -> (Registration, Value, mpsc::Receiver<Action>) {
     RUNS.lock().unwrap().insert(
         id.into(),
         ActiveRun {
+            cancelled: Default::default(),
             sender,
             project: "fixture".into(),
             agent: "test".into(),

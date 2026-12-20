@@ -8,6 +8,8 @@ pub struct Options {
     #[serde(default)]
     pub coding: bool,
     #[serde(default)]
+    pub worktree: Option<super::worktree::Settings>,
+    #[serde(default)]
     pub repairs: Vec<Task>,
     #[serde(default)]
     pub validation_attempt: usize,
@@ -46,9 +48,17 @@ impl Task {
     }
 
     pub fn claim(&mut self, owners: &mut HashSet<String>) -> Result<(), String> {
+        self.claim_paths(owners, 3)
+    }
+
+    pub fn claim_worktree(&mut self) -> Result<(), String> {
+        self.claim_paths(&mut HashSet::new(), 16)
+    }
+
+    fn claim_paths(&mut self, owners: &mut HashSet<String>, limit: usize) -> Result<(), String> {
         let mut paths: Vec<_> = self.paths().map(|s| s.replace('\\', "/")).collect();
-        if paths.len() > 3 {
-            return Err("Maximum three source files per worker".into());
+        if paths.len() > limit {
+            return Err(format!("Maximum {limit} source files per worker"));
         }
         let mut keys = HashSet::new();
         for path in &paths {
@@ -356,6 +366,7 @@ mod tests {
         let mut opts = Options {
             limit: 2,
             coding: false,
+            worktree: None,
             repairs: vec![],
             validation_attempt: 0,
             resumable: false,

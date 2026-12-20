@@ -58,7 +58,11 @@ export function SwarmRecoveryBanner({ id, project, agent, session, recordId }: P
           <p id={id+"-brief"} className="my-2 whitespace-pre-wrap break-words">{saved.brief}</p>
           {saved.tasks.map((task,i) => <p id={id+"-task-"+i} key={i}>{task.role} · {task.state}</p>)}
         </details>
-        <p id={id+"-hint"}>Review saved findings and assignments before continuing with current settings. {saved.coding ? "Enable parallel coding to resume. Changed files need new drafts. Drafts are reviewed again before automatic integration." : "Files may have changed."}</p>
+        {saved.worktree ? <p id={id+"-hint"} className="break-words">
+          Resume Git worktrees in {saved.worktree.settings.repo || "the project root"} on {saved.worktree.branch} at {saved.worktree.base.slice(0,8)}.
+          {" "}Use the same check ({saved.worktree.settings.check}) and setup ({saved.worktree.settings.install || "none"}).
+          {" "}Saved commits will be reviewed again.
+        </p> : <p id={id+"-hint"}>Review saved findings and assignments before continuing with current settings. {saved.coding ? "Enable parallel coding to resume. Changed files need new drafts. Drafts are reviewed again before automatic integration." : "Files may have changed."}</p>}
         <div id={id+"-actions"} className="mt-2 flex gap-3">
           <button id={id+"-resume"} type="button" disabled={busy} className="rounded bg-violet-400/20 px-2 py-1 text-violet-100 hover:bg-violet-400/30"
             onClick={() => useAgents.getState().send(saved.brief, {

@@ -199,7 +199,7 @@ function GraphView({ id, workers, paused, inspect, graph, selection, select, exp
           const state = taskStatus(workers, n, paused);
           const isSelected = n.index === node.index;
           return <button id={id+"-node-"+n.index} ref={isSelected ? selected : null} key={n.index} type="button" aria-pressed={isSelected}
-            title={workers[n.index].task.goal} onClick={() => select(n.index)}
+            title={[workers[n.index].branch?.name,workers[n.index].task.goal].filter(Boolean).join("\n")} onClick={() => select(n.index)}
             style={{ "--x": n.x+"px", "--y": n.y+"px", "--w": nodeWidth+"px", "--h": nodeHeight+"px" } as React.CSSProperties}
             className={cn("min-w-0 rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 text-left hover:border-violet-400 focus-visible:ring-2 focus-visible:ring-violet-300",
               !list && "@min-[360px]:absolute @min-[360px]:left-(--x) @min-[360px]:top-(--y) @min-[360px]:w-(--w) @min-[360px]:h-(--h)",
@@ -207,13 +207,14 @@ function GraphView({ id, workers, paused, inspect, graph, selection, select, exp
               related.has(n.index) && "border-violet-400/60", isSelected && "border-violet-300 bg-violet-950")}>
             <span id={id+"-name-"+n.index} className="block truncate font-medium text-zinc-100">{label(n.index)}</span>
             <span id={id+"-state-"+n.index} className={cn("block truncate text-[11px] capitalize", colors[state] ?? "text-zinc-400")}>
-              {state}{n.parents.length ? " · after "+n.parents.map(i => i+1).join(", ") : ""}
+              {state}{workers[n.index].branch?.commit ? " · "+workers[n.index].branch?.commit.slice(0,8) : n.parents.length ? " · after "+n.parents.map(i => i+1).join(", ") : ""}
             </span>
           </button>;
         })}
       </div>
     </div>
     <div id={id+"-inspect"} className={cn("space-y-1.5 rounded-md bg-zinc-800/50 p-2", expanded && "max-h-[28vh] overflow-auto")}>
+      {worker.branch && <div className="select-text break-all font-mono text-xs">{worker.branch.name}</div>}
       <div id={id+"-selection"} className="flex flex-wrap items-center justify-between gap-1">
         <strong id={id+"-role"} className="break-words">{label(node.index)} · {status}</strong>
         <button id={id+"-agent"} type="button" onClick={() => inspect(node.index)}

@@ -44,6 +44,14 @@ export function activeCheap(project: string, agent: string, session: string) {
   return invoke<import("../../../types/git").ActiveCheap | null>("cheap_active", { project, agent, session });
 }
 
+export function swarmWorktreeTasks(project: string, repo: string) {
+  return invoke<import("../../../types/git").SwarmWorktreeTasks>("swarm_worktree_tasks", { project, repo });
+}
+
+export function cleanupSwarmWorktree(project:string,name:string,commit:string) {
+  return invoke<void>("swarm_cleanup",{project,name,commit});
+}
+
 export function swarmPrompt(request: SwarmRequest, options: SwarmOptions) {
   return invoke<SwarmResult>("swarm_prompt", { request, options });
 }

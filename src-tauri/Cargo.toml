@@ -1,6 +1,6 @@
 [package]
 name = "ce-ade"
-version = "1.0.75"
+version = "1.0.76"
 description = "Agentic development environment"
 authors = ["you"]
 edition = "2024"
@@ -60,6 +60,13 @@ trash = "5"
 winreg = "0.55"
 webview2-com = "0.39"
 windows-core = "0.62"
+
+# Keep source locations for app backtraces and Cargo's default incremental builds.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 # Cargo's release defaults already optimize and compile crates in parallel.
 # Fat LTO plus a single codegen unit was the long link step, and this app's time is spent in git.

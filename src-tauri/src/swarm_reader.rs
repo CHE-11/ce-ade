@@ -9,6 +9,22 @@ pub const MCP_FLAG: &str = "--ce-ade-swarm-reader";
 const NAME: &str = "ce-ade-swarm";
 const ROOTS: &str = "CE_ADE_SWARM_ROOTS";
 const PAGE: usize = 16_000;
+const EDIT: &str = "CE_ADE_SWARM_EDIT";
+const SOURCE: &str = "CE_ADE_SWARM_SOURCE";
+
+pub fn restrict_source(server: &mut McpServer, project: &str, repo: &Path) {
+    server.env.push(McpPair {
+        name: SOURCE.into(),
+        value: json!([project, repo]).to_string(),
+    });
+}
+
+pub fn enable_edits(server: &mut McpServer, files: &[String]) {
+    server.env.push(McpPair {
+        name: EDIT.into(),
+        value: json!(files).to_string(),
+    });
+}
 
 pub fn server(project: &str, always_ask: &[String]) -> Result<Option<McpServer>, String> {
     // Quiet workers cannot ask for access. Test harnesses aren't MCP executables.
@@ -53,6 +69,18 @@ pub fn serve() {
         .filter(|p| p.is_absolute() && p.is_dir())
         .filter_map(|p| p.canonicalize().ok())
         .collect();
+    let source = std::env::var(SOURCE)
+        .ok()
+        .and_then(|v| serde_json::from_str::<(PathBuf, PathBuf)>(&v).ok());
+    let edit = std::env::args()
+        .any(|s| s == "--owned-files")
+        .then(|| {
+            std::env::var(EDIT)
+                .ok()
+                .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+        })
+        .flatten()
+        .unwrap_or_default();
     let _ = mcp_stdio::run_loop(
         &mut std::io::stdin().lock(),
         &mut std::io::stdout().lock(),
@@ -61,8 +89,31 @@ pub fn serve() {
             version: "1.0.0",
             instructions: "Inspect project folders and text files without running commands.",
         },
-        &tools,
-        &|name, args| call(&roots, name, args),
+        &|| {
+            let mut list = tools();
+            if !edit.is_empty() {
+                list.as_array_mut().unwrap().push(json!({
+                    "name":"edit_owned_file",
+                    "description":"Edit one owned worktree source file. Provide unique exact before and replacement after strings. Use empty before for creation or delete=true with the full original before to remove.",
+                    "inputSchema":{"type":"object","required":["path","before","after"],"properties":{
+                        "path":{"type":"string","enum":edit},"before":{"type":"string"},"after":{"type":"string"},"delete":{"type":"boolean"}}}
+                }));
+            }
+            list
+        },
+        &|name, args| {
+            if name == "edit_owned_file" && roots.len() == 1 && !edit.is_empty() {
+                if excluded(
+                    source.as_ref(),
+                    args["path"].as_str().unwrap_or_default(),
+                    false,
+                ) {
+                    return Err("Excluded by original project".into());
+                }
+                return crate::agents::swarm::edit_owned(&roots[0], &edit, args);
+            }
+            scoped_call(&roots, name, args, source.as_ref())
+        },
     );
 }
 
@@ -78,7 +129,27 @@ fn tools() -> Value {
     }])
 }
 
+fn excluded(source: Option<&(PathBuf, PathBuf)>, file: &str, dir: bool) -> bool {
+    source.is_some_and(|(project, repo)| {
+        let Ok(prefix) = repo.strip_prefix(project) else {
+            return true;
+        };
+        agent_ignore::is_blocked(repo, file, dir)
+            || agent_ignore::is_blocked(project, &prefix.join(file).to_string_lossy(), dir)
+    })
+}
+
+#[cfg(test)]
 fn call(roots: &[PathBuf], name: &str, args: &Value) -> Result<Value, String> {
+    scoped_call(roots, name, args, None)
+}
+
+fn scoped_call(
+    roots: &[PathBuf],
+    name: &str,
+    args: &Value,
+    source: Option<&(PathBuf, PathBuf)>,
+) -> Result<Value, String> {
     if name != "read_project" {
         return Err("Unknown tool".into());
     }
@@ -120,14 +191,16 @@ fn call(roots: &[PathBuf], name: &str, args: &Value) -> Result<Value, String> {
         .map(|r| (r, agent_ignore::matcher(r)))
         .collect();
     let blocked = |path: &Path, dir: bool| {
-        filters.iter().any(|(r, matches)| {
-            let Ok(sub) = path.strip_prefix(r) else {
-                return true;
-            };
-            sub.components()
-                .any(|part| part.as_os_str().eq_ignore_ascii_case(".git"))
-                || matches(&sub.to_string_lossy(), dir)
-        })
+        path.strip_prefix(root)
+            .is_ok_and(|p| excluded(source, &p.to_string_lossy(), dir))
+            || filters.iter().any(|(r, matches)| {
+                let Ok(sub) = path.strip_prefix(r) else {
+                    return true;
+                };
+                sub.components()
+                    .any(|part| part.as_os_str().eq_ignore_ascii_case(".git"))
+                    || matches(&sub.to_string_lossy(), dir)
+            })
     };
     if blocked(&target, target.is_dir()) {
         return Err("This path is excluded from agent access".into());

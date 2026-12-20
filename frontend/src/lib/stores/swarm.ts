@@ -65,6 +65,14 @@ function stamp(run:Run,line:string) {
   return Math.round((Date.now()-run.started)/1000)+"s  "+line;
 }
 function checkDrafts(update: SwarmSnapshot, project?: string) {
+  if (update.phase === "Checking worktree") {
+    const editor = useEditor.getState();
+    const clean = project && editor.project && projectKey(project) === projectKey(editor.project)
+      && allowsSwarmDrafts(useSettings.getState().agents) && dirtyPaths(editor.docs).length === 0;
+    void swarmControl(update.turnId, {kind:"promote", revision:update.revision, text:clean ? "clean" : "blocked"})
+      .catch(reason => console.warn("Swarm integration check failed", reason));
+    return;
+  }
   if (update.phase !== "Checking drafts") return;
   const dirty = new Set(dirtyPaths(useEditor.getState().docs).map(projectKey));
   const selected = project && allowsSwarmDrafts(useSettings.getState().agents)
@@ -184,7 +192,7 @@ export async function dispatchSwarm(request:PromptRequest,options:SwarmOptions) 
   let phase="Failed";
   try {
     const result=await swarmPrompt(request,options);
-    phase=result.status==="done"?"Lead finished":result.status==="cancelled"?"Cancelled":"Failed";
+    phase=result.status==="done"?(options.coding && options.worktree ? "Verified" : "Lead finished"):result.status==="cancelled"?"Cancelled":"Failed";
     return result;
   } finally {
     settleSwarm(turnId,phase);

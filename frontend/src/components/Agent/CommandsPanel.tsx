@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useState, type MouseEvent } from "react";
 import { CheckCircle2, CircleAlert, Clock3, Loader2 } from "lucide-react";
-import { commandClipboard, commandDetails, commandStatus, commandStatusLabel, selectCommand, type Command, type CommandSelection } from "../../lib/agent-commands";
+import { commandClipboard, commandDetails, commandStatus, commandStatusLabel, formatCommandPreview, selectCommand, type Command, type CommandSelection } from "../../lib/agent-commands";
 import { formatDuration } from "../../lib/chat-stats";
 import { cn } from "../../lib/cn";
 import { fileName } from "../../lib/paths";
@@ -23,7 +23,8 @@ const CommandRow = memo(function CommandRow({ command, id, now, selected, onSele
   onSelect: (key: string, event: MouseEvent) => void;
 }) {
   const { tool, title, session, project, startedAt, key } = command;
-  const { summary } = commandDetails(tool);
+  const { summary, command: full } = commandDetails(tool);
+  const preview = useMemo(() => full === summary ? formatCommandPreview(summary) : summary, [full, summary]);
   const status = commandStatus(command);
   return (
     <div id={`${id}-container`} className={cn("flex items-center border-b border-zinc-800/70 pl-3 select-none",
@@ -36,18 +37,18 @@ const CommandRow = memo(function CommandRow({ command, id, now, selected, onSele
       useCommands.getState().inspect(key);
     }}
       className="flex min-w-0 flex-1 items-start gap-2 px-3 py-2 text-left focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-sky-500">
-      {status === "approval" || status === "pending" ? <Clock3 size={13} className="mt-0.5 shrink-0 text-amber-400" />
-        : status === "in_progress" ? <Loader2 size={13} className="mt-0.5 shrink-0 motion-safe:animate-spin text-sky-400" />
-        : tool.status === "completed" ? <CheckCircle2 size={13} className="mt-0.5 shrink-0 text-emerald-400" />
-        : <CircleAlert size={13} className={cn("mt-0.5 shrink-0", tool.status === "failed" ? "text-red-400" : "text-amber-400")} />}
+      {status === "approval" || status === "pending" ? <Clock3 size={16} className="mt-0.5 shrink-0 text-amber-400" />
+        : status === "in_progress" ? <Loader2 size={16} className="mt-0.5 shrink-0 motion-safe:animate-spin text-sky-400" />
+        : tool.status === "completed" ? <CheckCircle2 size={16} className="mt-0.5 shrink-0 text-emerald-400" />
+        : <CircleAlert size={16} className={cn("mt-0.5 shrink-0", tool.status === "failed" ? "text-red-400" : "text-amber-400")} />}
       <span id={`${id}-info`} className="min-w-0 flex-1">
-        <span id={`${id}-text`} className="block truncate font-mono text-xs text-zinc-200">{summary}</span>
-        <span id={`${id}-owner`} className="mt-1 flex gap-2 text-[11px] text-zinc-400">
+        <span id={`${id}-text`} className="line-clamp-3 font-mono text-sm leading-5 whitespace-pre-wrap wrap-anywhere text-zinc-200">{preview}</span>
+        <span id={`${id}-owner`} className="mt-1 flex gap-2 text-[13px] text-zinc-400">
           <span id={`${id}-project`} className="max-w-1/2 shrink-0 truncate text-sky-300" title={project}>{fileName(project) || project}</span>
           <span id={`${id}-chat`} className="truncate" title={session}>{title ? `${title} · ` : ""}{session}</span>
         </span>
       </span>
-      <span id={`${id}-status`} className="shrink-0 text-right text-[11px] text-zinc-400 tabular-nums">
+      <span id={`${id}-status`} className="shrink-0 text-right text-[13px] text-zinc-400 tabular-nums">
         {commandStatusLabel(status)}
         <span id={`${id}-duration`} className="mt-1 block normal-case">{formatDuration(now - startedAt)}</span>
       </span>
@@ -56,7 +57,7 @@ const CommandRow = memo(function CommandRow({ command, id, now, selected, onSele
   );
 });
 
-const control = "min-w-0 rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs text-zinc-200 focus-visible:outline-sky-500";
+const control = "min-w-0 rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-sm text-zinc-200 focus-visible:outline-sky-500";
 const emptySelection: CommandSelection = { keys: new Set(), anchor: null };
 
 export function CommandsPanel({ visible, instance }: { visible: boolean; instance?: string }) {
@@ -118,7 +119,7 @@ export function CommandsPanel({ visible, instance }: { visible: boolean; instanc
   const id = instance ? `${instance}-commands` : "commands";
   return (
     <div id={`${id}-panel`} data-text-find="" className="flex min-h-0 flex-1 flex-col">
-      <div id={`${id}-header`} className="flex h-8 shrink-0 items-center gap-2 px-3 text-[11px] text-zinc-400">
+      <div id={`${id}-header`} className="flex min-h-8 shrink-0 flex-wrap items-center gap-2 px-3 text-[13px] text-zinc-400">
         <span id={`${id}-count`} className="mr-auto font-semibold tracking-wide uppercase">Commands {rows.length}</span>
         {selected.length < rows.length && <button id={`${id}-select-all`} className="hover:text-sky-300"
           onClick={() => setSelection({ keys: new Set(rows.map(row => row.key)), anchor: rows[0].key })}>Select All</button>}
@@ -132,7 +133,7 @@ export function CommandsPanel({ visible, instance }: { visible: boolean; instanc
             setConfirm(false);
           }}>{confirm ? "Clear all projects?" : "Clear history"}</button>
       </div>
-      {storageError && <div id={`${id}-error`} role="alert" className="px-3 pb-2 text-xs text-amber-400">Could not sync command history with local storage.</div>}
+      {storageError && <div id={`${id}-error`} role="alert" className="px-3 pb-2 text-sm text-amber-400">Could not sync command history with local storage.</div>}
       <div id={`${id}-filters`} className="flex flex-wrap gap-1.5 px-3 pb-2">
         <input id={`${id}-search`} type="search" aria-label="Search commands, projects or chats" placeholder="Search command, project or chat"
           className={cn(control, "grow basis-52")} value={query} onChange={event => setQuery(event.target.value)} />
@@ -150,7 +151,7 @@ export function CommandsPanel({ visible, instance }: { visible: boolean; instanc
         </select>
       </div>
       {selected.length > 0 && (
-        <div id={`${id}-batch`} className="flex flex-wrap items-center gap-1.5 px-3 pb-2 text-xs text-zinc-300">
+        <div id={`${id}-batch`} className="flex flex-wrap items-center gap-1.5 px-3 pb-2 text-sm text-zinc-300">
           <span id={`${id}-selected`} className="text-sky-300">{selected.length} selected</span>
           <button id={`${id}-copy`} className={cn(control, "hover:bg-zinc-800")} onClick={() => copy(false)}>Copy Commands</button>
           <button id={`${id}-copy-output`} className={cn(control, "hover:bg-zinc-800")} onClick={() => copy(true)}>Copy with Output</button>
@@ -172,7 +173,7 @@ export function CommandsPanel({ visible, instance }: { visible: boolean; instanc
             id={`${id}-row-${encodeURIComponent(command.key)}`} />)}
         </div>
       ) : (
-        <div id={`${id}-empty`} className="m-auto px-4 text-xs text-zinc-500">{all.length ? "No matching commands" : "No commands yet"}</div>
+        <div id={`${id}-empty`} className="m-auto px-4 text-sm text-zinc-500">{all.length ? "No matching commands" : "No commands yet"}</div>
       )}
     </div>
   );

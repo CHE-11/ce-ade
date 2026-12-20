@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
-import { commandDirectory, commandResult, commandDetails, commandStatus, commandStatusLabel, type Command } from "../../lib/agent-commands";
+import { commandDirectory, commandResult, commandDetails, commandStatus, commandStatusLabel, formatCommandPreview, type Command } from "../../lib/agent-commands";
 import { formatDuration } from "../../lib/chat-stats";
 import { useCommands } from "../../lib/stores/commands";
 import { Dialog } from "../Dialogs/Dialog";
@@ -13,7 +13,7 @@ function closeViewer() {
 function Section({ label, text, id }: { label: string; text: string; id: string }) {
   const [feedback, setFeedback] = useState("");
   return (
-    <div className="flex items-center justify-between text-xs font-medium text-zinc-400">
+    <div id={`${id}-section`} className="flex items-center justify-between text-sm font-medium text-zinc-400">
       {label}
       <button id={id} type="button" disabled={!text} className="rounded px-2 py-1 hover:bg-zinc-800 disabled:opacity-40"
         onBlur={() => setFeedback("")}
@@ -30,6 +30,7 @@ function Details({ command }: { command: Command }) {
   const now = useCommandClock(endedAt === undefined);
   const { summary, command: full, purpose, args } = useMemo(() => commandDetails(tool), [tool]);
   const details = full ?? (Object.keys(args).length ? JSON.stringify(args, null, 2) : tool.title);
+  const preview = useMemo(() => full ? formatCommandPreview(full) : details, [full, details]);
   const cwd = commandDirectory(tool);
   const { output, exitCode } = useMemo(() => commandResult(tool), [tool]);
   const scroll = useRef<HTMLPreElement>(null);
@@ -37,9 +38,9 @@ function Details({ command }: { command: Command }) {
   useLayoutEffect(() => {
     if (follow.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
   }, [output]);
-  const block = "select-text overflow-auto rounded border border-zinc-800 bg-zinc-950 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all text-zinc-200";
+  const block = "select-text overflow-auto rounded border border-zinc-800 bg-zinc-950 p-3 font-mono text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere text-zinc-200";
   return (
-    <div className="flex flex-col gap-2 text-xs text-zinc-400">
+    <div id="command-details" className="flex flex-col gap-2 text-sm text-zinc-400">
       <div id="command-status" className="flex flex-wrap gap-3 text-zinc-200">
         <span id="command-state">{commandStatusLabel(status)}</span>
         <span id="command-duration">{formatDuration((endedAt ?? now) - startedAt)}</span>
@@ -54,7 +55,7 @@ function Details({ command }: { command: Command }) {
         {cwd && <div>Working directory {cwd}</div>}
       </div>
       <Section label={full ? "Command" : details === tool.title ? "Tool (no arguments received)" : tool.title + " arguments"} text={details} id="command-copy" />
-      <pre id="command-text" className={block + " max-h-[20vh]"}>{details}</pre>
+      <pre id="command-text" className={block + " max-h-[32vh]"}>{preview}</pre>
       <Section label="Output" text={output} id="command-output-copy" />
       <pre id="command-output" ref={scroll} className={block + " max-h-[34vh] min-h-24"}
         onScroll={({ currentTarget: el }) => { follow.current = el.scrollHeight - el.clientHeight - el.scrollTop < 8; }}>

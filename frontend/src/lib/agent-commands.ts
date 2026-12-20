@@ -34,6 +34,40 @@ export function commandText(input: unknown) {
   return [command, cmd].find((v): v is string => typeof v === "string" && !!v.trim());
 }
 
+// Display only. Keep quoted arguments, nested expressions and existing line breaks intact.
+export function formatCommandPreview(source: string) {
+  if (!source.includes(";")) return source;
+  let quote = "";
+  let depth = 0;
+  let start = 0;
+  const lines: string[] = [];
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i];
+    if (quote !== "'" && (ch === "`" || ch === "\\")) {
+      i++;
+    } else if (quote) {
+      if (ch === quote) quote = "";
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (ch === "#" && (!i || /\s/.test(source[i - 1]))) {
+      const end = source.indexOf("\n", i);
+      if (end < 0) break;
+      i = end;
+    } else if ("([{".includes(ch)) {
+      depth++;
+    } else if (")]}".includes(ch)) {
+      depth = Math.max(0, depth - 1);
+    } else if (ch === ";" && !depth && source[i - 1] !== ";") {
+      let next = i + 1;
+      while (source[next] === " " || source[next] === "\t") next++;
+      if (next >= source.length || ";\r\n#".includes(source[next])) continue;
+      lines.push(source.slice(start, i + 1));
+      start = next;
+    }
+  }
+  return [...lines, source.slice(start)].join("\n");
+}
+
 function inputFields(value: unknown) {
   if (typeof value === "string" && value.trimStart().startsWith("{")) {
     try { return fields(JSON.parse(value)); } catch { /* Partial streamed input */ }

@@ -7580,6 +7580,7 @@ mod tests {
 
     #[test]
     fn history_keeps_skill_names_without_counting_body_headings() {
+        use super::{SKILL_GROUP_END, SKILL_LEADS, display_user_message};
         let prompt = format!("{}### First\nDescription\nSKILL.md: a/SKILL.md\n\n{SKILL_GROUP_END}\n\n{}### Second\nFolder: b\n\n### Example\nBody\n\n{SKILL_GROUP_END}\n\n<!-- ce-ade-mode -->\nWork\n<!-- /ce-ade-mode -->\n\nQuestion", SKILL_LEADS[2], SKILL_LEADS[3]);
         let (shown, _, skills) = display_user_message(&prompt.replace('\n', "\r\n"));
         assert_eq!(shown, "Question");

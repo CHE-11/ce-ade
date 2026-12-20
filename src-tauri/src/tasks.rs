@@ -570,6 +570,19 @@ pub(crate) fn agent_log(project: &str, name: &str, caller: Option<&Caller>) -> (
     (log.lines.iter().cloned().collect(), tab)
 }
 
+pub(crate) fn swarm_check(app: &AppHandle, project: &str, task: ProjectTask) -> Result<u64, String> {
+    let name = task.name.clone();
+    if !start(app, project, &name, &[task], TaskOrigin::Agent, true, None, None, None, None)? {
+        return Err("Worktree check already running".into());
+    }
+    snapshots(project).into_iter().find(|s| s.name == name)
+        .map(|s| s.run_id).ok_or_else(|| "Missing check run".into())
+}
+
+pub(crate) fn stop_swarm_check(project: &str, name: &str, id: u64) -> Result<(), String> {
+    shutdown_run(project, name, Some(id), false, None)
+}
+
 pub fn run(app: AppHandle, project: &str, name: &str) -> Result<(), String> {
     if !Path::new(project).is_dir() {
         return Err(format!("Folder does not exist: {project}"));

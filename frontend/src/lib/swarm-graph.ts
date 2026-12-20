@@ -66,5 +66,11 @@ export function taskStatus(workers: Workers, node: ReturnType<typeof taskGraph>[
   if (state !== "queued") return state;
   if (node.blockers.length) return "blocked";
   if (node.waiting.length) return "waiting";
+  if (workers[node.index].reviewFor == null && node.parents.some(parent => {
+    const owner = workers[parent];
+    if (!parent || !owner.branch) return false;
+    const review = workers.find(w => w.reviewFor === parent && w.attempt === owner.attempt);
+    return review?.state !== "done" || review.result.split("\n",1)[0].trim() !== "PASS";
+  })) return "awaiting review";
   return paused ? "paused" : "queued";
 }
