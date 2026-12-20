@@ -15,8 +15,8 @@ type Props = {
   source?: FileReview["source"];
   loading?: boolean;
   error?: string;
-  onKeep: () => void;
-  onCancel: () => Promise<void>;
+  onKeep?: () => void;
+  onCancel?: () => Promise<void>;
 };
 
 export function FileChangeCard({ id, path, oldText, newText, source, loading, error, onKeep, onCancel }: Props) {
@@ -77,10 +77,10 @@ export function FileChangeCard({ id, path, oldText, newText, source, loading, er
             {source === "head" ? "vs HEAD" : "No HEAD version"}
           </span>
         ) : null}
-        <button id={`${id}-keep`} type="button" title="Keep changes" aria-label={`Keep changes to ${name}`} disabled={busy} onClick={onKeep} className="flex h-5 shrink-0 items-center gap-1 rounded px-1 text-xs text-emerald-300 hover:bg-zinc-800">
+        {onKeep && <button id={`${id}-keep`} type="button" title="Keep changes" aria-label={`Keep changes to ${name}`} disabled={busy} onClick={onKeep} className="flex h-5 shrink-0 items-center gap-1 rounded px-1 text-xs text-emerald-300 hover:bg-zinc-800">
           <Check id={`${id}-keep-icon`} size={11} /> Keep
-        </button>
-        <button
+        </button>}
+        {onCancel && <button
           id={`${id}-cancel`}
           type="button"
           title={error ?? (loading ? "Loading comparison" : canCancel ? cancelTitle : "No changes to restore")}
@@ -97,7 +97,7 @@ export function FileChangeCard({ id, path, oldText, newText, source, loading, er
           className="flex h-5 shrink-0 items-center gap-1 rounded px-1 text-xs text-red-300 hover:bg-zinc-800 disabled:opacity-40"
         >
           <Undo2 id={`${id}-cancel-icon`} size={11} /> Cancel
-        </button>
+        </button>}
       </div>
       {open ? (
         <div id={`${id}-body`} className="border-t border-zinc-800">

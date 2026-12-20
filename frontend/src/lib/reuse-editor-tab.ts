@@ -1,4 +1,5 @@
 import { AGENT_FLUSH_DRAFT_EVENT, requestAgentFocus } from "./agent-context";
+import { chatProjects, scopeKey } from "./chat-projects";
 import { sameProject } from "./paths";
 import { composerDraftKey, sessionKey, useAgents } from "./stores/agents";
 import { useEditor } from "./stores/editor";
@@ -36,7 +37,7 @@ export function reuseEditorTab(groupId: string, request: Request) {
       const key = sessionKey(tab.agent, tab.session);
       const session = agents.states[key];
       const attachments = agents.attachments[key];
-      if (!session?.historyLoaded || session.items.length || session.running || session.queue.length ||
+      if (chatProjects(scopeKey(project, tab.agent, tab.session)).length || !session?.historyLoaded || session.items.length || session.running || session.queue.length ||
           session.error || session.plan || session.rewind || attachments?.context.length || attachments?.media.length ||
           agents.composerDraft?.key === key || readState(composerDraftKey(project, tab.agent, tab.session), "")) continue;
       agents.select(tab.agent, tab.session);

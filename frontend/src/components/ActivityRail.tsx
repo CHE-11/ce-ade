@@ -1,5 +1,5 @@
 import { sessionSummary } from "../lib/agent/session-summary";
-import { AppWindow, ArrowLeftRight, Baseline, CircleHelp, Keyboard, Settings, type LucideIcon } from "lucide-react";
+import { AppWindow, ArrowLeftRight, Baseline, CircleHelp, Keyboard, PanelBottom, Settings, type LucideIcon } from "lucide-react";
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { cn } from "../lib/cn";
 import { keybindingLabel } from "../lib/commands";
@@ -99,7 +99,7 @@ export function WorkspaceRail({ id, side, label, top = [], bottom = [] }: {
   );
 }
 
-const RAIL_UTILITY = new Set(["rail-settings", "rail-help", "rail-shortcuts", "rail-labels"]);
+const RAIL_UTILITY = new Set(["rail-settings", "rail-help", "rail-shortcuts", "rail-labels", "rail-bottom-panel"]);
 
 const RAIL_ID: Record<SideId, string> = {
   left: "activity-rail",
@@ -242,6 +242,9 @@ export function ActivityRail({ side, changedFiles, onOpenSettings, onOpenDocs }:
   const shortcutsBinding = shortcutBinding("settings-shortcuts", keybindings);
   const utility = useEditor((state) => side === "right" ? state.utility?.kind : undefined);
   const shortcutsShowing = utility === "shortcuts";
+  const bottomInRail = useLayout(state => side === "right" && state.bottomInRail);
+  const bottomShowing = useLayout(state => state.bottomOpen && !state.zen) && !utility;
+  const bottomBinding = shortcutBinding("toggle-bottom", keybindings);
   const hover = drag?.hover?.side === side ? drag.hover : null;
   const count = Math.max(0, Math.min(order.length, Number.isFinite(topCount) ? topCount : order.length));
   const top = order.slice(0, count);
@@ -326,6 +329,23 @@ export function ActivityRail({ side, changedFiles, onOpenSettings, onOpenDocs }:
       <div id={BAND_ID[side].bottom} className="contents">
         {bottom.map((tool, index) => renderTool(tool, index, "bottom", bottom.length))}
       </div>
+      {bottomInRail ? (
+        <button
+          id="rail-bottom-panel"
+          type="button"
+          aria-label="Bottom panel"
+          aria-pressed={bottomShowing}
+          title={bottomBinding ? `Bottom panel (${keybindingLabel(bottomBinding)})` : "Bottom panel"}
+          onClick={() => {
+            if (utility) useEditor.getState().closeUtility();
+            if (!utility || !useLayout.getState().bottomOpen) useLayout.getState().toggleBottom();
+          }}
+          className={cn(railButtonClass(labels), bottomShowing && "rail-button-active")}
+        >
+          <PanelBottom id="rail-bottom-panel-icon" size={20} strokeWidth={1.5} />
+          {labels ? <RailCaption id="rail-bottom-panel-caption" text="Bottom panel" /> : null}
+        </button>
+      ) : null}
       {side === "right" ? (
         <button
           id="rail-labels"

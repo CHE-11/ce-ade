@@ -111,6 +111,10 @@ export function pathMentionToken(path: string, folder = false) {
 
 export function insertPathMentions(text: string, caret: number, tokens: string[]) {
   if (!text.trim() || !tokens.length) return null;
+  return insertMentionTokens(text, caret, tokens);
+}
+
+export function insertMentionTokens(text: string, caret: number, tokens: string[]) {
   const before = text.slice(0, caret);
   const after = text.slice(caret);
   const prefix = /\S$/.test(before) ? " " : "";

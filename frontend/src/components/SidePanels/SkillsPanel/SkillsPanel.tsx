@@ -264,8 +264,23 @@ export function SkillsPanel({ project, instance, onReveal }: { project: string |
     }
   };
 
+  useEffect(() => {
+    const target = drop && document.getElementById(drop);
+    if (!target || !target.hasAttribute("data-skill-composer")) return;
+    target.dataset.skillOver = "";
+    return () => { delete target.dataset.skillOver; };
+  }, [drop]);
+
   const dropAt = (source: DragSource, x: number, y: number) => {
-    const target = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-skill-drop]");
+    const hit = document.elementFromPoint(x, y);
+    const composer = hit?.closest<HTMLElement>("[data-skill-composer]");
+    if (composer && !Array.isArray(source) && !source.error && composer.dataset.skillComposer === (project ?? "")) {
+      return {
+        id: composer.id,
+        apply: () => composer.dispatchEvent(new CustomEvent("ce-ade-skill-drop", { detail: source.id })),
+      };
+    }
+    const target = hit?.closest<HTMLElement>("[data-skill-drop]");
     if (!target || target.closest("[data-skills-panel]")?.id !== sid("skills-panel")) return null;
     const scope = target.dataset.skillDrop;
     if (scope !== "library" && scope !== "always" && scope !== "project") return null;
@@ -591,7 +606,7 @@ export function SkillsPanel({ project, instance, onReveal }: { project: string |
                   <button
                     id={sid(`skill-select-${key}`)}
                     type="button"
-                    title={skill.hasSkillFile && !rootOnly ? `Drag into a folder to move${scope === "library" ? " or into a project section to copy" : ""} — ${skill.path}` : skill.path}
+                    title={skill.hasSkillFile && !rootOnly ? `${skill.error ? "" : "Drag into chat to mention. "}Drag into a folder to move${scope === "library" ? " or into a project section to copy" : ""} — ${skill.path}` : skill.path}
                     disabled={!skill.hasSkillFile}
                     {...(skill.hasSkillFile && !rootOnly && skillDrag(skill))}
                     onClick={() => openSkill(scope, skill.folder)}

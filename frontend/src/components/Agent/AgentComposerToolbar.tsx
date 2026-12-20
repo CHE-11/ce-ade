@@ -1,5 +1,5 @@
 import { FastToggle } from "../FastToggle";
-import { Crop, Monitor, MousePointerSquareDashed } from "lucide-react";
+import { Crop, Monitor, MousePointerSquareDashed, Zap } from "lucide-react";
 import { useEditor, type BrowserEditorTab } from "../../lib/stores/editor";
 import { browserLabel } from "../../lib/browser-address";
 import type { PickSource } from "../../lib/selection-capture";
@@ -27,6 +27,7 @@ const WORK_MODE_COLORS: Record<WorkModeId, string> = {
   ask: "text-green-400",
   agent: "text-purple-400",
   cheap: "text-emerald-400",
+  simple: "text-sky-400",
   debug: "text-orange-400",
   swarm: "text-red-400",
 };
@@ -144,7 +145,8 @@ export function AgentComposerToolbar({
           <span id={sid("agent-cheap-limit")} className="text-[10px] text-zinc-400"
             title={`Maximum for this run · ${model || "Provider default"} · ${thinking?.label ?? "Default thinking"}`}>Max</span>
         )}
-        {!freeHand && <>
+        {workMode === "simple" && <span id={sid("agent-simple-cli")} className="px-1 text-[11px] text-zinc-400" title={work.hint}>Codex CLI</span>}
+        {!freeHand && workMode !== "simple" && <>
         <MemoModelCombobox
           id={sid("agent-model")}
           value={model}
@@ -380,6 +382,7 @@ function WorkModeIcon({ id, mode, className }: { id: string; mode: WorkModeId; c
   if (mode === "debug") return <Bug {...props} />;
   if (mode === "swarm") return <Users {...props} />;
   if (mode === "cheap") return <Coins {...props} />;
+  if (mode === "simple") return <Zap {...props} />;
   return <Bot {...props} />;
 }
 

@@ -389,7 +389,7 @@ impl Pipeline<'_> {
         } else {
             instructions.into()
         };
-        prepare_prompt(&mut call)?;
+        prepare_prompt(self.app, &mut call)?;
         begin(self.app, &call, phase, self.prices)?;
         let result = run_turn(self.app, &call, call.record_id.as_deref(), false);
         let (attempt, _) = result?;

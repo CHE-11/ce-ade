@@ -4,6 +4,8 @@ import { fileContext, pathMentionToken, PROJECT_DROP_EVENT, resolveAttachedPath,
 import { foldersPresent } from "../../lib/workbench-client";
 import { clipboardMediaFiles, mediaFromFile, mediaFromPath, mediaInfo, pickAttachmentPaths, releasePreview } from "../../lib/agent-media";
 import { chatMentionToken } from "../../lib/agent-mentions";
+import { includeProjects } from "../../lib/chat-projects";
+import { useProjects } from "../../lib/stores/projects";
 import { sameProject } from "../../lib/paths";
 import { useAgents } from "../../lib/stores/agents";
 import { dragHas, isPathDrag, readPathDrag } from "../../lib/workbench-drag";
@@ -181,7 +183,13 @@ export function useAgentComposerAttachments({ rootId, project, target, visible, 
       } else if (detail.kind === "file") {
         dropRef.current([{ path: detail.path, folder: false }]);
       } else {
-        dropRef.current(detail.paths.map((path) => ({ path, folder: true })));
+        const projects = useProjects.getState().projects;
+        if (project && target && !multiProject && projects.some(p => p.localPath && sameProject(p.path, project))) {
+          includeProjects(project, target.agent, target.session,
+            projects.filter(p => detail.paths.some(path => sameProject(path, p.path))));
+        } else {
+          dropRef.current(detail.paths.map((path) => ({ path, folder: true })));
+        }
       }
       inputRef.current?.focus();
     };

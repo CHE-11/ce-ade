@@ -3,7 +3,7 @@ import { readText as readClipboardText } from "@tauri-apps/plugin-clipboard-mana
 import { pluginCommands } from "@/lib/plugins/configuration";
 import { memo, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { AGENT_DRAFT_PRESENCE_EVENT, AGENT_FLUSH_DRAFT_EVENT, insertPathMentions, pathMentionToken, type AgentContext } from "../../lib/agent-context";
+import { AGENT_DRAFT_PRESENCE_EVENT, AGENT_FLUSH_DRAFT_EVENT, insertMentionTokens, insertPathMentions, pathMentionToken, type AgentContext } from "../../lib/agent-context";
 import { mediaInfo, mediaFromFile, releasePreview, type AgentMedia } from "../../lib/agent-media";
 import { ComposerHistory } from "../../lib/composer-history";
 import { pastedDraft, type ComposerTransfer } from "../../lib/composer-transfer";
@@ -24,6 +24,7 @@ import { useTabComposerOver } from "../../lib/tab-drag";
 import { readState, writeState } from "../../lib/workspace-state";
 import { AgentComposerAttachments } from "./AgentComposerAttachments";
 import { MentionPopover, SlashPopover, useAgentMentionItems, type MentionItem } from "./AgentComposerSuggestions";
+import { ChatProjects } from "./ChatProjects";
 import { AgentComposerToolbar } from "./AgentComposerToolbar";
 import { componentPrompt, pickComponent } from "../../lib/component-picker";
 import { pickDevComponent, pickWindowElement } from "../../lib/git-client";
@@ -271,29 +272,43 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
   const workMode = session?.workMode ?? "agent";
   const skills = useSkills((state) => state.skills);
   const plugins = usePlugins(state=>state.items);
-  const allSlashCommands = useMemo(() => [...slashCommands(skills), ...pluginCommands(plugins,project,session?.agent??activeAgent)], [skills,plugins,project,session?.agent,activeAgent]);
+  const allSlashCommands = useMemo(() => workMode === "simple" ? [] : [...slashCommands(skills), ...pluginCommands(plugins,project,session?.agent??activeAgent)], [workMode,skills,plugins,project,session?.agent,activeAgent]);
   const slashQuery = slash?.query ?? null;
   const slashHits = useMemo(() => (slashQuery == null ? [] : filterSlashCommands(allSlashCommands, slashQuery)), [allSlashCommands, slashQuery]);
   const { mentionItems, mentionIndexing, mentionLocal, hits, indexForProject, multiProject } = useAgentMentionItems(project, mention, visible, allSlashCommands);
   useEffect(() => { setSelected(0); }, [hits]);
   const rootId = sid("agent-composer");
+  const rootRef = useRef<HTMLDivElement>(null);
+  function insertDroppedMentions(tokens: string[], insert: typeof insertPathMentions) {
+    const editor = inputRef.current;
+    if (!editor || draftIdRef.current !== draftId) return;
+    const edit = insert(textRef.current, editor.editingCaret(), tokens);
+    if (!edit) return;
+    editor.focus();
+    editor.placeCaret(edit.caret);
+    setDraftText(edit.text);
+    mentionRef.current = null;
+    setMention(null);
+    setSlash(null);
+    return (token: string) => draftIdRef.current === draftId && mentionSpans(textRef.current).some((span) => span.token === token);
+  }
+
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    if (!root || !visible || disabled) return;
+    const onSkillDrop = (event: Event) => {
+      const skillId = (event as CustomEvent<string>).detail;
+      const command = allSlashCommands.find(item => item.kind === "skill" && item.skillId === skillId);
+      if (command) insertDroppedMentions([`skill:${command.id}`], insertMentionTokens);
+    };
+    root.addEventListener("ce-ade-skill-drop", onSkillDrop);
+    return () => root.removeEventListener("ce-ade-skill-drop", onSkillDrop);
+  }, [visible, disabled, allSlashCommands, insertDroppedMentions]);
   const tabOver = useTabComposerOver(rootId);
   const pointerOver = usePathDragComposer() === rootId;
   const { pathOver, onDragOver, onDragLeave, onDrop, onPaste, rememberPaths, pickMedia } = useAgentComposerAttachments({
     rootId, project, target, visible, multiProject, inputRef,
-    insertPaths(tokens) {
-      const editor = inputRef.current;
-      if (!editor || draftIdRef.current !== draftId) return;
-      const edit = insertPathMentions(textRef.current, editor.editingCaret(), tokens);
-      if (!edit) return;
-      editor.focus();
-      editor.placeCaret(edit.caret);
-      setDraftText(edit.text);
-      mentionRef.current = null;
-      setMention(null);
-      setSlash(null);
-      return (token) => draftIdRef.current === draftId && mentionSpans(textRef.current).some((span) => span.token === token);
-    },
+    insertPaths: tokens => insertDroppedMentions(tokens, insertPathMentions),
   });
 
   useLayoutEffect(() => {
@@ -458,8 +473,10 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
   return (
     <div
       id={rootId}
+      ref={rootRef}
+      data-skill-composer={visible && !disabled && workMode !== "simple" ? project ?? "" : undefined}
       data-agent-composer=""
-      className="relative z-20 shrink-0 border-t border-zinc-800 p-2 data-[project-over]:ring-1 data-[project-over]:ring-inset data-[project-over]:ring-sky-500"
+      className="relative z-20 shrink-0 border-t border-zinc-800 p-2 data-[project-over]:ring-1 data-[project-over]:ring-inset data-[project-over]:ring-sky-500 data-[skill-over]:ring-1 data-[skill-over]:ring-inset data-[skill-over]:ring-sky-500"
       onDragOver={onDragOver}
       onDragLeave={onDragLeave}
       onDrop={onDrop}
@@ -482,6 +499,8 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
         />
       )}
       {queue.length > 0 && session && target ? <AgentQueue id={sid("agent-queue")} queue={queue} target={target} /> : null}
+      {project && session && !multiProject && <ChatProjects id={sid("agent-projects")} project={project}
+        agent={session.agent} session={session.name} running={running} />}
       <div id={sid("agent-composer-box")} className={cn("relative rounded-lg border border-zinc-700 focus-within:border-zinc-500", (pathOver || tabOver || pointerOver) && "border-sky-500 bg-sky-500/5")}>
         {notice ? (
           <p id={sid("agent-ignore-notice")} className="px-2.5 pt-2 text-[11px] text-amber-200/90">
@@ -511,6 +530,7 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
           placeholder={
             disabled ? "Set up acpx to talk to an agent"
               : running ? "Queue a follow-up"
+              : workMode === "simple" ? "Attach a file or selection and describe a small edit. No history, skills or rules..."
               : workMode === "cheap" ? "Describe the task. Cheap mode will route routine work to lower-cost models..."
               : workMode === "swarm" ? "Describe the goal. Swarm will coordinate research, changes and verification..."
               : workMode === "plan" ? (session?.plan ? "Ask for changes to the plan..." : "What should we plan?")

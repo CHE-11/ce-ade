@@ -24,6 +24,7 @@ export type LayoutState = {
   projectsExplorerWidth: number;
   projectsExplorerSync: boolean;
   bottomOpen: boolean;
+  bottomInRail: boolean;
   /** Header stays visible; the body is hidden and the panel shrinks to the tab bar. */
   bottomCollapsed: boolean;
   bottomHeight: number;
@@ -75,6 +76,7 @@ const DEFAULTS: LayoutState = {
   projectsExplorerWidth: LAYOUT_LIMITS.side.initial,
   projectsExplorerSync: false,
   bottomOpen: false,
+  bottomInRail: false,
   bottomCollapsed: false,
   bottomHeight: LAYOUT_LIMITS.bottom.initial,
   bottomTab: "terminal",
@@ -188,6 +190,7 @@ type RawLayout = {
   agentOpen?: unknown;
   agentWidth?: unknown;
   bottomOpen?: unknown;
+  bottomInRail?: unknown;
   bottomCollapsed?: unknown;
   bottomHeight?: unknown;
   bottomTab?: unknown;
@@ -226,6 +229,7 @@ export function savedLayout(): LayoutState {
     projectsExplorerWidth: clamp(raw.projectsExplorerWidth, LAYOUT_LIMITS.side),
     projectsExplorerSync: typeof raw.projectsExplorerSync === "boolean" ? raw.projectsExplorerSync : DEFAULTS.projectsExplorerSync,
     bottomOpen: typeof raw.bottomOpen === "boolean" ? raw.bottomOpen : DEFAULTS.bottomOpen,
+    bottomInRail: raw.bottomInRail === true,
     bottomCollapsed: typeof raw.bottomCollapsed === "boolean" ? raw.bottomCollapsed : DEFAULTS.bottomCollapsed,
     bottomHeight: clamp(raw.bottomHeight, LAYOUT_LIMITS.bottom),
     bottomTab: BOTTOM_TABS.includes(raw.bottomTab as BottomTab) ? (raw.bottomTab as BottomTab) : DEFAULTS.bottomTab,
@@ -276,6 +280,7 @@ function save(state: LayoutState) {
     projectsExplorerWidth: state.projectsExplorerWidth,
     projectsExplorerSync: state.projectsExplorerSync,
     bottomOpen: state.bottomOpen,
+    bottomInRail: state.bottomInRail,
     bottomCollapsed: state.bottomCollapsed,
     bottomHeight: state.bottomHeight,
     bottomTab: state.bottomTab,
@@ -298,6 +303,12 @@ function place(order: ToolId[], tool: ToolId, index: number) {
 
 export const useLayout = create<LayoutStore>((set, get) => {
   const update = (patch: Partial<LayoutState>) => {
+    // The docked panel and right-hand tools share one slot, including shortcut opens.
+    const current = get();
+    if ((patch.bottomInRail ?? current.bottomInRail) && (patch.bottomOpen ?? current.bottomOpen)) {
+      if (patch.right?.open) patch = { ...patch, bottomOpen: false };
+      else if (current.right.open && !patch.right) patch = { ...patch, right: { ...current.right, open: false } };
+    }
     set(patch);
     save(get());
   };

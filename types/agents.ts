@@ -44,7 +44,14 @@ export interface AgentAttachment {
 /** How the user answered an agent permission request. */
 export type AgentPermissionDecision = "once" | "deny" | "alwaysProject" | "alwaysAny" | "never";
 
+export interface ChatProject {
+  id: string;
+  path: string;
+  access: "read" | "edit";
+}
+
 export interface PromptRequest {
+  additionalProjects?: ChatProject[];
   turnId: string;
   project: string;
   agent: string;

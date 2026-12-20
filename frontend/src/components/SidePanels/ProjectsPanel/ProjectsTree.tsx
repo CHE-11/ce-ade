@@ -32,6 +32,7 @@ import {
   FolderInput,
   FolderOutput,
   FolderPlus,
+  Plus,
   Group,
   Ellipsis,
   Globe,
@@ -85,6 +86,7 @@ import { RecentFiles } from "../../RecentFiles";
 import { FileIcon } from "../../Editor/FileIcon";
 import { ProjectsTreeSettings } from "./ProjectsTreeSettings";
 import { FocusView } from "./FocusView";
+import { chatProjects, includeProjects, scopeKey, useProjectScopeRevision } from "../../../lib/chat-projects";
 import { selectProjects } from "../../../lib/project-selection";
 import { focusChatStatus, focusTerminalStatus, type FocusItem } from "../../../lib/projects-focus";
 import { PanelRows, usePanelScroll } from "../../PanelRows";
@@ -326,7 +328,12 @@ function groupFromTarget(target: EventTarget | null) {
 }
 
 export const ProjectsTree = memo(function ProjectsTree({ visible = true, explorerHost, focusOnly = false, onAddProject }: Props) {
+  useProjectScopeRevision();
   const view = useProjectsTreeView();
+  const currentChat = useEditor(state => {
+    const tab = activeTabOf(state);
+    return tab?.kind === "agent" ? tab : null;
+  });
   const focusVisible = view.showFocus && (visible || Boolean(explorerHost));
   const treeVisible = visible && !focusOnly;
   const activityVisible = treeVisible || focusVisible;
@@ -1083,7 +1090,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
   const runningChats = (project: Project, agent: AgentChats) =>
     agent.sessions.filter((session) => statusFor(project.path, agent.name, session.name)?.kind === "running").map((session) => session.name);
 
-  const startAgent = (project: Project) => {
+  const startAgent = (project: Project, extras: Project[] = []) => {
     void (async () => {
       if (!(await openSavedProject(project.id))) return;
       const store = useAgents.getState();
@@ -1091,8 +1098,12 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
       const agent = [current, useSettings.getState().agents.defaultAgent, agentNames[0] ?? ""].find((name) =>
         agentNames.some((item) => item.toLowerCase() === name.toLowerCase()),
       );
-      if (!agent) return;
-      if (openNewAgentChat(agent)) setOpen(projectKey(project.path), true);
+      if (!agent || !store.project || !sameProject(store.project, project.path)) return;
+      const id = openNewAgentChat(agent);
+      if (!id) return;
+      const tab = useEditor.getState().tabs[id];
+      if (tab?.kind === "agent" && extras.length) includeProjects(project.path, tab.agent, tab.session, extras);
+      setOpen(projectKey(project.path), true);
     })();
   };
 
@@ -1534,6 +1545,20 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
       close();
       void navigator.clipboard.writeText(text);
     };
+    const scopeActions = (ids: string[], primary?: Project) => {
+      const local = projects.filter(p => p.localPath && ids.includes(p.id));
+      const home = primary?.localPath ? primary : local.find(p => p.id === activeId) ?? local[0];
+      if (!home) return null;
+      const current = projects.find(p => p.localPath && editorProject && sameProject(p.path, editorProject));
+      return <>
+        {local.length > 1 && <ContextMenuItem id="projects-new-scoped-chat" icon={<MessageSquarePlus />}
+          label={`New chat with ${local.length} projects`} title={`Primary project · ${home.name}`}
+          disabled={!runtime?.ready || !agentNames.length} onClick={() => { close(); startAgent(home, local); }} />}
+        {current && currentChat && local.some(p => p.id !== current.id) &&
+          <ContextMenuItem id="projects-add-to-chat" icon={<Plus />} label="Add to current chat"
+            onClick={() => { close(); includeProjects(current.path, currentChat.agent, currentChat.session, local); }} />}
+      </>;
+    };
     switch (menu.kind) {
       case "project": {
         const project = menu.project;
@@ -1546,6 +1571,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
         const projectChatCount = projectAgents.reduce((total, agent) => total + agent.sessions.length, 0);
         return (
           <ContextMenu id={domId("project-menu", project.id)} label={project.name} x={menu.x} y={menu.y} scrollParentId="projects-list" onClose={close}>
+            {scopeActions(ids, project)}
             {bulk ? (
               <div id="project-selection-count" className="px-2 py-1 text-xs text-zinc-400">{ids.length} projects selected</div>
             ) : <>
@@ -2049,6 +2075,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
         const group = menu.group;
         return (
           <ContextMenu id={domId("project-group-menu", group.id)} label={group.name} x={menu.x} y={menu.y} scrollParentId="projects-list" onClose={close}>
+            {scopeActions(group.projectIds)}
             <ContextMenuItem
               id={domId("project-group-menu-rename", group.id)}
               icon={<Pencil />}
@@ -2435,6 +2462,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
               );
               const agentKey = `${project.id}:${agentName}`;
               const chatKey = `${agentKey}:${session.name}`;
+              const extras = chatProjects(scopeKey(project.path, agentName, session.name));
               const editing = renaming?.key === chatKey;
               const focused = focusedKey === `agent\0${key}\0${agentName}\0${session.name}`;
               const status = statusFor(project.path, agentName, session.name);
@@ -2518,6 +2546,10 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
                   {session.draft && !editing && (
                     <span id={domId("project-chat-draft", chatKey)} className="shrink-0 text-xs font-medium text-zinc-400">Draft</span>
                   )}
+                  {extras.length > 0 && <span id={domId("project-chat-projects", chatKey)}
+                    title={extras.map(row => row.path).join("\n")} className="shrink-0 whitespace-nowrap text-[10px] text-zinc-400">
+                    {extras.length + 1} projects
+                  </span>}
                   <RowIcons id={domId("project-chat-icons", chatKey)}>
                     <span id={domId("project-chat-status-slot", chatKey)} className="grid place-items-center">
                       {editing || (!status && !hasApproval && !hasQuestion && !hasPlan) ? null : (
@@ -2588,7 +2620,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
                     if (event.ctrlKey || event.metaKey || event.shiftKey) return;
                     const all = project.id === ALL_PROJECTS_ID;
                     beginPointerDrag(event, all ? "all" : "project", project.id, project.name || fileName(project.path),
-                      () => projectFolders(all ? projects : [project]));
+                      () => all ? projectFolders(projects) : projectFolders(projects, selection?.has(project.id) ? selectedIds : [project.id]));
                   }}
                   className={cn(
                     "group flex cursor-pointer select-none items-center gap-1",

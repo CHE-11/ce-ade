@@ -1,6 +1,6 @@
 import type { AgentPermissionMode } from "../../../types/git";
 
-export type WorkModeId = "plan" | "agent" | "cheap" | "ask" | "debug" | "swarm";
+export type WorkModeId = "plan" | "agent" | "cheap" | "ask" | "debug" | "swarm" | "simple";
 
 export type WorkMode = {
   id: WorkModeId;
@@ -58,6 +58,13 @@ export const WORK_MODES: readonly WorkMode[] = [
     permission: null,
   },
   {
+    id: "simple",
+    label: "Simple",
+    hint: "Make a small project edit with a fresh Codex CLI turn. No chat history, project rules, skills or tasks.",
+    directive: "",
+    permission: null,
+  },
+  {
     id: "swarm",
     label: "Swarm",
     hint: "Coordinate specialists in parallel. Optionally review code drafts before the lead verifies the changes.",
@@ -78,6 +85,7 @@ export function workModeOf(value: string | null | undefined): WorkMode {
 }
 
 export function planBuildAction(mode: WorkModeId) {
+  if (mode === "simple") return { disabled: true, title: "Switch to Agent to build a plan." };
   if (mode === "ask") return { disabled: true, title: "Ask about the project or plan in the composer. Switch to Agent, Cheap, Debug, or Swarm to build." };
   const workMode = mode === "plan" ? "agent" : mode;
   return { disabled: false, workMode, title: `Run this plan in ${workModeOf(workMode).label} mode` } as const;

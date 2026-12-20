@@ -21,7 +21,9 @@ import { useSettings } from "../../lib/stores/settings";
 import { useOnline } from "../../lib/use-online";
 import { relativeTo, sameProject } from "../../lib/paths";
 import { domId, messageOf, normalizePath } from "../../lib/tree";
-import { reviewPath } from "../../lib/agent-edits";
+import { chatProjects, scopeKey, useProjectScopeRevision } from "../../lib/chat-projects";
+import { FileChangeCard } from "./FileChangeCard";
+import { editedPaths, reviewPath } from "../../lib/agent-edits";
 import { statPath, writeTextFile } from "../../lib/workbench-client";
 import { Button } from "../Button";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "../ContextMenu";
@@ -754,6 +756,40 @@ function latestFileDiffs(project: string, items: TranscriptItem[]) {
   return found;
 }
 
+function LinkedChanges({ id, chat, items }: { id: string; chat: string; items: TranscriptItem[] }) {
+  const revision = useProjectScopeRevision();
+  const groups = useMemo(() => {
+    const roots = chatProjects(chat);
+    if (!roots.length) return [];
+    let start = items.length;
+    while (start > 0 && items[start - 1].kind !== "user") start--;
+    const latest = items.slice(start);
+    return roots.flatMap(root => {
+      const files = new Set<string>();
+      for (const item of latest) {
+        if (item.kind !== "tool" || item.status !== "completed") continue;
+        for (const path of editedPaths(item)) {
+          const relative = reviewPath(relativeTo(root.path, path) ?? "");
+          if (relative) files.add(relative);
+        }
+      }
+      return files.size ? [{ root, files, diffs: latestFileDiffs(root.path, latest) }] : [];
+    });
+  }, [chat, items, revision]);
+  if (!groups.length) return null;
+  return <div id={id} className="max-h-60 shrink-0 overflow-auto border-t border-zinc-800 px-2">
+    {groups.map(({ root, files, diffs }, i) => (
+      <details id={id + "-" + i} key={root.id}>
+        <summary id={id + "-title-" + i} title={root.path} className="cursor-pointer truncate py-1 text-xs text-zinc-300">
+          {root.path.split(/[\\/]/).pop()} · {files.size} {files.size === 1 ? "file" : "files"} edited
+        </summary>
+        {[...files].map((path, j) => <FileChangeCard key={path} id={id + "-" + i + "-" + j}
+          path={path} {...diffs.get(normalizePath(path))} />)}
+      </details>
+    ))}
+  </div>;
+}
+
 function changeId(path: string) {
   return path.replace(/[^\w-]+/g, "_");
 }
@@ -890,6 +926,8 @@ const ChatBody = memo(function ChatBody({
         <div id={sid("agent-transcript-placeholder")} className="flex-1" />
       )}
       <AgentValidationBanner scope={scope} project={project} agent={agent} sessionName={sessionName} />
+      {deferredSession && deferredSession.key === session?.key && <LinkedChanges id={sid("linked-changes")}
+        chat={scopeKey(project, agent, sessionName)} items={deferredSession.items} />}
       {changedCount > 0 && session ? (
         <div id={sid("agent-changes")} className="flex shrink-0 flex-col border-t border-zinc-800 bg-zinc-950/80">
           <div id={sid("agent-changes-bar")} className="flex items-center gap-1 px-2 py-1">

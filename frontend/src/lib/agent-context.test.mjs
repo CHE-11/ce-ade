@@ -14,7 +14,13 @@ test("older state and distinct same-name files restore safely", () => {
   assert.deepEqual(fileHistory({active:recent[1], recent:[...recent, recent[0]]}), {active:recent[1], recent});
   assert.equal(fileHistory({active:"missing", recent}).active, "");
 });
-import { buildErrorAgentContext, fileContext, formatAgentContext, insertPathMentions, pathMentionToken, projectFolders, projectTabDrop, resolveAttachedPath } from "./agent-context.ts";
+import { buildErrorAgentContext, fileContext, formatAgentContext, insertMentionTokens, insertPathMentions, pathMentionToken, projectFolders, projectTabDrop, resolveAttachedPath } from "./agent-context.ts";
+
+test("dropped skills work in empty drafts and preserve surrounding text", () => {
+  const tokens = ["skill:react-2"];
+  assert.deepEqual(insertMentionTokens("", 0, tokens), { text: "@skill:react-2 ", caret: 15 });
+  assert.deepEqual(insertMentionTokens("Use here", 3, tokens), { text: "Use @skill:react-2 here", caret: 19 });
+});
 
 test("drops in a draft preserve the suffix and leave the caret after the chips", () => {
   const tokens = [pathMentionToken("src/a.ts"), pathMentionToken("My folder/", true)];

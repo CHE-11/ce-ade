@@ -202,7 +202,12 @@ export function WorkbenchPage() {
   const projectsExplorerSync = useLayout((state) => state.projectsExplorerSync);
   const activeProjectId = useProjects((state) => state.activeId);
   const bottomOpen = useLayout((state) => state.bottomOpen);
+  const bottomInRail = useLayout((state) => state.bottomInRail);
   const bottomCollapsed = useLayout((state) => state.bottomCollapsed);
+  const [maximized, setMaximized] = useState(false);
+  useEffect(() => {
+    if (!bottomOpen || bottomCollapsed) setMaximized(false);
+  }, [bottomOpen, bottomCollapsed]);
   const bottomHeightStored = useLayout((state) => state.bottomHeight);
   const utility = useEditor((state) => state.utility);
   const [utilityWidth, setUtilityWidth] = useState(760);
@@ -210,8 +215,9 @@ export function WorkbenchPage() {
   useEffect(() => {
     if (!utilityKind) return;
     // Commands and keyboard shortcuts can change the right sidebar without a rail click.
-    return useLayout.subscribe(({ right }, previous) => {
-      if (right.open !== previous.right.open || right.active !== previous.right.active) {
+    return useLayout.subscribe(({ right, bottomInRail, bottomOpen }, previous) => {
+      if (right.open !== previous.right.open || right.active !== previous.right.active ||
+          (bottomInRail && bottomOpen && (!previous.bottomInRail || !previous.bottomOpen))) {
         useEditor.getState().closeUtility();
       }
     });
@@ -1049,8 +1055,10 @@ export function WorkbenchPage() {
   );
   const showLeftProjectsExplorer = showLeft && leftPane.active === "projects" && hasProjectsExplorerTarget;
   const showRightProjectsExplorer = showRight && rightPane.active === "projects" && hasProjectsExplorerTarget;
-  const showBottom = bottomOpen && !zen;
+  const showBottom = bottomOpen && !zen && !(bottomInRail && utility);
   const bottomExpanded = showBottom && !bottomCollapsed;
+  const fillCenter = bottomExpanded && maximized;
+  const limits = bottomInRail ? LAYOUT_LIMITS.right : LAYOUT_LIMITS.bottom;
   const editorBound = projectPath !== null && editorProject === projectPath;
   const showEditor = editorBound || (editorProject === null && hasTabs);
 
@@ -1186,7 +1194,8 @@ export function WorkbenchPage() {
           </>
         ) : null}
 
-        <main id="center-column" className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <main id="center-column" className={bottomInRail ? "flex min-h-0 min-w-0 flex-1" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
+          <div id="center-editor-content" className={fillCenter ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
           {agentPath ? (
             <LocalFileEditor agentMode key={agentPath} path={agentPath} close={closeAgentFile} />
           ) : showEditor && projectPath ? (
@@ -1232,32 +1241,40 @@ export function WorkbenchPage() {
               <EditorDropOverlay groupId={idleGroup} />
             </div>
           )}
-          {bottomExpanded ? (
+          </div>
+          {bottomExpanded && !fillCenter ? (
             <Splitter
               id="bottom-splitter"
-              orientation="horizontal"
-              size={bottomHeight}
-              min={LAYOUT_LIMITS.bottom.min}
-              max={LAYOUT_LIMITS.bottom.max}
+              orientation={bottomInRail ? "vertical" : "horizontal"}
+              size={bottomInRail ? rightWidth : bottomHeight}
+              min={limits.min}
+              max={limits.max}
               invert
               onResize={(size) => {
                 const panel = document.getElementById("bottom-panel-container");
-                if (panel) panel.style.height = `${size}px`;
+                if (panel) panel.style[bottomInRail ? "width" : "height"] = `${size}px`;
               }}
               onCommit={(size) => {
+                if (bottomInRail) {
+                  setRightWidth(size);
+                  useLayout.getState().setSideWidth("right", size);
+                  return;
+                }
                 setBottomHeight(size);
                 useLayout.getState().update({ bottomHeight: size });
               }}
-              onReset={() => useLayout.getState().update({ bottomHeight: LAYOUT_LIMITS.bottom.initial })}
-              label="Resize bottom panel"
+              onReset={() => bottomInRail ? useLayout.getState().setSideWidth("right", limits.initial) : useLayout.getState().update({ bottomHeight: limits.initial })}
+              label={bottomInRail ? "Resize side panel" : "Resize bottom panel"}
             />
           ) : null}
           <div
             id="bottom-panel-container"
-            className={showBottom ? "flex min-h-0 shrink-0 flex-col border-t border-zinc-800" : "hidden"}
-            style={{ height: bottomCollapsed ? undefined : bottomHeight }}
+            className={!showBottom ? "hidden" : fillCenter ? "flex min-h-0 min-w-0 flex-1 flex-col" : bottomInRail
+              ? "flex min-h-0 min-w-0 max-w-[80%] shrink-0 flex-col overflow-hidden border-l border-zinc-800"
+              : "flex min-h-0 shrink-0 flex-col border-t border-zinc-800"}
+            style={fillCenter ? undefined : bottomInRail ? { width: rightWidth } : { height: bottomCollapsed ? undefined : bottomHeight }}
           >
-            <BottomPanel project={projectPath} visible={showBottom} logs={workspace.logs} onClearLogs={workspace.clearLogs} onError={workspace.reportError} />
+            <BottomPanel project={projectPath} visible={showBottom} maximized={fillCenter} onMaximize={setMaximized} logs={workspace.logs} onClearLogs={workspace.clearLogs} onError={workspace.reportError} />
           </div>
         </main>
 

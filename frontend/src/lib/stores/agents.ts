@@ -140,6 +140,7 @@ import { planBuildAction, workModeOf, type WorkModeId } from "../agent-work-mode
 import { invokedSkillsPrompt, skillsCatalog, skillsCatalogPrompt, skillsForPrompt } from "./skills";
 import { formatChatTranscript } from "../agent-mentions";
 import { copyForTextBatch, finalReplyIndex, savedFinalReply } from "../agent-transcript-rows";
+import { chatProjects, saveChatProjects, scopeKey } from "../chat-projects";
 import { newId, projectKey, relativeTo, sameProject } from "../paths";
 import { alertAgentApproval, alertAgentQuestion, alertAgentTurn } from "../agent-alerts";
 import { activityKey, outcomeOf, type AgentActivity, type TurnRecord } from "../agent-activity";
@@ -974,12 +975,13 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
     }));
     remember(project, agentName, sessionName, { kind: "running", label: "Running", detail: null }, true);
     const resolved = queueOptions({ ...next, agent: agentName });
-    const turnModel = resolved.model || null;
+    const simple = next.workMode === "simple";
+    const turnModel = simple ? null : resolved.model || null;
     const options = resolved.model === next.model ? next : resolved;
-    updateChatTitle(project, agentName, sessionName, next, turnModel, null);
+    if (!simple) updateChatTitle(project, agentName, sessionName, next, turnModel, null);
     const turnFast = turnModel && supportsFast(useAgentCatalog.getState().advertised, agentName, turnModel)
       ? options.fast : undefined;
-    const turnThinking = options.thinking;
+    const turnThinking = simple ? null : options.thinking;
     useChatStats.getState().beginTurn(project, agentName, sessionName, {
       turnId: next.turnId,
       startedAt,
@@ -1002,6 +1004,9 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
     });
     void (async () => {
       const kept: AgentContext[] = [];
+      if (simple && (next.media.length || next.context.some(item => item.chat || item.folder || item.page))) {
+        throw new Error("Simple accepts project files and selections only. Remove other attachments or switch to Agent.");
+      }
       let resolvedChat = false;
       let dropped: string | null = null;
       for (const item of next.context) {
@@ -1056,38 +1061,42 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
           };
         });
       }
-      // Paths and examples inside an approved plan are not slash commands.
-      const slash = slashEffects(next.buildPlan ? "" : next.text, skillsCatalog());
       const modeForTurn = workModeOf(next.workMode);
-      if (modeForTurn.id !== next.workMode) {
-        patchOwnedSession(project, key, (current) => ({
-          running: current.running && current.running.turnId === next.turnId ? { ...current.running, workMode: modeForTurn.id } : current.running,
-        }));
-      }
-      const invoked = new Set(slash.skills.map((skill) => skill.id));
-      const standing = skillsForPrompt().filter((skill) => !invoked.has(skill.id));
-      const recall = active() ? await pluginMemory(project, agentName, "recall", next.text, next.turnId) : "";
-      const sessionStart = !state.items.some(item => item.kind === "user");
-      const skills = [recall, active() && await pluginContext(project, agentName, next.buildPlan ? "" : next.text, sessionStart), skillsCatalogPrompt(standing), await invokedSkillsPrompt(project, slash.skills)].filter(Boolean).join("\n\n");
-      const directive = next.handoff
-        ? modeForTurn.directive
-        : planDirective(modeForTurn.directive, modeForTurn.id, state.plan?.markdown, next.buildPlan);
-      // History strips this block by its markers so directive wording can evolve independently.
-      const instruction = "<!-- ce-ade-mode -->\n" + directive + "\n<!-- /ce-ade-mode -->";
-      const buildPlan = next.buildPlan ? state.plan : undefined;
-      let body = next.text;
-      if (buildPlan) body += `\n<!-- ce-ade-build:${buildPlan.turnId} -->`;
-      if (modeForTurn.id === "swarm") body += `\n<!-- ce-ade-swarm:${next.turnId} -->`;
-      if (modeForTurn.id === "cheap") body += `\n<!-- ce-ade-cheap:${next.turnId} -->`;
       const context = kept.map(formatAgentContext).join("\n\n");
-      const compressed = active() && modeForTurn.id !== "cheap" ? await compressAttachments(project, agentName, context, next.turnId) : undefined;
-      if (!active()) return;
-      const content = withAttachments(body, compressed || context, kept);
-      const prompt = composePrompt(syncedPrompt(state.synced, content), [], instruction, skills);
-      const skillNames = [...standing, ...slash.skills].map(skill => skill.name.trim() || skill.folder);
+      let prompt = [context, next.text].filter(Boolean).join("\n\n");
+      let skillNames: string[] = [];
+      if (!simple) {
+        // Paths and examples inside an approved plan are not slash commands.
+        const slash = slashEffects(next.buildPlan ? "" : next.text, skillsCatalog());
+        if (modeForTurn.id !== next.workMode) {
+          patchOwnedSession(project, key, (current) => ({
+            running: current.running && current.running.turnId === next.turnId ? { ...current.running, workMode: modeForTurn.id } : current.running,
+          }));
+        }
+        const invoked = new Set(slash.skills.map((skill) => skill.id));
+        const standing = skillsForPrompt().filter((skill) => !invoked.has(skill.id));
+        const recall = active() ? await pluginMemory(project, agentName, "recall", next.text, next.turnId) : "";
+        const sessionStart = !state.items.some(item => item.kind === "user");
+        const skills = [recall, active() && await pluginContext(project, agentName, next.buildPlan ? "" : next.text, sessionStart), skillsCatalogPrompt(standing), await invokedSkillsPrompt(project, slash.skills)].filter(Boolean).join("\n\n");
+        const directive = next.handoff
+          ? modeForTurn.directive
+          : planDirective(modeForTurn.directive, modeForTurn.id, state.plan?.markdown, next.buildPlan);
+        // History strips this block by its markers so directive wording can evolve independently.
+        const instruction = "<!-- ce-ade-mode -->\n" + directive + "\n<!-- /ce-ade-mode -->";
+        const buildPlan = next.buildPlan ? state.plan : undefined;
+        let body = next.text;
+        if (buildPlan) body += `\n<!-- ce-ade-build:${buildPlan.turnId} -->`;
+        if (modeForTurn.id === "swarm") body += `\n<!-- ce-ade-swarm:${next.turnId} -->`;
+        if (modeForTurn.id === "cheap") body += `\n<!-- ce-ade-cheap:${next.turnId} -->`;
+        const compressed = active() && modeForTurn.id !== "cheap" ? await compressAttachments(project, agentName, context, next.turnId) : undefined;
+        if (!active()) return;
+        const content = withAttachments(body, compressed || context, kept);
+        prompt = composePrompt(syncedPrompt(state.synced, content), [], instruction, skills);
+        skillNames = [...standing, ...slash.skills].map(skill => skill.name.trim() || skill.folder);
+      }
       useChatStats.getState().noteInputs(next.turnId, kept, keptMedia, skillNames);
       const creating = pendingSession.get(activityKey(project, agentName, sessionName));
-      if (creating) await creating;
+      if (!simple && creating) await creating;
       if (!active()) return;
       const permissions = await currentAgentPermissions();
       const owner = sessionsFor(project)?.[key];
@@ -1103,25 +1112,30 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
         ? chat.sessions.find(item => item.name === sessionName)?.title : null;
       transcriptDestinations.set(next.turnId, transcriptDestination());
       turnOwners.set(next.turnId, { project, agent: agentName, session: sessionName, title });
-      if (owner.recordId) signalActivity(next.turnId, project, agentName, owner.recordId, () => turnOwners.has(next.turnId));
+      if (!simple && owner.recordId) signalActivity(next.turnId, project, agentName, owner.recordId, () => turnOwners.has(next.turnId));
       const dispatch: typeof sendAgentPrompt = modeForTurn.id === "cheap"
         ? request => cheapPrompt(request, formatChatTranscript(state.items.slice(-20)).slice(-5000))
         : modeForTurn.id === "swarm"
         ? request => dispatchSwarm(request, {
             ...(next.swarm ?? preferences(JSON.stringify([project, agentName, sessionName]))),
-            brief: buildPlan ? `${next.text}\nImplement and verify the remaining checklist.\n\n${buildPlan.markdown}` : next.text,
+            brief: next.buildPlan && state.plan ? `${next.text}\nImplement and verify the remaining checklist.\n\n${state.plan.markdown}` : next.text,
             validationAttempt: next.validationAttempt,
             resumable: !next.context.length && !next.media.length && !next.buildPlan && !next.handoff && !next.policyOverride,
           })
         : sendAgentPrompt;
+      const additionalProjects = chatProjects(scopeKey(project, agentName, sessionName));
+      if (additionalProjects.length && modeForTurn.id === "swarm") {
+        throw new Error("Switch from Swarm to Agent to work across projects.");
+      }
       let result = await dispatch({
+        additionalProjects,
         turnId: next.turnId,
         project,
         agent: agentName,
         session: sessionName,
-        recordId: owner.recordId,
+        recordId: simple ? null : owner.recordId,
         prompt,
-        rulePaths: rulePaths(next.text, kept, keptMedia),
+        rulePaths: simple ? kept.filter(item => item.text == null).map(item => item.path) : rulePaths(next.text, kept, keptMedia),
         permissionMode: next.policyOverride ? permissions.permissionMode : (modeForTurn.permission ?? permissions.permissionMode),
         policyJson: permissions.policyJson,
         alwaysAsk: permissions.alwaysAsk,
@@ -1133,7 +1147,7 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
         attachments: keptMedia,
         workMode: modeForTurn.id,
       });
-      if (result.status === "done") {
+      if (!simple && result.status === "done") {
         localStops.set(next.turnId, stopLocal);
         result = await waitForSummary(project, agentName, sessionName, key, result);
         if (!localStops.has(next.turnId)) return;
@@ -1198,7 +1212,7 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
 
     const turnSession = sessionsFor(project)?.[key];
     if (turnSession?.running?.turnId !== result.turnId) return;
-    if (result.status === "done" && !turn.handoff && !turnSession.running.cancelling) {
+    if (turn.workMode !== "simple" && result.status === "done" && !turn.handoff && !turnSession.running.cancelling) {
       const answer = turnSession.items.flatMap(item => item.kind === "message" && item.turnId === result.turnId ? [item.text] : []).join("\n");
       if (answer) void pluginMemory(project, agent, "capture", turn.text + "\n" + answer);
       const providers = usePlugins.getState().items.filter(p=>pluginEnabled(p.config,project,agent)).map(p=>p.config.memory[project]);
@@ -1214,7 +1228,7 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
     }
     const planUpdate: Pick<SessionState, "plan"> = {};
     let finished: ChatPlan | undefined;
-    if (result.status === "done" && !turn.handoff) {
+    if (turn.workMode !== "simple" && result.status === "done" && !turn.handoff) {
       if (turn.workMode === "plan") {
         const markdown = planProgress(turnSession.items, result.turnId, "plan")?.markdown ?? planMarkdown(turnSession.items, result.turnId);
         if (markdown) planUpdate.plan = { turnId: turnSession.plan?.turnId ?? result.turnId, markdown };
@@ -1285,10 +1299,10 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
     }
     if (result.recordId) summaryRecords.set(summaryKey(project, agent, session), result.recordId);
     const pendingSummary = summaryWanted.get(summaryKey(project, agent, session));
-    if (pendingSummary) noteRequestSummary(project, agent, session, pendingSummary, destination);
+    if (turn.workMode !== "simple" && pendingSummary) noteRequestSummary(project, agent, session, pendingSummary, destination);
     const reply = [...turnSession.items].reverse().find(item => item.kind === "message" && item.turnId === result.turnId);
     const outcome = reply?.kind === "message" ? reply.text.slice(0, 1150) : "";
-    updateChatTitle(project, agent, session, turn, turn.model || null, `${result.status}: ${outcome}`, destination);
+    if (turn.workMode !== "simple") updateChatTitle(project, agent, session, turn, turn.model || null, `${result.status}: ${outcome}`, destination);
     const current = get().project;
     const turnItems = sessionsFor(project)?.[key]?.items ?? null;
     useChatStats.getState().finishTurn(result, Date.now() - startedAt, turnItems);
@@ -1358,7 +1372,7 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
       useEditor.getState().openAgent(agent, name, turn.handoff);
       return;
     }
-    if (result.status === "done" && !hasQueuedTurns) {
+    if (turn.workMode !== "simple" && result.status === "done" && !hasQueuedTurns) {
       const latestSession = get().states[key];
       const changes = latestSession
         ? extractEditedFilesForTurn(project, result.turnId, latestSession.items, latestSession.changed)
@@ -1748,6 +1762,7 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
         await pendingSession.get(activityKey(project, agent, name));
         const record = sessionsFor(project)?.[sessionKey(agent,name)]?.recordId;
         await closeAgentSession(project, agent, name);
+        saveChatProjects(scopeKey(project, agent, name), []);
         if (record) void saveTranscript(transcriptDestination(), project, agent, record);
       } catch (caught) {
         const key = sessionKey(agent, name);
@@ -1763,6 +1778,7 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
         try {
           await pendingSession.get(activityKey(project, agent, name));
           await closeAgentSession(project, agent, name);
+          saveChatProjects(scopeKey(project, agent, name), []);
           const state = sessionsFor(project)?.[sessionKey(agent, name)];
           const record=state?.recordId ?? (get().project===project && get().active.agent===agent ? get().sessions.find(item=>item.name===name)?.recordId : null);
           if (record) void saveTranscript(transcriptDestination(),project,agent,record);
@@ -1880,7 +1896,7 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
       get().clearRewind(key);
       const context = options.context ?? draft.context;
       const chat = get().states[key];
-      const modeCommand = options.cheap || options.buildPlan || options.isAutoFix ? undefined : slashEffects(trimmed, skillsCatalog()).mode ?? undefined;
+      const modeCommand = options.cheap || options.buildPlan || options.isAutoFix || (options.workMode ?? chat.workMode) === "simple" ? undefined : slashEffects(trimmed, skillsCatalog()).mode ?? undefined;
       const workMode = options.cheap ? "cheap" : modeCommand ?? options.workMode ?? chat.workMode;
       const turnId = newId("turn");
       patchSession(key, (state) => ({ queue: [...state.queue, { turnId, ...queueOptions(chat, options.cheap), modeCommand, validationFiles: options.validationFiles, swarm: { ...preferences(JSON.stringify([project, agent, name])), resumeFrom: options.resumeSwarm, repairs: options.repairs }, text: trimmed, context, media, policyOverride: options.policyOverride ?? null, workMode, buildPlan: options.buildPlan, validationAttempt: options.validationAttempt, isAutoFix: options.isAutoFix, handoff: options.handoff }] }));
@@ -1958,7 +1974,7 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
         queue: state.queue.map((item) => {
           if (item.turnId !== turnId) return item;
           if (!trimmed && item.media.length === 0) return item;
-          const modeCommand = item.buildPlan || item.isAutoFix ? undefined : slashEffects(trimmed, skillsCatalog()).mode ?? undefined;
+          const modeCommand = item.buildPlan || item.isAutoFix || item.workMode === "simple" ? undefined : slashEffects(trimmed, skillsCatalog()).mode ?? undefined;
           return { ...item, text: trimmed, modeCommand, workMode: modeCommand ?? item.workMode };
         }),
       }));
@@ -2322,6 +2338,7 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
         const session = info.bgMap && info.bgKey ? info.bgMap[info.bgKey] : states[mapKey];
         if (!session) continue;
         const mode = session.running?.workMode ?? session.workMode;
+        if (mode === "simple") continue;
         const update = livePlanUpdate(session.items, info.turnId, mode, session.plan?.markdown);
         if (!update || update.markdown === session.plan?.markdown) continue;
         const nextPlan: ChatPlan = { turnId: session.plan?.turnId ?? info.turnId, markdown: update.markdown };

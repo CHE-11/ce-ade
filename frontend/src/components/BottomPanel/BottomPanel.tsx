@@ -3,6 +3,10 @@ import {
   Bot,
   ChevronDown,
   ChevronUp,
+  Maximize2,
+  Minimize2,
+  PanelBottom,
+  PanelRight,
   CircleAlert,
   Focus,
   Sparkles,
@@ -18,6 +22,7 @@ import { observeResize } from "../../lib/observe-resize";
 import { useEditor } from "../../lib/stores/editor";
 import { useLayout, type BottomTab } from "../../lib/stores/layout";
 import { AgentLogView } from "../Agent/AgentLogView";
+import { ContextMenu, ContextMenuItem } from "../ContextMenu";
 import { CompletionLogView } from "./CompletionLogView";
 import { FocusLogView } from "./FocusLogView";
 import { ActivityLog } from "../SidePanels/ActivityPanel/ActivityLog";
@@ -26,6 +31,8 @@ import { TerminalPanel } from "./Terminal/TerminalPanel";
 type Props = {
   project: string | null;
   visible: boolean;
+  maximized: boolean;
+  onMaximize: (value: boolean) => void;
   logs: BatchProgress[];
   onClearLogs: () => void;
   onError: (message: string) => void;
@@ -44,7 +51,22 @@ const TAB_LABEL_CLASS =
   "flex h-full shrink-0 items-center gap-1.5 border-b-2 px-2 text-[11px] font-medium tracking-wide uppercase";
 const TAB_ICON_CLASS = "flex h-full shrink-0 items-center justify-center gap-1 border-b-2 px-2";
 
-export const BottomPanel = memo(function BottomPanel({ project, visible, logs, onClearLogs, onError }: Props) {
+export const BottomPanel = memo(function BottomPanel({ project, visible, maximized, onMaximize, logs, onClearLogs, onError }: Props) {
+  const inRail = useLayout(state => state.bottomInRail);
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const header = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!visible) setMenu(null);
+  }, [visible]);
+  function dismiss() {
+    setMenu(null);
+    header.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus({ preventScroll: true });
+  }
+  function close() {
+    setMenu(null);
+    useLayout.getState().update({ bottomOpen: false });
+    document.getElementById(inRail ? "rail-bottom-panel" : "top-bar-toggle-bottom")?.focus();
+  }
   const tab = useLayout((state) => state.bottomTab);
   const collapsed = useLayout((state) => state.bottomCollapsed);
   const failed = logs.filter((entry) => entry.status === "failed" || entry.status === "conflict").length;
@@ -77,7 +99,16 @@ export const BottomPanel = memo(function BottomPanel({ project, visible, logs, o
 
   return (
     <section id="bottom-panel" className={cn("min-h-0 min-w-0 flex-1 flex-col bg-chrome", visible ? "flex" : "hidden")}>
-      <div id="bottom-panel-header" className="relative flex h-8 shrink-0 select-none items-center gap-1 overflow-hidden border-b border-zinc-800/70 px-2">
+      <div
+        id="bottom-panel-header"
+        ref={header}
+        onContextMenu={event => {
+          event.preventDefault();
+          event.stopPropagation();
+          setMenu({ x: event.clientX, y: event.clientY });
+        }}
+        className="relative flex h-8 shrink-0 select-none items-center gap-1 overflow-hidden border-b border-zinc-800/70 px-2"
+      >
         <div
           id="bottom-panel-tabs"
           ref={tabsRef}
@@ -129,24 +160,24 @@ export const BottomPanel = memo(function BottomPanel({ project, visible, logs, o
           })}
         </div>
         <div id="bottom-panel-actions" className="flex shrink-0 items-center gap-1">
-          <button
+          {maximized || !inRail ? <button
             id="bottom-panel-collapse"
             type="button"
-            title={collapsed ? "Expand panel" : "Collapse panel"}
-            aria-label={collapsed ? "Expand panel" : "Collapse panel"}
+            title={maximized ? "Restore panel" : collapsed ? "Expand panel" : "Collapse panel"}
+            aria-label={maximized ? "Restore panel" : collapsed ? "Expand panel" : "Collapse panel"}
             aria-expanded={!collapsed}
             aria-controls="bottom-panel-body"
-            onClick={() => useLayout.getState().toggleBottomCollapsed()}
+            onClick={() => maximized ? onMaximize(false) : useLayout.getState().toggleBottomCollapsed()}
             className="flex size-6 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
           >
-            {collapsed ? <ChevronUp id="bottom-panel-collapse-icon" size={14} /> : <ChevronDown id="bottom-panel-collapse-icon" size={14} />}
-          </button>
+            {maximized ? <Minimize2 size={14} /> : collapsed ? <ChevronUp id="bottom-panel-collapse-icon" size={14} /> : <ChevronDown id="bottom-panel-collapse-icon" size={14} />}
+          </button> : null}
           <button
             id="bottom-panel-close"
             type="button"
             title="Hide panel (Ctrl+J)"
             aria-label="Hide panel"
-            onClick={() => useLayout.getState().update({ bottomOpen: false })}
+            onClick={close}
             className="flex size-6 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
           >
             <X id="bottom-panel-close-icon" size={14} />
@@ -175,6 +206,31 @@ export const BottomPanel = memo(function BottomPanel({ project, visible, logs, o
           ))}
         </div>
       </div>
+      {menu && visible ? (
+        <ContextMenu id="bottom-panel-menu" label="Bottom panel" {...menu} onClose={dismiss}>
+          <ContextMenuItem
+            id="bottom-panel-menu-move"
+            icon={inRail ? <PanelBottom /> : <PanelRight />}
+            label={inRail ? "Move to bottom" : "Send to Activity Rail"}
+            onClick={() => {
+              dismiss();
+              onMaximize(false);
+              useLayout.getState().update({ bottomInRail: !inRail, bottomCollapsed: false });
+            }}
+          />
+          <ContextMenuItem
+            id="bottom-panel-menu-expand"
+            icon={maximized ? <Minimize2 /> : <Maximize2 />}
+            label={maximized ? "Restore" : "Expand"}
+            onClick={() => {
+              dismiss();
+              if (collapsed) useLayout.getState().toggleBottomCollapsed();
+              else onMaximize(!maximized);
+            }}
+          />
+          <ContextMenuItem id="bottom-panel-menu-close" icon={<X />} label="Close" onClick={close} />
+        </ContextMenu>
+      ) : null}
       <div id="bottom-panel-body" className={cn("min-h-0 flex-1 flex-col", collapsed ? "hidden" : "flex")}>
         <div id="bottom-panel-terminal" className={cn("min-h-0 flex-1", tab === "terminal" ? "flex" : "hidden")}>
           <TerminalPanel project={project} visible={bodyVisible && tab === "terminal"} onError={onError} />

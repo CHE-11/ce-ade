@@ -96,6 +96,8 @@ pub struct AgentProcessStatus {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptRequest {
+    #[serde(default)]
+    pub additional_projects: Vec<chat_projects::ChatProject>,
     pub turn_id: String,
     pub project: String,
     pub agent: String,
@@ -2920,7 +2922,15 @@ fn unwrap_security_scope(text: &str) -> &str {
 }
 
 fn wrap_security_scope(mode: &str, project: &str, prompt: &str) -> String {
-    let roots = crate::all_projects::workspace_roots(project);
+    wrap_project_policy(mode, project, prompt, &[])
+}
+
+fn wrap_project_policy(mode: &str, project: &str, prompt: &str, extra: &[chat_projects::ChatProject]) -> String {
+    let mut roots = crate::all_projects::workspace_roots(project);
+    if !extra.is_empty() {
+        roots.push(PathBuf::from(project));
+        roots.extend(extra.iter().map(|p| PathBuf::from(&p.path)));
+    }
     let instruction = if roots.is_empty() {
         match mode {
             "read-project-strict" | "deny-all" => Some(format!(
@@ -3481,6 +3491,11 @@ fn permission_args(request: &PromptRequest) -> Result<(Vec<String>, Option<PathB
         (!trimmed.is_empty()).then(|| trimmed.to_string())
     } else {
         mode_base_policy(&request.permission_mode).map(str::to_string)
+    };
+    let base = if request.permission_mode == "read-anywhere-edit-project" && !request.additional_projects.is_empty() {
+        Some(r#"{"autoApprove":["read","search","ask_question","ce-ade-questions"],"defaultAction":"escalate"}"#.to_string())
+    } else {
+        base
     };
     let patterns = if overridden.is_some() {
         Vec::new()
@@ -5164,6 +5179,10 @@ fn project_file_request(request: &PromptRequest, call: &Value) -> bool {
     }
     let target = Path::new(path);
     if !target.is_absolute() { return false; }
+    let write = matches!(kind, Some("edit" | "write"));
+    if request.additional_projects.iter().any(|row| row.allows(target, write)) {
+        return true;
+    }
     let mut roots = crate::all_projects::workspace_roots(&request.project);
     if roots.is_empty() { roots.push(PathBuf::from(&request.project)); }
     roots.iter().any(|root| target.starts_with(root) && match (root.canonicalize(), target.canonicalize()) {
@@ -5316,6 +5335,13 @@ fn run_interactive_turn(
                         let tool_call = last_permission.as_ref().and_then(|message| message.pointer("/params/toolCall")).cloned();
                         let preview = permission_preview.trim().to_string();
                         let mut decision = crate::agent_permissions::auto_decision(Some(app), &request.project, tool_call.as_ref(), &preview);
+                        if !request.additional_projects.is_empty() && decision == crate::agent_permissions::AutoDecision::Allow {
+                            // A remembered approval in the home project cannot authorize a different root.
+                            decision = crate::agent_permissions::AutoDecision::Ask;
+                        }
+                        if tool_call.as_ref().is_some_and(|call| chat_projects::read_only_edit(request, call)) {
+                            decision = crate::agent_permissions::AutoDecision::Deny;
+                        }
                         if decision == crate::agent_permissions::AutoDecision::Ask
                             && tool_call.as_ref().is_some_and(|call| project_file_request(request, call))
                         {
@@ -5949,8 +5975,10 @@ fn run_turn_with_session(
 
 pub mod swarm;
 pub mod cheap;
+mod simple;
+mod chat_projects;
 
-fn prepare_prompt(request: &mut PromptRequest) -> Result<Vec<String>, String> {
+fn prepare_prompt(app: &AppHandle, request: &mut PromptRequest) -> Result<Vec<String>, String> {
     validate_token(&request.agent, "agent")?;
     validate_token(&request.session, "session name")?;
     if !Path::new(&request.project).is_dir() {
@@ -5971,11 +5999,29 @@ fn prepare_prompt(request: &mut PromptRequest) -> Result<Vec<String>, String> {
         crate::project_ade::wrap_task_guidance(&request.project, &request.prompt)
     };
     let (guided, rules) = crate::agent_rules::prepend(root, &guided, &request.rule_paths);
-    let text = wrap_security_scope(
-        &request.permission_mode,
-        &cwd,
-        &crate::agent_ignore::wrap_prompt(root, &guided),
-    );
+    let extra = chat_projects::instructions(app, request)?;
+    if request.additional_projects.iter().any(|row| row.read_only()) {
+        if request.policy_override.is_some() || request.permission_mode == "policy" {
+            return Err("Choose a built-in project security mode for chats with read-only projects.".into());
+        }
+        if matches!(request.permission_mode.as_str(), "full-access" | "approve-all") {
+            request.permission_mode = "edit-project-ask".into();
+        }
+    }
+    let guided = crate::agent_ignore::wrap_prompt(root, &guided);
+    let text = if extra.is_empty() {
+        wrap_security_scope(&request.permission_mode, &cwd, &guided)
+    } else {
+        wrap_project_policy(&request.permission_mode, &cwd, &guided, &request.additional_projects)
+    };
+    let text = if extra.is_empty() {
+        text
+    } else if let Some(rest) = text.strip_prefix(SECURITY_LEAD) {
+        let (policy, body) = rest.split_once(SECURITY_END).unwrap_or((rest, ""));
+        format!("{SECURITY_LEAD}{policy}\nPrimary working directory: {cwd}\n{extra}{SECURITY_END}{body}")
+    } else {
+        format!("{SECURITY_LEAD}{extra}{SECURITY_END}{text}")
+    };
     request.prompt = if freehand::is(&request.agent) {
         let target = freehand::target(&request.agent)?;
         let mut payload = prompt_payload(&text.replace(&request.project, &cwd), &request.attachments)?;
@@ -5994,7 +6040,10 @@ fn prepare_prompt(request: &mut PromptRequest) -> Result<Vec<String>, String> {
 }
 
 pub fn prompt(app: &AppHandle, mut request: PromptRequest) -> Result<TurnResult, String> {
-    let rules = prepare_prompt(&mut request)?;
+    if request.work_mode.as_deref() == Some("simple") {
+        return simple::run(app, request);
+    }
+    let rules = prepare_prompt(app, &mut request)?;
     let _ = crate::windows::emit_turn(app, &request.turn_id, "agent-event", AgentEvent {
         turn_id: &request.turn_id,
         message: json!({"method":"session/update","params":{"update":{
@@ -6038,6 +6087,7 @@ pub fn prompt(app: &AppHandle, mut request: PromptRequest) -> Result<TurnResult,
             session: request.session.clone(),
             record_id: record_id.clone(),
             prompt: continue_prompt(attempt.tool_calls == 0),
+            additional_projects: request.additional_projects.clone(),
             rule_paths: Vec::new(),
             permission_mode: request.permission_mode.clone(),
             policy_json: request.policy_json.clone(),
@@ -6108,6 +6158,7 @@ pub fn ask(
         session: "ce-ade-git".into(),
         record_id: None,
         prompt: prompt.to_string(),
+        additional_projects: Vec::new(),
         rule_paths: Vec::new(),
         permission_mode: "read-project-ask".into(),
         policy_json: String::new(),
@@ -6548,6 +6599,7 @@ mod tests {
             session: "main".into(),
             record_id: Some("rec-1".into()),
             prompt: "hi".into(),
+            additional_projects: Vec::new(),
             rule_paths: Vec::new(),
             permission_mode: "read-project-ask".into(),
             policy_json: String::new(),

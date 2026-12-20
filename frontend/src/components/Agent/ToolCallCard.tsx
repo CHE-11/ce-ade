@@ -19,7 +19,7 @@ import {
 } from "lucide-react";
 import { memo, useMemo, useState } from "react";
 import { outputText, errorText } from "../../lib/agent-commands";
-import { toolLocations } from "../../lib/agent-edits";
+import { reviewPath, toolLocations } from "../../lib/agent-edits";
 import { cancelAgentFileChange } from "../../lib/agent-file-change";
 import { toolLabel } from "../../lib/agent-transcript-rows";
 import { cn } from "../../lib/cn";
@@ -163,8 +163,8 @@ export const ToolCallCard = memo(function ToolCallCard({ item, initiallyOpen = t
                 path={path}
                 oldText={content.oldText}
                 newText={content.newText}
-                onKeep={() => useAgents.getState().clearChanged(agent && session ? { agent, session } : undefined, path)}
-                onCancel={async () => {
+                onKeep={!reviewPath(path) ? undefined : () => useAgents.getState().clearChanged(agent && session ? { agent, session } : undefined, path)}
+                onCancel={!reviewPath(path) ? undefined : async () => {
                   if (!project || content.oldText === undefined || content.newText === undefined) return;
                   await cancelAgentFileChange(project, path, {
                     oldText: content.oldText, newText: content.newText, source: "agent",

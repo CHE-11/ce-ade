@@ -9,9 +9,16 @@ test("Cheap follows Agent and uses its permissions and plan build support", () =
   assert.equal(workModeOf("obsolete").id, "agent");
   for (const { id } of WORK_MODES) {
     assert.ok(isWorkMode(id));
-    assert.equal(planBuildAction(id).disabled, id === "ask");
-    if (id !== "ask") assert.equal(planBuildAction(id).workMode, id === "plan" ? "agent" : id);
+    const disabled = id === "ask" || id === "simple";
+    assert.equal(planBuildAction(id).disabled, disabled);
+    if (!disabled) assert.equal(planBuildAction(id).workMode, id === "plan" ? "agent" : id);
   }
+});
+
+test("Simple cycles like other modes without a workflow directive", () => {
+  assert.equal(nextWorkMode("debug").id, "simple");
+  assert.equal(workModeOf("simple").directive, "");
+  assert.equal(workModeOf("simple").permission, null);
 });
 
 test("Build in Plan mode advertises the same action as Agent", () => {
