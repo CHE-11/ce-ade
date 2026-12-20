@@ -1,4 +1,4 @@
-import { Cloud, MessageSquare, Sparkles } from "lucide-react";
+import { CircleX, Cloud, MessageSquare, Sparkles } from "lucide-react";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import type { PortableTranscript } from "../../../../types/git";
@@ -61,7 +61,8 @@ export function useSyncedChat(id: string) {
   };
 }
 
-export function SavedChatRow({ id, item, grouped, style, wrap, onOpen, onMenu }: {
+export function SavedChatRow({ id, item, grouped, style, wrap, compactMetadata, onOpen, onMenu }: {
+  compactMetadata?: boolean;
   id: string;
   item: PortableTranscript;
   grouped: boolean;
@@ -90,8 +91,12 @@ export function SavedChatRow({ id, item, grouped, style, wrap, onOpen, onMenu }:
       {!style && (grouped ? <MessageSquare id={id + "-icon"} size={12} className="shrink-0 text-zinc-500" /> : brand)}
       <span id={id + "-name"} className={cn("min-w-0 flex-1", wrap ? "break-words whitespace-normal" : "truncate")}>{title}</span>
       {style && !grouped && brand}
-      {item.archived && <span id={id + "-closed"} className={cn("shrink-0 text-zinc-600", style && "text-[10px]")}>Closed</span>}
-      {!style && item.updatedAt && <span id={id + "-time"} className="shrink-0 text-zinc-600">{relativeTime(item.updatedAt)}</span>}
+      {item.archived && (compactMetadata ? (
+        <CircleX id={id + "-closed"} size={12} role="img" aria-label="Closed" className="shrink-0 text-zinc-500" />
+      ) : (
+        <span id={id + "-closed"} className={cn("shrink-0 text-zinc-600", style && "text-[10px]")}>Closed</span>
+      ))}
+      {!style && item.updatedAt && <span id={id + "-time"} className="shrink-0 text-zinc-600">{relativeTime(item.updatedAt, compactMetadata)}</span>}
       <Cloud id={id + "-synced"} size={14} className="shrink-0 text-sky-400" />
     </button>
   );

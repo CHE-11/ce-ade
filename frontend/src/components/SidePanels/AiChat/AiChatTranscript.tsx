@@ -108,7 +108,7 @@ const AiChatMessageRow = memo(function AiChatMessageRow({
             <MentionText id={sid(`ai-chat-message-${message.id}-mentions`)} text={message.text} />
           </p>
         ) : (
-          <AgentMarkdown id={sid(`ai-chat-message-${message.id}-body`)} source={message.text} project={project} />
+          <AgentMarkdown id={sid(`ai-chat-message-${message.id}-body`)} source={message.text} project={project} copyCodeBlocks />
         )}
       </div>
     </article>
@@ -151,8 +151,8 @@ const StreamMarkdown = memo(function StreamMarkdown({ id, source, project }: { i
   const { stable, tail } = splitStableMarkdown(source);
   return (
     <div id={id}>
-      {stable ? <AgentMarkdown id={`${id}-stable`} source={stable} project={project} /> : null}
-      {tail ? <AgentMarkdown id={`${id}-tail`} source={tail} project={project} /> : null}
+      {stable ? <AgentMarkdown id={`${id}-stable`} source={stable} project={project} copyCodeBlocks /> : null}
+      {tail ? <AgentMarkdown id={`${id}-tail`} source={tail} project={project} copyCodeBlocks /> : null}
     </div>
   );
 });

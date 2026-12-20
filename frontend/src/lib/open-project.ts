@@ -177,14 +177,11 @@ function focusSavedProjectChat(agent: string, session: string) {
 }
 
 /** Opens `project` and that agent chat. */
-export async function openSavedProjectChat(project: Project, agent: string, session: string) {
+export async function openSavedProjectChat(project: Project, agent: string, session: string, signal?: AbortSignal) {
+  if (signal?.aborted) return;
   const fast = openSavedProjectSyncIfClean(project.id);
-  if (fast === true) {
-    focusSavedProjectChat(agent, session);
-    return;
-  }
-  if (fast === false || !(await openSavedProject(project.id))) return;
-  focusSavedProjectChat(agent, session);
+  if (fast === false || (fast !== true && !(await openSavedProject(project.id)))) return;
+  if (!signal?.aborted) focusSavedProjectChat(agent, session);
 }
 
 function focusSavedProjectTab(tab: Tab) {

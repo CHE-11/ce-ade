@@ -1,0 +1,3 @@
+# Keep the mobile install on its own lockfile inside the desktop workspace.
+packages:
+  - "."

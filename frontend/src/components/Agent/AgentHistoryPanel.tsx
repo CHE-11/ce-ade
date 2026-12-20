@@ -15,7 +15,7 @@ import { beginComposerDrag } from "../../lib/composer-drag";
 import { PROJECT_DROP_EVENT, type ProjectDrop } from "../../lib/agent-context";
 import { openNewAgentChat } from "../../lib/reuse-editor-tab";
 import { PanelRows, usePanelScroll } from "../PanelRows";
-import { ChevronDown, ChevronRight, List, ListTree, Loader2, MessageSquare, MessageSquarePlus, Pencil, RefreshCw, Search, Sparkles, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronRight, CircleX, List, ListTree, Loader2, MessageSquare, MessageSquarePlus, Pencil, RefreshCw, Search, Sparkles, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AgentSession } from "../../../../types/agents";
 import { agentSessions, reopenAgentSession } from "../../lib/agent-client";
@@ -194,7 +194,7 @@ function ChatRow({
   onRenameFinish: (save: boolean) => void;
 }) {
   const chatId = domId("agent-history-chat", `${agent}:${session.name}`);
-  const when = session.lastUsedAt ? relativeTime(session.lastUsedAt) : "";
+  const when = session.lastUsedAt ? relativeTime(session.lastUsedAt, true) : "";
   const label = chatLabel(session);
   const [drag, setDrag] = useState<{ x: number; y: number } | null>(null);
   const cancel = useRef<(() => void) | null>(null);
@@ -331,7 +331,9 @@ function ChatRow({
               <Pencil id={`${chatId}-rename-icon`} size={12} />
             </button>
           ) : null}
-          {session.closed ? <span id={`${chatId}-closed`} className="shrink-0 text-zinc-600">Closed</span> : null}
+          {session.closed ? (
+            <CircleX id={`${chatId}-closed`} size={12} role="img" aria-label="Closed" className="shrink-0 text-zinc-500" />
+          ) : null}
           {when ? (
             <span id={`${chatId}-time`} className="shrink-0 text-zinc-600">
               {when}
@@ -635,7 +637,7 @@ export function AgentHistoryPanel({ project, active }: Props) {
     const chatKey = `${agentName}:${session.name}`;
     const item = session.transcript;
     if (item) return project && <SavedChatRow key={chatKey} id={domId("agent-history-chat", chatKey)}
-      item={item} grouped={groupedRow} onMenu={(x, y) => setMenu({ agent: agentName, session, x, y })}
+      item={item} grouped={groupedRow} compactMetadata onMenu={(x, y) => setMenu({ agent: agentName, session, x, y })}
       onOpen={details => conversation.open({ details,
         project, item, enabled: agentNames.includes(agentName), onDelete: saved.refresh,
       })} />;

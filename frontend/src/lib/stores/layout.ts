@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { flushWorkspaceState, readState, writeState } from "../workspace-state";
 
-export type ToolId = "projects" | "explorer" | "search" | "scm" | "tasks" | "skills" | "plugins" | "history" | "chatstats" | "commands" | "acpx" | "aichat" | "usage" | "endpointer";
+export type ToolId = "projects" | "explorer" | "search" | "scm" | "tasks" | "skills" | "plugins" | "history" | "chatstats" | "commands" | "acpx" | "aichat" | "usage" | "endpointer" | "companion";
 export type SideId = "left" | "right";
 /** Where an activity-rail icon sits on its side. */
 export type RailBand = "top" | "bottom";
@@ -36,7 +36,9 @@ export type LayoutState = {
 const KEY = "layout";
 /** Activity-rail captions. Stored beside the shared layout. */
 const RAIL_LABELS_KEY = "railLabels";
-const LEFT_DEFAULT: ToolId[] = ["projects", "explorer", "search", "scm", "tasks", "endpointer"];
+const LEFT_TOP: ToolId[] = ["projects", "explorer", "search", "scm", "tasks", "endpointer"];
+const LEFT_BOTTOM: ToolId[] = ["companion"];
+const LEFT_DEFAULT = [...LEFT_TOP, ...LEFT_BOTTOM];
 const RIGHT_DEFAULT: ToolId[] = ["aichat", "skills", "plugins", "history", "chatstats", "commands", "acpx", "usage"];
 const TOOLS = [...LEFT_DEFAULT, ...RIGHT_DEFAULT];
 const BOTTOM_TABS: BottomTab[] = ["terminal", "errors", "agent", "completion", "focus", "activity"];
@@ -51,6 +53,7 @@ export const TOOL_LABELS: Record<ToolId, string> = {
   plugins: "Plugins",
   aichat: "AI Chat",
   history: "Agent History",
+  companion: "Companion",
   chatstats: "Chat Stats",
   commands: "Commands",
   acpx: "ACPX Test",
@@ -66,7 +69,7 @@ export const LAYOUT_LIMITS = {
 };
 
 const DEFAULTS: LayoutState = {
-  left: { open: true, width: LAYOUT_LIMITS.side.initial, active: "explorer", order: [...LEFT_DEFAULT], topCount: LEFT_DEFAULT.length },
+  left: { open: true, width: LAYOUT_LIMITS.side.initial, active: "explorer", order: [...LEFT_DEFAULT], topCount: LEFT_TOP.length },
   right: { open: false, width: LAYOUT_LIMITS.right.initial, active: "skills", order: [...RIGHT_DEFAULT], topCount: RIGHT_DEFAULT.length },
   projectsExplorerProjectId: null,
   projectsExplorerWidth: LAYOUT_LIMITS.side.initial,
@@ -114,7 +117,7 @@ function sameTools(left: ToolId[], right: ToolId[]) {
   return left.length === right.length && left.every((item, index) => item === right[index]);
 }
 
-/** Each tool lives on one side. Missing tools join the top of the side they start on. */
+/** Each tool lives on one side. Missing tools join their default rail band. */
 function assignTools(leftOrder: ToolId[], rightOrder: ToolId[], leftTop: number, rightTop: number) {
   const seen = new Set<ToolId>();
   const left: ToolId[] = [];
@@ -133,7 +136,8 @@ function assignTools(leftOrder: ToolId[], rightOrder: ToolId[], leftTop: number,
   const extrasRight: ToolId[] = [];
   for (const tool of TOOLS) {
     if (seen.has(tool)) continue;
-    if (LEFT_DEFAULT.includes(tool)) extrasLeft.push(tool);
+    if (LEFT_BOTTOM.includes(tool)) left.push(tool);
+    else if (LEFT_TOP.includes(tool)) extrasLeft.push(tool);
     else extrasRight.push(tool);
   }
   const lt = clampTopCount(leftTop, left.length);
@@ -196,11 +200,11 @@ type RawLayout = {
 export function savedLayout(): LayoutState {
   const raw = readState<RawLayout | null>(KEY, null) ?? {};
   const modern = raw.left !== undefined || raw.right !== undefined;
-  const leftOrder = readOrder(raw.left?.order) ?? [...LEFT_DEFAULT];
+  const leftOrder = readOrder(raw.left?.order) ?? [...LEFT_TOP];
   const rightOrder = readOrder(raw.right?.order) ?? [...RIGHT_DEFAULT];
   const orders = modern
     ? assignTools(leftOrder, rightOrder, clampTopCount(raw.left?.topCount, leftOrder.length), clampTopCount(raw.right?.topCount, rightOrder.length))
-    : assignTools([...LEFT_DEFAULT], [...RIGHT_DEFAULT], LEFT_DEFAULT.length, RIGHT_DEFAULT.length);
+    : assignTools([...LEFT_DEFAULT], [...RIGHT_DEFAULT], LEFT_TOP.length, RIGHT_DEFAULT.length);
   const leftActive = modern ? raw.left?.active : isTool(raw.sideView) ? raw.sideView : DEFAULTS.left.active;
   const rightActive = modern ? raw.right?.active : null;
   return {

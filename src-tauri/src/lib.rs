@@ -2084,8 +2084,9 @@ async fn agent_prompt(
     request: agents::PromptRequest,
 ) -> Result<agents::TurnResult, String> {
     let _write = windows::agent(&window, &request.project, &request.agent, &request.session)?;
+    let stop = agents::prompt_stop::Guard::register(&request)?;
     let _turn = windows::Turn::new(window.label(), &request.turn_id);
-    blocking(move || agents::prompt(&app, request)).await
+    blocking(move || stop.run(|| agents::prompt(&app, request))).await
 }
 
 #[tauri::command]
@@ -2097,8 +2098,15 @@ async fn agent_cancel(
     session: String,
     turn_id: Option<String>,
     cooperative_only: Option<bool>,
+    preparation_only: Option<bool>,
 ) -> Result<(), String> {
     let _write = windows::agent(&window, &project, &agent, &session)?;
+    if preparation_only.unwrap_or_default() {
+        if let Some(id) = turn_id {
+            plugins::lifecycle::cancel(&id);
+        }
+        return Ok(());
+    }
     blocking(move || {
         agents::cancel(&app, &project, &agent, &session, turn_id.as_deref(), cooperative_only.unwrap_or_default())
     }).await

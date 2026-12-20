@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
-import { commandDirectory, commandResult, commandDetails, type Command } from "../../lib/agent-commands";
+import { commandDirectory, commandResult, commandDetails, commandStatus, commandStatusLabel, type Command } from "../../lib/agent-commands";
 import { formatDuration } from "../../lib/chat-stats";
 import { useCommands } from "../../lib/stores/commands";
 import { Dialog } from "../Dialogs/Dialog";
@@ -26,6 +26,7 @@ function Section({ label, text, id }: { label: string; text: string; id: string 
 
 function Details({ command }: { command: Command }) {
   const { tool, startedAt, endedAt, agent, project, session, title } = command;
+  const status = commandStatus(command);
   const now = useCommandClock(endedAt === undefined);
   const { summary, command: full, purpose, args } = useMemo(() => commandDetails(tool), [tool]);
   const details = full ?? (Object.keys(args).length ? JSON.stringify(args, null, 2) : tool.title);
@@ -40,9 +41,9 @@ function Details({ command }: { command: Command }) {
   return (
     <div className="flex flex-col gap-2 text-xs text-zinc-400">
       <div id="command-status" className="flex flex-wrap gap-3 text-zinc-200">
-        <span className="capitalize">{endedAt === undefined ? "Running" : tool.status}</span>
-        <span>{formatDuration((endedAt ?? now) - startedAt)}</span>
-        {exitCode !== null && <span>Exit code {exitCode}</span>}
+        <span id="command-state">{commandStatusLabel(status)}</span>
+        <span id="command-duration">{formatDuration((endedAt ?? now) - startedAt)}</span>
+        {exitCode !== null && <span id="command-exit-code">Exit code {exitCode}</span>}
       </div>
       <div className="select-text space-y-1 break-all">
         <div id="command-agent">{agent}{title && ` / ${title}`}</div>
@@ -57,7 +58,8 @@ function Details({ command }: { command: Command }) {
       <Section label="Output" text={output} id="command-output-copy" />
       <pre id="command-output" ref={scroll} className={block + " max-h-[34vh] min-h-24"}
         onScroll={({ currentTarget: el }) => { follow.current = el.scrollHeight - el.clientHeight - el.scrollTop < 8; }}>
-        {output || (endedAt === undefined ? "Waiting for output\u2026" : "No output available")}
+        {output || (status === "approval" ? "Awaiting approval in the chat." : status === "pending" ? "Waiting to start."
+          : endedAt === undefined ? "Waiting for output\u2026" : "No output available")}
       </pre>
     </div>
   );

@@ -1,0 +1,44 @@
+{
+  "name": "ce-ade-companion-app",
+  "private": true,
+  "imports": {
+    "#companion-demo": {
+      "development": "./src/lib/demo.ts",
+      "default": "./src/lib/no-demo.ts"
+    }
+  },
+  "packageManager": "pnpm@11.27.1",
+  "scripts": {
+    "dev": "next dev -H 127.0.0.1 -p 3000",
+    "build": "next build && pnpm assets:verify",
+    "assets:verify": "node scripts/verify-export.mjs",
+    "assets:stage": "node scripts/stage-export.mjs",
+    "lint": "eslint .",
+    "type-check": "tsc --noEmit",
+    "test": "vitest run tests/unit tests/integration",
+    "e2e": "playwright test tests/e2e",
+    "verify": "pnpm type-check && pnpm lint && pnpm test && pnpm build"
+  },
+  "dependencies": {
+    "next": "^16",
+    "react": "^19",
+    "react-dom": "^19",
+    "lucide-react": "^0.577.0",
+    "@simplewebauthn/browser": "^13",
+    "react-markdown": "^10",
+    "zustand": "^5"
+  },
+  "devDependencies": {
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "@types/node": "^22",
+    "@playwright/test": "^1.55",
+    "tailwindcss": "^4",
+    "@tailwindcss/postcss": "^4",
+    "typescript": "^5.9",
+    "vitest": "^4",
+    "eslint": "^9",
+    "eslint-config-next": "^16",
+    "prettier": "^3"
+  }
+}

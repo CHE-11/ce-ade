@@ -11,12 +11,19 @@ import {
   FileText,
   Folder,
   FolderOpen,
-  type LucideIcon,
+  type LucideProps,
 } from "lucide-react";
 import { cn } from "../../lib/cn";
 import { extension, fileName } from "../../lib/paths";
 
-type IconSpec = { icon: LucideIcon; color: string };
+type IconSpec = { icon: React.ComponentType<LucideProps>; color: string };
+
+// https://www.postgresql.org/media/img/about/press/elephant.png
+const postgresLogo = new URL("./postgresql.png", import.meta.url).href;
+
+function PostgresIcon({ id, size, className }: LucideProps) {
+  return <img id={id} src={postgresLogo} alt="" width={size} height={size} className={className} draggable={false} />;
+}
 
 const BY_NAME: Record<string, IconSpec> = {
   "package.json": { icon: FileJson, color: "text-green-400" },
@@ -80,6 +87,7 @@ const BY_EXTENSION: Record<string, IconSpec> = {
   bat: { icon: FileTerminal, color: "text-zinc-300" },
   cmd: { icon: FileTerminal, color: "text-zinc-300" },
   sql: { icon: FileSpreadsheet, color: "text-pink-300" },
+  pgsql: { icon: PostgresIcon, color: "" },
   csv: { icon: FileSpreadsheet, color: "text-green-300" },
   png: { icon: FileImage, color: "text-purple-300" },
   jpg: { icon: FileImage, color: "text-purple-300" },

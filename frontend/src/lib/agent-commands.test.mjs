@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { commandClipboard, commandDetails, commandDirectory, commandKey, commandResult, commandText, isCommand, mergeCommandDetails, selectCommand } from "./agent-commands.ts";
 import { useCommands } from "./stores/commands.ts";
+import { commandStatus, commandStatusLabel, matchesCommandApproval } from "./agent-commands.ts";
 
 const owner = { project: "one", agent: "codex", session: "alpha" };
 const tool = {
@@ -82,7 +83,7 @@ test("pending, concurrent chats, repeated updates, final viewer and interruption
   const otherKey = commandKey(second, other.turnId, other.id);
   assert.notEqual(commandKey(second, tool.turnId, tool.id), key);
   store().update(key, owner, { ...tool, status: "pending" });
-  assert.deepEqual(store().running, {});
+  assert.equal(commandStatus(store().running[key]), "pending");
   store().update(key, owner, tool);
   store().update(otherKey, second, other);
   store().inspect(key);
@@ -112,6 +113,52 @@ test("pending, concurrent chats, repeated updates, final viewer and interruption
     store().update(key, owner, { ...tool, status });
     assert.deepEqual(store().running, {});
   }
+});
+
+test("approval matches one turn and tool, including terminal tasks without a call ID", () => {
+  const request = { turnId: tool.turnId, toolCall: { toolCallId: tool.id, rawInput: tool.rawInput } };
+  assert.ok(matchesCommandApproval(tool, request));
+  assert.ok(!matchesCommandApproval({ ...tool, id: "another" }, request));
+  assert.ok(!matchesCommandApproval({ ...tool, turnId: "another" }, request));
+  assert.ok(matchesCommandApproval(tool, { ...request, toolCall: { rawInput: tool.rawInput } }));
+  const task = { ...tool, title: "mcp__tasks__run_task", rawInput: { arguments: { name: "Check" } } };
+  const approval = { turnId: tool.turnId, source: "task", toolCall: { rawInput: { taskName: "Check" } } };
+  assert.ok(matchesCommandApproval(task, approval));
+  assert.ok(!matchesCommandApproval({ ...task, rawInput: { name: "Build" } }, approval));
+});
+
+test("reconciliation preserves live and approving chats, interrupts orphans and clears only interrupted history", () => {
+  store().clearHistory();
+  const other = { ...owner, project: "background" };
+  const live = { ...tool, turnId: "background-turn" };
+  const liveKey = commandKey(other, live.turnId, live.id);
+  const doneKey = commandKey(owner, tool.turnId, "done");
+  store().update(doneKey, owner, { ...tool, id: "done", status: "completed" });
+  store().update(liveKey, other, live);
+  store().update(key, owner, tool);
+  store().inspect(key);
+  const start = store().selected.startedAt;
+  store().reconcile(row => row.key === key ? "approval" : "active");
+  assert.equal(commandStatusLabel(commandStatus(store().selected)), "Awaiting approval");
+  assert.equal(commandStatus(store().running[liveKey]), "in_progress");
+  store().update(key, owner, { ...tool, rawOutput: "partial" });
+  assert.equal(commandStatus(store().selected), "approval");
+  store().reconcile(() => "active");
+  assert.equal(commandStatusLabel(commandStatus(store().selected)), "Running");
+  assert.equal(store().selected.startedAt, start);
+  store().reconcile(row => row.key === key ? null : "active");
+  assert.equal(commandStatus(store().selected), "interrupted");
+  assert.equal(store().selected.tool.rawOutput, "partial");
+  assert.ok(store().selected.endedAt >= start);
+  const snapshot = store();
+  store().reconcile(() => "active");
+  assert.equal(store(), snapshot);
+  store().clearInterrupted([liveKey, key, doneKey]);
+  assert.equal(store().selected, null);
+  assert.deepEqual(Object.keys(store().history), [doneKey]);
+  assert.equal(store().running[liveKey].tool, live);
+  store().finishTurn(live.turnId);
+  store().clearHistory();
 });
 
 test("history evicts the oldest completion, updates in place and clears independently of live commands", () => {

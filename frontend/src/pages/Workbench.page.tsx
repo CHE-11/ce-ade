@@ -778,6 +778,7 @@ export function WorkbenchPage() {
       id, label, group, disabled: !canRunFile,
       run: () => void applyFoldLevel(focusedCodeEditor(), level, useSettings.getState().editor.foldSubLevels),
     })),
+    { id: "show-companion", label: "Show Companion", group: "View", keywords: "mobile chat phone", run: () => useLayout.getState().toggleTool("companion") },
     { id: "show-endpointer", label: "Show Endpointer", group: "View", keywords: "routes api endpoints", run: () => useLayout.getState().toggleTool("endpointer") },
     { id: "quick-open", label: "Go to file", group: "Go", keybinding: "Mod+P", global: true, disabled: !hasProject, run: () => openQuick("") },
     { id: "command-palette", label: "Show all commands", group: "View", keybinding: "Mod+Shift+P", global: true, run: () => openQuick(">") },
@@ -1016,7 +1017,7 @@ export function WorkbenchPage() {
     },
   });
 
-  const showsWithoutProject = (tool: typeof leftPane.active) => tool === "projects" || tool === "search" || tool === "skills" || tool === "plugins" || tool === "aichat" || tool === "history" || tool === "chatstats" || tool === "acpx" || tool === "usage" ;
+  const showsWithoutProject = (tool: typeof leftPane.active) => tool === "projects" || tool === "search" || tool === "skills" || tool === "plugins" || tool === "aichat" || tool === "history" || tool === "chatstats" || tool === "acpx" || tool === "usage" || tool === "companion";
   const showLeft = leftPane.open && !zen && leftPane.count > 0 && (hasProject || showsWithoutProject(leftPane.active));
   const showRight = rightPane.open && rightPane.count > 0 && !zen && (hasProject || showsWithoutProject(rightPane.active));
   const hasProjectsExplorerTarget = useMemo(

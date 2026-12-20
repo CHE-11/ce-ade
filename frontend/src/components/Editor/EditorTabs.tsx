@@ -13,6 +13,8 @@ import { useTaskApprovalChats } from "../../lib/agent/use-task-approval-chats";
 import { AgentTaskApprovalIcon } from "../Agent/AgentTaskApprovalIcon";
 import { useQuestionChats } from "../../lib/agent/use-question-chats";
 import { AgentQuestionIcon } from "../Agent/AgentQuestionIcon";
+import { usePlanChats } from "../../lib/agent/use-plan-chats";
+import { AgentPlanIcon } from "../Agent/AgentPlanIcon";
 import { sessionKey, useAgents } from "../../lib/stores/agents";
 import { useFileErrors } from "../../lib/monaco/errors";
 import { MAX_GROUPS, tabTitle, useDocumentSlice, useEditor, type Group, type Tab } from "../../lib/stores/editor";
@@ -161,6 +163,7 @@ type TabItemProps = {
   title: string;
   hasApproval: boolean;
   hasQuestion: boolean;
+  hasPlan: boolean;
   tab: Tab;
   groupId: string;
   active: boolean;
@@ -178,6 +181,7 @@ const EditorTabItem = memo(function EditorTabItem({
   title,
   hasApproval,
   hasQuestion,
+  hasPlan,
   tab,
   groupId,
   active,
@@ -203,6 +207,7 @@ const EditorTabItem = memo(function EditorTabItem({
     tab.kind === "agent" && state.project ? Boolean(state.states[sessionKey(tab.agent, tab.session)]?.running) : false,
   );
   const status = tab.kind === "agent" && agentProject ? chatStatus(agentRecord, undefined, agentRunning) : null;
+  const showPlan = hasPlan && status?.kind !== "running";
 
   return (
     <div
@@ -257,9 +262,10 @@ const EditorTabItem = memo(function EditorTabItem({
         dragging && "opacity-40",
       )}
     >
-      {iconOnly && tab.kind === "agent" && (hasApproval || hasQuestion || status) && <TabIcon tab={tab} />}
+      {iconOnly && tab.kind === "agent" && (hasApproval || hasQuestion || showPlan || status) && <TabIcon tab={tab} />}
       {hasApproval ? <AgentTaskApprovalIcon id={domId("editor-tab-approval", tab.id)} size={13} /> :
-        hasQuestion ? <AgentQuestionIcon id={domId("editor-tab-question", tab.id)} size={13} /> : <TabIcon tab={tab} status={status} />}
+        hasQuestion ? <AgentQuestionIcon id={domId("editor-tab-question", tab.id)} size={13} /> :
+        showPlan ? <AgentPlanIcon id={domId("editor-tab-plan", tab.id)} size={13} /> : <TabIcon tab={tab} status={status} />}
       {!iconOnly && <span
         id={domId("editor-tab-title", tab.id)}
         className={cn(
@@ -328,6 +334,7 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
   const iconOnlyTabs = useSettings(state => state.iconOnlyTabs);
   const tabStyle = useSettings(state => state.tabStyle);
   const questions = useQuestionChats();
+  const plans = usePlanChats();
   const approvals = useTaskApprovalChats();
   const pickTabs = useMemo(() => {
     let source: Record<string, Tab> | undefined;
@@ -458,6 +465,7 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
               title={tab.kind === "agent" ? chatTitle(tab) : tabTitle(tab)}
               hasApproval={tab.kind === "agent" && approvals.includes(activityKey(project, tab.agent, tab.session))}
               hasQuestion={tab.kind === "agent" && questions.includes(activityKey(project, tab.agent, tab.session))}
+              hasPlan={tab.kind === "agent" && plans.includes(activityKey(project, tab.agent, tab.session))}
               tab={tab}
               groupId={group.id}
               active={group.active === tabId}

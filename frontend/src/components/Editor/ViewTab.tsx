@@ -7,6 +7,7 @@ import type { GitUi, Workspace } from "../../lib/use-git-ui";
 import { AiChatPanel } from "../SidePanels/AiChat/AiChatPanel";
 import { ACPXTestPanel } from "../Agent/ACPXTestPanel";
 import { AgentHistoryPanel } from "../Agent/AgentHistoryPanel";
+import { CompanionPanel } from "../SidePanels/CompanionPanel";
 import { ChatStatsPanel } from "../Agent/ChatStatsPanel";
 import { ExplorerPanel } from "../SidePanels/Explorer/ExplorerPanel";
 import { MultiRootExplorerPanel } from "../SidePanels/Explorer/MultiRootExplorerPanel";
@@ -61,6 +62,9 @@ export function ViewTab({ id, tool, project, projectName, workspace, ui, onRevea
   switch (tool) {
     case "endpointer":
       return <EndpointerPanel />;
+    case "companion":
+      body = active ? <CompanionPanel /> : null;
+      break;
     case "usage":
       body = <UsagePanel visible={active} instance={id} />;
       break;

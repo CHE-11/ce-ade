@@ -1,5 +1,5 @@
 import type { AcpToolContent } from "../../../types/agents";
-import type { ToolItem } from "./stores/agents";
+import type { AgentPermissionRequest, ToolItem } from "./stores/agents";
 
 export function outputText(content: AcpToolContent[]) {
   return content
@@ -121,7 +121,30 @@ export type Command = CommandOwner & {
   tool: ToolItem;
   startedAt: number;
   endedAt?: number;
+  awaitingApproval?: boolean;
 };
+
+export function matchesCommandApproval(tool: ToolItem, request: AgentPermissionRequest) {
+  if (request.turnId !== tool.turnId || !request.toolCall) return false;
+  const { toolCallId, rawInput } = request.toolCall;
+  if (toolCallId) return toolCallId === tool.id;
+  const input = inputFields(rawInput);
+  const { command, args } = commandDetails(tool);
+  if (request.source === "task" && input.taskName && taskAction(tool, inputFields(tool.rawInput)) === "run_task") {
+    return input.taskName === (args.name ?? args.taskName);
+  }
+  return !!command && command === commandText(input);
+}
+
+export function commandStatus(command: Command) {
+  return command.awaitingApproval ? "approval" : command.tool.status;
+}
+
+export function commandStatusLabel(status: string) {
+  if (status === "approval") return "Awaiting approval";
+  if (status === "in_progress") return "Running";
+  return status.charAt(0).toUpperCase() + status.slice(1);
+}
 
 export function commandKey(owner: CommandOwner, turnId: string, id: string) {
   return JSON.stringify([owner.project, owner.agent, owner.session, turnId, id]);

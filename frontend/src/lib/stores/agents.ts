@@ -73,7 +73,7 @@ function retryTranscripts() {
   }
 }
 
-import { commandKey, isCommand, mergeCommandDetails, type CommandOwner } from "../agent-commands";
+import { commandKey, isCommand, matchesCommandApproval, mergeCommandDetails, type Command, type CommandOwner } from "../agent-commands";
 import { useCommands } from "./commands";
 import { reuseStreamSummary } from "../agent/session-summary";
 import { streamScheduler } from "../agent/stream-scheduler";
@@ -178,12 +178,12 @@ export type AgentPermissionRequest = {
   agent?: string | null;
   session?: string | null;
   source?: "acp" | "task";
-  toolCall: { title?: string; kind?: string; rawInput?: unknown } | null;
+  toolCall: { toolCallId?: string; title?: string; kind?: string; rawInput?: unknown } | null;
   prompt: string;
 };
 
 export type TranscriptItem =
-  | { kind: "user"; rules?: string[]; historyLabels?: string[]; cheapId?: string; swarmId?: string; planId?: string; id: string; turnId: string; text: string; context: AgentContext[]; media: AgentAttachment[]; at: number }
+  | { kind: "user"; rules?: string[]; skills?: string[]; historyLabels?: string[]; cheapId?: string; swarmId?: string; planId?: string; id: string; turnId: string; text: string; context: AgentContext[]; media: AgentAttachment[]; at: number }
   | { kind: "message"; id: string; turnId: string; text: string }
   | { kind: "thought"; id: string; turnId: string; text: string }
   | ToolItem
@@ -268,6 +268,7 @@ type AgentStore = {
   activePlanKeys: ReadonlySet<string>;
   /** Bumps when a chat's request summary is saved or a turn ends, so the projects tree reloads that project. */
   summaryStamp: string;
+  commandOwnership: (command: Command) => "active" | "approval" | null;
   hasChatWork: (project: string, agent: string, name: string) => boolean;
   logs: Record<string, AgentLog[]>;
   pendingPermissions: Record<string, AgentPermissionRequest>;
@@ -552,7 +553,8 @@ export function historyItems(raw: unknown): TranscriptItem[] {
       const shown = build ? "Build plan: " + build[1] : message;
       if (!shown && !labels.length) continue;
       const rules = Array.isArray(record.rules) ? record.rules.filter((v): v is string => typeof v === "string") : undefined;
-      items.push({ kind: "user", id, rules, historyLabels: labels, swarmId, cheapId: cheap?.[1], planId: build?.[2], turnId: "history", text: shown, context: [], media: [], at: 0 });
+      const skills = Array.isArray(record.skills) ? record.skills.filter((v): v is string => typeof v === "string") : undefined;
+      items.push({ kind: "user", id, rules, skills, historyLabels: labels, swarmId, cheapId: cheap?.[1], planId: build?.[2], turnId: "history", text: shown, context: [], media: [], at: 0 });
       continue;
     }
     if (kind === "thought") {
@@ -661,9 +663,15 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
     return state.project && sameProject(state.project, project) ? state.states : backgroundRunning.get(projectKey(project));
   };
   const turnOwners = new Map<string, CommandOwner>();
+  const releaseTurn = (turnId: string) => {
+    turnOwners.delete(turnId);
+    useCommands.getState().finishTurn(turnId);
+  };
   // A native cancellation can race the request event on a different thread.
   const clearedQuestions = new Set<string>();
   const pendingQueueCancels = new Set<string>();
+  // No agent owns the session during preparation or final transcript recovery.
+  const localStops = new Map<string, () => void>();
   const restoredHistory = new Set<string>();
   let projectGeneration = 0;
   const patchSession = (key: string, patch: (state: SessionState) => Partial<SessionState>) => {
@@ -768,7 +776,7 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
           }
           const last = useCheap.getState()[turnId];
           if (last?.status === "running") updateCheap({ ...last, revision: last.revision + 1, status: "interrupted" });
-          turnOwners.delete(turnId);
+          releaseTurn(turnId);
           for (const question of Object.values(get().pendingQuestions)) {
             if (question.turnId === turnId) get().clearQuestionRequest(question.requestId);
           }
@@ -805,13 +813,13 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
         }
         // The lead finished between reading the snapshot and subscribing.
         settleSwarm(turnId, "Ended");
-        turnOwners.delete(turnId);
+        releaseTurn(turnId);
         patchOwnedSession(project, key, state => state.running?.turnId === turnId
           ? { running: null, items: [], historyLoaded: false } : {});
         if (get().project === project) void loadHistory(agent, name).then(() => runNext(key));
       }).catch(error => {
         settleSwarm(turnId, "Disconnected");
-        turnOwners.delete(turnId);
+        releaseTurn(turnId);
         patchOwnedSession(project, key, state => state.running?.turnId === turnId
           ? { running: null, historyLoaded: false, error: messageOf(error) } : {});
       });
@@ -981,11 +989,23 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
       context: next.context,
       media: next.media,
     });
+    const active = () => {
+      const running = sessionsFor(project)?.[key]?.running;
+      return running?.turnId === next.turnId && !running.cancelling;
+    };
+    const stopLocal = () => finish(project, agentName, sessionName, key, {
+      turnId: next.turnId, status: "cancelled", code: null, stopReason: null, recordId: null, message: null, stderr: "", argv: [],
+    }, next, startedAt);
+    localStops.set(next.turnId, () => {
+      void cancelAgentTurn(project, agentName, sessionName, next.turnId, false, true).catch(() => undefined);
+      stopLocal();
+    });
     void (async () => {
       const kept: AgentContext[] = [];
       let resolvedChat = false;
       let dropped: string | null = null;
       for (const item of next.context) {
+        if (!active()) return;
         if (item.chat && item.text == null) {
           const { agent, session, project: source, recordId } = item.chat;
           let items: TranscriptItem[];
@@ -1018,12 +1038,14 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
       }
       const keptMedia: AgentAttachment[] = [];
       for (const item of next.media) {
+        if (!active()) return;
         const relative = relativeTo(project, item.path);
         const workspace = workspaceProjects(project);
         const reason = relative || workspace ? await agentPathBlocked(project, workspace ? item.path : relative!).catch(() => null) : null;
         if (reason) dropped = reason;
         else keptMedia.push(item);
       }
+      if (!active()) return;
       if (dropped && get().project === project) set({ notice: dropped });
       if (resolvedChat || kept.length !== next.context.length || keptMedia.length !== next.media.length) {
         patchOwnedSession(project, key, (current) => {
@@ -1044,10 +1066,6 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
       }
       const invoked = new Set(slash.skills.map((skill) => skill.id));
       const standing = skillsForPrompt().filter((skill) => !invoked.has(skill.id));
-      const active = () => {
-        const running = sessionsFor(project)?.[key]?.running;
-        return running?.turnId === next.turnId && !running.cancelling;
-      };
       const recall = active() ? await pluginMemory(project, agentName, "recall", next.text, next.turnId) : "";
       const sessionStart = !state.items.some(item => item.kind === "user");
       const skills = [recall, active() && await pluginContext(project, agentName, next.buildPlan ? "" : next.text, sessionStart), skillsCatalogPrompt(standing), await invokedSkillsPrompt(project, slash.skills)].filter(Boolean).join("\n\n");
@@ -1063,19 +1081,22 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
       if (modeForTurn.id === "cheap") body += `\n<!-- ce-ade-cheap:${next.turnId} -->`;
       const context = kept.map(formatAgentContext).join("\n\n");
       const compressed = active() && modeForTurn.id !== "cheap" ? await compressAttachments(project, agentName, context, next.turnId) : undefined;
+      if (!active()) return;
       const content = withAttachments(body, compressed || context, kept);
       const prompt = composePrompt(syncedPrompt(state.synced, content), [], instruction, skills);
-      useChatStats.getState().noteInputs(next.turnId, kept, keptMedia, [...standing, ...slash.skills].map((skill) => skill.name));
+      const skillNames = [...standing, ...slash.skills].map(skill => skill.name.trim() || skill.folder);
+      useChatStats.getState().noteInputs(next.turnId, kept, keptMedia, skillNames);
       const creating = pendingSession.get(activityKey(project, agentName, sessionName));
       if (creating) await creating;
+      if (!active()) return;
+      const permissions = await currentAgentPermissions();
       const owner = sessionsFor(project)?.[key];
-      if (owner?.running?.turnId !== next.turnId) return;
-      if (owner.running.cancelling) {
-        finish(project, agentName, sessionName, key, {
-          turnId: next.turnId, status: "cancelled", code: null, stopReason: null, recordId: null, message: null, stderr: "", argv: [],
-        }, next, startedAt);
-        return;
-      }
+      if (owner?.running?.turnId !== next.turnId || owner.running.cancelling) return;
+      localStops.delete(next.turnId);
+      patchOwnedSession(project, key, current => ({
+        items: current.items.map(item => item.kind === "user" && item.turnId === next.turnId
+          ? { ...item, skills: skillNames } : item),
+      }));
       const current = get();
       const chat = current.project === project ? current : projectSnapshots.get(projectKey(project));
       const title = chat && ("active" in chat ? chat.active.agent : chat.agent) === agentName
@@ -1083,7 +1104,6 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
       transcriptDestinations.set(next.turnId, transcriptDestination());
       turnOwners.set(next.turnId, { project, agent: agentName, session: sessionName, title });
       if (owner.recordId) signalActivity(next.turnId, project, agentName, owner.recordId, () => turnOwners.has(next.turnId));
-      const permissions = await currentAgentPermissions();
       const dispatch: typeof sendAgentPrompt = modeForTurn.id === "cheap"
         ? request => cheapPrompt(request, formatChatTranscript(state.items.slice(-20)).slice(-5000))
         : modeForTurn.id === "swarm"
@@ -1114,10 +1134,13 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
         workMode: modeForTurn.id,
       });
       if (result.status === "done") {
+        localStops.set(next.turnId, stopLocal);
         result = await waitForSummary(project, agentName, sessionName, key, result);
+        if (!localStops.has(next.turnId)) return;
       }
       finish(project, agentName, sessionName, key, result, { ...next, workMode: modeForTurn.id, context: kept, media: keptMedia }, startedAt);
     })().catch((caught) => {
+      if (sessionsFor(project)?.[key]?.running?.turnId !== next.turnId) return;
       finish(project, agentName, sessionName, key, {
         turnId: next.turnId, status: "error", code: null, stopReason: null, recordId: null, message: messageOf(caught), stderr: "", argv: [],
       }, next, startedAt);
@@ -1143,6 +1166,7 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
       }
       if (Date.now() >= deadline) return { ...result, status: "error", message: "The agent exited without a final reply. Check the chat history before retrying." };
       if (!state.running.awaitingSummary) {
+        useCommands.getState().finishTurn(turnId);
         patchOwnedSession(project, key, () => ({ running: { ...state.running!, awaitingSummary: true } }));
       }
       await new Promise(resolve => setTimeout(resolve, delay));
@@ -1159,12 +1183,13 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
 
   const finish = (project: string, agent: string, session: string, key: string, result: TurnResult, turn: Queued, startedAt: number) => {
     // Final tool updates and text can still be waiting for the next frame.
+    localStops.delete(result.turnId);
     flushAgentEvents?.(result.turnId);
-    useCommands.getState().finishTurn(result.turnId);
+    releaseTurn(result.turnId);
     const destination = transcriptDestinations.get(result.turnId);
     transcriptDestinations.delete(result.turnId);
     transcriptActivity.get(result.turnId)?.();
-    turnOwners.delete(result.turnId);
+
     const turnSession = sessionsFor(project)?.[key];
     if (turnSession?.running?.turnId !== result.turnId) return;
     if (result.status === "done" && !turn.handoff && !turnSession.running.cancelling) {
@@ -1413,8 +1438,7 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
     for (const name of names) {
       const turnId = sessionsFor(project)?.[sessionKey(agent, name)]?.running?.turnId;
       if (turnId) {
-        useCommands.getState().finishTurn(turnId);
-        turnOwners.delete(turnId);
+        releaseTurn(turnId);
         for (const [id, permission] of Object.entries(pendingPermissions)) {
           if (permission.turnId === turnId) delete pendingPermissions[id];
         }
@@ -1537,6 +1561,14 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
       if (!hydratedPlanProjects.has(projectKey(project))) void hydrateProjectPlans(project);
     },
     summaryStamp: "",
+    commandOwnership: command => {
+      const { project, agent, session, tool } = command;
+      const owner = turnOwners.get(tool.turnId);
+      if (!owner || owner.agent !== agent || owner.session !== session || !sameProject(owner.project, project)) return null;
+      const running = sessionsFor(project)?.[sessionKey(agent, session)]?.running;
+      if (running?.turnId !== tool.turnId || running.awaitingSummary) return null;
+      return Object.values(get().pendingPermissions).some(request => matchesCommandApproval(tool, request)) ? "approval" : "active";
+    },
     hasChatWork: (project, agent, name) => {
       const session = sessionsFor(project)?.[sessionKey(agent, name)];
       return Boolean(session?.running || session?.queue.length || pendingSession.has(activityKey(project, agent, name)));
@@ -1865,6 +1897,11 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
       const key = sessionKey(agent, name);
       const running = get().states[key]?.running;
       if (!project || !running) return;
+      const stop = localStops.get(running.turnId);
+      if (stop) {
+        stop();
+        return;
+      }
       const pendingKey = activityKey(project, agent, name);
       if (cooperativeOnly) {
         if (pendingQueueCancels.has(pendingKey)) return;
@@ -1878,7 +1915,7 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
           if (state.running?.turnId !== running.turnId) return {};
           return {
             error: messageOf(caught),
-            ...(cooperativeOnly ? { running: { ...state.running, cancelling: false } } : {}),
+            running: { ...state.running, cancelling: false },
           };
         });
       } finally {
@@ -1897,6 +1934,11 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
       }
       const key = sessionKey(agent, name);
       const running = sessionsFor(project)?.[key]?.running;
+      const stop = running && localStops.get(running.turnId);
+      if (stop) {
+        stop();
+        return;
+      }
       if (running) patchOwnedSession(project, key, () => ({ running: { ...running, cancelling: true } }));
       await cancelAgentTurn(project, agent, name, running?.turnId ?? null);
     },
@@ -2114,6 +2156,19 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
         : request;
       set((state) => ({ pendingPermissions: { ...state.pendingPermissions, [request.requestId]: enriched } }));
       const current = get().project;
+      const call = request.toolCall;
+      if (owner && request.turnId && call?.toolCallId) {
+        // Some adapters request permission before sending the first tool update.
+        const key = commandKey(owner, request.turnId, call.toolCallId);
+        const commands = useCommands.getState();
+        const tool: ToolItem = {
+          kind: "tool", id: call.toolCallId, turnId: request.turnId, title: call.title ?? request.prompt,
+          toolKind: call.kind ?? "other", status: "pending", locations: [], content: [],
+          rawInput: call.rawInput, rawOutput: undefined,
+        };
+        if (!commands.running[key] && !commands.history[key] && isCommand(tool)) commands.update(key, owner, tool);
+      }
+      reconcileCommands();
       const watching = Boolean(current && (!project || sameProject(current, project)) && get().active.agent === agent && get().active.name === session);
       void alertAgentApproval(useSettings.getState().agents, {
         agent,
@@ -2129,17 +2184,22 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
         delete pendingPermissions[requestId];
         return { pendingPermissions };
       });
+      reconcileCommands();
     },
     respondPermission: async (turnId, requestId, allow, decision) => {
+      const request = get().pendingPermissions[requestId];
       const choice = decision ?? (allow ? "once" : "deny");
       await respondAgentPermission(turnId, requestId, allow, choice);
+      if (request && (choice === "deny" || choice === "never")) {
+        const commands = useCommands.getState();
+        const matches = Object.values(commands.running).filter(row => matchesCommandApproval(row.tool, request));
+        if (matches.length === 1) {
+          const row = matches[0];
+          commands.update(row.key, row, { ...row.tool, status: "cancelled" });
+        }
+      }
+      get().clearPermissionRequest(requestId);
       if (choice === "alwaysAny") await useSettings.getState().load();
-      set((state) => {
-        if (!state.pendingPermissions[requestId]) return state;
-        const pendingPermissions = { ...state.pendingPermissions };
-        delete pendingPermissions[requestId];
-        return { pendingPermissions };
-      });
     },
     applyQuestionRequest: (request) => {
       const { requestId, turnId, agent, session, project } = request;
@@ -2196,7 +2256,7 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
             const bgMap = backgroundRunning.get(projectKey(bgOwner.project));
             const bgKey = sessionKey(bgOwner.agent, bgOwner.session);
             const bgSession = bgMap?.[bgKey];
-            if (bgMap && bgSession) {
+            if (bgMap && bgSession?.running?.turnId === event.turnId) {
               stats.applyEvent(event);
               const items = applyUpdate(bgSession.items, event.turnId, event, owned, bgOwner);
               if (items !== bgSession.items || items.length > ITEM_LIMIT) {
@@ -2302,6 +2362,18 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
 export const useAgents = agentStore();
 const workers = new Map<string, typeof useAgents>();
 
+export function reconcileCommands() {
+  useCommands.getState().reconcile(command => {
+    const owner = useAgents.getState().commandOwnership(command);
+    if (owner) return owner;
+    for (const worker of workers.values()) {
+      const match = worker.getState().commandOwnership(command);
+      if (match) return match;
+    }
+    return null;
+  });
+}
+
 export function companionStore(project: string) {
   let worker = workers.get(project);
   if (useAgents.getState().project === project && !Object.values(worker?.getState().states ?? {}).some(s => s.running || s.queue.length)) return useAgents;
@@ -2367,13 +2439,20 @@ export const TURN_LABELS: Record<TurnStatus, string> = {
 
 /** Listens to acpx events once and applies them in animation-frame batches. */
 export function startAgentEventPump() {
-  const retry = setInterval(retryTranscripts, 30000);
+  const retry = setInterval(() => {
+    retryTranscripts();
+    reconcileCommands();
+  }, 30000);
   window.addEventListener("online", retryTranscripts);
   window.addEventListener("focus", retryTranscripts);
   const streams = streamScheduler((nextEvents, nextLogs) => {
     const start = profiling ? performance.now() : 0;
     useAgents.getState().applyEvents(nextEvents);
     for (const worker of workers.values()) worker.getState().applyEvents(nextEvents);
+    if (nextEvents.some(event => {
+      const kind = event.message.params?.update?.sessionUpdate;
+      return kind === "tool_call" || kind === "tool_call_update";
+    })) reconcileCommands();
     useAgents.getState().applyLogs(nextLogs);
     if (profiling) sample("agent.batch", start);
   });

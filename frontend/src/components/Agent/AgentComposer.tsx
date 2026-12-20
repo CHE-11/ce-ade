@@ -3,7 +3,7 @@ import { readText as readClipboardText } from "@tauri-apps/plugin-clipboard-mana
 import { pluginCommands } from "@/lib/plugins/configuration";
 import { memo, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { AGENT_FLUSH_DRAFT_EVENT, insertPathMentions, pathMentionToken, type AgentContext } from "../../lib/agent-context";
+import { AGENT_DRAFT_PRESENCE_EVENT, AGENT_FLUSH_DRAFT_EVENT, insertPathMentions, pathMentionToken, type AgentContext } from "../../lib/agent-context";
 import { mediaInfo, mediaFromFile, releasePreview, type AgentMedia } from "../../lib/agent-media";
 import { ComposerHistory } from "../../lib/composer-history";
 import { pastedDraft, type ComposerTransfer } from "../../lib/composer-transfer";
@@ -115,9 +115,16 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
   };
   const setDraftText = (value: string) => {
     if (session && textRef.current && !value.trim()) useAgents.getState().clearRewind(session.key);
+    const presenceChanged = Boolean(textRef.current.trim()) !== Boolean(value.trim());
     textRef.current = value;
-    if (draftSaveTimer.current !== null) window.clearTimeout(draftSaveTimer.current);
-    draftSaveTimer.current = window.setTimeout(flushDraft, 400);
+    // Make the first and last characters visible to the tree without publishing every edit.
+    if (draftIdRef.current && presenceChanged) {
+      flushDraft();
+      window.dispatchEvent(new Event(AGENT_DRAFT_PRESENCE_EVENT));
+    } else {
+      if (draftSaveTimer.current !== null) window.clearTimeout(draftSaveTimer.current);
+      draftSaveTimer.current = window.setTimeout(flushDraft, 400);
+    }
     setTextState(value);
   };
   const [mention, setMention] = useState<ParsedMention | null>(null);
@@ -267,7 +274,7 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
   const allSlashCommands = useMemo(() => [...slashCommands(skills), ...pluginCommands(plugins,project,session?.agent??activeAgent)], [skills,plugins,project,session?.agent,activeAgent]);
   const slashQuery = slash?.query ?? null;
   const slashHits = useMemo(() => (slashQuery == null ? [] : filterSlashCommands(allSlashCommands, slashQuery)), [allSlashCommands, slashQuery]);
-  const { mentionItems, mentionIndexing, mentionLocal, hits, indexForProject, multiProject, chatStatus, chatError } = useAgentMentionItems(project, mention, visible, allSlashCommands, session?.key);
+  const { mentionItems, mentionIndexing, mentionLocal, hits, indexForProject, multiProject } = useAgentMentionItems(project, mention, visible, allSlashCommands);
   useEffect(() => { setSelected(0); }, [hits]);
   const rootId = sid("agent-composer");
   const tabOver = useTabComposerOver(rootId);
@@ -329,7 +336,7 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
   }, [composerDraft, session]);
 
   const updateMention = (value: string, caret: number) => {
-    let next = parseMention(value.slice(0, caret), true);
+    let next = parseMention(value.slice(0, caret));
     if (next && inputRef.current?.ownsMention(next.start, next.start + next.query.length + 1)) next = null;
     const current = mentionRef.current;
     if (current?.start === next?.start && current?.query === next?.query && current?.filter === next?.filter) return;
@@ -374,15 +381,8 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
       setSelected(0);
       return;
     }
-    if (item.kind === "skill" || item.kind === "skillFolder" || item.kind === "chat") {
-      const token = item.kind === "chat" ? `@${item.key}` : item.kind === "skillFolder" ? item.tokens.join(" ") : `@skill:${item.command.id}`;
-      if (item.kind === "chat") {
-        if (item.chat.project !== project || project !== useAgents.getState().project) return;
-        useAgents.getState().addContext({
-          path: item.key, chat: { ...item.chat, mention: true },
-          text: null, startLine: null, endLine: null, language: "",
-        }, undefined, target);
-      }
+    if (item.kind === "skill" || item.kind === "skillFolder") {
+      const token = item.kind === "skillFolder" ? item.tokens.join(" ") : `@skill:${item.command.id}`;
       inputRef.current?.placeCaret(mention.start + token.length + 1);
       setDraftText(`${value.slice(0, mention.start)}${token} ${value.slice(caret)}`);
       mentionRef.current = null;
@@ -523,7 +523,8 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
             updateMention(value, caret);
             updateSlash(value, caret);
           }}
-          onCaret={(caret) => {
+          onCaret={(caret, chips) => {
+            if (chips && history.current.current) history.current.current.chips = chips;
             history.current.moveCaret(caret);
             updateMention(textRef.current, caret);
             updateSlash(textRef.current, caret);
@@ -550,10 +551,6 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
               return;
             }
             const mentionOpen = Boolean(mention && mentionItems.length > 0);
-            if (chatStatus && (event.key === "Enter" || event.key === "Tab")) {
-              event.preventDefault();
-              return;
-            }
             const indexingMention = mentionIndexing || mentionLocal;
             const slashOpen = Boolean(slash && slashHits.length > 0 && !mention);
             if (mentionOpen || slashOpen) {
@@ -658,8 +655,7 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
         {mention && (mentionItems.length > 0 || mentionIndexing || mentionLocal) ? (
           <MentionPopover
             id={sid("agent-mentions")}
-            indexing={mentionIndexing ? indexingLabel(indexForProject) : chatStatus}
-            error={chatError}
+            indexing={mentionIndexing ? indexingLabel(indexForProject) : null}
             filter={mention.filter ? mentionFilter(mention.filter) : null}
             items={mentionItems}
             selected={mentionItems.length > 0 ? selected % mentionItems.length : 0}

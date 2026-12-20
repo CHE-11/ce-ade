@@ -1,5 +1,5 @@
 import { createPortal } from "react-dom";
-import { loadSavedChats, useSavedChats, withSavedChats, type ChatListItem } from "../../Agent/SavedTranscripts";
+import { loadSavedChats, useSavedChats, withSavedChats } from "../../Agent/SavedTranscripts";
 import { sessionSummary } from "../../../lib/agent/session-summary";
 import { SavedChatRow, useSyncedChat } from "../../Agent/SavedChatRow";
 import { useTaskApprovalChats } from "../../../lib/agent/use-task-approval-chats";
@@ -65,7 +65,8 @@ import { closeProjectTabs, confirmLeaveProject, diffDocumentPath, registerProjec
 import { openInTerminal, repoStatuses, revealInExplorer } from "../../../lib/git-client";
 import { addProjectFolders, openSavedProject, openSavedProjectChat, openSavedProjectTab } from "../../../lib/open-project";
 import { fileName, filePath, joinPath, projectKey, projectOwner, sameProject } from "../../../lib/paths";
-import { useAgents } from "../../../lib/stores/agents";
+import { composerDraftKey, sessionKey, useAgents } from "../../../lib/stores/agents";
+import { hasNewChatDraft, withDraftChats, type ProjectChat } from "../../../lib/project-chat-drafts";
 import { activeTabOf, closeAgentEditorTabs, listedAgentTabs, listedTabs, tabTitle, useEditor, type Tab } from "../../../lib/stores/editor";
 import { useLayout } from "../../../lib/stores/layout";
 import { useTasks } from "../../../lib/stores/tasks";
@@ -89,7 +90,7 @@ import { selectProjects } from "../../../lib/project-selection";
 import { focusChatStatus, focusTerminalStatus, type FocusItem } from "../../../lib/projects-focus";
 import { PanelRows, usePanelScroll } from "../../PanelRows";
 import { beginComposerDrag } from "../../../lib/composer-drag";
-import { PROJECT_DROP_EVENT, projectFolders, projectTabDrop, type ProjectDrop } from "../../../lib/agent-context";
+import { AGENT_DRAFT_PRESENCE_EVENT, PROJECT_DROP_EVENT, projectFolders, projectTabDrop, type ProjectDrop } from "../../../lib/agent-context";
 import { openNewAgentChat } from "../../../lib/reuse-editor-tab";
 import { inputBusy } from "../../../lib/input-gate";
 import { writeProjectsTreeView as patchView } from "./projects-tree-view";
@@ -165,6 +166,11 @@ type HiddenChats = Record<string, string[]>;
 
 function closingKey(projectPath: string, agent: string, name: string) {
   return `${projectKey(projectPath)}\0${agent}\0${name}`;
+}
+
+function isDraft(project: string, agent: string, name: string) {
+  const text = readState<unknown>(composerDraftKey(project, agent, name), "");
+  return hasNewChatDraft(text, useAgents.getState().projectSessions(project)?.[sessionKey(agent, name)]);
 }
 
 function chatName(session: AgentSession) {
@@ -410,6 +416,11 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
   const loads = useRef<Record<string, number>>({});
   /** Chats whose acpx close is still running. A reload must not bring them back. */
   const closing = useRef(new Set<string>());
+  const pendingOpens = useRef(new Map<string, AbortController>());
+  useEffect(() => () => {
+    for (const request of pendingOpens.current.values()) request.abort();
+    pendingOpens.current.clear();
+  }, []);
   const compareProjects = useCallback((left: Project, right: Project) => {
     if (view.recentFirst && left.lastOpenedAt !== right.lastOpenedAt) return right.lastOpenedAt - left.lastOpenedAt;
     return (left.name || fileName(left.path)).localeCompare(right.name || fileName(right.path), undefined, { sensitivity: "base" });
@@ -478,6 +489,22 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
   }, [runtime, customAgents, enabledAgents, agentOrder]);
   const liveKey = liveProject && ordered.some((project) => project.id === activeId && projectKey(liveProject) === projectKey(project.path)) ? `${liveAgent}:${liveSessions.map((item) => `${item.name}:${item.title ?? ""}:${item.requestSummary ?? ""}`).join("|")}` : "";
   const summaryStamp = useAgents((state) => state.summaryStamp);
+  const [, setDraftRevision] = useState(0);
+  useEffect(() => {
+    if (!treeVisible) return;
+    const refresh = () => setDraftRevision(value => value + 1);
+    window.addEventListener(AGENT_DRAFT_PRESENCE_EVENT, refresh);
+    return () => window.removeEventListener(AGENT_DRAFT_PRESENCE_EVENT, refresh);
+  }, [treeVisible]);
+  const agentTabsByProject = useMemo(() => {
+    const byProject = new Map<string, ReturnType<typeof listedAgentTabs>>();
+    if (!treeVisible) return byProject;
+    for (const project of ordered) {
+      const tabs = listedAgentTabs(project.path);
+      if (tabs.length) byProject.set(project.id, tabs);
+    }
+    return byProject;
+  }, [treeVisible, ordered, tabStamp, savedRevision, editorProject]);
   const lastTabsByProjectRef = useRef(new Map<string, ReturnType<typeof listedTabs>>());
   const tabsByProject = useMemo(() => {
     if (!activityVisible) return lastTabsByProjectRef.current;
@@ -705,7 +732,10 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
         const removed = new Set(Object.keys(presence).filter((session) =>
           (presence[session] === "missing" || presence[session] === "closed") && !busy(session),
         ));
-        if (removed.size) closeAgentEditorTabs(project.path, name, [...removed]);
+        // An unsent draft can exist before its first local record. Explicit closes still win.
+        const obsolete = [...removed].filter(session =>
+          presence[session] === "closed" || !isDraft(project.path, name, session));
+        if (obsolete.length) closeAgentEditorTabs(project.path, name, obsolete);
         return {
           name, error,
           closedRecords: [...(closedRecords ?? []), ...sessions.filter(row => closing.current.has(closingKey(project.path, name, row.name))).map(row => row.recordId)],
@@ -917,9 +947,13 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
     liveCache?.agents ?? EMPTY_AGENTS, true);
 
   const displayedChats = (project: Project, saved: ChatCache["saved"] = []) => {
-    const agents = withSavedChats(chats[projectKey(project.path)]?.agents ?? [], saved, true);
+    const local = withSavedChats(chats[projectKey(project.path)]?.agents ?? [], saved, true);
+    const tabs = agentTabsByProject.get(project.id) ?? [];
+    const drafts = tabs.filter(tab => !closing.current.has(closingKey(project.path, tab.agent, tab.session)) &&
+      isDraft(project.path, tab.agent, tab.session));
+    const agents = withDraftChats(local, drafts, project.path);
     const cutoff = view.chatAge === "all" ? null : Date.now() - Number(view.chatAge) * 86_400_000;
-    const open = new Set(view.chatAge === "all" ? [] : listedAgentTabs(project.path).map((tab) => activityKey(project.path, tab.agent, tab.session)));
+    const open = new Set(view.chatAge === "all" ? [] : tabs.map((tab) => activityKey(project.path, tab.agent, tab.session)));
     const rank = (agent: string, session: AgentSession) => statusFor(project.path, agent, session.name)?.kind === "running" ? 0 : 1;
     const shown = agents.map((agent) => {
       const sessions = agent.sessions.filter((session) => {
@@ -945,10 +979,18 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
   const openChat = async (project: Project, agent: string, name: string) => {
     const closingId = closingKey(project.path, agent, name);
     if (closing.current.has(closingId)) return;
+    const draft = agentTabsByProject.get(project.id)?.find(tab => tab.agent === agent && tab.session === name);
+    if (draft && isDraft(project.path, agent, name)) {
+      await openSavedProjectTab(project, draft);
+      return;
+    }
+    pendingOpens.current.get(closingId)?.abort();
+    const request = new AbortController();
+    pendingOpens.current.set(closingId, request);
     try {
       const work = hasWork(project.path, agent, name);
       const state = (await agentSessionPresence(project.path, agent, [name]))[name];
-      if (closing.current.has(closingId)) return;
+      if (request.signal.aborted) return;
       if (state === "missing" || state === "closed") {
         if (!work && !hasWork(project.path, agent, name)) {
           notice("This chat is no longer available.");
@@ -959,9 +1001,11 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
         notice("Could not verify this saved chat. Try again later.");
         return;
       }
-      await openSavedProjectChat(project, agent, name);
+      await openSavedProjectChat(project, agent, name, request.signal);
     } catch (caught) {
-      notice(messageOf(caught));
+      if (!request.signal.aborted) notice(messageOf(caught));
+    } finally {
+      if (pendingOpens.current.get(closingId) === request) pendingOpens.current.delete(closingId);
     }
   };
 
@@ -1274,7 +1318,10 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
   const dropChats = (project: Project, agent: string, names: string[]) => {
     if (names.length === 0) return;
     const keys = names.map((name) => closingKey(project.path, agent, name));
-    for (const key of keys) closing.current.add(key);
+    for (const key of keys) {
+      pendingOpens.current.get(key)?.abort();
+      closing.current.add(key);
+    }
     const hidden = new Set(names);
     setChats((cache) => {
       const key = projectKey(project.path);
@@ -1977,6 +2024,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
               id={domId("project-chat-menu-rename", chatKey)}
               icon={<Pencil />}
               label="Rename"
+              disabled={!session.recordId}
               onClick={() => {
                 close();
                 startRename(chatKey, session);
@@ -2416,7 +2464,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
                 </div>
               );
             };
-            const chatRow = (agentName: string, session: ChatListItem, depth: number) => {
+            const chatRow = (agentName: string, session: ProjectChat, depth: number) => {
               const item = session.transcript;
               if (item) return (
                 <div id={domId("project-saved-row", project.id + item.id)} key={item.id}
@@ -2452,7 +2500,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
                   tabIndex={editing ? -1 : 0}
                   title={editing ? undefined : chatLabel(session)}
                   onPointerDown={(event) => {
-                    if (!editing) beginPointerDrag(event, "chat", chatKey, chatLabel(session), () => ({
+                    if (!editing && session.recordId) beginPointerDrag(event, "chat", chatKey, chatLabel(session), () => ({
                       kind: "chat",
                       chat: { project: project.path, agent: agentName, session: session.name, recordId: session.recordId, title: chatLabel(session) },
                     }));
@@ -2517,6 +2565,9 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
                       {chatLabel(session)}
                     </span>
                   )}
+                  {session.draft && !editing && (
+                    <span id={domId("project-chat-draft", chatKey)} className="shrink-0 text-xs font-medium text-zinc-400">Draft</span>
+                  )}
                   <RowIcons id={domId("project-chat-icons", chatKey)}>
                     <span id={domId("project-chat-status-slot", chatKey)} className="grid place-items-center">
                       {editing || (!status && !hasApproval && !hasQuestion && !hasPlan) ? null : (
@@ -2543,9 +2594,11 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
                     </span>
                     {editing ? null : (
                       <>
-                        <RowAction id={domId("project-chat-rename", chatKey)} label="Rename chat" onClick={() => startRename(chatKey, session)}>
-                          <Pencil id={domId("project-chat-rename-icon", chatKey)} size={12} />
-                        </RowAction>
+                        {session.recordId && (
+                          <RowAction id={domId("project-chat-rename", chatKey)} label="Rename chat" onClick={() => startRename(chatKey, session)}>
+                            <Pencil id={domId("project-chat-rename-icon", chatKey)} size={12} />
+                          </RowAction>
+                        )}
                         <RowAction id={domId("project-chat-close", chatKey)} label="Close chat" onClick={() => removeChat(project, agentName, session)}>
                           <X id={domId("project-chat-close-icon", chatKey)} size={12} />
                         </RowAction>

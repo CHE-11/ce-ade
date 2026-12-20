@@ -30,23 +30,23 @@ import { Button } from "../Button";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { ToolCallCard } from "./ToolCallCard";
 
-function MessageRules({ id, rules }: { id: string; rules?: string[] }) {
-  if (!rules) return null;
-  if (!rules.length) {
-    return <span id={id} className="ml-auto block w-fit text-[11px] text-zinc-400">No rules included</span>;
+function MessageIncludes({ id, kind, names }: { id: string; kind: "rule" | "skill"; names?: string[] }) {
+  if (!names) return null;
+  if (!names.length) {
+    return <span id={id} className="ml-auto block w-fit text-[11px] text-zinc-400">No {kind}s included</span>;
   }
   return (
-    <details id={id} className="group/rules ml-auto w-fit max-w-full text-xs text-zinc-400">
+    <details id={id} className="group/includes ml-auto w-fit max-w-full text-xs text-zinc-400">
       <summary
         id={id + "-toggle"}
         className="ml-auto flex w-fit cursor-pointer list-none items-center gap-1 rounded px-1 py-0.5 text-[11px] hover:bg-zinc-800 hover:text-zinc-200 focus-visible:outline-2 focus-visible:outline-sky-400"
       >
-        <ChevronRight id={id + "-arrow"} aria-hidden size={12} className="group-open/rules:rotate-90" />
-        {rules.length} {rules.length === 1 ? "rule" : "rules"} included
+        <ChevronRight id={id + "-arrow"} aria-hidden size={12} className="group-open/includes:rotate-90" />
+        {names.length} {kind}{names.length === 1 ? "" : "s"} included
       </summary>
       <ul id={id + "-list"} className="mt-1 max-h-40 overflow-y-auto border-l border-zinc-700 pl-2 text-zinc-300">
-        {rules.map((rule, index) => (
-          <li id={id + "-" + index} key={index} className="py-0.5 [overflow-wrap:anywhere]">{rule}</li>
+        {names.map((name, index) => (
+          <li id={id + "-" + index} key={index} className="py-0.5 [overflow-wrap:anywhere]">{name}</li>
         ))}
       </ul>
     </details>
@@ -316,7 +316,8 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
                 <Button id={id + "-edit"} size="xs" disabled={blocked || (!active && busy)} onClick={() => run(false)}>Edit</Button>
                 <Button id={id + "-build"} size="xs" variant="primary" title={action.title} disabled={action.disabled || blocked || busy || !plan?.markdown.trim()} onClick={() => run(true)}>Build</Button>
               </div>
-              <MessageRules id={id + "-rules"} rules={item.rules} />
+              <MessageIncludes id={id + "-rules"} kind="rule" names={item.rules} />
+              <MessageIncludes id={id + "-skills"} kind="skill" names={item.skills} />
               <SwarmRunCard project={project} id={id + "-swarm"} turn={item.swarmId ?? item.turnId} />
               {item.cheapId && <CheapRunCard project={project} id={id + "-cheap"} turn={item.cheapId} />}
             </div>
@@ -403,7 +404,8 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
             {item.text ? (
               <AgentMarkdown id={`${id}-text`} source={item.text} project={project} user />
             ) : null}
-            <MessageRules id={id + "-rules"} rules={item.rules} />
+            <MessageIncludes id={id + "-rules"} kind="rule" names={item.rules} />
+            <MessageIncludes id={id + "-skills"} kind="skill" names={item.skills} />
           </div>
           <SwarmRunCard project={project} id={id+"-swarm"} turn={item.swarmId??item.turnId} />
           {item.cheapId && <CheapRunCard project={project} id={id + "-cheap"} turn={item.cheapId} />}

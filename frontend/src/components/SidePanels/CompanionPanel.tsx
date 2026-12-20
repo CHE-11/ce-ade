@@ -17,7 +17,18 @@ import {
   metadataStatus,
 } from "../../lib/companion/service";
 
-export function CompanionSettings() {
+export function CompanionPanel() {
+  return (
+    <section id="companion-panel" className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <h2 id="companion-title" className="px-3 py-2 text-sm font-medium">Companion</h2>
+      <div id="companion-content" className="min-h-0 flex-1 overflow-y-auto px-3 pb-4 text-xs leading-5 [overflow-wrap:anywhere]">
+        <CompanionSettings />
+      </div>
+    </section>
+  );
+}
+
+function CompanionSettings() {
   const projects = useProjects((s) => s.projects).filter((p) => p.localPath);
   const [paths, allow] = useState<string[]>(() => {
     try {
@@ -89,7 +100,7 @@ export function CompanionSettings() {
   }
   if (!available)
     return (
-      <p id="app-settings-companion">
+      <p id="companion-availability">
         {available === false
           ? "Mobile chat requires Run Dev with Companion or a companion-enabled build."
           : message}
@@ -97,22 +108,22 @@ export function CompanionSettings() {
     );
   return (
     <section
-      id="app-settings-companion"
-      className="my-4 space-y-3 rounded-lg border border-zinc-800 p-4 text-xs"
+      id="companion-settings"
+      className="space-y-3"
     >
       <h3 id="companion-h3-3" className="text-sm font-semibold">
-        Mobile Chat
+        Mobile chat
       </h3>
       <p id="companion-p-4">
         Service · {running() ? "Online" : "Off"} · Website ·{" "}
         {(details?.version || version).slice(0, 12) || "Preparing"}
       </p>
       <p id="companion-p-5">Tailscale · {network || "Checking"}</p>
-      <label id="companion-label-6">
+      <label id="companion-label-6" className="block">
         Private HTTPS URL
         <input
           id="companion-input-7"
-          className="w-full p-2"
+          className="w-full rounded border border-zinc-800 bg-zinc-950 px-2 py-1"
           disabled={running()}
           placeholder="https://desktop.tailnet.ts.net"
           value={host}
@@ -123,7 +134,7 @@ export function CompanionSettings() {
         Use Tailscale Serve to forward private HTTPS to 127.0.0.1:41731. Keep
         Funnel off.
       </p>
-      <fieldset id="companion-fieldset-9" disabled={busy} className="space-y-2">
+      <fieldset id="companion-fieldset-9" disabled={busy} className="min-w-0 space-y-2">
         <legend id="companion-legend-10">Shared projects</legend>
         {projects.map((p) => (
           <label
@@ -166,7 +177,7 @@ export function CompanionSettings() {
               detect(network);
               if (!network.startsWith("https://") || host.trim() !== network)
                 throw Error(
-                  "Connect Tailscale and use its exact private URL. Reopen settings to check again.",
+                  "Connect Tailscale and use its exact private URL. Reopen the Companion panel to check again.",
                 );
               localStorage.setItem("mobile.origin", host.trim());
               await run(
@@ -304,6 +315,7 @@ export function CompanionSettings() {
             </p>
             <input
               id="companion-input-38"
+              className="w-full rounded border border-zinc-800 bg-zinc-950 px-2 py-1"
               aria-label="Confirm recovery origin"
               value={confirmation}
               onChange={(e) => confirmOrigin(e.target.value)}

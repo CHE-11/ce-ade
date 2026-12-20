@@ -2,15 +2,19 @@ import { create } from "zustand";
 import type { Command, CommandOwner } from "../agent-commands";
 import type { ToolItem } from "./agents";
 
+type Ownership = "active" | "approval" | null;
+
 type State = {
   running: Record<string, Command>;
   history: Record<string, Command>;
   storageError: boolean;
   clearHistory: () => void;
+  clearInterrupted: (keys: string[]) => void;
   selected: Command | null;
   inspect: (key: string | null) => void;
   update: (key: string, owner: CommandOwner, tool: ToolItem) => void;
   finishTurn: (turnId: string) => void;
+  reconcile: (resolve: (command: Command) => Ownership) => void;
 };
 
 // Keys are JSON tuples, so object insertion order tracks completion order.
@@ -22,23 +26,33 @@ function retain(history: State["history"], additions: Command[]) {
   return next;
 }
 
-export const useCommands = create<State>((set) => ({
+export const useCommands = create<State>((set, get) => ({
   running: {},
   history: {},
   storageError: false,
   clearHistory: () => set(state => ({
     history: {}, selected: state.selected?.endedAt == null ? state.selected : null,
   })),
+  clearInterrupted: keys => set(state => {
+    const history = { ...state.history };
+    let selected = state.selected;
+    for (const key of keys) {
+      if (history[key]?.tool.status !== "interrupted") continue;
+      delete history[key];
+      if (selected?.key === key) selected = null;
+    }
+    return { history, selected };
+  }),
   selected: null,
   inspect: (key) => set(state => ({ selected: key ? state.running[key] ?? state.history[key] ?? null : null })),
   update: (key, owner, tool) => set(state => {
-    if (tool.status === "pending") return state;
-    const active = tool.status === "in_progress";
+    const active = tool.status === "in_progress" || tool.status === "pending";
     const previous = state.running[key] ?? (active ? undefined : state.history[key]);
     const now = Date.now();
     const command: Command = {
       ...owner, key, tool, startedAt: previous?.startedAt ?? now,
       endedAt: active ? undefined : previous?.endedAt ?? now,
+      awaitingApproval: active && previous?.awaitingApproval,
     };
     const running = { ...state.running };
     if (active) running[key] = command;
@@ -51,18 +65,29 @@ export const useCommands = create<State>((set) => ({
     }
     return { running, history, selected: state.selected?.key === key ? command : state.selected };
   }),
-  finishTurn: (turnId) => set(state => {
-    const remaining = Object.values(state.running).filter(command => command.tool.turnId === turnId);
-    if (!remaining.length) return state;
-    const running = { ...state.running };
+  finishTurn: turnId => get().reconcile(command =>
+    command.tool.turnId === turnId ? null : command.awaitingApproval ? "approval" : "active"),
+  reconcile: resolve => set(state => {
+    let running = state.running;
     let selected = state.selected;
-    const interrupted = remaining.map(command => {
-      delete running[command.key];
-      const finished = { ...command, endedAt: Date.now(), tool: { ...command.tool, status: "interrupted" } };
-      if (selected?.key === command.key) selected = finished;
-      return finished;
-    });
-    return { running, history: retain(state.history, interrupted), selected };
+    const interrupted: Command[] = [];
+    for (const command of Object.values(state.running)) {
+      const owner = resolve(command);
+      const awaitingApproval = owner === "approval";
+      if (owner && !!command.awaitingApproval === awaitingApproval) continue;
+      if (running === state.running) running = { ...running };
+      const next = { ...command, awaitingApproval };
+      if (owner) running[command.key] = next;
+      else {
+        delete running[command.key];
+        next.endedAt = Date.now();
+        next.tool = { ...command.tool, status: "interrupted" };
+        interrupted.push(next);
+      }
+      if (selected?.key === command.key) selected = next;
+    }
+    if (running === state.running) return state;
+    return { running, history: interrupted.length ? retain(state.history, interrupted) : state.history, selected };
   }),
 }));
 

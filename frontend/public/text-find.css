@@ -1,0 +1,10 @@
+/* Serve directly because the CSS optimizer warns on ::highlight(). */
+::highlight(ce-ade-find) {
+  background-color: color-mix(in oklch, var(--app-amber-400) 70%, transparent);
+  color: var(--app-zinc-950);
+}
+
+::highlight(ce-ade-find-current) {
+  background-color: var(--app-sky-500);
+  color: #fff;
+}

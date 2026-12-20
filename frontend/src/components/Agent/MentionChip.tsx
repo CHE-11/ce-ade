@@ -2,8 +2,11 @@ import { Library, MessageCircle, X } from "lucide-react";
 import { composerParts, mentionTokenLabel } from "../../lib/agent-mentions";
 import { chatLabel } from "../../lib/agent-summary";
 import { cn } from "../../lib/cn";
+import { relativeTo } from "../../lib/paths";
 import { useAgents } from "../../lib/stores/agents";
+import { useEditor } from "../../lib/stores/editor";
 import { domId } from "../../lib/tree";
+import { statPath } from "../../lib/workbench-client";
 import { FileIcon } from "../Editor/FileIcon";
 
 function useChatMentionLabel(agent: string, session: string, fallback: string) {
@@ -13,6 +16,15 @@ function useChatMentionLabel(agent: string, session: string, fallback: string) {
     const listed = state.sessions.find((item) => item.name === session);
     return listed ? chatLabel(listed) : session || fallback;
   });
+}
+
+export async function openMentionFile(view: ReturnType<typeof mentionTokenLabel>) {
+  const { project } = useEditor.getState();
+  if (!project || view.chat || view.skill || view.folder || !view.path) return;
+  const path = relativeTo(project, view.path) ?? view.path;
+  const stat = await statPath(project, path).catch(() => null);
+  const editor = useEditor.getState();
+  if (stat?.exists && !stat.folder && editor.project === project) editor.openFile(path);
 }
 
 export const MENTION_CHIP_CLASS =
@@ -33,17 +45,28 @@ export function MentionChipFace({ id, token }: { id: string; token: string }) {
       <span id={`${id}-label`} className="max-w-[12rem] truncate">
         {view.chat ? chatName : view.label}
       </span>
-      <X id={`${id}-hide`} size={11} className="shrink-0 text-zinc-500" />
+      <X id={`${id}-hide`} data-remove-mention="" aria-label="Remove mention" size={11} className="shrink-0 text-zinc-500 hover:text-zinc-100" />
     </>
   );
 }
 
-/** Read-only file chip. The composer uses a contenteditable host around `MentionChipFace` so a click can remove it. */
+/** Read-only file chip. The composer uses a contenteditable host around `MentionChipFace` to edit or remove it. */
 export function MentionChip({ id, token }: { id: string; token: string }) {
   const view = mentionTokenLabel(token);
   const chatName = useChatMentionLabel(view.agent, view.session, view.label);
   return (
-    <span id={id} data-mention-token={token} title={view.title} className={MENTION_CHIP_CLASS}>
+    <span
+      id={id}
+      data-mention-token={token}
+      title={view.title}
+      className={MENTION_CHIP_CLASS}
+      onClick={(event) => {
+        if (!(event.ctrlKey || event.metaKey) || view.chat || view.skill || view.folder) return;
+        event.preventDefault();
+        event.stopPropagation();
+        void openMentionFile(view);
+      }}
+    >
       {view.chat ? (
         <MessageCircle id={`${id}-icon`} size={12} className="shrink-0 text-sky-300" />
       ) : view.skill ? (

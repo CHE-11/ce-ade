@@ -80,17 +80,15 @@ test("chat mentions read only the transcript suffix and preserve exact truncatio
   assert.equal(reads, 20);
 });
 
-test("agent mentions search only titles and retain distinct saved chat identities", async () => {
+test("agent mentions exclude chats from search and retain distinct saved chat identities", async () => {
   const m = await load("agent-mentions", {}, {
     "./paths": { fileName: text => text },
     "./markdown-fences": await load("markdown-fences"),
   });
   const chat = { title: "Build review: @work", session: "secret", get messages() { assert.fail("read chat contents"); } };
-  const rows = [{ chat }];
-  assert.equal(m.rankChatMentions(rows, "secret", 5).length, 0);
-  assert.equal(m.rankChatMentions(rows, "review", 5)[0], rows[0]);
-  assert.equal(m.parseMention("see @chat:build review", true).query, "build review");
-  assert.equal(m.parseMention("see @chat:build", true).filter, "chat");
+  assert.equal(m.suggestFilters("").some(filter => filter.id === "chat"), false);
+  assert.equal(m.suggestFilters("chat").length, 0);
+  assert.equal(m.parseMention("see @chats:build").filter, null);
   assert.equal(m.parseMention("see @chat:build").filter, null);
   const token = m.chatMentionToken("codex", chat.session, chat.title, "one");
   assert.notEqual(token, m.chatMentionToken("codex", chat.session, chat.title, "two"));

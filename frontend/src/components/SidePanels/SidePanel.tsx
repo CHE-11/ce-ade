@@ -8,6 +8,7 @@ import type { GitUi, Workspace } from "../../lib/use-git-ui";
 import { AiChatPanel } from "./AiChat/AiChatPanel";
 import { ACPXTestPanel } from "../Agent/ACPXTestPanel";
 import { AgentHistoryPanel } from "../Agent/AgentHistoryPanel";
+import { CompanionPanel } from "./CompanionPanel";
 import { ChatStatsPanel } from "../Agent/ChatStatsPanel";
 import { ExplorerPanel } from "./Explorer/ExplorerPanel";
 import { MultiRootExplorerPanel } from "./Explorer/MultiRootExplorerPanel";
@@ -52,6 +53,7 @@ export const SidePanel = memo(function SidePanel({ side, project, projectName, a
   return (
     <aside id={side === "left" ? "side-panel" : "side-panel-right"} className="flex min-h-0 min-w-0 flex-1 flex-col bg-chrome">
 
+      {sideVisible && view === "companion" && <CompanionPanel />}
       {order.includes("endpointer") && (
         <div id={`side-view-endpointer-${side}`} className={cn("min-h-0 min-w-0 flex-1 flex-col", view === "endpointer" ? "flex" : "hidden")}>
           <EndpointerPanel />

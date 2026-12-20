@@ -1,10 +1,13 @@
 import { execSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const root = resolve(process.env.CE_ADE_COMPANION_DIR || fileURLToPath(new URL("../../ce-ade-companion-app", import.meta.url)));
-for (const path of ["src", "public", "scripts", "package.json", "pnpm-lock.yaml", "next.config.ts", "tsconfig.json", "postcss.config.mjs"]) {
+const root = resolve(process.env.CE_ADE_COMPANION_DIR || fileURLToPath(new URL("../companion", import.meta.url)));
+if (!existsSync(join(root, "package.json"))) {
+  throw new Error(`Missing companion package.json in ${root}. Restore companion/ or set CE_ADE_COMPANION_DIR to the companion checkout.`);
+}
+for (const path of ["src", "public", "scripts", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "next.config.ts", "tsconfig.json", "postcss.config.mjs"]) {
   console.log("cargo:rerun-if-changed=" + join(root, path));
 }
 const options = { cwd: root, stdio: ["ignore", process.stderr, process.stderr] };

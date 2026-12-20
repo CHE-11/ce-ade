@@ -1,4 +1,4 @@
-import { CompanionSettings } from "./CompanionSettings";
+import { useLayout } from "@/lib/stores/layout";
 import { SettingsSwitch } from "./SettingsSwitch";
 import { useSettings } from "@/lib/stores/settings";
 import { backupSettingsNow, migrationStatus, patchAppSettings, transcriptSettings } from "@/lib/git-client";
@@ -103,7 +103,17 @@ export const AppSettings = memo(function AppSettings({
           Choose a local folder or a private folder synced between your computers.
         </p>
 
-        <CompanionSettings />
+        <p id="app-settings-companion" className="text-sm text-zinc-400">
+          To set up mobile chat,{" "}
+          <button
+            id="app-settings-open-companion"
+            type="button"
+            className="text-sky-400 underline underline-offset-2 hover:text-sky-300"
+            onClick={() => useLayout.getState().showTool("companion")}
+          >
+            open the Companion panel
+          </button>.
+        </p>
         <section id="app-settings-application" className="flex min-w-0 flex-wrap items-center gap-3 rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2">
           <span id="app-settings-exe-label" className="shrink-0 text-[11px] font-semibold tracking-wide text-zinc-500 uppercase">
             Application

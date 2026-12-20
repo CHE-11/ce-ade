@@ -34,6 +34,7 @@ const BINDING_IDS: Partial<Record<ToolId, string>> = {
   commands: "show-commands",
   acpx: "show-acpx-test",
   usage: "show-usage",
+  companion: "show-companion",
   endpointer: "show-endpointer",
 };
 

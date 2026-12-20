@@ -55,7 +55,7 @@ test("icon-only tabs keep provider and status together and leave file labels vis
     useState: initial => [initial, () => {}], useRef: current => ({ current }), useEffect() {}, useLayoutEffect() {},
     useSettings: select => select(settings), useEditor: select => select({ tabs, groups: [group] }),
     useAgents: select => select({ project: "repo", active: { agent: "codex" }, sessions: [], activity: {}, states: {}, changed: {} }),
-    useQuestionChats: () => [], useTaskApprovalChats: () => [], useTabDraggingId() {}, useTabStripDropIndex() {},
+    usePlanChats: () => ["chat"], useQuestionChats: () => [], useTaskApprovalChats: () => [], useTabDraggingId() {}, useTabStripDropIndex() {},
     useRailStripDropIndex() {}, useTerminalStripDropIndex() {}, useFileErrors() {}, useDocumentSlice() {},
     sameProject: () => true, activityKey: () => "chat", sessionKey: () => "chat", chatLabel: () => "Chat title",
     chatStatus: () => ({ kind: "running", label: "Running" }), hasAgentBrand: () => true,
@@ -77,10 +77,21 @@ test("icon-only tabs keep provider and status together and leave file labels vis
       assert.equal(nodes.get("editor-tab-settings")["aria-label"], "settings");
     }
   }
+  imports.chatStatus = () => ({ kind: "done", label: "Done" });
+  for (const enabled of [true, false]) {
+    settings.iconOnlyTabs = enabled;
+    nodes.clear();
+    exports.EditorTabs({ group, project: "repo" });
+    assert.equal(nodes.get("editor-tab-plan-agent").type, "AgentPlanIcon");
+    assert.equal(nodes.has("editor-tab-status-agent"), false);
+    assert.equal(nodes.has("editor-tab-icon-agent"), enabled);
+  }
+  imports.usePlanChats = () => [];
   settings.tabStyle = { showTitle: false, width: 144, padding: 6, verticalPadding: 8, textSize: 16 };
   nodes.clear();
   exports.EditorTabs({ group, project: "repo" });
   const file = nodes.get("editor-tab-file");
+  assert.equal(nodes.get("editor-tab-status-agent").type, "CircleCheck");
   assert.equal(nodes.has("editor-tab-title-file"), false);
   assert.equal(file["aria-label"], "file");
   assert.equal(file.style.width, 144);

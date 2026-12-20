@@ -1,6 +1,7 @@
 import { remarkCompleted } from "../../lib/agent/markdown-cache";
-import { memo } from "react";
-import Markdown, { type Components } from "react-markdown";
+import { Copy } from "lucide-react";
+import { memo, useEffect, useId, useMemo, useRef, useState, type ComponentPropsWithoutRef } from "react";
+import Markdown, { type Components, type ExtraProps } from "react-markdown";
 import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import { composerParts } from "../../lib/agent-mentions";
@@ -22,8 +23,45 @@ function openReference(text: string, project: string | null) {
   return true;
 }
 
-function buildComponents(id: string, project: string | null): Components {
+function CopyableCodeBlock({ node: _node, children, className, ...props }: ComponentPropsWithoutRef<"pre"> & ExtraProps) {
+  const id = `chat-code-${useId()}`;
+  const code = useRef<HTMLPreElement>(null);
+  const [status, setStatus] = useState("");
+
+  useEffect(() => {
+    if (!status) return;
+    const timer = window.setTimeout(() => setStatus(""), 1500);
+    return () => window.clearTimeout(timer);
+  }, [status]);
+
+  async function copy() {
+    if (!code.current) return;
+    const text = (code.current.textContent ?? "").replace(/\n$/, "");
+    try {
+      await navigator.clipboard.writeText(text);
+      setStatus("Copied");
+    } catch {
+      setStatus("Copy failed");
+    }
+  }
+
+  return (
+    <div id={id} className="my-1.5 min-w-0 overflow-hidden rounded-md border border-zinc-800 bg-zinc-950">
+      <div id={`${id}-toolbar`} className="flex justify-end border-b border-zinc-800 bg-zinc-900 px-1 py-0.5">
+        <button id={`${id}-copy`} type="button" title="Copy code" aria-label={status || "Copy code"} aria-live="polite" onClick={copy}
+          className="inline-flex h-6 select-none items-center gap-1.5 rounded px-2 text-[11px] font-medium text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-sky-400">
+          <Copy id={`${id}-copy-icon`} size={12} aria-hidden="true" />
+          {status || "Copy"}
+        </button>
+      </div>
+      <pre id={`${id}-text`} {...props} ref={code} className={cn("m-0! rounded-none! border-0!", className)}>{children}</pre>
+    </div>
+  );
+}
+
+function buildComponents(id: string, project: string | null, copyCodeBlocks: boolean): Components {
   return {
+    ...(copyCodeBlocks ? { pre: CopyableCodeBlock } : {}),
     img: ({ node: _node, ...props }) => <img {...props} loading="lazy" decoding="async" />,
     span: ({ node, children, ...props }) => {
       const token = node?.properties.dataChatMention;
@@ -107,9 +145,10 @@ function rehypeChatMentions() {
   };
 }
 
-type Props = { id: string; source: string; project: string | null; user?: boolean; streaming?: boolean };
+type Props = { id: string; source: string; project: string | null; user?: boolean; streaming?: boolean; copyCodeBlocks?: boolean };
 
-export const AgentMarkdown = memo(function AgentMarkdown({ id, source, project, user = false, streaming = false }: Props) {
+export const AgentMarkdown = memo(function AgentMarkdown({ id, source, project, user = false, streaming = false, copyCodeBlocks = false }: Props) {
+  const components = useMemo(() => buildComponents(id, project, copyCodeBlocks), [id, project, copyCodeBlocks]);
   return (
     <div
       id={id}
@@ -119,7 +158,7 @@ export const AgentMarkdown = memo(function AgentMarkdown({ id, source, project, 
       )}
       style={{ fontSize: "var(--chat-text-size)", lineHeight: "var(--chat-line-height)" }}
     >
-      <Markdown remarkPlugins={streaming ? [remarkGfm] : [remarkGfm, remarkCompleted]} rehypePlugins={user ? [rehypeSanitize, rehypeChatMentions] : [rehypeSanitize]} components={buildComponents(id, project)}>
+      <Markdown remarkPlugins={streaming ? [remarkGfm] : [remarkGfm, remarkCompleted]} rehypePlugins={user ? [rehypeSanitize, rehypeChatMentions] : [rehypeSanitize]} components={components}>
         {source}
       </Markdown>
     </div>

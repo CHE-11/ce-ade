@@ -4,7 +4,7 @@ import { pathMentionToken } from "./agent-context";
 import { fencedCodeRanges } from "./markdown-fences";
 import { fileName } from "./paths";
 
-export type MentionFilterId = "file" | "dir" | "open" | "recent" | "image" | "skill" | "chat";
+export type MentionFilterId = "file" | "dir" | "open" | "recent" | "image" | "skill";
 
 export type MentionFilter = {
   id: MentionFilterId;
@@ -17,7 +17,6 @@ export type MentionFilter = {
 };
 
 export const MENTION_FILTERS: MentionFilter[] = [
-  { id: "chat", aliases: ["chat", "chats"], label: "Chats", hint: "Open and saved chats in this project" },
   { id: "file", aliases: ["file", "files"], label: "Files", hint: "Files only", kind: "files" },
   { id: "dir", aliases: ["dir", "dirs", "folder", "folders"], label: "Folders", hint: "Folders only", kind: "folders" },
   { id: "open", aliases: ["open", "tab", "tabs"], label: "Open files", hint: "Files open in the editor" },
@@ -38,8 +37,8 @@ export type ParsedMention = {
 };
 
 /** The `@` token that ends at the caret. `@/name` and `@dir:name` both list folders. */
-export function parseMention(before: string, includeChats = false): ParsedMention | null {
-  const match = (includeChats && /(^|\s)@(chats?:[^@\r\n:]*)$/i.exec(before)) || /(^|\s)@([^\s@]*)$/.exec(before);
+export function parseMention(before: string): ParsedMention | null {
+  const match = /(^|\s)@([^\s@]*)$/.exec(before);
   if (!match) return null;
   const raw = match[2];
   const start = before.length - raw.length - 1;
@@ -49,17 +48,16 @@ export function parseMention(before: string, includeChats = false): ParsedMentio
   if (prefixed) {
     const word = prefixed[1].toLowerCase();
     const filter = MENTION_FILTERS.find((item) => item.aliases.includes(word));
-    if (filter?.id === "chat" && !includeChats) return { start, query: raw, filter: null };
     if (filter) return { start, query: filter.id === "dir" ? prefixed[2].replace(/\/+$/, "") : prefixed[2], filter: filter.id };
   }
   return { start, query: raw, filter: null };
 }
 
 /** Filters listed with a bare `@`: all of them before anything is typed, then the ones whose name starts with the query. */
-export function suggestFilters(query: string, includeChats = false): MentionFilter[] {
+export function suggestFilters(query: string): MentionFilter[] {
   const needle = query.toLowerCase();
   if (/[/:.\\]/.test(needle)) return [];
-  return MENTION_FILTERS.filter(filter => (includeChats || filter.id !== "chat") && filter.aliases.some(alias => alias.startsWith(needle)));
+  return MENTION_FILTERS.filter(filter => filter.aliases.some(alias => alias.startsWith(needle)));
 }
 
 function compactText(value: string) {
@@ -212,15 +210,6 @@ function scoreLabel(label: ReturnType<typeof indexLabel>, query: ReturnType<type
   return null;
 }
 
-/** Match only the displayed name. Session IDs and transcript text are never search terms. */
-export function rankChatMentions<T extends { chat: { title: string } }>(rows: T[], query: string, limit: number) {
-  return rows.map(item => ({ item, score: localScore(item.chat.title, query) ?? -1 }))
-    .filter(row => row.score >= 0)
-    .sort((a, b) => b.score - a.score)
-    .slice(0, limit)
-    .map(row => row.item);
-}
-
 /** Keep the original two-part token readable while preserving the label for saved chats. */
 export function chatMentionToken(agent: string, session: string, title?: string, recordId = "") {
   const suffix = title ? `:${encodeURIComponent(recordId)}:${encodeURIComponent(title)}` : "";
@@ -316,6 +305,23 @@ export function mentionSpans(text: string): MentionSpan[] {
   return spans;
 }
 
+// Track the expanded @ characters across edits, even when two tokens are identical.
+export function movePlainMentions(starts: Set<number>, previous: string, next: string, caret: number | null) {
+  if (!starts.size || previous === next) return starts;
+  const delta = next.length - previous.length;
+  let prefix = 0;
+  const limit = Math.min(previous.length, next.length, caret == null ? next.length : caret - Math.max(0, delta));
+  while (prefix < limit && previous[prefix] === next[prefix]) prefix++;
+  let suffix = next.length;
+  while (suffix > prefix && suffix - delta > prefix && previous[suffix - delta - 1] === next[suffix - 1]) suffix--;
+  const moved = new Set<number>();
+  for (const start of starts) {
+    if (start < prefix) moved.add(start);
+    else if (start + delta >= suffix) moved.add(start + delta);
+  }
+  return moved;
+}
+
 export type ComposerPart = { kind: "text"; text: string } | { kind: "mention"; token: string };
 
 /**
@@ -323,11 +329,11 @@ export type ComposerPart = { kind: "text"; text: string } | { kind: "mention"; t
  * The token that contains `caret` stays text so the mention menu can keep editing it.
  * Pass null when nothing is being edited and every token should be a chip.
  */
-export function composerParts(text: string, caret: number | null, spans = mentionSpans(text)): ComposerPart[] {
+export function composerParts(text: string, caret: number | null, spans = mentionSpans(text), plainStarts?: ReadonlySet<number>): ComposerPart[] {
   const parts: ComposerPart[] = [];
   let cursor = 0;
   for (const span of spans) {
-    if (caret != null && caret >= span.start && caret <= span.end) continue;
+    if (plainStarts?.has(span.start) || (caret != null && caret >= span.start && caret <= span.end)) continue;
     if (span.start > cursor) parts.push({ kind: "text", text: text.slice(cursor, span.start) });
     parts.push({ kind: "mention", token: span.token });
     cursor = span.end;

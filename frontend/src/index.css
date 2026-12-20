@@ -600,16 +600,6 @@ textarea {
   position: relative;
 }
 
-::highlight(ce-ade-find) {
-  background-color: color-mix(in oklch, var(--app-amber-400) 70%, transparent);
-  color: var(--app-zinc-950);
-}
-
-::highlight(ce-ade-find-current) {
-  background-color: var(--app-sky-500);
-  color: #fff;
-}
-
 /* Same Windows bar on the tab list. Reset it so the webkit thumb is the one that paints. */
 .terminal-tab-list {
   scrollbar-width: auto;

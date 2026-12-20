@@ -1,0 +1,16 @@
+node_modules/
+.pnpm-store/
+.next/
+out/
+next-env.d.ts
+*.tsbuildinfo
+.env*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+coverage/
+playwright-report/
+test-results/
+*.log

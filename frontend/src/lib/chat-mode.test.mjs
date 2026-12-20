@@ -599,6 +599,36 @@ test("one searchable chat list includes formerly collapsed chats and has no proj
   assert.equal(sidebar().get("history-open-one")["aria-pressed"], false);
 });
 
+test("chat code blocks copy their text with indentation and blank lines intact", async () => {
+  const code = "  const value = 1;\n\n";
+  const Markdown = () => null;
+  const nodes = new Map();
+  const render = (type, props) => nodes.set(props.id ?? type, props);
+  let copied, status;
+  const { AgentMarkdown } = await loadHelper("../components/Agent/AgentMarkdown", {
+    "../../lib/agent/markdown-cache": {},
+    "../../lib/cn": { cn: (...classes) => classes.filter(Boolean).join(" ") },
+    "react-markdown": { __esModule: true, default: Markdown },
+    "lucide-react": {},
+    react: {
+      memo: fn => fn, useMemo: fn => fn(), useId: () => "block", useEffect() {},
+      useRef: () => ({ current: { textContent: code + "\n" } }),
+      useState: initial => [initial, value => { status = value; }],
+    },
+    "react/jsx-runtime": { jsx: render, jsxs: render },
+  }, { navigator: { clipboard: { writeText: async text => { copied = text; } } } }, ".tsx");
+
+  const props = { id: "message", source: "", project: null };
+  AgentMarkdown(props);
+  assert.equal(nodes.get(Markdown).components.pre, undefined);
+
+  AgentMarkdown({ ...props, copyCodeBlocks: true });
+  nodes.get(Markdown).components.pre({ children: code });
+  await nodes.get("chat-code-block-copy").onClick();
+  assert.equal(copied, code);
+  assert.equal(status, "Copied");
+});
+
 test("transcript menus distinguish blank space, messages and selected text", async () => {
   const { transcriptSelection } = await import("./agent/selected-markdown.ts");
   const state = { phase: "idle", conversation: { messages: [] } };
@@ -1132,4 +1162,22 @@ test("Agent Mode opens the last standalone file and keeps drafts across recent f
   assert.equal(state().active, "chat.md");
   assert.equal(state().agentPath, "");
   assert.equal(state().openNonce, 1);
+});
+
+test("expanded mentions stay text across edits and only the selected copy loses its chip", async () => {
+  const fences = await loadHelper("markdown-fences");
+  const { composerParts, movePlainMentions, removeMentionSpan } = await loadHelper("agent-mentions", {
+    "./markdown-fences": fences,
+  });
+  const text = "@file @file";
+  const plain = new Set([6]);
+  const parts = composerParts(text, null, undefined, plain);
+  assert.equal(parts[0].kind, "mention");
+  assert.equal(parts[1].text, " @file");
+  const removed = removeMentionSpan(text, 0, 5);
+  const shifted = movePlainMentions(plain, text, removed.text, removed.caret);
+  assert.equal(composerParts(removed.text, null, undefined, shifted)[0].text, "@file");
+  assert.equal(movePlainMentions(plain, text, "@file", 5).size, 0);
+  assert.equal(movePlainMentions(shifted, "@file", text, 6).has(6), true);
+  assert.equal(movePlainMentions(plain, text, "@file @edited", 13).has(6), true);
 });

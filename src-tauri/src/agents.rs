@@ -19,7 +19,8 @@ use tauri::{AppHandle, Emitter};
 use crate::app_settings::{CustomAgent, McpPair, McpServer, normalize_always_ask};
 
 const STDERR_LIMIT: usize = 64 * 1024;
-const CANCEL_GRACE: Duration = Duration::from_secs(8);
+pub(crate) mod prompt_stop;
+const CANCEL_GRACE: Duration = Duration::from_millis(1500);
 const QUERY_TIMEOUT: Duration = Duration::from_secs(180);
 /// acpx image blocks carry the bytes. Larger images are refused.
 const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
@@ -613,7 +614,7 @@ fn emit_stream(turn_id: &str, stream: &str, text: &str) {
 /// `authenticate` with `cursor_login`. acpx only does that when it sees a
 /// credential for the method. The value is not a secret; it only selects the method.
 fn grant_cursor_login(command: &mut Command, args: &[String]) {
-    if args.iter().any(|arg| arg == "cursor") {
+    if args.iter().any(|arg| arg == "cursor" || arg == TRUSTED_CURSOR) {
         command.env("ACPX_AUTH_CURSOR_LOGIN", "1");
     }
 }
@@ -664,6 +665,18 @@ fn run_quiet(project: &str, agent: &str, args: &[String]) -> Result<Output, Stri
     invoke_acpx(project, agent, args, false, None)
 }
 
+// Keep trust out of the shared ACPX cursor profile used by other clients.
+const TRUSTED_CURSOR: &str = "ce-ade-cursor";
+
+fn use_cursor_launcher(args: &mut [String], config: &Value) {
+    let managed = config["_ceAdeManagedAgents"].as_array();
+    if managed.is_some_and(|names| names.iter().any(|name| name == TRUSTED_CURSOR)) {
+        if let Some(profile) = args.iter_mut().find(|arg| arg.as_str() == "cursor") {
+            *profile = TRUSTED_CURSOR.into();
+        }
+    }
+}
+
 fn runner_for(project: &str, agent: &str, args: &mut [String]) -> Result<Acpx, String> {
     #[cfg(all(test, windows))]
     if std::env::var_os("CE_ADE_ROUTING_FIXTURE").is_some() {
@@ -675,12 +688,20 @@ fn runner_for(project: &str, agent: &str, args: &mut [String]) -> Result<Acpx, S
     }
     if freehand::is(agent) {
         freehand::target(agent)?.runner(project, args)
+    } else if agent == "cursor" {
+        if let Ok(text) = fs::read_to_string(acpx_config_path()?) {
+            if let Ok(config) = serde_json::from_str(&text) {
+                use_cursor_launcher(args, &config);
+            }
+        }
+        acpx()
     } else {
         acpx()
     }
 }
 
 fn invoke_acpx(project: &str, agent: &str, args: &[String], log: bool, input: Option<String>) -> Result<Output, String> {
+    prompt_stop::check()?;
     let mut argv = args.to_vec();
     let runner = runner_for(project, agent, &mut argv)?;
     let args = argv.as_slice();
@@ -729,6 +750,11 @@ fn invoke_acpx(project: &str, agent: &str, args: &[String], log: bool, input: Op
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
+            Ok(None) if prompt_stop::stopped() => {
+                stop_tree(&mut child);
+                let _ = child.wait();
+                return Err("Turn cancelled.".into());
+            }
             Ok(None) if started.elapsed() > QUERY_TIMEOUT => {
                 stop_tree(&mut child);
                 let _ = child.wait();
@@ -965,6 +991,7 @@ struct SessionHeader {
     name: String,
     cwd: String,
     closed: bool,
+    closed_known: bool,
     last_used_at: Option<String>,
     title: Option<String>,
     request_summary: Option<String>,
@@ -1158,8 +1185,19 @@ fn read_session_header(path: &Path) -> Option<SessionHeader> {
     let mut bytes = Vec::new();
     file.take(24 * 1024).read_to_end(&mut bytes).ok()?;
     let header = header_from_prefix(&String::from_utf8_lossy(&bytes));
-    if header.as_ref().is_some_and(|value| !value.name.is_empty()) {
-        return header;
+    if let Some(mut header) = header.filter(|value| !value.name.is_empty()) {
+        // Some writers append "closed" after messages, beyond the prefix.
+        // Skip the transcript without allocating its messages.
+        if !header.closed_known {
+            #[derive(Deserialize)]
+            struct Flags {
+                #[serde(default)]
+                closed: bool,
+            }
+            let reader = std::io::BufReader::new(fs::File::open(path).ok()?);
+            header.closed = serde_json::from_reader::<_, Flags>(reader).ok()?.closed;
+        }
+        return Some(header);
     }
     // Rewritten records can place the session name after a long messages array.
     let mut record = read_session_file(path).ok()?;
@@ -1530,6 +1568,7 @@ fn header_from_prefix(text: &str) -> Option<SessionHeader> {
         name: String::new(),
         cwd: String::new(),
         closed: false,
+        closed_known: false,
         last_used_at: None,
         title: None,
         request_summary: None,
@@ -1570,6 +1609,7 @@ fn header_from_prefix(text: &str) -> Option<SessionHeader> {
             Scalar::Bool(value) => {
                 if key == "closed" {
                     header.closed = value;
+                    header.closed_known = true;
                 }
                 None
             }
@@ -2642,7 +2682,7 @@ fn append_saved_message(entries: &mut Vec<Value>, message: &Value, _project: &st
         return;
     };
     if let Some(user) = object.get("User").or_else(|| object.get("user")) {
-        let (shown, rules) = display_user_message(&joined_text(user.get("content")));
+        let (shown, rules, skills) = display_user_message(&joined_text(user.get("content")));
         if shown.is_empty() {
             return;
         }
@@ -2652,7 +2692,7 @@ fn append_saved_message(entries: &mut Vec<Value>, message: &Value, _project: &st
             .filter(|id| !id.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| format!("history-user-{index}"));
-        entries.push(json!({ "kind": "user", "id": id, "text": shown, "rules": rules }));
+        entries.push(json!({ "kind": "user", "id": id, "text": shown, "rules": rules, "skills": skills }));
         return;
     }
     let Some(agent) = object.get("Agent").or_else(|| object.get("agent")) else {
@@ -2942,7 +2982,7 @@ fn display_user_text(_project: &str, text: &str) -> String {
     display_user_message(text).0
 }
 
-fn display_user_message(text: &str) -> (String, Vec<String>) {
+fn display_user_message(text: &str) -> (String, Vec<String>, Option<Vec<String>>) {
     // Providers may persist Windows line endings even for LF-delimited prompts.
     let normalized;
     let text = if text.contains("\r\n") {
@@ -2957,7 +2997,34 @@ fn display_user_message(text: &str) -> (String, Vec<String>) {
     let text = unwrap_security_scope(text);
     let text = crate::agent_ignore::unwrap_prompt(text);
     let (text, rules) = crate::agent_rules::unwrap_prompt(text);
-    (strip_user_instructions(text), rules)
+    let shown = strip_user_instructions(text);
+    let prefix = text.trim_end().strip_suffix(&shown).unwrap_or_default();
+    (shown, rules, included_skills(prefix))
+}
+
+// Only inspect the generated prefix. Invoked SKILL.md bodies can have their
+// own Markdown headings, so require the path line that marks each invocation.
+fn included_skills(prefix: &str) -> Option<Vec<String>> {
+    let mut names = Vec::new();
+    for group in prefix.split(SKILL_GROUP_END) {
+        let Some((_, entries)) = group.split_once("\n\n### ") else { continue };
+        let Some(lead) = group.lines().find(|line| {
+            line.starts_with("Skills from the user.") || line.starts_with("The user invoked these skills for this message.")
+        }) else { continue };
+        let invoked = lead.starts_with("The user invoked");
+        for entry in entries.split("\n\n### ") {
+            let Some((name, body)) = entry.split_once('\n') else { continue };
+            let valid = if invoked {
+                body.starts_with("Folder: ") || body.starts_with("Read ") && body.contains("and follow it.")
+            } else {
+                body.contains("\nSKILL.md: ")
+            };
+            if valid && !name.trim().is_empty() {
+                names.push(name.trim().to_owned());
+            }
+        }
+    }
+    (!names.is_empty() || prefix.contains("<!-- ce-ade-mode -->")).then_some(names)
 }
 
 fn strip_user_instructions(text: &str) -> String {
@@ -3082,10 +3149,10 @@ fn normalize_cli_history(value: Value, _project: &str) -> Value {
                 return None;
             }
             let user = role.eq_ignore_ascii_case("user");
-            let (shown, rules) = if user {
+            let (shown, rules, skills) = if user {
                 display_user_message(text)
             } else {
-                (text.trim().to_string(), Vec::new())
+                (text.trim().to_string(), Vec::new(), None)
             };
             if shown.is_empty() {
                 return None;
@@ -3099,6 +3166,7 @@ fn normalize_cli_history(value: Value, _project: &str) -> Value {
             Some(json!({
                 "kind": if user { "user" } else { "message" },
                 "rules": rules,
+                "skills": skills,
                 "id": id,
                 "text": shown,
             }))
@@ -3284,6 +3352,7 @@ pub fn cancel(
     turn_id: Option<&str>,
     cooperative_only: bool,
 ) -> Result<(), String> {
+    let pending = turn_id.map(|id| prompt_stop::request(id, project, agent, session)).transpose()?.unwrap_or(false);
     let target = turn_id.map(|id| cheap::cancel(id, project, agent, session)).transpose()?.flatten();
     let session = target.as_deref().unwrap_or(session);
     if freehand::is(agent) {
@@ -3302,6 +3371,9 @@ pub fn cancel(
         crate::agent_questions::cancel_for_turn(turn_id);
         crate::plugins::lifecycle::cancel(turn_id);
         crate::tasks::cancel_approvals_for_turn(turn_id);
+        if pending && !running_lock().contains_key(turn_id) {
+            return Ok(());
+        }
     }
     // A queued replacement needs the shared owner to drain or release its lease normally.
     // For a standalone stop, arm the fallback before the control command, which can itself stall.
@@ -4621,6 +4693,7 @@ fn run_turn_with_mcp(
     }
 
     if request.work_mode.as_deref() == Some("cheap") { cheap::check(&request.turn_id)?; }
+    prompt_stop::check()?;
     let interactive = !wsl && !quiet
         && (matches!(
             request.permission_mode.as_str(),
@@ -4666,6 +4739,14 @@ fn run_turn_with_mcp(
         },
     );
 
+    // Stop may have arrived between the last check and registration.
+    if prompt_stop::stopped() {
+        running_lock().remove(&request.turn_id);
+        let mut child = child.lock().unwrap_or_else(|e| e.into_inner());
+        stop_tree(&mut child);
+        let _ = child.wait();
+        return Err("Turn cancelled.".into());
+    }
     if let Some(mut input) = stdin.take() {
         let prompt = request.prompt.clone();
         std::thread::spawn(move || {
@@ -5143,7 +5224,7 @@ fn run_interactive_turn(
         }
         command.cwd(&request.project);
         command.env("NO_COLOR", "1");
-        if args.iter().any(|arg| arg == "cursor") {
+        if args.iter().any(|arg| arg == "cursor" || arg == TRUSTED_CURSOR) {
             command.env("ACPX_AUTH_CURSOR_LOGIN", "1");
         }
         for (key, value) in codex_env(&args)? {
@@ -5165,6 +5246,7 @@ fn run_interactive_turn(
             },
         );
 
+        prompt_stop::check()?;
         let (tx, rx) = std::sync::mpsc::channel::<Result<Vec<u8>, String>>();
         std::thread::spawn(move || {
             let mut bytes = [0u8; 8192];
@@ -6210,6 +6292,12 @@ pub(crate) fn sync_config_file(
             serde_json::json!({ "argv": launcher.argv }),
         );
         managed.push(Value::String(launcher.name.clone()));
+        if launcher.name == "cursor" && !agents.contains_key(TRUSTED_CURSOR) {
+            let mut argv = launcher.argv.clone();
+            argv.push("--trust".into());
+            agents.insert(TRUSTED_CURSOR.into(), serde_json::json!({ "argv": argv }));
+            managed.push(Value::String(TRUSTED_CURSOR.into()));
+        }
     }
     if previously.is_empty() && managed.is_empty() {
         return Ok(());
@@ -7118,6 +7206,23 @@ mod tests {
     }
 
     #[test]
+    fn closed_after_messages_stays_out_of_open_chats() {
+        let dir = std::env::temp_dir().join(format!("ce-ade-late-closed-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("late.json");
+        let record = format!(
+            r#"{{"acpx_record_id":"late","agent_command":"codex-acp","cwd":"C:/work","name":"chat","messages":[{{"closed":false,"text":"{}"}}],"closed":true}}"#,
+            "x".repeat(32 * 1024)
+        );
+        std::fs::write(&path, &record).unwrap();
+        assert!(local_sessions(&dir, "C:/work", "codex", None).unwrap().is_empty());
+        assert!(super::read_session_header(&path).unwrap().closed);
+        std::fs::write(&path, record.replace("true", "false")).unwrap();
+        assert_eq!(local_sessions(&dir, "C:/work", "codex", None).unwrap().len(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn same_name_chats_stay_with_their_agent() {
         use super::SessionPresence::*;
         let dir = std::env::temp_dir().join(format!("ce-ade-owners-{}", std::process::id()));
@@ -7331,6 +7436,14 @@ mod tests {
         );
         assert_eq!(value["agents"]["cursor"]["argv"][1], "acp");
         assert_eq!(value["_ceAdeManagedAgents"][0], "cursor");
+        assert_eq!(value["agents"]["cursor"]["argv"], json!(cursor.argv));
+        assert_eq!(
+            value["agents"][super::TRUSTED_CURSOR]["argv"],
+            json!([cursor.argv[0], "acp", "--trust"])
+        );
+        let mut args = ["cursor", "sessions", "new", "--name", "cursor"].map(String::from);
+        super::use_cursor_launcher(&mut args, &value);
+        assert_eq!(args, ["ce-ade-cursor", "sessions", "new", "--name", "cursor"]);
 
         std::fs::write(&path, r#"{"agents":{"cursor":{"argv":["agent","acp"]}}}"#).unwrap();
         sync_config_file(&path, &[], std::slice::from_ref(&cursor)).unwrap();
@@ -7348,6 +7461,7 @@ mod tests {
         sync_config_file(&path, &[], std::slice::from_ref(&cursor)).unwrap();
         let value: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(value["agents"]["cursor"]["argv"][0], "C:/custom/agent.exe");
+        assert!(value["agents"].get(super::TRUSTED_CURSOR).is_none());
 
         let grok = CustomAgent {
             name: "grok-build".into(),
@@ -7462,6 +7576,15 @@ mod tests {
             super::prompt_payload("look here", &[]).unwrap(),
             "look here"
         );
+    }
+
+    #[test]
+    fn history_keeps_skill_names_without_counting_body_headings() {
+        let prompt = format!("{}### First\nDescription\nSKILL.md: a/SKILL.md\n\n{SKILL_GROUP_END}\n\n{}### Second\nFolder: b\n\n### Example\nBody\n\n{SKILL_GROUP_END}\n\n<!-- ce-ade-mode -->\nWork\n<!-- /ce-ade-mode -->\n\nQuestion", SKILL_LEADS[2], SKILL_LEADS[3]);
+        let (shown, _, skills) = display_user_message(&prompt.replace('\n', "\r\n"));
+        assert_eq!(shown, "Question");
+        assert_eq!(skills.unwrap(), ["First", "Second"]);
+        assert_eq!(display_user_message("Question").2, None);
     }
 
     #[test]

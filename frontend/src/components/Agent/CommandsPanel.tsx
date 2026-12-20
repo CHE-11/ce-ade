@@ -1,9 +1,10 @@
 import { memo, useCallback, useEffect, useMemo, useState, type MouseEvent } from "react";
-import { CheckCircle2, CircleAlert, Loader2 } from "lucide-react";
-import { commandClipboard, commandDetails, selectCommand, type Command, type CommandSelection } from "../../lib/agent-commands";
+import { CheckCircle2, CircleAlert, Clock3, Loader2 } from "lucide-react";
+import { commandClipboard, commandDetails, commandStatus, commandStatusLabel, selectCommand, type Command, type CommandSelection } from "../../lib/agent-commands";
 import { formatDuration } from "../../lib/chat-stats";
 import { cn } from "../../lib/cn";
 import { fileName } from "../../lib/paths";
+import { reconcileCommands } from "../../lib/stores/agents";
 import { useCommands } from "../../lib/stores/commands";
 
 export function useCommandClock(enabled: boolean) {
@@ -23,6 +24,7 @@ const CommandRow = memo(function CommandRow({ command, id, now, selected, onSele
 }) {
   const { tool, title, session, project, startedAt, key } = command;
   const { summary } = commandDetails(tool);
+  const status = commandStatus(command);
   return (
     <div id={`${id}-container`} className={cn("flex items-center border-b border-zinc-800/70 pl-3 select-none",
       selected ? "bg-sky-500/15 hover:bg-sky-500/20" : "hover:bg-zinc-800")}>
@@ -34,7 +36,8 @@ const CommandRow = memo(function CommandRow({ command, id, now, selected, onSele
       useCommands.getState().inspect(key);
     }}
       className="flex min-w-0 flex-1 items-start gap-2 px-3 py-2 text-left focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-sky-500">
-      {command.endedAt == null ? <Loader2 size={13} className="mt-0.5 shrink-0 animate-spin text-sky-400" />
+      {status === "approval" || status === "pending" ? <Clock3 size={13} className="mt-0.5 shrink-0 text-amber-400" />
+        : status === "in_progress" ? <Loader2 size={13} className="mt-0.5 shrink-0 motion-safe:animate-spin text-sky-400" />
         : tool.status === "completed" ? <CheckCircle2 size={13} className="mt-0.5 shrink-0 text-emerald-400" />
         : <CircleAlert size={13} className={cn("mt-0.5 shrink-0", tool.status === "failed" ? "text-red-400" : "text-amber-400")} />}
       <span id={`${id}-info`} className="min-w-0 flex-1">
@@ -44,8 +47,8 @@ const CommandRow = memo(function CommandRow({ command, id, now, selected, onSele
           <span id={`${id}-chat`} className="truncate" title={session}>{title ? `${title} · ` : ""}{session}</span>
         </span>
       </span>
-      <span id={`${id}-status`} className="shrink-0 text-right text-[11px] text-zinc-400 capitalize tabular-nums">
-        {command.endedAt == null ? "Running" : tool.status}
+      <span id={`${id}-status`} className="shrink-0 text-right text-[11px] text-zinc-400 tabular-nums">
+        {commandStatusLabel(status)}
         <span id={`${id}-duration`} className="mt-1 block normal-case">{formatDuration(now - startedAt)}</span>
       </span>
     </button>
@@ -57,6 +60,9 @@ const control = "min-w-0 rounded border border-zinc-700 bg-zinc-900 px-2 py-1 te
 const emptySelection: CommandSelection = { keys: new Set(), anchor: null };
 
 export function CommandsPanel({ visible, instance }: { visible: boolean; instance?: string }) {
+  useEffect(() => {
+    if (visible) reconcileCommands();
+  }, [visible]);
   const running = useCommands(state => visible ? state.running : null);
   const history = useCommands(state => visible ? state.history : null);
   const storageError = useCommands(state => state.storageError);
@@ -74,7 +80,7 @@ export function CommandsPanel({ visible, instance }: { visible: boolean; instanc
   const rows = useMemo(() => {
     const term = query.trim().toLowerCase();
     return all.filter(item => {
-      if ((project && item.project !== project) || (status && item.tool.status !== status)) return false;
+      if ((project && item.project !== project) || (status && commandStatus(item) !== status)) return false;
       if (!term) return true;
       const { summary, command, purpose } = commandDetails(item.tool);
       return [item.project, item.session, item.title, item.tool.title, summary, command, purpose]
@@ -139,8 +145,8 @@ export function CommandsPanel({ visible, instance }: { visible: boolean; instanc
         <select id={`${id}-status`} aria-label="Status" className={cn(control, "grow basis-24")}
           value={status} onChange={event => setStatus(event.target.value)}>
           <option id={`${id}-all`} value="">All statuses</option>
-          {["in_progress", "completed", "failed", "cancelled", "interrupted"].map(value =>
-            <option id={`${id}-filter-${value}`} key={value} value={value}>{value === "in_progress" ? "Running" : value[0].toUpperCase() + value.slice(1)}</option>)}
+          {["in_progress", "approval", "pending", "completed", "failed", "cancelled", "interrupted"].map(value =>
+            <option id={`${id}-filter-${value}`} key={value} value={value}>{commandStatusLabel(value)}</option>)}
         </select>
       </div>
       {selected.length > 0 && (
@@ -148,6 +154,13 @@ export function CommandsPanel({ visible, instance }: { visible: boolean; instanc
           <span id={`${id}-selected`} className="text-sky-300">{selected.length} selected</span>
           <button id={`${id}-copy`} className={cn(control, "hover:bg-zinc-800")} onClick={() => copy(false)}>Copy Commands</button>
           <button id={`${id}-copy-output`} className={cn(control, "hover:bg-zinc-800")} onClick={() => copy(true)}>Copy with Output</button>
+          {selected.some(row => row.tool.status === "interrupted") && (
+            <button id={`${id}-clear-interrupted`} type="button" className={cn(control, "hover:bg-zinc-800")}
+              title="Remove only selected interrupted entries from history. No processes will be stopped."
+              onClick={() => useCommands.getState().clearInterrupted(selected.map(row => row.key))}>
+              Clear interrupted
+            </button>
+          )}
           <button id={`${id}-deselect`} className="hover:text-white" onClick={() => setSelection(emptySelection)}>Deselect All</button>
           <span id={`${id}-feedback`} role="status">{feedback}</span>
         </div>

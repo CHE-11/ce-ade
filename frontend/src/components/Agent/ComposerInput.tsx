@@ -1,9 +1,9 @@
 import { createRoot, type Root } from "react-dom/client";
 import { beginInteraction, finishInteraction } from "../../lib/interaction-metrics";
 import { forwardRef, useImperativeHandle, useLayoutEffect, useRef, type ClipboardEvent as ReactClipboardEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { composerParts, mentionTokenLabel, removeMentionSpan, tidyMentionDeletion, type MentionSpan } from "../../lib/agent-mentions";
+import { composerParts, movePlainMentions, mentionSpans, mentionTokenLabel, removeMentionSpan, tidyMentionDeletion, type MentionSpan } from "../../lib/agent-mentions";
 import { domId } from "../../lib/tree";
-import { MentionChipFace, mentionChipClass } from "./MentionChip";
+import { MentionChipFace, mentionChipClass, openMentionFile } from "./MentionChip";
 
 export type ComposerInputHandle = {
   readValue: () => string;
@@ -16,7 +16,7 @@ export type ComposerInputHandle = {
   restore: (caret: number, chips: MentionSpan[]) => void;
   placeCaret: (offset: number) => void;
   insertText: (text: string) => void;
-  /** True when a chip already owns this `@token` range, so the mention menu should stay closed. */
+  /** True when a chip or expanded mention owns this `@token` range, so the mention menu should stay closed. */
   ownsMention: (start: number, end: number) => boolean;
 };
 
@@ -27,7 +27,7 @@ type Props = {
   placeholder: string;
   spellCheck?: boolean;
   onValue: (value: string, caret: number, inputType: string) => void;
-  onCaret: (caret: number) => void;
+  onCaret: (caret: number, chips?: MentionSpan[]) => void;
   onKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
   /** Return true when the paste was handled, such as an image or video. */
   onPaste: (event: ReactClipboardEvent<HTMLDivElement>) => boolean;
@@ -332,7 +332,21 @@ function chipsHealthy(root: HTMLElement) {
   return roots != null && roots.length === hosts;
 }
 
-function createChip(id: string, index: number, token: string, onRemove: (chip: HTMLElement) => void) {
+function chipSpans(root: HTMLElement) {
+  const spans: MentionSpan[] = [];
+  if (!root.querySelector("[data-mention-token]")) return spans;
+  let start = 0;
+  for (const item of flatten(root)) {
+    const end = start + itemLength(item);
+    if (item.kind === "chip") spans.push({ start, end, token: item.token });
+    start = end;
+  }
+  return spans;
+}
+
+type ChipAction = (chip: HTMLElement, remove: boolean) => void;
+
+function createChip(id: string, index: number, token: string, onChip: ChipAction) {
   const chipId = domId(`${id}-file`, `${index}:${token}`);
   const chip = document.createElement("span");
   chip.id = chipId;
@@ -342,7 +356,7 @@ function createChip(id: string, index: number, token: string, onRemove: (chip: H
   chip.className = mentionChipClass(true);
   chip.title = view.title;
   chip.setAttribute("role", "button");
-  chip.setAttribute("aria-label", `Hide ${view.label}`);
+  chip.setAttribute("aria-label", `Edit ${view.label}`);
   const body = document.createElement("span");
   body.id = `${chipId}-body`;
   body.dataset.chipBody = "true";
@@ -352,12 +366,14 @@ function createChip(id: string, index: number, token: string, onRemove: (chip: H
     if (event.button !== 0) return;
     event.preventDefault();
     event.stopPropagation();
-    onRemove(chip);
+    const remove = event.target instanceof Element && !!event.target.closest("[data-remove-mention]");
+    if (!remove && (event.ctrlKey || event.metaKey)) void openMentionFile(view);
+    else onChip(chip, remove);
   });
   return chip;
 }
 
-function paintEditor(root: HTMLElement, id: string, value: string, caret: number | null, onRemove: (chip: HTMLElement) => void, chips?: MentionSpan[]) {
+function paintEditor(root: HTMLElement, id: string, value: string, caret: number | null, onChip: ChipAction, chips?: MentionSpan[], plainStarts?: ReadonlySet<number>) {
   unmountChips(root);
   if (value === "") {
     const br = document.createElement("br");
@@ -367,12 +383,12 @@ function paintEditor(root: HTMLElement, id: string, value: string, caret: number
   }
   const fragment = document.createDocumentFragment();
   let mentionIndex = 0;
-  for (const part of composerParts(value, chips ? null : caret, chips)) {
+  for (const part of composerParts(value, chips ? null : caret, chips, plainStarts)) {
     if (part.kind === "text") {
       fragment.append(document.createTextNode(part.text));
       continue;
     }
-    fragment.append(createChip(id, mentionIndex, part.token, onRemove));
+    fragment.append(createChip(id, mentionIndex, part.token, onChip));
     mentionIndex += 1;
   }
   if (fragment.lastChild instanceof HTMLElement) fragment.append(document.createTextNode(""));
@@ -414,6 +430,7 @@ export const ComposerInput = forwardRef<ComposerInputHandle, Props>(function Com
   const valueRef = useRef(value);
   const caretRef = useRef(0);
   const queuedCaret = useRef<number | null>(null);
+  const plainStarts = useRef(new Set<number>());
   const restoredChips = useRef<MentionSpan[] | undefined>(undefined);
   /** Caret requested by placeCaret. Kept until after paint so a mention insert lands after the chip. */
   const pendingPlace = useRef<number | null>(null);
@@ -427,7 +444,7 @@ export const ComposerInput = forwardRef<ComposerInputHandle, Props>(function Com
   const onCaretRef = useRef(onCaret);
   const onKeyDownRef = useRef(onKeyDown);
   const onPasteRef = useRef(onPaste);
-  const removeRef = useRef<(chip: HTMLElement) => void>(() => undefined);
+  const chipActionRef = useRef<ChipAction>(() => undefined);
   valueRef.current = value;
   onValueRef.current = onValue;
   onCaretRef.current = onCaret;
@@ -435,6 +452,7 @@ export const ComposerInput = forwardRef<ComposerInputHandle, Props>(function Com
   onPasteRef.current = onPaste;
 
   const emit = (next: string, caret: number, place: boolean, inputType = "") => {
+    plainStarts.current = movePlainMentions(plainStarts.current, valueRef.current, next, caret);
     fromEditor.current = true;
     caretRef.current = caret;
     if (place) queuedCaret.current = caret;
@@ -461,12 +479,23 @@ export const ComposerInput = forwardRef<ComposerInputHandle, Props>(function Com
     root.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
   };
 
-  removeRef.current = (chip) => {
+  chipActionRef.current = (chip, remove) => {
     const root = rootRef.current;
     if (!root) return;
     const token = chip.dataset.mentionToken ?? "";
     const start = offsetOfChip(root, chip);
-    const next = removeMentionSpan(readText(root), start, start + token.length + 1);
+    const text = readText(root);
+    const end = start + token.length + 1;
+    if (!remove) {
+      const chips = chipSpans(root).filter((span) => span.start !== start);
+      plainStarts.current.add(start);
+      paintEditor(root, id, text, end, (node, drop) => chipActionRef.current(node, drop), chips);
+      caretRef.current = end;
+      placeCaretNow(root, end);
+      onCaretRef.current(end, chips);
+      return;
+    }
+    const next = removeMentionSpan(text, start, end);
     emit(next.text, next.caret, true);
   };
 
@@ -492,15 +521,7 @@ export const ComposerInput = forwardRef<ComposerInputHandle, Props>(function Com
     },
     chips() {
       const root = rootRef.current;
-      const spans: MentionSpan[] = [];
-      if (!root || !root.querySelector("[data-mention-token]")) return spans;
-      let start = 0;
-      for (const item of flatten(root)) {
-        const end = start + itemLength(item);
-        if (item.kind === "chip") spans.push({ start, end, token: item.token });
-        start = end;
-      }
-      return spans;
+      return root ? chipSpans(root) : [];
     },
     restore(caret, chips) {
       restoredChips.current = chips;
@@ -531,7 +552,7 @@ export const ComposerInput = forwardRef<ComposerInputHandle, Props>(function Com
     },
     ownsMention(start: number, end: number) {
       const root = rootRef.current;
-      return root ? ownsChip(root, start, end) : false;
+      return plainStarts.current.has(start) || !!root && ownsChip(root, start, end);
     },
   }));
 
@@ -548,6 +569,12 @@ export const ComposerInput = forwardRef<ComposerInputHandle, Props>(function Com
     const scanned = root.dataset.painted === "1" ? scanEditor(root) : null;
     const intact = Boolean(scanned && scanned.clean && scanned.text === value && chipsHealthy(root));
     const chips = restoredChips.current;
+    if (chips) {
+      const shown = new Set(chips.map((span) => span.start));
+      plainStarts.current = new Set(mentionSpans(value).map((span) => span.start).filter((start) => !shown.has(start)));
+    } else if (!editorEdit && scanned) {
+      plainStarts.current = movePlainMentions(plainStarts.current, scanned.text, value, queued);
+    }
     restoredChips.current = undefined;
     if (intact && !chips) {
       verifiedValue.current = value;
@@ -555,7 +582,7 @@ export const ComposerInput = forwardRef<ComposerInputHandle, Props>(function Com
       return;
     }
     const caret = queued ?? (editorEdit ? caretRef.current : document.activeElement === root ? value.length : null);
-    paintEditor(root, id, value, caret, (chip) => removeRef.current(chip), chips);
+    paintEditor(root, id, value, caret, (chip, remove) => chipActionRef.current(chip, remove), chips, plainStarts.current);
     root.dataset.painted = "1";
     verifiedValue.current = value;
     if (caret != null && (queued != null || editorEdit || document.activeElement === root)) {
@@ -670,7 +697,7 @@ export const ComposerInput = forwardRef<ComposerInputHandle, Props>(function Com
             const chip = adjacentChip(root, "before");
             if (chip) {
               event.preventDefault();
-              removeRef.current(chip);
+              chipActionRef.current(chip, true);
               return;
             }
           }
@@ -678,7 +705,7 @@ export const ComposerInput = forwardRef<ComposerInputHandle, Props>(function Com
             const chip = adjacentChip(root, "after");
             if (chip) {
               event.preventDefault();
-              removeRef.current(chip);
+              chipActionRef.current(chip, true);
               return;
             }
           }

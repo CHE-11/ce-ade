@@ -76,6 +76,7 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
   { id: "show-history", label: "Show Agent History", group: "View", binding: "" },
   { id: "show-acpx-test", label: "Show ACPX Test", group: "View", binding: "" },
   { id: "show-usage", label: "Show Usage", group: "View", binding: "" },
+  { id: "show-companion", label: "Show Companion", group: "View", binding: "" },
   { id: "show-endpointer", label: "Show Endpointer", group: "View", binding: "" },
   ...foldCommands,
   { id: "show-ai-usage", label: "Show AI Usage", group: "View", binding: "" },
