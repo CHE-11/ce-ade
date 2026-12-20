@@ -134,11 +134,11 @@ type EditorStore = {
   openGraph: (repo: string) => string;
   openPrs: (repo: string, focus: number | null) => string;
   openStash: (repo: string, stashId: string, label: string, path: string | null) => string;
-  openSettings: (section: SettingsSection) => string;
-  openDocs: (section: DocsSection) => string;
-  /** Focuses the keyboard shortcuts tab, or opens one. */
-  openShortcuts: () => string;
-  /** Closes the keyboard shortcuts tab when it is already active. Otherwise opens it. */
+  utility: Extract<TabDraft, { kind: "settings" | "docs" | "shortcuts" }> | null;
+  closeUtility: () => void;
+  openSettings: (section: SettingsSection) => void;
+  openDocs: (section: DocsSection) => void;
+  openShortcuts: () => void;
   toggleShortcuts: () => void;
   /** Focuses the tab for a file under the settings skills folder, or opens one. */
   openSkillFile: (root: string, path: string) => string;
@@ -579,20 +579,13 @@ function restoreUncached(saved: Saved | null) {
     const groupId = preferred && !used.has(preferred) ? preferred : (GROUP_IDS.find((id) => !used.has(id)) ?? FIRST_GROUP);
     used.add(groupId);
     const ids: string[] = [];
-    for (const rawItem of Array.isArray(raw.tabs) ? raw.tabs : []) {
-      const kind = rawItem && typeof rawItem === "object" ? (rawItem as { kind?: string }).kind : undefined;
-      const section = kind === "settings" ? (rawItem as { section?: string }).section : undefined;
-      if (section === "shortcuts") continue;
-      const item =
-        section === "ai"
-          ? { ...(rawItem as object), section: "git" }
-          : section === "ignore"
-            ? { ...(rawItem as object), section: "app" }
-            : section === "agent-providers"
-              ? { ...(rawItem as object), section: "agents" }
-              : rawItem;
+    let restoredActive: string | undefined;
+    const items = Array.isArray(raw.tabs) ? raw.tabs : [];
+    for (const [position, item] of items.entries()) {
       if (!isSavedTab(item)) continue;
-      let draft = item.kind === "docs" ? { ...item, section: "home" as const } : item;
+      // Older workspaces saved these right-panel views as editor tabs.
+      if (item.kind === "settings" || item.kind === "docs" || item.kind === "shortcuts") continue;
+      let draft = item;
       if (draft.kind === "browser") {
         if (seenBrowsers.has(draft.key)) continue;
         seenBrowsers.add(draft.key);
@@ -626,7 +619,7 @@ function restoreUncached(saved: Saved | null) {
           pinned: draft.pinned,
         };
       }
-      if (draft.kind === "agent" || draft.kind === "plan" || draft.kind === "settings" || draft.kind === "docs" || draft.kind === "shortcuts" || draft.kind === "skill") {
+      if (draft.kind === "agent" || draft.kind === "plan" || draft.kind === "skill") {
         const unique = tabIdentity(draft);
         if (seenUnique.has(unique)) continue;
         seenUnique.add(unique);
@@ -634,10 +627,11 @@ function restoreUncached(saved: Saved | null) {
       const id = `${tabIdentity(draft)}@${groupId}`;
       if (tabs[id]) continue;
       tabs[id] = { ...(draft as Tab), id, ...(draft.kind === "file" || draft.kind === "diff" ? { preview: false } : {}) } as Tab;
+      if (position === raw.active) restoredActive = id;
       ids.push(id);
     }
     if (ids.length > 0 || index === 0) {
-      const active = ids[typeof raw.active === "number" ? raw.active : 0] ?? ids[0] ?? null;
+      const active = restoredActive ?? ids[0] ?? null;
       groups.push({ id: groupId, tabs: ids, active });
     }
   });
@@ -759,72 +753,8 @@ export const useEditor = create<EditorStore>((set, get) => {
     get().activate(tabId, group.id);
   };
 
-  /** One documentation tab in this project. Opening it again focuses that tab and switches section. */
-  const focusDocs = (section: DocsSection) => {
-    const state = get();
-    for (const group of state.groups) {
-      const id = group.tabs.find((tabId) => state.tabs[tabId]?.kind === "docs");
-      const existing = id ? state.tabs[id] : undefined;
-      if (!id || !existing || existing.kind !== "docs") continue;
-      const current: DocsEditorTab = existing;
-      const tabs = current.section === section ? state.tabs : { ...state.tabs, [id]: { ...current, section } };
-      commit({
-        tabs,
-        groups: state.groups.map((item) => (item.id === group.id ? { ...item, active: id } : item)),
-        activeGroup: group.id,
-      });
-      return id;
-    }
-    return null;
-  };
-
-  /** One keyboard shortcuts tab in this project. Opening it again focuses that tab. */
-  const focusShortcuts = () => {
-    const state = get();
-    for (const group of state.groups) {
-      const id = group.tabs.find((tabId) => state.tabs[tabId]?.kind === "shortcuts");
-      if (!id) continue;
-      commit({
-        groups: state.groups.map((item) => (item.id === group.id ? { ...item, active: id } : item)),
-        activeGroup: group.id,
-      });
-      return id;
-    }
-    return null;
-  };
-
-  /** One settings tab in this project. Opening it again focuses that tab and switches section. */
-  const focusSettings = (section: SettingsSection) => {
-    const state = get();
-    for (const group of state.groups) {
-      const id = group.tabs.find((tabId) => state.tabs[tabId]?.kind === "settings");
-      const existing = id ? state.tabs[id] : undefined;
-      if (!id || existing?.kind !== "settings") continue;
-      const tabs = existing.section === section ? state.tabs : { ...state.tabs, [id]: { ...existing, section } };
-      commit({
-        tabs,
-        groups: state.groups.map((item) => (item.id === group.id ? { ...item, active: id } : item)),
-        activeGroup: group.id,
-      });
-      return id;
-    }
-    return null;
-  };
-
   /** Adds or focuses a tab. A preview tab replaces the group's current preview tab. */
   const open = (draft: TabDraft, options: OpenOptions = {}) => {
-    if (draft.kind === "settings") {
-      const focused = focusSettings(draft.section);
-      if (focused) return focused;
-    }
-    if (draft.kind === "docs") {
-      const focused = focusDocs(draft.section);
-      if (focused) return focused;
-    }
-    if (draft.kind === "shortcuts") {
-      const focused = focusShortcuts();
-      if (focused) return focused;
-    }
     if (draft.kind === "agent") {
       const existing = agentTabFor(get().tabs, draft.agent, draft.session);
       if (existing) {
@@ -944,7 +874,7 @@ export const useEditor = create<EditorStore>((set, get) => {
       const current = get();
       if (project === current.project) return;
       if (current.project) persist(current);
-      // Files, agents, browser, settings, documentation, keyboard shortcuts, and editor panes are saved with the project that had them open.
+      // Files, agents, browser, and editor panes are saved with the project that had them open.
       const carried: Tab[] = current.project ? [] : unboundAgents(current.tabs);
       const activeKey = (() => {
         const active = activeTabOf(current);
@@ -1008,19 +938,12 @@ export const useEditor = create<EditorStore>((set, get) => {
     openGraph: (repo) => open({ kind: "graph", repo }),
     openPrs: (repo, focus) => open({ kind: "prs", repo, focus, nonce: 0 }),
     openStash: (repo, stashId, label, path) => open({ kind: "stash", repo, stashId, label, path }),
-    openSettings: (section) => open({ kind: "settings", section: section === "agent-providers" ? "agents" : section }),
-    openDocs: (section) => open({ kind: "docs", section }),
-    openShortcuts: () => open({ kind: "shortcuts" }),
-    toggleShortcuts: () => {
-      const state = get();
-      const group = state.groups.find((item) => item.id === state.activeGroup) ?? state.groups[0];
-      const active = group?.active ? state.tabs[group.active] : undefined;
-      if (active?.kind === "shortcuts") {
-        get().closeTabs([active.id]);
-        return;
-      }
-      open({ kind: "shortcuts" });
-    },
+    utility: null,
+    closeUtility: () => set({ utility: null }),
+    openSettings: (section) => set({ utility: { kind: "settings", section: section === "agent-providers" ? "agents" : section } }),
+    openDocs: (section) => set({ utility: { kind: "docs", section } }),
+    openShortcuts: () => set({ utility: { kind: "shortcuts" } }),
+    toggleShortcuts: () => set((state) => ({ utility: state.utility?.kind === "shortcuts" ? null : { kind: "shortcuts" } })),
     openSkillFile: (root, path) => open({ kind: "skill", root, path }),
     renameSkillFiles: (root, from, to, toRoot = root) => {
       const tabs = { ...get().tabs };

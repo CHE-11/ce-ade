@@ -689,7 +689,7 @@ dependencies = [
 
 [[package]]
 name = "ce-ade"
-version = "1.0.76"
+version = "1.0.77"
 dependencies = [
  "arboard",
  "axum",

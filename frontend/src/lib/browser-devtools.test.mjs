@@ -41,7 +41,7 @@ test("split clamps each pane and shares narrow space",()=>{
   assert.equal(split(308,.8),150);
 });
 
-test("moving a browser between editor groups preserves its native identity and preview", async () => {
+async function editorStore() {
   const source = await readFile(new URL("./stores/editor.ts", import.meta.url), "utf8");
   const { outputText } = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
@@ -59,6 +59,29 @@ test("moving a browser between editor groups preserves its native identity and p
     window: { setTimeout: () => 1, clearTimeout() {} } });
   const state = exports.useEditor.getState;
   state().setProject("fixture");
+  return state;
+}
+
+test("switching right panels leaves the active editor and tabs intact", async () => {
+  const state = await editorStore();
+  const file = state().openFile("example.md");
+  const { groups, tabs } = state();
+  state().openSettings("appearance");
+  assert.equal(state().utility.kind, "settings");
+  assert.equal(state().utility.section, "appearance");
+  state().openDocs("home");
+  assert.equal(state().utility.kind, "docs");
+  state().openShortcuts();
+  assert.equal(state().utility.kind, "shortcuts");
+  state().toggleShortcuts();
+  assert.equal(state().utility, null);
+  assert.equal(state().groups, groups);
+  assert.equal(state().tabs, tabs);
+  assert.equal(state().groups[0].active, file);
+});
+
+test("moving a browser between editor groups preserves its native identity and preview", async () => {
+  const state = await editorStore();
   const first = state().openBrowser("https://fixture.invalid/");
   const second = state().openBrowser("https://fixture.invalid/");
   const key = state().tabs[second].key;

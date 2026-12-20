@@ -119,6 +119,7 @@ test("each pane emits only its selected chat, utility or ready code host", async
   const imports = {
     memo: fn => fn, useEffect() {}, useMemo: fn => fn(), useShallow: fn => fn,
     useState: initial => [initial, () => {}],
+    useRef: current => ({ current }), useCallback: fn => fn,
     useDocumentSlice: (path, select) => select(path === null ? undefined : state.docs[path]),
     useEditor: select => select(state), cn: () => "", domId: id => id, jsx, jsxs: jsx,
   };
@@ -132,7 +133,7 @@ test("each pane emits only its selected chat, utility or ready code host", async
   pane("file");
   assert.deepEqual(hosts.splice(0), ["AgentChat","CodeEditor"]);
   for (const id of ["29","docs","settings","shortcuts","view"]) pane(id);
-  assert.deepEqual(hosts.splice(0), ["AgentChat","DocsPanel","SettingsPanel","ShortcutsPanel","ViewTab"]);
+  assert.deepEqual(hosts.splice(0), ["AgentChat","ViewTab"]);
   state.docs.sample.status = "loading";
   pane("file");
   assert.deepEqual(hosts, []);

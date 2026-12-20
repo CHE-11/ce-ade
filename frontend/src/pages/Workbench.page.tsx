@@ -51,7 +51,10 @@ import {
 import { disposeDocument, documentsChangedOnDisk } from "../lib/monaco/documents";
 import { watchMonacoTheme } from "../lib/monaco/theme";
 import { fileName, filePath, joinPath, projectKey, relativeTo, repoForPath, sameProject } from "../lib/paths";
-import { useRailDragActive } from "../lib/rail-drag";
+import { X } from "lucide-react";
+import { DocsPanel } from "../components/Docs/DocsPanel";
+import { SettingsPanel } from "../components/Settings/SettingsPanel";
+import { ShortcutsPanel } from "../components/SidePanels/Shortcuts/ShortcutsPanel";
 import { sessionKey, startAgentEventPump, useAgents } from "../lib/stores/agents";
 import { installWindowClose, newWindowCommand } from "../lib/window-lifecycle";
 import { startAiChatPump, useAiChat } from "../lib/stores/ai-chat";
@@ -201,11 +204,31 @@ export function WorkbenchPage() {
   const bottomOpen = useLayout((state) => state.bottomOpen);
   const bottomCollapsed = useLayout((state) => state.bottomCollapsed);
   const bottomHeightStored = useLayout((state) => state.bottomHeight);
-  const railDrag = useRailDragActive();
+  const utility = useEditor((state) => state.utility);
+  const [utilityWidth, setUtilityWidth] = useState(760);
+  const utilityKind = utility?.kind;
+  useEffect(() => {
+    if (!utilityKind) return;
+    // Commands and keyboard shortcuts can change the right sidebar without a rail click.
+    return useLayout.subscribe(({ right }, previous) => {
+      if (right.open !== previous.right.open || right.active !== previous.right.active) {
+        useEditor.getState().closeUtility();
+      }
+    });
+  }, [utilityKind]);
+  useLayoutEffect(() => {
+    if (!utilityKind) return;
+    const previous = document.activeElement;
+    const panel = document.getElementById("utility-panel");
+    if (!panel?.contains(document.activeElement)) panel?.focus({ preventScroll: true });
+    return () => {
+      if (previous instanceof HTMLElement && panel?.contains(document.activeElement)) previous.focus({ preventScroll: true });
+    };
+  }, [utilityKind]);
   const editorProject = useEditor((state) => state.project);
   const idleGroup = useEditor((state) => (projectPath ? "" : state.activeGroup));
   const agentProject = useAgents((state) => state.project);
-  const utilityOpen = useEditor((state) => !projectPath && Object.values(state.tabs).some((tab) => tab.kind === "settings" || tab.kind === "docs" || tab.kind === "shortcuts" || tab.kind === "view"));
+  const utilityOpen = useEditor((state) => !projectPath && Object.values(state.tabs).some((tab) => tab.kind === "view"));
   const agentCommand = useAgents(
     useShallow((state) => {
       const session = state.states[sessionKey(state.active.agent, state.active.name)];
@@ -828,7 +851,7 @@ export function WorkbenchPage() {
     { id: "open-terminal", label: "Open terminal", group: "View", keywords: "shell console pty tab", disabled: !hasProject, run: () => { if (projectPath) useEditor.getState().openTerminal(projectPath); } },
     { id: "toggle-side", label: "Toggle primary side bar", group: "View", keybinding: "Mod+B", global: true, run: () => useLayout.getState().toggleSide("left") },
     { id: "toggle-bottom", label: "Toggle bottom panel", group: "View", keybinding: "Mod+J", global: true, run: () => useLayout.getState().toggleBottom() },
-    { id: "toggle-right", label: "Toggle secondary side bar", group: "View", keybinding: "Mod+Alt+B", global: true, run: () => useLayout.getState().toggleSide("right") },
+    { id: "toggle-right", label: "Toggle secondary side bar", group: "View", keybinding: "Mod+Alt+B", global: true, run: () => utility ? useEditor.getState().closeUtility() : useLayout.getState().toggleSide("right") },
     { id: "zen", label: "Toggle zen mode", group: "View", keywords: "focus distraction free", keybinding: "Mod+K Z", global: true, run: () => useLayout.getState().toggleZen() },
     { id: "show-projects", label: "Show Projects", group: "View", run: () => useLayout.getState().toggleTool("projects") },
     { id: "show-explorer", label: "Show Explorer", group: "View", keybinding: "Mod+Shift+E", global: true, run: () => useLayout.getState().toggleTool("explorer") },
@@ -1019,7 +1042,7 @@ export function WorkbenchPage() {
 
   const showsWithoutProject = (tool: typeof leftPane.active) => tool === "projects" || tool === "search" || tool === "skills" || tool === "plugins" || tool === "aichat" || tool === "history" || tool === "chatstats" || tool === "acpx" || tool === "usage" || tool === "companion";
   const showLeft = leftPane.open && !zen && leftPane.count > 0 && (hasProject || showsWithoutProject(leftPane.active));
-  const showRight = rightPane.open && rightPane.count > 0 && !zen && (hasProject || showsWithoutProject(rightPane.active));
+  const showRight = !utility && rightPane.open && rightPane.count > 0 && !zen && (hasProject || showsWithoutProject(rightPane.active));
   const hasProjectsExplorerTarget = useMemo(
     () => resolveProjectsExplorerTarget(projectsExplorerProjectId, projects, groups) !== null,
     [projectsExplorerProjectId, projects, groups],
@@ -1089,9 +1112,9 @@ export function WorkbenchPage() {
       ) : null}
       <InternetDownBar />
 
-      <div id="workbench" className="flex min-h-0 flex-1">
+      <div id="workbench" data-utility={utilityKind} className="flex min-h-0 flex-1 data-[utility]:[&>#side-panel-container]:shrink data-[utility]:[&>#project-files-panel-container]:shrink">
         {!zen ? (
-          <ActivityRail side="left" changedFiles={ui.changedFiles} onOpenSettings={() => ui.openSettings("app")} onOpenDocs={() => ui.openDocs("home")} />
+          <ActivityRail side="left" changedFiles={ui.changedFiles} />
         ) : null}
 
         {showLeft ? (
@@ -1176,8 +1199,6 @@ export function WorkbenchPage() {
               repos={repoPaths}
               gitToken={gitToken}
               onReveal={revealInExplorer}
-              onCheckForUpdates={handleCheckForUpdates}
-              checkingUpdates={updates.checking || updates.installing}
               agentFocus={agentFocus}
               onOpenDiff={openDiffForAgent}
               onOpenAgentSettings={handleOpenAgentSettings}
@@ -1197,8 +1218,6 @@ export function WorkbenchPage() {
               repos={repoPaths}
               gitToken={gitToken}
               onReveal={revealInExplorer}
-              onCheckForUpdates={handleCheckForUpdates}
-              checkingUpdates={updates.checking || updates.installing}
               agentFocus={agentFocus}
               onOpenDiff={openDiffForAgent}
               onOpenAgentSettings={handleOpenAgentSettings}
@@ -1314,8 +1333,66 @@ export function WorkbenchPage() {
             ) : null}
           </>
         ) : null}
-        {!zen && (rightPane.count > 0 || railDrag) ? (
-          <ActivityRail side="right" changedFiles={ui.changedFiles} />
+        {utility ? (
+          <>
+            <Splitter
+              id="utility-splitter"
+              orientation="vertical"
+              size={utilityWidth}
+              min={700}
+              max={Math.max(760, window.innerWidth - 128)}
+              invert
+              onResize={setUtilityWidth}
+              onCommit={setUtilityWidth}
+              onReset={() => setUtilityWidth(760)}
+              label="Resize right panel"
+            />
+            <aside
+              id="utility-panel"
+              aria-labelledby="utility-title"
+              tabIndex={-1}
+              className="flex min-h-0 min-w-0 flex-col overflow-hidden border-l border-zinc-800 bg-chrome outline-none"
+              style={{ width: utilityWidth, minWidth: "min(700px, max(0px, 100vw - 160px))" }}
+              onKeyDown={(event) => {
+                if (event.key === "Escape" && !event.defaultPrevented && event.currentTarget.contains(event.target as Node)) {
+                  event.stopPropagation();
+                  useEditor.getState().closeUtility();
+                }
+              }}
+            >
+              <header id="utility-header" className="flex h-9 shrink-0 items-center justify-between border-b border-zinc-800 px-3">
+                <h2 id="utility-title" className="text-xs font-medium">
+                  {utility.kind === "settings" ? "Settings" : utility.kind === "docs" ? "Documentation" : "Keyboard shortcuts"}
+                </h2>
+                <button id="utility-close" type="button" aria-label="Close panel" title="Close panel (Esc)"
+                  className="grid size-6 place-items-center rounded text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 focus-visible:outline-sky-400"
+                  onClick={() => useEditor.getState().closeUtility()}>
+                  <X id="utility-close-icon" size={15} />
+                </button>
+              </header>
+              {utility.kind === "settings" ? (
+                <SettingsPanel
+                  initialTab={utility.section}
+                  selectedPrompt={workspace.selectedPrompt}
+                  onSaved={(settings) => {
+                    void workspace.applyAppSettings(settings);
+                    ui.bumpSecurityPlan();
+                    useSettings.getState().apply(settings);
+                  }}
+                  onAiSaved={() => void workspace.refreshAi()}
+                  onCheckForUpdates={handleCheckForUpdates}
+                  checkingUpdates={updates.checking || updates.installing}
+                />
+              ) : utility.kind === "docs" ? (
+                <DocsPanel initialTab={utility.section} />
+              ) : (
+                <ShortcutsPanel active />
+              )}
+            </aside>
+          </>
+        ) : null}
+        {!zen ? (
+          <ActivityRail side="right" changedFiles={ui.changedFiles} onOpenSettings={() => ui.openSettings("app")} onOpenDocs={() => ui.openDocs("home")} />
         ) : null}
       </div>
 

@@ -1,0 +1,109 @@
+name: Windows release
+
+on:
+  push:
+    branches: [main]
+    paths: [package.json]
+  workflow_dispatch:
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      build: ${{ steps.compare.outputs.build }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Compare versions across the entire push
+        id: compare
+        shell: pwsh
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+            "build=true" >> $env:GITHUB_OUTPUT
+            exit 0
+          }
+          if ($env:BEFORE -match '^0+$') {
+            Write-Host "No previous main version to compare. Use a manual run for the first release."
+            exit 0
+          }
+          $previous = git show "${env:BEFORE}:package.json"
+          if ($LASTEXITCODE -ne 0) { throw "Cannot read package.json before this push." }
+          $old = ($previous -join "`n" | ConvertFrom-Json).version
+          $new = (Get-Content -LiteralPath package.json -Raw -Encoding UTF8 | ConvertFrom-Json).version
+          Write-Host "Version before push: $old. Current version: $new."
+          if ($old -cne $new) {
+            "build=true" >> $env:GITHUB_OUTPUT
+          }
+
+  windows:
+    needs: version
+    if: needs.version.outputs.build == 'true'
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Validate release version
+        id: version
+        shell: pwsh
+        run: |
+          $version = (Get-Content -LiteralPath package.json -Raw -Encoding UTF8 | ConvertFrom-Json).version
+          $tauri = (Get-Content -LiteralPath src-tauri/tauri.conf.json -Raw -Encoding UTF8 | ConvertFrom-Json).version
+          $cargo = Get-Content -LiteralPath src-tauri/Cargo.toml -Raw -Encoding UTF8
+          if (!$version -or $version -cne $tauri -or [regex]::Match($cargo, '(?m)^version = "([^"]+)"').Groups[1].Value -cne $version) {
+            throw "Align the versions in package.json, tauri.conf.json and Cargo.toml."
+          }
+          $tag = "v$version"
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne $tag) {
+            throw "Expected tag $tag for this checkout."
+          }
+          $existing = git tag --list $tag
+          if ($existing -and (git rev-list -1 "refs/tags/$tag") -ne $env:GITHUB_SHA) {
+            throw "$tag already points to a different commit. Bump the version first."
+          }
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: '11.27.1'
+      - uses: dtolnay/rust-toolchain@stable
+      - run: pnpm install --frozen-lockfile
+
+      - name: Prepare updater signing
+        shell: pwsh
+        env:
+          SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if (!$env:SIGNING_KEY) { throw "Set the TAURI_SIGNING_PRIVATE_KEY Actions secret." }
+          # Tauri treats an empty password differently from an unset password.
+          if ($env:PASSWORD) {
+            "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=$env:PASSWORD" >> $env:GITHUB_ENV
+          }
+
+      - name: Build NSIS installer and draft release
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        with:
+          tauriScript: pnpm tauri
+          args: --features companion --bundles nsis
+          tagName: ${{ steps.version.outputs.tag }}
+          releaseName: ce-ade ${{ steps.version.outputs.tag }}
+          releaseDraft: false
+          uploadUpdaterSignatures: true
+          uploadUpdaterJson: true

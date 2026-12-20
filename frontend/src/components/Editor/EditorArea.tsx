@@ -3,9 +3,6 @@ import { runEditorFile } from "../../lib/run-file";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { AgentChat } from "../Agent/AgentChat";
-import { DocsPanel } from "../Docs/DocsPanel";
-import { SettingsPanel } from "../Settings/SettingsPanel";
-import { ShortcutsPanel } from "../SidePanels/Shortcuts/ShortcutsPanel";
 import { PlanEditor } from "./PlanEditor";
 import { SkillFileEditor } from "./SkillFileEditor";
 import { TerminalView } from "../BottomPanel/Terminal/TerminalView";
@@ -25,7 +22,6 @@ import {
   type Tab,
   type TerminalEditorTab,
 } from "../../lib/stores/editor";
-import { useSettings } from "../../lib/stores/settings";
 import { domId } from "../../lib/tree";
 import type { GitUi, Workspace } from "../../lib/use-git-ui";
 import { useRailBodyZone } from "../../lib/rail-drag";
@@ -51,8 +47,6 @@ type Shared = {
   repos: string[];
   gitToken: string;
   onReveal: (path: string, expand?: boolean) => void;
-  onCheckForUpdates: () => void;
-  checkingUpdates: boolean;
   agentFocus: number;
   onOpenDiff: (path: string) => void;
   onOpenAgentSettings: () => void;
@@ -134,8 +128,6 @@ const EditorGroup = memo(function EditorGroup({
   repos,
   gitToken,
   onReveal,
-  onCheckForUpdates,
-  checkingUpdates,
   agentFocus,
   onOpenDiff,
   onOpenAgentSettings,
@@ -205,9 +197,6 @@ const EditorGroup = memo(function EditorGroup({
     void loadDocument(project, diffPdfPath);
   }, [project, diffPdfPath]);
 
-  const settingsTab = tab?.kind === "settings" ? tab : null;
-  const docsTab = tab?.kind === "docs" ? tab : null;
-  const shortcutsTab = tab?.kind === "shortcuts" ? tab : null;
   const browserTabs = hosts.filter((item): item is BrowserEditorTab => item.kind === "browser");
   const terminalTabs = hosts.filter((item): item is TerminalEditorTab => item.kind === "terminal");
   const agentTab = tab?.kind === "agent" ? tab : null;
@@ -288,32 +277,6 @@ const EditorGroup = memo(function EditorGroup({
     >
       <EditorTabs group={group} focused={focused} project={project} onReveal={onReveal} />
       <div id={`editor-group-body-${group.id}`} data-editor-body={group.id} className="relative flex min-h-0 flex-1 flex-col">
-        {settingsTab ? (
-          <div id={`settings-tab-host-${group.id}`} className="flex min-h-0 min-w-0 flex-1 flex-col">
-            <SettingsPanel
-              initialTab={settingsTab.section}
-              selectedPrompt={workspace.selectedPrompt}
-              onSaved={(settings) => {
-                void workspace.applyAppSettings(settings);
-                ui.bumpSecurityPlan();
-                useSettings.getState().apply(settings);
-              }}
-              onAiSaved={() => void workspace.refreshAi()}
-              onCheckForUpdates={onCheckForUpdates}
-              checkingUpdates={checkingUpdates}
-            />
-          </div>
-        ) : null}
-        {docsTab ? (
-          <div id={`docs-tab-host-${group.id}`} className="flex min-h-0 min-w-0 flex-1 flex-col">
-            <DocsPanel initialTab={docsTab.section} />
-          </div>
-        ) : null}
-        {shortcutsTab ? (
-          <div id={`shortcuts-tab-host-${group.id}`} className="flex min-h-0 min-w-0 flex-1 flex-col">
-            <ShortcutsPanel active />
-          </div>
-        ) : null}
         {browserTabs.map((item) => (
           <BrowserTab key={item.key} tab={item} active={tab?.id === item.id} />
         ))}
