@@ -39,9 +39,9 @@ import {
   TerminalMetrics,
 } from "@/lib/terminal-metrics";
 import {
-  MAX_STATUS_BAR_GROUP_GAP,
+  MAX_STATUS_BAR_GAP,
   MAX_STATUS_BAR_TEXT_SIZE,
-  MIN_STATUS_BAR_GROUP_GAP,
+  MIN_STATUS_BAR_GAP,
   MIN_STATUS_BAR_TEXT_SIZE,
   StatusBarMetrics,
 } from "@/lib/status-bar-metrics";
@@ -828,12 +828,23 @@ export const AppearanceSettings = memo(function AppearanceSettings({
             id="status-bar-group-gap"
             label="Group gap"
             value={statusBar.groupGap}
-            min={MIN_STATUS_BAR_GROUP_GAP}
-            max={MAX_STATUS_BAR_GROUP_GAP}
+            min={MIN_STATUS_BAR_GAP}
+            max={MAX_STATUS_BAR_GAP}
             unit="px"
             disabled={busy}
             className="mt-4"
             onChange={(groupGap) => onStatusBarChange({ groupGap })}
+          />
+          <MetricSlider
+            id="status-bar-task-gap"
+            label="Task gap"
+            value={statusBar.taskGap}
+            min={MIN_STATUS_BAR_GAP}
+            max={MAX_STATUS_BAR_GAP}
+            unit="px"
+            disabled={busy}
+            className="mt-4"
+            onChange={(taskGap) => onStatusBarChange({ taskGap })}
           />
         </SettingsSection>
       </form>

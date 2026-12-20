@@ -1319,6 +1319,8 @@ export interface AppSettings {
   statusBarTextSize: number;
   /** Space between groups of items on the status bar, in pixels. */
   statusBarGroupGap: number;
+  /** Space between task items on the status bar, in pixels. */
+  statusBarTaskGap: number;
   /** Text size of agent chat messages, in pixels. */
   chatTextSize: number;
   /** Agent chat line height as a percent of the font size. 160 is the relaxed spacing. */

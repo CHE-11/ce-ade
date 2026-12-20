@@ -915,7 +915,7 @@ export function SettingsPanel({
               search: { rowHeight: 19, spacing: 3, textSize: 11 },
               skills: { rowHeight: 36, headerSize: 12, descriptionSize: 10 },
               terminal: { fontSize: 12, lineHeight: 100 },
-              statusBar: { textSize: 10, groupGap: 0 },
+              statusBar: { textSize: 10, groupGap: 0, taskGap: 0 },
               chat: { textSize: 12, lineHeight: 150, messageGap: 8, width: 720 },
             }
           : preset === "comfortable"
@@ -926,7 +926,7 @@ export function SettingsPanel({
                 search: { rowHeight: 26, spacing: 6, textSize: 13 },
                 skills: { rowHeight: 52, headerSize: 15, descriptionSize: 13 },
                 terminal: { fontSize: 14, lineHeight: 120 },
-                statusBar: { textSize: 12, groupGap: 4 },
+                statusBar: { textSize: 12, groupGap: 4, taskGap: 0 },
                 chat: { textSize: 14, lineHeight: 170, messageGap: 16, width: 840 },
               }
             : {
@@ -1201,6 +1201,7 @@ export function SettingsPanel({
         terminalLineHeight: live.terminal.lineHeight,
         statusBarTextSize: live.statusBar.textSize,
         statusBarGroupGap: live.statusBar.groupGap,
+        statusBarTaskGap: live.statusBar.taskGap,
         chatTextSize: live.chat.textSize,
         chatLineHeight: live.chat.lineHeight,
         chatMessageGap: live.chat.messageGap,

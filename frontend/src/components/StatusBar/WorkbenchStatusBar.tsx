@@ -3,7 +3,7 @@ import { applyFoldLevel, foldCommands, visibleLevels } from "../../lib/fold-leve
 import { focusedCodeEditor } from "../Editor/CodeEditor";
 import { onSecond } from "../../lib/runtime/shared-clock";
 import { listen } from "@tauri-apps/api/event";
-import { ArrowDown, ArrowUp, Braces, CheckCircle2, Database, GitBranch, Loader2, Minus, Plus, Sparkles, TriangleAlert, WifiOff } from "lucide-react";
+import { Braces, CheckCircle2, Database, GitBranch, Loader2, Minus, Plus, Sparkles, TriangleAlert, WifiOff } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { IndexStatus } from "../../../../types/workbench";
@@ -464,14 +464,14 @@ export function WorkbenchStatusBar({ workspace, ui, updates, hasProject, allProj
                 </span>
               </Item>
             ) : null}
-            {status && (status.ahead > 0 || status.behind > 0) ? (
+            {/* {status && (status.ahead > 0 || status.behind > 0) ? (
               <Item id="status-sync" title="Pull or push" onClick={status.behind > 0 ? workspace.requestPullActive : workspace.requestPushActive}>
                 <ArrowDown id="status-sync-down" className="size-[1em]" />
                 <span id="status-sync-behind">{status.behind}</span>
                 <ArrowUp id="status-sync-up" className="size-[1em]" />
                 <span id="status-sync-ahead">{status.ahead}</span>
               </Item>
-            ) : null}
+            ) : null} */}
             {!workspace.gitReady ? (
               <Item id="status-git-missing" className="text-amber-300" title="Install Git and make sure git is on PATH">
                 <TriangleAlert id="status-git-missing-icon" className="size-[1.1em]" />

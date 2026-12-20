@@ -1,7 +1,7 @@
 {
   "name": "ce-ade",
   "private": true,
-  "version": "1.0.74",
+  "version": "1.0.75",
   "scripts": {
     "dev": "pnpm --dir frontend dev",
     "check:encoding": "node --test frontend/src/lib/ui-encoding.test.mjs",

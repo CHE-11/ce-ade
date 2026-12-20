@@ -20,7 +20,7 @@ export function TaskStatusItems() {
   if (!path || tasks.length === 0) return null;
 
   return (
-    <div id="status-group-tasks" className="flex h-full min-w-0 flex-1 justify-center items-stretch overflow-x-auto">
+    <div id="status-group-tasks" className="flex h-full min-w-0 flex-1 items-stretch justify-center-safe gap-[var(--status-bar-task-gap)] overflow-x-auto">
       {tasks.map((task) => {
         const slug = task.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "task";
         const run = runs[taskRunKey(path, task.name)];

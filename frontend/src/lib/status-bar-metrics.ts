@@ -6,18 +6,20 @@ export const DEFAULT_STATUS_BAR_TEXT_SIZE = 11;
 export const MIN_STATUS_BAR_TEXT_SIZE = 8;
 export const MAX_STATUS_BAR_TEXT_SIZE = 18;
 
-export const DEFAULT_STATUS_BAR_GROUP_GAP = 0;
-export const MIN_STATUS_BAR_GROUP_GAP = 0;
-export const MAX_STATUS_BAR_GROUP_GAP = 24;
+export const DEFAULT_STATUS_BAR_GAP = 0;
+export const MIN_STATUS_BAR_GAP = 0;
+export const MAX_STATUS_BAR_GAP = 24;
 
 export type StatusBarMetrics = {
   textSize: number;
   groupGap: number;
+  taskGap: number;
 };
 
 export const DEFAULT_STATUS_BAR_METRICS: StatusBarMetrics = {
   textSize: DEFAULT_STATUS_BAR_TEXT_SIZE,
-  groupGap: DEFAULT_STATUS_BAR_GROUP_GAP,
+  groupGap: DEFAULT_STATUS_BAR_GAP,
+  taskGap: DEFAULT_STATUS_BAR_GAP,
 };
 
 let applied: StatusBarMetrics = { ...DEFAULT_STATUS_BAR_METRICS };
@@ -26,6 +28,7 @@ function paintStatusBarMetrics(metrics: StatusBarMetrics, zoom?: number) {
   const root = document.documentElement;
   root.style.setProperty("--status-bar-text-size", scaledPx(metrics.textSize, zoom));
   root.style.setProperty("--status-bar-group-gap", scaledPx(metrics.groupGap, zoom));
+  root.style.setProperty("--status-bar-task-gap", scaledPx(metrics.taskGap, zoom));
 }
 
 function clampMetric(value: unknown, min: number, max: number, fallback: number) {
@@ -39,7 +42,8 @@ function clampMetric(value: unknown, min: number, max: number, fallback: number)
 export function statusBarMetricsFrom(input: Partial<StatusBarMetrics> | null | undefined): StatusBarMetrics {
   return {
     textSize: clampMetric(input?.textSize, MIN_STATUS_BAR_TEXT_SIZE, MAX_STATUS_BAR_TEXT_SIZE, DEFAULT_STATUS_BAR_TEXT_SIZE),
-    groupGap: clampMetric(input?.groupGap, MIN_STATUS_BAR_GROUP_GAP, MAX_STATUS_BAR_GROUP_GAP, DEFAULT_STATUS_BAR_GROUP_GAP),
+    groupGap: clampMetric(input?.groupGap, MIN_STATUS_BAR_GAP, MAX_STATUS_BAR_GAP, DEFAULT_STATUS_BAR_GAP),
+    taskGap: clampMetric(input?.taskGap, MIN_STATUS_BAR_GAP, MAX_STATUS_BAR_GAP, DEFAULT_STATUS_BAR_GAP),
   };
 }
 
@@ -79,13 +83,15 @@ export function publishStatusBarMetrics(metrics: Partial<StatusBarMetrics> | nul
 export function statusBarMetricsFromSettings(settings: {
   statusBarTextSize?: number;
   statusBarGroupGap?: number;
+  statusBarTaskGap?: number;
 } | null | undefined): StatusBarMetrics {
   return statusBarMetricsFrom({
     textSize: settings?.statusBarTextSize,
     groupGap: settings?.statusBarGroupGap,
+    taskGap: settings?.statusBarTaskGap,
   });
 }
 
 export function sameStatusBarMetrics(left: StatusBarMetrics, right: StatusBarMetrics) {
-  return left.textSize === right.textSize && left.groupGap === right.groupGap;
+  return left.textSize === right.textSize && left.groupGap === right.groupGap && left.taskGap === right.taskGap;
 }

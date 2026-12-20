@@ -230,6 +230,7 @@ export function saveAppSettings(settings: {
   terminalLineHeight: number;
   statusBarTextSize: number;
   statusBarGroupGap: number;
+  statusBarTaskGap: number;
   chatTextSize: number;
   chatLineHeight: number;
   chatMessageGap: number;

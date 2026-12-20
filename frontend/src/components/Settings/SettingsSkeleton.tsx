@@ -206,6 +206,7 @@ function AppearanceSkeleton() {
       >
         <SliderBone id="settings-skeleton-status-bar-text-size" label="Text size" />
         <SliderBone id="settings-skeleton-status-bar-group-gap" label="Group gap" className="mt-4" />
+        <SliderBone id="settings-skeleton-status-bar-task-gap" label="Task gap" className="mt-4" />
       </SkeletonSection>
     </SkeletonPanel>
   );

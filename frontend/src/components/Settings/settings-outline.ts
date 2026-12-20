@@ -213,7 +213,7 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
         id: "appearance-settings-status-bar",
         label: "Status bar",
         keywords: "bottom bar",
-        controls: [metric("status-bar-text-size", "Text size", "font"), metric("status-bar-group-gap", "Group gap")],
+        controls: [metric("status-bar-text-size", "Text size", "font"), metric("status-bar-group-gap", "Group gap"), metric("status-bar-task-gap", "Task gap", "spacing")],
       },
     ],
   },

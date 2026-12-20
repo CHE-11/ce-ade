@@ -10,6 +10,7 @@ import { hasReadyLspCodeActions } from "../../lib/lsp/manager";
 import { fixAllPaths, missingPath, missingSymbol, touchesImport } from "../../lib/monaco/import-actions";
 import { installEndpointer } from "../../lib/Endpointer";
 import { installMultiTagRename } from "../../lib/monaco/tag-renaming";
+import { jsxCommentEdits } from "../../lib/monaco/jsx-comments";
 import { watchEditorSize } from "../../lib/monaco/layout";
 import { attachCompletions } from "../../lib/monaco/inline-completion";
 import { documentModel, loadDocument, saveAllOnBlur } from "../../lib/monaco/documents";
@@ -209,6 +210,30 @@ export function CodeEditor({ project, groupId, tab, ready, focused, visible, rea
     const disposables = [
       installEndpointer(instance),
       installMultiTagRename(instance),
+      instance.addAction({
+        id: "ce-ade.toggleJsxComment",
+        label: "Toggle JSX Line Comment",
+        precondition: "!editorReadonly && (editorLangId == typescript || editorLangId == javascript)",
+        keybindingContext: "editorTextFocus",
+        keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.Slash],
+        run: current => {
+          const model = current.getModel();
+          const selections = current.getSelections();
+          if (!model || !selections?.length) return;
+          const edits = /\.[jt]sx$/i.test(model.uri.path) && jsxCommentEdits(model.getValue(), model.uri.path,
+            selections.map(s => ({
+              from: model.getOffsetAt(s.getStartPosition()),
+              to: model.getOffsetAt(s.getEndPosition()),
+            })));
+          if (!edits) return current.trigger("ce-ade", "editor.action.commentLine", null);
+          if (!edits.length) return;
+          current.pushUndoStop();
+          current.executeEdits("ce-ade.toggleJsxComment", edits.map(({ from, to, text }) => ({
+            range: monaco.Range.fromPositions(model.getPositionAt(from), model.getPositionAt(to)), text,
+          })));
+          current.pushUndoStop();
+        },
+      }),
       instance.onDidChangeModel(updateImports),
       instance.onDidChangeCursorSelection(updateImportAtCursor),
       monaco.editor.onDidChangeMarkers(resources => {

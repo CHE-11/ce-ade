@@ -84,7 +84,7 @@ const TERMINAL_LINE_HEIGHT_STEP: u32 = 10;
 const DEFAULT_STATUS_BAR_TEXT_SIZE: u32 = 11;
 const MIN_STATUS_BAR_TEXT_SIZE: u32 = 8;
 const MAX_STATUS_BAR_TEXT_SIZE: u32 = 18;
-const MAX_STATUS_BAR_GROUP_GAP: u32 = 24;
+const MAX_STATUS_BAR_GAP: u32 = 24;
 const DEFAULT_CHAT_TEXT_SIZE: u32 = 12;
 const MIN_CHAT_TEXT_SIZE: u32 = 11;
 const MAX_CHAT_TEXT_SIZE: u32 = 20;
@@ -281,6 +281,8 @@ pub struct AppSettings {
     pub status_bar_text_size: u32,
     /// Space between groups of items on the status bar, in pixels.
     pub status_bar_group_gap: u32,
+    /// Space between task items on the status bar, in pixels.
+    pub status_bar_task_gap: u32,
     /// Text size of agent chat messages, in pixels.
     pub chat_text_size: u32,
     /// Agent chat line height as a percent of the font size. 160 is the relaxed spacing.
@@ -1028,6 +1030,8 @@ struct PortableFile {
     terminal_line_height: u32,
     status_bar_text_size: u32,
     status_bar_group_gap: u32,
+    #[serde(deserialize_with = "read_status_bar_task_gap")]
+    status_bar_task_gap: u32,
     chat_text_size: u32,
     chat_line_height: u32,
     chat_message_gap: u32,
@@ -1085,6 +1089,7 @@ impl Default for PortableFile {
             terminal_line_height: DEFAULT_TERMINAL_LINE_HEIGHT,
             status_bar_text_size: DEFAULT_STATUS_BAR_TEXT_SIZE,
             status_bar_group_gap: 0,
+            status_bar_task_gap: 0,
             chat_text_size: DEFAULT_CHAT_TEXT_SIZE,
             chat_line_height: DEFAULT_CHAT_LINE_HEIGHT,
             chat_message_gap: DEFAULT_CHAT_MESSAGE_GAP,
@@ -1154,6 +1159,7 @@ pub fn save_app_settings(
     terminal_line_height: u32,
     status_bar_text_size: u32,
     status_bar_group_gap: u32,
+    status_bar_task_gap: u32,
     chat_text_size: u32,
     chat_line_height: u32,
     chat_message_gap: u32,
@@ -1239,6 +1245,7 @@ pub fn save_app_settings(
                 file.terminal_line_height = terminal_line_height;
                 file.status_bar_text_size = status_bar_text_size;
                 file.status_bar_group_gap = status_bar_group_gap;
+                file.status_bar_task_gap = status_bar_task_gap;
                 file.chat_text_size = chat_text_size;
                 file.chat_line_height = chat_line_height;
                 file.chat_message_gap = chat_message_gap;
@@ -1637,6 +1644,7 @@ fn view_of(loaded: &Loaded) -> AppSettings {
         terminal_line_height: file.terminal_line_height,
         status_bar_text_size: file.status_bar_text_size,
         status_bar_group_gap: file.status_bar_group_gap,
+        status_bar_task_gap: file.status_bar_task_gap,
         chat_text_size: file.chat_text_size,
         chat_line_height: file.chat_line_height,
         chat_message_gap: file.chat_message_gap,
@@ -2216,7 +2224,8 @@ impl PortableFile {
             MAX_STATUS_BAR_TEXT_SIZE,
             DEFAULT_STATUS_BAR_TEXT_SIZE,
         );
-        self.status_bar_group_gap = self.status_bar_group_gap.min(MAX_STATUS_BAR_GROUP_GAP);
+        self.status_bar_group_gap = self.status_bar_group_gap.min(MAX_STATUS_BAR_GAP);
+        self.status_bar_task_gap = self.status_bar_task_gap.min(MAX_STATUS_BAR_GAP);
         self.chat_text_size = clamp_explorer(
             self.chat_text_size,
             MIN_CHAT_TEXT_SIZE,
@@ -2256,6 +2265,11 @@ impl PortableFile {
         self.prompts = normalize_prompts(std::mem::take(&mut self.prompts));
         self.keybindings = normalize_keybindings(std::mem::take(&mut self.keybindings));
     }
+}
+
+fn read_status_bar_task_gap<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_u64().unwrap_or_default().min(u64::from(MAX_STATUS_BAR_GAP)) as u32)
 }
 
 fn read_project_bottom_padding<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
@@ -3561,6 +3575,7 @@ mod tests {
         assert_eq!(loaded.terminal_line_height, 100);
         assert_eq!(loaded.status_bar_text_size, 11);
         assert_eq!(loaded.status_bar_group_gap, 0);
+        assert_eq!(loaded.status_bar_task_gap, 0);
         assert_eq!(loaded.chat_text_size, 12);
         assert_eq!(loaded.chat_line_height, 160);
         assert_eq!(loaded.chat_message_gap, 12);
@@ -3597,6 +3612,7 @@ mod tests {
         next.terminal_line_height = 0;
         next.status_bar_text_size = 99;
         next.status_bar_group_gap = 99;
+        next.status_bar_task_gap = 8;
         next.chat_text_size = 99;
         next.chat_line_height = 50;
         next.chat_message_gap = 99;
@@ -3632,6 +3648,7 @@ mod tests {
         assert_eq!(saved.terminal_line_height, 100);
         assert_eq!(saved.status_bar_text_size, 18);
         assert_eq!(saved.status_bar_group_gap, 24);
+        assert_eq!(saved.status_bar_task_gap, 8);
         assert_eq!(saved.chat_text_size, 20);
         assert_eq!(saved.chat_line_height, 120);
         assert_eq!(saved.chat_message_gap, 32);

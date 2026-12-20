@@ -114,7 +114,8 @@ export function changedSettingIds(input: ChangedInput) {
 
   mark("status-bar-text-size-block", input.statusBar.textSize !== DEFAULT_STATUS_BAR_METRICS.textSize);
   mark("status-bar-group-gap-block", input.statusBar.groupGap !== DEFAULT_STATUS_BAR_METRICS.groupGap);
-  section("appearance-settings-status-bar", "status-bar-text-size-block", "status-bar-group-gap-block");
+  mark("status-bar-task-gap-block", input.statusBar.taskGap !== DEFAULT_STATUS_BAR_METRICS.taskGap);
+  section("appearance-settings-status-bar", "status-bar-text-size-block", "status-bar-group-gap-block", "status-bar-task-gap-block");
 
   const editor = input.editor;
   const defaults = DEFAULT_EDITOR_SETTINGS;
