@@ -9,6 +9,8 @@ mod agent_cli;
 mod agent_permissions;
 mod agent_plans;
 mod agent_questions;
+mod codemode;
+pub use codemode::headless as code_mode_headless;
 mod agent_questions_mcp;
 mod agent_ignore;
 mod agent_models;
@@ -2403,6 +2405,27 @@ pub fn run() {
             }
         }
     }));
+    // Suppress only Edge's built-in menu. Pages still receive contextmenu
+    // events for their own actions, including in child webviews.
+    #[cfg(windows)]
+    let builder = builder.plugin(
+        tauri::plugin::Builder::<tauri::Wry>::new("webview-context-menu")
+            .on_webview_ready(|webview| {
+                if let Err(error) = webview.with_webview(|platform| {
+                    let result = unsafe {
+                        platform.controller().CoreWebView2()
+                            .and_then(|core| core.Settings())
+                            .and_then(|settings| settings.SetAreDefaultContextMenusEnabled(false))
+                    };
+                    if let Err(error) = result {
+                        eprintln!("ce-ade could not disable the WebView2 context menu: {error}");
+                    }
+                }) {
+                    eprintln!("ce-ade could not reach the webview to disable its context menu: {error}");
+                }
+            })
+            .build(),
+    );
     builder
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
@@ -2485,6 +2508,9 @@ pub fn run() {
             app_storage::migration_status,
             theme_css,
             patch_app_settings,
+            app_settings::set_code_mode,
+            codemode::journal::code_progress,
+            codemode::journal::code_decide,
             workspace_state,
             save_workspace_state,
             standalone_document,

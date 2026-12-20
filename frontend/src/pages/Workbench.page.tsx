@@ -1091,7 +1091,6 @@ export function WorkbenchPage() {
           setMode(next);
         }}
         active={active ?? (multiProject && projectPath ? { id: group?.id ?? "all-projects", name: projectName, path: projectPath, paths: [], localPath: true, pinned: false, lastOpenedAt: 0 } : null)}
-        commands={commands}
         onQuickOpen={() => openQuick("")}
         onDeepSearch={() => openQuick("", "deep-search")}
         canDeepSearch={projects.some((item) => item.localPath && item.path)}

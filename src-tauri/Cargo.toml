@@ -1,6 +1,6 @@
 [package]
 name = "ce-ade"
-version = "1.0.78"
+version = "1.0.79"
 description = "Agentic development environment"
 authors = ["you"]
 edition = "2024"
@@ -32,6 +32,7 @@ grep-matcher = "0.1.10"
 grep-regex = "0.1.15"
 grep-searcher = "0.1.18"
 ignore = "0.4.35"
+rquickjs = "0.11"
 keyring = { version = "3.6.3", features = ["windows-native"] }
 notify = "9.0.0"
 notify-debouncer-full = "0.8.0"
@@ -60,6 +61,7 @@ trash = "5"
 winreg = "0.55"
 webview2-com = "0.39"
 windows-core = "0.62"
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 # Keep source locations for app backtraces and Cargo's default incremental builds.
 [profile.dev]

@@ -1,6 +1,24 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { findTagPair, pairedEdits, tagLanguage, tagRenameEnabled, toggleTagRename } from "./tag-pairs.ts";
+import { closingTag, findTagPair, pairedEdits, tagLanguage, tagRenameEnabled, toggleTagRename } from "./tag-pairs.ts";
+
+test("typing > completes a tag and reserves an enclosing tag's closer", () => {
+  assert.equal(closingTag("<span>", 6, "html"), "</span>");
+  assert.equal(closingTag("<span><span></span>", 12, "html"), "</span>");
+  const jsx = '<UI.Box\n title=">" show={x => x > 1}>';
+  assert.equal(closingTag(jsx, jsx.length, "typescriptreact"), "</UI.Box>");
+  assert.equal(closingTag("<ns:item>", 9, "xml"), "</ns:item>");
+});
+
+test("auto closing skips existing pairs, void tags, comments and non-markup", () => {
+  for (const source of ["<img>", "<input disabled>", "</span>", "<span />", "<!-- <span>", '<div title=">', "<script>let x = <span>"]) {
+    assert.equal(closingTag(source, source.length, "html"), undefined, source);
+  }
+  assert.equal(closingTag("<span>text</span>", 6, "html"), undefined);
+  assert.equal(closingTag("<span><span></span></span>", 12, "html"), undefined);
+  assert.equal(closingTag("foo<T>", 6, "typescriptreact"), undefined);
+  assert.equal(closingTag("<span>", 6, "typescript"), undefined);
+});
 
 test("toggling preserves language filters and can enable a legacy empty list", () => {
   const settings = { autoRenameTag: true, autoRenameTagLanguages: "html, typescriptreact" };

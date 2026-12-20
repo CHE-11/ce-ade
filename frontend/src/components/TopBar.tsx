@@ -2,17 +2,16 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { AppWindow, Bot, Command, FolderSearch, MessageSquare, Minus, PanelBottom, PanelLeft, PanelRight, Search, Square, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { Project } from "../../../types/git";
-import type { Command as AppCommand } from "../lib/commands";
 import { cn } from "../lib/cn";
 import { shortcutLabel } from "../lib/shortcuts";
 import { useSettings } from "../lib/stores/settings";
 import { useLayout } from "../lib/stores/layout";
 import { AppLogo } from "./AppLogo";
-import { AppMenuBar } from "./AppMenuBar";
+// import { AppMenuBar } from "./AppMenuBar";
 
 const modes = [
-  { id: "agent", label: "Agent mode", Icon: Bot },
-  { id: "chat", label: "Chat mode", Icon: MessageSquare },
+  { id: "agent", label: "Agent", Icon: Bot },
+  { id: "chat", label: "Chat", Icon: MessageSquare },
 ] as const;
 
 export type WorkspaceMode = (typeof modes)[number]["id"];
@@ -22,7 +21,6 @@ type Props = {
   mode: WorkspaceMode;
   onModeChange: (mode: WorkspaceMode) => void;
   active: Project | null;
-  commands: readonly AppCommand[];
   onQuickOpen: () => void;
   onDeepSearch: () => void;
   canDeepSearch: boolean;
@@ -32,7 +30,7 @@ type Props = {
 const toggleClass = "flex size-7 items-center justify-center rounded-md text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200";
 const captionClass = "flex h-10 w-11 items-center justify-center text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100";
 
-export function TopBar({ onNewWindow, mode, onModeChange, active, commands, onQuickOpen, onDeepSearch, canDeepSearch, onCommands }: Props) {
+export function TopBar({ onNewWindow, mode, onModeChange, active, onQuickOpen, onDeepSearch, canDeepSearch, onCommands }: Props) {
   const keybindings = useSettings((state) => state.keybindings);
   const quickOpenLabel = shortcutLabel("quick-open", keybindings);
   const commandsLabel = shortcutLabel("command-palette", keybindings);
@@ -79,16 +77,17 @@ export function TopBar({ onNewWindow, mode, onModeChange, active, commands, onQu
               aria-pressed={mode === id}
               onClick={() => onModeChange(id)}
               className={cn(
-                "flex h-6 w-8 items-center justify-center rounded focus-visible:outline-2 focus-visible:outline-sky-500",
+                "flex gap-1 h-6 items-center justify-center rounded focus-visible:outline-2 focus-visible:outline-sky-500 px-2",
                 mode === id ? "bg-sky-500/20 text-sky-300" : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100",
               )}
             >
               <Icon id={`top-bar-mode-${id}-icon`} size={id === "chat" ? 14 : 16} aria-hidden="true" />
+              <span>{label}</span>
             </button>
           ))}
         </div>
 
-        {mode === "agent" && <AppMenuBar commands={commands} />}
+        {/* {mode === "agent" && <AppMenuBar commands={commands} />} */}
 
         {import.meta.env.DEV ? (
           <div id="tab-strip-dev-mode" className="flex shrink-0 items-center px-1">

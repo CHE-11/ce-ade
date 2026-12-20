@@ -319,6 +319,7 @@ export const EditorSettings = memo(function EditorSettings({ busy, value, error,
         <Toggle id="editor-settings-minimap" label="Minimap" checked={value.minimap} disabled={busy} onChange={(minimap) => onChange({ minimap })} />
         <Toggle id="editor-settings-sticky" label="Sticky scroll headers" checked={value.stickyScroll} disabled={busy} onChange={(stickyScroll) => onChange({ stickyScroll })} />
         <Toggle id="editor-settings-brackets" label="Color bracket pairs" checked={value.bracketPairs} disabled={busy} onChange={(bracketPairs) => onChange({ bracketPairs })} />
+        <Toggle id="editor-settings-auto-close-tag" label="Auto Close Tag" checked={value.autoCloseTag} disabled={busy} onChange={(autoCloseTag) => onChange({ autoCloseTag })} />
         <Toggle id="editor-settings-auto-rename-tag" label="Auto Rename Tag" checked={tagRenameEnabled(value)} disabled={busy} onChange={() => onChange(toggleTagRename(value))} />
         <div id="editor-settings-tags-field" className={useChangedClass("editor-settings-tags-field")}>
           <label id="editor-settings-tags-label" htmlFor="editor-settings-tags" className={labelClass}>

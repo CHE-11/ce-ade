@@ -654,6 +654,7 @@ fn route(request: &HttpRequest, bridge: &QuestionBridge) -> (u16, String) {
     let answer = match (request.method.as_str(), request.path.as_str()) {
         ("GET", "/questions/health") => Ok(json!({ "ok": true, "pid": std::process::id() })),
         ("POST", "/questions/ask") => bridge.ask(&request.body),
+        ("POST", "/codemode") => crate::codemode::handle(&bridge.app, &request.body),
         _ => return (404, r#"{"error":"not found"}"#.into()),
     };
     match answer {

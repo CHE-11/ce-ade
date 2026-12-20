@@ -265,7 +265,7 @@ function IndexStatusItem({ index }: { index: IndexStatus | null }) {
         className={cn("flex h-full shrink-0 items-center gap-1 px-1.5 whitespace-nowrap hover:bg-zinc-800 hover:text-zinc-100", index?.truncated && "text-amber-300")}
       >
         {ready ? <Database id="status-index-icon" className="size-[1em]" /> : <Loader2 id="status-index-spinner" className="size-[1em] animate-spin" />}
-        <span id="status-index-label" className="w-[12em] truncate text-left">{ready ? "Indexed" : indexingLabel(index)}</span>
+        <span id="status-index-label" className="w-[4em] truncate text-left">{ready ? "Indexed" : indexingLabel(index)}</span>
       </button>
       {anchor ? createPortal(
         <div

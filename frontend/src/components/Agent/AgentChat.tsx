@@ -13,6 +13,7 @@ import { chatLabel } from "../../lib/agent-summary";
 import { AgentBrandIcon, hasAgentBrand } from "./AgentBrandIcon";
 import { cn } from "../../lib/cn";
 import { sessionKey, useSessionSlice, useAgents, type AgentPermissionRequest, type TranscriptItem } from "../../lib/stores/agents";
+import { CodeModeCard } from "./CodeMode/CodeModeCard";
 import { agentTabFor, useEditor } from "../../lib/stores/editor";
 import { openNewAgentChat } from "../../lib/reuse-editor-tab";
 import { useLayout } from "../../lib/stores/layout";
@@ -973,6 +974,9 @@ const ChatBody = memo(function ChatBody({
           ) : null}
         </div>
       ) : null}
+      {access.writable && session?.running && (
+        <CodeModeCard key={session.running.turnId} turnId={session.running.turnId} project={project} />
+      )}
       {access.writable && permission && preview ? (
         <div key={permission.requestId} id={sid("agent-permission-request")} role="group" aria-labelledby={sid("agent-permission-title")} className="mx-3 mb-2 max-h-[45%] shrink-0 overflow-auto rounded-lg border border-amber-500/40 bg-zinc-950/95 p-3 text-xs text-zinc-200 shadow-lg">
           <div className="flex items-center justify-between gap-2">

@@ -1816,6 +1816,7 @@ fn mcp_args(app: &AppHandle, project: &str, agent: &str, session: &str) -> Resul
             servers.push(computer);
         }
     }
+    crate::codemode::register(&mut servers, settings.agents.code_mode, project, &session_key);
     servers.retain(mcp_endpoint_open);
     for server in &mut servers {
         if server.transport == "stdio" {
@@ -4635,6 +4636,7 @@ fn run_turn(
     record_id: Option<&str>,
     quiet: bool,
 ) -> Result<(Attempt, String), String> {
+    let _scope = crate::codemode::enter(app, request, quiet);
     run_turn_with_mcp(app, request, record_id, quiet, || {
         mcp_args(app, &request.project, &request.agent, &request.session)
     })
@@ -4676,6 +4678,13 @@ fn run_turn_with_mcp(
     }
     let mut args = prompt_args(request, record_id, &permission, &mcp()?);
     let runner = runner_for(&request.project, &request.agent, &mut args)?;
+    let runner = if !wsl && !quiet && crate::codemode::sessions::direct(
+        &request.project, &task_session(&request.agent, &request.session),
+    ) {
+        direct_session_runner(runner)
+    } else {
+        runner
+    };
     let mut argv = vec![runner.program.display().to_string()];
     argv.extend(runner.prefix.iter().cloned());
     argv.extend(args.iter().cloned());
@@ -5164,7 +5173,12 @@ fn project_file_request(request: &PromptRequest, call: &Value) -> bool {
 }
 
 fn interactive_runner(agent: &str, runner: Acpx) -> Acpx {
-    if agent != "antigravity" || runner.via_npx || !runner.prefix.is_empty() {
+    if agent != "antigravity" { return runner; }
+    direct_session_runner(runner)
+}
+
+fn direct_session_runner(runner: Acpx) -> Acpx {
+    if runner.via_npx || !runner.prefix.is_empty() {
         return runner;
     }
     // Resolve relative to the installed launcher, never the chat's working directory.

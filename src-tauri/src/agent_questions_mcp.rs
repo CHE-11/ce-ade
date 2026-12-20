@@ -101,6 +101,17 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
     post(&endpoint, "/questions/ask", &payload, ASK_HTTP_TIMEOUT)
 }
 
+pub(crate) fn code_request(name: &str, args: &Value) -> Result<Value, String> {
+    let endpoint = live_endpoint()?;
+    let payload = json!({
+        "project":std::env::var("CE_ADE_PROJECT").unwrap_or_default(),
+        "key":std::env::var("CE_ADE_QUESTION_SESSION").unwrap_or_default(),
+        "epoch":std::env::var("CE_ADE_CODE_EPOCH").ok().and_then(|s|s.parse::<u64>().ok()),
+        "name":name,"args":args
+    });
+    post(&endpoint, "/codemode", &payload, ASK_HTTP_TIMEOUT)
+}
+
 fn live_endpoint() -> Result<Endpoint, String> {
     let directory = state_folder().join("questions");
     // A newer app sharing this profile must not receive another window's questions.

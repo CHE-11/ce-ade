@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
+    if ce_ade_lib::code_mode_headless() { return; }
     if std::env::args().any(|arg| arg == ce_ade_lib::SWARM_READER_FLAG) {
         ce_ade_lib::serve_swarm_reader();
         return;

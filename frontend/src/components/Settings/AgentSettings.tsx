@@ -1,3 +1,5 @@
+import { setCodeMode } from "../../lib/git-client";
+import { useSettings } from "../../lib/stores/settings";
 import { SettingsSwitch } from "./SettingsSwitch";
 import { Plus } from "lucide-react";
 import { memo, useState } from "react";
@@ -58,10 +60,41 @@ export const POLICY_EXAMPLE = `{
   "autoDeny": ["delete"]
 }`;
 
+function CodeModeSelector() {
+  const mode = useSettings(s => s.agents.codeMode);
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+  async function change(next: AgentSettingsData["codeMode"]) {
+    setSaving(true);
+    setError("");
+    try {
+      await setCodeMode(next);
+      useSettings.setState(s => ({ agents: { ...s.agents, codeMode: next } }));
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setSaving(false);
+    }
+  }
+  return <div className="mt-3 text-sm">
+    <label className="flex items-center justify-between gap-2">Code Mode
+      <select id="agent-settings-code-mode" className="rounded border border-zinc-700 bg-zinc-900 px-2 py-1" value={mode} disabled={saving}
+        onChange={e => void change(e.target.value as AgentSettingsData["codeMode"])}>
+        <option value="off">Off</option><option value="readOnly">Read-only</option><option value="full">Full</option>
+      </select>
+    </label>
+    <p className="mt-1 text-xs text-zinc-400">Combine operations in compatible MCP chats. Off restores ordinary tools. Changes save immediately.</p>
+    {mode !== "off" && <p className="mt-1 text-xs text-zinc-400">Use a new chat if the provider caches tools. Custom permission rules can restrict availability.</p>}
+    {mode === "full" && <p className="mt-1 text-xs text-zinc-400">Full mode saves local recovery data. Scoped commits skip Git hooks.</p>}
+    {error && <p role="alert">{error}</p>}
+  </div>;
+}
+
 export function agentDraftFrom(settings: AgentSettingsData): AgentSettingsDraft {
   return {
     ...settings,
     permissionMode: normalizePermissionMode(settings.permissionMode),
+    codeMode: settings.codeMode,
     computerUse: settings.computerUse !== false,
     permissionAllow: Array.isArray(settings.permissionAllow) ? settings.permissionAllow.map((rule) => ({ ...rule })) : [],
     alerts: normalizeAgentAlerts(settings.alerts),
@@ -136,7 +169,7 @@ export function agentSettingsFromDraft(draft: AgentSettingsDraft, builtins: read
   const agentOrder = normalizeAgentOrder(draft.agentOrder);
   const allowed = enabledAgents === null ? known : new Set(enabledAgents.filter((name) => known.has(name)));
   const defaultAgent = allowed.has(draft.defaultAgent) ? draft.defaultAgent : [...allowed][0] ?? (known.has(draft.defaultAgent) ? draft.defaultAgent : builtins[0] ?? "codex");
-  return { settings: { defaultAgent, permissionMode: normalizePermissionMode(draft.permissionMode), policyJson, alwaysAsk: normalizeAlwaysAsk(draft.alwaysAsk), timeoutSecs, models, thinking, hiddenModels, modelThinking, modelFast: draft.modelFast, enabledAgents, agentOrder, customAgents, mcpServers, alerts: normalizeAgentAlerts(draft.alerts), computerUse: draft.computerUse !== false, permissionAllow: Array.isArray(draft.permissionAllow) ? draft.permissionAllow.filter((rule) => rule && typeof rule.key === "string" && rule.key.trim()) : [] } };
+  return { settings: { defaultAgent, permissionMode: normalizePermissionMode(draft.permissionMode), policyJson, alwaysAsk: normalizeAlwaysAsk(draft.alwaysAsk), timeoutSecs, models, thinking, hiddenModels, modelThinking, modelFast: draft.modelFast, enabledAgents, agentOrder, customAgents, mcpServers, alerts: normalizeAgentAlerts(draft.alerts), codeMode: draft.codeMode, computerUse: draft.computerUse !== false, permissionAllow: Array.isArray(draft.permissionAllow) ? draft.permissionAllow.filter((rule) => rule && typeof rule.key === "string" && rule.key.trim()) : [] } };
 }
 
 type AgentSettingsProps = {
@@ -241,6 +274,7 @@ export const AgentSettings = memo(function AgentSettings({ busy, value, error, o
             </label>
           ))}
         </div>
+        <CodeModeSelector />
         <label id="agent-settings-computer-use-label" htmlFor="agent-settings-computer-use" className="mt-3 flex cursor-pointer items-start gap-2 rounded-md border border-zinc-800 px-2.5 py-2 hover:border-zinc-700">
           <SettingsSwitch
             id="agent-settings-computer-use"

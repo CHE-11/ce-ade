@@ -627,6 +627,8 @@ pub struct AgentSettings {
     /// Expose the built-in computer use MCP server (`ce-ade-computer`) to agents.
     #[serde(default = "default_true")]
     pub computer_use: bool,
+    #[serde(default, deserialize_with = "crate::codemode::deserialize_mode")]
+    pub code_mode: crate::codemode::Mode,
     /// Commands and tools the user allowed for every project.
     #[serde(default)]
     pub permission_allow: Vec<PermissionRule>,
@@ -659,6 +661,7 @@ impl Default for AgentSettings {
             mcp_servers: Vec::new(),
             alerts: AgentAlerts::default(),
             computer_use: true,
+            code_mode: Default::default(),
             permission_allow: Vec::new(),
         }
     }
@@ -1300,6 +1303,33 @@ fn merge_agent_edit(current: &AgentSettings, base: &AgentSettings, edit: &AgentS
     serde_json::from_value(value).map_err(|e| format!("Couldn't merge agent preferences: {e}"))
 }
 
+#[tauri::command]
+pub async fn set_code_mode(app: AppHandle, mode: crate::codemode::Mode) -> Result<(), String> {
+    crate::codemode::change_mode(mode, || with_settings_lock(|| {
+        let (path, mut file) = writable_file(&app)?;
+        file.agents.code_mode = mode;
+        write_portable_file(&path, &file)?;
+        if let Some(dir) = path.parent() {
+            cache_settings_file(&dir.to_string_lossy(), Some(&cached_settings_path()), &file);
+        }
+        Ok(())
+    }))
+}
+
+#[test]
+fn code_mode_compatibility() {
+    for raw in ["{}", r#"{"codeMode":"on"}"#, r#"{"codeMode":42}"#, r#"{"codeMode":null}"#] {
+        let settings: AgentSettings = serde_json::from_str(raw).unwrap();
+        assert_eq!(settings.code_mode, crate::codemode::Mode::Off);
+    }
+    for mode in ["off", "readOnly", "full"] {
+        let settings: AgentSettings = serde_json::from_value(serde_json::json!({"codeMode":mode,"computerUse":false})).unwrap();
+        let saved = serde_json::to_value(settings).unwrap();
+        assert_eq!(saved["codeMode"], mode);
+        assert_eq!(saved["computerUse"], false);
+    }
+}
+
 pub fn patch_app_settings(app: &AppHandle, patch: AppSettingsPatch) -> Result<(), String> {
     with_settings_lock(|| {
         let (path, mut file) = writable_file(app)?;
@@ -1316,10 +1346,12 @@ pub fn patch_app_settings(app: &AppHandle, patch: AppSettingsPatch) -> Result<()
             file.code_runner = code_runner;
         }
         if let Some(agents) = patch.agents {
+            let mode = file.agents.code_mode;
             file.agents = match patch.agent_baseline {
                 Some(base) => merge_agent_edit(&file.agents, &base, &agents)?,
                 None => agents,
             };
+            file.agents.code_mode = mode;
         }
         if let Some(paths) = patch.removed_repos {
             file.removed_repos = clean_paths(paths);
@@ -1965,6 +1997,9 @@ fn prepare_workbench_json(value: &mut JsonValue) {
             .is_some_and(JsonValue::is_string)
         {
             editor.remove("autoRenameTagLanguages");
+        }
+        if !editor.get("autoCloseTag").is_some_and(JsonValue::is_boolean) {
+            editor.remove("autoCloseTag");
         }
         if !editor.get("autoRenameTag").is_some_and(JsonValue::is_boolean) {
             editor.remove("autoRenameTag");

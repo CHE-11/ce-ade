@@ -274,6 +274,18 @@ export function bindProjectIdentity(path: string, id: string, previous: string |
   return invoke<void>("bind_project_identity", { path, id, previous });
 }
 
+export function codeProgress(turnId: string) {
+  return invoke<import("../../../types/git").CodeProgress[]>("code_progress", { turnId });
+}
+
+export function codeDecide(turnId: string, id: string, request: string, allow: boolean) {
+  return invoke<void>("code_decide", { turnId, id, request, allow });
+}
+
+export function setCodeMode(mode: "off" | "readOnly" | "full") {
+  return invoke<void>("set_code_mode", { mode });
+}
+
 export function patchAppSettings(patch: AppSettingsPatch & {
   fontZoom?: number;
   commitVerbosity?: CommitVerbosity;

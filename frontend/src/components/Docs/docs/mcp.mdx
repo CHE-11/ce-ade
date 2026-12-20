@@ -34,6 +34,27 @@ Names start with a letter or number and may contain letters, numbers, `.`, `-`, 
 
 Environment values in this file live in the project. Do not commit tokens you would not commit in any other project file.
 
+## Code Mode
+
+In **Settings → Agents**, choose **Read-only** to let compatible agents combine project searches, reads and Git inspection in one local JavaScript workflow. **Full** also offers text edits, staging and commits when the active turn permits them. Approve each change in the chat after reviewing its contents. Ordinary tools stay available.
+
+Choose **Off** (the default) to revoke access and stop registering Code Mode. Changes save independently of other agent preferences. A provider that caches its tool list may still display stale tools until reconnection. Completed edits and commits stay in place.
+
+Use `codemode_search` and `codemode_describe` for signatures or give `codemode_execute` an async function directly.
+
+In a project group or All Projects, Code Mode is read-only. Use `await workspace.members()` to list available projects and `await workspace.at(index).project.read("README.md")` to read from one of them. A change to group membership requires a new turn. Open a single project for approved Code Mode changes.
+
+```js
+async () => {
+  const { items, truncated } = await project.search("mcp_args");
+  return { paths: [...new Set(items.map(x => x.path))], truncated };
+}
+```
+
+Use project-relative paths with forward slashes. Read up to eight files per `project.readMany` call. Git operations require a repository root. Staging accepts explicit files, and commits use selected staged blobs. The scoped commit uses Git plumbing and skips normal commit hooks. Use the ordinary Git workflow for hooks, complex staging or ongoing merges.
+
+Full mode stores local execution records, which can contain source and file contents. After an interruption, ask the agent in the same chat to call `codemode_resume` with execution ID `list`. Review the source before resuming a listed run. If an operation was interrupted during a write, inspect the working tree, index and history manually before deciding what remains. The runtime refuses to repeat an uncertain mutation.
+
 ## Servers for every project
 
 

@@ -145,6 +145,12 @@ pub fn remember(
     }
 }
 
+/// A connector can inspect many files in one request. Fall back to the
+/// provider's individual decisions if there are any saved project denials.
+pub(crate) fn has_project_denials(project: &str) -> bool {
+    !read_project_permissions(project).deny.is_empty()
+}
+
 fn read_project_permissions(project: &str) -> ProjectPermissions {
     let path = Path::new(project).join(".ce-ade").join("permissions.json");
     let Ok(bytes) = fs::read(&path) else {

@@ -624,6 +624,7 @@ export interface EditorSettings {
   renderWhitespace: EditorWhitespace;
   stickyScroll: boolean;
   bracketPairs: boolean;
+  autoCloseTag: boolean;
   autoRenameTag: boolean;
   autoRenameTagLanguages: string;
   cursorStyle: EditorCursorStyle;
@@ -931,6 +932,25 @@ export interface AgentAlerts {
   cancelled: AgentAlertRule;
 }
 
+export interface CodeProgress {
+  code: string;
+  id: string;
+  request: string;
+  turnId: string;
+  operations: string[];
+  started: number;
+  preview?: {
+    recovery?: boolean;
+    reconcile?: boolean;
+    path?: string;
+    before?: string;
+    after?: string;
+    branch?: string;
+    message?: string;
+    entries?: { path: string; diff: string }[];
+  };
+}
+
 export interface AgentSettings {
   defaultAgent: string;
   permissionMode: AgentPermissionMode;
@@ -967,6 +987,7 @@ export interface AgentSettings {
   mcpServers: McpServer[];
   /** Expose the built-in computer use MCP server (`ce-ade-computer`) to agents. */
   computerUse: boolean;
+  codeMode: "off" | "readOnly" | "full";
   /** Commands and tools the user allowed for every project. Missing from an older settings file. */
   permissionAllow: AgentPermissionRule[];
 }

@@ -78,7 +78,7 @@ function Fixture() {
   });
   return <>
     <TopBar chatMode={mode === "chat"} onToggleMode={() => setMode(mode === "chat" ? "agent" : "chat")}
-      onNewWindow={open.run} active={null} commands={[]} onQuickOpen={noop} onDeepSearch={noop}
+      onNewWindow={open.run} active={null} onQuickOpen={noop} onDeepSearch={noop}
       canDeepSearch={false} onCommands={noop} />
     <WriterNotice id="ownership" access={access} />
   </>;

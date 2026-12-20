@@ -144,7 +144,7 @@ pub fn rpc_error(id: &Value, code: i32, message: &str) -> Value {
 pub fn read_frame(reader: &mut impl BufRead) -> std::io::Result<Option<(Vec<u8>, Framing)>> {
     loop {
         let mut line = String::new();
-        let read = reader.read_line(&mut line)?;
+        let read = std::io::Read::take(&mut *reader, MAX_FRAME_BYTES as u64 + 1).read_line(&mut line)?;
         if read == 0 {
             return Ok(None);
         }
@@ -168,9 +168,12 @@ pub fn read_frame(reader: &mut impl BufRead) -> std::io::Result<Option<(Vec<u8>,
 
 fn read_headers(reader: &mut impl BufRead, first: &str) -> std::io::Result<Vec<u8>> {
     let mut length = content_length(first);
+    let mut remaining = 64 * 1024usize;
     loop {
         let mut line = String::new();
-        let read = reader.read_line(&mut line)?;
+        let read = std::io::Read::take(&mut *reader, remaining as u64 + 1).read_line(&mut line)?;
+        remaining = remaining.checked_sub(read).ok_or_else(||
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "headers too large"))?;
         if read == 0 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::UnexpectedEof,

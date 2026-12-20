@@ -40,13 +40,10 @@ function tagEnd(text: string, start: number) {
   return -1;
 }
 
-/** Offsets are UTF-16 offsets in the unmodified model, including its original line endings. */
-export function findTagPair(text: string, cursor: number, language: string): [Tag, Tag] | undefined {
+function* scanTags(text: string, language: string) {
   const html = !["xml", "svg", "vue", "javascriptreact", "typescriptreact"].includes(language);
-  const stack: Tag[] = [];
   const tokens = /<!--|<!\[CDATA\[|<\?|<%|\{\/\*|<(\/?)([\p{L}_$:][\p{L}\p{N}_$.:-]*)(?=[\s/>])/gu;
   const skip: Record<string, string> = { "<!--": "-->", "<![CDATA[": "]]>", "<?": "?>", "<%": "%>", "{/*": "*/}" };
-  const contains = (tag: Tag) => tag.start <= cursor && cursor <= tag.start + tag.name.length;
   let match: RegExpExecArray | null;
   while ((match = tokens.exec(text))) {
     const [, closing, name] = match;
@@ -61,20 +58,58 @@ export function findTagPair(text: string, cursor: number, language: string): [Ta
     const end = tagEnd(text, tokens.lastIndex);
     if (end < 0) continue;
     tokens.lastIndex = end + 1;
+    if (!closing && (text[end - 1] === "/" || (html && voidTags.has(name.toLowerCase())))) continue;
+    yield { tag, closing, end };
+    if (!closing && html && (name === "script" || name === "style")) {
+      const close = text.indexOf(`</${name}>`, tokens.lastIndex);
+      if (close < 0) return;
+      tokens.lastIndex = close;
+    }
+  }
+}
+
+export function closingTag(text: string, cursor: number, language: string) {
+  const jsx = language === "javascriptreact" || language === "typescriptreact";
+  if (!jsx && !["html", "xml", "svg", "vue", "svelte", "handlebars", "php", "astro"].includes(language)) return;
+  const stack: string[] = [];
+  const tags = scanTags(text, language);
+  for (const { tag, closing, end } of tags) {
+    if (end >= cursor) return;
+    if (closing) {
+      if (stack.pop() !== tag.name) stack.length = 0;
+      continue;
+    }
+    if (end === cursor - 1) {
+      // Avoid comparisons, strings and generic type arguments in JSX expressions.
+      if (jsx && /[\w$.'"`]/.test(text[tag.start - 2] ?? "")) return;
+      const close = `</${tag.name}>`;
+      // Reserve existing closers for enclosing tags of the same name.
+      let depth = stack.filter(name => name === tag.name).length;
+      for (const next of tags) {
+        if (next.tag.name !== tag.name) continue;
+        depth += next.closing ? -1 : 1;
+        if (depth < 0) return;
+      }
+      return close;
+    }
+    stack.push(tag.name);
+  }
+}
+
+/** Offsets are UTF-16 offsets in the unmodified model, including its original line endings. */
+export function findTagPair(text: string, cursor: number, language: string): [Tag, Tag] | undefined {
+  const stack: Tag[] = [];
+  const contains = (tag: Tag) => tag.start <= cursor && cursor <= tag.start + tag.name.length;
+  for (const { tag, closing } of scanTags(text, language)) {
     if (closing) {
       const open = stack.pop();
       if (open && (contains(open) || contains(tag))) {
-        if (open.name !== name) return;
+        if (open.name !== tag.name) return;
         return contains(open) ? [open, tag] : [tag, open];
       }
-      if (!open || open.name !== name) stack.length = 0;
-    } else if (text[end - 1] !== "/" && !(html && voidTags.has(name.toLowerCase()))) {
+      if (!open || open.name !== tag.name) stack.length = 0;
+    } else {
       stack.push(tag);
-      if (html && (name === "script" || name === "style")) {
-        const close = text.indexOf(`</${name}>`, tokens.lastIndex);
-        if (close < 0) return;
-        tokens.lastIndex = close;
-      }
     }
   }
 }

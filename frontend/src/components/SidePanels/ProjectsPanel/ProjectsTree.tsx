@@ -61,7 +61,7 @@ import { chatLabel } from "../../../lib/agent-summary";
 import { selectableAgents } from "../../../lib/agent-models";
 import { agentSessions, agentSessionPresence, type SessionPresence } from "../../../lib/agent-client";
 import { cn } from "../../../lib/cn";
-import { closeProjectTabs, confirmLeaveProject, diffDocumentPath, registerProjectChatDismiss, usePrompts } from "../../../lib/editor-actions";
+import { closeProjectTabs, confirmLeaveProject, diffDocumentPath, usePrompts } from "../../../lib/editor-actions";
 import { openInTerminal, repoStatuses, revealInExplorer } from "../../../lib/git-client";
 import { addProjectFolders, openSavedProject, openSavedProjectChat, openSavedProjectTab } from "../../../lib/open-project";
 import { fileName, filePath, joinPath, projectKey, projectOwner, sameProject } from "../../../lib/paths";
@@ -80,7 +80,6 @@ import { showToast } from "@/lib/stores/toasts";
 import { AgentBrandIcon, hasAgentBrand } from "../../Agent/AgentBrandIcon";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator, contextMenuPanelClass } from "../../ContextMenu";
 import { ActionConfirmDialog } from "../../Dialogs/ActionConfirmDialog";
-import { chooseFile } from "@/lib/standalone";
 import { closeAgentFile, openFiles } from "@/lib/standalone";
 import { RecentFiles } from "../../RecentFiles";
 import { FileIcon } from "../../Editor/FileIcon";
@@ -952,19 +951,11 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
     const drafts = tabs.filter(tab => !closing.current.has(closingKey(project.path, tab.agent, tab.session)) &&
       isDraft(project.path, tab.agent, tab.session));
     const agents = withDraftChats(local, drafts, project.path);
-    const cutoff = view.chatAge === "all" ? null : Date.now() - Number(view.chatAge) * 86_400_000;
-    const open = new Set(view.chatAge === "all" ? [] : tabs.map((tab) => activityKey(project.path, tab.agent, tab.session)));
     const rank = (agent: string, session: AgentSession) => statusFor(project.path, agent, session.name)?.kind === "running" ? 0 : 1;
     const shown = agents.map((agent) => {
-      const sessions = agent.sessions.filter((session) => {
-        if (session.transcript && hiddenChats[project.id]?.includes(session.transcript.id)) return false;
-        if (cutoff === null || !session.lastUsedAt) return true;
-        const lastUsed = Date.parse(session.lastUsedAt);
-        if (!Number.isFinite(lastUsed) || lastUsed >= cutoff) return true;
-        const status = statusFor(project.path, agent.name, session.name);
-        return open.has(activityKey(project.path, agent.name, session.name)) || hasWork(project.path, agent.name, session.name)
-          || plans.has(activityKey(project.path, agent.name, session.name)) || status?.kind === "attention" || status?.kind === "failure";
-      });
+      const sessions = agent.sessions.filter((session) =>
+        !session.transcript || !hiddenChats[project.id]?.includes(session.transcript.id),
+      );
       if (sessions.some(session => session.transcript)) {
         sessions.sort((a, b) => (b.lastUsedAt ?? "\uffff").localeCompare(a.lastUsedAt ?? "\uffff"));
       }
@@ -1354,25 +1345,6 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
       agent.name,
       agent.sessions.map((session) => session.name),
     );
-
-  const dropChatsRef = useRef(dropChats);
-  dropChatsRef.current = dropChats;
-  useEffect(() => {
-    if (focusOnly) return;
-    return registerProjectChatDismiss((project, agent, names) => {
-      const state = useProjects.getState();
-      const match =
-        state.projects.find((item) => item.localPath && sameProject(item.path, project)) ??
-        (state.allProjectsPath && sameProject(state.allProjectsPath, project)
-          ? { id: ALL_PROJECTS_ID, name: "ALL PROJECTS", path: state.allProjectsPath, paths: [], localPath: true, pinned: false, lastOpenedAt: 0 }
-          : null);
-      if (!match) {
-        void useAgents.getState().closeChats(project, agent, names);
-        return;
-      }
-      dropChatsRef.current(match, agent, names);
-    });
-  }, [focusOnly]);
 
   const removeChat = (project: Project, agent: string, session: AgentSession) => dropChats(project, agent, [session.name]);
 
@@ -2232,22 +2204,6 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
           <Search id="projects-search-toggle-icon" size={14} />
         </HeaderButton>
         <HeaderButton
-          id="projects-hide-terminals"
-          label={view.hideTerminals ? "Show terminal tabs" : "Hide terminal tabs"}
-          pressed={view.hideTerminals}
-          onClick={() => patchView({ hideTerminals: !view.hideTerminals })}
-        >
-          <SquareTerminal id="projects-hide-terminals-icon" size={14} />
-        </HeaderButton>
-        <HeaderButton
-          id="projects-hide-file-tabs"
-          label={view.agentsOnly ? "Show file tabs" : "Hide file tabs"}
-          pressed={view.agentsOnly}
-          onClick={() => patchView({ agentsOnly: !view.agentsOnly })}
-        >
-          <Files id="projects-hide-file-tabs-icon" size={14} />
-        </HeaderButton>
-        <HeaderButton
           id="projects-show-edited"
           label={view.editedProjectsOnly ? "Show All Projects" : "Show Edited Projects"}
           pressed={view.editedProjectsOnly}
@@ -2273,12 +2229,6 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
         </HeaderButton>
         <HeaderButton id="projects-add-group" label="New group" onClick={() => addGroup()}>
           <Group id="projects-add-group-icon" size={14} />
-        </HeaderButton>
-        <HeaderButton id="projects-open-file" label="Open File…" onClick={() => void chooseFile()}>
-          <Files id="projects-open-file-icon" size={14}/>
-        </HeaderButton>
-        <HeaderButton id="projects-add" label="Add project folder" onClick={onAddProject}>
-          <FolderPlus id="projects-add-icon" size={14} />
         </HeaderButton>
         <button
           id="projects-tree-settings"

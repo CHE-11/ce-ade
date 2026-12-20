@@ -41,6 +41,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   renderWhitespace: "selection",
   stickyScroll: true,
   bracketPairs: true,
+  autoCloseTag: true,
   autoRenameTag: true,
   autoRenameTagLanguages: "*",
   cursorStyle: "line",
@@ -138,6 +139,7 @@ export const DEFAULT_AGENT_SETTINGS: AgentSettings = {
   mcpServers: [],
   alerts: DEFAULT_AGENT_ALERTS,
   computerUse: true,
+  codeMode: "off",
   permissionAllow: [],
 };
 
@@ -216,6 +218,7 @@ export const useSettings = create<SettingsStore>((set, get) => ({
         ...DEFAULT_AGENT_SETTINGS,
         ...settings.agents,
         permissionMode: normalizePermissionMode(settings.agents.permissionMode),
+        codeMode: settings.agents.codeMode === "full" || settings.agents.codeMode === "readOnly" ? settings.agents.codeMode : "off",
         computerUse: settings.agents.computerUse !== false,
         models: settings.agents.models ?? {},
         thinking: settings.agents.thinking ?? {},

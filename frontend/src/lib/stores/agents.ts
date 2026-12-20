@@ -110,7 +110,6 @@ import {
   cancelAgentTurn,
   closeAgentSession,
   deleteAgentPlan,
-  discardEmptyAgentSession,
   ensureAgentSession,
   listAgentPlans,
   newAgentSession,
@@ -1472,7 +1471,7 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
     }
     syncActivePlans();
     if (background && !Object.keys(background).length) backgroundRunning.delete(owner);
-    set({ pendingPermissions, pendingQuestions });
+    set({ pendingPermissions, pendingQuestions, summaryStamp: `${owner}\0${Date.now()}` });
     const current = get().project;
     if (!current || !sameProject(current, project)) return;
     const closed = new Set(names);
@@ -1767,9 +1766,6 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
           const state = sessionsFor(project)?.[sessionKey(agent, name)];
           const record=state?.recordId ?? (get().project===project && get().active.agent===agent ? get().sessions.find(item=>item.name===name)?.recordId : null);
           if (record) void saveTranscript(transcriptDestination(),project,agent,record);
-          if (state?.historyLoaded && state.items.length === 0 && !state.running && state.queue.length === 0) {
-            await discardEmptyAgentSession(project, agent, name).catch(() => false);
-          }
           closed.push(name);
         } catch (caught) {
           error ??= messageOf(caught);

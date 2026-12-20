@@ -283,6 +283,7 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
           { id: "editor-settings-fold-sub-label", label: "Also fold deeper levels" },
           { id: "editor-settings-sticky-label", label: "Sticky scroll headers", keywords: "sticky scroll" },
           { id: "editor-settings-brackets-label", label: "Color bracket pairs", keywords: "rainbow brackets" },
+          { id: "editor-settings-auto-close-tag-label", label: "Auto Close Tag", keywords: "insert matching closing tags html xml jsx tsx" },
           { id: "editor-settings-auto-rename-tag-label", label: "Auto Rename Tag", keywords: "paired tags linked editing html xml jsx tsx" },
           { id: "editor-settings-tags-field", label: "Auto Rename Tag languages", keywords: "language IDs" },
           { id: "editor-settings-smooth-label", label: "Smooth scrolling" },

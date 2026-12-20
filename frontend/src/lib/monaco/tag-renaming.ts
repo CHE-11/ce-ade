@@ -1,6 +1,29 @@
 import * as monaco from "monaco-editor";
 import { useSettings } from "../stores/settings";
-import { findTagPair, pairedEdits, tagLanguage, tagRenameEnabled } from "./tag-pairs";
+import { closingTag, findTagPair, pairedEdits, tagLanguage, tagRenameEnabled } from "./tag-pairs";
+
+export function installAutoCloseTag(instance: monaco.editor.IStandaloneCodeEditor) {
+  let disposed = false;
+  const listener = instance.onDidChangeModelContent(event => {
+    if (event.isFlush || event.isUndoing || event.isRedoing || event.changes.length !== 1 ||
+        event.changes[0].text !== ">" || !instance.hasTextFocus() || !useSettings.getState().editor.autoCloseTag) return;
+    const model = instance.getModel();
+    if (!model) return;
+    const offset = event.changes[0].rangeOffset + 1;
+    // Monaco settles the caret after the content event. Keep it before the new closing tag.
+    queueMicrotask(() => {
+      if (disposed || instance.getModel() !== model || model.getVersionId() !== event.versionId ||
+          !instance.hasTextFocus() || !useSettings.getState().editor.autoCloseTag) return;
+      const selections = instance.getSelections();
+      if (selections?.length !== 1 || !selections[0].isEmpty() ||
+          model.getOffsetAt(selections[0].getPosition()) !== offset) return;
+      const language = tagLanguage(model.getLanguageId(), model.uri.path);
+      const text = closingTag(model.getValue(), offset, language);
+      if (text) instance.executeEdits("autoCloseTag", [{ range: selections[0], text }], selections);
+    });
+  });
+  return { dispose() { disposed = true; listener.dispose(); } };
+}
 
 function enabledLanguage(model: monaco.editor.ITextModel) {
   const { editor } = useSettings.getState();

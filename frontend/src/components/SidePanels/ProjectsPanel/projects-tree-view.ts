@@ -10,7 +10,6 @@ export type AgentsLayout = "provider" | "flat";
 export type ProjectsTreeView = {
   tabs: TabsLayout;
   agents: AgentsLayout;
-  chatAge: "all" | "30" | "90";
   /** Hide file tabs in the projects tree. Editor tabs stay open. */
   agentsOnly: boolean;
   hideTerminals: boolean;
@@ -30,7 +29,6 @@ export type ProjectsTreeView = {
 const DEFAULT_PROJECTS_TREE_VIEW: ProjectsTreeView = {
   tabs: "split",
   agents: "provider",
-  chatAge: "all",
   agentsOnly: false,
   hideTerminals: false,
   showFocus: true,
@@ -55,7 +53,6 @@ export function readProjectsTreeView(saved = projectsTreeSnapshot()): ProjectsTr
   return {
     tabs: saved.tabs === "flat" ? "flat" : DEFAULT_PROJECTS_TREE_VIEW.tabs,
     agents: saved.agents === "flat" ? "flat" : DEFAULT_PROJECTS_TREE_VIEW.agents,
-    chatAge: saved.chatAge === "30" || saved.chatAge === "90" ? saved.chatAge : "all",
     agentsOnly: saved.agentsOnly === true,
     hideTerminals: saved.hideTerminals ?? saved.agentsOnly === true,
     showFocus: saved.showFocus !== false,
@@ -84,6 +81,7 @@ export function subscribeProjectsTreeView(listener: () => void) {
 export function writeProjectsTreeView(view: Partial<ProjectsTreeView>) {
   const saved = readState<Record<string, unknown>>(PROJECTS_TREE_VIEW_KEY, {});
   const next: Record<string, unknown> = { ...saved, ...view };
+  delete next.chatAge;
   delete next.pinnedFirst;
   writeState(PROJECTS_TREE_VIEW_KEY, next);
   for (const listener of listeners) listener();
