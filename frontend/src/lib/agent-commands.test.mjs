@@ -10,7 +10,30 @@ test("command previews separate PowerShell statements without changing the clipb
   assert.equal(commandClipboard([{ tool: { ...tool, rawInput: { command } } }], false), command);
 });
 import { useCommands } from "./stores/commands.ts";
-import { commandStatus, commandStatusLabel, matchesCommandApproval } from "./agent-commands.ts";
+import { commandStatus, commandStatusLabel, matchesCommandApproval, uniqueApproval, matchesLiveRun, isRunTask } from "./agent-commands.ts";
+
+test("only stop the same live task, even across app restarts", () => {
+  const row = { startedAt: 100, endedAt: 200 };
+  const run = { running: true, stopped: false, generation: 7, startedAtMs: 150 };
+  assert.equal(isRunTask({ ...tool, title: "mcp__tasks__run_task" }), true);
+  assert.equal(isRunTask(tool), false);
+  assert.equal(matchesLiveRun(row, 7, run), true);
+  assert.equal(matchesLiveRun(row, 8, run), false);
+  for (const change of [{ startedAtMs: 300 }, { startedAtMs: 90 }, { running: false }, { stopped: true }]) {
+    assert.equal(matchesLiveRun(row, 7, { ...run, ...change }), false);
+  }
+});
+
+test("denial requires one matching request and one command", () => {
+  const row = { key: "a", tool };
+  const other = { key: "b", tool: { ...tool, id: "other" } };
+  const request = { turnId: tool.turnId, toolCall: { rawInput: tool.rawInput } };
+  assert.equal(uniqueApproval(row, [row], [request]), request);
+  assert.equal(uniqueApproval(row, [row, other], [request]), null);
+  assert.equal(uniqueApproval(row, [row], [request, request]), null);
+  request.toolCall.toolCallId = tool.id;
+  assert.equal(uniqueApproval(row, [row, other], [request]), request);
+});
 
 const owner = { project: "one", agent: "codex", session: "alpha" };
 const tool = {

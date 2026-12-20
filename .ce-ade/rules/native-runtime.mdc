@@ -5,7 +5,7 @@ alwaysApply: true
 
 # Native runtime
 
-ce-ade is a Tauri 2 + Vite desktop app. The webview loads `http://localhost:1420`, but that URL is not a usable app. `@tauri-apps/api` (`invoke`, dialog, store) only exists inside the native window.
+ce-ade is a Tauri 2 + Vite desktop app. The webview loads `http://localhost:1421`, but that URL is not a usable app. `@tauri-apps/api` (`invoke`, dialog, store) only exists inside the native window.
 
 - Run from the repo root with `pnpm tauri dev` (VS Code task **Run**).
 - `pnpm dev` only starts the Vite server. Use it when Tauri is already launching the frontend. It does not open the app.

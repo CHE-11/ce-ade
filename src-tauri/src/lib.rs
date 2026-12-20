@@ -1766,8 +1766,11 @@ async fn validation_cancel(run_id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn task_stop(project: String, name: String) -> Result<(), String> {
-    blocking(move || tasks::stop(&project, &name)).await
+async fn task_stop(project: String, name: String, run_id: Option<u64>) -> Result<(), String> {
+    blocking(move || match run_id {
+        Some(id) => tasks::stop_command(&project, &name, id),
+        None => tasks::stop(&project, &name),
+    }).await
 }
 
 #[tauri::command]

@@ -111,6 +111,18 @@ export function isCommand(item: ToolItem) {
     (!!commandText(item.rawInput) || taskAction(item, inputFields(item.rawInput)) === "run_task"));
 }
 
+export function isRunTask(item: ToolItem) {
+  return taskAction(item, inputFields(item.rawInput)) === "run_task";
+}
+
+export function matchesLiveRun(command: Command, runId: number | null,
+  run?: { generation: number; running: boolean; stopped: boolean; startedAtMs: number | null }) {
+  // Run IDs restart with the app, while command history survives restarts.
+  return !!run && run.running && !run.stopped && runId != null && runId > 0 &&
+    run.generation === runId && run.startedAtMs != null &&
+    run.startedAtMs >= command.startedAt && run.startedAtMs <= (command.endedAt ?? Date.now());
+}
+
 export function commandDirectory(item: ToolItem) {
   const { cwd, workdir, working_directory, workingDirectory } = fields(item.rawInput);
   return [cwd, workdir, working_directory, workingDirectory].find((v): v is string => typeof v === "string" && !!v);
@@ -168,6 +180,12 @@ export function matchesCommandApproval(tool: ToolItem, request: AgentPermissionR
     return input.taskName === (args.name ?? args.taskName);
   }
   return !!command && command === commandText(input);
+}
+
+export function uniqueApproval(command: Command, running: Command[], requests: AgentPermissionRequest[]) {
+  const matches = requests.filter(request => matchesCommandApproval(command.tool, request));
+  if (matches.length !== 1 || running.some(row => row.key !== command.key && matchesCommandApproval(row.tool, matches[0]))) return null;
+  return matches[0];
 }
 
 export function commandStatus(command: Command) {

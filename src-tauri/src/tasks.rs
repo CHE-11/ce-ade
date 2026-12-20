@@ -1113,6 +1113,10 @@ fn spawn_process(
     Ok(())
 }
 
+pub fn stop_command(project: &str, name: &str, id: u64) -> Result<(), String> {
+    shutdown_run(project, name, Some(id), false, None)
+}
+
 pub fn stop(project: &str, name: &str) -> Result<(), String> {
     stop_run(project, name, None)
 }
@@ -1149,6 +1153,11 @@ fn shutdown_run(project: &str, name: &str, expected: Option<u64>, restart: bool,
             if !root.running {
                 return if restart { Err("Task exited. Omit restartRunId.".into()) } else { Ok(()) };
             }
+        }
+        if expected.is_some() && !restart && caller.is_none() {
+            if !root.running { return Err("Task already finished.".into()); }
+            if !root.children.is_empty() { return Err("Use Tasks to stop a task with dependencies.".into()); }
+            if other_users(&logs, &key, root.starter.as_ref()) > 0 { return Err(SHARED.into()); }
         }
         let root = logs.get_mut(&key).unwrap();
         root.restarting = restart;

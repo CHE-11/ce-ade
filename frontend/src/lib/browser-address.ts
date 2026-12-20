@@ -1,4 +1,4 @@
-const APP_PORTS = new Set([1420, 1421]);
+const APP_PORTS = new Set([1421, 1421]);
 const BLOCKED_HOSTS = new Set(["tauri.localhost", "ipc.localhost", "asset.localhost"]);
 
 /** How many browser tabs one window will keep open. */

@@ -1,10 +1,13 @@
 import { memo, useCallback, useEffect, useMemo, useState, type MouseEvent } from "react";
 import { CheckCircle2, CircleAlert, Clock3, Loader2 } from "lucide-react";
-import { commandClipboard, commandDetails, commandStatus, commandStatusLabel, formatCommandPreview, selectCommand, type Command, type CommandSelection } from "../../lib/agent-commands";
+import { isRunTask, matchesLiveRun, outputText, commandClipboard, commandDetails, commandStatus, commandStatusLabel, formatCommandPreview, selectCommand, type Command, type CommandSelection } from "../../lib/agent-commands";
 import { formatDuration } from "../../lib/chat-stats";
 import { cn } from "../../lib/cn";
 import { fileName } from "../../lib/paths";
-import { reconcileCommands } from "../../lib/stores/agents";
+import { taskProgressFrom } from "../../lib/agent-task-progress";
+import { taskRunKey, useTasks } from "../../lib/stores/tasks";
+import { stopTask } from "../../lib/workbench-client";
+import { denyCommand, reconcileCommands } from "../../lib/stores/agents";
 import { useCommands } from "../../lib/stores/commands";
 
 export function useCommandClock(enabled: boolean) {
@@ -18,21 +21,37 @@ export function useCommandClock(enabled: boolean) {
   return now;
 }
 
-const CommandRow = memo(function CommandRow({ command, id, now, selected, onSelect }: {
-  command: Command; id: string; now: number; selected: boolean;
+const CommandRow = memo(function CommandRow({ command, task, id, now, selected, onSelect }: {
+  command: Command; task?: { name: string; runId: number }; id: string; now: number; selected: boolean;
   onSelect: (key: string, event: MouseEvent) => void;
 }) {
   const { tool, title, session, project, startedAt, key } = command;
   const { summary, command: full } = commandDetails(tool);
   const preview = useMemo(() => full === summary ? formatCommandPreview(summary) : summary, [full, summary]);
-  const status = commandStatus(command);
+  const live = !!task;
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const status = live ? "in_progress" : commandStatus(command);
+  const action = live ? "Stop task" : status === "approval" ? "Deny" : null;
+  async function stop() {
+    setBusy(true);
+    setError("");
+    try {
+      if (task) await stopTask(project, task.name, task.runId);
+      else if (status === "approval") await denyCommand(command);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
   return (
     <div id={`${id}-container`} className={cn("flex items-center border-b border-zinc-800/70 pl-3 select-none",
       selected ? "bg-sky-500/15 hover:bg-sky-500/20" : "hover:bg-zinc-800")}>
     <input id={`${id}-select`} type="checkbox" checked={selected} readOnly aria-label={`Select ${summary}`}
       title="Toggle selection · Shift-click for a range · Ctrl/Cmd-click to toggle individual rows"
       className="cursor-pointer accent-sky-500" onClick={event => onSelect(key, event)} />
-    <button id={id} type="button" onClick={event => {
+    <button id={id} type="button" title={!action && !command.endedAt ? "No individual stop handle is available for this command." : undefined} onClick={event => {
       if (event.shiftKey || event.ctrlKey || event.metaKey) return onSelect(key, event);
       useCommands.getState().inspect(key);
     }}
@@ -47,12 +66,19 @@ const CommandRow = memo(function CommandRow({ command, id, now, selected, onSele
           <span id={`${id}-project`} className="max-w-1/2 shrink-0 truncate text-sky-300" title={project}>{fileName(project) || project}</span>
           <span id={`${id}-chat`} className="truncate" title={session}>{title ? `${title} · ` : ""}{session}</span>
         </span>
+        {error && action && <span id={`${id}-stop-error`} role="alert" className="block text-sm wrap-anywhere text-amber-400">{error}</span>}
       </span>
       <span id={`${id}-status`} className="shrink-0 text-right text-[13px] text-zinc-400 tabular-nums">
         {commandStatusLabel(status)}
         <span id={`${id}-duration`} className="mt-1 block normal-case">{formatDuration(now - startedAt)}</span>
       </span>
     </button>
+    {action && <button id={`${id}-stop`} type="button" disabled={busy} onClick={stop}
+      title={live ? `Stop ${task?.name} (#${task?.runId})` : "Deny this command request"}
+      aria-label={`${action} · ${task?.name ?? summary}`}
+      className="mr-2 shrink-0 rounded px-2 py-1 text-sm text-red-400 hover:bg-red-500/10 focus-visible:outline-sky-500 disabled:opacity-50">
+      {busy ? (live ? "Stopping…" : "Denying…") : action}
+    </button>}
     </div>
   );
 });
@@ -77,17 +103,27 @@ export function CommandsPanel({ visible, instance }: { visible: boolean; instanc
     ...Object.values(running ?? {}).reverse(),
     ...Object.values(history ?? {}).reverse(),
   ], [running, history]);
+  // A run_task call can finish while its background task keeps running.
+  const runs = useTasks(state => visible ? state.runs : null);
+  const tasks = useMemo(() => all.flatMap(row => {
+    if (!isRunTask(row.tool)) return [];
+    const task = taskProgressFrom(row.tool.rawOutput) ?? taskProgressFrom(outputText(row.tool.content));
+    return task?.runId ? [{ row, name: task.name, runId: task.runId }] : [];
+  }), [all]);
+  const liveTasks = useMemo(() => new Map(tasks.filter(({ row, name, runId }) =>
+    matchesLiveRun(row, runId, runs?.[taskRunKey(row.project, name)])
+  ).map(task => [task.row.key, task])), [tasks, runs]);
   const projects = useMemo(() => [...new Set(all.map(item => item.project))].sort(), [all]);
   const rows = useMemo(() => {
     const term = query.trim().toLowerCase();
     return all.filter(item => {
-      if ((project && item.project !== project) || (status && commandStatus(item) !== status)) return false;
+      if ((project && item.project !== project) || (status && (liveTasks.has(item.key) ? "in_progress" : commandStatus(item)) !== status)) return false;
       if (!term) return true;
       const { summary, command, purpose } = commandDetails(item.tool);
       return [item.project, item.session, item.title, item.tool.title, summary, command, purpose]
         .some(value => value?.toLowerCase().includes(term));
     });
-  }, [all, project, status, query]);
+  }, [all, project, status, query, liveTasks]);
   const selected = useMemo(() => rows.filter(row => selection.keys.has(row.key)), [rows, selection]);
   useEffect(() => {
     if (selected.length !== selection.keys.size || (selection.anchor && !rows.some(row => row.key === selection.anchor))) {
@@ -114,7 +150,7 @@ export function CommandsPanel({ visible, instance }: { visible: boolean; instanc
       setFeedback("Copy failed");
     }
   }
-  const now = useCommandClock(rows.some(item => item.endedAt == null));
+  const now = useCommandClock(rows.some(item => item.endedAt == null || liveTasks.has(item.key)));
   if (!visible) return null;
   const id = instance ? `${instance}-commands` : "commands";
   return (
@@ -168,7 +204,8 @@ export function CommandsPanel({ visible, instance }: { visible: boolean; instanc
       )}
       {rows.length ? (
         <div id={`${id}-list`} className="min-h-0 flex-1 overflow-auto">
-          {rows.map(command => <CommandRow key={command.key} command={command} now={command.endedAt ?? now}
+          {rows.map(command => <CommandRow key={command.key} command={command} task={liveTasks.get(command.key)}
+            now={liveTasks.has(command.key) ? now : command.endedAt ?? now}
             selected={selection.keys.has(command.key)} onSelect={onSelect}
             id={`${id}-row-${encodeURIComponent(command.key)}`} />)}
         </div>

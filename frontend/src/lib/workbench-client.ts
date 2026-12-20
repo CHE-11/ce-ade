@@ -284,8 +284,8 @@ export function runTask(project: string, name: string, restartRunId?: number) {
   return invoke<void>("task_run", { project, name, restartRunId });
 }
 
-export function stopTask(project: string, name: string) {
-  return invoke<void>("task_stop", { project, name });
+export function stopTask(project: string, name: string, runId?: number) {
+  return invoke<void>("task_stop", { project, name, runId });
 }
 
 export function taskLog(project: string, name: string) {

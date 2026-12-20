@@ -73,7 +73,7 @@ function retryTranscripts() {
   }
 }
 
-import { commandKey, isCommand, matchesCommandApproval, mergeCommandDetails, type Command, type CommandOwner } from "../agent-commands";
+import { commandKey, isCommand, matchesCommandApproval, uniqueApproval, mergeCommandDetails, type Command, type CommandOwner } from "../agent-commands";
 import { useCommands } from "./commands";
 import { reuseStreamSummary } from "../agent/session-summary";
 import { streamScheduler } from "../agent/stream-scheduler";
@@ -2368,6 +2368,19 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
 
 export const useAgents = agentStore();
 const workers = new Map<string, typeof useAgents>();
+
+export async function denyCommand(command: Command) {
+  const { running } = useCommands.getState();
+  if (running[command.key] === command && command.awaitingApproval) {
+    for (const store of [useAgents, ...workers.values()]) {
+      const state = store.getState();
+      if (state.commandOwnership(command) !== "approval") continue;
+      const request = uniqueApproval(command, Object.values(running), Object.values(state.pendingPermissions));
+      if (request) return state.respondPermission(request.turnId, request.requestId, false);
+    }
+  }
+  throw new Error("Could not identify a single pending request. Check the chat.");
+}
 
 export function reconcileCommands() {
   useCommands.getState().reconcile(command => {

@@ -36,7 +36,7 @@ pub const SERVER_NAME: &str = "ce-ade-browser";
 const ASK_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_CONNECTIONS: usize = 16;
 const MAX_BODY: usize = 256 * 1024;
-const APP_PORTS: [u16; 2] = [1420, 1421];
+const APP_PORTS: [u16; 2] = [1421, 1421];
 
 #[derive(Clone, Debug, Default)]
 struct PageLoadState {
@@ -2082,7 +2082,7 @@ mod tests {
         assert!(public_page_url("file:///c:/windows").is_err());
         assert!(public_page_url("javascript:alert(1)").is_err());
         assert!(public_page_url("http://localhost:1421/").is_err());
-        assert!(public_page_url("http://127.0.0.1:1420/").is_err());
+        assert!(public_page_url("http://127.0.0.1:1421/").is_err());
         assert!(public_page_url("https://tauri.localhost/").is_err());
         assert!(public_page_url("   ").is_err());
     }
