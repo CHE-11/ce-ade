@@ -1,9 +1,10 @@
-import { CircleAlert, CircleCheck, CircleDashed, CircleHelp, CircleSlash, CircleX, Columns2, Copy, FolderSearch, GitCompare, GitGraph, GitPullRequest, Globe, Keyboard, Layers, Loader2, MessageSquarePlus, Pin, PinOff, Settings, Sparkles, SquareTerminal, X, XCircle } from "lucide-react";
+import { UnfoldHorizontal, ArrowLeftToLine, ArrowRightToLine, FileCheck, FileX, MessageSquareX, CircleAlert, CircleCheck, CircleDashed, CircleHelp, CircleSlash, CircleX, Columns2, Copy, FolderSearch, GitCompare, GitGraph, GitPullRequest, Globe, Keyboard, Layers, Loader2, MessageSquarePlus, Pin, PinOff, Settings, Sparkles, SquareTerminal, X, XCircle } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { TOOL_ICONS } from "../tool-icons";
 import { closeTabsGuarded, diffDocumentPath, requestNewFile } from "../../lib/editor-actions";
 import { openNewAgentChat, reuseEditorTab } from "../../lib/reuse-editor-tab";
+import { PROJECT_DROP_EVENT, projectTabDrop, type ProjectDrop } from "../../lib/agent-context";
 import { cn } from "../../lib/cn";
 import { filePath, sameProject } from "../../lib/paths";
 import { activityKey, chatStatus } from "../../lib/agent-activity";
@@ -17,7 +18,7 @@ import { usePlanChats } from "../../lib/agent/use-plan-chats";
 import { AgentPlanIcon } from "../Agent/AgentPlanIcon";
 import { sessionKey, useAgents } from "../../lib/stores/agents";
 import { useFileErrors } from "../../lib/monaco/errors";
-import { MAX_GROUPS, tabTitle, useDocumentSlice, useEditor, type Group, type Tab } from "../../lib/stores/editor";
+import { activeTabOf, MAX_GROUPS, tabTitle, useDocumentSlice, useEditor, type Group, type Tab } from "../../lib/stores/editor";
 import { useRailStripDropIndex } from "../../lib/rail-drag";
 import { openBrowserWindow, startTabGesture, useTabDraggingId, useTabStripDropIndex } from "../../lib/tab-drag";
 import { useTerminalStripDropIndex } from "../../lib/terminal-drag";
@@ -376,6 +377,28 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
     }
   }
   const menuPath = menuTab ? tabPath(menuTab, project) : null;
+  const chat = useEditor((state) => {
+    const active = menu && activeTabOf(state);
+    return active?.kind === "agent" && active.id !== menu?.tabId ? active : null;
+  });
+  let attachment: ProjectDrop | null = null;
+  if (chat && menuTab && project) {
+    if (menuTab.kind === "agent") {
+      attachment = {
+        kind: "chat",
+        chat: { project, agent: menuTab.agent, session: menuTab.session, title: chatTitle(menuTab) },
+      };
+    } else if (menuPath || (menuTab.kind === "browser" && menuTab.url)) {
+      attachment = projectTabDrop(menuTab, menuPath ? filePath(project, menuPath) : null, tabTitle(menuTab));
+    }
+  }
+  const addToChat = () => {
+    if (!chat || !attachment || activeTabOf(useEditor.getState()) !== chat || useAgents.getState().project !== project) return;
+    const host = document.getElementById(domId("editor-agent-host", chat.id));
+    host?.querySelector("[data-agent-composer]")?.dispatchEvent(
+      new CustomEvent<ProjectDrop>(PROJECT_DROP_EVENT, { detail: attachment }),
+    );
+  };
   const closeMenu = () => setMenu(null);
   const run = (work: () => void) => () => {
     closeMenu();
@@ -512,31 +535,34 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
       </div>
       {menu && menuTab ? (
         <ContextMenu id="editor-tab-menu" label="Tab actions" x={menu.x} y={menu.y} onClose={closeMenu}>
+          {attachment && (
+            <ContextMenuItem id="editor-tab-menu-add-to-chat" icon={<MessageSquarePlus />} label="Add to Chat" onClick={run(addToChat)} />
+          )}
           <ContextMenuItem id="editor-tab-menu-close" icon={<X />} label="Close" trailing={<Kbd text="Ctrl+W" />} onClick={run(() => requestCloseTabs([menu.tabId]))} />
           <ContextMenuItem
             id="editor-tab-menu-close-others"
-            icon={<XCircle />}
+            icon={<UnfoldHorizontal />}
             label="Close others"
             disabled={unpinned(group.tabs.filter((id) => id !== menu.tabId)).length === 0}
             onClick={run(() => requestCloseTabs(unpinned(group.tabs.filter((id) => id !== menu.tabId))))}
           />
           <ContextMenuItem
             id="editor-tab-menu-close-left"
-            icon={<XCircle />}
+            icon={<ArrowLeftToLine />}
             label="Close to the left"
             disabled={unpinned(group.tabs.slice(0, Math.max(0, group.tabs.indexOf(menu.tabId)))).length === 0}
             onClick={run(() => requestCloseTabs(unpinned(group.tabs.slice(0, Math.max(0, group.tabs.indexOf(menu.tabId))))))}
           />
           <ContextMenuItem
             id="editor-tab-menu-close-right"
-            icon={<XCircle />}
+            icon={<ArrowRightToLine />}
             label="Close to the right"
             disabled={unpinned(group.tabs.slice(group.tabs.indexOf(menu.tabId) + 1)).length === 0}
             onClick={run(() => requestCloseTabs(unpinned(group.tabs.slice(group.tabs.indexOf(menu.tabId) + 1))))}
           />
           <ContextMenuItem
             id="editor-tab-menu-close-saved"
-            icon={<XCircle />}
+            icon={<FileCheck />}
             label="Close saved"
             onClick={run(() => {
               const state = useEditor.getState();
@@ -551,14 +577,14 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
           />
           <ContextMenuItem
             id="editor-tab-menu-close-non-agent"
-            icon={<XCircle />}
+            icon={<FileX />}
             label="Close non-agent tabs"
             disabled={nonAgentTabIds.length === 0}
             onClick={run(() => requestCloseTabs(nonAgentTabIds))}
           />
           <ContextMenuItem
             id="editor-tab-menu-close-agent"
-            icon={<XCircle />}
+            icon={<MessageSquareX />}
             label="Close agent tabs"
             disabled={agentTabIds.length === 0}
             onClick={run(() => requestCloseTabs(agentTabIds))}

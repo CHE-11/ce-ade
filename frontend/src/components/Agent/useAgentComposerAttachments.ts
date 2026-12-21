@@ -161,9 +161,9 @@ export function useAgentComposerAttachments({ rootId, project, target, visible, 
     const node = document.getElementById(rootId);
     if (!node) return;
     const attach = (event: Event) => {
-      const detail = (event as CustomEvent<{ path: string; folder: boolean; project: string }>).detail;
-      if (!detail?.path) return;
-      dropRef.current([detail]);
+      const detail = (event as CustomEvent<DroppedPath | DroppedPath[]>).detail;
+      const items = Array.isArray(detail) ? detail : [detail];
+      if (items.length && items.every(item => item?.path)) dropRef.current(items);
     };
     const attachProjectItem = (event: Event) => {
       const detail = (event as CustomEvent<ProjectDrop>).detail;

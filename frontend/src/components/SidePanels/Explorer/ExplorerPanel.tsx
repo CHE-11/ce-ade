@@ -1182,14 +1182,27 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
           onPointerDown={(event) => {
             if (renaming) return;
             const paths = explorerDragPaths(rows, selectedPaths, Boolean(roots), path);
+            // Unlike a move, a mention keeps explicitly selected children of a selected folder.
+            const selection = rowSelected && selectedPaths.length > 1 ? new Set(selectedPaths) : null;
+            const agentItems = selection ? rows.flatMap(({ entry }) => {
+              if (!selection.has(entry.relativePath)) return [];
+              const location = resolveLocation(entry.relativePath);
+              const source = location.rootProject || project;
+              return [{
+                project: source,
+                path: roots || onOpenFile ? joinPath(source, location.relativePath) : entry.relativePath,
+                folder: entry.kind === "folder",
+              }];
+            }) : undefined;
             startPathDrag(event, {
+              agentItems,
               panelId,
               explorerKey: currentProjectKey,
               project: nodeLoc.rootProject || project,
               path: roots || onOpenFile ? joinPath(nodeLoc.rootProject || project, nodeLoc.relativePath) : path,
               relativePath: nodeLoc.relativePath,
               folder,
-              label: paths.length > 1 ? `${paths.length} items` : folder ? `${entry.name}/` : entry.name,
+              label: agentItems && agentItems.length > 1 ? `${agentItems.length} items` : folder ? `${entry.name}/` : entry.name,
               onMove: (toFolder) => {
                 if (!isRootFolder && transferCurrent()) void movePathsRef.current(paths, toFolder);
               },

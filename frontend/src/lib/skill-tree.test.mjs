@@ -12,7 +12,7 @@ const hook = registerHooks({
     return next(["./agent-work-modes", "./markdown-fences"].includes(name) ? name + ".ts" : name, context);
   },
 });
-const { slashCommands, filterSlashCommands, slashEffects, skillFolderMentions } = await import("./agent-slash.ts");
+const { slashCommands, filterSlashCommands, slashEffects, skillFolderMentions, skillMentionCommands } = await import("./agent-slash.ts");
 hook.deregister();
 
 function skill(folder, name) {
@@ -22,6 +22,19 @@ function skill(folder, name) {
 const board = skill("Hardware tools/boards/esp32", "ESP32");
 const second = skill("Other/esp32", "ESP32");
 const flat = skill("react", "React");
+
+test("mentions prefer repo names, omit global and plugin skills and preserve command bindings", () => {
+  const project = { ...board, scope: "project", id: "project/board" };
+  const library = { ...flat, scope: "library", id: "library/react" };
+  const skills = [
+    { ...flat, scope: "always" }, library, { ...library, id: "copy", name: " react " },
+    { ...second, scope: "library" }, project,
+  ];
+  const commands = skillMentionCommands([...slashCommands(skills), { kind: "skill", id: "plugin", label: "Plugin" }]);
+  assert.deepEqual(commands.map(command => command.skillId), [project.id, library.id]);
+  assert.deepEqual(slashEffects(commands.map(command => "@skill:" + command.id).join(" "), skills).skills, [project, library]);
+  assert.deepEqual(skillFolderMentions(commands).map(folder => folder.scope), ["project", "project"]);
+});
 
 test("a skill owns its entire subtree before panel search, counts and folder grouping", () => {
   const pptx = { ...skill("pptx", "PowerPoint"), scope: "library" };

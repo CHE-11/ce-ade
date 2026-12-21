@@ -15,7 +15,7 @@ async function load(fileName, imports, globals = {}, extra = "") {
   return exports;
 }
 
-test("search file and match rows attach the source file once, excluding nested actions", async () => {
+test("pointer drops preserve Explorer selections and single search attachments", async () => {
   const window = Object.assign(new EventTarget(), { setTimeout });
   class Element extends EventTarget {
     closest(selector) {
@@ -28,7 +28,7 @@ test("search file and match rows attach the source file once, excluding nested a
   }
   const composer = Object.assign(new Element(), { id: "composer" });
   const drops = [];
-  composer.addEventListener("ce-ade-attach-path", event => drops.push({ ...event.detail }));
+  composer.addEventListener("ce-ade-attach-path", event => drops.push(event.detail));
   const document = {
     body: { classList: { add() {}, remove() {} } },
     elementFromPoint: () => composer,
@@ -61,5 +61,12 @@ test("search file and match rows attach the source file once, excluding nested a
   gesture(header, true);
   gesture(match, true);
   const expected = { project: "A", path, relativePath: path, folder: false };
-  assert.deepEqual(drops, [expected, expected]);
+  assert.deepEqual(drops.map(item => ({ ...item })), [expected, expected]);
+
+  const agentItems = [expected, { project: "B", path: "docs", folder: true }];
+  gesture({ props: { onPointerDown: event => drag.startPathDrag(event, {
+    ...expected, agentItems, panelId: "explorer", label: "2 items",
+  }) } }, true);
+  assert.equal(drops.length, 3);
+  assert.deepEqual(drops[2], agentItems);
 });

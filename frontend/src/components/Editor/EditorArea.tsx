@@ -271,7 +271,12 @@ const EditorGroup = memo(function EditorGroup({
       id={`editor-group-${group.id}`}
       aria-label="Editor group"
       className={cn("editor-group flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-zinc-900", focused && "editor-group-focused")}
-      onMouseDownCapture={() => {
+      onMouseDownCapture={(event) => {
+        // Preserve the focused chat while using the tab menu in another split.
+        if (event.target instanceof Element) {
+          if (event.button === 2 && event.target.closest("[data-tab-id]")) return;
+          if (event.target.closest("#editor-tab-menu")) return;
+        }
         if (!focused) useEditor.getState().focusGroup(group.id);
       }}
     >

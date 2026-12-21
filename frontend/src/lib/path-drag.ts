@@ -19,7 +19,10 @@ export type PathPoint = {
 
 type PathDrag = PathHover & PathPoint & { composerId: string | null; composerKind: "agent" | "aichat" | null };
 
+type AgentDragItem = { project: string; path: string; folder: boolean };
+
 type Gesture = {
+  agentItems?: AgentDragItem[];
   explorerKey?: string;
   pointerId: number;
   sourcePanelId: string;
@@ -45,6 +48,7 @@ type PointerDown = {
 };
 
 type Start = {
+  agentItems?: AgentDragItem[];
   explorerKey?: string;
   panelId: string;
   project: string;
@@ -180,7 +184,7 @@ function endGesture(commit: boolean) {
   if (snapshot.composerId) {
     document.getElementById(snapshot.composerId)?.dispatchEvent(
       new CustomEvent("ce-ade-attach-path", {
-        detail: {
+        detail: snapshot.composerKind === "agent" && current.agentItems?.length ? current.agentItems : {
           path: current.path,
           relativePath: current.relativePath,
           folder: current.folder,
@@ -257,6 +261,7 @@ export function startPathDrag(event: PointerDown, spec: Start) {
   const control = event.target instanceof Element ? event.target.closest("input, textarea, button") : null;
   if (control && control !== event.currentTarget) return;
   gesture = {
+    agentItems: spec.agentItems,
     explorerKey: spec.explorerKey,
     pointerId: event.pointerId,
     sourcePanelId: spec.panelId,

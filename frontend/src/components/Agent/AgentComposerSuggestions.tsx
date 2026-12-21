@@ -2,7 +2,7 @@ import { AtSign, Folder, Library, ListTree, Loader2, MessageCircle } from "lucid
 import { useLayoutEffect, useMemo, useRef } from "react";
 import type { MentionHit } from "../../../../types/workbench";
 import { localScore, rankPaths, suggestFilters, type MentionFilter, type ParsedMention } from "../../lib/agent-mentions";
-import { skillFolderMentions, type SkillFolderMention, type SlashCommand } from "../../lib/agent-slash";
+import { skillFolderMentions, skillMentionCommands, type SkillFolderMention, type SlashCommand } from "../../lib/agent-slash";
 import { cn } from "../../lib/cn";
 import { fileName } from "../../lib/paths";
 import { useEditor } from "../../lib/stores/editor";
@@ -26,7 +26,8 @@ function pathItem(hit: MentionHit): MentionItem {
 
 export function useAgentMentionItems(project: string | null, mention: ParsedMention | null, visible: boolean, allSlashCommands: SlashCommand[]) {
   const { openMentions, openFiles, hits, searchKind, indexReady, indexForProject, multiProject } = useMentionSearch(project, mention, visible);
-  const skillFolders = useMemo(() => skillFolderMentions(allSlashCommands), [allSlashCommands]);
+  const mentionCommands = useMemo(() => skillMentionCommands(allSlashCommands), [allSlashCommands]);
+  const skillFolders = useMemo(() => skillFolderMentions(mentionCommands), [mentionCommands]);
   const mentionItems = useMemo<MentionItem[]>(() => {
     if (!mention) return [];
     const filters: MentionItem[] = mention.filter ? [] : suggestFilters(mention.query).map((filter) => ({ kind: "filter", key: `filter:${filter.id}`, filter }));
@@ -36,8 +37,7 @@ export function useAgentMentionItems(project: string | null, mention: ParsedMent
     const otherSkills: MentionItem[] = [];
     if (!mention.filter || mention.filter === "skill") {
       const ranked: { command: SlashCommand; score: number }[] = [];
-      for (const command of allSlashCommands) {
-        if (command.kind !== "skill") continue;
+      for (const command of mentionCommands) {
         const score = Math.max(
           localScore(command.id, mention.query) ?? -1,
           localScore(command.label, mention.query) ?? -1,
@@ -72,7 +72,7 @@ export function useAgentMentionItems(project: string | null, mention: ParsedMent
     const files = hits.filter((hit) => !hit.folder && !openFiles.has(hit.path)).map(pathItem);
     const folders = hits.filter((hit) => hit.folder).map(pathItem);
     return [...skills, ...openItems, ...files, ...folders, ...otherSkills, ...filters];
-  }, [mention, hits, openMentions, openFiles, allSlashCommands, skillFolders]);
+  }, [mention, hits, openMentions, openFiles, mentionCommands, skillFolders]);
   const mentionIndexing = Boolean(mention && searchKind && !indexReady);
   const mentionLocal = Boolean(mention && !searchKind);
   return { mentionItems, mentionIndexing, mentionLocal, hits, indexForProject, multiProject };

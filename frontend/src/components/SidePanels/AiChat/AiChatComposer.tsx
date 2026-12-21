@@ -24,7 +24,7 @@ import {
   type ParsedMention,
 } from "@/lib/agent-mentions";
 import { THINKING_LEVELS } from "@/lib/agent-models";
-import { filterSlashCommands, slashCommands, type SlashCommand } from "@/lib/agent-slash";
+import { filterSlashCommands, skillMentionCommands, slashCommands, type SlashCommand } from "@/lib/agent-slash";
 import { chosenAiChatModel, hiddenAiChatModels, shownAiChatModels } from "@/lib/ai-chat-models";
 import { cn } from "@/lib/cn";
 import { backspaceEmptyListMarker, continueListOnEnter, indentListOnTab, toggleListOnLine } from "@/lib/composer-lists";
@@ -332,7 +332,7 @@ export function AiChatComposer({ sid, project, disabled, visible }: Props) {
     if (mention.filter === "recent") return rankPaths(useEditor.getState().recent, mention.query, MENTION_LIMIT).map(pathItem);
     if (mention.filter === "skill") {
       const ranked: { command: SlashCommand; score: number }[] = [];
-      for (const command of allSlashCommands) {
+      for (const command of skillMentionCommands(allSlashCommands)) {
         const score = Math.max(localScore(command.id, mention.query) ?? -1, localScore(command.label, mention.query) ?? -1);
         if (score >= 0) ranked.push({ command, score });
       }

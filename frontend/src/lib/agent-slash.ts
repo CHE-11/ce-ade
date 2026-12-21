@@ -66,6 +66,19 @@ export function slashCommands(skills: Skill[]): SlashCommand[] {
   return commands;
 }
 
+/** Keep assigned IDs so a selected mention resolves to the same skill on send. */
+export function skillMentionCommands(commands: SlashCommand[]) {
+  const seen = new Set<string>();
+  // slashCommands already places project skills before Library copies.
+  return commands.filter(command => {
+    if (command.skillScope !== "project" && command.skillScope !== "library") return false;
+    const name = (command.label.trim() || command.id).toLowerCase();
+    if (seen.has(name)) return false;
+    seen.add(name);
+    return true;
+  });
+}
+
 export type SkillFolderMention = {
   kind: "skillFolder";
   key: string;

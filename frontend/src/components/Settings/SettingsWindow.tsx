@@ -431,6 +431,7 @@ function SettingsContent({
 }: SettingsContentProps) {
   const send = useContext(SettingsActions);
   const [tab, setTab] = useState<SettingsTab>(() => normalizeSettingsTab(initialTab));
+  const [agentHeaderActions, setAgentHeaderActions] = useState<HTMLDivElement | null>(null);
   const [activeSectionId, setActiveSectionId] = useState<string>(() => normalizeSettingsTab(initialTab));
   const [expandedIds, setExpandedIds] = useState<ReadonlySet<SettingsTabId>>(() => new Set([normalizeSettingsTab(initialTab)]));
   const [query, setQuery] = useState("");
@@ -2266,6 +2267,9 @@ function SettingsContent({
                           </h2>
                           <p className="mt-0.5 text-xs text-zinc-400">{activeCategory.description}</p>
                         </div>
+                        {tab === "agents" || tab === "agent-providers" ? (
+                          <div id="agent-settings-header-actions" ref={setAgentHeaderActions} className="flex shrink-0 items-center" />
+                        ) : null}
                       </div>
 
                       {activeCategory.sections.length > 1 ? (
@@ -2349,6 +2353,7 @@ function SettingsContent({
 
                   {tab === "agents" || tab === "agent-providers" ? (
                     <AgentSettings
+                      headerActions={agentHeaderActions}
                       busy={busy}
                       value={agentDraft}
                       error={agentError}

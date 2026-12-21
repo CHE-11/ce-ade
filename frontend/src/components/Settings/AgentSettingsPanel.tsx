@@ -10,20 +10,18 @@ import {
   CircleX,
   Copy,
   GripVertical,
-  LayoutGrid,
-  ListFilter,
   ListTree,
   Loader2,
   Pencil,
   Plus,
   RefreshCw,
   Search,
-  Shield,
   Star,
   Trash2,
   X,
 } from "lucide-react";
 import { Fragment, memo, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { createPortal } from "react-dom";
 import {
   providerModels,
   BUILTIN_AGENTS,
@@ -60,16 +58,15 @@ import { ModelCombobox, ModelPrice } from "./ModelCombobox";
 import { ThinkingCombobox } from "./ThinkingCombobox";
 
 type AgentSettingsPanelProps = {
+  headerActions: HTMLDivElement | null;
   busy: boolean;
   value: AgentSettingsDraft;
   error: string | null;
   onChange: (patch: Partial<AgentSettingsDraft>) => void;
   onSubmit: () => void;
-  onOpenAgentSecurity?: () => void;
   embedded?: boolean;
 };
 
-type StudioLayout = "studio" | "overview";
 type ProviderFilter = "all" | "enabled" | "installed" | "updates" | "custom";
 type ModelFilter = "all" | "visible" | "hidden" | "budget" | "standard" | "premium";
 type ModelSort = "default" | "name" | "price-asc" | "price-desc" | "visible-first";
@@ -147,12 +144,12 @@ function ProviderBadge({ agent, size = "sm" }: { agent: string; size?: "sm" | "m
 }
 
 export const AgentSettingsPanel = memo(function AgentSettingsPanel({
+  headerActions,
   busy,
   value,
   error,
   onChange,
   onSubmit,
-  onOpenAgentSecurity,
   embedded = false,
 }: AgentSettingsPanelProps) {
   const runtime = useAgents((state) => state.runtime);
@@ -176,7 +173,6 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
   const updateCli = useAgentCatalog((state) => state.updateCli);
   const online = useOnline();
 
-  const [layout, setLayout] = useState<StudioLayout>("studio");
   const [selectedProvider, setSelectedProvider] = useState(value.defaultAgent);
   const [providerQuery, setProviderQuery] = useState("");
   const [providerFilter, setProviderFilter] = useState<ProviderFilter>("all");
@@ -621,62 +617,20 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
       aria-labelledby={embedded ? undefined : "settings-tab-agent-providers"}
       className={cn("flex flex-col gap-4", !embedded && "mt-4")}
     >
-      {/* Top Workspace Bar */}
-      <div
-        id="agent-providers-topbar"
-        className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-800 bg-zinc-950/70 px-3 py-2.5"
-      >
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-md border border-zinc-800 bg-zinc-900 p-0.5" role="group" aria-label="Layout">
-            <button
-              id="agent-providers-layout-studio"
-              type="button"
-              aria-pressed={layout === "studio"}
-              onClick={() => setLayout("studio")}
-              className={cn(
-                "flex items-center gap-1 rounded px-2 py-1 text-xs transition-colors",
-                layout === "studio" ? "bg-zinc-800 text-zinc-100" : "text-zinc-400 hover:text-zinc-200",
-              )}
-            >
-              <ListFilter size={12} />
-              Studio
-            </button>
-            <button
-              id="agent-providers-layout-overview"
-              type="button"
-              aria-pressed={layout === "overview"}
-              onClick={() => setLayout("overview")}
-              className={cn(
-                "flex items-center gap-1 rounded px-2 py-1 text-xs transition-colors",
-                layout === "overview" ? "bg-zinc-800 text-zinc-100" : "text-zinc-400 hover:text-zinc-200",
-              )}
-            >
-              <LayoutGrid size={12} />
-              Overview
-            </button>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {onOpenAgentSecurity ? (
-            <Button id="agent-providers-open-security" size="xs" variant="ghost" type="button" onClick={onOpenAgentSecurity}>
-              <Shield size={12} />
-              Permissions &amp; Security
-            </Button>
-          ) : null}
-          <Button
-            id="agent-providers-refresh"
-            size="xs"
-            type="button"
-            disabled={modelsLoading || probing.length > 0}
-            title="Reload catalog prices, CLI versions, and probe active providers for models"
-            onClick={() => refreshAll(listed, online)}
-          >
-            {modelsLoading || probing.length > 0 ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
-            Refresh
-          </Button>
-        </div>
-      </div>
+      {headerActions && createPortal(
+        <Button
+          id="agent-providers-refresh"
+          size="xs"
+          type="button"
+          disabled={modelsLoading || probing.length > 0}
+          title="Reload catalog prices, CLI versions, and probe active providers for models"
+          onClick={() => refreshAll(listed, online)}
+        >
+          {modelsLoading || probing.length > 0 ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
+          Refresh
+        </Button>,
+        headerActions,
+      )}
 
       <form
           className="flex flex-col gap-4"
@@ -685,46 +639,53 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
             onSubmit();
           }}
         >
-          {/* Overview */}
+          {/* Runtime and defaults */}
           <section id="agent-providers-overview" className="flex flex-col gap-2.5">
-            <PaseoSettings />
-            <div id="agent-providers-runtime" className="flex w-full items-center justify-between gap-3 rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2.5">
-              <div id="agent-providers-runtime-text" className="min-w-0 flex-1">
-                <span id="agent-providers-runtime-label" className="text-[11px] font-medium text-zinc-500 uppercase">acpx Runtime</span>
-                <div id="agent-providers-runtime-status" className="mt-1 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-                  {runtime?.ready ? (
-                    <p id="agent-providers-runtime-ready" className="flex shrink-0 items-center gap-1.5 text-xs font-medium text-emerald-400">
-                      <CircleCheck id="agent-providers-runtime-ready-icon" size={13} className="shrink-0" />
-                      <span id="agent-providers-runtime-version">{runtime.acpxVersion ? `v${runtime.acpxVersion}` : "Ready"}</span>
-                    </p>
-                  ) : (
-                    <p id="agent-providers-runtime-missing" className="flex shrink-0 items-center gap-1.5 text-xs font-medium text-amber-300" title={runtime?.message ?? undefined}>
-                      <AlertCircle id="agent-providers-runtime-missing-icon" size={13} className="shrink-0" />
-                      <span id="agent-providers-runtime-missing-label">{runtime ? "Not ready" : "Checking..."}</span>
-                    </p>
-                  )}
-                  <span
-                    id="agent-providers-runtime-path"
-                    className="min-w-0 truncate font-mono text-[11px] text-zinc-500"
-                    title={runtime?.acpxPath ?? runtime?.message ?? undefined}
-                  >
-                    {runtime?.acpxPath?.trim() || runtime?.message || "Path not found"}
-                  </span>
+            <section id="agent-runtimes" aria-labelledby="agent-runtimes-heading" className="divide-y divide-zinc-800 rounded-lg border border-zinc-800 bg-zinc-950/60">
+              <h3 id="agent-runtimes-heading" className="px-3 py-2 text-sm font-medium text-zinc-100">Runtimes</h3>
+              <section id="agent-providers-runtime" aria-labelledby="agent-providers-runtime-label" className="flex w-full items-center justify-between gap-3 px-3 py-3">
+                <div id="agent-providers-runtime-text" className="min-w-0 flex-1">
+                  <h4 id="agent-providers-runtime-label" className="flex items-center gap-2 text-sm font-medium text-zinc-100">
+                    <input id="acpx-radio" type="radio" name="agent-runtime" value="acpx" aria-label="ACPX" checked readOnly className="size-3.5 shrink-0 accent-sky-500" />
+                    <img id="acpx-icon" src="/acpx.svg" alt="" className="size-5 shrink-0" />
+                    ACPX
+                  </h4>
+                  <div id="agent-providers-runtime-status" className="mt-1 ml-5.5 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+                    {runtime?.ready ? (
+                      <p id="agent-providers-runtime-ready" className="flex shrink-0 items-center gap-1.5 text-xs font-medium text-emerald-400">
+                        <CircleCheck id="agent-providers-runtime-ready-icon" size={13} className="shrink-0" />
+                        <span id="agent-providers-runtime-version">{runtime.acpxVersion ? `v${runtime.acpxVersion}` : "Ready"}</span>
+                      </p>
+                    ) : (
+                      <p id="agent-providers-runtime-missing" className="flex shrink-0 items-center gap-1.5 text-xs font-medium text-amber-300" title={runtime?.message ?? undefined}>
+                        <AlertCircle id="agent-providers-runtime-missing-icon" size={13} className="shrink-0" />
+                        <span id="agent-providers-runtime-missing-label">{runtime ? "Not ready" : "Checking..."}</span>
+                      </p>
+                    )}
+                    <span
+                      id="agent-providers-runtime-path"
+                      className="min-w-0 truncate font-mono text-[11px] text-zinc-500"
+                      title={runtime?.acpxPath ?? runtime?.message ?? undefined}
+                    >
+                      {runtime?.acpxPath?.trim() || runtime?.message || "Path not found"}
+                    </span>
+                  </div>
                 </div>
-              </div>
-              <Button
-                id="agent-providers-runtime-refresh"
-                size="xs"
-                variant="ghost"
-                type="button"
-                disabled={runtimeLoading}
-                title="Re-check acpx installation"
-                onClick={() => void useAgents.getState().refreshRuntime()}
-              >
-                {runtimeLoading ? <Loader2 id="agent-providers-runtime-refresh-spinner" size={12} className="animate-spin" /> : <RefreshCw id="agent-providers-runtime-refresh-icon" size={12} />}
-                Check
-              </Button>
-            </div>
+                <Button
+                  id="agent-providers-runtime-refresh"
+                  size="xs"
+                  variant="ghost"
+                  type="button"
+                  disabled={runtimeLoading}
+                  title="Re-check acpx installation"
+                  onClick={() => void useAgents.getState().refreshRuntime()}
+                >
+                  {runtimeLoading ? <Loader2 id="agent-providers-runtime-refresh-spinner" size={12} className="animate-spin" /> : <RefreshCw id="agent-providers-runtime-refresh-icon" size={12} />}
+                  Check
+                </Button>
+              </section>
+              <PaseoSettings copyCommand={copyCommand} copiedCmd={copiedCmd} />
+            </section>
 
             <div id="agent-providers-default-row" className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
               <div id="agent-providers-default-agent-field" className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2.5">
@@ -858,7 +819,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
             </ul>
           ) : null}
 
-          {/* Provider Search & Filter Bar (shared across Overview & Studio) */}
+          {/* Provider search and filters */}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="relative min-w-48 flex-1 sm:max-w-xs">
               <Search size={13} className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-zinc-500" />
@@ -910,182 +871,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
             </div>
           </div>
 
-          {layout === "overview" ? (
-            /* Overview Card Grid */
-            <section id="agent-providers-grid" className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-              {filteredProviders.length === 0 ? (
-                <p className="col-span-full py-6 text-center text-xs text-zinc-500">No providers match the current filter.</p>
-              ) : null}
-              {filteredProviders.map((agent) => {
-                const enabled = agentOn(agent);
-                const isDefault = value.defaultAgent === agent;
-                const cli = clis[agent];
-                const agentAuth = auth[agent];
-                const checking = authChecking.includes(agent);
-                const data = modelsForProvider(agent);
-                const hidden = new Set(value.hiddenModels[agent] ?? []);
-                const visibleCount = data.rows.filter((m) => !hidden.has(m.id)).length;
-                const defaultModel = data.rows.find((m) => m.id === data.defaultModelId);
-                const thinking = value.thinking?.[agent] ?? "";
-                const thinkingLabel = THINKING_LEVELS.find((l) => l.id === thinking)?.label ?? "Agent default";
-                const customAgent = customByName.get(agent);
-
-                return (
-                  <div
-                    key={agent}
-                    id={`agent-providers-card-${agent}`}
-                    className={cn(
-                      "flex flex-col justify-between gap-3 rounded-lg border bg-zinc-950/60 p-3 transition-colors",
-                      isDefault ? "border-sky-500/50" : "border-zinc-800 hover:border-zinc-700",
-                      !enabled && "opacity-65",
-                    )}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <ProviderBadge agent={agent} size="md" />
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
-                            <span className="truncate text-sm font-medium text-zinc-100">{labelFor(agent)}</span>
-                            {isDefault ? (
-                              <span className="inline-flex items-center gap-0.5 rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
-                                <Star size={10} className="fill-sky-400 text-sky-400" />
-                                Default
-                              </span>
-                            ) : null}
-                          </div>
-                          <p className="truncate font-mono text-[11px] text-zinc-500">
-                            {cli ? (
-                              <>
-                                {cli.installed}
-                                {cli.latest ? <span className="text-amber-300"> &rarr; {cli.latest}</span> : null}
-                              </>
-                            ) : (
-                              agent.startsWith("freehand-wsl-") ? "WSL2 configured" : "CLI not detected"
-                            )}
-                          </p>
-                        </div>
-                      </div>
-                      <div id={`agent-providers-card-${agent}-actions`} className="flex shrink-0 items-center gap-1.5">
-                        {customAgent ? (
-                          <button
-                            id={`agent-providers-custom-${customAgent.key}`}
-                            type="button"
-                            title={`Edit ${labelFor(agent)}`}
-                            aria-label={`Edit ${labelFor(agent)}`}
-                            disabled={busy}
-                            onClick={() => openCustomModal(customAgent)}
-                            className="flex size-6 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-40"
-                          >
-                            <Pencil id={`agent-providers-custom-${customAgent.key}-icon`} size={12} />
-                          </button>
-                        ) : null}
-                        <ToggleSwitch
-                          id={`agent-providers-card-${agent}-toggle`}
-                          checked={enabled}
-                          disabled={busy}
-                          label={`Enable ${labelFor(agent)}`}
-                          onChange={(on) => setAgentEnabled(agent, on)}
-                        />
-                      </div>
-                    </div>
-
-                    {agent.startsWith("freehand-wsl-") ? (
-                      <p id={`agent-providers-${agent}-help`} className="text-xs text-zinc-400">
-                        Set defaults in the Microsoft FreeHand section. Run freehand login inside WSL to sign in.
-                      </p>
-                    ) : (
-                    <div className="flex flex-col gap-1.5 rounded-md border border-zinc-800/80 bg-zinc-900/50 px-2.5 py-2 text-xs">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-zinc-500">Default model</span>
-                        <span className="truncate font-medium text-zinc-200" title={defaultModel?.name ?? (data.defaultModelId || "Auto")}>
-                          {defaultModel ? defaultModel.name : data.defaultModelId || "Let agent decide"}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-zinc-500">Thinking</span>
-                        <span className="text-zinc-300">{thinkingLabel}</span>
-                      </div>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-zinc-500">Models shown</span>
-                        <span className="text-zinc-300 tabular-nums">
-                          {visibleCount} / {data.rows.length}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-zinc-500">Auth</span>
-                        {checking ? (
-                          <span className="flex items-center gap-1 text-zinc-400">
-                            <Loader2 size={11} className="animate-spin" /> Checking...
-                          </span>
-                        ) : agentAuth ? (
-                          <span
-                            className={cn(
-                              "font-medium",
-                              agentAuth.state === "signedIn"
-                                ? "text-emerald-400"
-                                : agentAuth.state === "unknown"
-                                  ? "text-amber-300"
-                                  : "text-red-400",
-                            )}
-                          >
-                            {AUTH_LABELS[agentAuth.state]}
-                          </span>
-                        ) : (
-                          <button type="button" onClick={() => checkAuth(agent)} className="text-sky-400 hover:text-sky-300">
-                            Check auth
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                    )}
-
-                    <div className="flex items-center justify-between gap-2 pt-0.5">
-                      {!isDefault ? (
-                        <button
-                          type="button"
-                          disabled={busy || !enabled}
-                          onClick={() => onChange({ defaultAgent: agent })}
-                          className="text-xs text-zinc-400 hover:text-zinc-200 disabled:opacity-40"
-                        >
-                          Set as default
-                        </button>
-                      ) : (
-                        <span />
-                      )}
-                      {!agent.startsWith("freehand-wsl-") && (
-                      <Button
-                        id={`agent-providers-card-${agent}-configure`}
-                        size="xs"
-                        variant="secondary"
-                        type="button"
-                        onClick={() => {
-                          setSelectedProvider(agent);
-                          setLayout("studio");
-                        }}
-                      >
-                        Configure models
-                        <ChevronRight size={12} />
-                      </Button>
-                      )}
-                    </div>
-                  </div>
-                  );
-                })}
-              <div id="agent-providers-custom" className="col-span-full">
-                <button
-                  id="agent-providers-custom-add"
-                  type="button"
-                  disabled={busy || value.customAgents.length >= MAX_CUSTOM_AGENTS}
-                  onClick={() => openCustomModal()}
-                  className="flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-zinc-800 px-2 text-xs text-zinc-300 hover:border-zinc-700 hover:bg-zinc-900 disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  <Plus id="agent-providers-custom-add-icon" size={12} className="shrink-0 text-sky-400" />
-                  Add Custom ACP
-                </button>
-              </div>
-            </section>
-          ) : (
-            /* Studio Split View */
+          {/* Studio split view */}
             <section id="agent-providers-models" className="grid grid-cols-1 gap-3 lg:grid-cols-[17.5rem_minmax(0,1fr)]">
               {/* Left Rail: Reorderable Providers */}
               <div
@@ -1807,7 +1593,6 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                 )}
               </div>
             </section>
-          )}
 
           {error ? (
             <p id="agent-providers-error" className="text-sm text-red-400" role="alert">

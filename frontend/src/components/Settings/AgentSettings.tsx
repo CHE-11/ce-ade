@@ -176,6 +176,7 @@ export function agentSettingsFromDraft(draft: AgentSettingsDraft, builtins: read
 }
 
 type AgentSettingsProps = {
+  headerActions: HTMLDivElement | null;
   busy: boolean;
   value: AgentSettingsDraft;
   error: string | null;
@@ -189,7 +190,7 @@ const labelClass = "mb-1 block text-xs text-zinc-400";
 const sectionClass = "rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-3";
 const headingClass = "text-[11px] font-semibold tracking-wide text-zinc-500 uppercase";
 
-export const AgentSettings = memo(function AgentSettings({ busy, value, error, onChange, onSubmit }: AgentSettingsProps) {
+export const AgentSettings = memo(function AgentSettings({ headerActions, busy, value, error, onChange, onSubmit }: AgentSettingsProps) {
   const [securityPattern, setSecurityPattern] = useState("");
 
   const alwaysAsk = normalizeAlwaysAsk(value.alwaysAsk);
@@ -214,10 +215,6 @@ export const AgentSettings = memo(function AgentSettings({ busy, value, error, o
     setSecurityPattern("");
   };
 
-  const openSecurity = () => {
-    document.getElementById("agent-settings-security")?.scrollIntoView({ behavior: "smooth", block: "start" });
-  };
-
   return (
     <div
       id="settings-panel-agents"
@@ -226,13 +223,13 @@ export const AgentSettings = memo(function AgentSettings({ busy, value, error, o
       className="mt-4 flex flex-col gap-3"
     >
       <AgentSettingsPanel
+        headerActions={headerActions}
         embedded
         busy={busy}
         value={value}
         error={null}
         onChange={onChange}
         onSubmit={onSubmit}
-        onOpenAgentSecurity={openSecurity}
       />
 
       <CodeModeSelector />

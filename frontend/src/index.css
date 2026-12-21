@@ -1,6 +1,30 @@
 @import "tailwindcss";
 @import "./themes.css";
 
+/* Custom disclosure rows already supply their own layout and icons. */
+details > summary:not(.list-none, .flex) {
+  list-style: none;
+}
+
+details > summary::-webkit-details-marker {
+  display: none;
+}
+
+details > summary:not(.list-none, .flex)::before {
+  content: "";
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  margin-inline-end: 0.25em;
+  vertical-align: -0.15em;
+  background-color: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='m9 6 6 6-6 6' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+
+details[open] > summary:not(.list-none, .flex)::before {
+  transform: rotate(90deg);
+}
+
 .monaco-editor .endpointer-link {
   color: var(--color-sky-400) !important;
   text-decoration: underline;
