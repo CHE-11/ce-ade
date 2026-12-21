@@ -28,7 +28,6 @@ import {
   GitBranch,
   Folder,
   FolderOpen,
-  FolderOpenDot,
   FolderInput,
   FolderOutput,
   FolderPlus,
