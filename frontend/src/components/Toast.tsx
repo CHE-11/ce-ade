@@ -6,6 +6,8 @@ import { projectKey } from "../lib/paths";
 import { useActiveProject } from "../lib/stores/projects";
 import { dismissToast, useToasts, type ToastRecord, type ToastTone } from "../lib/stores/toasts";
 
+const DEFAULT_TOAST_DELAY_MS = 3000;
+
 function toastDomId(id: string) {
   return id.replace(/[^a-zA-Z0-9_-]/g, "-");
 }
@@ -27,31 +29,34 @@ async function copyToastText(text: string) {
 
 type ToastProps = {
   toast: ToastRecord;
+  /** Overrides the toast duration in milliseconds. Use null for manual dismissal. */
+  delayMs?: number | null;
 };
 
-export function Toast({ toast }: ToastProps) {
+export function Toast({ toast, delayMs = toast.duration }: ToastProps) {
+  const duration = delayMs === undefined ? DEFAULT_TOAST_DELAY_MS : delayMs;
   const key = toastDomId(toast.id);
   const Icon = toneIcon(toast.tone);
   const [copied, setCopied] = useState(false);
   const [paused, setPaused] = useState(false);
-  const remaining = useRef(toast.duration ?? 0);
+  const remaining = useRef(duration ?? 0);
   const startedAt = useRef(0);
   const copiedTimer = useRef<number | null>(null);
 
   useEffect(() => {
-    remaining.current = toast.duration ?? 0;
+    remaining.current = duration ?? 0;
     setCopied(false);
-  }, [toast.duration, toast.updatedAt]);
+  }, [duration, toast.id, toast.updatedAt]);
 
   useEffect(() => {
-    if (toast.duration === null || paused) return;
+    if (duration === null || paused) return;
     startedAt.current = Date.now();
     const timer = window.setTimeout(() => dismissToast(toast.id), remaining.current);
     return () => {
       window.clearTimeout(timer);
       remaining.current = Math.max(0, remaining.current - (Date.now() - startedAt.current));
     };
-  }, [paused, toast.duration, toast.id, toast.updatedAt]);
+  }, [paused, duration, toast.id, toast.updatedAt]);
 
   useEffect(() => {
     return () => {

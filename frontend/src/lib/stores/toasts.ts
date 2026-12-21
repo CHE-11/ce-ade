@@ -24,7 +24,7 @@ export type ToastRecord = {
   title: string | null;
   message: string;
   tone: ToastTone;
-  duration: number | null;
+  duration?: number | null;
   copyText: string;
   updatedAt: number;
   onClose?: () => void;
@@ -39,12 +39,6 @@ type ToastStore = {
 
 const MAX_TOASTS = 6;
 let toastSeq = 0;
-
-function defaultDuration(tone: ToastTone): number | null {
-  if (tone === "error") return null;
-  if (tone === "warning") return 8000;
-  return 5000;
-}
 
 function copyPayload(title: string | null, message: string, copyText?: string) {
   if (copyText !== undefined) return copyText;
@@ -70,7 +64,7 @@ export const useToasts = create<ToastStore>((set, get) => ({
       title,
       message,
       tone,
-      duration: input.duration === undefined ? defaultDuration(tone) : input.duration,
+      duration: input.duration,
       copyText: copyPayload(title, message, input.copyText),
       updatedAt: Date.now(),
       onClose: input.onClose,
