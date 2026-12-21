@@ -1472,6 +1472,7 @@ export interface DeleteAgentSession {
 }
 
 export interface PortableTranscript {
+  createdAt?: string | null;
   replacedRecords?: string[];
   localRecord?: string;
   runningOn?: string[];

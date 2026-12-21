@@ -14,6 +14,8 @@ pub struct Transcript {
     agent: String,
     title: String,
     updated_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    created_at: Option<String>,
     archived: bool,
     #[serde(default)]
     model: Option<String>,
@@ -176,6 +178,7 @@ pub async fn agent_transcripts(
                 if messages.is_empty() { continue; }
                 found = true;
                 let mut transcript = Transcript {
+                    created_at: session.created_at,
                     local_record: None,
                     replaced_records: Vec::new(),
                     running_on: Vec::new(),

@@ -30,7 +30,7 @@ export function withSavedChats(groups: Group[], items: PortableTranscript[], pro
     if (transcript.localRecord || (projectTree && archived)) continue;
     group.sessions.push({
       name: "saved:" + id, recordId: "", title: title.trim() || "Untitled chat", cwd: "",
-      lastUsedAt: updatedAt, closed: archived, requestSummary: null, transcript,
+      createdAt: transcript.createdAt, lastUsedAt: updatedAt, closed: archived, requestSummary: null, transcript,
     });
     merged.set(agent, group);
   }

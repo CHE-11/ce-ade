@@ -45,10 +45,14 @@ test("old chat age preferences retire on save without losing other tree settings
     "../../../lib/workspace-state": { readState: () => saved, writeState: (_, value) => { saved = value; } },
   });
   assert.equal("chatAge" in view.readProjectsTreeView(), false);
-  assert.equal(view.readProjectsTreeView().chatSort, "default");
-  assert.equal(view.readProjectsTreeView({ chatSort: "unknown" }).chatSort, "default");
-  view.writeProjectsTreeView({ hideTerminals: true, chatSort: "oldest" });
-  assert.equal(view.readProjectsTreeView().chatSort, "oldest");
+  assert.equal(view.readProjectsTreeView().chatSort, "recent");
+  assert.equal(view.readProjectsTreeView({ chatSort: "default" }).chatSort, "recent");
+  assert.equal(view.readProjectsTreeView({ chatSort: "unknown" }).chatSort, "recent");
+  view.writeProjectsTreeView({ chatSort: "creation" });
+  assert.equal(view.readProjectsTreeView().chatSort, "creation");
+  assert.equal(view.readProjectsTreeView({ chatSort: "oldest" }).chatSort, "recent");
+  view.writeProjectsTreeView({ hideTerminals: true, chatSort: "nameDesc" });
+  assert.equal(view.readProjectsTreeView().chatSort, "nameDesc");
   assert.equal("chatAge" in saved, false);
   assert.equal(saved.agents, "flat");
   assert.equal(saved.recentFirst, true);
@@ -58,11 +62,11 @@ test("inside project sorting respects layout, visible labels, drafts and running
   const { orderProjectChats } = await load("../components/SidePanels/ProjectsPanel/project-chat-order.ts", {
     "../../../lib/agent-summary": await load("./agent-summary.ts", {}),
   });
-  function order(chatSort, agents = "flat", runningFirst = false, transcript = false) {
+  function order(chatSort, agents = "flat", runningFirst = false) {
     const groups = [
       { name: "one", sessions: [
-        { name: "a", title: "Task 10", lastUsedAt: "2026-01-01", transcript },
-        { name: "b", requestSummary: "Task 2", lastUsedAt: "2026-03-01" },
+        { name: "a", title: "Task 10", lastUsedAt: "2026-01-01", createdAt: "2026-01-01" },
+        { name: "b", requestSummary: "Task 2", lastUsedAt: "2026-03-01", createdAt: "2025-12-01" },
       ] },
       { name: "two", sessions: [
         { name: "c", title: "Alpha", lastUsedAt: "2026-02-01" },
@@ -73,10 +77,10 @@ test("inside project sorting respects layout, visible labels, drafts and running
       (agent, session) => agent === "one" && session.name === "a" ? 0 : 1);
     return result.flatChats.map(row => row.session.name).join("");
   }
-  assert.equal(order("default"), "abcd");
-  assert.equal(order("default", "flat", false, true), "bacd");
+  assert.equal(order("creation"), "dcab");
+  assert.equal(order("creation", "provider"), "abdc");
   assert.equal(order("recent"), "dbca");
-  assert.equal(order("oldest"), "acbd");
+  assert.equal(order("nameDesc"), "abdc");
   assert.equal(order("name"), "cdba");
   assert.equal(order("name", "provider"), "bacd");
   assert.equal(order("recent", "flat", true), "adbc");

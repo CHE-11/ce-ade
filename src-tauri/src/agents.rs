@@ -70,6 +70,7 @@ pub struct AgentSession {
     pub cwd: String,
     pub closed: bool,
     pub last_used_at: Option<String>,
+    pub created_at: Option<String>,
     pub title: Option<String>,
     /// Short line for the latest request. Written ahead of `messages` so the chat list can read it.
     pub request_summary: Option<String>,
@@ -980,6 +981,7 @@ pub(crate) fn session_from(value: &Value) -> Option<AgentSession> {
             .get("closed")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        created_at: string_field(value, &["createdAt", "created_at"]),
         last_used_at: string_field(
             value,
             &["lastUsedAt", "updatedAt", "lastPromptAt", "createdAt"],
@@ -1164,6 +1166,7 @@ fn local_sessions_with_closed(
             name: header.name,
             cwd: header.cwd,
             closed,
+            created_at: header.created_at.clone(),
             last_used_at: header
                 .last_used_at
                 .or(header.updated_at)

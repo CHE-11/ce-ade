@@ -124,7 +124,7 @@ pub async fn browser_debug_preference(
     enabled: bool,
 ) -> Result<bool, String> {
     if webview.label() != "main" || !cfg!(windows) {
-        return Err("Only the Windows settings window can change debugging.".into());
+        return Err("This window does not have permission to change the DevTools setting.".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
         app_settings::browser_debug_preference(&app, Some(enabled))

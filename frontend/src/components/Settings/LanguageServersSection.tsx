@@ -1,7 +1,7 @@
 import { SettingsSwitch } from "./SettingsSwitch";
 import { useEffect, useState } from "react";
 import sqlServers from "../../../../types/sql-servers.json";
-import { Plus, RotateCw, Trash2 } from "lucide-react";
+import { Check, Copy, Plus, RotateCw, Trash2 } from "lucide-react";
 import type { LanguageServerConfig, LspDetection } from "../../../../types/git";
 import { cn } from "@/lib/cn";
 import { restartServers } from "@/lib/lsp/manager";
@@ -19,13 +19,16 @@ type Props = {
   onServersChange: (servers: LanguageServerConfig[]) => void;
 };
 
-const INSTALL_HINTS: Record<string, string> = {
-  typescript: "pnpm add -g typescript-language-server typescript",
-  python: "pnpm add -g pyright",
-  rust: "rustup component add rust-analyzer",
-  go: "go install golang.org/x/tools/gopls@latest",
-  clangd: "Install LLVM (winget install LLVM.LLVM, brew install llvm)",
-};
+const windows = /win/i.test(navigator.platform);
+const mac = /mac/i.test(navigator.platform);
+const npmInstall = windows ? "npm.cmd install -g" : "npm install -g";
+const installCommands = new Map([
+  ["typescript-language-server", `${npmInstall} typescript-language-server typescript`],
+  ["pyright-langserver", `${npmInstall} pyright`],
+  ["rust-analyzer", "rustup component add rust-analyzer"],
+  ["gopls", "go install golang.org/x/tools/gopls@latest"],
+  ["clangd", windows ? "winget install --id LLVM.clangd --exact" : mac ? "brew install llvm" : "sudo apt install clangd"],
+]);
 
 const STATE_LABELS: Record<LspState, string> = {
   starting: "Starting",
@@ -122,26 +125,62 @@ function newServerId(servers: LanguageServerConfig[]) {
   return `custom-${index}`;
 }
 
-const extracted = "pnpm add -g vscode-langservers-extracted";
+const extracted = `${npmInstall} vscode-langservers-extracted`;
 type Preset = { label: string; languages: string; command: string; install: string; id?: string };
 const sqlIds = new Set(sqlServers.map(server => server.id));
 const presets: Preset[] = [
   ...sqlServers.map(server => ({
     id: server.id, label: server.label, languages: joinList(server.languages), command: joinCommand(server.command),
-    install: "Install the standalone SQLFluff LSP and add sqlfluff-lsp to PATH",
+    install: "pipx install sqlfluff\ncargo install sqlfluff-lsp",
   })),
   { label: "CSS / SCSS / Less", languages: "css, scss, less", command: "vscode-css-language-server --stdio", install: extracted },
   { label: "HTML", languages: "html", command: "vscode-html-language-server --stdio", install: extracted },
   { label: "JSON", languages: "json", command: "vscode-json-language-server --stdio", install: extracted },
-  { label: "YAML", languages: "yaml", command: "yaml-language-server --stdio", install: "pnpm add -g yaml-language-server" },
-  { label: "Bash", languages: "shell", command: "bash-language-server start", install: "pnpm add -g bash-language-server" },
-  { label: "Lua", languages: "lua", command: "lua-language-server", install: "Install LuaLS and add lua-language-server to PATH" },
+  { label: "YAML", languages: "yaml", command: "yaml-language-server --stdio", install: `${npmInstall} yaml-language-server` },
+  { label: "Bash", languages: "shell", command: "bash-language-server start", install: `${npmInstall} bash-language-server` },
+  { label: "Lua", languages: "lua", command: "lua-language-server", install: windows ? "scoop install lua-language-server" : "brew install lua-language-server" },
   { label: "Ruby", languages: "ruby", command: "ruby-lsp", install: "gem install ruby-lsp" },
-  { label: "PHP (Intelephense)", languages: "php", command: "intelephense --stdio", install: "pnpm add -g intelephense" },
+  { label: "PHP (Intelephense)", languages: "php", command: "intelephense --stdio", install: `${npmInstall} intelephense` },
 ];
 
-function installHint(program: string) {
-  return presets.find(p => splitCommand(p.command)[0] === program)?.install;
+for (const preset of presets) {
+  installCommands.set(splitCommand(preset.command)[0], preset.install);
+}
+
+function InstallCommand({ id, command }: { id: string; command: string }) {
+  const [status, setStatus] = useState<"Copy" | "Copied" | "Copy failed">("Copy");
+  useEffect(() => {
+    if (status === "Copy") return;
+    const timer = window.setTimeout(() => setStatus("Copy"), 2500);
+    return () => window.clearTimeout(timer);
+  }, [status]);
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(command);
+      setStatus("Copied");
+    } catch {
+      setStatus("Copy failed");
+    }
+  }
+
+  return (
+    <div id={id} className="mt-2 text-xs text-zinc-400">
+      Install in a terminal
+      {command.startsWith("sudo apt") && " (Debian / Ubuntu)"}
+      {command.startsWith("pipx ") && " (requires pipx and Cargo)"}
+      <div id={id + "-row"} className="mt-1 flex items-center gap-2 rounded bg-zinc-800 px-2 py-1">
+        <code id={id + "-command"} className="min-w-0 flex-1 font-mono break-all whitespace-pre-wrap text-zinc-200 select-all">{command}</code>
+        <button id={id + "-copy"} type="button" title="Copy install command" onClick={copy}
+          className="flex shrink-0 items-center gap-1 rounded px-1.5 py-1 text-zinc-300 hover:bg-zinc-700 focus-visible:outline-2 focus-visible:outline-sky-400">
+          {status === "Copied" ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+          <span aria-live="polite">{status}</span>
+        </button>
+      </div>
+      {status === "Copy failed" && <p role="alert">Select the command and press {mac ? "⌘C" : "Ctrl+C"}.</p>}
+      {command === "brew install llvm" && <p>Set Command to the full path from <code>brew --prefix llvm</code> followed by <code>/bin/clangd</code>.</p>}
+    </div>
+  );
 }
 
 const fields = [
@@ -181,7 +220,7 @@ function AddServer({ busy, servers, onServersChange }: Pick<Props, "busy" | "ser
   const languages = [...new Set(splitList(draft?.languages ?? ""))];
   const existing = servers.find(server => server.id === draft?.id);
   const conflicts = languages.filter(id => servers.some(s => s.id !== existing?.id && s.enabled && s.languages.includes(id)));
-  const hint = installHint(command[0]);
+  const hint = installCommands.get(command[0]);
   const problem = !draft?.label.trim() ? "Enter a server name."
     : !command[0]?.trim() ? "Enter a command."
     : draft.command.split('"').length % 2 === 0 ? "Close the double quote in the command."
@@ -248,7 +287,7 @@ function AddServer({ busy, servers, onServersChange }: Pick<Props, "busy" | "ser
               <p id={`lsp-draft-help-${key}`} className="mt-1 leading-4">{help}</p>
             </div>
           ))}
-          {hint && <p id="lsp-draft-install">Install separately if needed <code id="lsp-draft-install-command" className="select-text text-zinc-200">{hint}</code></p>}
+          {hint && <InstallCommand key={hint} id="lsp-draft-install" command={hint} />}
           {!!conflicts.length && <p id="lsp-draft-conflicts" className="text-amber-400">Multiple servers cover {conflicts.join(", ")}. The first enabled server in the list takes priority.</p>}
           <div id="lsp-draft-actions" className="flex flex-wrap items-center gap-2">
             <button id="lsp-draft-back" type="button" className={button} onClick={() => setDraft(undefined)}>Back</button>
@@ -302,6 +341,7 @@ export function LanguageServersSection({ busy, enabled, servers, onEnabledChange
           </h3>
           <p id="editor-settings-lsp-hint" className="mt-1 text-xs leading-5 text-zinc-500">
             Completions, hovers, go to definition, rename and errors come from these programs. Each runs once per project, in the project folder, when a matching file opens.
+            {" "}After installing a server, make sure it’s on PATH and restart ce-ade.
           </p>
         </div>
         <label id="editor-settings-lsp-enabled-label" htmlFor="editor-settings-lsp-enabled" className={cn("flex shrink-0 cursor-pointer items-center gap-2 text-sm text-zinc-200", useChangedClass("editor-settings-lsp-enabled-label"))}>
@@ -325,7 +365,7 @@ export function LanguageServersSection({ busy, enabled, servers, onEnabledChange
           const sql = sqlIds.has(server.id);
           const priority = sql && server.enabled && server.languages.includes("sql")
             ? servers.slice(0, index).find(s => s.enabled && s.languages.includes("sql")) : undefined;
-          const hint = installHint(program) ?? INSTALL_HINTS[server.id];
+          const hint = installCommands.get(program);
           const rowId = `editor-settings-lsp-${server.id}`;
           return (
             <div id={rowId} key={server.id} className="rounded-md border border-zinc-800 bg-zinc-900/40 px-3 py-2.5">
@@ -431,9 +471,7 @@ export function LanguageServersSection({ busy, enabled, servers, onEnabledChange
               </div>
               {priority && <p id={`${rowId}-priority`} className="mt-2 text-xs text-amber-400">{priority.label} takes priority for .sql files.</p>}
               {detection && !detection.found && hint && (!sql || server.enabled) ? (
-                <p id={`${rowId}-install`} className="mt-1.5 text-[11px] text-zinc-500">
-                  Installation hint <code id={`${rowId}-install-command`} className="select-text rounded bg-zinc-800 px-1 py-0.5 font-mono text-zinc-300">{hint}</code>
-                </p>
+                <InstallCommand key={hint} id={`${rowId}-install`} command={hint} />
               ) : null}
               {live && (live.state === "crashed" || live.state === "error") && live.message ? (
                 <p id={`${rowId}-message`} className="mt-1.5 text-[11px] text-red-400">

@@ -16,6 +16,7 @@ export interface AgentSession {
   cwd: string;
   closed: boolean;
   lastUsedAt: string | null;
+  createdAt?: string | null;
   title: string | null;
   /** Short line for the latest request. Updated on every send. */
   requestSummary: string | null;

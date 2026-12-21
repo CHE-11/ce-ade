@@ -105,10 +105,10 @@ export function ProjectsTreeSettings({ anchor, view, singleOpen, onClose, onView
           label="Inside project sorting"
           value={view.chatSort}
           options={[
-            { id: "default", label: "Default" },
-            { id: "recent", label: "Most recent" },
-            { id: "oldest", label: "Oldest" },
-            { id: "name", label: "Name" },
+            { id: "recent", label: "Last Modified", title: "Show the most recently modified chats first" },
+            { id: "creation", label: "Creation", title: "Show the newest chats first by creation date" },
+            { id: "name", label: "Name (A-Z)", title: "Sort chats by name from A to Z" },
+            { id: "nameDesc", label: "Name (Z-A)", title: "Sort chats by name from Z to A" },
           ]}
           onChange={(chatSort) => onView({ chatSort })}
         />
@@ -162,7 +162,7 @@ function Choice<T extends string>({
   id: string;
   label: string;
   value: T;
-  options: { id: T; label: string }[];
+  options: { id: T; label: string; title?: string }[];
   disabled?: boolean;
   onChange: (value: T) => void;
 }) {
@@ -171,17 +171,30 @@ function Choice<T extends string>({
       <div id={`${id}-label`} className="text-[11px] font-medium text-zinc-200">
         {label}
       </div>
-      <div id={`${id}-options`} role="group" aria-labelledby={`${id}-label`} className="mt-1.5 grid grid-cols-2 rounded-md border border-zinc-700 p-0.5">
+      <div
+        id={`${id}-options`}
+        role="group"
+        aria-labelledby={`${id}-label`}
+        className={cn(
+          "mt-1.5 grid grid-cols-2 rounded-md border border-zinc-700 p-0.5",
+          options.length === 4 && [
+            "relative gap-1 before:absolute before:inset-y-1 before:left-1/2 before:w-px before:bg-zinc-700/60",
+            "after:absolute after:inset-x-1 after:top-1/2 after:h-px after:bg-zinc-700/60",
+          ],
+        )}
+      >
         {options.map((option) => (
           <button
             id={`${id}-${option.id}`}
             key={option.id}
             type="button"
             aria-pressed={value === option.id}
+            title={option.title}
             disabled={disabled}
             onClick={() => onChange(option.id)}
             className={cn(
-              "min-h-6 rounded px-1 text-[11px] focus-visible:outline-1 focus-visible:outline-sky-400 disabled:pointer-events-none",
+              "min-h-6 rounded px-1 focus-visible:outline-1 focus-visible:outline-sky-400 disabled:pointer-events-none",
+              options.length === 4 ? "text-[10px]!" : "text-[11px]",
               value === option.id ? "bg-zinc-700 text-zinc-100" : "text-zinc-400 hover:text-zinc-200",
             )}
           >

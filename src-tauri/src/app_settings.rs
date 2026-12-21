@@ -2684,7 +2684,14 @@ fn normalize_language_servers(servers: &mut Vec<LanguageServerConfig>) {
         kept.push(server);
     }
     for default in default_language_servers() {
-        if !kept.iter().any(|item| item.id == default.id) {
+        if let Some(saved) = kept.iter_mut().find(|item| item.id == default.id) {
+            // Older SQL presets omitted the required serve subcommand.
+            if let Some(dialect) = default.id.strip_prefix("sqlfluff-")
+                && saved.command == ["sqlfluff-lsp", "--dialect", dialect]
+            {
+                saved.command = default.command;
+            }
+        } else {
             kept.push(default);
         }
     }
@@ -3956,6 +3963,23 @@ mod tests {
         assert_eq!(editor.auto_save, "off");
         assert_eq!(editor.line_numbers, "relative");
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn sql_presets_upgrade_only_old_launch_commands() {
+        let mut servers = super::default_language_servers();
+        let postgres = servers.iter_mut().find(|s| s.id == "sqlfluff-postgres").unwrap();
+        assert_eq!(postgres.command[1], "serve");
+        postgres.command.remove(1);
+        postgres.enabled = true;
+        let mysql = servers.iter_mut().find(|s| s.id == "sqlfluff-mysql").unwrap();
+        mysql.command[0] = "custom".into();
+        let expected = servers.clone();
+        super::normalize_language_servers(&mut servers);
+        super::normalize_language_servers(&mut servers);
+        let postgres = servers.iter_mut().find(|s| s.id == "sqlfluff-postgres").unwrap();
+        assert_eq!(postgres.command.remove(1), "serve");
+        assert_eq!(servers, expected);
     }
 
     #[test]
