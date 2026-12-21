@@ -32,6 +32,8 @@ static EMITTER: OnceLock<AppHandle> = OnceLock::new();
 /// Command lines and stdin in the agent log stop here so a pasted image does not fill the panel.
 const SENT_LIMIT: usize = 16 * 1024;
 pub mod freehand;
+pub mod runtime;
+pub mod paseo;
 
 pub const BUILTIN_AGENTS: &[&str] = &[
     "codex",
@@ -96,6 +98,8 @@ pub struct AgentProcessStatus {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptRequest {
+    #[serde(default)]
+    pub runtime: runtime::RuntimeId,
     #[serde(default)]
     pub additional_projects: Vec<chat_projects::ChatProject>,
     pub turn_id: String,
@@ -642,6 +646,16 @@ fn codex_env(args: &[String]) -> Result<Vec<(&'static str, std::ffi::OsString)>,
     Ok(env)
 }
 
+// ACPX waits for the next queued task after a turn. Expiring that wait lets
+// the owner shut down its adapter and MCP children without cancelling work.
+fn session_args(project: &str, agent: &str) -> Vec<String> {
+    let mut args = base_args(project, true);
+    if agent == "codex" {
+        args.extend(["--ttl".into(), "30".into()]);
+    }
+    args
+}
+
 fn base_args(project: &str, json: bool) -> Vec<String> {
     let mut args = vec!["--cwd".to_string(), project.to_string()];
     if json {
@@ -1086,7 +1100,7 @@ fn check_records(
         }
         if matches_owner(&header, project, agent, configured) {
             if let Some(state) = results.get_mut(&header.name) {
-                if !header.closed {
+                if !header.closed && !path.with_extension("ce-ade-closed").exists() {
                     *state = Present;
                 } else if *state != Present {
                     *state = Closed;
@@ -1132,10 +1146,15 @@ fn local_sessions_with_closed(
         let Some(header) = listed_session_header(&entry, &path) else {
             continue;
         };
-        if header.record_id != stem || (header.closed && !include_closed) || header.name == "ce-ade-git" || header.name.starts_with("ce-ade-swarm-") || header.name.starts_with("ce-ade-cheap-") {
+        if header.record_id != stem || header.name == "ce-ade-git" || header.name.starts_with("ce-ade-swarm-") || header.name.starts_with("ce-ade-cheap-") {
             continue;
         }
         if !matches_owner(&header, project, agent, configured) {
+            continue;
+        }
+        // A live acpx owner can rewrite the JSON. Check local closes outside the header cache.
+        let closed = header.closed || path.with_extension("ce-ade-closed").exists();
+        if closed && !include_closed {
             continue;
         }
         let request_summary =
@@ -1144,7 +1163,7 @@ fn local_sessions_with_closed(
             record_id: header.record_id,
             name: header.name,
             cwd: header.cwd,
-            closed: header.closed,
+            closed,
             last_used_at: header
                 .last_used_at
                 .or(header.updated_at)
@@ -1913,7 +1932,7 @@ fn session_command(
 ) -> Result<AgentSession, String> {
     validate_token(agent, "agent")?;
     validate_token(name, "session name")?;
-    let mut args = base_args(project, true);
+    let mut args = session_args(project, agent);
     args.extend(mcp.iter().cloned());
     args.extend([
         agent.to_string(),
@@ -1975,7 +1994,14 @@ pub fn reopen_session(project: &str, agent: &str, name: &str, record_id: &str) -
         let bytes = serde_json::to_vec_pretty(&record).map_err(|error| error.to_string())?;
         crate::fs_edit::atomic_write(&path, &bytes)?;
     }
-    Ok(())
+    clear_local_close(&path)
+}
+
+fn clear_local_close(path: &Path) -> Result<(), String> {
+    match fs::remove_file(path.with_extension("ce-ade-closed")) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.to_string()),
+        _ => Ok(()),
+    }
 }
 
 pub fn new_session(
@@ -2000,19 +2026,29 @@ pub fn close_session(project: &str, agent: &str, name: &str) -> Result<(), Strin
         name.to_string(),
     ]);
     let output = run(project, agent, &args)?;
-    if output.code != Some(0) {
-        let error = failure(&output);
-        if !error.to_ascii_lowercase().contains("no named session") {
-            return Err(error);
-        }
-    }
-    close_local_session_records(&record_dir(agent)?, &record_project(project, agent)?, agent, name, configured_agent_command(agent).as_deref())
+    close_local_session_records(&record_dir(agent)?, &record_project(project, agent)?, agent, name, configured_agent_command(agent).as_deref(), &output)
 }
 
-fn close_local_session_records(dir: &Path, project: &str, agent: &str, name: &str, configured: Option<&str>) -> Result<(), String> {
+fn close_local_session_records(
+    dir: &Path, project: &str, agent: &str, name: &str, configured: Option<&str>, output: &Output,
+) -> Result<(), String> {
+    let retained = if output.code == Some(0) {
+        None
+    } else {
+        let error = failure(output);
+        let message = error.to_ascii_lowercase();
+        if message.contains("cannot safely retire queue owner pid") && message.contains("lease was retained") {
+            Some(error)
+        } else if message.contains("no named session") {
+            None
+        } else {
+            return Err(error);
+        }
+    };
     if !dir.is_dir() {
-        return Ok(());
+        return retained.map_or(Ok(()), Err);
     }
+    let mut matched = false;
     for entry in std::fs::read_dir(dir).map_err(|error| format!("Could not read saved chats: {error}"))? {
         let entry = entry.map_err(|error| format!("Could not read saved chats: {error}"))?;
         let path = entry.path();
@@ -2024,7 +2060,16 @@ fn close_local_session_records(dir: &Path, project: &str, agent: &str, name: &st
             continue;
         }
         let Some(header) = read_session_header(&path) else { continue };
-        if header.record_id != stem || header.closed || header.name != name || !matches_owner(&header, project, agent, configured) {
+        if header.record_id != stem || header.name != name || !matches_owner(&header, project, agent, configured) {
+            continue;
+        }
+        matched = true;
+        if retained.is_some() {
+            // Leave the lease and the owner's transcript untouched, even if it flushes again.
+            crate::fs_edit::atomic_write(&path.with_extension("ce-ade-closed"), b"true")?;
+            continue;
+        }
+        if header.closed {
             continue;
         }
         let mut value = read_session_file(&path)?;
@@ -2033,6 +2078,9 @@ fn close_local_session_records(dir: &Path, project: &str, agent: &str, name: &st
         let mut bytes = serde_json::to_vec_pretty(&value).map_err(|error| format!("Could not close the chat: {error}"))?;
         bytes.push(b'\n');
         crate::fs_edit::atomic_write(&path, &bytes)?;
+    }
+    if !matched && let Some(error) = retained {
+        return Err(error);
     }
     Ok(())
 }
@@ -2049,7 +2097,7 @@ pub fn delete_session(app: &AppHandle, project: &str, agent: &str, name: &str, r
 }
 
 fn remove_session_files(path: &Path) -> Result<(), String> {
-    for ext in ["ce-ade-summary", "ce-ade-title"] {
+    for ext in ["ce-ade-summary", "ce-ade-title", "ce-ade-closed", "ce-ade-requests"] {
         if let Err(error) = fs::remove_file(path.with_extension(ext))
             && error.kind() != std::io::ErrorKind::NotFound {
             return Err(format!("Could not delete chat metadata: {error}"));
@@ -2063,7 +2111,7 @@ fn conversation_deletion_removes_only_selected_record_and_metadata() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join(uuid::Uuid::new_v4().to_string());
     fs::create_dir_all(&dir).unwrap();
     let path = dir.join("selected.json");
-    for file in ["selected.json", "selected.ce-ade-title", "selected.ce-ade-summary", "other.json"] {
+    for file in ["selected.json", "selected.ce-ade-title", "selected.ce-ade-summary", "selected.ce-ade-closed", "selected.ce-ade-requests", "other.json"] {
         fs::write(dir.join(file), b"test").unwrap();
     }
     remove_session_files(&path).unwrap();
@@ -2091,6 +2139,7 @@ pub fn discard_empty_session(project: &str, agent: &str, name: &str) -> Result<b
     std::fs::remove_file(&path).map_err(|error| format!("Could not remove the empty chat: {error}"))?;
     let _ = std::fs::remove_file(summary_file(&record_dir(agent)?, &session.record_id));
     let _ = std::fs::remove_file(path.with_extension("ce-ade-title"));
+    let _ = clear_local_close(&path);
     Ok(true)
 }
 
@@ -2491,8 +2540,10 @@ pub fn truncate_session(
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    let mut displayed = messages.clone();
+    restore_requests(&path, &mut displayed);
     let kept = kept_messages(
-        &messages,
+        &displayed,
         project,
         user_index as usize,
         user_count as usize,
@@ -2502,11 +2553,20 @@ pub fn truncate_session(
     let Some(record) = value.as_object_mut() else {
         return Err("Chat record is not an object.".into());
     };
-    record.insert("messages".into(), Value::Array(kept));
+    // Rewind the original provider data, never the display-only copy.
+    record.insert("messages".into(), Value::Array(messages.into_iter().take(kept.len()).collect()));
     let mut bytes = serde_json::to_vec_pretty(&value)
         .map_err(|error| format!("Could not update the chat: {error}"))?;
     bytes.push(b'\n');
-    crate::fs_edit::atomic_write(&path, &bytes)
+    crate::fs_edit::atomic_write(&path, &bytes)?;
+    let mut requests = saved_requests(&path);
+    if !requests.is_empty() {
+        requests.retain(|key, _| key.split_once(':').and_then(|(i, _)| i.parse::<usize>().ok())
+            .is_some_and(|index| index < kept.len()));
+        let bytes = serde_json::to_vec(&requests).map_err(|e| e.to_string())?;
+        crate::fs_edit::atomic_write(&path.with_extension("ce-ade-requests"), &bytes)?;
+    }
+    Ok(())
 }
 
 /// Saves the user's title independently of the agent. An empty title clears it.
@@ -2538,7 +2598,7 @@ pub fn session_history(
     validate_token(agent, "agent")?;
     validate_token(name, "session name")?;
     let record = match record_id {
-        Some(id) => Some(read_session_file(&selected_record_path(project, agent, name, id)?)?),
+        Some(id) => Some(read_display_record(&selected_record_path(project, agent, name, id)?)?),
         None => saved_record(project, agent, name),
     };
     if let Some(record) = record {
@@ -2615,13 +2675,64 @@ fn saved_record(project: &str, agent: &str, name: &str) -> Option<Value> {
         }
     }
     let (_, _, path) = best?;
-    read_session_file(&path).ok()
+    read_display_record(&path).ok()
+}
+
+fn read_display_record(path: &Path) -> Result<Value, String> {
+    let mut record = read_session_file(path)?;
+    if let Some(messages) = record["messages"].as_array_mut() {
+        restore_requests(path, messages);
+    }
+    Ok(record)
+}
+
+// Some provider records retain only the start of a long prompt. Keep just
+// the missing request next to that record, keyed by the exact saved turn.
+fn request_key(index: usize, message: &Value) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{index}:{:x}", Sha256::digest(message.to_string().as_bytes()))
+}
+
+fn saved_requests(path: &Path) -> std::collections::BTreeMap<String, String> {
+    fs::read(path.with_extension("ce-ade-requests")).ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+}
+
+fn restore_requests(path: &Path, messages: &mut [Value]) {
+    let requests = saved_requests(path);
+    if requests.is_empty() { return; }
+    for (index, message) in messages.iter_mut().enumerate() {
+        if !is_user_message(message) { continue; }
+        if let Some(body) = requests.get(&request_key(index, message)) {
+            let key = if message.get("User").is_some() { "User" } else { "user" };
+            message[key]["content"] = json!([{ "Text": body }]);
+        }
+    }
+}
+
+fn remember_clipped_request(path: &Path, sent: &str) -> Result<(), String> {
+    let record = read_session_file(path)?;
+    let Some((index, message)) = record["messages"].as_array().and_then(|messages|
+        messages.iter().enumerate().rev().find(|(_, m)| is_user_message(m))
+    ) else { return Ok(()) };
+    let user = message.get("User").or_else(|| message.get("user"));
+    let saved = joined_text(user.and_then(|u| u.get("content"))).replace("\r\n", "\n");
+    let sent = sent.replace("\r\n", "\n");
+    let preview = saved.trim_end().trim_end_matches('…').trim_end_matches("...").trim_end();
+    if preview.len() < 64 || saved == sent || !sent.starts_with(preview) { return Ok(()) }
+    let shown = display_user_message(&sent).0;
+    let body = attachment_body(&shown).unwrap_or(&shown);
+    if body.is_empty() || body == sent || preview.len() >= sent.len() { return Ok(()) }
+    let mut requests = saved_requests(path);
+    requests.entry(request_key(index, message)).or_insert_with(|| body.to_owned());
+    let bytes = serde_json::to_vec(&requests).map_err(|e| e.to_string())?;
+    crate::fs_edit::atomic_write(&path.with_extension("ce-ade-requests"), &bytes)
 }
 
 /// Turns a saved acpx record into the same parts a live transcript shows.
 /// Read all visible messages from a verified local record without starting a provider.
 pub(crate) fn portable_record(project:&str,agent:&str,name:&str,id:&str)->Result<Value,String>{
-    let record=read_session_file(&selected_record_path(project,agent,name,id)?)?;
+    let record=read_display_record(&selected_record_path(project,agent,name,id)?)?;
     let mut entries=Vec::new();
     if let Some(messages)=record["messages"].as_array(){
         for (index,message) in messages.iter().enumerate(){
@@ -3205,7 +3316,7 @@ fn control_with_mcp(
 ) -> Result<Value, String> {
     validate_token(agent, "agent")?;
     validate_token(session, "session name")?;
-    let mut args = base_args(project, true);
+    let mut args = session_args(project, agent);
     if freehand::is(agent) && tail.first() != Some(&"cancel") {
         return Err("Configure FreeHand provider and model in Agent settings for new sessions.".into());
     }
@@ -3587,7 +3698,7 @@ pub(crate) fn prompt_args(
     permission: &[String],
     mcp: &[String],
 ) -> Vec<String> {
-    let mut args = base_args(&request.project, true);
+    let mut args = session_args(&request.project, &request.agent);
     args.extend(mcp.iter().cloned());
     args.extend(permission.iter().cloned());
     if let Some(model) = request
@@ -4529,7 +4640,7 @@ fn thinking_args(request: &PromptRequest, mcp: &[String], option: &str) -> Optio
         .as_deref()
         .map(str::trim)
         .filter(|level| !level.is_empty())?;
-    let mut args = base_args(&request.project, true);
+    let mut args = session_args(&request.project, &request.agent);
     args.extend(mcp.iter().cloned());
     args.extend([
         request.agent.clone(),
@@ -6045,7 +6156,11 @@ fn prepare_prompt(app: &AppHandle, request: &mut PromptRequest) -> Result<Vec<St
     Ok(rules)
 }
 
-pub fn prompt(app: &AppHandle, mut request: PromptRequest) -> Result<TurnResult, String> {
+pub fn prompt(app: &AppHandle, request: PromptRequest) -> Result<TurnResult, String> {
+    runtime::dispatch(&request)?(app, request)
+}
+
+fn prompt_acpx(app: &AppHandle, mut request: PromptRequest) -> Result<TurnResult, String> {
     let rules = prepare_prompt(app, &mut request)?;
     let _ = crate::windows::emit_turn(app, &request.turn_id, "agent-event", AgentEvent {
         turn_id: &request.turn_id,
@@ -6055,6 +6170,16 @@ pub fn prompt(app: &AppHandle, mut request: PromptRequest) -> Result<TurnResult,
     });
     let mut record_id = request.record_id.clone();
     let mut attempt = run_turn_with_session(app, &request, &mut record_id)?;
+    if attempt.code == Some(0) && request.prompt.len() > 4096
+        && let Some(id) = record_id.as_deref()
+        && let Ok(path) = selected_record_path(&request.project, &request.agent, &request.session, id)
+    {
+        let blocks = (!request.attachments.is_empty()).then(|| serde_json::from_str::<Value>(&request.prompt).ok()).flatten();
+        let sent = blocks.as_ref().and_then(|v| v[0]["text"].as_str()).unwrap_or(&request.prompt);
+        if let Err(error) = remember_clipped_request(&path, sent) {
+            eprintln!("Could not preserve the chat request: {error}");
+        }
+    }
     for _ in 0..MAX_AUTO_CONTINUATIONS {
         if !should_auto_continue(&request, &attempt) {
             break;
@@ -6084,6 +6209,7 @@ pub fn prompt(app: &AppHandle, mut request: PromptRequest) -> Result<TurnResult,
             },
         );
         let follow_up = PromptRequest {
+            runtime: request.runtime,
             turn_id: request.turn_id.clone(),
             project: request.project.clone(),
             agent: request.agent.clone(),
@@ -6155,6 +6281,7 @@ pub fn ask(
         .map(|duration| duration.as_nanos())
         .unwrap_or(0);
     let request = PromptRequest {
+        runtime: runtime::RuntimeId::Acpx,
         turn_id: format!("git-{nanos}"),
         project: project.to_string(),
         agent: agent.to_string(),
@@ -6457,6 +6584,29 @@ fn grok_entry_is_generic(entry: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn history_recovers_a_request_clipped_inside_multi_project_security() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target")
+            .join(format!("{}.json", uuid::Uuid::new_v4()));
+        let policy = "additional project rules\n".repeat(1000);
+        let sent = format!("{}Security mode: Read and edit\n{policy}{}<!-- ce-ade-mode -->\nWork\n<!-- /ce-ade-mode -->\n\n<!-- ce-ade-attachments -->\n[\"file\"]\ncontents\n<!-- /ce-ade-attachments -->\n\nMy question",
+            super::SECURITY_LEAD, super::SECURITY_END);
+        let preview = format!("{}...", &sent[..8192]);
+        let record = json!({"messages":[{"User":{"id":"u1","content":[{"Text":preview}]}},
+            {"Agent":{"content":[{"Text":"Reply"}]}}]});
+        std::fs::write(&path, record.to_string()).unwrap();
+        super::remember_clipped_request(&path, &sent).unwrap();
+        let restored = super::read_display_record(&path).unwrap();
+        let history = super::transcript_from_record(&restored, "project", 40);
+        assert_eq!(history["entries"][0]["text"], "My question");
+        assert_eq!(super::read_session_file(&path).unwrap(), record);
+        let mut other = record.clone();
+        other["messages"][0]["User"]["id"] = json!("u2");
+        super::restore_requests(&path, other["messages"].as_array_mut().unwrap());
+        assert_eq!(other["messages"][0]["User"]["content"][0]["Text"], preview);
+        super::remove_session_files(&path).unwrap();
+    }
+
+    #[test]
     fn history_prefers_the_request_after_a_long_catalog_over_a_clipped_preview() {
         let catalog = format!("Skills from the user. Older instructions.\r\n\r\n### Test\r\n{}", "description ".repeat(2000));
         let prompt = format!("{catalog}\r\n<!-- end of skills -->\r\n\r\n<!-- ce-ade-mode -->\r\nWork\r\n<!-- /ce-ade-mode -->\r\n\r\nFix this");
@@ -6609,6 +6759,7 @@ mod tests {
 
     fn request() -> PromptRequest {
         PromptRequest {
+            runtime: super::runtime::RuntimeId::Acpx,
             turn_id: "t1".into(),
             project: "/repo".into(),
             agent: "codex".into(),
@@ -6726,6 +6877,8 @@ mod tests {
                 "--format",
                 "json",
                 "--json-strict",
+                "--ttl",
+                "30",
                 "--mcp-config",
                 "C:/mcp.json",
                 "codex",
@@ -6812,6 +6965,11 @@ mod tests {
     }
 
     #[test]
+    fn other_agents_keep_their_own_idle_policy() {
+        assert_eq!(super::session_args("/repo", "claude"), super::base_args("/repo", true));
+    }
+
+    #[test]
     fn the_prompt_command_reads_stdin_and_pins_the_record() {
         let mut request = request();
         request.permission_mode = "full-access".into();
@@ -6826,6 +6984,8 @@ mod tests {
                 "--format",
                 "json",
                 "--json-strict",
+                "--ttl",
+                "30",
                 "--approve-all",
                 "--model",
                 "gpt-5",
@@ -7326,7 +7486,7 @@ mod tests {
         save("second", "grok agent stdio");
         assert_eq!(grok()[0].record_id, "second");
         assert_eq!(local_sessions(&dir, "C:/work", "codex", None).unwrap()[0].record_id, "first");
-        close_local_session_records(&dir, "C:/work", "grok-build", "chat", configured).unwrap();
+        close_local_session_records(&dir, "C:/work", "grok-build", "chat", configured, &super::Output { code: Some(0), stdout: String::new(), stderr: String::new() }).unwrap();
         assert!(grok().is_empty());
         assert_eq!(std::fs::read(dir.join("first.json")).unwrap(), original);
         std::fs::remove_dir_all(dir).unwrap();
@@ -7360,6 +7520,40 @@ mod tests {
     }
 
     #[test]
+    fn retained_queue_owner_keeps_chat_closed_across_refresh() {
+        use super::SessionPresence::*;
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("saved.json");
+        let mut record = json!({
+            "acpx_record_id": "saved", "agent_command": "codex-acp", "cwd": "C:/work",
+            "name": "chat", "closed": false, "messages": []
+        });
+        std::fs::write(&path, record.to_string()).unwrap();
+        let open = || local_sessions(&dir, "C:/work", "codex", None).unwrap();
+        let close = |stderr: &str| close_local_session_records(
+            &dir, "C:/work", "codex", "chat", None,
+            &super::Output { code: Some(1), stdout: String::new(), stderr: stderr.into() },
+        );
+        assert_eq!(open().len(), 1);
+        assert!(close("Permission denied").is_err());
+        assert_eq!(open().len(), 1);
+        close("Cannot safely retire queue owner pid 7124: its process birth identity is unverified. Its lease was retained.").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), record.to_string());
+        assert!(open().is_empty());
+        record["messages"] = json!(["late update"]);
+        std::fs::write(&path, record.to_string()).unwrap();
+        assert!(open().is_empty());
+        assert!(local_sessions_with_closed(&dir, "C:/work", "codex", None, true).unwrap()[0].closed);
+        let mut states = std::collections::HashMap::from([("chat".to_string(), Inconclusive)]);
+        super::check_records(&dir, "C:/work", "codex", None, &mut states);
+        assert_eq!(states["chat"], Closed);
+        super::clear_local_close(&path).unwrap();
+        assert_eq!(open().len(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn closing_a_chat_retires_all_matching_records() {
         let dir = std::env::temp_dir().join(format!(
             "ce-ade-close-sessions-{}",
@@ -7381,7 +7575,7 @@ mod tests {
             ).unwrap();
         }
         assert_eq!(local_sessions(&dir, "C:/work/ce-ade", "codex", None).unwrap().len(), 1);
-        close_local_session_records(&dir, "C:/work/ce-ade", "codex", "chat", None).unwrap();
+        close_local_session_records(&dir, "C:/work/ce-ade", "codex", "chat", None, &super::Output { code: Some(0), stdout: String::new(), stderr: String::new() }).unwrap();
         assert!(local_sessions(&dir, "C:/work/ce-ade", "codex", None).unwrap().is_empty());
         let closed = local_sessions_with_closed(&dir, "C:/work/ce-ade", "codex", None, true).unwrap();
         assert_eq!(closed.len(), 1);

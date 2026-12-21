@@ -1,6 +1,5 @@
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import { AppWindow, Bot, Command, FolderSearch, MessageSquare, Minus, PanelBottom, PanelLeft, PanelRight, Search, Square, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { AppWindow, Bot, Command, FolderSearch, MessageSquare, PanelBottom, PanelLeft, PanelRight, Search } from "lucide-react";
+import { WindowControls } from "./WindowControls";
 import type { Project } from "../../../types/git";
 import { cn } from "../lib/cn";
 import { shortcutLabel } from "../lib/shortcuts";
@@ -28,8 +27,6 @@ type Props = {
 };
 
 const toggleClass = "flex size-7 items-center justify-center rounded-md text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200";
-const captionClass = "flex h-10 w-11 items-center justify-center text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100";
-
 export function TopBar({ onNewWindow, mode, onModeChange, active, onQuickOpen, onDeepSearch, canDeepSearch, onCommands }: Props) {
   const keybindings = useSettings((state) => state.keybindings);
   const quickOpenLabel = shortcutLabel("quick-open", keybindings);
@@ -40,26 +37,6 @@ export function TopBar({ onNewWindow, mode, onModeChange, active, onQuickOpen, o
   const sideOpen = useLayout((state) => state.left.open && state.left.order.length > 0);
   const bottomOpen = useLayout((state) => state.bottomOpen);
   const rightOpen = useLayout((state) => state.right.open && state.right.order.length > 0);
-  const [maximized, setMaximized] = useState(false);
-
-  useEffect(() => {
-    const appWindow = getCurrentWindow();
-    let alive = true;
-    void appWindow.isMaximized().then((value) => {
-      if (alive) setMaximized(value);
-    });
-    const unlisten = appWindow.onResized(() => {
-      void appWindow.isMaximized().then((value) => {
-        if (alive) setMaximized(value);
-      });
-    });
-    return () => {
-      alive = false;
-      void unlisten.then((stop) => stop());
-    };
-  }, []);
-
-  const appWindow = getCurrentWindow();
 
   return (
     <header id="top-bar" className="relative flex h-10 shrink-0 items-center border-b border-zinc-800 bg-chrome select-none">
@@ -188,36 +165,7 @@ export function TopBar({ onNewWindow, mode, onModeChange, active, onQuickOpen, o
         className={cn(toggleClass, "h-7 w-auto shrink-0 px-3 focus-visible:outline-2 focus-visible:outline-sky-500")}>
         <AppWindow id="top-bar-new-window-icon" size={16} />
       </button>
-      <div id="top-bar-window-controls" className="flex shrink-0">
-        <button id="top-bar-minimize" type="button" aria-label="Minimize" onClick={() => void appWindow.minimize()} className={captionClass}>
-          <Minus id="top-bar-minimize-icon" size={14} strokeWidth={1.75} />
-        </button>
-        <button
-          id="top-bar-maximize"
-          type="button"
-          aria-label={maximized ? "Restore" : "Maximize"}
-          onClick={() => void appWindow.toggleMaximize()}
-          className={captionClass}
-        >
-          {maximized ? (
-            <span id="top-bar-restore-icon" className="relative size-3">
-              <Square id="top-bar-restore-back" className="absolute top-0 right-0 size-2.5" strokeWidth={1.75} />
-              <Square id="top-bar-restore-front" className="absolute bottom-0 left-0 size-2.5 bg-chrome" strokeWidth={1.75} />
-            </span>
-          ) : (
-            <Square id="top-bar-maximize-icon" size={12} strokeWidth={1.75} />
-          )}
-        </button>
-        <button
-          id="top-bar-close"
-          type="button"
-          aria-label="Close"
-          onClick={() => void appWindow.close()}
-          className="flex h-10 w-11 items-center justify-center text-zinc-400 hover:bg-red-600 hover:text-white"
-        >
-          <X id="top-bar-close-icon" size={14} strokeWidth={1.75} />
-        </button>
-      </div>
+      <WindowControls />
     </header>
   );
 }

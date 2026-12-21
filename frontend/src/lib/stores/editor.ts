@@ -43,6 +43,10 @@ export type SettingsSection =
   | "browser";
 export type SettingsEditorTab = TabBase & { kind: "settings"; section: SettingsSection };
 export type DocsSection = "home";
+export type SettingsRequest =
+  | { kind: "settings"; section: SettingsSection }
+  | { kind: "docs"; section: DocsSection }
+  | { kind: "shortcuts" };
 export type DocsEditorTab = TabBase & { kind: "docs"; section: DocsSection };
 export type ShortcutsEditorTab = TabBase & { kind: "shortcuts" };
 export type PlanEditorTab = TabBase & { kind: "plan"; agent: string; session: string };
@@ -134,12 +138,10 @@ type EditorStore = {
   openGraph: (repo: string) => string;
   openPrs: (repo: string, focus: number | null) => string;
   openStash: (repo: string, stashId: string, label: string, path: string | null) => string;
-  utility: Extract<TabDraft, { kind: "settings" | "docs" | "shortcuts" }> | null;
-  closeUtility: () => void;
+  settingsRequest: SettingsRequest | null;
   openSettings: (section: SettingsSection) => void;
   openDocs: (section: DocsSection) => void;
   openShortcuts: () => void;
-  toggleShortcuts: () => void;
   /** Focuses the tab for a file under the settings skills folder, or opens one. */
   openSkillFile: (root: string, path: string) => string;
   /** Points skill file tabs at `to` after `from` (a file or folder) was renamed or moved. */
@@ -938,12 +940,11 @@ export const useEditor = create<EditorStore>((set, get) => {
     openGraph: (repo) => open({ kind: "graph", repo }),
     openPrs: (repo, focus) => open({ kind: "prs", repo, focus, nonce: 0 }),
     openStash: (repo, stashId, label, path) => open({ kind: "stash", repo, stashId, label, path }),
-    utility: null,
-    closeUtility: () => set({ utility: null }),
-    openSettings: (section) => set({ utility: { kind: "settings", section: section === "agent-providers" ? "agents" : section } }),
-    openDocs: (section) => set({ utility: { kind: "docs", section } }),
-    openShortcuts: () => set({ utility: { kind: "shortcuts" } }),
-    toggleShortcuts: () => set((state) => ({ utility: state.utility?.kind === "shortcuts" ? null : { kind: "shortcuts" } })),
+    settingsRequest: null,
+    openSettings: (section) => set({ settingsRequest: { kind: "settings", section: section === "agent-providers" ? "agents" : section } }),
+    openDocs: (section) => set({ settingsRequest: { kind: "docs", section } }),
+    openShortcuts: () => set({ settingsRequest: { kind: "shortcuts" } }),
+
     openSkillFile: (root, path) => open({ kind: "skill", root, path }),
     renameSkillFiles: (root, from, to, toRoot = root) => {
       const tabs = { ...get().tabs };

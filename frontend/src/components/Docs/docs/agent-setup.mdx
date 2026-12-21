@@ -282,6 +282,28 @@ Saving writes each one to `~/.acpx/config.json` as `agents.<name>.argv` and keep
 
 **Settings → Notifications & Alerts** plays a sound and shows a Windows notification when a turn finishes, needs a permission answer, fails, or is cancelled. By default they only fire when the window is in the background or the chat is not on screen. Press **Test notification** to check that Windows allows them. If Windows blocks them, allow ce-ade under **Settings → System → Notifications** in Windows.
 
+## Paseo installation check
+
+Open **Settings → AI Agent → Providers and Models** and choose **Check installation** beside Paseo CLI. The check runs the CLI version command and shows the detected executable and the SDK version used by the development probe. It does not start a daemon, sign in or submit a prompt.
+
+If the CLI version matches the SDK, choose **Test connection** to start a temporary loopback daemon, list the Codex models and modes, and stop the daemon. This requires Node.js 22 or newer. No project is opened and no prompt is sent. A successful check confirms discovery only. Each run keeps its diagnostic files under the local profile in `paseo-diagnostics`. Treat those files as private. If shutdown fails, inspect the reported home before retrying.
+
+The Windows probe used `@getpaseo/cli@0.22.1` with `@getpaseo/client@0.22.1`. If the CLI is missing, check that `paseo --version` works in a new terminal and restart ce-ade to refresh PATH. The Paseo external editor entry is independent.
+
+Chats still use ACPX. In a sandbox test, Codex through Paseo could read a generated file outside its assigned folder with read-only access enabled. ce-ade blocks Paseo chat requests while project isolation is unresolved.
+
+The model list can vary between checks. The modes shown come from the provider. None of them certifies project isolation.
+
+**What the Windows tests confirmed.** Stopping one test agent produced a cancellation event for its active turn. In a separate test, ACPX completed a prompt while a Paseo turn waited for permission to write a disposable file. Paseo confirmed the denial and the file stayed absent. The one-time approval test stopped because it could not verify the launcher. These tests used disposable directories. Simultaneous project chats remain disabled.
+
+**Why the connection test can pass while chat is disabled.** Discovery only lists models and modes. On the Windows test machine, the elevated sandbox required root read access and MXC failed during startup. With Codex 0.179.0, Windows policy blocked MXC and elevated setup reported `updateRequired`. Leave your global permissions unchanged.
+
+In a separate test with a scripted local provider, ce-ade supplied an isolated reviewer with one text snapshot and permission to create one specific file once. The reviewer could read the snapshot. The host rejected sibling access, unapproved writes and a second creation attempt. Regular coding sessions still need verified project access and interactive approvals.
+
+**Comparison availability.** Paired coding runs remain disabled. Separate Git worktrees keep file changes apart, but they share repository metadata and cannot enforce filesystem permissions. A connection test never runs a comparison or spends tokens on a prompt.
+
+**Rollback.** Stop using **Test connection** to leave Paseo inactive in ce-ade. No default runtime, ACPX history or external editor preference needs to be changed. The CLI remains a separate installation.
+
 ## Troubleshooting
 
 - **The agent is missing from the menu.** Tick it in **Settings → Agents → Providers/Models**.

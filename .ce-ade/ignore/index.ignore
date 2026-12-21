@@ -1,2 +1,5 @@
 # Project index rules. Add gitignore-style patterns here.
 # Use ! to override an application-wide index.ignore pattern.
+
+/sample_project
+

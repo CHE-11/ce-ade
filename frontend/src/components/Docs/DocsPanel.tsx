@@ -3,13 +3,13 @@ import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState
 import { cn } from "@/lib/cn";
 import type { DocsSection } from "@/lib/stores/editor";
 import { DOC_PAGES, type DocHeading, type DocPage } from "./catalog";
-import { openAppLink } from "@/lib/open-link";
 import { DocsMarkdown } from "./DocsMarkdown";
 import { DocsSearchResults } from "./DocsSearchResults";
 import { searchDocs } from "./docs-search";
 
 type Props = {
   initialTab?: DocsSection;
+  onOpenUrl: (url: string) => void;
 };
 
 type ScrollTarget = {
@@ -23,7 +23,7 @@ type OutlineGroup = {
   children: DocHeading[];
 };
 
-export function DocsPanel({ initialTab = "home" }: Props) {
+export function DocsPanel({ initialTab = "home", onOpenUrl }: Props) {
   const pages = DOC_PAGES;
   const [docId, setDocId] = useState(pages[0]?.id ?? "");
   const [activeHeading, setActiveHeading] = useState<string | null>(null);
@@ -237,9 +237,7 @@ export function DocsPanel({ initialTab = "home" }: Props) {
                 <DocsMarkdown
                   doc={doc}
                   onOpen={open}
-                  onOpenUrl={(url) => {
-                    void openAppLink(url).catch(() => undefined);
-                  }}
+                  onOpenUrl={onOpenUrl}
                 />
               </>
             )}

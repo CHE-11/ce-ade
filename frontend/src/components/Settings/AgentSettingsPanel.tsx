@@ -1,4 +1,5 @@
 import { FastToggle } from "../FastToggle";
+import { PaseoSettings } from "./PaseoSettings";
 import { FreeHandSettings } from "./FreeHandSettings";
 import {
   AlertCircle,
@@ -686,6 +687,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
         >
           {/* Overview */}
           <section id="agent-providers-overview" className="flex flex-col gap-2.5">
+            <PaseoSettings />
             <div id="agent-providers-runtime" className="flex w-full items-center justify-between gap-3 rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2.5">
               <div id="agent-providers-runtime-text" className="min-w-0 flex-1">
                 <span id="agent-providers-runtime-label" className="text-[11px] font-medium text-zinc-500 uppercase">acpx Runtime</span>

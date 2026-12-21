@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { StashFile } from "../../../../../types/git";
+import { ActivityLog } from "../../SidePanels/ActivityPanel/ActivityLog";
 import { cn } from "../../../lib/cn";
 import { stashFiles as listStashFiles } from "../../../lib/git-client";
 import { useEditor } from "../../../lib/stores/editor";
@@ -185,7 +186,7 @@ export function SourceControlPanel({ workspace, ui, instance }: SourceControlPan
       ) : null}
 
       {!path ? (
-        <div id="scm-empty" className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
+        <div id="scm-empty" className="flex min-h-0 flex-1 overflow-auto flex-col items-center justify-center gap-3 px-6 text-center">
           {workspace.discovering ? (
             <p id="scm-empty-scanning" className="text-sm text-zinc-500">
               Looking for git repositories…
@@ -404,6 +405,7 @@ export function SourceControlPanel({ workspace, ui, instance }: SourceControlPan
           />
         </>
       )}
+      <ActivityLog instance={instance} logs={workspace.logs} onClear={workspace.clearLogs} />
     </div>
   );
 }

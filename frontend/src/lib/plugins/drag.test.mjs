@@ -42,6 +42,16 @@ test("Plugins drag reaches a rail child outside the nav and a panel on the oppos
     if(Array.isArray(node)) return node.map(find).find(Boolean);
     if(node?.props) return node.props.id==="rail-plugins"?node.props:find(node.props.children);
   }
+  layout.left = { order: [], topCount: 0 };
+  const utilities = ["rail-bottom-panel", "rail-labels", "rail-shortcuts", "rail-help", "rail-settings"];
+  function utilityIds(side) {
+    const rail = exports.ActivityRail({side, changedFiles: 0, onOpenDocs() {}, onOpenSettings() {}});
+    return Array.from(rail.props.children, child => child?.props?.id).filter(id => utilities.includes(id));
+  }
+  assert.deepEqual(utilityIds("left"), utilities.slice(1));
+  layout.bottomInRail = true;
+  assert.deepEqual(utilityIds("left"), utilities);
+  assert.deepEqual(utilityIds("right"), []);
   const button=find(exports.ActivityRail({side:"right",changedFiles:0}));
   for(const [x,y,target] of [[16,120,{id:"activity-rail"}],[800,40,null]]){
     hit=target;

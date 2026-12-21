@@ -7,8 +7,8 @@ use tauri::{AppHandle, Manager, Webview, WebviewWindow, WebviewWindowBuilder};
 
 pub fn target(app: &AppHandle) -> Option<tauri::Window> {
     let windows = app.windows();
-    windows.values().find(|w| w.is_focused().unwrap_or(false)).or_else(|| windows.get("main"))
-        .or_else(|| windows.values().next()).cloned()
+    windows.values().filter(|w| !w.label().starts_with("settings-")).find(|w| w.is_focused().unwrap_or(false)).or_else(|| windows.get("main"))
+        .or_else(|| windows.values().find(|w| !w.label().starts_with("settings-"))).cloned()
 }
 
 pub fn configure(window: &WebviewWindow) -> tauri::Result<()> {
@@ -21,6 +21,26 @@ pub fn configure(window: &WebviewWindow) -> tauri::Result<()> {
     #[cfg(all(debug_assertions, not(windows)))]
     window.set_title("ce-ade (DEV MODE)")?;
     Ok(())
+}
+
+#[tauri::command]
+pub async fn open_settings_window(app: AppHandle, window: tauri::Window) -> Result<String, String> {
+    let label = format!("settings-{}", window.label());
+    if let Some(existing) = app.get_webview_window(&label) {
+        existing.unminimize().map_err(|e| e.to_string())?;
+        existing.set_focus().map_err(|e| e.to_string())?;
+    } else {
+        let settings = WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::default())
+            .title("Settings — ce-ade")
+            .decorations(false)
+            .inner_size(1040., 760.)
+            .min_inner_size(640., 480.)
+            .center()
+            .build()
+            .map_err(|e| format!("Cannot open Settings: {e}"))?;
+        configure(&settings).map_err(|e| e.to_string())?;
+    }
+    Ok(label)
 }
 
 #[tauri::command]

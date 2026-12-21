@@ -62,19 +62,23 @@ async function editorStore() {
   return state;
 }
 
-test("switching right panels leaves the active editor and tabs intact", async () => {
+test("switching Settings window views leaves the active editor and tabs intact", async () => {
   const state = await editorStore();
   const file = state().openFile("example.md");
   const { groups, tabs } = state();
-  state().openSettings("appearance");
-  assert.equal(state().utility.kind, "settings");
-  assert.equal(state().utility.section, "appearance");
   state().openDocs("home");
-  assert.equal(state().utility.kind, "docs");
+  assert.equal(state().settingsRequest.kind, "docs");
+  state().openSettings("appearance");
+  const request = state().settingsRequest;
+  assert.equal(request.kind, "settings");
+  assert.equal(request.section, "appearance");
+  state().openSettings("appearance");
+  assert.notEqual(state().settingsRequest, request);
+  state().openSettings("agent-providers");
+  assert.equal(state().settingsRequest.section, "agents");
   state().openShortcuts();
-  assert.equal(state().utility.kind, "shortcuts");
-  state().toggleShortcuts();
-  assert.equal(state().utility, null);
+  assert.equal(state().settingsRequest.kind, "shortcuts");
+  assert.equal("utility" in state(), false);
   assert.equal(state().groups, groups);
   assert.equal(state().tabs, tabs);
   assert.equal(state().groups[0].active, file);

@@ -1,4 +1,5 @@
-import { useLayout } from "@/lib/stores/layout";
+import { useContext } from "react";
+import { SettingsActions } from "@/lib/settings-window";
 import { SettingsSwitch } from "./SettingsSwitch";
 import { useSettings } from "@/lib/stores/settings";
 import { openGithubUrl, backupSettingsNow, migrationStatus, patchAppSettings, transcriptSettings } from "@/lib/git-client";
@@ -80,6 +81,7 @@ export const AppSettings = memo(function AppSettings({
   };
   const settingsFile = settingsFilePath(activeFolder);
   const revealLabel = fileManagerLabel();
+  const send = useContext(SettingsActions);
   const treeView = useProjectsTreeView();
   const [backupBusy, setBackupBusy] = useState(false);
   const [savingZone, setSavingZone] = useState<string | null>(null);
@@ -121,7 +123,7 @@ export const AppSettings = memo(function AppSettings({
             id="app-settings-open-companion"
             type="button"
             className="text-sky-400 underline underline-offset-2 hover:text-sky-300"
-            onClick={() => useLayout.getState().showTool("companion")}
+            onClick={() => send({ kind: "companion" })}
           >
             open the Companion panel
           </button>.
@@ -461,6 +463,7 @@ function SettingsBackup({ folder, disabled, running, setRunning }: {
 }
 
 function TranscriptPreference({ disabled, folder }: { disabled: boolean; folder: string }) {
+  const send = useContext(SettingsActions);
   const [choosing, setChoosing] = useState(false);
   const [auto, setAuto] = useState<boolean>();
   const [saving, setSaving] = useState(false);
@@ -476,7 +479,7 @@ function TranscriptPreference({ disabled, folder }: { disabled: boolean; folder:
       const info = await transcriptSettings(value, moveHistory, folder);
       setChoosing(false);
       setAuto(info.autoTranscripts);
-      window.dispatchEvent(new Event("transcript-settings-changed"));
+      send({ kind: "transcript" });
     } catch (reason) {
       setError(String(reason));
     } finally {

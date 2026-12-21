@@ -34,7 +34,6 @@ const BINDING_IDS: Partial<Record<ToolId, string>> = {
   commands: "show-commands",
   acpx: "show-acpx-test",
   usage: "show-usage",
-  companion: "show-companion",
   endpointer: "show-endpointer",
 };
 
@@ -240,10 +239,9 @@ export function ActivityRail({ side, changedFiles, onOpenSettings, onOpenDocs }:
 
   const settingsBinding = shortcutBinding("settings", keybindings);
   const shortcutsBinding = shortcutBinding("settings-shortcuts", keybindings);
-  const utility = useEditor((state) => side === "right" ? state.utility?.kind : undefined);
-  const shortcutsShowing = utility === "shortcuts";
-  const bottomInRail = useLayout(state => side === "right" && state.bottomInRail);
-  const bottomShowing = useLayout(state => state.bottomOpen && !state.zen) && !utility;
+  const showUtilities = side === "left";
+  const bottomInRail = useLayout(state => showUtilities && state.bottomInRail);
+  const bottomShowing = useLayout(state => state.bottomOpen && !state.zen);
   const bottomBinding = shortcutBinding("toggle-bottom", keybindings);
   const hover = drag?.hover?.side === side ? drag.hover : null;
   const count = Math.max(0, Math.min(order.length, Number.isFinite(topCount) ? topCount : order.length));
@@ -252,7 +250,7 @@ export function ActivityRail({ side, changedFiles, onOpenSettings, onOpenDocs }:
 
   const renderTool = (tool: ToolId, index: number, band: RailBand, bandCount: number) => {
     const Icon = TOOL_ICONS[tool];
-    const showing = !utility && toolIsShowing({ open, active }, tool);
+    const showing = toolIsShowing({ open, active }, tool);
     const keybindingId = BINDING_IDS[tool];
     const keybinding = keybindingId ? shortcutBinding(keybindingId, keybindings) : undefined;
     const label = TOOL_LABELS[tool];
@@ -277,10 +275,6 @@ export function ActivityRail({ side, changedFiles, onOpenSettings, onOpenDocs }:
         onPointerDown={(event) => onPointerDown(event, tool)}
         onClick={() => {
           if (suppressClick.current) return;
-          if (utility) {
-            useEditor.getState().closeUtility();
-            if (toolIsShowing({ open, active }, tool)) return;
-          }
           useLayout.getState().toggleTool(tool);
         }}
         onContextMenu={(event) => {
@@ -336,17 +330,14 @@ export function ActivityRail({ side, changedFiles, onOpenSettings, onOpenDocs }:
           aria-label="Bottom panel"
           aria-pressed={bottomShowing}
           title={bottomBinding ? `Bottom panel (${keybindingLabel(bottomBinding)})` : "Bottom panel"}
-          onClick={() => {
-            if (utility) useEditor.getState().closeUtility();
-            if (!utility || !useLayout.getState().bottomOpen) useLayout.getState().toggleBottom();
-          }}
+          onClick={() => useLayout.getState().toggleBottom()}
           className={cn(railButtonClass(labels), bottomShowing && "rail-button-active")}
         >
           <PanelBottom id="rail-bottom-panel-icon" size={20} strokeWidth={1.5} />
           {labels ? <RailCaption id="rail-bottom-panel-caption" text="Bottom panel" /> : null}
         </button>
       ) : null}
-      {side === "right" ? (
+      {showUtilities ? (
         <button
           id="rail-labels"
           type="button"
@@ -362,15 +353,14 @@ export function ActivityRail({ side, changedFiles, onOpenSettings, onOpenDocs }:
           {labels ? <RailCaption id="rail-labels-caption" text="Labels" /> : null}
         </button>
       ) : null}
-      {side === "right" ? (
+      {showUtilities ? (
         <button
           id="rail-shortcuts"
           type="button"
           aria-label="Keyboard shortcuts"
-          aria-pressed={shortcutsShowing}
           title={shortcutsBinding ? `Keyboard shortcuts (${keybindingLabel(shortcutsBinding)})` : "Keyboard shortcuts"}
-          onClick={() => useEditor.getState().toggleShortcuts()}
-          className={cn(railButtonClass(labels), shortcutsShowing && "rail-button-active")}
+          onClick={() => useEditor.getState().openShortcuts()}
+          className={railButtonClass(labels)}
         >
           <span id="rail-shortcuts-glyph" className="relative flex size-5 shrink-0 items-center justify-center">
             <Keyboard id="rail-shortcuts-icon" size={20} strokeWidth={1.5} />
@@ -378,23 +368,22 @@ export function ActivityRail({ side, changedFiles, onOpenSettings, onOpenDocs }:
           {labels ? <RailCaption id="rail-shortcuts-caption" text="Shortcuts" /> : null}
         </button>
       ) : null}
-      {side === "right" && onOpenDocs ? (
-        <button id="rail-help" type="button" aria-label="Documentation" title="Documentation" aria-pressed={utility === "docs"} onClick={utility === "docs" ? useEditor.getState().closeUtility : onOpenDocs} className={cn(railButtonClass(labels), utility === "docs" && "rail-button-active")}>
+      {showUtilities && onOpenDocs ? (
+        <button id="rail-help" type="button" aria-label="Documentation" title="Documentation" onClick={onOpenDocs} className={railButtonClass(labels)}>
           <span id="rail-help-glyph" className="relative flex size-5 shrink-0 items-center justify-center">
             <CircleHelp id="rail-help-icon" size={20} strokeWidth={1.5} />
           </span>
           {labels ? <RailCaption id="rail-help-caption" text="Docs" /> : null}
         </button>
       ) : null}
-      {side === "right" && onOpenSettings ? (
+      {showUtilities && onOpenSettings ? (
         <button
           id="rail-settings"
           type="button"
           aria-label="Settings"
           title={settingsBinding ? `Settings (${keybindingLabel(settingsBinding)})` : "Settings"}
-          aria-pressed={utility === "settings"}
-          onClick={utility === "settings" ? useEditor.getState().closeUtility : onOpenSettings}
-          className={cn(railButtonClass(labels), "mb-1", utility === "settings" && "rail-button-active")}
+          onClick={onOpenSettings}
+          className={cn(railButtonClass(labels), "mb-1")}
         >
           <span id="rail-settings-glyph" className="relative flex size-5 shrink-0 items-center justify-center">
             <Settings id="rail-settings-icon" size={20} strokeWidth={1.5} />

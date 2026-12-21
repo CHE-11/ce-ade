@@ -876,6 +876,13 @@ fn expand_percent_env(value: &str) -> String {
     expanded
 }
 
+pub(crate) fn paseo_installation() -> Option<(PathBuf, String)> {
+    find_programs("paseo").into_iter().find_map(|path| {
+        let version = read_version(&path)?;
+        Some((path, version))
+    })
+}
+
 fn read_version(program: &Path) -> Option<String> {
     read_version_detail(program).map(|(installed, _)| installed)
 }

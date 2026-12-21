@@ -33,11 +33,7 @@ pub struct Run {
     pub task: verification::Suite,
 }
 
-pub fn head(path: &Path) -> Result<String, String> {
-    Ok(git(path, &["rev-parse", "--verify", "HEAD"])?
-        .trim()
-        .to_owned())
-}
+pub use crate::git::worktrees::{head, repository};
 
 fn current(path: &Path) -> Result<String, String> {
     Ok(git(path, &["symbolic-ref", "--short", "HEAD"])?
@@ -149,33 +145,6 @@ impl Run {
         )?;
         Ok(())
     }
-}
-
-pub fn repository(project: &str, relative: &str) -> Result<PathBuf, String> {
-    let root = Path::new(project)
-        .canonicalize()
-        .map_err(|e| e.to_string())?;
-    if Path::new(relative).components().any(|c| {
-        !matches!(
-            c,
-            std::path::Component::Normal(_) | std::path::Component::CurDir
-        )
-    }) {
-        return Err("Use a project-relative repository path".into());
-    }
-    let repo = root
-        .join(relative)
-        .canonicalize()
-        .map_err(|e| e.to_string())?;
-    if !repo.starts_with(&root)
-        || !repo.join(".git").exists()
-        || !git(&repo, &["rev-parse", "--show-prefix"])?
-            .trim()
-            .is_empty()
-    {
-        return Err("Choose one Git repository inside this project".into());
-    }
-    Ok(crate::files::display_path(&repo))
 }
 
 impl Run {
@@ -346,32 +315,14 @@ pub fn cleanup(project: &str, name: &str, commit: &str) -> Result<(), String> {
     if saved != name
         || !canonical(&repo)?.starts_with(canonical(Path::new(project))?)
         || canonical(&path)? != canonical(&folder)?.join(parts[2])
-        || git(
-            &repo,
-            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-        )? != git(
-            &path,
-            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-        )?
+        || !crate::git::worktrees::same_repository(&repo, &path)?
         || head(&path)? != commit
         || current(&path)? != name
     {
         return Err("Worktree ownership or commit changed".into());
     }
     clean(&path)?;
-    if !git(
-        &path,
-        &[
-            "status",
-            "--ignored",
-            "--porcelain",
-            "--untracked-files=all",
-        ],
-    )?
-    .is_empty()
-    {
-        return Err("Worktree contains local files, including ignored files".into());
-    }
+    crate::git::worktrees::require_empty_checkout(&path)?;
     git(&repo, &["merge-base", "--is-ancestor", commit, "HEAD"])
         .map_err(|_| "Branch is not merged into the current checkout")?;
     git(

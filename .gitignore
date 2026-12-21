@@ -31,3 +31,6 @@ dist-ssr
 # Tauri
 */target/*
 */gen/schemas
+/_reference_/paseo/paseo-testing/probe-*/
+/src-tauri/paseo-resources/diagnostics.mjs
+/src-tauri/paseo-resources/THIRD-PARTY-NOTICES.txt

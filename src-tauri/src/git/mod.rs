@@ -17,6 +17,8 @@ mod stash;
 mod status;
 mod sync;
 mod undo;
+pub(crate) mod worktrees;
+pub(crate) mod comparison_worktrees;
 
 pub use branch::{
     BranchDeletion, RepoBranch, checkout_branch, create_branch, delete_branch, list_branches,

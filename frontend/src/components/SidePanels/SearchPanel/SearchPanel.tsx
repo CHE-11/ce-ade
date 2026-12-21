@@ -3,7 +3,7 @@ import { refreshedTop, searchIndex, searchWindow, type SearchSection } from "../
 import { searchResults, type FileHits } from "../../../lib/search-results";
 import { listen } from "@tauri-apps/api/event";
 import { CaseSensitive, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Ellipsis, FileText, List, ListTree, Loader2, Regex, Replace, ReplaceAll, TextSearch, WholeWord, X } from "lucide-react";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from "react";
 import type { Project } from "../../../../../types/git";
 import type { FsChanged, SearchBatch, SearchHit, SearchOptions, SearchSummary } from "../../../../../types/workbench";
 import { cn } from "../../../lib/cn";
@@ -16,7 +16,7 @@ import { useEditor } from "../../../lib/stores/editor";
 import { workspaceProjects } from "../../../lib/stores/projects";
 import { domId, messageOf } from "../../../lib/tree";
 import { cancelSearch, replaceInFiles, searchProjects, searchText } from "../../../lib/workbench-client";
-import { endPathDrag, writePathDrag } from "../../../lib/workbench-drag";
+import { cancelPathDrag, startPathDrag } from "../../../lib/path-drag";
 import { readState, writeState } from "../../../lib/workspace-state";
 
 type Props = {
@@ -129,7 +129,15 @@ function shownHit(hit: SearchHit, detailed: boolean): SearchHit {
   return { ...hit, preview: lead + hit.preview.slice(start), ranges };
 }
 
+function dragSearchPath(event: PointerEvent<HTMLElement>, project: string, path: string, folder: boolean) {
+  const panelId = event.currentTarget.closest<HTMLElement>("[data-search-panel]")?.dataset.searchPanel;
+  if (!panelId) return;
+  startPathDrag(event, { panelId, project, path, relativePath: path, folder, label: fileName(path) });
+}
+
 export function SearchPanel({ project, projects, seed, active, instance }: Props) {
+  const panelId = fieldId(instance, "search-panel");
+  useEffect(() => () => cancelPathDrag(panelId), [panelId, project, active]);
   const scope = project ?? projects.map((item) => item.path).join("\0");
   const saved = readState<Saved | null>("search", null);
   const [query, setQuery] = useState(saved?.query ?? "");
@@ -409,7 +417,7 @@ export function SearchPanel({ project, projects, seed, active, instance }: Props
   const toggle = (key: "regex" | "caseSensitive" | "wholeWord") => setOptions((current) => ({ ...current, [key]: !current[key] }));
 
   return (
-    <div id="search-panel" data-find-owner="" className="flex min-h-0 flex-1 flex-col">
+    <div id="search-panel" data-search-panel={panelId} data-find-owner="" className="flex min-h-0 flex-1 flex-col">
       <div id="search-header" className="flex h-8 shrink-0 items-center gap-1 px-3">
         <span id="search-title" className="flex-1 text-[10px] font-semibold tracking-wide text-zinc-400 uppercase">
           {project ? "Search" : "All projects"}
@@ -712,20 +720,15 @@ function SearchFolder({
 }) {
   const open = !collapsed[node.key];
   const targets = () => filesInNode(node).map((file) => ({ project: file.project, path: file.path }));
-  const dragFolder = (event: DragEvent) => {
-    if ((event.target as HTMLElement).closest("button")) {
-      event.preventDefault();
-      return;
-    }
-    writePathDrag(event.dataTransfer, node.path, true, filesInNode(node)[0]?.project);
+  const dragFolder = (event: PointerEvent<HTMLElement>) => {
+    const file = filesInNode(node)[0];
+    if (file) dragSearchPath(event, file.project, node.path, true);
   };
   return (
     <div id={domId("search-folder", node.key)} role="treeitem" aria-level={depth + 1} aria-expanded={open}>
       <div
         id={domId("search-folder-row", node.key)}
-        draggable
-        onDragStart={dragFolder}
-        onDragEnd={() => endPathDrag()}
+        onPointerDown={dragFolder}
         onClick={() => onToggleFolder(node.key)}
         className="group flex cursor-pointer select-none hover:bg-zinc-800/60"
         style={searchRowStyle(indent)}
@@ -805,27 +808,16 @@ function SearchFile({
 }) {
   const path = file.path;
   const directory = dirName(path);
-  const dragFile = (event: DragEvent) => {
-    writePathDrag(event.dataTransfer, path, false, file.project);
-  };
-  const dragFileRow = (event: DragEvent) => {
-    if ((event.target as HTMLElement).closest("button")) {
-      event.preventDefault();
-      return;
-    }
-    dragFile(event);
-  };
-  const dragFolder = (event: DragEvent) => {
+  const dragFile = (event: PointerEvent<HTMLElement>) => dragSearchPath(event, file.project, path, false);
+  const dragFolder = (event: PointerEvent<HTMLElement>) => {
     event.stopPropagation();
-    writePathDrag(event.dataTransfer, directory, true, file.project);
+    dragSearchPath(event, file.project, directory, true);
   };
   return (
     <div id={domId("search-file", file.key)} role="treeitem" aria-level={depth + 1} aria-expanded={!collapsed}>
       {header && <div
         id={domId("search-file-row", file.key)}
-        draggable
-        onDragStart={dragFileRow}
-        onDragEnd={() => endPathDrag()}
+        onPointerDown={dragFile}
         onClick={onToggle}
         className="group flex cursor-pointer select-none hover:bg-zinc-800/60"
         style={searchRowStyle(indent)}
@@ -856,9 +848,7 @@ function SearchFile({
           <span
             id={domId("search-file-dir", file.key)}
             dir="rtl"
-            draggable
-            onDragStart={dragFolder}
-            onDragEnd={() => endPathDrag()}
+            onPointerDown={dragFolder}
             className="min-w-0 flex-1 truncate text-left text-[0.9em] text-zinc-500"
           >
             {`\u202D${directory}\u202C`}
@@ -908,9 +898,7 @@ function SearchFile({
                 type="button"
                 role="treeitem"
                 aria-level={depth + 2}
-                draggable
-                onDragStart={dragFile}
-                onDragEnd={() => endPathDrag()}
+                onPointerDown={dragFile}
                 onClick={() => onOpen(file, true, hit)}
                 onDoubleClick={() => onOpen(file, false, hit)}
                 className="flex w-full text-left hover:bg-zinc-800/60"

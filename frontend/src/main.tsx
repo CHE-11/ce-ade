@@ -16,14 +16,17 @@ import { applySearchMetrics, readSearchMetrics } from "./lib/search-metrics";
 import { applyStatusBarMetrics, readStatusBarMetrics } from "./lib/status-bar-metrics";
 import { applyTerminalMetrics, readTerminalMetrics } from "./lib/terminal-metrics";
 import { applyZoom, readBaseFont, readZoom } from "./lib/zoom";
+import { SettingsWindow } from "./components/Settings/SettingsWindow";
 import { WorkbenchPage } from "./pages/Workbench.page";
 import "./index.css";
 
 installDisableInputSuggestions();
 installInputGate();
 installProfiler(resourceSnapshot);
-const floating = getCurrentWindow().label.startsWith("float-browser-");
-if (!floating) {
+const label = getCurrentWindow().label;
+const floating = label.startsWith("float-browser-");
+const settings = label.startsWith("settings-");
+if (!floating && !settings) {
   installAgentAlertAudio();
   installBrowserWindows();
 }
@@ -57,7 +60,7 @@ if (!root) {
 }
 
 createRoot(root).render(
-  floating ? <BrowserWindow /> : <StrictMode>
+  settings ? <SettingsWindow /> : floating ? <BrowserWindow /> : <StrictMode>
     {profiling ? (
       <Profiler id="workbench" onRender={(_, phase, duration, __, start) => sample("react." + phase, start, duration)}>
         <WorkbenchPage />

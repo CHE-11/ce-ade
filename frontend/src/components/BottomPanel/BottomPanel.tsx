@@ -1,5 +1,4 @@
 import {
-  Activity,
   Bot,
   ChevronDown,
   ChevronUp,
@@ -15,7 +14,6 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { memo, useLayoutEffect, useRef, useState } from "react";
-import type { BatchProgress } from "../../../../types/git";
 import { cn } from "../../lib/cn";
 import { useFileErrors } from "../../lib/monaco/errors";
 import { observeResize } from "../../lib/observe-resize";
@@ -25,7 +23,6 @@ import { AgentLogView } from "../Agent/AgentLogView";
 import { ContextMenu, ContextMenuItem } from "../ContextMenu";
 import { CompletionLogView } from "./CompletionLogView";
 import { FocusLogView } from "./FocusLogView";
-import { ActivityLog } from "../SidePanels/ActivityPanel/ActivityLog";
 import { TerminalPanel } from "./Terminal/TerminalPanel";
 
 type Props = {
@@ -33,8 +30,6 @@ type Props = {
   visible: boolean;
   maximized: boolean;
   onMaximize: (value: boolean) => void;
-  logs: BatchProgress[];
-  onClearLogs: () => void;
   onError: (message: string) => void;
 };
 
@@ -44,14 +39,13 @@ const TABS: { tab: BottomTab; label: string; icon: LucideIcon }[] = [
   { tab: "agent", label: "Agent log", icon: Bot },
   { tab: "completion", label: "Completion log", icon: Sparkles },
   { tab: "focus", label: "Focus Logs", icon: Focus },
-  { tab: "activity", label: "Activity", icon: Activity },
 ];
 
 const TAB_LABEL_CLASS =
   "flex h-full shrink-0 items-center gap-1.5 border-b-2 px-2 text-[11px] font-medium tracking-wide uppercase";
 const TAB_ICON_CLASS = "flex h-full shrink-0 items-center justify-center gap-1 border-b-2 px-2";
 
-export const BottomPanel = memo(function BottomPanel({ project, visible, maximized, onMaximize, logs, onClearLogs, onError }: Props) {
+export const BottomPanel = memo(function BottomPanel({ project, visible, maximized, onMaximize, onError }: Props) {
   const inRail = useLayout(state => state.bottomInRail);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const header = useRef<HTMLDivElement>(null);
@@ -69,7 +63,6 @@ export const BottomPanel = memo(function BottomPanel({ project, visible, maximiz
   }
   const tab = useLayout((state) => state.bottomTab);
   const collapsed = useLayout((state) => state.bottomCollapsed);
-  const failed = logs.filter((entry) => entry.status === "failed" || entry.status === "conflict").length;
   const bodyVisible = visible && !collapsed;
   const files = Object.values(useFileErrors()).filter((file) => file.project === project);
   const count = files.reduce((sum, file) => sum + file.errors.length, 0);
@@ -95,7 +88,7 @@ export const BottomPanel = memo(function BottomPanel({ project, visible, maximiz
       stopTabs();
       stopMeasure();
     };
-  }, [visible, count, failed]);
+  }, [visible, count]);
 
   return (
     <section id="bottom-panel" className={cn("min-h-0 min-w-0 flex-1 flex-col bg-chrome", visible ? "flex" : "hidden")}>
@@ -122,9 +115,7 @@ export const BottomPanel = memo(function BottomPanel({ project, visible, maximiz
             const tabTitle =
               item.tab === "errors" && count > 0
                 ? `${item.label} (${count})`
-                : item.tab === "activity" && failed > 0
-                  ? `${item.label} (${failed} failed)`
-                  : item.label;
+                : item.label;
             return (
               <button
                 id={`bottom-tab-${item.tab}`}
@@ -150,11 +141,6 @@ export const BottomPanel = memo(function BottomPanel({ project, visible, maximiz
                     {count}
                   </span>
                 )}
-                {item.tab === "activity" && failed > 0 ? (
-                  <span id="bottom-tab-activity-failed" className="rounded-full bg-red-500/20 px-1.5 text-[10px] text-red-300">
-                    {failed}
-                  </span>
-                ) : null}
               </button>
             );
           })}
@@ -197,11 +183,6 @@ export const BottomPanel = memo(function BottomPanel({ project, visible, maximiz
                   {count}
                 </span>
               ) : null}
-              {item.tab === "activity" && failed > 0 ? (
-                <span id="bottom-tab-measure-activity-failed" className="rounded-full bg-red-500/20 px-1.5 text-[10px] text-red-300">
-                  {failed}
-                </span>
-              ) : null}
             </span>
           ))}
         </div>
@@ -240,9 +221,6 @@ export const BottomPanel = memo(function BottomPanel({ project, visible, maximiz
         </div>
         {bodyVisible && tab === "completion" && <CompletionLogView key={project} project={project} />}
         {bodyVisible && tab === "focus" && <FocusLogView />}
-        <div id="bottom-panel-activity" className={tab === "activity" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
-          <ActivityLog logs={logs} onClear={onClearLogs} embedded />
-        </div>
         {bodyVisible && tab === "errors" && (
           <div id="bottom-panel-errors" className="min-h-0 flex-1 overflow-auto py-1 text-xs">
             {!count && <p className="px-4 py-2 text-zinc-400">No errors reported in loaded files.</p>}

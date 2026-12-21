@@ -37,6 +37,7 @@ export function ProjectsTreeSettings({ anchor, view, singleOpen, onClose, onView
       if (event.key !== "Escape") return;
       event.preventDefault();
       onClose();
+      document.getElementById("projects-tree-settings")?.focus();
     };
     const onPointer = (event: PointerEvent) => {
       const target = event.target;
@@ -70,7 +71,7 @@ export function ProjectsTreeSettings({ anchor, view, singleOpen, onClose, onView
       <div id="projects-tree-settings-layouts" className="flex flex-col gap-2">
         <Choice
           id="projects-tree-settings-sort"
-          label="Sort"
+          label="Sort projects"
           value={view.recentFirst ? "recent" : "alphabetical"}
           options={[
             { id: "recent", label: "Recent" },
@@ -98,6 +99,18 @@ export function ProjectsTreeSettings({ anchor, view, singleOpen, onClose, onView
             { id: "flat", label: "Flat" },
           ]}
           onChange={(agents) => onView({ agents })}
+        />
+        <Choice
+          id="projects-tree-settings-chat-sort"
+          label="Inside project sorting"
+          value={view.chatSort}
+          options={[
+            { id: "default", label: "Default" },
+            { id: "recent", label: "Most recent" },
+            { id: "oldest", label: "Oldest" },
+            { id: "name", label: "Name" },
+          ]}
+          onChange={(chatSort) => onView({ chatSort })}
         />
       </div>
       <div id="projects-tree-settings-separator" className="my-2 h-px bg-zinc-800" />
@@ -158,7 +171,7 @@ function Choice<T extends string>({
       <div id={`${id}-label`} className="text-[11px] font-medium text-zinc-200">
         {label}
       </div>
-      <div id={`${id}-options`} className="mt-1.5 flex rounded-md border border-zinc-700 p-0.5">
+      <div id={`${id}-options`} role="group" aria-labelledby={`${id}-label`} className="mt-1.5 grid grid-cols-2 rounded-md border border-zinc-700 p-0.5">
         {options.map((option) => (
           <button
             id={`${id}-${option.id}`}
@@ -168,7 +181,7 @@ function Choice<T extends string>({
             disabled={disabled}
             onClick={() => onChange(option.id)}
             className={cn(
-              "min-h-6 flex-1 rounded px-1 text-[11px] disabled:pointer-events-none",
+              "min-h-6 rounded px-1 text-[11px] focus-visible:outline-1 focus-visible:outline-sky-400 disabled:pointer-events-none",
               value === option.id ? "bg-zinc-700 text-zinc-100" : "text-zinc-400 hover:text-zinc-200",
             )}
           >

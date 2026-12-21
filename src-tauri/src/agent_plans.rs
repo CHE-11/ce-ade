@@ -324,9 +324,11 @@ pub fn migrate(root: &Path, previous: &str, id: &str) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn agent_plans_list(
+    runtime: Option<crate::agents::runtime::RuntimeId>,
     app: AppHandle,
     project: String,
 ) -> Result<Vec<StoredPlanRecord>, String> {
+    crate::agents::runtime::authorize_session(runtime)?;
     maybe_cleanup(&app);
     tauri::async_runtime::spawn_blocking(move || {
         let root = plans_dir(&app)?;
@@ -338,6 +340,7 @@ pub async fn agent_plans_list(
 
 #[tauri::command]
 pub async fn agent_plan_save(
+    runtime: Option<crate::agents::runtime::RuntimeId>,
     app: AppHandle,
     project: String,
     agent: String,
@@ -345,6 +348,7 @@ pub async fn agent_plan_save(
     active: Option<StoredPlan>,
     completed: Vec<StoredPlan>,
 ) -> Result<(), String> {
+    crate::agents::runtime::authorize_session(runtime)?;
     maybe_cleanup(&app);
     tauri::async_runtime::spawn_blocking(move || {
         let root = plans_dir(&app)?;
@@ -356,11 +360,13 @@ pub async fn agent_plan_save(
 
 #[tauri::command]
 pub async fn agent_plan_delete(
+    runtime: Option<crate::agents::runtime::RuntimeId>,
     app: AppHandle,
     project: String,
     agent: String,
     session: String,
 ) -> Result<(), String> {
+    crate::agents::runtime::authorize_session(runtime)?;
     tauri::async_runtime::spawn_blocking(move || {
         let root = plans_dir(&app)?;
         delete_in_dir(&root, &crate::project_identity::owner(&project), &agent, &session)

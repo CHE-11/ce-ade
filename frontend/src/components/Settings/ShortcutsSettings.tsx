@@ -157,7 +157,7 @@ export function ShortcutsSettings({ busy, active, value, error, onChange, onRese
   return (
     <form
       id="shortcuts-panel-form"
-      aria-labelledby="shortcuts-panel-title"
+      aria-labelledby="settings-tab-shortcuts"
       className="flex min-h-0 flex-1 flex-col gap-3 px-3 pb-3"
       onSubmit={(event) => {
         event.preventDefault();

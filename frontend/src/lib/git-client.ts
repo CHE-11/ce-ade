@@ -4,7 +4,7 @@ export function conversationAccess(key: ConversationKey, action: WriterAction, d
   return invoke<boolean>("conversation_access", { key, action, dirty });
 }
 
-import type { StopProjectRuntime, WindowActivity, WindowMode } from "../../../types/git";
+import type { SettingsWindowLabel, StopProjectRuntime, WindowActivity, WindowMode } from "../../../types/git";
 
 export function stopProjectRuntime(project: string) {
   return invoke<void>("stop_project_runtime", { project } satisfies StopProjectRuntime);
@@ -12,6 +12,10 @@ export function stopProjectRuntime(project: string) {
 
 export function windowActivity() {
   return invoke<WindowActivity>("window_activity");
+}
+
+export function openSettingsWindow() {
+  return invoke<SettingsWindowLabel>("open_settings_window");
 }
 
 export function newWindow(mode: WindowMode, launch?: CliOpen) {
@@ -336,6 +340,14 @@ export function listAgentModels(refresh = false) {
 }
 
 let pendingAdvertisedModels: Promise<SessionModelCatalog[]> | null = null;
+
+export function paseoDiagnostics() {
+  return invoke<import("../../../types/git").PaseoReport>("paseo_diagnostics");
+}
+
+export function paseoInstallation() {
+  return invoke<import("../../../types/git").PaseoInstallation>("paseo_installation");
+}
 
 export function agentAdvertisedModels() {
   return pendingAdvertisedModels ??= invoke<SessionModelCatalog[]>("agent_advertised_models")

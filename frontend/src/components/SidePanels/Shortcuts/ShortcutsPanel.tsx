@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import { resetShortcuts, sameShortcuts } from "@/lib/shortcuts";
 import { useSettings } from "@/lib/stores/settings";
 import { messageOf } from "@/lib/tree";
@@ -9,9 +9,11 @@ const AUTOSAVE_DELAY_MS = 400;
 type Props = {
   /** False while another view covers this panel. Recording stops until it is showing again. */
   active: boolean;
+  onSaved: () => void;
+  ref: Ref<() => Promise<boolean>>;
 };
 
-export function ShortcutsPanel({ active }: Props) {
+export function ShortcutsPanel({ active, onSaved, ref }: Props) {
   const stored = useSettings((state) => state.keybindings);
   const [draft, setDraft] = useState<Record<string, string>>(() => ({ ...useSettings.getState().keybindings }));
   const [baseline, setBaseline] = useState<Record<string, string>>(() => ({ ...useSettings.getState().keybindings }));
@@ -40,43 +42,41 @@ export function ShortcutsPanel({ active }: Props) {
     });
   }, [stored]);
 
-  useEffect(() => {
-    return () => {
+  const pending = useRef(Promise.resolve());
+  const flush = useCallback(async () => {
+    // A close request may arrive while an earlier shortcut is still being saved.
+    const job = pending.current.then(async () => {
       const source = draftRef.current;
       if (sameShortcuts(source, baselineRef.current)) return;
-      void useSettings.getState().saveKeybindings(source).catch(() => undefined);
-    };
-  }, []);
+      try {
+        await useSettings.getState().saveKeybindings(source);
+        const saved = { ...useSettings.getState().keybindings };
+        baselineRef.current = saved;
+        setBaseline(saved);
+        if (sameShortcuts(draftRef.current, source)) {
+          draftRef.current = saved;
+          setDraft(saved);
+        }
+        setError(null);
+        onSaved();
+      } catch (caught) {
+        setError(messageOf(caught));
+      }
+    });
+    pending.current = job;
+    await job;
+    return sameShortcuts(draftRef.current, baselineRef.current);
+  }, [onSaved]);
 
+  useImperativeHandle(ref, () => flush, [flush]);
   useEffect(() => {
     if (sameShortcuts(draft, baseline)) return;
-    const source = draft;
-    const timer = window.setTimeout(() => {
-      void useSettings
-        .getState()
-        .saveKeybindings(source)
-        .then(() => {
-          const saved = { ...useSettings.getState().keybindings };
-          baselineRef.current = saved;
-          setBaseline(saved);
-          if (sameShortcuts(draftRef.current, source)) {
-            draftRef.current = saved;
-            setDraft(saved);
-          }
-          setError(null);
-        })
-        .catch((caught) => setError(messageOf(caught)));
-    }, AUTOSAVE_DELAY_MS);
+    const timer = window.setTimeout(() => void flush(), AUTOSAVE_DELAY_MS);
     return () => window.clearTimeout(timer);
-  }, [draft, baseline]);
+  }, [draft, baseline, flush]);
 
   return (
     <div id="shortcuts-panel" data-text-find="" className="flex min-h-0 min-w-0 flex-1 flex-col bg-zinc-950">
-      <div id="shortcuts-header" className="flex h-8 shrink-0 items-center px-3">
-        <span id="shortcuts-panel-title" className="text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">
-          Keyboard Shortcuts
-        </span>
-      </div>
       <ShortcutsSettings
         active={active}
         busy={false}
@@ -90,7 +90,7 @@ export function ShortcutsPanel({ active }: Props) {
           setDraft(resetShortcuts(draft));
           setError(null);
         }}
-        onSubmit={() => undefined}
+        onSubmit={() => void flush()}
       />
     </div>
   );

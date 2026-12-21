@@ -14,6 +14,19 @@ test("rule matching uses typed file paths and attached files, excluding quoted c
 
 const catalog = "Skills from the user. Read SKILL.md first.\n\n### Review\n" + "details\n".repeat(2000);
 
+test("multi-project previews never display a clipped security policy or rules", () => {
+  const rules = "Follow these project rules from .ce-ade on every turn.\n\n--- rules ---\n" + "policy\n".repeat(3000);
+  const security = "<!-- ce-ade-security -->\nSecurity mode: Read and edit\n" + rules;
+  for (const preview of [security.slice(0, 8192) + "...", rules + "…", "<!-- ce-ade-tasks -->\nTasks…"]) {
+    assert.deepEqual(transcriptPrompt(preview), { text: "", labels: ["Message preview incomplete"] });
+  }
+  const prompt = [security, "<!-- end of ce-ade-security -->", rules, "<!-- /ce-ade-rules -->",
+    "Memory from plugin", "<!-- ce-ade-mode -->", "Work", "<!-- /ce-ade-mode -->", "", "My question"].join("\n");
+  assert.equal(transcriptPrompt(prompt.replaceAll("\n", "\r\n")).text, "My question");
+  const quoted = "Explain the following:\n" + prompt;
+  assert.equal(transcriptPrompt(prompt.replace("My question", quoted)).text, quoted);
+});
+
 test("history shows the request and compact context labels", () => {
   const body = withAttachments("Check the report", "long selection\n\nmore", [{ path: "notes/report.md" }]);
   const prompt = [

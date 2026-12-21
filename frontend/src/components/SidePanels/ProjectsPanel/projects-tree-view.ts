@@ -6,6 +6,7 @@ export const PROJECTS_TREE_VIEW_KEY = "projects-tree-view";
 export type TabsLayout = "split" | "flat";
 /** `provider` nests chats under each agent. `flat` lists every chat together. */
 export type AgentsLayout = "provider" | "flat";
+export type ChatSort = "default" | "recent" | "oldest" | "name";
 
 export type ProjectsTreeView = {
   tabs: TabsLayout;
@@ -21,6 +22,7 @@ export type ProjectsTreeView = {
   focusIgnoredUntil: Record<string, number>;
   chatDetails: boolean;
   recentFirst: boolean;
+  chatSort: ChatSort;
   runningFirst: boolean;
   editedProjectsOnly: boolean;
   needsAttentionOnly: boolean;
@@ -39,6 +41,7 @@ const DEFAULT_PROJECTS_TREE_VIEW: ProjectsTreeView = {
   focusIgnoredUntil: {},
   chatDetails: false,
   recentFirst: false,
+  chatSort: "default",
   runningFirst: false,
   editedProjectsOnly: false,
   needsAttentionOnly: false,
@@ -65,6 +68,8 @@ export function readProjectsTreeView(saved = projectsTreeSnapshot()): ProjectsTr
       ? Math.max(72, saved.focusHeight) : DEFAULT_PROJECTS_TREE_VIEW.focusHeight,
     chatDetails: saved.chatDetails === true,
     recentFirst: saved.recentFirst === true,
+    chatSort: saved.chatSort === "recent" || saved.chatSort === "oldest" || saved.chatSort === "name"
+      ? saved.chatSort : DEFAULT_PROJECTS_TREE_VIEW.chatSort,
     runningFirst: saved.runningFirst === true,
     editedProjectsOnly: saved.editedProjectsOnly === true,
     needsAttentionOnly: saved.needsAttentionOnly === true,

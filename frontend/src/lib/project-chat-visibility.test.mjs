@@ -45,8 +45,40 @@ test("old chat age preferences retire on save without losing other tree settings
     "../../../lib/workspace-state": { readState: () => saved, writeState: (_, value) => { saved = value; } },
   });
   assert.equal("chatAge" in view.readProjectsTreeView(), false);
-  view.writeProjectsTreeView({ hideTerminals: true });
+  assert.equal(view.readProjectsTreeView().chatSort, "default");
+  assert.equal(view.readProjectsTreeView({ chatSort: "unknown" }).chatSort, "default");
+  view.writeProjectsTreeView({ hideTerminals: true, chatSort: "oldest" });
+  assert.equal(view.readProjectsTreeView().chatSort, "oldest");
   assert.equal("chatAge" in saved, false);
   assert.equal(saved.agents, "flat");
   assert.equal(saved.recentFirst, true);
+});
+
+test("inside project sorting respects layout, visible labels, drafts and running chats", async () => {
+  const { orderProjectChats } = await load("../components/SidePanels/ProjectsPanel/project-chat-order.ts", {
+    "../../../lib/agent-summary": await load("./agent-summary.ts", {}),
+  });
+  function order(chatSort, agents = "flat", runningFirst = false, transcript = false) {
+    const groups = [
+      { name: "one", sessions: [
+        { name: "a", title: "Task 10", lastUsedAt: "2026-01-01", transcript },
+        { name: "b", requestSummary: "Task 2", lastUsedAt: "2026-03-01" },
+      ] },
+      { name: "two", sessions: [
+        { name: "c", title: "Alpha", lastUsedAt: "2026-02-01" },
+        { name: "d", title: "Draft", lastUsedAt: null },
+      ] },
+    ];
+    const result = orderProjectChats(groups, { chatSort, agents, runningFirst },
+      (agent, session) => agent === "one" && session.name === "a" ? 0 : 1);
+    return result.flatChats.map(row => row.session.name).join("");
+  }
+  assert.equal(order("default"), "abcd");
+  assert.equal(order("default", "flat", false, true), "bacd");
+  assert.equal(order("recent"), "dbca");
+  assert.equal(order("oldest"), "acbd");
+  assert.equal(order("name"), "cdba");
+  assert.equal(order("name", "provider"), "bacd");
+  assert.equal(order("recent", "flat", true), "adbc");
+  assert.equal(order("recent", "provider", true), "abdc");
 });

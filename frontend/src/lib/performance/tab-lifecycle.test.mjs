@@ -113,7 +113,7 @@ test("each pane emits only its selected chat, utility or ready code host", async
   const exports = {};
   const hosts = [];
   function jsx(type, props) {
-    if (["AgentChat","CodeEditor","DocsPanel","SettingsPanel","ShortcutsPanel","ViewTab"].includes(type)) hosts.push(type);
+    if (["AgentChat","CodeEditor","DocsPanel","SettingsWindow","ShortcutsPanel","ViewTab"].includes(type)) hosts.push(type);
     return props;
   }
   const imports = {

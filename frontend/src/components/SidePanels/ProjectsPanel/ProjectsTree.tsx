@@ -95,6 +95,7 @@ import { openNewAgentChat } from "../../../lib/reuse-editor-tab";
 import { inputBusy } from "../../../lib/input-gate";
 import { writeProjectsTreeView as patchView } from "./projects-tree-view";
 import { useProjectsTreeView } from "./useProjectsTreeView";
+import { orderProjectChats } from "./project-chat-order";
 
 type DragKind = "project" | "group" | "chat" | "tab" | "all";
 
@@ -958,19 +959,13 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
       isDraft(project.path, tab.agent, tab.session));
     const agents = withDraftChats(local, drafts, project.path);
     const rank = (agent: string, session: AgentSession) => statusFor(project.path, agent, session.name)?.kind === "running" ? 0 : 1;
-    const shown = agents.map((agent) => {
-      const sessions = agent.sessions.filter((session) =>
+    const visible = agents.map((agent) => ({
+      ...agent,
+      sessions: agent.sessions.filter((session) =>
         !session.transcript || !hiddenChats[project.id]?.includes(session.transcript.id),
-      );
-      if (sessions.some(session => session.transcript)) {
-        sessions.sort((a, b) => (b.lastUsedAt ?? "\uffff").localeCompare(a.lastUsedAt ?? "\uffff"));
-      }
-      if (view.runningFirst) sessions.sort((a, b) => rank(agent.name, a) - rank(agent.name, b));
-      return { ...agent, sessions };
-    }).filter((agent) => agent.sessions.length || agent.error);
-    const flatChats = shown.flatMap((agent) => agent.sessions.map((session) => ({ agentName: agent.name, session })));
-    if (view.runningFirst) flatChats.sort((a, b) => rank(a.agentName, a.session) - rank(b.agentName, b.session));
-    return { shown, flatChats };
+      ),
+    })).filter((agent) => agent.sessions.length || agent.error);
+    return orderProjectChats(visible, view, rank);
   };
 
   const openChat = async (project: Project, agent: string, name: string) => {

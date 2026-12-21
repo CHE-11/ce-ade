@@ -4,7 +4,8 @@ import { memo, useEffect, useMemo, useState } from "react";
 import type { DiscoveredMcpServer, McpAvailability, McpPair, McpServer, McpTransport } from "../../../../types/git";
 import { cn } from "../../lib/cn";
 import { usePlugins } from "@/lib/stores/plugins";
-import { useLayout } from "@/lib/stores/layout";
+import { useContext } from "react";
+import { SettingsActions } from "@/lib/settings-window";
 import { discoverMcpServers } from "../../lib/git-client";
 import { lspDetect } from "../../lib/workbench-client";
 import { Button } from "../Button";
@@ -154,6 +155,7 @@ type McpSettingsProps = {
 };
 
 export const McpSettings = memo(function McpSettings({ busy, value, error, onChange, onSubmit }: McpSettingsProps) {
+  const send = useContext(SettingsActions);
   const plugins = usePlugins(state => state.items);
   const [listedStatus, setListedStatus] = useState<Record<string, { availability: McpAvailability; detail: string }>>({});
   const update = (key: string, patch: Partial<McpServerDraft>) => {
@@ -188,13 +190,13 @@ export const McpSettings = memo(function McpSettings({ busy, value, error, onCha
       }}
     >
         <p id="mcp-settings-intro" className="text-sm text-zinc-300">
-        Enabled servers are sent to the agent on each turn. A server in the project's .ce-ade/mcp.json replaces one here with the same name. Environment values and headers are saved in ce-ade.json. Close an open agent session before a change takes effect.
+        ce-ade sends enabled servers to the agent. A project entry in .ce-ade/mcp.json overrides the same name here. Environment values and headers are saved in ce-ade.json. Start a new session to apply changes.
       </p>
 
       <section id="mcp-settings-servers" className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-3">
         <div id="mcp-settings-servers-header" className="flex items-center justify-between gap-2">
           <h3 id="mcp-settings-servers-heading" className="text-[11px] font-semibold tracking-wide text-zinc-500 uppercase">
-            Servers
+            Servers supplied by ce-ade
           </h3>
           <Button id="mcp-settings-add" size="xs" type="button" disabled={busy || value.length >= MAX_MCP_SERVERS} onClick={() => onChange([...value, emptyMcpDraft()])}>
             <Plus id="mcp-settings-add-icon" size={12} />
@@ -346,7 +348,7 @@ export const McpSettings = memo(function McpSettings({ busy, value, error, onCha
           {plugins.filter(item=>item.config.mcp).map(({current},index)=>(
             <p id={"mcp-plugin-"+index} key={current.info.id}>{current.info.id} · subject to agent and project overrides</p>
           ))}
-          <button id="mcp-plugin-manage" type="button" className="text-sky-400" onClick={()=>useLayout.getState().toggleTool("plugins")}>Show Plugins</button>
+          <button id="mcp-plugin-manage" type="button" className="text-sky-400" onClick={()=>send({ kind: "plugins" })}>Show Plugins</button>
         </section>
       )}
 
@@ -358,6 +360,14 @@ export const McpSettings = memo(function McpSettings({ busy, value, error, onCha
     </form>
   );
 });
+
+function codexScope(server: DiscoveredMcpServer) {
+  if (server.source === "Codex") return "Global";
+  if (server.source.startsWith("Project · ") && /[\\/]\.codex[\\/]config\.toml$/i.test(server.sourcePath)) {
+    return server.source;
+  }
+  return null;
+}
 
 function McpDiscover({
   busy,
@@ -391,7 +401,7 @@ function McpDiscover({
       setScanned(true);
       const nextSelected: Record<string, boolean> = {};
       for (const server of result.servers) {
-        nextSelected[discoveredKey(server)] = !currentNames.has(server.name.trim().toLowerCase());
+        nextSelected[discoveredKey(server)] = !codexScope(server) && !currentNames.has(server.name.trim().toLowerCase());
       }
       setSelected(nextSelected);
       onListedStatus(await detectListed(current));
@@ -408,6 +418,7 @@ function McpDiscover({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const inherited = found.filter(codexScope);
   const visible = found.filter((server) => {
     const needle = query.trim().toLowerCase();
     if (!needle) return true;
@@ -422,6 +433,31 @@ function McpDiscover({
   };
 
   return (
+    <>
+    {scanned && (
+      <section id="mcp-settings-inherited" className="space-y-2 px-3 py-2">
+        <h3 className="text-[11px] font-semibold tracking-wide text-zinc-500 uppercase">Inherited from Codex</h3>
+        <p className="text-xs text-zinc-400">
+          Codex can start global servers in any project. Project entries apply only in their own project.
+          Turning off a ce-ade entry leaves the Codex configuration unchanged.
+        </p>
+        {inherited.length ? (
+          <ul className="divide-y divide-zinc-800">
+            {inherited.map((server) => (
+              <li key={discoveredKey(server)} className="py-2">
+                <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-zinc-400">
+                  <span className="text-sm font-medium break-all text-zinc-100">{server.name}</span>
+                  <span className="break-all">{codexScope(server)}</span>
+                  {!server.enabled && <span>Disabled in Codex</span>}
+                  {currentNames.has(server.name.trim().toLowerCase()) && <span>Same name in ce-ade</span>}
+                </div>
+                <p className="mt-1 font-mono text-[11px] break-all text-zinc-400">{server.sourcePath}</p>
+              </li>
+            ))}
+          </ul>
+        ) : <p className="text-xs text-zinc-400">No Codex entries found in the scanned files.</p>}
+      </section>
+    )}
     <section id="mcp-settings-discover" className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-3">
       <div id="mcp-settings-discover-header" className="flex items-center justify-between gap-2">
         <h3 id="mcp-settings-discover-heading" className="text-[11px] font-semibold tracking-wide text-zinc-500 uppercase">
@@ -522,6 +558,7 @@ function McpDiscover({
         </p>
       ) : null}
     </section>
+    </>
   );
 }
 

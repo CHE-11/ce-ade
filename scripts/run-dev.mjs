@@ -7,7 +7,7 @@ async function revealDev() {
   let response;
   try {
     const { port, token } = JSON.parse(await readFile(file, "utf8"));
-    if (!Number.isInteger(port) || port < 47321 || port >= 47331 || !token) return false;
+    if (port !== 1422 || !token) return false;
     response = await fetch(`http://127.0.0.1:${port}/reveal`, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}` },

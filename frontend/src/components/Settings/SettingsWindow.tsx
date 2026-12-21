@@ -1,7 +1,14 @@
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { ask } from "@tauri-apps/plugin-dialog";
+import { SettingsActions, type SettingsContext, type SettingsAction } from "@/lib/settings-window";
 import { usePlugins } from "@/lib/stores/plugins";
 import { open as openFolder } from "@tauri-apps/plugin-dialog";
-import { AlertCircle, ArrowLeft, Check, Filter, FolderOpen, Loader2, PanelLeft, Search, X } from "lucide-react";
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { AppLogo } from "../AppLogo";
+import { WindowControls } from "../WindowControls";
+import { DocsPanel } from "../Docs/DocsPanel";
+import { ShortcutsPanel } from "../SidePanels/Shortcuts/ShortcutsPanel";
+import { AlertCircle, ArrowLeft, BookOpen, Keyboard, Settings, Check, Filter, FolderOpen, Loader2, PanelLeft, Search, X } from "lucide-react";
+import { useCallback, useContext, useDeferredValue, useEffect, useImperativeHandle, useMemo, useRef, useState, type MouseEvent, type Ref } from "react";
 
 import { AgentSettings, agentDraftFrom, agentSettingsFromDraft, type AgentSettingsDraft } from "./AgentSettings";
 import { AiChatSettings } from "./AiChatSettings";
@@ -75,7 +82,6 @@ import {
   saveGitSettings,
 } from "@/lib/git-client";
 import { normalizeLinkTarget } from "@/lib/link-target";
-import { openAppLink } from "@/lib/open-link";
 import {
   ProjectsMetrics,
   projectsMetricsFrom,
@@ -182,7 +188,200 @@ type SettingsSnapshot = {
   prompts: AiPrompts;
 };
 
-type AppSettingsDialogProps = {
+const views = [
+  { id: "settings", label: "Settings", icon: Settings },
+  { id: "shortcuts", label: "Keyboard Shortcuts", icon: Keyboard },
+  { id: "docs", label: "Docs", icon: BookOpen },
+] as const;
+
+type View = SettingsContext["request"]["kind"];
+
+export function SettingsWindow() {
+  const [active, setActive] = useState<View>("settings");
+  const [visited, setVisited] = useState<Partial<Record<View, boolean>>>({});
+  const [target, setTarget] = useState<{ section: SettingsTab; navigation: number }>({ section: "app", navigation: 0 });
+  const lastNavigation = useRef<number | null>(null);
+  const settingsSave = useRef<() => Promise<boolean>>(null);
+  const shortcutsSave = useRef<() => Promise<boolean>>(null);
+  const select = useCallback((view: View) => {
+    setActive(view);
+    setVisited(current => current[view] ? current : { ...current, [view]: true });
+  }, []);
+  const openShortcuts = useCallback(() => {
+    select("shortcuts");
+    document.getElementById("settings-tab-shortcuts")?.focus();
+  }, [select]);
+  const [channel] = useState(() => new BroadcastChannel(getCurrentWindow().label));
+  const [context, setContext] = useState<SettingsContext | null>(null);
+  const [ready, setReady] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const send = useCallback((action: SettingsAction) => channel.postMessage(action), [channel]);
+
+  useEffect(() => {
+    const find = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "f") return;
+      const search = document.getElementById(`${active}-search`);
+      if (search instanceof HTMLInputElement) {
+        event.preventDefault();
+        search.focus();
+        search.select();
+      }
+    };
+    window.addEventListener("keydown", find);
+    return () => window.removeEventListener("keydown", find);
+  }, [active]);
+
+  const shortcutsSaved = useCallback(() => send({ kind: "saved" }), [send]);
+
+  useEffect(() => {
+    const host = getCurrentWindow();
+    let closing = false;
+    const stop = host.onCloseRequested(async event => {
+      event.preventDefault();
+      if (closing) return;
+      closing = true;
+      try {
+        const saved = await Promise.all([settingsSave.current?.(), shortcutsSave.current?.()]);
+        if (saved.includes(false) && !await ask("Some changes could not be saved. Discard them and close Settings?", {
+          title: "Unsaved settings", kind: "warning", okLabel: "Discard", cancelLabel: "Keep editing",
+        })) return;
+        await host.destroy();
+      } finally {
+        closing = false;
+      }
+    });
+    const close = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented) void host.close();
+    };
+    window.addEventListener("keydown", close);
+    return () => {
+      window.removeEventListener("keydown", close);
+      void stop.then(unlisten => unlisten());
+    };
+  }, []);
+
+  useEffect(() => {
+    document.title = "Settings — ce-ade";
+    channel.onmessage = ({ data }: MessageEvent<SettingsContext>) => {
+      useEditor.setState({ project: data.project });
+      setContext(data);
+      // Context refreshes should never jump away from the user's current tab.
+      if (lastNavigation.current === data.navigation) return;
+      lastNavigation.current = data.navigation;
+      if (data.request.kind === "settings") {
+        setTarget({ section: data.request.section, navigation: data.navigation });
+      }
+      select(data.request.kind);
+    };
+    send({ kind: "ready" });
+    void useSettings.getState().load().then(() => setReady(true), error => setFailure(messageOf(error)));
+    return () => channel.close();
+  }, [channel, send, select]);
+
+  useEffect(() => {
+    if (!visited.settings) return;
+    void useAgents.getState().refreshRuntime();
+    void usePlugins.getState().run("Loading plugins");
+  }, [visited.settings]);
+
+  return (
+    <main id="settings-window" className="flex h-full min-w-0 flex-col">
+      <header
+        id="settings-title-bar"
+        data-tauri-drag-region
+        className="@container grid h-10 shrink-0 grid-cols-[1fr_auto_1fr] items-center border-b border-zinc-800 bg-chrome select-none"
+      >
+        <div id="settings-title-leading" data-tauri-drag-region className="flex h-full items-center pl-2">
+          <AppLogo id="settings-title-logo" className="pointer-events-none size-5 shrink-0" />
+        </div>
+        <div
+          id="settings-window-tabs"
+          role="tablist"
+          aria-label="Settings and help"
+          className="flex items-center gap-0.5 rounded-md border border-zinc-700 bg-zinc-900 p-0.5"
+        >
+          {views.map(({ id, label, icon: Icon }, index) => (
+            <button
+              id={`settings-tab-${id}`}
+              key={id}
+              type="button"
+              role="tab"
+              title={label}
+              aria-selected={active === id}
+              aria-controls={`settings-view-${id}`}
+              tabIndex={active === id ? 0 : -1}
+              onClick={() => select(id)}
+              onKeyDown={event => {
+                const next = event.key === "Home" ? 0 : event.key === "End" ? views.length - 1
+                  : event.key === "ArrowLeft" ? (index + views.length - 1) % views.length
+                  : event.key === "ArrowRight" ? (index + 1) % views.length : null;
+                if (next === null) return;
+                event.preventDefault();
+                select(views[next].id);
+                document.getElementById(`settings-tab-${views[next].id}`)?.focus();
+              }}
+              className={cn(
+                "flex h-6 items-center justify-center gap-1 rounded px-2 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-sky-500",
+                active === id ? "bg-sky-500/20 text-sky-300" : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100",
+              )}
+            >
+              <Icon id={`settings-tab-${id}-icon`} size={15} aria-hidden="true" />
+              <span id={`settings-tab-${id}-label`} className="@max-[42rem]:sr-only">{label}</span>
+            </button>
+          ))}
+        </div>
+        <div id="settings-title-trailing" data-tauri-drag-region className="flex h-full justify-end [&_button]:max-w-[46px]">
+          <WindowControls />
+        </div>
+      </header>
+      {failure ? (
+        <div id="settings-load-error" role="alert" className="p-4 text-sm">
+          {failure}
+          <button id="settings-retry" className="ml-3 underline" onClick={() => location.reload()}>Retry</button>
+        </div>
+      ) : ready && context ? (
+        <SettingsActions.Provider value={send}>
+          {views.map(({ id }) => (
+            <section
+              id={`settings-view-${id}`}
+              key={id}
+              role="tabpanel"
+              aria-labelledby={`settings-tab-${id}`}
+              className={cn("min-h-0 min-w-0 flex-1 flex-col", active === id ? "flex" : "hidden")}
+            >
+              {visited[id] && (id === "settings" ? (
+                <SettingsContent
+                  ref={settingsSave}
+                  navigation={target.navigation}
+                  initialTab={target.section}
+                  selectedPrompt={context.selectedPrompt}
+                  lastCheck={context.lastCheck}
+                  checkingUpdates={context.checkingUpdates}
+                  onOpenShortcuts={openShortcuts}
+                  onSaved={settings => {
+                    useSettings.getState().apply(settings);
+                    send({ kind: "saved" });
+                  }}
+                  onAiSaved={() => send({ kind: "ai" })}
+                  onCheckForUpdates={() => send({ kind: "check" })}
+                />
+              ) : id === "shortcuts" ? (
+                <ShortcutsPanel ref={shortcutsSave} active={active === id} onSaved={shortcutsSaved} />
+              ) : (
+                <DocsPanel onOpenUrl={url => send({ kind: "link", url })} />
+              ))}
+            </section>
+          ))}
+        </SettingsActions.Provider>
+      ) : <div id="settings-loading" role="status" className="p-4 text-sm">Loading settings…</div>}
+    </main>
+  );
+}
+
+type SettingsContentProps = {
+  ref: Ref<() => Promise<boolean>>;
+  onOpenShortcuts: () => void;
+  navigation: number;
   selectedPrompt: number;
   initialTab?: SettingsTab;
   onSaved: (settings: AppSettingsData) => void;
@@ -218,7 +417,10 @@ type LiveSettings = {
   selectedPrompt: number;
 };
 
-export function SettingsPanel({
+function SettingsContent({
+  ref,
+  onOpenShortcuts,
+  navigation,
   selectedPrompt,
   initialTab = "app",
   onSaved,
@@ -226,7 +428,8 @@ export function SettingsPanel({
   onCheckForUpdates,
   lastCheck,
   checkingUpdates,
-}: AppSettingsDialogProps) {
+}: SettingsContentProps) {
+  const send = useContext(SettingsActions);
   const [tab, setTab] = useState<SettingsTab>(() => normalizeSettingsTab(initialTab));
   const [activeSectionId, setActiveSectionId] = useState<string>(() => normalizeSettingsTab(initialTab));
   const [expandedIds, setExpandedIds] = useState<ReadonlySet<SettingsTabId>>(() => new Set([normalizeSettingsTab(initialTab)]));
@@ -236,7 +439,6 @@ export function SettingsPanel({
   const [searchReturn, setSearchReturn] = useState<{ query: string; modifiedOnly: boolean } | null>(null);
   const [outlineOpen, setOutlineOpen] = useState(readOutlineOpen);
   const [autosaveTick, setAutosaveTick] = useState(0);
-  const ownNavigation = useRef(false);
   const scrollTarget = useRef<string | null>(null);
   const jumpHighlightTimerRef = useRef<number | null>(null);
 
@@ -514,10 +716,6 @@ export function SettingsPanel({
 
   useEffect(() => {
     setTab(normalizeSettingsTab(initialTab));
-    if (ownNavigation.current) {
-      ownNavigation.current = false;
-      return;
-    }
     setQuery("");
     setModifiedOnly(false);
     setSearchReturn(null);
@@ -527,7 +725,7 @@ export function SettingsPanel({
       return current.has(nextTab) ? current : new Set([...current, nextTab]);
     });
     if (bodyRef.current) bodyRef.current.scrollTop = 0;
-  }, [initialTab]);
+  }, [initialTab, navigation]);
 
   const highlightTarget = useCallback((id: string) => {
     const node = document.getElementById(id);
@@ -764,9 +962,7 @@ export function SettingsPanel({
   }, []);
 
   const showSection = useCallback((section: SettingsTab) => {
-    ownNavigation.current = true;
     setTab(normalizeSettingsTab(section));
-    useEditor.getState().openSettings(section);
   }, []);
 
   const openTarget = useCallback(
@@ -977,14 +1173,14 @@ export function SettingsPanel({
 
   const chooseIconOnlyTabs = useCallback((enabled: boolean) => {
     setAppearanceError(null);
-    void useSettings.getState().saveIconOnlyTabs(enabled).catch(error => {
+    void useSettings.getState().saveIconOnlyTabs(enabled).then(() => send({ kind: "saved" })).catch(error => {
       if (mountedRef.current) setAppearanceError(messageOf(error));
     });
   }, []);
 
   const chooseTabStyle = useCallback((patch: Partial<typeof DEFAULT_TAB_STYLE>) => {
     setAppearanceError(null);
-    void useSettings.getState().saveTabStyle(patch).catch(error => {
+    void useSettings.getState().saveTabStyle(patch).then(() => send({ kind: "saved" })).catch(error => {
       if (mountedRef.current) setAppearanceError(messageOf(error));
     });
   }, []);
@@ -1010,7 +1206,7 @@ export function SettingsPanel({
     void useSettings
       .getState()
       .saveLinkTarget(next)
-      .then(() => setStatus("saved"))
+      .then(() => { send({ kind: "saved" }); setStatus("saved"); })
       .catch((caught) => {
         ifMounted(() => setBrowserError(messageOf(caught)));
         setStatus("error");
@@ -1024,7 +1220,7 @@ export function SettingsPanel({
     void useSettings
       .getState()
       .saveAiChat(next)
-      .then(() => setStatus("saved"))
+      .then(() => { send({ kind: "saved" }); setStatus("saved"); })
       .catch((caught) => {
         ifMounted(() => setAiChatError(messageOf(caught)));
         setStatus("error");
@@ -1038,7 +1234,7 @@ export function SettingsPanel({
     void useSettings
       .getState()
       .saveChat({ ...useSettings.getState().chat, ...patch })
-      .then(() => setStatus("saved"))
+      .then(() => { send({ kind: "saved" }); setStatus("saved"); })
       .catch((caught) => {
         ifMounted(() => setChatError(messageOf(caught)));
         setStatus("error");
@@ -1641,6 +1837,12 @@ export function SettingsPanel({
     enqueuePersist();
   }, [enqueuePersist]);
 
+  useImperativeHandle(ref, () => async () => {
+    flushSave();
+    await tailRef.current;
+    return !Object.values(sectionDirty()).some(Boolean);
+  });
+
   useEffect(() => {
     if (loading || autosaveTick === 0) return;
     const timer = window.setTimeout(() => enqueueRef.current(), AUTOSAVE_DELAY_MS);
@@ -1674,12 +1876,8 @@ export function SettingsPanel({
 
   const openFileTab = useCallback((path: string) => {
     if (!path) return;
-    useEditor.getState().openFile(path);
-  }, []);
-
-  const openShortcutsTab = useCallback(() => {
-    useEditor.getState().openShortcuts();
-  }, []);
+    send({ kind: "file", path });
+  }, [send]);
 
   // Memoized per-domain dirty checks so renders stay fast
   const editorDirty = useMemo(() => JSON.stringify(editorDraft) !== editorBaseline, [editorDraft, editorBaseline]);
@@ -1860,7 +2058,7 @@ export function SettingsPanel({
           searchInputRef.current?.select();
         }
       }}
-      onClick={(event) => openSettingsLink(event, (message) => setBrowserError(message))}
+      onClick={(event) => openSettingsLink(event, url => send({ kind: "link", url }))}
     >
       {/* Top Toolbar */}
       <div id="settings-editor-toolbar" className="shrink-0 border-b border-zinc-800 bg-zinc-950/40 px-3 py-2">
@@ -2014,7 +2212,7 @@ export function SettingsPanel({
             onToggleOpen={toggleOutlineOpen}
             onToggleExpand={toggleOutlineExpand}
             onOpen={(categoryId, targetId) => openTarget(categoryId, targetId, false)}
-            onOpenShortcuts={openShortcutsTab}
+            onOpenShortcuts={onOpenShortcuts}
           />
 
           <div
@@ -2203,7 +2401,7 @@ export function SettingsPanel({
                       warning={copyingConfig ? "Copying and checking App Config files..." : warning}
                       error={appError}
                       keybindingCount={keybindingCount}
-                      onOpenShortcuts={openShortcutsTab}
+                      onOpenShortcuts={onOpenShortcuts}
                       onOpenSettingsFile={openFileTab}
                       onRevealFolder={(dir) => void revealSettingsDir(dir)}
                       onFolderChange={(value) => {
@@ -2224,7 +2422,7 @@ export function SettingsPanel({
                         void useSettings
                           .getState()
                           .saveSingleProjectOpen(next)
-                          .then(() => setStatus("saved"))
+                          .then(() => { send({ kind: "saved" }); setStatus("saved"); })
                           .catch((caught) => {
                             ifMounted(() => setAppError(messageOf(caught)));
                             setStatus("error");
@@ -2542,7 +2740,7 @@ function scrollWithin(container: HTMLElement, id: string | null) {
   container.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
 }
 
-function openSettingsLink(event: MouseEvent, onError: (message: string) => void) {
+function openSettingsLink(event: MouseEvent, open: (url: string) => void) {
   if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   const target = event.target;
   if (!(target instanceof Element)) return;
@@ -2551,5 +2749,5 @@ function openSettingsLink(event: MouseEvent, onError: (message: string) => void)
   const href = anchor.getAttribute("href")?.trim() ?? "";
   if (!/^https?:\/\//i.test(href)) return;
   event.preventDefault();
-  void openAppLink(href).catch((caught: unknown) => onError(messageOf(caught)));
+  open(href);
 }

@@ -21,10 +21,11 @@ test("bottom panel shares the right rail slot and remembers its dock across clos
     const layout = useLayout.getState();
     layout.hydrate();
     assert.equal(useLayout.getState().bottomInRail, false);
+    assert.equal(useLayout.getState().bottomTab, "terminal", "retired Activity tab falls back to Terminal");
     layout.showTool("skills");
     layout.update({ bottomInRail: true, bottomCollapsed: false });
     assert.equal(savedLayout().right.open, false);
-    assert.equal(savedLayout().bottomTab, "activity");
+    assert.equal(savedLayout().bottomTab, "terminal");
     layout.showTool("skills");
     assert.equal(savedLayout().bottomOpen, false);
     assert.equal(savedLayout().bottomInRail, true);
