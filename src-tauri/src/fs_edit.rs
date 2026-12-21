@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 
@@ -270,15 +270,9 @@ fn atomic_write_from(
     let parent = path
         .parent()
         .ok_or_else(|| format!("Could not write {shown}."))?;
-    let name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "file".into());
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
-    let temp = parent.join(format!(".{name}.ce-ade-{}-{nanos}.tmp", std::process::id()));
+    // Keep the sibling name short even for activity files containing two hashes.
+    let nonce = uuid::Uuid::new_v4().as_u128();
+    let temp = parent.join(format!(".write.ce-ade-{}-{nonce}.tmp", std::process::id()));
     let permissions = fs::metadata(path).ok().map(|meta| meta.permissions());
     if permissions
         .as_ref()

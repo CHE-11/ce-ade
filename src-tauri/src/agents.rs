@@ -5925,7 +5925,7 @@ fn should_auto_continue(request: &PromptRequest, attempt: &Attempt) -> bool {
     if attempt.asked_question || attempt.mutating_tool_calls > 0 {
         return false;
     }
-    if matches!(request.work_mode.as_deref(), Some("ask" | "plan")) {
+    if matches!(request.work_mode.as_deref(), Some("ask" | "plan" | "simple")) {
         return false;
     }
     if matches!(
@@ -5992,13 +5992,19 @@ fn prepare_prompt(app: &AppHandle, request: &mut PromptRequest) -> Result<Vec<St
     }
     let root = Path::new(&request.project);
     let cwd = record_project(&request.project, &request.agent)?;
-    let guided = if freehand::is(&request.agent) {
+    if freehand::is(&request.agent) {
         request.model = None;
-        request.prompt.clone()
+    }
+    let (guided, rules) = if request.work_mode.as_deref() == Some("simple") {
+        (simple::input(request)?, Vec::new())
     } else {
-        crate::project_ade::wrap_task_guidance(&request.project, &request.prompt)
+        let guided = if freehand::is(&request.agent) {
+            request.prompt.clone()
+        } else {
+            crate::project_ade::wrap_task_guidance(&request.project, &request.prompt)
+        };
+        crate::agent_rules::prepend(root, &guided, &request.rule_paths)
     };
-    let (guided, rules) = crate::agent_rules::prepend(root, &guided, &request.rule_paths);
     let extra = chat_projects::instructions(app, request)?;
     if request.additional_projects.iter().any(|row| row.read_only()) {
         if request.policy_override.is_some() || request.permission_mode == "policy" {
@@ -6040,9 +6046,6 @@ fn prepare_prompt(app: &AppHandle, request: &mut PromptRequest) -> Result<Vec<St
 }
 
 pub fn prompt(app: &AppHandle, mut request: PromptRequest) -> Result<TurnResult, String> {
-    if request.work_mode.as_deref() == Some("simple") {
-        return simple::run(app, request);
-    }
     let rules = prepare_prompt(app, &mut request)?;
     let _ = crate::windows::emit_turn(app, &request.turn_id, "agent-event", AgentEvent {
         turn_id: &request.turn_id,
@@ -6211,11 +6214,24 @@ pub fn ask(
 pub fn stop_all() {
     crate::agent_questions::cancel_all();
     crate::tasks::cancel_all_approvals();
-    let children: Vec<RunningChild> = running_lock()
-        .values()
-        .map(|entry| entry.child.clone())
+    stop_matching(None);
+}
+
+pub fn stop_matching(project: Option<&str>) {
+    let key = project.map(crate::project_ade::project_key);
+    prompt_stop::stop_matching(key.as_deref());
+    let children: Vec<_> = running_lock()
+        .iter_mut()
+        .filter(|(_, entry)| key.as_ref().is_none_or(|k| *k == crate::project_ade::project_key(&entry.project)))
+        .map(|(id, entry)| {
+            entry.cancelled = true;
+            (id.clone(), entry.child.clone())
+        })
         .collect();
-    for child in children {
+    for (id, child) in children {
+        crate::agent_questions::cancel_for_turn(&id);
+        crate::plugins::lifecycle::cancel(&id);
+        crate::tasks::cancel_approvals_for_turn(&id);
         match child {
             RunningChild::Process(child) => {
                 let mut child = child.lock().unwrap_or_else(|poisoned| poisoned.into_inner());

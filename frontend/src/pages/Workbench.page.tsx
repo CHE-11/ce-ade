@@ -55,16 +55,16 @@ import { X } from "lucide-react";
 import { DocsPanel } from "../components/Docs/DocsPanel";
 import { SettingsPanel } from "../components/Settings/SettingsPanel";
 import { ShortcutsPanel } from "../components/SidePanels/Shortcuts/ShortcutsPanel";
-import { sessionKey, startAgentEventPump, useAgents } from "../lib/stores/agents";
+import { sessionKey, startAgentEventPump, stopProjectAgents, useAgents } from "../lib/stores/agents";
 import { installWindowClose, newWindowCommand } from "../lib/window-lifecycle";
 import { startAiChatPump, useAiChat } from "../lib/stores/ai-chat";
 import { useProjectIndex } from "../lib/stores/project-index";
 import { startTaskPump, useTasks } from "../lib/stores/tasks";
-import { activeTabOf, dirtyPaths, useEditor } from "../lib/stores/editor";
+import { activeTabOf, closeProjectTerminals, dirtyPaths, useEditor } from "../lib/stores/editor";
 import { LAYOUT_LIMITS, useLayout } from "../lib/stores/layout";
 import { useSkills } from "../lib/stores/skills";
 import { CheckoutConflict } from "../components/Dialogs/CheckoutConflict";
-import { useActiveProject, useAllProjectsActive, useProjects } from "../lib/stores/projects";
+import { useActiveProject, useAllProjectsActive, onProjectClose, useProjects } from "../lib/stores/projects";
 import { useSettings } from "../lib/stores/settings";
 import { useTranscriptSync } from "../lib/use-transcript-sync";
 import { toggleTagRename } from "../lib/monaco/tag-pairs";
@@ -72,7 +72,7 @@ import { toggleFileWrap } from "../lib/word-wrap";
 import { dismissToast, showToast } from "../lib/stores/toasts";
 import { useTerminals } from "../lib/stores/terminals";
 import { equalSettings, refreshQueue, withPreferences } from "../lib/settings-sync";
-import { appSettings, newWindow, takeCliOpen } from "../lib/git-client";
+import { appSettings, newWindow, stopProjectRuntime, takeCliOpen } from "../lib/git-client";
 import { addProjectFolders, bindProjectState, openCommandFolders, openSavedProject } from "../lib/open-project";
 import { messageOf, missingFolderError } from "../lib/tree";
 import { useAppUpdate } from "../lib/use-app-update";
@@ -83,7 +83,7 @@ import { allProjectsWorkspace, deleteProjectPath, projectGroupWorkspace, indexPr
 import { acquireProjectWatch, indexWatchedRoots } from "../lib/project-watch";
 import { documentChanges } from "../lib/runtime/document-changes";
 import { finishInteraction } from "../lib/interaction-metrics";
-import { loadWorkspaceState } from "../lib/workspace-state";
+import { loadWorkspaceState, secondaryWindow } from "../lib/workspace-state";
 
 
 type QuickOpenState = { open: boolean; initial: string; nonce: number; picker: QuickOpenPicker };
@@ -146,7 +146,12 @@ function useBootstrap() {
         if (cancelled) return;
         useProjects.getState().hydrate(settings.projects ?? [], settings.projectGroups, settings.machineGuid);
         const active = settings.projects.find(project => project.id === useProjects.getState().activeId);
-        if (active?.localPath) {
+        const sample = import.meta.env.DEV && !secondaryWindow() && import.meta.env.DEV_SAMPLE_PROJECT;
+        if (sample) {
+          await useProjects.getState().add(sample).catch(error => {
+            if (!cancelled) setError(messageOf(error));
+          });
+        } else if (active?.localPath) {
           await useProjects.getState().ensure(active.path).catch(error => {
             if (!cancelled) setError(messageOf(error));
           });
@@ -435,6 +440,21 @@ export function WorkbenchPage() {
       unlisten?.();
     };
   }, [boot.ready]);
+
+  useEffect(() => onProjectClose(project => {
+    const chat = useAiChat.getState();
+    const shutdown = Promise.all([
+      stopProjectAgents(project),
+      sameProject(chat.project, project) && chat.stop(),
+      stopProjectRuntime(project),
+    ]);
+    void shutdown.catch(error => workspaceRef.current.reportError(messageOf(error)));
+    closeProjectTerminals(project);
+    const panel = useTerminals.getState();
+    for (const tab of panel.terminals) {
+      if (tab.project === projectKey(project)) panel.remove(tab.key);
+    }
+  }), []);
 
   useEffect(() => installWindowClose(
     () => useAiChat.getState().phase !== "idle" ||

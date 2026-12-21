@@ -60,7 +60,7 @@ export const WORK_MODES: readonly WorkMode[] = [
   {
     id: "simple",
     label: "Simple",
-    hint: "Make a small project edit with a fresh Codex CLI turn. No chat history, project rules, skills or tasks.",
+    hint: "Continue a saved chat without adding ce-ade rules, skills or task guidance.",
     directive: "",
     permission: null,
   },

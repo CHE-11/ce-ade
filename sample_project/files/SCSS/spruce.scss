@@ -1,0 +1,5 @@
+$gap: 6px;
+.spruce {
+  padding: $gap;
+  &:hover { color: teal; }
+}

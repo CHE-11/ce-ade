@@ -35,7 +35,7 @@ const WORK_MODE_COLORS: Record<WorkModeId, string> = {
 const MemoModelCombobox = memo(ModelCombobox);
 
 export function AgentComposerToolbar({
-  sid, project, multiProject, session, target, inputRef, agent, workMode, visible, running, onSummarize, sendDisabled, submitHint, send, pickMedia, pickComponent, picking, toggleList,
+  sid, project, multiProject, session, target, inputRef, agent, workMode, visible, running, simpleCli, onSummarize, sendDisabled, submitHint, send, pickMedia, pickComponent, picking, toggleList,
 }: {
   sid: (id: string) => string;
   project: string | null;
@@ -47,6 +47,7 @@ export function AgentComposerToolbar({
   workMode: WorkModeId;
   visible: boolean;
   running: boolean;
+  simpleCli?: React.ReactNode;
   onSummarize?: () => void;
   sendDisabled: boolean;
   submitHint: string;
@@ -145,8 +146,8 @@ export function AgentComposerToolbar({
           <span id={sid("agent-cheap-limit")} className="text-[10px] text-zinc-400"
             title={`Maximum for this run · ${model || "Provider default"} · ${thinking?.label ?? "Default thinking"}`}>Max</span>
         )}
-        {workMode === "simple" && <span id={sid("agent-simple-cli")} className="px-1 text-[11px] text-zinc-400" title={work.hint}>Codex CLI</span>}
-        {!freeHand && workMode !== "simple" && <>
+        {workMode === "simple" && simpleCli}
+        {!freeHand && <>
         <MemoModelCombobox
           id={sid("agent-model")}
           value={model}
@@ -179,6 +180,8 @@ export function AgentComposerToolbar({
             {thinking?.label ?? "Default"}
           </span>
         </button>
+        </>}
+        {!freeHand && workMode !== "simple" && <>
         {canFast && !modelUnavailable && (
           <FastToggle id={sid("agent-fast")} active={agentFast(agentSettings, agent, model, model === requested ? session?.fast : null)}
             onChange={fast => {

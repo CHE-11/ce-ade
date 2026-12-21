@@ -1,0 +1,5 @@
+syntax = "proto3";
+message WillowStock {
+  int32 trays = 1;
+  int32 seedlings = 2;
+}

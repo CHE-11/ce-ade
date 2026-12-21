@@ -295,7 +295,7 @@ pub fn amend_commit(repo: &Path, message: &str) -> Result<String, String> {
     ensure_not_pushed(repo, &hash)?;
     let record =
         UndoRecord::new("amend", "Updated the last commit").with_head(repo, HeadReset::Mixed)?;
-    git(repo, &["add", "-A"])?;
+    git(repo, &["add", "-A", "--", super::EXCLUDE_ATOMIC_WRITES])?;
     let result = match message.split_once("\n\n") {
         Some((subject, body)) if !body.trim().is_empty() => git(
             repo,

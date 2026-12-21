@@ -49,6 +49,7 @@ type Props = {
   project: string | null;
   sessionId: string | null;
   disabled: boolean;
+  simpleCli?: React.ReactNode;
   onSummarize?: () => void;
   focusNonce: number;
   visible?: boolean;
@@ -78,7 +79,7 @@ function dropRemovedMentionContext(previous: string, next: string, target?: { ag
   }
 }
 
-export const AgentComposer = memo(function AgentComposer({ onDirty, actions, project, sessionId, disabled, onSummarize, focusNonce, scope = "", visible = true }: Props) {
+export const AgentComposer = memo(function AgentComposer({ onDirty, actions, project, sessionId, disabled, simpleCli, onSummarize, focusNonce, scope = "", visible = true }: Props) {
   const sid = (id: string) => (scope ? `${scope}-${id}` : id);
   const session = useSessionSlice(
     sessionId,
@@ -530,7 +531,7 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
           placeholder={
             disabled ? "Set up acpx to talk to an agent"
               : running ? "Queue a follow-up"
-              : workMode === "simple" ? "Attach a file or selection and describe a small edit. No history, skills or rules..."
+              : workMode === "simple" ? "Describe a small edit or continue this chat..."
               : workMode === "cheap" ? "Describe the task. Cheap mode will route routine work to lower-cost models..."
               : workMode === "swarm" ? "Describe the goal. Swarm will coordinate research, changes and verification..."
               : workMode === "plan" ? (session?.plan ? "Ask for changes to the plan..." : "What should we plan?")
@@ -697,6 +698,7 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
           workMode={workMode}
           visible={visible}
           running={running}
+          simpleCli={simpleCli}
           onSummarize={disabled || running || queue.length ? undefined : onSummarize}
           sendDisabled={disabled || (!text.trim() && media.length === 0)}
           submitHint={submitHint}

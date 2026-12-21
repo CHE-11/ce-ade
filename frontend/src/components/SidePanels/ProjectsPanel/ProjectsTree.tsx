@@ -1640,6 +1640,17 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
             {project.id === ALL_PROJECTS_ID ? null : (
               <>
                 {!bulk && <>
+                  {project.localPath && (
+                    <ContextMenuItem
+                      id={domId("project-menu-open-folder", project.id)}
+                      icon={<FolderOpen />}
+                      label="Open in File Explorer"
+                      onClick={() => {
+                        close();
+                        void revealInExplorer(project.path, { openFolder: true }).catch((caught) => notice(messageOf(caught)));
+                      }}
+                    />
+                  )}
                   <ContextMenuItem
                     id={domId("project-menu-native-terminal", project.id)}
                     icon={<SquareTerminal />}

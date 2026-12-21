@@ -220,6 +220,12 @@ pub fn verify_chat(label: &str, turn: &str) -> Result<(), String> {
 pub struct WindowActivity {
     busy: bool,
     unsaved_draft: bool,
+    last_workspace: bool,
+}
+
+pub fn last_workspace(app: &AppHandle, label: &str) -> bool {
+    let workspace = |name: &str| name == "main" || name.starts_with("workspace-");
+    workspace(label) && !app.windows().keys().any(|other| other != label && workspace(other))
 }
 
 #[tauri::command]
@@ -227,6 +233,7 @@ pub fn window_activity(window: Webview) -> Result<WindowActivity, String> {
     let map = writers();
     let mut owned = map.values().filter(|entry| entry.label == window.label());
     Ok(WindowActivity {
+        last_workspace: last_workspace(window.app_handle(), window.label()),
         busy: owned.clone().any(Writer::busy),
         unsaved_draft: window.label() != "main" && owned.any(|entry| entry.dirty),
     })

@@ -1072,10 +1072,16 @@ async fn open_in_terminal(path: String, command: Option<String>) -> Result<(), S
 }
 
 #[tauri::command]
-async fn reveal_in_explorer(path: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || files::reveal_path(Path::new(&path)))
-        .await
-        .map_err(|error| error.to_string())?
+async fn reveal_in_explorer(path: String, open_folder: Option<bool>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if open_folder.unwrap_or_default() {
+            files::open_folder(Path::new(&path))
+        } else {
+            files::reveal_path(Path::new(&path))
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -1542,6 +1548,18 @@ async fn lsp_shutdown(id: u64) -> Result<(), String> {
 async fn lsp_stop(id: u64) -> Result<(), String> {
     blocking(move || {
         lsp::stop(id);
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn stop_project_runtime(project: String) -> Result<(), String> {
+    blocking(move || {
+        agents::stop_matching(Some(&project));
+        tasks::stop_matching(Some(&project));
+        validation::cancel_matching(Some(&project));
+        lsp::stop_project(&project);
         Ok(())
     })
     .await
@@ -2484,7 +2502,12 @@ pub fn run() {
                 browser::release_window(&label);
                 browser_devtools::release_windows(window.app_handle(), &label);
                 let _ = window.emit("writer-changed", ());
+                let last = windows::last_workspace(window.app_handle(), &label);
                 tauri::async_runtime::spawn_blocking(move || watcher::release_window(&label));
+                // Detached browser windows must not keep the runtime alive.
+                if last {
+                    window.app_handle().exit(0);
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -2669,6 +2692,7 @@ pub fn run() {
             lsp_apply_edit_reply,
             lsp_shutdown,
             lsp_stop,
+            stop_project_runtime,
             lsp_stop_project,
             lsp_detect,
             discover_mcp_servers,

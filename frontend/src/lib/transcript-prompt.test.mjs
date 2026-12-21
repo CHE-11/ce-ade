@@ -28,6 +28,12 @@ test("history shows the request and compact context labels", () => {
   });
 });
 
+test("Simple history combines native file and selection blocks without exposing contents", () => {
+  const selection = withAttachments("Continue", "selected text", [{ path: "one.ts" }]);
+  const prompt = withAttachments(selection, "file contents", [{ path: "two.ts" }]);
+  assert.deepEqual(transcriptPrompt(prompt), { text: "Continue", labels: ["two.ts", "one.ts"] });
+});
+
 test("attachment-only turns retain a chip after provider whitespace trimming", () => {
   const prompt = withAttachments("", "private contents", [{ path: "report.md" }]);
   assert.deepEqual(transcriptPrompt(prompt.trim()), { text: "", labels: ["report.md"] });

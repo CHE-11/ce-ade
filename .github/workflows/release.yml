@@ -94,7 +94,11 @@ jobs:
             "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=$env:PASSWORD" >> $env:GITHUB_ENV
           }
 
-      - name: Build NSIS installer and draft release
+      - name: Generate release notes
+        id: notes
+        run: node scripts/release-notes.mjs --github-output
+
+      - name: Build NSIS installer and publish release
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -104,6 +108,7 @@ jobs:
           args: --features companion --bundles nsis
           tagName: ${{ steps.version.outputs.tag }}
           releaseName: ce-ade ${{ steps.version.outputs.tag }}
+          releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: false
           uploadUpdaterSignatures: true
           uploadUpdaterJson: true

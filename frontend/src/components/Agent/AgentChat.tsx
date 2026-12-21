@@ -176,6 +176,17 @@ function permissionPreview(request: AgentPermissionRequest) {
   };
 }
 
+function useChatProviders() {
+  const runtime = useAgents((state) => state.runtime);
+  const customAgents = useSettings((state) => state.agents.customAgents);
+  const enabledAgents = useSettings((state) => state.agents.enabledAgents);
+  const agentOrder = useSettings((state) => state.agents.agentOrder);
+  const knownAgents = [...new Set([...(runtime?.builtinAgents.length ? runtime.builtinAgents : BUILTIN_AGENTS), ...customAgents.map((item) => item.name)])];
+  const agents = selectableAgents(knownAgents, enabledAgents, agentOrder);
+  const labelOf = (name: string) => customAgents.find((item) => item.name === name)?.label || builtinAgentLabel(name);
+  return { agents, labelOf };
+}
+
 export const AgentChat = memo(function AgentChat({ project, repos, agent, sessionName, focusNonce, scope = "", groupId, tabId, visible = true, onOpenDiff, onOpenSettings }: Props) {
   useViewMetrics("agent", visible);
   const sid = (id: string) => (scope ? `${scope}-${id}` : id);
@@ -199,9 +210,7 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
     sessionMenuOpen ? sessionSummary(state.states).menu.get(agent) ?? "" : null,
   );
   const activeAgent = useAgents((state) => state.active.agent);
-  const customAgents = useSettings((state) => state.agents.customAgents);
-  const enabledAgents = useSettings((state) => state.agents.enabledAgents);
-  const agentOrder = useSettings((state) => state.agents.agentOrder);
+  const { agents, labelOf } = useChatProviders();
   const composer = useRef<ComposerActions>(null);
   const savedEdit = useRef<SavedEdit | null>(null);
   const [chatMenu, setChatMenu] = useState<{
@@ -246,9 +255,6 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
     return watchTaskConfig(project, () => useTasks.getState().load(project), error => useAgents.getState().showNotice(String(error)));
   }, [visible, project]);
 
-  const knownAgents = [...new Set([...(runtime?.builtinAgents.length ? runtime.builtinAgents : BUILTIN_AGENTS), ...customAgents.map((item) => item.name)])];
-  const agents = selectableAgents(knownAgents, enabledAgents, agentOrder);
-  const labelOf = (name: string) => customAgents.find((item) => item.name === name)?.label || builtinAgentLabel(name);
   const sessionNames = useMemo(() => !sessionMenuOpen ? [] : [
     ...new Set([
       "main",
@@ -823,6 +829,7 @@ const ChatBody = memo(function ChatBody({
   onOpenSettings: () => void;
   onRetry: (text: string, policyOverride: string | null, context: Extract<TranscriptItem, { kind: "user" }>["context"], media: Extract<TranscriptItem, { kind: "user" }>["media"]) => void;
 }) {
+  const { agents, labelOf } = useChatProviders();
   const sid = (id: string) => (scope ? `${scope}-${id}` : id);
   const session = useSessionSlice(visible ? sessionKey(agent, sessionName) : null, current => current);
   const [draftDirty, setDraftDirty] = useState(false);
@@ -1108,6 +1115,27 @@ const ChatBody = memo(function ChatBody({
       )}
       <WriterNotice id={sid("agent-writer")} access={access} />
       <AgentComposer
+        simpleCli={
+          <select
+            id={sid("agent-simple-cli")}
+            aria-label="Simple mode CLI"
+            title="Choose another CLI to open a separate Simple chat"
+            className="h-6 max-w-36 truncate rounded bg-zinc-900 px-1 text-xs text-zinc-300 hover:bg-zinc-800 focus-visible:outline-sky-400"
+            value={agent}
+            onChange={(event) => {
+              const next = event.currentTarget.value;
+              const id = openNewAgentChat(next, groupId);
+              const tab = id && useEditor.getState().tabs[id];
+              if (tab && tab.kind === "agent" && tab.agent === next) {
+                useAgents.getState().setWorkMode("simple", { agent: next, session: tab.session });
+              }
+            }}
+          >
+            {(agents.includes(agent) ? agents : [agent, ...agents]).map(name => (
+              <option id={domId(sid("agent-simple-option"), name)} key={name} value={name}>{labelOf(name)}</option>
+            ))}
+          </select>
+        }
         onDirty={setDraftDirty}
         actions={composer}
         scope={scope}

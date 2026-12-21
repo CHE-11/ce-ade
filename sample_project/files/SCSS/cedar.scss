@@ -1,0 +1,5 @@
+$gap: 3px;
+.cedar {
+  padding: $gap;
+  &:hover { color: teal; }
+}

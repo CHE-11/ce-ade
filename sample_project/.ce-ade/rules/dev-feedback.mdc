@@ -1,0 +1,15 @@
+---
+description: Read the running ce-ade window through the dev feedback MCP while building.
+alwaysApply: true
+---
+
+# Dev feedback
+
+Use the ce-ade MCP with either debug task. Prefer `Run Dev Hidden` for automated verification.
+
+- `app_status` — whether the debug window is up, and how old the snapshot is
+- `workspace` — roots, selection, active repo, dialogs, activity log
+- `ui_tree` — visible elements and their ids. Pass `idPrefix` to narrow the list
+- `console` — recent warnings and errors
+
+Never use the Vite URL, browser tools or `vite preview` for verification. If `app_status` is unavailable or stale, check both dev tasks and wait for the active run. If neither is active, start `Run Dev Hidden` with Tasks MCP. Confirm the dev profile finished in `task_log`, then call `app_status`, `workspace`, `ui_tree` and `console` in this turn. On Windows, inspect `screenshot` alongside `ui_tree` for visual changes.

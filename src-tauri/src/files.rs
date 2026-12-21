@@ -189,6 +189,21 @@ pub(crate) fn is_same_path(left: &Path, right: &Path) -> bool {
     }
 }
 
+pub fn open_folder(path: &Path) -> Result<(), String> {
+    if !path.is_dir() {
+        return Err(format!("Cannot find project folder: {}", path.display()));
+    }
+    let directory = display_path(path);
+    #[cfg(windows)]
+    {
+        reveal_existing(&directory)
+    }
+    #[cfg(not(windows))]
+    {
+        start_default(&directory)
+    }
+}
+
 pub fn reveal_path(path: &Path) -> Result<(), String> {
     let target = if path.exists() {
         display_path(path)

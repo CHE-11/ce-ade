@@ -26,9 +26,10 @@ export function installWindowClose(busy: () => boolean, confirmFiles: () => Prom
     try {
       const activity = await windowActivity();
       const check = new CustomEvent("check-window-close", {
-        cancelable: true, detail: { dirty: activity.unsavedDraft },
+        cancelable: true, detail: { dirty: activity.unsavedDraft, exiting: activity.lastWorkspace },
       });
-      if (activity.busy || !window.dispatchEvent(check) || busy()) {
+      const idle = window.dispatchEvent(check);
+      if (!idle || (!activity.lastWorkspace && (activity.busy || busy()))) {
         report("Finish or cancel active conversations before closing this window.");
         return;
       }

@@ -1,4 +1,5 @@
-export type WindowActivity = { busy: boolean; unsavedDraft: boolean };
+export type WindowActivity = { busy: boolean; unsavedDraft: boolean; lastWorkspace: boolean };
+export type StopProjectRuntime = { project: string };
 export type ConversationKey =
   | { kind: "agent"; project: string; agent: string; session: string }
   | { kind: "chat"; folder: string | null; id: string };
@@ -549,6 +550,10 @@ export interface CliOpen {
   errors: string[];
   mode: WindowMode | null;
   forwarded: boolean;
+}
+
+export interface RevealInExplorerOptions {
+  openFolder: boolean;
 }
 
 /** A folder opened as a project. `id` stays the same when the project is renamed. */

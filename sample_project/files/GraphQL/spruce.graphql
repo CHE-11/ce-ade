@@ -1,0 +1,3 @@
+query SpruceStock {
+  stock(species: "spruce") { trays total }
+}

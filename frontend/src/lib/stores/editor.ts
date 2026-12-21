@@ -1299,6 +1299,12 @@ export const useEditor = create<EditorStore>((set, get) => {
   };
 });
 
+export function closeProjectTerminals(project: string) {
+  const state = useEditor.getState();
+  const source = state.project && sameProject(state.project, project) ? state : restore(project, true);
+  state.dropSavedTabs(project, Object.values(source.tabs).filter(tab => tab.kind === "terminal").map(tab => tab.id));
+}
+
 /** Closes editor tabs that show these agent chats, including a project that is not open. */
 export function closeAgentEditorTabs(projectPath: string, agent: string, sessions: string[]) {
   const names = new Set(sessions);

@@ -89,6 +89,8 @@ fn read_status(path: &Path) -> Result<RepoStatus, String> {
             "--porcelain=v2",
             "--branch",
             "--untracked-files=normal",
+            "--",
+            super::EXCLUDE_ATOMIC_WRITES,
         ],
     )?;
     let scan = parse_scan_status(&porcelain);
@@ -206,7 +208,7 @@ pub fn current_branch(path: &Path) -> Result<CurrentBranch, String> {
 }
 
 pub fn is_dirty(path: &Path) -> Result<bool, String> {
-    let output = git(path, &["status", "--porcelain=v1", "-uall"])?;
+    let output = git(path, &["status", "--porcelain=v1", "-uall", "--", super::EXCLUDE_ATOMIC_WRITES])?;
     Ok(output.lines().any(|line| !line.trim().is_empty()))
 }
 

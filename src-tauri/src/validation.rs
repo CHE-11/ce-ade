@@ -71,13 +71,15 @@ pub struct ValidationProgressEvent {
 }
 
 struct RunControl {
+    project: String,
     cancelled: AtomicBool,
     pids: Mutex<Vec<u32>>,
 }
 
 impl RunControl {
-    fn new() -> Self {
+    fn new(project: &str) -> Self {
         Self {
+            project: crate::project_ade::project_key(project),
             cancelled: AtomicBool::new(false),
             pids: Mutex::new(Vec::new()),
         }
@@ -118,10 +120,16 @@ pub fn cancel(run_id: &str) {
 }
 
 pub fn cancel_all() {
+    cancel_matching(None);
+}
+
+pub fn cancel_matching(project: Option<&str>) {
+    let key = project.map(crate::project_ade::project_key);
     let controls: Vec<Arc<RunControl>> = active_runs()
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .values()
+        .filter(|ctrl| key.as_ref().is_none_or(|k| *k == ctrl.project))
         .cloned()
         .collect();
     for ctrl in controls {
@@ -140,7 +148,7 @@ pub fn run(app: Option<&AppHandle>, request: ValidationRunRequest) -> Validation
         };
     }
 
-    let control = Arc::new(RunControl::new());
+    let control = Arc::new(RunControl::new(&request.project));
     {
         active_runs()
             .lock()

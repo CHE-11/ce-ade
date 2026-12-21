@@ -1,0 +1,3 @@
+# Hard-deny paths the agent must not view. Add gitignore-style patterns here.
+# Negation (!) rules are not supported in this file.
+

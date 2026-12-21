@@ -14,7 +14,7 @@ pub fn commit_repo(path: &Path, message: &str) -> Result<(), String> {
         return Err("Nothing to commit".into());
     }
 
-    git(path, &["add", "-A"])?;
+    git(path, &["add", "-A", "--", super::EXCLUDE_ATOMIC_WRITES])?;
     match message.split_once("\n\n") {
         Some((subject, body)) if !body.trim().is_empty() => {
             git(path, &["commit", "-m", subject.trim(), "-m", body.trim()])?;

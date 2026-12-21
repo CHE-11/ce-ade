@@ -55,7 +55,7 @@ export function transcriptPrompt(source: string) {
     if (skills && !labels.includes("Skills")) labels.push("Skills");
     text = text.slice(at + close.length).replace(/^[\r\n]+/, "");
   }
-  if (text.startsWith(start)) {
+  while (text.startsWith(start)) {
     const normalized = text.replaceAll("\r\n", "\n");
     const at = normalized.indexOf("\n" + end);
     if (at > 0) {
@@ -64,11 +64,13 @@ export function transcriptPrompt(source: string) {
         if (Array.isArray(paths) && paths.every(path => typeof path === "string")) {
           labels.push(...paths);
           text = normalized.slice(at + end.length + 1).replace(/^\n\n/, "");
+          continue;
         }
       } catch {
         // Leave malformed or hand-written blocks visible.
       }
     }
+    break;
   }
   return { text, labels };
 }

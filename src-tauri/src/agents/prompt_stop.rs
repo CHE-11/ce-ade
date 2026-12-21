@@ -60,6 +60,14 @@ impl Drop for Guard {
     }
 }
 
+pub(super) fn stop_matching(key: Option<&str>) {
+    for entry in PENDING.lock().unwrap_or_else(|e| e.into_inner()).iter_mut() {
+        if key.is_none_or(|k| crate::project_ade::project_key(&entry.project) == k) {
+            entry.stopped = true;
+        }
+    }
+}
+
 pub(super) fn request(id: &str, project: &str, agent: &str, session: &str) -> Result<bool, String> {
     let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
     let Some(entry) = pending.iter_mut().find(|p| p.id == id) else { return Ok(false) };
@@ -89,6 +97,17 @@ mod tests {
             "turnId": id, "project": "/repo", "agent": "codex",
             "session": "main", "prompt": "hi"
         })).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn project_close_cancels_before_worker_registration() {
+        let guard = Guard::register(&serde_json::from_value(serde_json::json!({
+            "turnId": "project-close-pending", "project": "closing", "agent": "codex",
+            "session": "main", "prompt": "hi"
+        })).unwrap()).unwrap();
+        stop_matching(Some("closing"));
+        let result = guard.run(|| panic!("closed project dispatched")).unwrap();
+        assert!(matches!(result.status, TurnStatus::Cancelled));
     }
 
     #[test]

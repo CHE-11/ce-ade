@@ -1,3 +1,4 @@
+import { releaseNotes } from "./release-notes.mjs";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -56,7 +57,7 @@ if (remote.status !== 0) {
 }
 
 const slug = githubSlug();
-const notes = releaseNotes(slug);
+const notes = releaseNotes(slug, tag);
 const signature = readFileSync(signaturePath, "utf8").trim();
 const downloadUrl = `https://github.com/${slug}/releases/download/${tag}/${setupName}`;
 const platform = { signature, url: downloadUrl };
@@ -93,52 +94,6 @@ run([
   "--latest",
 ]);
 console.log(`\nPublished ${tag} with ${setupName}`);
-
-function releaseNotes(slug) {
-  const previous = previousTag();
-  const range = previous ? `${previous}..HEAD` : "HEAD";
-  const subjects = git(["log", range, "--pretty=%s"])
-    .split(/\r?\n/)
-    .map((subject) => subject.trim())
-    .filter(Boolean);
-  const bullets = [];
-  for (const subject of subjects) {
-    if (/^chore(\([^)]+\))?: bump version\b/i.test(subject)) {
-      continue;
-    }
-    const match = /^(feat|fix|perf)(\([^)]+\))?(!)?:\s+(.+)$/.exec(subject);
-    if (!match) {
-      continue;
-    }
-    const summary = sentence(match[4]);
-    if (summary) {
-      bullets.push(`- ${summary}`);
-    }
-  }
-  if (bullets.length > 0) {
-    return bullets.join("\n");
-  }
-  if (previous) {
-    return `**Full Changelog**: https://github.com/${slug}/compare/${previous}...${tag}`;
-  }
-  return `**Full Changelog**: https://github.com/${slug}/releases/tag/${tag}`;
-}
-
-function previousTag() {
-  const tags = git(["tag", "--sort=-v:refname"])
-    .split(/\r?\n/)
-    .map((item) => item.trim())
-    .filter(Boolean);
-  return tags.find((item) => item !== tag) ?? null;
-}
-
-function sentence(value) {
-  const text = value.trim().replace(/\.+$/, "");
-  if (!text) {
-    return "";
-  }
-  return text.charAt(0).toUpperCase() + text.slice(1);
-}
 
 function githubSlug() {
   const url = git(["remote", "get-url", "origin"]);

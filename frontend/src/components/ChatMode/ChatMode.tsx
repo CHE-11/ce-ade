@@ -97,7 +97,7 @@ function ManagedChatWorkspace({ visible, folder, workspace }: Props & { workspac
   const [busy, setBusy] = useState(new Set<string>());
   useEffect(() => {
     const check = (event: Event) => {
-      if (busy.size) event.preventDefault();
+      if (busy.size && !(event as CustomEvent).detail.exiting) event.preventDefault();
       if (secondaryWindow() && state.tabs.some(tab => tab.draft || tab.attachments.length)) {
         (event as CustomEvent<{ dirty: boolean }>).detail.dirty = true;
       }

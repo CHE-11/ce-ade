@@ -164,7 +164,7 @@ fn parse_name_status(output: &str) -> Vec<FileChange> {
 
 pub fn collect_ai_context(path: &Path) -> Result<String, String> {
     ensure_repo(path)?;
-    let porcelain = git(path, &["status", "--porcelain=v1", "-uall"])?;
+    let porcelain = git(path, &["status", "--porcelain=v1", "-uall", "--", super::EXCLUDE_ATOMIC_WRITES])?;
     let files = parse_porcelain(&porcelain);
     if files.is_empty() {
         return Err("Nothing to commit".into());
@@ -530,7 +530,7 @@ fn allocate_budget(lengths: &[usize], budget: usize) -> Vec<usize> {
 }
 
 fn change_summary(path: &Path, limit: usize) -> Result<(Vec<FileChange>, String, bool), String> {
-    let porcelain = git(path, &["status", "--porcelain=v1", "-uall"])?;
+    let porcelain = git(path, &["status", "--porcelain=v1", "-uall", "--", super::EXCLUDE_ATOMIC_WRITES])?;
     let files = parse_porcelain(&porcelain);
     let mut patch = working_diff(path);
     append_untracked(path, &porcelain, &mut patch);

@@ -1,0 +1,5 @@
+$gap: 5px;
+.pine {
+  padding: $gap;
+  &:hover { color: teal; }
+}

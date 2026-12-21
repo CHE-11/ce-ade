@@ -66,8 +66,31 @@ async function setup(confirm = true, identities = new Map(), present = new Set()
       return paths.map(path => markers.has(path));
     } },
   });
-  return { state, addProjectFolders, scans, probes, writes, conflict: store.useCheckoutConflict };
+  return { state, onProjectClose: store.onProjectClose, addProjectFolders, scans, probes, writes, conflict: store.useCheckoutConflict };
 }
+
+test("switches preserve work, explicit closure targets only the closed projects", async () => {
+  const { state, onProjectClose } = await setup();
+  const stopped = [];
+  onProjectClose(path => stopped.push(path));
+  const a = await state().add("root");
+  const b = await state().add("root/nested");
+  state().open(a.id);
+  state().open(b.id);
+  assert.deepEqual(stopped, []);
+  await state().remove(a.id);
+  assert.deepEqual(stopped, ["root"]);
+  assert.equal(state().activeId, b.id);
+  state().close();
+  assert.deepEqual(stopped, ["root", "root/nested"]);
+  await state().add("other");
+  await state().add("third");
+  stopped.length = 0;
+  await state().remove([b.id, "other"]);
+  assert.deepEqual(stopped, ["root/nested", "other"]);
+  await state().closeAll();
+  assert.deepEqual(stopped, ["root/nested", "other", "third"]);
+});
 
 const stable = "81f8a945-2df0-41da-8013-20c28e21c381";
 

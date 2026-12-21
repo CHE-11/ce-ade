@@ -46,6 +46,20 @@ type ProjectsStore = {
   moveGroup: (id: string, beforeId: string | null) => Promise<void>;
 };
 
+// Explicit closure only. Changing the active project keeps background work alive.
+let onClose: ((project: string) => void) | undefined;
+export function onProjectClose(handler: (project: string) => void) {
+  onClose = handler;
+  return () => { if (onClose === handler) onClose = undefined; };
+}
+
+function closeRuntime(state: ProjectsStore, id: string | null) {
+  if (!id) return;
+  const path = id === ALL_PROJECTS_ID ? state.allProjectsPath
+    : state.groupPaths[id] ?? state.projects.find(project => project.id === id && project.localPath)?.path;
+  if (path) onClose?.(path);
+}
+
 const MAX_GROUP_NAME = 120;
 const MAX_GROUPS = 100;
 
@@ -310,19 +324,25 @@ export const useProjects = create<ProjectsStore>((set, get) => ({
       : { groupPaths: { ...state.groupPaths, [id]: path } },
   ),
   close: () => {
+    closeRuntime(get(), get().activeId);
     set({ activeId: null });
     writeState(ACTIVE_KEY, null);
   },
   closeAll: async () => {
     const { projects, groups, loaded } = get();
     if (!loaded || (!projects.length && !groups.length)) return;
+    const state = get();
     await patchAppSettings({ projects: [], projectGroups: [] });
+    for (const project of [...projects, ...groups]) closeRuntime(state, project.id);
+    closeRuntime(state, ALL_PROJECTS_ID);
     set({ projects: [], groups: [], activeId: null, allProjectsPath: null, groupPaths: {} });
     writeState(ACTIVE_KEY, null);
   },
   remove: async (id) => {
     const removed = new Set(Array.isArray(id) ? id : [id]);
+    for (const projectId of removed) closeRuntime(get(), projectId);
     const projects = get().projects.filter((project) => !removed.has(project.id));
+    if (projects.length < 2 && get().projects.length >= 2) closeRuntime(get(), ALL_PROJECTS_ID);
     const groups = cleanProjectGroups(get().groups, projects);
     const activeId = removed.has(get().activeId ?? "") || (get().activeId === ALL_PROJECTS_ID && projects.length < 2) ? null : get().activeId;
     set({ projects, groups, activeId });
@@ -356,6 +376,7 @@ export const useProjects = create<ProjectsStore>((set, get) => ({
     await persistGroups();
   },
   removeGroup: async (id) => {
+    closeRuntime(get(), id);
     const groupPaths = { ...get().groupPaths };
     delete groupPaths[id];
     const activeId = get().activeId === id ? null : get().activeId;

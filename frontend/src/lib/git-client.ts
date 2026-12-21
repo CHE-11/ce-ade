@@ -4,7 +4,11 @@ export function conversationAccess(key: ConversationKey, action: WriterAction, d
   return invoke<boolean>("conversation_access", { key, action, dirty });
 }
 
-import type { WindowActivity, WindowMode } from "../../../types/git";
+import type { StopProjectRuntime, WindowActivity, WindowMode } from "../../../types/git";
+
+export function stopProjectRuntime(project: string) {
+  return invoke<void>("stop_project_runtime", { project } satisfies StopProjectRuntime);
+}
 
 export function windowActivity() {
   return invoke<WindowActivity>("window_activity");
@@ -19,7 +23,7 @@ import type { FreeHandSetup, FreeHandTarget, SwarmOptions, SwarmAction } from ".
 import type { PromptRequest as SwarmRequest, TurnResult as SwarmResult } from "../../../types/agents";
 import { invoke } from "./performance/ipc";
 import type { SuggestionIgnoreRequest } from "../../../types/git";
-import type { ExplorerIgnoreEntry, ExplorerIgnoreMark } from "../../../types/git";
+import type { ExplorerIgnoreEntry, ExplorerIgnoreMark, RevealInExplorerOptions } from "../../../types/git";
 import type { ManagedPlugin, PluginPreview, PluginConfig, PluginCompression } from "../../../types/git";
 
 export function swarmRecovery(project: string, agent: string, session: string, recordId: string, dismiss?: string) {
@@ -462,8 +466,8 @@ export function abortMerge(path: string) {
   return invoke<string>("abort_merge", { path });
 }
 
-export function revealInExplorer(path: string) {
-  return invoke<void>("reveal_in_explorer", { path });
+export function revealInExplorer(path: string, options?: RevealInExplorerOptions) {
+  return invoke<void>("reveal_in_explorer", { path, openFolder: options?.openFolder });
 }
 
 export function copyFilePaths(paths: ClipboardFilePaths) {

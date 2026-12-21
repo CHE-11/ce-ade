@@ -1,3 +1,6 @@
+// Match both legacy target-based and short atomic-write names, including stale files.
+const EXCLUDE_ATOMIC_WRITES: &str = ":(exclude,glob)**/.*.ce-ade-[0-9]*-[0-9]*.tmp";
+
 mod branch;
 mod changes;
 pub(crate) mod command;
@@ -234,6 +237,10 @@ mod tests {
         run_git(&beta, &["commit", "-m", "initial"]);
         fs::write(beta.join("note.txt"), "hello\n").unwrap();
 
+        let agents = beta.join("ai/agents");
+        fs::create_dir_all(&agents).unwrap();
+        fs::write(agents.join(".a.b.activity.ce-ade-123-456.tmp"), "partial").unwrap();
+        fs::write(beta.join(".write.ce-ade-123-789.tmp"), "partial").unwrap();
         let before = status_of(&beta);
         assert!(before.error.is_none(), "{:?}", before.error);
         assert!(before.dirty);
@@ -243,6 +250,8 @@ mod tests {
 
         commit_repo(&beta, "chore: add note").unwrap();
 
+        let tracked = git(&beta, &["ls-files"]).unwrap();
+        assert!(!tracked.contains(".ce-ade-"), "{tracked}");
         let after = status_of(&beta);
         assert!(!after.dirty, "{:?}", after);
         let subject = git(&beta, &["log", "-1", "--pretty=%s"]).unwrap();

@@ -80,13 +80,17 @@ pub fn respond_approval(
 }
 
 pub fn cancel_approvals_for_turn(turn_id: &str) {
+    cancel_approvals(|item| item.turn_id.as_deref() == Some(turn_id));
+}
+
+fn cancel_approvals(matches: impl Fn(&PendingTaskApproval) -> bool) {
     let removed: Vec<(String, PendingTaskApproval)> = {
         let mut approvals = pending_approvals()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let ids: Vec<String> = approvals
             .iter()
-            .filter(|(_, item)| item.turn_id.as_deref() == Some(turn_id))
+            .filter(|(_, item)| matches(item))
             .map(|(id, _)| id.clone())
             .collect();
         ids.into_iter()
@@ -1223,8 +1227,24 @@ fn shutdown_run(project: &str, name: &str, expected: Option<u64>, restart: bool,
 }
 
 pub fn stop_all() {
-    cancel_all_approvals();
-    let ids: Vec<u64> = lock().values().filter_map(|log| log.terminal_id).collect();
+    stop_matching(None);
+}
+
+pub fn stop_matching(project: Option<&str>) {
+    let key = project.map(project_key);
+    let owns = |path: &str| key.as_ref().is_none_or(|k| *k == project_key(path));
+    cancel_approvals(|item| owns(&item.project));
+    // Invalidate pending launches before releasing the lock to close the PTYs.
+    let ids: Vec<u64> = lock().values_mut().filter(|log| owns(&log.project) && (log.running || log.restarting || log.terminal_id.is_some())).filter_map(|log| {
+        log.restarting = false;
+        log.stopped = true;
+        log.ready = false;
+        if log.terminal_id.is_none() {
+            log.running = false;
+        }
+        publish(log);
+        log.terminal_id
+    }).collect();
     for id in ids {
         crate::terminal::close_session(id);
     }
@@ -1362,6 +1382,25 @@ fn strip_ansi(line: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_close_rejects_late_terminals_and_leaves_nested_projects_running() {
+        let project = "test-project-close";
+        let nested = "test-project-close/child";
+        for path in [project, nested] {
+            lock().insert(run_key(path, "Dev"), Log {
+                project: path.into(), name: "Dev".into(), generation: 17, running: true,
+                ..Default::default()
+            });
+        }
+        stop_matching(Some("test-project-close/"));
+        assert_eq!(phase(&lock()[&run_key(project, "Dev")]), "stopped");
+        assert!(attach_terminal(project, "Dev", 123, 17).is_err());
+        assert!(attach_terminal(nested, "Dev", 124, 17).is_ok());
+        for path in [project, nested] {
+            lock().remove(&run_key(path, "Dev"));
+        }
+    }
 
     #[test]
     fn final_log_only_dismisses_the_starting_turns_unshared_tab() {

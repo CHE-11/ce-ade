@@ -72,7 +72,7 @@ export function LocalChatWorkspace({ visible, root, fileScope, path }: Props) {
     const check = (event: Event) => {
       for (const { useAiChat } of sessions.values()) {
         const chat = useAiChat.getState();
-        if (chat.phase !== "idle") event.preventDefault();
+        if (chat.phase !== "idle" && !(event as CustomEvent).detail.exiting) event.preventDefault();
         if (chat.draft || chat.attachments.length) (event as CustomEvent<{ dirty: boolean }>).detail.dirty = true;
       }
     };

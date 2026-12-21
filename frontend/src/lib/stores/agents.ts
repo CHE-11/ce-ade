@@ -303,6 +303,7 @@ type AgentStore = {
   setWorkMode: (mode: WorkModeId, target?: { agent: string; session: string }) => void;
   cancel: (target?: { agent: string; session: string }, cooperativeOnly?: boolean) => Promise<void>;
   /** Stops a chat's turn in any project, not only the open one. */
+  stopProject: (project: string) => Promise<void>;
   stopChat: (project: string, agent: string, name: string) => Promise<void>;
   removeQueued: (turnId: string, target?: { agent: string; session: string }) => void;
   updateQueued: (turnId: string, text: string, target?: { agent: string; session: string }) => void;
@@ -933,7 +934,7 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
     if (!fallback) return;
     // Keep a useful label while the agent works, including when title generation fails.
     if (outcome === null) noteRequestSummary(project, agent, name, fallback);
-    if (turn.workMode === "cheap") return;
+    if (turn.workMode === "cheap" || turn.workMode === "simple") return;
     const request = turn.text.trim().slice(0, 1800) || fallback;
     const generated = generateChatTitle({ project, agent, model, request, outcome });
     void titleRequests.run(id, generated, title => noteRequestSummary(project, agent, name, title, destination))
@@ -976,12 +977,12 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
     remember(project, agentName, sessionName, { kind: "running", label: "Running", detail: null }, true);
     const resolved = queueOptions({ ...next, agent: agentName });
     const simple = next.workMode === "simple";
-    const turnModel = simple ? null : resolved.model || null;
+    const turnModel = resolved.model || null;
     const options = resolved.model === next.model ? next : resolved;
-    if (!simple) updateChatTitle(project, agentName, sessionName, next, turnModel, null);
-    const turnFast = turnModel && supportsFast(useAgentCatalog.getState().advertised, agentName, turnModel)
+    updateChatTitle(project, agentName, sessionName, next, turnModel, null);
+    const turnFast = !simple && turnModel && supportsFast(useAgentCatalog.getState().advertised, agentName, turnModel)
       ? options.fast : undefined;
-    const turnThinking = simple ? null : options.thinking;
+    const turnThinking = options.thinking;
     useChatStats.getState().beginTurn(project, agentName, sessionName, {
       turnId: next.turnId,
       startedAt,
@@ -1063,7 +1064,9 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
       }
       const modeForTurn = workModeOf(next.workMode);
       const context = kept.map(formatAgentContext).join("\n\n");
-      let prompt = [context, next.text].filter(Boolean).join("\n\n");
+      // Simple's native runner adds whole files in its own history block.
+      const selections = simple ? kept.filter(item => item.text != null) : [];
+      let prompt = withAttachments(next.text, selections.map(formatAgentContext).join("\n\n"), selections);
       let skillNames: string[] = [];
       if (!simple) {
         // Paths and examples inside an approved plan are not slash commands.
@@ -1096,7 +1099,7 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
       }
       useChatStats.getState().noteInputs(next.turnId, kept, keptMedia, skillNames);
       const creating = pendingSession.get(activityKey(project, agentName, sessionName));
-      if (!simple && creating) await creating;
+      if (creating) await creating;
       if (!active()) return;
       const permissions = await currentAgentPermissions();
       const owner = sessionsFor(project)?.[key];
@@ -1112,7 +1115,7 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
         ? chat.sessions.find(item => item.name === sessionName)?.title : null;
       transcriptDestinations.set(next.turnId, transcriptDestination());
       turnOwners.set(next.turnId, { project, agent: agentName, session: sessionName, title });
-      if (!simple && owner.recordId) signalActivity(next.turnId, project, agentName, owner.recordId, () => turnOwners.has(next.turnId));
+      if (owner.recordId) signalActivity(next.turnId, project, agentName, owner.recordId, () => turnOwners.has(next.turnId));
       const dispatch: typeof sendAgentPrompt = modeForTurn.id === "cheap"
         ? request => cheapPrompt(request, formatChatTranscript(state.items.slice(-20)).slice(-5000))
         : modeForTurn.id === "swarm"
@@ -1133,7 +1136,7 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
         project,
         agent: agentName,
         session: sessionName,
-        recordId: simple ? null : owner.recordId,
+        recordId: owner.recordId,
         prompt,
         rulePaths: simple ? kept.filter(item => item.text == null).map(item => item.path) : rulePaths(next.text, kept, keptMedia),
         permissionMode: next.policyOverride ? permissions.permissionMode : (modeForTurn.permission ?? permissions.permissionMode),
@@ -1302,7 +1305,7 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
     if (turn.workMode !== "simple" && pendingSummary) noteRequestSummary(project, agent, session, pendingSummary, destination);
     const reply = [...turnSession.items].reverse().find(item => item.kind === "message" && item.turnId === result.turnId);
     const outcome = reply?.kind === "message" ? reply.text.slice(0, 1150) : "";
-    if (turn.workMode !== "simple") updateChatTitle(project, agent, session, turn, turn.model || null, `${result.status}: ${outcome}`, destination);
+    updateChatTitle(project, agent, session, turn, turn.model || null, `${result.status}: ${outcome}`, destination);
     const current = get().project;
     const turnItems = sessionsFor(project)?.[key]?.items ?? null;
     useChatStats.getState().finishTurn(result, Date.now() - startedAt, turnItems);
@@ -1945,6 +1948,15 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
         }
       }
     },
+    stopProject: async project => {
+      const chats = Object.values(sessionsFor(project) ?? {});
+      // A local stop can finish synchronously and start the next queued turn.
+      for (const chat of chats) {
+        if (chat.queue.length) patchOwnedSession(project, chat.key, () => ({ queue: [] }));
+      }
+      await Promise.all(chats.filter(chat => chat.running).map(chat =>
+        get().stopChat(project, chat.agent, chat.name)));
+    },
     stopChat: async (project, agent, name) => {
       const current = get().project;
       if (current && sameProject(current, project) && get().states[sessionKey(agent, name)]?.running) {
@@ -2405,6 +2417,11 @@ export function reconcileCommands() {
     }
     return null;
   });
+}
+
+export function stopProjectAgents(project: string) {
+  const stores = [useAgents, ...workers.values()];
+  return Promise.all(stores.map(store => store.getState().stopProject(project)));
 }
 
 export function companionStore(project: string) {

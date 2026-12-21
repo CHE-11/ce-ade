@@ -559,7 +559,7 @@ pub fn ignore_change(repo: &Path, kind: &str, target: &str) -> Result<(), String
 
 fn rename_source(repo: &Path, relative: &str) -> Result<Option<String>, String> {
     // A path-limited status turns `R old -> new` into `A new`, which hides the source.
-    let porcelain = git(repo, &["status", "--porcelain=v1", "-uall"])?;
+    let porcelain = git(repo, &["status", "--porcelain=v1", "-uall", "--", super::EXCLUDE_ATOMIC_WRITES])?;
     for change in parse_porcelain(&porcelain) {
         if change.path == relative {
             if change.previous_path.is_some() {

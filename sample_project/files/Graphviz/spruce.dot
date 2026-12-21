@@ -1,0 +1,3 @@
+digraph spruce {
+  "Spruce" -> "15 trays" -> "90 seedlings";
+}
