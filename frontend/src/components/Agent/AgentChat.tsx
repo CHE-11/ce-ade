@@ -11,6 +11,7 @@ import { useShallow } from "zustand/react/shallow";
 import { BUILTIN_AGENTS, builtinAgentLabel, selectableAgents } from "../../lib/agent-models";
 import { chatLabel } from "../../lib/agent-summary";
 import { AgentBrandIcon, hasAgentBrand } from "./AgentBrandIcon";
+import { AgentCombobox } from "../Settings/AgentCombobox";
 import { cn } from "../../lib/cn";
 import { sessionKey, useSessionSlice, useAgents, type AgentPermissionRequest, type TranscriptItem } from "../../lib/stores/agents";
 import { CodeModeCard } from "./CodeMode/CodeModeCard";
@@ -1116,25 +1117,22 @@ const ChatBody = memo(function ChatBody({
       <WriterNotice id={sid("agent-writer")} access={access} />
       <AgentComposer
         simpleCli={
-          <select
+          <AgentCombobox
             id={sid("agent-simple-cli")}
-            aria-label="Simple mode CLI"
-            title="Choose another CLI to open a separate Simple chat"
-            className="h-6 max-w-36 truncate rounded bg-zinc-900 px-1 text-xs text-zinc-300 hover:bg-zinc-800 focus-visible:outline-sky-400"
+            compact
+            agents={agents.includes(agent) ? agents : [agent, ...agents]}
+            labelFor={labelOf}
+            disabled={false}
             value={agent}
-            onChange={(event) => {
-              const next = event.currentTarget.value;
+            onChange={(next) => {
+              if (next === agent) return;
               const id = openNewAgentChat(next, groupId);
               const tab = id && useEditor.getState().tabs[id];
               if (tab && tab.kind === "agent" && tab.agent === next) {
                 useAgents.getState().setWorkMode("simple", { agent: next, session: tab.session });
               }
             }}
-          >
-            {(agents.includes(agent) ? agents : [agent, ...agents]).map(name => (
-              <option id={domId(sid("agent-simple-option"), name)} key={name} value={name}>{labelOf(name)}</option>
-            ))}
-          </select>
+          />
         }
         onDirty={setDraftDirty}
         actions={composer}

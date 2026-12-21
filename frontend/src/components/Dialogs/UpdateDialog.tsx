@@ -1,3 +1,6 @@
+import Markdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import { openGithubUrl } from "../../lib/git-client";
 import { Button } from "../Button";
 import { Dialog } from "./Dialog";
 import type { UpdateDialogMode } from "../../lib/use-app-update";
@@ -25,9 +28,36 @@ export function UpdateDialog({ open, mode, version, notes, progress, error, onCl
           <p id="update-dialog-version" className="text-sm text-zinc-400">
             {mode === "notes" ? `ce-ade ${version}` : `Version ${version} is ready to install.`}
           </p>
-          <pre id="update-dialog-notes" className="mt-3 max-h-64 overflow-auto font-sans text-sm whitespace-pre-wrap text-zinc-200">
-            {notes || "No release notes were published."}
-          </pre>
+          <div
+            id="update-dialog-notes"
+            className="mt-3 max-h-64 overflow-auto text-sm leading-relaxed text-zinc-200 [overflow-wrap:anywhere]
+              [&_h1]:text-lg [&_h2]:text-base [&_:is(h1,h2,h3,h4,h5,h6)]:font-semibold
+              [&_ul]:list-disc [&_ol]:list-decimal [&_ul]:pl-5 [&_ol]:pl-5 [&>*+*]:mt-2
+              [&_blockquote]:border-l-2 [&_blockquote]:pl-3 [&_code]:rounded [&_code]:bg-zinc-800
+              [&_code]:px-1 [&_pre]:overflow-x-auto [&_td]:p-1 [&_th]:p-1"
+          >
+            <Markdown
+              remarkPlugins={[remarkGfm]}
+              components={{
+                img: ({ alt }) => alt,
+                a: ({ href, children }) =>
+                  href?.startsWith("https://github.com/") ? (
+                    <a
+                      href={href}
+                      className="text-sky-400 underline underline-offset-2"
+                      onClick={(event) => {
+                        event.preventDefault();
+                        void openGithubUrl(href).catch(console.error);
+                      }}
+                    >
+                      {children}
+                    </a>
+                  ) : children,
+              }}
+            >
+              {notes || "No release notes were published."}
+            </Markdown>
+          </div>
         </>
       ) : null}
 
