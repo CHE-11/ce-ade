@@ -50,9 +50,9 @@ test("migrated Plugins moves to either rail and survives reload", async () => {
       useLayout.getState().showTool(tool);
       assert.equal(savedLayout().bottomOpen, true);
     }
-    assert.deepEqual(savedLayout().bottomTools, ["plugins", "projects"]);
+    assert.deepEqual(savedLayout().bottomTools, [...before.bottomTools, "plugins", "projects"]);
     useLayout.getState().moveTool("projects", "right");
-    assert.deepEqual(savedLayout().bottomTools, ["plugins"]);
+    assert.deepEqual(savedLayout().bottomTools, [...before.bottomTools, "plugins"]);
     assert.equal(savedLayout().bottomTab, "terminal");
     assert.equal(sideOf(savedLayout(), "projects"), "right");
   } finally {

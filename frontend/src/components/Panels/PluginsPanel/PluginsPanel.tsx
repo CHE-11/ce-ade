@@ -22,8 +22,7 @@ const heading = "text-[10px] font-semibold uppercase tracking-wide text-zinc-400
 
 function launch(project:string,login:boolean) {
   useTerminals.getState().add(project,project,{title:"FreeHand",command:(/windows/i.test(navigator.userAgent)?"wsl.exe --exec ":"")+"uvx --python 3.12 --from freehand-ai freehand"+(login?" login":"")});
-  const layout=useLayout.getState();
-  if(!layout.bottomOpen || layout.bottomCollapsed || layout.bottomTab!=="terminal") layout.toggleBottom("terminal");
+  useLayout.getState().showTool("terminal");
 }
 
 function Configuration({item,project,prefix}:{prefix:string;item:ManagedPlugin;project:string|null}) {

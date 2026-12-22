@@ -256,9 +256,7 @@ function revealTerminal(project: string, terminalKey: string, focus: boolean) {
   // Switching panes would hide the user's input even without calling focus().
   if (!focus && (layout.zen || document.getElementById("bottom-panel")?.contains(document.activeElement))) return;
   useTerminals.getState().activate(project, terminalKey, focus);
-  if (!layout.bottomOpen || layout.bottomTab !== "terminal" || layout.bottomCollapsed || layout.zen) {
-    layout.update({ bottomOpen: true, bottomTab: "terminal", bottomCollapsed: false, zen: false });
-  }
+  layout.showTool("terminal");
 }
 
 let watchingTerminals = false;

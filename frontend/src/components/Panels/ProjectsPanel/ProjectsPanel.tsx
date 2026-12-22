@@ -1009,7 +1009,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
     if (!(await openSavedProject(project.id))) return false;
     const store = useTerminals.getState();
     if (!store.terminals.some(item => item.project === projectKey(project.path) && item.key === tab.key && item.sessionKey === tab.sessionKey)) return false;
-    useLayout.getState().update({ bottomOpen: true, bottomTab: "terminal", bottomCollapsed: false, zen: false });
+    useLayout.getState().showTool("terminal");
     store.activate(project.path, tab.key);
     return true;
   };

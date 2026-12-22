@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { MAX_GROUPS, useEditor } from "./stores/editor";
-import type { RailBand, RailItem, SideId, ToolId } from "./stores/layout";
+import type { RailBand, RailItem, SideId, EditorToolId } from "./stores/layout";
 import type { TabDropZone } from "./tab-drag";
 
 export type RailHover = { side: SideId; band: RailBand; index: number };
@@ -18,6 +18,7 @@ export type RailDrag = {
   x: number;
   y: number;
   hover: RailHover | null;
+  bottomIndex: number | null;
   editor: RailEditorDrop | null;
 };
 
@@ -37,7 +38,7 @@ function sameEditor(left: RailEditorDrop | null, right: RailEditorDrop | null) {
 function same(left: RailDrag | null, right: RailDrag | null) {
   if (left === right) return true;
   if (!left || !right) return false;
-  return left.tool === right.tool && left.x === right.x && left.y === right.y && left.hover?.side === right.hover?.side && left.hover?.band === right.hover?.band && left.hover?.index === right.hover?.index && sameEditor(left.editor, right.editor);
+  return left.tool === right.tool && left.x === right.x && left.y === right.y && left.bottomIndex === right.bottomIndex && left.hover?.side === right.hover?.side && left.hover?.band === right.hover?.band && left.hover?.index === right.hover?.index && sameEditor(left.editor, right.editor);
 }
 
 export function getRailDrag() {
@@ -59,8 +60,12 @@ export function useRailDrag() {
   return useSyncExternalStore(subscribe, getRailDrag);
 }
 
-export function useRailDragActive() {
-  return useSyncExternalStore(subscribe, () => drag !== null);
+export function useRailToolDragging() {
+  return useSyncExternalStore(subscribe, () => drag !== null && drag.tool !== "bottom-panel");
+}
+
+export function useRailBottomDropIndex() {
+  return useSyncExternalStore(subscribe, () => drag?.bottomIndex ?? null);
 }
 
 export function useRailStripDropIndex(groupId: string) {
@@ -116,7 +121,7 @@ export function editorDropAt(x: number, y: number): RailEditorDrop | null {
 }
 
 /** Opens the dragged sidebar tool as an editor tab. The sidebar icon and open panel stay put. */
-export function dropRailTool(tool: ToolId, drop: RailEditorDrop) {
+export function dropRailTool(tool: EditorToolId, drop: RailEditorDrop) {
   const editor = useEditor.getState();
   const groupId = editor.groups.some((group) => group.id === drop.groupId) ? drop.groupId : editor.activeGroup;
   if (drop.tabGroupId !== null && drop.dropIndex !== null) {

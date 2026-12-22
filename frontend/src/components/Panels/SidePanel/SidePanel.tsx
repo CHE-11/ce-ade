@@ -1,9 +1,14 @@
+import { ErrorsPanel } from "../ErrorsPanel/ErrorsPanel";
+import { AgentLogPanel } from "../AgentLogPanel/AgentLogPanel";
+import { CompletionLogPanel } from "../CompletionLogPanel/CompletionLogPanel";
+import { FocusLogPanel } from "../FocusLogPanel/FocusLogPanel";
+import { TerminalPanel } from "../TerminalPanel/TerminalPanel";
 import { SidekickPanel } from "../SidekickPanel/SidekickPanel";
 import { EndpointerPanel } from "../EndpointerPanel/EndpointerPanel";
 import { CommandsPanel } from "../CommandsPanel/CommandsPanel";
 import { memo, useMemo, useState } from "react";
 import { cn } from "../../../lib/cn";
-import { useLayout, isToolId, type SideId } from "../../../lib/stores/layout";
+import { useLayout, type SideId } from "../../../lib/stores/layout";
 import { useProjects } from "../../../lib/stores/projects";
 import type { GitUi, Workspace } from "../../../lib/use-git-ui";
 import { ACPXTestPanel } from "../ACPXTestPanel/ACPXTestPanel";
@@ -39,7 +44,7 @@ type Props = {
 /** Tools on one side stay mounted so switching views keeps their state. A side shows one tool at a time. */
 export const SidePanel = memo(function SidePanel({ side, project, projectName, allProjects, workspace, ui, onReveal, explorerReveal, searchSeed, onOpenTerminal, onAddProject }: Props) {
   const order = useLayout((state) => side === "bottom" ? state.bottomTools : state[side].order);
-  const view = useLayout((state) => side === "bottom" ? (isToolId(state.bottomTab) ? state.bottomTab : null) : state[side].active);
+  const view = useLayout((state) => side === "bottom" ? state.bottomTab : state[side].active);
   const sideVisible = useLayout((state) => !state.zen && (side === "bottom" ? state.bottomOpen && !state.bottomCollapsed : state[side].open));
   const usageVisible = sideVisible && view === "usage";
   const projectsVisible = sideVisible && view === "projects";
@@ -56,6 +61,19 @@ export const SidePanel = memo(function SidePanel({ side, project, projectName, a
   return (
     <aside id={side === "bottom" ? "bottom-tools" : side === "left" ? "side-panel" : "side-panel-right"} className={cn("min-h-0 min-w-0 flex-1 flex-col bg-chrome", side === "bottom" && !view ? "hidden" : "flex")}>
 
+      {order.includes("terminal") && (
+        <div id="bottom-panel-terminal" className={cn("min-h-0 min-w-0 flex-1", view === "terminal" ? "flex" : "hidden")}>
+          <TerminalPanel project={project} visible={sideVisible && view === "terminal"} onError={workspace.reportError} />
+        </div>
+      )}
+      {order.includes("agent") && (
+        <div id="bottom-panel-agent" className={view === "agent" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
+          <AgentLogPanel />
+        </div>
+      )}
+      {sideVisible && view === "completion" && <CompletionLogPanel key={project} project={project} />}
+      {sideVisible && view === "focus" && <FocusLogPanel />}
+      {sideVisible && view === "errors" && <ErrorsPanel project={project} />}
       {sideVisible && view === "companion" && <CompanionPanel />}
       {order.includes("endpointer") && (
         <div id={`side-view-endpointer-${side}`} className={cn("min-h-0 min-w-0 flex-1 flex-col", view === "endpointer" ? "flex" : "hidden")}>

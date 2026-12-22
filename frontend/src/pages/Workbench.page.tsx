@@ -21,8 +21,9 @@ import { InternetDownBar } from "../components/InternetDownBar";
 import { ToastHost } from "../components/Toast";
 import { QuickOpen, type QuickOpenPicker } from "../components/QuickOpen/QuickOpen";
 import { GitDialogs } from "../components/Panels/SourceControlPanel/GitDialogs";
+import { cn } from "../lib/cn";
 import { ActivityRail, RailDragGhost } from "../components/ActivityRail";
-import { BottomPanel } from "../components/Panels/BottomPanel/BottomPanel";
+import { BottomPanel, ClosedBottomPanelDropTarget } from "../components/Panels/BottomPanel/BottomPanel";
 import { SidePanel } from "../components/Panels/SidePanel/SidePanel";
 import { ProjectsFilesPanel, resolveProjectsExplorerTarget } from "../components/Panels/ProjectsFilesPanel/ProjectsFilesPanel";
 import { Splitter } from "../components/Splitter";
@@ -717,10 +718,7 @@ export function WorkbenchPage() {
     const target = projectPathRef.current;
     if (!target) return;
     useTerminals.getState().add(target, cwd);
-    const state = useLayout.getState();
-    if (!state.bottomOpen || state.bottomTab !== "terminal" || state.bottomCollapsed) {
-      state.update({ bottomOpen: true, bottomTab: "terminal", bottomCollapsed: false, zen: false });
-    }
+    useLayout.getState().showTool("terminal");
   }, []);
   const openDiffForAgent = useCallback((path: string) => {
     const target = projectPathRef.current;
@@ -1212,7 +1210,7 @@ export function WorkbenchPage() {
           </>
         ) : null}
 
-        <main id="center-column" className={dockLeft ? "flex min-h-0 min-w-0 flex-1 flex-row-reverse" : bottomInRail ? "flex min-h-0 min-w-0 flex-1" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
+        <main id="center-column" className={cn("relative flex min-h-0 min-w-0 flex-1", dockLeft ? "flex-row-reverse" : !bottomInRail && "flex-col")}>
           <div id="center-editor-content" className={fillCenter ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
           {agentPath ? (
             <LocalFileEditor agentMode key={agentPath} path={agentPath} close={closeAgentFile} />
@@ -1292,7 +1290,7 @@ export function WorkbenchPage() {
               : "flex min-h-0 shrink-0 flex-col border-t border-zinc-800"}
             style={fillCenter ? undefined : bottomInRail ? { width: dockWidth } : { height: bottomCollapsed ? undefined : bottomHeight }}
           >
-            <BottomPanel project={projectPath} visible={showBottom} maximized={fillCenter} onMaximize={setMaximized} onError={workspace.reportError}>
+            <BottomPanel project={projectPath} visible={showBottom} maximized={fillCenter} onMaximize={setMaximized}>
               <SidePanel
                 side="bottom"
                 project={projectPath}
@@ -1308,6 +1306,7 @@ export function WorkbenchPage() {
               />
             </BottomPanel>
           </div>
+          {!showBottom && <ClosedBottomPanelDropTarget />}
         </main>
 
         {showRight ? (

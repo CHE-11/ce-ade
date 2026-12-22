@@ -1,30 +1,21 @@
 import {
-  Bot,
   ChevronDown,
   ChevronUp,
   Maximize2,
   Minimize2,
   PanelBottom,
   PanelRight,
-  CircleAlert,
-  Focus,
-  Sparkles,
-  SquareTerminal,
   X,
-  type LucideIcon,
 } from "lucide-react";
 import { memo, useLayoutEffect, useRef, useState } from "react";
 import { cn } from "../../../lib/cn";
 import { useFileErrors } from "../../../lib/monaco/errors";
 import { observeResize } from "../../../lib/observe-resize";
+import { useRailBottomDropIndex, useRailToolDragging } from "../../../lib/rail-drag";
+import { usePanelDrag } from "../../ActivityRail";
 import { TOOL_ICONS } from "../../tool-icons";
-import { ErrorsPanel } from "../ErrorsPanel/ErrorsPanel";
-import { useLayout, TOOL_LABELS, isToolId, type ToolId, type BottomTab } from "../../../lib/stores/layout";
-import { AgentLogPanel } from "../AgentLogPanel/AgentLogPanel";
+import { useLayout, TOOL_LABELS, isToolId, type ToolId } from "../../../lib/stores/layout";
 import { ContextMenu, ContextMenuItem } from "../../ContextMenu";
-import { CompletionLogPanel } from "../CompletionLogPanel/CompletionLogPanel";
-import { FocusLogPanel } from "../FocusLogPanel/FocusLogPanel";
-import { TerminalPanel } from "../TerminalPanel/TerminalPanel";
 
 type Props = {
   children: React.ReactNode;
@@ -32,24 +23,40 @@ type Props = {
   visible: boolean;
   maximized: boolean;
   onMaximize: (value: boolean) => void;
-  onError: (message: string) => void;
 };
-
-const TABS: { tab: BottomTab; label: string; icon: LucideIcon }[] = [
-  { tab: "terminal", label: "Terminal", icon: SquareTerminal },
-  { tab: "errors", label: "Errors", icon: CircleAlert },
-  { tab: "agent", label: "Agent log", icon: Bot },
-  { tab: "completion", label: "Completion log", icon: Sparkles },
-  { tab: "focus", label: "Focus Logs", icon: Focus },
-];
 
 const TAB_LABEL_CLASS =
   "flex h-full shrink-0 items-center gap-1.5 border-b-2 px-2 text-[11px] font-medium tracking-wide uppercase";
 const TAB_ICON_CLASS = "flex h-full shrink-0 items-center justify-center gap-1 border-b-2 px-2";
 
-export const BottomPanel = memo(function BottomPanel({ children, project, visible, maximized, onMaximize, onError }: Props) {
+/** Keep the editor's split targets available around this small drop zone. */
+export function ClosedBottomPanelDropTarget() {
+  const dragging = useRailToolDragging();
+  const hovered = useRailBottomDropIndex() !== null;
+  if (!dragging) return null;
+  return (
+    <div
+      id="bottom-panel-drop"
+      className={cn(
+        "absolute bottom-2 left-1/2 z-40 flex max-w-full -translate-x-1/2 items-center gap-2 rounded border bg-chrome px-3 py-2 text-xs shadow-lg",
+        hovered ? "border-sky-400 text-sky-400" : "border-zinc-700 text-zinc-300",
+      )}
+    >
+      <PanelBottom size={14} />
+      <span id="bottom-panel-drop-label" className="truncate">Move to bottom panel</span>
+    </div>
+  );
+}
+
+export const BottomPanel = memo(function BottomPanel({ children, project, visible, maximized, onMaximize }: Props) {
+  function focusRail(tool: string) {
+    onMaximize(false);
+    requestAnimationFrame(() => document.getElementById("rail-" + tool)?.focus());
+  }
+  const { onPointerDown, suppressClick } = usePanelDrag("bottom", focusRail);
   const tools = useLayout(state => state.bottomTools);
-  const tabs = [...TABS, ...tools.map(tab => ({ tab, label: TOOL_LABELS[tab], icon: TOOL_ICONS[tab] }))];
+  const dropIndex = useRailBottomDropIndex();
+  const tabs = tools.map(tab => ({ tab, label: TOOL_LABELS[tab], icon: TOOL_ICONS[tab] }));
   const inRail = useLayout(state => state.bottomInRail);
   const [menu, setMenu] = useState<{ x: number; y: number; tool?: ToolId } | null>(null);
   const header = useRef<HTMLDivElement>(null);
@@ -71,7 +78,6 @@ export const BottomPanel = memo(function BottomPanel({ children, project, visibl
     if (visible) header.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [visible, tab, compact]);
   const collapsed = useLayout((state) => state.bottomCollapsed);
-  const bodyVisible = visible && !collapsed;
   const files = Object.values(useFileErrors()).filter((file) => file.project === project);
   const count = files.reduce((sum, file) => sum + file.errors.length, 0);
   const tabsRef = useRef<HTMLDivElement>(null);
@@ -98,7 +104,10 @@ export const BottomPanel = memo(function BottomPanel({ children, project, visibl
   }, [visible, count]);
 
   return (
-    <section id="bottom-panel" className={cn("min-h-0 min-w-0 flex-1 flex-col bg-chrome", visible ? "flex" : "hidden")}>
+    <section id="bottom-panel" className={cn("relative min-h-0 min-w-0 flex-1 flex-col bg-chrome", visible ? "flex" : "hidden")}>
+      {dropIndex !== null && (
+        <div id="bottom-panel-drop-highlight" aria-hidden="true" className="pointer-events-none absolute inset-0 z-20 border border-sky-400 bg-sky-500/10" />
+      )}
       <div
         id="bottom-panel-header"
         ref={header}
@@ -118,7 +127,7 @@ export const BottomPanel = memo(function BottomPanel({ children, project, visibl
           data-compact={compact ? "true" : undefined}
           className="flex h-full min-w-0 flex-1 items-center gap-1 overflow-x-auto overflow-y-hidden whitespace-nowrap"
         >
-          {tabs.map((item) => {
+          {tabs.map((item, index) => {
             const Icon = item.icon;
             const tabTitle =
               item.tab === "errors" && count > 0
@@ -133,9 +142,15 @@ export const BottomPanel = memo(function BottomPanel({ children, project, visibl
                 title={tabTitle}
                 aria-label={tabTitle}
                 aria-selected={tab === item.tab}
-                onClick={() => useLayout.getState().update({ bottomTab: item.tab, bottomCollapsed: false })}
+                onPointerDown={event => onPointerDown(event, item.tab)}
+                onClick={() => {
+                  if (!suppressClick.current) useLayout.getState().update({ bottomTab: item.tab, bottomCollapsed: false });
+                }}
                 className={cn(
+                  "cursor-grab active:cursor-grabbing",
                   compact ? TAB_ICON_CLASS : TAB_LABEL_CLASS,
+                  dropIndex === index && "shadow-[inset_2px_0_var(--color-sky-400)]",
+                  dropIndex === tabs.length && index === tabs.length - 1 && "shadow-[inset_-2px_0_var(--color-sky-400)]",
                   tab === item.tab ? "border-sky-400 text-zinc-100" : "border-transparent text-zinc-500 hover:text-zinc-300",
                 )}
               >
@@ -205,16 +220,15 @@ export const BottomPanel = memo(function BottomPanel({ children, project, visibl
               onClick={() => {
                 if (!menu.tool) return;
                 setMenu(null);
-                onMaximize(false);
                 useLayout.getState().moveTool(menu.tool, side);
-                requestAnimationFrame(() => document.getElementById("rail-" + menu.tool)?.focus());
+                focusRail(menu.tool);
               }}
             />
           ))}
           <ContextMenuItem
             id="bottom-panel-menu-move"
             icon={inRail ? <PanelBottom /> : <PanelRight />}
-            label={inRail ? "Move to bottom" : "Send to Activity Rail"}
+            label={inRail ? "Move to bottom" : "Move entire panel to activity rail"}
             onClick={() => {
               dismiss();
               onMaximize(false);
@@ -235,15 +249,7 @@ export const BottomPanel = memo(function BottomPanel({ children, project, visibl
         </ContextMenu>
       ) : null}
       <div id="bottom-panel-body" className={cn("min-h-0 flex-1 flex-col", collapsed ? "hidden" : "flex")}>
-        <div id="bottom-panel-terminal" className={cn("min-h-0 flex-1", tab === "terminal" ? "flex" : "hidden")}>
-          <TerminalPanel project={project} visible={bodyVisible && tab === "terminal"} onError={onError} />
-        </div>
-        <div id="bottom-panel-agent" className={tab === "agent" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
-          <AgentLogPanel />
-        </div>
-        {bodyVisible && tab === "completion" && <CompletionLogPanel key={project} project={project} />}
-        {bodyVisible && tab === "focus" && <FocusLogPanel />}
-        {bodyVisible && tab === "errors" && <ErrorsPanel project={project} />}
+        {!tools.length && <p id="bottom-panel-empty" className="m-auto px-4 text-center text-xs text-zinc-400">Drag an activity rail icon here or right-click it and choose “Move to bottom panel”.</p>}
         {children}
       </div>
     </section>

@@ -32,7 +32,7 @@ export type DevWorkbench = {
     right: { open: boolean; active: string | null; tools: string[]; topCount: number };
     bottomOpen: boolean;
     bottomCollapsed: boolean;
-    bottomTab: string;
+    bottomTab: string | null;
     zen: boolean;
   };
   tabs: { id: string; kind: string; title: string; dirty: boolean; active: boolean; group: string }[];

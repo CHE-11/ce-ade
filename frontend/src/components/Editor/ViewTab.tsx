@@ -2,7 +2,7 @@ import { SidekickPanel } from "../Panels/SidekickPanel/SidekickPanel";
 import { EndpointerPanel } from "../Panels/EndpointerPanel/EndpointerPanel";
 import { CommandsPanel } from "../Panels/CommandsPanel/CommandsPanel";
 import { useMemo } from "react";
-import { TOOL_LABELS, useLayout, type ToolId } from "../../lib/stores/layout";
+import { TOOL_LABELS, useLayout, type EditorToolId } from "../../lib/stores/layout";
 import { useAllProjectsActive, useProjects } from "../../lib/stores/projects";
 import type { GitUi, Workspace } from "../../lib/use-git-ui";
 import { ACPXTestPanel } from "../Panels/ACPXTestPanel/ACPXTestPanel";
@@ -24,7 +24,7 @@ import { UsagePanel } from "../Panels/UsagePanel/UsagePanel"
 
 type Props = {
   id: string;
-  tool: ToolId;
+  tool: EditorToolId;
   project: string | null;
   projectName: string;
   workspace: Workspace;

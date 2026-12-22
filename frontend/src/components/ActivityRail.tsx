@@ -7,7 +7,7 @@ import { dropRailTool, editorDropAt, getRailDrag, setRailDrag, useRailDrag, type
 import { shortcutBinding } from "../lib/shortcuts";
 import { useAgents } from "../lib/stores/agents";
 import { useEditor } from "../lib/stores/editor";
-import { otherSide, TOOL_LABELS, toolIsShowing, useLayout, type RailAction, type RailEntry, type RailBand, type RailItem, type SideId, type ToolId } from "../lib/stores/layout";
+import { isEditorTool, otherSide, TOOL_LABELS, toolIsShowing, useLayout, type RailAction, type RailEntry, type RailBand, type RailItem, type SideId, type ToolId } from "../lib/stores/layout";
 import { useActiveProject } from "../lib/stores/projects";
 import { useSettings } from "../lib/stores/settings";
 import { useSentSkillCount } from "../lib/stores/skills";
@@ -24,6 +24,7 @@ type Props = {
 };
 
 const BINDING_IDS: Partial<Record<ToolId, string>> = {
+  terminal: "toggle-terminal",
   explorer: "show-explorer",
   search: "search-files",
   scm: "show-scm",
@@ -149,9 +150,26 @@ function hoverOnSide(side: SideId, y: number): RailHover {
   return { side, band: "bottom", index: indexAt(bottom, y) };
 }
 
-function hoverAt(x: number, y: number): RailHover | null {
+function bottomDropIndex(hit: Element | null, x: number) {
+  if (!hit?.closest("#bottom-panel, #bottom-panel-drop")) return null;
+  const strip = hit.closest("#bottom-panel-tabs");
+  if (!strip) return useLayout.getState().bottomTools.length;
+  const tabs = strip.querySelectorAll('[role="tab"]');
+  for (const [index, tab] of tabs.entries()) {
+    const rect = tab.getBoundingClientRect();
+    if (x < rect.left + rect.width / 2) return index;
+  }
+  return tabs.length;
+}
+
+function moveToBottom(tool: ToolId, index?: number) {
+  useLayout.getState().moveToBottom(tool, index);
+  requestAnimationFrame(() => document.getElementById("bottom-tab-" + tool)?.focus());
+}
+
+function hoverAt(x: number, y: number, element: Element | null): RailHover | null {
   // A tool button can extend beyond the nav bounds in a short window.
-  const hit = document.elementFromPoint(x, y)?.closest("#activity-rail, #activity-rail-right");
+  const hit = element?.closest("#activity-rail, #activity-rail-right");
   if (hit) return hoverOnSide(hit.id === RAIL_ID.left ? "left" : "right", y);
   const rails: SideId[] = ["left", "right"];
   for (const side of rails) {
@@ -169,19 +187,7 @@ function hoverAt(x: number, y: number): RailHover | null {
   return null;
 }
 
-export function ActivityRail({ side, changedFiles, onOpenSettings, onOpenDocs }: Props) {
-  const keybindings = useSettings((state) => state.keybindings);
-  const projectPath = useActiveProject()?.path ?? null;
-  const runningTasks = useRunningTaskCount(projectPath);
-  const taskCount = useTaskCount(projectPath);
-  const sentSkills = useSentSkillCount();
-  const runningChats = useAgents(state => sessionSummary(state.states).runningCount);
-  const slot = useLayout(state => state[side]);
-  const active = useLayout((state) => state[side].active);
-  const open = useLayout((state) => state[side].open);
-  const labels = useLayout((state) => state.railLabels);
-  const drag = useRailDrag();
-  const [menu, setMenu] = useState<{ tool?: ToolId; band?: RailBand; x: number; y: number } | null>(null);
+export function usePanelDrag(source: "rail" | "bottom", onMoved?: (tool: RailItem) => void) {
   const stopDrag = useRef<(() => void) | null>(null);
   const suppressClick = useRef(false);
 
@@ -198,28 +204,30 @@ export function ActivityRail({ side, changedFiles, onOpenSettings, onOpenDocs }:
         moved = true;
         document.body.classList.add("tab-dragging");
       }
-      const editor = tool === "bottom-panel" ? null : editorDropAt(pointer.clientX, pointer.clientY);
+      const { clientX: x, clientY: y } = pointer;
+      const hit = document.elementFromPoint(x, y);
+      const overSource = source === "bottom" && hit?.closest("#bottom-panel");
+      const bottomIndex = source === "bottom" || tool === "bottom-panel" ? null : bottomDropIndex(hit, x);
+      const editor = source === "rail" && bottomIndex === null && isEditorTool(tool) ? editorDropAt(x, y) : null;
       setRailDrag({
-        tool,
-        x: pointer.clientX,
-        y: pointer.clientY,
-        hover: editor ? null : hoverAt(pointer.clientX, pointer.clientY),
-        editor,
+        tool, x, y, bottomIndex, editor,
+        hover: overSource || editor || bottomIndex !== null ? null : hoverAt(x, y, hit),
       });
     };
-    const up = () => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-      stopDrag.current = null;
-      document.body.classList.remove("tab-dragging");
+    const up = (pointer: PointerEvent) => {
+      if (moved) move(pointer);
       const current = getRailDrag();
-      setRailDrag(null);
+      stop();
       if (!moved || !current) return;
       suppressClick.current = true;
       window.setTimeout(() => {
         suppressClick.current = false;
       }, 0);
-      if (current.editor && current.tool !== "bottom-panel") {
+      if (current.bottomIndex !== null && current.tool !== "bottom-panel") {
+        moveToBottom(current.tool, current.bottomIndex);
+        return;
+      }
+      if (current.editor && isEditorTool(current.tool)) {
         dropRailTool(current.tool, current.editor);
         return;
       }
@@ -230,19 +238,43 @@ export function ActivityRail({ side, changedFiles, onOpenSettings, onOpenDocs }:
         const visible = items.filter(id => !state.railPreferences.hidden.includes(id));
         const target = index === 0 ? 0 : index < visible.length ? items.indexOf(visible[index]) : items.length;
         state.moveTool(current.tool, side, target, band);
+        onMoved?.(current.tool);
       }
     };
     stopDrag.current?.();
-    stopDrag.current = () => {
+    const stop = () => {
+      stopDrag.current = null;
+      window.removeEventListener("pointercancel", stop);
+      window.removeEventListener("blur", stop);
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
       document.body.classList.remove("tab-dragging");
       setRailDrag(null);
     };
+    stopDrag.current = stop;
+    window.addEventListener("pointercancel", stop);
+    window.addEventListener("blur", stop);
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
   };
 
+  return { onPointerDown, suppressClick };
+}
+
+export function ActivityRail({ side, changedFiles, onOpenSettings, onOpenDocs }: Props) {
+  const keybindings = useSettings((state) => state.keybindings);
+  const projectPath = useActiveProject()?.path ?? null;
+  const runningTasks = useRunningTaskCount(projectPath);
+  const taskCount = useTaskCount(projectPath);
+  const sentSkills = useSentSkillCount();
+  const runningChats = useAgents(state => sessionSummary(state.states).runningCount);
+  const slot = useLayout(state => state[side]);
+  const active = useLayout((state) => state[side].active);
+  const open = useLayout((state) => state[side].open);
+  const labels = useLayout((state) => state.railLabels);
+  const drag = useRailDrag();
+  const [menu, setMenu] = useState<{ tool?: ToolId; band?: RailBand; x: number; y: number } | null>(null);
+  const { onPointerDown, suppressClick } = usePanelDrag("rail");
   const settingsBinding = shortcutBinding("settings", keybindings);
   const shortcutsBinding = shortcutBinding("settings-shortcuts", keybindings);
   const { hidden, actions } = useLayout(state => state.railPreferences);
@@ -422,6 +454,7 @@ export function ActivityRail({ side, changedFiles, onOpenSettings, onOpenDocs }:
             (document.getElementById(`rail-${selected}`) ?? document.getElementById(RAIL_ID[side]))?.focus();
           }}>
           {selected && <>
+            {isEditorTool(selected) && <>
             <ContextMenuItem
               id={`rail-menu-open-${selected}`}
               icon={<AppWindow />}
@@ -433,6 +466,7 @@ export function ActivityRail({ side, changedFiles, onOpenSettings, onOpenDocs }:
               }}
             />
             <ContextMenuSeparator id={`rail-menu-separator-${selected}`} />
+            </>}
             <ContextMenuItem
               id={`rail-menu-move-${selected}`}
               icon={<ArrowLeftRight />}
@@ -450,8 +484,7 @@ export function ActivityRail({ side, changedFiles, onOpenSettings, onOpenDocs }:
               label="Move to bottom panel"
               onClick={() => {
                 setMenu(null);
-                useLayout.getState().moveToBottom(selected);
-                requestAnimationFrame(() => document.getElementById("bottom-tab-" + selected)?.focus());
+                moveToBottom(selected);
               }}
             />
           </>}

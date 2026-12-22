@@ -1,7 +1,8 @@
 import { create } from "zustand";
 import { flushWorkspaceState, readState, writeState } from "../workspace-state";
 
-export type ToolId = "projects" | "explorer" | "search" | "scm" | "pullRequests" | "issues" | "tasks" | "skills" | "plugins" | "history" | "sidekick" | "chatstats" | "commands" | "acpx" | "usage" | "endpointer" | "companion";
+export type ToolId = EditorToolId | typeof BOTTOM_DEFAULT[number];
+export type EditorToolId = "projects" | "explorer" | "search" | "scm" | "pullRequests" | "issues" | "tasks" | "skills" | "plugins" | "history" | "sidekick" | "chatstats" | "commands" | "acpx" | "usage" | "endpointer" | "companion";
 export type SideId = "left" | "right";
 /** Where an activity-rail icon sits on its side. */
 export type RailBand = "top" | "bottom";
@@ -22,7 +23,6 @@ function readRailPreferences(): RailPreferences {
 }
 
 type BottomDock = { side: SideId; band: RailBand; index: number };
-export type BottomTab = ToolId | "terminal" | "errors" | "agent" | "completion" | "focus";
 
 export type SideState = {
   open: boolean;
@@ -46,7 +46,7 @@ export type LayoutState = {
   /** Header stays visible; the body is hidden and the panel shrinks to the tab bar. */
   bottomCollapsed: boolean;
   bottomHeight: number;
-  bottomTab: BottomTab;
+  bottomTab: ToolId | null;
   bottomTools: ToolId[];
   /** Width of the terminal list beside the shell. */
   terminalTabsWidth: number;
@@ -60,10 +60,16 @@ const LEFT_TOP: ToolId[] = ["projects", "explorer", "search", "scm", "pullReques
 const LEFT_BOTTOM: ToolId[] = ["companion"];
 const LEFT_DEFAULT = [...LEFT_TOP, ...LEFT_BOTTOM];
 const RIGHT_DEFAULT: ToolId[] = ["skills", "plugins", "history", "sidekick", "chatstats", "commands", "acpx", "usage"];
-const TOOLS = [...LEFT_DEFAULT, ...RIGHT_DEFAULT];
-const BOTTOM_TABS: BottomTab[] = ["terminal", "errors", "agent", "completion", "focus"];
+const BOTTOM_DEFAULT = ["terminal", "errors", "agent", "completion", "focus"] as const;
+const RAIL_DEFAULT = [...LEFT_DEFAULT, ...RIGHT_DEFAULT];
+const TOOLS = [...RAIL_DEFAULT, ...BOTTOM_DEFAULT];
 
 export const TOOL_LABELS: Record<ToolId, string> = {
+  terminal: "Terminal",
+  errors: "Errors",
+  agent: "Agent log",
+  completion: "Completion log",
+  focus: "Focus Logs",
   projects: "Projects",
   explorer: "Explorer",
   search: "Search",
@@ -102,7 +108,7 @@ const DEFAULTS: LayoutState = {
   bottomCollapsed: false,
   bottomHeight: LAYOUT_LIMITS.bottom.initial,
   bottomTab: "terminal",
-  bottomTools: [],
+  bottomTools: [...BOTTOM_DEFAULT],
   terminalTabsWidth: LAYOUT_LIMITS.terminalTabs.initial,
   zen: false,
 };
@@ -117,6 +123,10 @@ function clamp(value: unknown, limits: { min: number; max: number; initial: numb
 
 function isTool(value: unknown): value is ToolId {
   return typeof value === "string" && TOOLS.includes(value as ToolId);
+}
+
+export function isEditorTool(value: unknown): value is EditorToolId {
+  return isTool(value) && RAIL_DEFAULT.includes(value);
 }
 
 export function isToolId(value: unknown): value is ToolId {
@@ -163,7 +173,7 @@ function assignTools(leftOrder: ToolId[], rightOrder: ToolId[], leftTop: number,
   }
   const extrasLeft: ToolId[] = [];
   const extrasRight: ToolId[] = [];
-  for (const tool of TOOLS) {
+  for (const tool of RAIL_DEFAULT) {
     if (seen.has(tool)) continue;
     if (LEFT_BOTTOM.includes(tool)) left.push(tool);
     else if (LEFT_TOP.includes(tool)) extrasLeft.push(tool);
@@ -234,10 +244,13 @@ export function savedLayout(): LayoutState {
   const modern = raw.left !== undefined || raw.right !== undefined;
   const leftOrder = readOrder(raw.left, LEFT_TOP);
   const rightOrder = readOrder(raw.right, RIGHT_DEFAULT);
-  const bottomTools = Array.isArray(raw.bottomTools) ? [...new Set(raw.bottomTools.filter(isTool))] : [];
   const orders = modern
     ? assignTools(leftOrder.order, rightOrder.order, leftOrder.topCount, rightOrder.topCount)
     : assignTools([...LEFT_DEFAULT], [...RIGHT_DEFAULT], LEFT_TOP.length, RIGHT_DEFAULT.length);
+  // Older layouts only saved extra bottom tabs. Restore built-ins unless explicitly moved.
+  const saved = Array.isArray(raw.bottomTools) ? raw.bottomTools.filter(isTool) : [];
+  const missing = BOTTOM_DEFAULT.filter(id => !orders.left.includes(id) && !orders.right.includes(id) && !saved.includes(id));
+  const bottomTools = [...new Set([...missing, ...saved])];
   for (const side of ["left", "right"] as const) {
     const boundary = side === "left" ? "leftTop" : "rightTop";
     const remaining = (id: ToolId) => !bottomTools.includes(id);
@@ -274,7 +287,7 @@ export function savedLayout(): LayoutState {
     bottomCollapsed: typeof raw.bottomCollapsed === "boolean" ? raw.bottomCollapsed : DEFAULTS.bottomCollapsed,
     bottomHeight: clamp(raw.bottomHeight, LAYOUT_LIMITS.bottom),
     bottomTools,
-    bottomTab: [...BOTTOM_TABS, ...bottomTools].includes(raw.bottomTab as BottomTab) ? (raw.bottomTab as BottomTab) : DEFAULTS.bottomTab,
+    bottomTab: activeOf(bottomTools, raw.bottomTab),
     terminalTabsWidth: clamp(raw.terminalTabsWidth, LAYOUT_LIMITS.terminalTabs),
     zen: false,
   };
@@ -311,8 +324,8 @@ type LayoutStore = LayoutState & {
   toggleSide: (side: SideId) => void;
   /** Moves a tool to `side`, inserting it at `index` in that side's top or bottom band. Moving onto a side opens it. */
   moveTool: (tool: RailItem, side: SideId, index?: number, band?: RailBand) => void;
-  moveToBottom: (tool: ToolId) => void;
-  toggleBottom: (tab?: BottomTab) => void;
+  moveToBottom: (tool: ToolId, index?: number) => void;
+  toggleBottom: (tab?: ToolId) => void;
   toggleBottomCollapsed: () => void;
   toggleZen: () => void;
   toggleRailLabels: () => void;
@@ -448,7 +461,7 @@ export const useLayout = create<LayoutStore>((set, get) => {
         [side]: { ...slot, open, active: open ? (slot.active ?? slot.order[0]) : slot.active },
       });
     },
-    moveToBottom: (tool) => {
+    moveToBottom: (tool, bottomIndex) => {
       const state = get();
       const from = sideOf(state, tool);
       if (!from) return;
@@ -462,7 +475,8 @@ export const useLayout = create<LayoutStore>((set, get) => {
         [from]: { ...slot, order, topCount: slot.topCount - Number(band === "top"),
           active: slot.active === tool ? order[0] ?? null : slot.active, open: slot.open && order.length > 0 },
         bottomDock: beforeDock ? { ...dock, index: dock.index - 1 } : dock,
-        bottomTools: [...state.bottomTools, tool], bottomTab: tool, bottomInRail: false,
+        bottomTools: place(state.bottomTools, tool, bottomIndex ?? state.bottomTools.length),
+        bottomTab: tool, bottomInRail: false,
         bottomOpen: true, bottomCollapsed: false, zen: false,
       });
       void flushWorkspaceState();
@@ -487,11 +501,17 @@ export const useLayout = create<LayoutStore>((set, get) => {
       const from = sideOf(state, tool);
       if (!from) {
         const slot = state[side];
-        const order = place(slot.order, tool, slot.topCount);
+        const targetBand = band ?? "top";
+        const bands = railBands(slot.order, slot.topCount);
+        const items = bands[targetBand];
+        bands[targetBand] = place(items, tool, index ?? items.length);
+        const order = [...bands.top, ...bands.bottom];
+        const bottomTools = state.bottomTools.filter(id => id !== tool);
         update({
-          [side]: { ...slot, order, topCount: slot.topCount + 1, active: tool, open: true },
-          bottomTools: state.bottomTools.filter(id => id !== tool),
-          bottomTab: state.bottomTab === tool ? "terminal" : state.bottomTab, zen: false,
+          [side]: { ...slot, order, topCount: bands.top.length, active: tool, open: true },
+          bottomDock: insertedBefore ? { ...dock, index: dockIndex + 1 } : dock,
+          bottomTools, bottomTab: activeOf(bottomTools, state.bottomTab),
+          bottomOpen: state.bottomOpen && bottomTools.length > 0, zen: false,
         });
         void flushWorkspaceState();
         return;
@@ -539,6 +559,7 @@ export const useLayout = create<LayoutStore>((set, get) => {
       void flushWorkspaceState();
     },
     toggleBottom: (tab) => {
+      if (tab && sideOf(get(), tab)) return get().toggleTool(tab);
       const { bottomOpen, bottomTab, bottomCollapsed } = get();
       if (tab && bottomOpen && (bottomTab !== tab || bottomCollapsed)) {
         update({ bottomTab: tab, bottomCollapsed: false, zen: false });

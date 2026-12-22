@@ -5,7 +5,7 @@ import { beginInteraction } from "../interaction-metrics";
 import type { LineEnding, TextEncoding } from "../../../../types/workbench";
 import { BROWSER_TAB_LIMIT, DEFAULT_BROWSER_ZOOM, browserAddress, clampBrowserZoom, newBrowserKey } from "../browser-address";
 import { fileName, projectKey, sameProject } from "../paths";
-import { isToolId, TOOL_LABELS, type ToolId } from "./layout";
+import { isEditorTool, TOOL_LABELS, type EditorToolId } from "./layout";
 import { dropViewState, moveViewState } from "../monaco/view-state";
 import { beforeWorkspaceFlush, flushWorkspaceState, readState, writeState } from "../workspace-state";
 import { handoffTerminalSession } from "../terminal-session";
@@ -67,7 +67,7 @@ export type TerminalEditorTab = TabBase & {
   used?: boolean;
 };
 /** A sidebar tool opened beside the rail. Each open is its own tab; the side panel stays mounted. */
-export type ViewEditorTab = TabBase & { kind: "view"; tool: ToolId; key: string };
+export type ViewEditorTab = TabBase & { kind: "view"; tool: EditorToolId; key: string };
 /** A file in the settings folder's `skills` folder, outside the project. `root` is that folder; `path` is relative to it. */
 export type SkillEditorTab = TabBase & { kind: "skill"; root: string; path: string };
 export type Tab =
@@ -149,7 +149,7 @@ type EditorStore = {
   /** Closes skill file tabs for `path` and everything under it. */
   closeSkillFiles: (root: string, path: string) => void;
   /** Opens another copy of a sidebar tool as an editor tab. The sidebar is left alone. */
-  openView: (tool: ToolId, options?: { group?: string; index?: number }) => string;
+  openView: (tool: EditorToolId, options?: { group?: string; index?: number }) => string;
   /** Opens another browser tab. An empty address starts blank. Returns "" when the address is refused or 12 tabs are already open. */
   openBrowser: (url: string, options?: OpenOptions) => string;
   /** Updates the page, title, or zoom of one browser tab. Returns false when the address is refused. */
@@ -551,7 +551,7 @@ function isSavedTab(value: unknown): value is TabDraft {
     case "terminal":
       return typeof tab.key === "string" && /^t[0-9a-f]{16}$/.test(tab.key) && validTerminalCwd(tab.cwd);
     case "view":
-      return isToolId(tab.tool) && typeof tab.key === "string" && /^v[0-9a-f]{16}$/.test(tab.key);
+      return isEditorTool(tab.tool) && typeof tab.key === "string" && /^v[0-9a-f]{16}$/.test(tab.key);
     case "skill":
       return (
         typeof tab.root === "string" &&

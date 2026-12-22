@@ -32,9 +32,7 @@ function notice(text: string) {
 
 function revealTerminal(project: string, key: string) {
   const layout = useLayout.getState();
-  if (!layout.bottomOpen || layout.bottomTab !== "terminal" || layout.bottomCollapsed || layout.zen) {
-    layout.update({ bottomOpen: true, bottomTab: "terminal", bottomCollapsed: false, zen: false });
-  }
+  layout.showTool("terminal");
   useTerminals.getState().activate(project, key);
 }
 

@@ -60,6 +60,52 @@ test("bottom panel shares the right rail slot and remembers its dock across clos
     assert.equal(savedLayout().bottomDock.index, 0);
     layout.moveTool("projects", "left", 0, "top");
     assert.equal(savedLayout().bottomDock.index, 1);
+
+    const tabs = ["terminal", "errors", "agent", "completion", "focus"];
+    assert.deepEqual(savedLayout().bottomTools, tabs);
+    layout.update({ bottomInRail: false });
+    for (const tab of tabs) {
+      layout.moveTool(tab, "left");
+      assert.equal(savedLayout().left.active, tab);
+      assert.ok(!savedLayout().bottomTools.includes(tab));
+      assert.notEqual(savedLayout().bottomTab, tab);
+      layout.moveTool(tab, "right");
+      layout.toggleBottom(tab);
+      assert.equal(savedLayout().right.open, false);
+      layout.showTool(tab);
+      assert.equal(savedLayout().right.active, tab);
+      assert.equal(savedLayout().right.open, true);
+    }
+    assert.equal(savedLayout().bottomTab, null);
+    assert.equal(savedLayout().bottomOpen, false);
+    for (const tab of tabs) {
+      layout.moveToBottom(tab);
+      const state = savedLayout();
+      assert.equal(state.bottomTab, tab);
+      assert.ok(!state.right.order.includes(tab));
+      assert.ok(!state.left.order.includes(tab));
+    }
+    assert.deepEqual(savedLayout().bottomTools, tabs);
+
+    layout.update({ bottomOpen: false, bottomCollapsed: true });
+    layout.moveToBottom("plugins", 1);
+    layout.moveToBottom("search", 0);
+    const moved = savedLayout();
+    assert.deepEqual(moved.bottomTools, ["search", "terminal", "plugins", ...tabs.slice(1)]);
+    assert.equal(moved.bottomTab, "search");
+    assert.equal(moved.bottomOpen, true);
+    assert.equal(moved.bottomCollapsed, false);
+    assert.ok(!moved.left.order.includes("search"));
+    assert.ok(!moved.right.order.includes("plugins"));
+
+    layout.moveTool("search", "right", 0, "top");
+    layout.moveTool("terminal", "left", 0, "bottom");
+    const restored = savedLayout();
+    assert.equal(restored.right.order[0], "search");
+    assert.equal(restored.left.topCount, moved.left.topCount);
+    assert.equal(restored.left.order[restored.left.topCount], "terminal");
+    assert.equal(restored.left.active, "terminal");
+    assert.deepEqual(restored.bottomTools, ["plugins", ...tabs.slice(1)]);
   } finally {
     hooks.deregister();
   }
