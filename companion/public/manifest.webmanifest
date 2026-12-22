@@ -1,7 +1,7 @@
 {
   "id": "/",
   "lang": "en",
-  "description": "Review agent activity and respond to requests on your private CE-ADE desktop.",
+  "description": "Browse projects, respond to agents and continue AI chats on connected desktops.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

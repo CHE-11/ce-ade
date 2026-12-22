@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./companion.css";
 html {
   scroll-padding-bottom: calc(100px + env(safe-area-inset-bottom));
 }

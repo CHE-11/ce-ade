@@ -5,6 +5,7 @@ import { fileName, isAbsolutePath, projectKey } from "../../lib/paths";
 import { workspaceProjects } from "../../lib/stores/projects";
 import { domId } from "../../lib/tree";
 import { FileIcon } from "../Editor/FileIcon";
+import { AttachmentPreviewButton } from "./AttachmentPreviewButton";
 
 export function AgentComposerAttachments({ sid, project, context, media, onRemoveContext, onRemoveMedia }: {
   sid: (id: string) => string;
@@ -53,6 +54,13 @@ export function AgentComposerAttachments({ sid, project, context, media, onRemov
               {item.diagnostics.length} {item.diagnostics.length === 1 ? "diagnostic" : "diagnostics"}
             </span>
           ) : null}
+          {!item.folder && !item.chat && !item.page && (
+            <AttachmentPreviewButton
+              id={domId(sid("agent-context-view"), item.id)}
+              project={project}
+              item={item}
+            />
+          )}
           <button
             id={domId("agent-context-remove", item.id)}
             type="button"
@@ -77,6 +85,7 @@ export function AgentComposerAttachments({ sid, project, context, media, onRemov
           <span id={domId(sid("agent-media-label"), item.id)} className="truncate font-mono">
             {item.name}
           </span>
+          <AttachmentPreviewButton id={domId(sid("agent-media-view"), item.id)} project={project} item={item} />
           <button
             id={domId(sid("agent-media-remove"), item.id)}
             type="button"

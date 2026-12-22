@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-for (const width of [320, 375, 390, 430]) {
+for (const width of [320, 375, 390, 430, 768]) {
   test("enrollment and invalid key feedback at " + width, async ({page})=>{
     await page.setViewportSize({width,height:780});
     await page.goto("http://127.0.0.1:3000");

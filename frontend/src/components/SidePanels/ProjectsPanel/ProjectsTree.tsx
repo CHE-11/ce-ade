@@ -1,5 +1,6 @@
 import { createPortal } from "react-dom";
 import { loadSavedChats, useSavedChats, withSavedChats } from "../../Agent/SavedTranscripts";
+import { attentionStatus } from "../../../../../companion/src/lib/catalog";
 import { sessionSummary } from "../../../lib/agent/session-summary";
 import { SavedChatRow, useSyncedChat } from "../../Agent/SavedChatRow";
 import { useTaskApprovalChats } from "../../../lib/agent/use-task-approval-chats";
@@ -252,7 +253,7 @@ function tabIsFinished(projectPath: string, tab: Tab, dirty: ReadonlySet<string>
 
 /** A chat is finished when it is not running and does not need attention. */
 function chatIsFinished(status: AgentActivity | null) {
-  return !status || status.kind === "done" || status.kind === "cancelled" || status.kind === "idle";
+  return !attentionStatus(status?.kind);
 }
 
 function tabOpenIcon(tab: Tab) {

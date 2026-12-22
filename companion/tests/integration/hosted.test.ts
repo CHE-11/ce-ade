@@ -21,6 +21,19 @@ it.skipIf(!process.env.SYNC_TEST_DATABASE_URL)("persists encrypted snapshots and
     const home=await connect(origin,provision("home","desktop"),key);
     const mobile=await connect(origin,provision("phone","mobile"),key);
     const stranger=await connect(origin,provision("phone","mobile",randomUUID()),key);
+    const projects={device:"office",thread:randomUUID()};
+    const catalog={version:2 as const,access:{create:true,send:true,decide:false},projects:[{id:"p",name:"Confidential",agents:["agent"]}],chats:[],ai:true,seen:1,results:{}};
+    await office.publish(projects,{title:"Shared projects",surface:"Projects",messages:[],catalog},"0");
+    const first=(await mobile.list()).threads[0];
+    expect(first.body).not.toContain("Confidential");
+    expect((await mobile.list()).threads[0].catalog).toEqual(catalog);
+    const create=await mobile.prepare(projects,{kind:"create",project:"p",agent:"agent",text:"Start"});
+    await create();await create();
+    const deliver=vi.fn(async()=>true);
+    await office.receive(projects,()=>false,deliver);
+    await office.receive(projects,()=>false,deliver);
+    expect(deliver).toHaveBeenCalledTimes(1);
+    expect(deliver).toHaveBeenCalledWith({kind:"create",project:"p",agent:"agent",text:"Start"},create.id);
     for(const surface of ["Agent Chat","AI Chat","Chat Mode"]){
       const address={device:"office",thread:randomUUID()};
       const chat={surface,title:"Private",messages:[{role:"user",text:"Sensitive content"}]};
@@ -72,7 +85,7 @@ it.skipIf(!process.env.SYNC_TEST_DATABASE_URL)("persists encrypted snapshots and
     } finally {await db.end();}
     const rotated=await connect(origin,provision("office","rotate"),key);
     await expect(office.list()).rejects.toThrow("authorization failed");
-    expect((await rotated.list()).threads).toHaveLength(3);
+    expect((await rotated.list()).threads).toHaveLength(4);
     provision("office","revoke");
     await expect(rotated.list()).rejects.toThrow("authorization failed");
     await expect(office.list()).rejects.toThrow("authorization failed");

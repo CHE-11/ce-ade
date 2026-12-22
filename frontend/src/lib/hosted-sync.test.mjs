@@ -69,6 +69,7 @@ function fixture() {
     "@/lib/stores/agents":{useAgents:{getState:()=>agents},sessionKey:(_,name)=>name},
     "@/lib/stores/ai-chat":{defaultChat:sidebar},
     "../../../../companion/src/components/Hosted":{},
+    "@/lib/companion/desktop":{desktopBridge:()=>()=>{}},
   };
   const exports={};
   new Function("require","exports",outputText)(name=>imports[name],exports);

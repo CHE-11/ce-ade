@@ -28,7 +28,10 @@ export async function POST(req: Request) {
       const account = user.account;
       const me = user.device;
       if (op === "list") {
-        const threads = await tx`select device,thread,body,revision from sync_threads where account=${account}`;
+        const known=JSON.stringify(input.known ?? {});
+        const threads = await tx`select device,thread,revision,
+          case when (${known}::jsonb ->> (device || '/' || thread::text)) = revision::text then null else body end as body
+          from sync_threads where account=${account}`;
         const commands = await tx`select id,status,device,thread from sync_commands where account=${account}
           order by (status='uncertain') desc, seq desc limit 100`;
         return reply({me,kind:user.kind,threads,commands});

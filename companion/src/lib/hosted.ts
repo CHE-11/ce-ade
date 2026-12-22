@@ -1,4 +1,5 @@
-export type Transcript = {surface:string; title:string; messages:{role:string;text:string}[]};
+import type {Catalog,Request} from "./catalog";
+export type Transcript = {surface:string; title:string; messages:{role:string;text:string}[];catalog?:Catalog};
 type Address = {device:string;thread:string};
 type Wire = Address & {body:string;revision:string};
 type Command = Address & {id:string;status:string};
@@ -33,26 +34,33 @@ export async function connect(origin:string, token:string, secret:string) {
     const plain=await crypto.subtle.decrypt({name:"AES-GCM",iv:bytes.slice(0,12),additionalData:context(a,id)},key,bytes.slice(12));
     return JSON.parse(new TextDecoder().decode(plain));
   }
+  let cache=new Map<string,Feed["threads"][number]>();
   return {
     async list():Promise<Feed> {
-      const data=await call<Snapshot>("list");
-      return {...data,threads:await Promise.all(data.threads.map(async row=>{
-        const {surface,title,messages}=await open(row,row.body);
-        return {...row,surface,title,messages};
-      }))};
+      const previous=cache;
+      const known=Object.fromEntries(Array.from(previous,([k,t])=>[k,t.revision]));
+      const data=await call<Snapshot>("list",previous.size?{known}:{});
+      const threads=await Promise.all(data.threads.map(async row=>{
+        const old=previous.get(row.device+"/"+row.thread);
+        if(old && old.revision===row.revision && !row.body) return old;
+        const {surface,title,messages,catalog}=await open(row,row.body);
+        return {...row,surface,title,messages,catalog};
+      }));
+      cache=new Map(threads.map(t=>[t.device+"/"+t.thread,t]));
+      return {...data,threads};
     },
     async publish(a:Address,chat:Transcript,revision:string) {
       return call("publish",{device:a.device,thread:a.thread,body:await seal(a,chat),revision});
     },
-    async prepare({device,thread}:Address,text:string) {
+    async prepare({device,thread}:Address,text:string|Request) {
       const id=crypto.randomUUID();
       const body=await seal({device,thread},text,id);
-      return ()=>call("enqueue",{device,thread,id,body});
+      return Object.assign(()=>call("enqueue",{device,thread,id,body}),{id});
     },
     resolve({device,thread,id}:Command) {
       return call("resolve",{device,thread,id});
     },
-    async receive(a:Address,deliver:(text:string)=>boolean) {
+    async receive(a:Address,deliver:(text:string)=>boolean,command?:(request:Request,id:string)=>Promise<boolean>) {
       const row=await call<{id:string;body:string;claim:string}|null>("claim",a);
       if(!row) return;
       const receipt={...a,id:row.id,claim:row.claim};
@@ -60,7 +68,10 @@ export async function connect(origin:string, token:string, secret:string) {
       let status="rejected";
       try {
         const text=await open(a,row.body,row.id);
-        if(typeof text==="string" && text.trim() && text.length<=32000) {
+        if(command && text && typeof text==="object"){
+          status="uncertain";
+          status=await command(text,row.id)?"submitted":"rejected";
+        } else if(typeof text==="string" && text.trim() && text.length<=32000) {
           status="uncertain";
           status=deliver(text)?"submitted":"rejected";
         }

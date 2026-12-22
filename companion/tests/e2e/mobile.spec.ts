@@ -14,8 +14,18 @@ test("connects explicitly and forgets credentials on disconnect",async({page})=>
   await page.getByLabel("Device token").fill("1".repeat(64));
   await page.getByLabel("Shared encryption key").fill("2".repeat(64));
   await page.getByRole("button",{name:"Connect for this session"}).click();
+  await expect(page.getByRole("heading",{name:"Projects"})).toBeVisible();
+  for(const tab of ["Needs Attention","AI Chat","Settings"]){
+    await page.getByRole("button",{name:tab,exact:true}).click();
+    await expect(page.getByRole("heading",{name:tab})).toBeVisible();
+  }
+  await page.getByRole("button",{name:"dark",exact:true}).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme","dark");
   await expect(page.getByText("Hosted sync · phone")).toBeVisible();
+  page.once("dialog",dialog=>dialog.accept());
   await page.getByRole("button",{name:"Disconnect"}).click();
   await expect(page.getByLabel("Device token")).toHaveValue("");
   await expect(page.getByLabel("Shared encryption key")).toHaveValue("");
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute("data-theme","dark");
 });

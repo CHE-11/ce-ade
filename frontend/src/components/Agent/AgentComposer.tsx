@@ -509,6 +509,7 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
           </p>
         ) : null}
         <AgentComposerAttachments
+          key={JSON.stringify([session?.key, project, visible])}
           sid={sid}
           project={project}
           context={visibleContext}

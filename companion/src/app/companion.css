@@ -1,0 +1,420 @@
+.companion {
+  max-width: 760px;
+  margin: auto;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.companion [hidden] {
+  display: none !important;
+}
+.companion > section {
+  max-width: 440px;
+  margin: 10vh auto;
+}
+.companion .welcome h1 {
+  font-size: 1.65rem;
+  letter-spacing: -0.04em;
+  line-height: 1.16;
+  margin: 12px 0;
+}
+.companion .welcome small {
+  letter-spacing: 0.14em;
+  font-size: 0.72rem;
+  color: var(--accent);
+  font-weight: 700;
+}
+.companion .welcome p {
+  font-size: 0.93rem;
+}
+.companion > section input {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+.shell .conversation header button:first-of-type {
+  margin-left: 0;
+}
+.shell .conversation header {
+  margin-bottom: 8px;
+}
+.shell .conversation > :not(.timeline) {
+  flex-shrink: 0;
+}
+@media (max-height: 480px) {
+  .shell header {
+    min-height: 44px;
+    padding: 0;
+    margin: 0;
+  }
+  .shell nav button {
+    min-height: 44px;
+  }
+  .shell .conversation > label {
+    margin: 2px 0;
+  }
+  .shell .conversation select {
+    padding: 6px;
+  }
+}
+.companion > section label {
+  display: grid;
+  gap: 8px;
+  font-size: 0.9rem;
+}
+.companion > section button {
+  background: var(--fill);
+  color: var(--on);
+  border: 0;
+}
+.companion .shell {
+  position: fixed;
+  inset: var(--top, 0px) 0 auto;
+  max-width: inherit;
+  margin-inline: auto;
+  overscroll-behavior: none;
+  overflow: hidden;
+  height: var(--view, 100dvh);
+  display: flex;
+  flex-direction: column;
+  padding-top: env(safe-area-inset-top);
+  padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+}
+.shell section,
+.shell .list,
+.shell .conversation,
+.shell .timeline {
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.shell section,
+.shell .conversation {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.shell .list,
+.shell .conversation {
+  padding: 0 18px 8px;
+}
+.shell header,
+.shell .device,
+.shell .choices,
+.shell .search,
+.shell .composer,
+.shell summary,
+.shell .chatRow,
+.shell nav,
+.shell button,
+.shell label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.shell header {
+  min-height: 64px;
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--bg);
+  justify-content: space-between;
+}
+.shell h1 {
+  font-size: 1.55rem;
+  letter-spacing: -0.04em;
+  margin: 0;
+}
+.shell h2 {
+  color: var(--muted);
+  font-size: 0.85rem;
+  margin: 22px 0 8px;
+}
+.shell header button,
+.shell button:hover {
+  background: var(--surface);
+}
+.shell nav {
+  position: static;
+  flex: none;
+  gap: 0;
+  touch-action: pinch-zoom;
+  overscroll-behavior: none;
+  padding: 4px 0 calc(4px + var(--bottom, env(safe-area-inset-bottom))) !important;
+  background: var(--surface);
+}
+.shell nav button {
+  position: relative;
+  gap: 4px;
+  font-size: clamp(10px, 2.7vw, 12px);
+  line-height: 1.1;
+  flex: 1 1 0;
+  min-height: 54px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.shell[data-mobile="true"][data-installed="false"] {
+  --bottom: max(8px, env(safe-area-inset-bottom));
+}
+.shell[data-keyboard="true"] nav {
+  --bottom: 0px;
+}
+.shell[data-keyboard="true"] nav button {
+  min-height: 44px;
+  gap: 2px;
+}
+.shell[data-keyboard="true"] header {
+  padding-block: 0;
+  min-height: 44px;
+  margin: 0;
+}
+.shell nav [aria-current] {
+  color: var(--accent);
+  font-weight: 650;
+}
+.shell nav [aria-current]::before {
+  content: "";
+  position: absolute;
+  inset: -4px 18% auto;
+  height: 2px;
+  border-radius: 2px;
+  background: currentColor;
+}
+.shell nav button:focus-visible {
+  outline-offset: -3px;
+}
+.shell nav button:active {
+  background: var(--line);
+}
+.shell nav span {
+  text-align: center;
+}
+.shell .search input::-webkit-search-cancel-button {
+  display: none;
+}
+.shell .search input {
+  flex: 1;
+}
+.shell .search button {
+  margin-right: -10px;
+  color: var(--muted);
+}
+.shell .search:focus-within {
+  border-color: var(--accent);
+}
+.shell .search input:focus-visible {
+  outline: none;
+}
+.shell .choices [aria-pressed="true"] {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--fill) 10%, transparent);
+}
+.shell nav b {
+  position: absolute;
+  right: 14%;
+  top: 3px;
+  min-width: 16px;
+  line-height: 16px;
+  border-radius: 10px;
+  background: var(--fill);
+  color: var(--on);
+}
+.shell .search {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  padding: 0 12px;
+  border-radius: 12px;
+  margin: 0;
+  color: var(--muted);
+}
+.shell .search input {
+  padding: 8px 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+}
+.shell .project {
+  position: relative;
+  border-bottom: 1px solid var(--line);
+}
+.shell .project > button {
+  position: absolute;
+  right: 0;
+  top: 4px;
+}
+.shell .project details {
+  background: transparent;
+  border: 0;
+  margin: 0;
+  padding: 4px 0;
+}
+.shell summary {
+  font-weight: 600;
+  list-style: none;
+}
+.shell .project summary {
+  padding-right: 48px;
+}
+.shell summary small {
+  margin-left: auto;
+}
+.shell .chatRow {
+  width: 100%;
+  text-align: left;
+  padding: 12px 6px;
+  font-weight: 500;
+  justify-content: start;
+}
+.shell .chatRow span,
+.shell header strong {
+  display: block;
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.shell small {
+  display: block;
+  font-size: 0.79rem;
+  font-weight: 400;
+  white-space: normal;
+}
+.shell svg {
+  flex-shrink: 0;
+}
+.shell .chatRow svg {
+  color: var(--muted);
+}
+.shell .choices button {
+  flex: 1;
+  text-transform: capitalize;
+}
+.shell .danger,
+.companion [role="alert"] {
+  color: light-dark(#ae2730, #ff9898);
+}
+.shell .timeline {
+  overflow-anchor: none;
+  padding: 8px 2px;
+}
+.shell .timeline a {
+  display: inline;
+  color: var(--accent);
+}
+.shell .timeline pre {
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.shell .composer {
+  padding: 8px 0;
+  align-items: end;
+}
+.shell .composer textarea {
+  overflow-y: auto;
+  max-height: max(44px, calc(var(--view, 100dvh) * 0.23));
+  resize: none;
+  padding: 10px 12px;
+  min-height: 44px;
+}
+.shell .composer button {
+  flex: none;
+}
+.shell .primary:hover {
+  background: var(--fill);
+  opacity: 0.9;
+}
+.shell .jump {
+  position: sticky;
+  display: flex;
+  margin: 0 auto;
+  bottom: 4px;
+  right: auto;
+  z-index: 4;
+}
+.shell .identity h1 {
+  font-size: 1.05rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.shell .conversation header button {
+  margin: 0;
+}
+.shell .starters {
+  display: grid;
+  gap: 8px;
+  max-width: 440px;
+  margin: clamp(4px, 8vh, 80px) auto;
+}
+.shell .starters h2 {
+  font-size: 1.15rem;
+  color: var(--ink);
+  margin: 0 0 8px;
+}
+.shell .starters button {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  justify-content: start;
+  padding: 8px 14px;
+}
+.shell .ai-history {
+  margin: auto;
+  width: min(94vw, 480px);
+  max-height: 80dvh;
+  background: var(--bg);
+  color: var(--ink);
+  border-radius: 16px;
+  overscroll-behavior: contain;
+}
+.shell .ai-history::backdrop {
+  background: rgb(0 0 0 / 0.45);
+}
+.shell .ai-history > div {
+  padding: 0 16px 16px;
+}
+.shell .ai-history header {
+  margin: 0;
+}
+.shell .ai-history h2 {
+  font-size: 1.1rem;
+  color: var(--ink);
+  margin: 0;
+}
+.shell .ai-history [aria-current] {
+  color: var(--accent);
+  background: var(--surface);
+}
+.shell .empty {
+  display: grid;
+  gap: 12px;
+}
+.shell .thread aside {
+  margin-bottom: 16px;
+}
+.shell .thread aside fieldset {
+  margin: 10px 0;
+}
+.shell .thread aside label {
+  justify-content: start;
+}
+.shell .thread p {
+  margin-block: 8px;
+}
+.shell .thread .copy {
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+.shell .identity {
+  overflow: hidden;
+}
+@media (min-width: 760px) {
+  .shell nav {
+    border-radius: 16px 16px 0 0;
+  }
+  .shell .list,
+  .shell .conversation {
+    padding-inline: 32px;
+  }
+}

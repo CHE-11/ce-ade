@@ -1,5 +1,7 @@
+"use client";
 import { Hosted } from "../components/Hosted";
+import { CompanionShell } from "../components/CompanionShell";
 
 export default function Page() {
-  return <div style={{maxWidth:720,margin:"auto",height:"100dvh",overflowY:"auto"}}><Hosted /></div>;
+  return <div className="companion"><Hosted mobile={CompanionShell}/></div>;
 }

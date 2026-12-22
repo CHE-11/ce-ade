@@ -114,7 +114,25 @@ function ManagedChatWorkspace({ visible, folder, workspace }: Props & { workspac
   const outputReaders = useRef(new Map<string, () => string>());
   const [syncOpen, setSyncOpen] = useState(false);
   const current = sessions.current.get(state.active);
-  useCompanionSession(current);
+  useCompanionSession(current, sessions.current);
+  useEffect(() => {
+    const changed = () => {
+      refresh(n => n+1);
+      for (const session of sessions.current.values()) {
+        const live = session.useAiChat.getState();
+        if (live.phase === "idle" && !live.openingId && !live.rewinding && live.conversation) {
+          const current = live.conversation;
+          void aiChatLoad(current.id, folder).then(conversation => {
+            const latest = session.useAiChat.getState();
+            if (latest.conversation === current && latest.phase === "idle" && !latest.openingId && !latest.rewinding)
+              session.useAiChat.setState({ conversation });
+          }).catch(() => undefined);
+        }
+      }
+    };
+    window.addEventListener("companion-chat-changed",changed);
+    return () => window.removeEventListener("companion-chat-changed",changed);
+  }, [folder]);
   const visibleProjects = JSON.stringify([...new Set(state.tabs.filter(t => shown.includes(t.key)).map(t => t.project))]);
   const fail = (e: unknown) => setError(String(e));
 

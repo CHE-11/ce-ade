@@ -43,12 +43,16 @@ function ai(session: typeof defaultChat, surface: string): Source | undefined {
 }
 
 type Session = typeof defaultChat;
+import { desktopBridge } from "@/lib/companion/desktop";
 let currentMode: Session | undefined;
-export function useCompanionSession(session?: Session) {
+let openModes: Map<string,Session> | undefined;
+const bridge = () => desktopBridge(() => Array.from(openModes?.values() ?? []));
+export function useCompanionSession(session?: Session, modes?: Map<string,Session>) {
   useLayoutEffect(() => {
     currentMode = session;
-    return () => { if (currentMode === session) currentMode = undefined; };
-  }, [session]);
+    openModes = modes;
+    return () => { if (currentMode === session) { currentMode = undefined; openModes = undefined; } };
+  }, [session,modes]);
 }
 
 export function companionSources() {
@@ -70,7 +74,7 @@ export function CompanionRuntime() {
     return () => window.removeEventListener("companion-panel", locate);
   }, []);
   if (getCurrentWindow().label !== "main") return null;
-  return <Hosted sources={companionSources()} vault={hostedEnrollment}
+  return <Hosted sources={companionSources()} vault={hostedEnrollment} bridge={bridge}
     render={view => target ? createPortal(view, target) : null} />;
 }
 
@@ -88,9 +92,28 @@ function SyncHelp({id}: {id: string}) {
             Ask your server administrator for the Companion address and device tokens. If you host it yourself, expand the instructions below.
             <details id={id+"-hosting"} className="mt-1">
               <summary id={id+"-hosting-title"} className="cursor-pointer rounded font-medium hover:underline focus-visible:outline-2">Host and enroll devices</summary>
-              <p id={id+"-install"}>In the companion folder, run pnpm install --frozen-lockfile and set DATABASE_URL to a private PostgreSQL database. Enroll both devices under the same account (here, personal). Use unique device names.</p>
-              <code id={id+"-enroll"} className={command}>{"pnpm enroll personal office desktop\npnpm enroll personal phone mobile"}</code>
-              <p id={id+"-deploy"}>Save each token privately when it appears. Each is shown once. Run pnpm build then pnpm start and serve the app over HTTPS.</p>
+              <div id={id+"-guide"} className="mt-2 space-y-2">
+                <p id={id+"-database"} className="font-medium">Connect to DigitalOcean PostgreSQL</p>
+                <p id={id+"-install"}>In Databases, open your cluster and find Connection Details. Copy the connection string and download the CA certificate. Add the Companion app or Droplet as a trusted source.</p>
+                <p id={id+"-certificate"}>Save the CA as ca-certificate.crt in the deployed companion folder. Use your database credentials, host, port and database name below. Replace any existing sslmode with verify-full.</p>
+                <code id={id+"-url"} className={command}>postgresql://USER:PASSWORD@HOST:25060/DB?sslmode=verify-full&amp;sslrootcert=./ca-certificate.crt</code>
+                <p id={id+"-tokens"}>Choose one hosting option. The first enrollment creates the tables. Use one account (personal here) and unique device names. Save each token privately as it appears. Each is shown only once.</p>
+                <details id={id+"-droplet"} className="space-y-1">
+                  <summary id={id+"-droplet-title"} className="cursor-pointer rounded font-medium hover:underline focus-visible:outline-2">Droplet or self-managed server</summary>
+                  <p id={id+"-env"}>SSH into the server and open the companion folder. Create .env.local with the line below, replacing YOUR_URL with the full connection string. Keep this file out of Git.</p>
+                  <code id={id+"-env-example"} className={command}>{'DATABASE_URL="YOUR_URL"'}</code>
+                  <p id={id+"-deploy"}>Install dependencies, enroll both devices and start the production server behind an HTTPS reverse proxy.</p>
+                  <code id={id+"-droplet-commands"} className={command}>{"pnpm install --frozen-lockfile\nnode --env-file=.env.local scripts/enroll.mjs personal office desktop\nnode --env-file=.env.local scripts/enroll.mjs personal phone mobile\npnpm build\npnpm start"}</code>
+                </details>
+                <details id={id+"-platform"} className="space-y-1">
+                  <summary id={id+"-platform-title"} className="cursor-pointer rounded font-medium hover:underline focus-visible:outline-2">DigitalOcean App Platform</summary>
+                  <p id={id+"-service"}>Deploy companion as a web service. Include the CA file in the deployment. Use pnpm build to build and pnpm start to run.</p>
+                  <p id={id+"-runtime"}>In the app’s Settings, select the service and edit Environment Variables. Add DATABASE_URL with the full connection string as its value. Select runtime scope and Encrypt, then save.</p>
+                  <p id={id+"-console"}>After deployment, open the service’s Console and run both commands.</p>
+                  <code id={id+"-enroll"} className={command}>{"pnpm enroll personal office desktop\npnpm enroll personal phone mobile"}</code>
+                </details>
+                <p id={id+"-address"}>Use the web app’s HTTPS address (for example, https://companion.example.com) on both devices. Keep DATABASE_URL on the server.</p>
+              </div>
             </details>
           </li>
           <li id={id+"-key"}>
@@ -98,10 +121,10 @@ function SyncHelp({id}: {id: string}) {
             <code id={id+"-generate"} className={command}>{`node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"`}</code>
           </li>
           <li id={id+"-connect"}>
-            Enter the HTTPS address without a path or trailing slash, the desktop token and the shared key below. The token and key must be different, each with 64 lowercase hexadecimal characters. Connect, then open a saved chat and choose its Share button.
+            Enter the HTTPS address without a path or trailing slash, the desktop token and the shared key below. The token and key must be different, each with 64 lowercase hexadecimal characters. Connect, then choose Share all projects or open a saved chat to share just that conversation.
           </li>
           <li id={id+"-phone"}>
-            On your phone, open the same address, connect with the mobile token and the same key, then select the desktop and chat title. Keep ce-ade running with that chat active. Only allow queued prompts if you want the phone to run prompts in that chat.
+            On your phone, open the same address, connect with the mobile token and the same key, then select a project or AI Chat. Keep ce-ade running. Single-chat sharing also needs the original chat active. Enable only the remote actions you want enrolled devices to perform.
           </li>
         </ol>
       </details>

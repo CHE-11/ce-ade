@@ -1,0 +1,215 @@
+import { useState, useLayoutEffect, useRef } from "react";
+import Markdown from "react-markdown";
+import { ArrowUp, ArrowDown, Copy } from "lucide-react";
+import { AttentionActions } from "./AttentionActions";
+import type { Chat, Request } from "../lib/catalog";
+
+function CopyText({ text, label }: { text: () => string; label: string }) {
+  const [status, set] = useState("");
+  return (
+    <button
+      className="copy"
+      aria-label={label}
+      onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(text());
+          set("Copied");
+        } catch {
+          set("Select to copy");
+        }
+      }}
+    >
+      <Copy size={14} />
+      {status || label}
+    </button>
+  );
+}
+function Code({ children }: { children?: React.ReactNode }) {
+  const ref = useRef<HTMLPreElement>(null);
+  return (
+    <>
+      <pre ref={ref}>{children}</pre>
+      <CopyText label="Copy code" text={() => ref.current?.innerText || ""} />
+    </>
+  );
+}
+export function Timeline({
+  chat,
+  decide,
+  send,
+  submit,
+  load,
+}: {
+  chat: Chat;
+  decide: boolean;
+  send: boolean;
+  submit: (r: Request) => void;
+  load: (limit: number) => void;
+}) {
+  const area = useRef<HTMLDivElement>(null);
+  const anchor = useRef<{ height: number; first: string; count: number } | null>(null);
+  const [follow, set] = useState(true);
+  const [limit, expand] = useState(60);
+  const last = chat.messages?.at(-1)?.text;
+  useLayoutEffect(() => {
+    const node = area.current;
+    const before = anchor.current;
+    if (
+      node &&
+      before &&
+      chat.messages &&
+      chat.messages.length > before.count &&
+      chat.messages[0].text !== before.first
+    ) {
+      node.scrollTop += node.scrollHeight - before.height;
+      anchor.current = null;
+    } else if (node && follow) node.scrollTop = node.scrollHeight;
+  }, [last, follow, chat.actions.length, chat.messages]);
+  useLayoutEffect(() => {
+    const node = area.current;
+    if (!node || !follow) return;
+    const resize = new ResizeObserver(() => {
+      if (node.clientHeight && !anchor.current) node.scrollTop = node.scrollHeight;
+    });
+    resize.observe(node);
+    return () => resize.disconnect();
+  }, [follow]);
+  return (
+    <div
+      className="thread timeline"
+      ref={area}
+      onScroll={(e) => {
+        const n = e.currentTarget;
+        set(n.scrollHeight - n.scrollTop - n.clientHeight < 80);
+      }}
+    >
+      {chat.more && (
+        <button
+          onClick={() => {
+            if (area.current && chat.messages?.length)
+              anchor.current = {
+                height: area.current.scrollHeight,
+                count: chat.messages.length,
+                first: chat.messages[0].text,
+              };
+            set(false);
+            expand(limit + 60);
+            load(limit + 60);
+          }}
+        >
+          Load earlier messages
+        </button>
+      )}
+      {!chat.messages && !chat.error && <p>Waiting for desktop history…</p>}
+      {chat.messages?.slice(-limit).map((m, i) => (
+        <article key={i} className={["user", "You"].includes(m.role) ? "bubble" : "answer"}>
+          <small>{m.role}</small>
+          <Markdown components={{ pre: Code }}>{m.text}</Markdown>
+          <CopyText label="Copy message" text={() => m.text} />
+        </article>
+      ))}
+      {chat.error && <p role="alert">{chat.error}</p>}
+      {chat.status === "running" && <p role="status">Working…</p>}
+      {chat.actions.map((action) => (
+        <AttentionActions
+          key={action.id}
+          action={action}
+          id={chat.id}
+          allowed={decide}
+          canSend={send}
+          submit={submit}
+        />
+      ))}
+      {!follow && (
+        <button
+          className="jump"
+          onClick={() => {
+            anchor.current = null;
+            set(true);
+          }}
+        >
+          <ArrowDown size={14} /> Latest
+        </button>
+      )}
+    </div>
+  );
+}
+export function ChatComposer({
+  inputRef,
+  draft,
+  write,
+  send,
+  disabled,
+}: {
+  inputRef?: React.RefObject<HTMLTextAreaElement | null>;
+  draft: string;
+  write: (v: string) => void;
+  send: () => void;
+  disabled: string;
+}) {
+  const local = useRef<HTMLTextAreaElement>(null);
+  const input = inputRef ?? local;
+  useLayoutEffect(() => {
+    const field = input.current;
+    if (!field) return;
+    const fit = () => {
+      if (!field.clientWidth) return;
+      const scroll = field.scrollTop;
+      field.style.height = "auto";
+      field.style.height = field.scrollHeight + field.offsetHeight - field.clientHeight + "px";
+      field.scrollTop = scroll;
+    };
+    fit();
+    // The form also resizes on tab restore and orientation changes.
+    let width = field.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (width !== field.clientWidth) {
+        width = field.clientWidth;
+        fit();
+      }
+    });
+    observer.observe(field);
+    return () => observer.disconnect();
+  }, [draft, input]);
+  return (
+    <div>
+      {disabled && <small>{disabled}</small>}
+      <form
+        className="composer"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (draft.trim() && !disabled) send();
+        }}
+      >
+        <textarea
+          ref={input}
+          rows={1}
+          maxLength={32000}
+          placeholder="Message…"
+          aria-label="Message"
+          value={draft}
+          onChange={(e) => write(e.target.value)}
+          onKeyDown={(e) => {
+            if (
+              e.key === "Enter" &&
+              !e.shiftKey &&
+              !e.nativeEvent.isComposing &&
+              matchMedia("(pointer:fine)").matches
+            ) {
+              e.preventDefault();
+              e.currentTarget.form?.requestSubmit();
+            }
+          }}
+        />
+        <button
+          type="submit"
+          aria-label="Send message"
+          className="primary"
+          disabled={!!disabled || !draft.trim()}
+        >
+          <ArrowUp size={20} />
+        </button>
+      </form>
+    </div>
+  );
+}

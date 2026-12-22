@@ -279,6 +279,7 @@ type AgentStore = {
   select: (agent: string, name: string, recordId?: string) => void;
   /** Loads a session's transcript without changing the chat the dock is showing. */
   projectSessions: (project: string) => Record<string, SessionState> | undefined;
+  remotePrompt: (project: string, agent: string, name: string, recordId: string, text: string, items: TranscriptItem[], plan?: ChatPlan, build?: boolean) => boolean;
   prepareSession: (agent: string, name: string) => Promise<void>;
   /** Allocates a chat immediately. The acpx session is created in the background. */
   createSession: (agent: string, name?: string, detached?: boolean) => string | null;
@@ -941,9 +942,9 @@ const agentStore = () => create<AgentStore>((set, get) => {
       .catch(() => undefined);
   };
 
-  const runNext = (key: string) => {
-    const state = get().states[key];
-    const project = get().project;
+  const runNext = (key: string, remoteProject?: string) => {
+    const project = remoteProject ?? get().project;
+    const state = project ? sessionsFor(project)?.[key] : undefined;
     if (!state || state.running || state.queue.length === 0 || !project) return;
     const agentName = state.agent;
     const sessionName = state.name;
@@ -964,11 +965,11 @@ const agentStore = () => create<AgentStore>((set, get) => {
     const [next, ...rest] = state.queue;
     const settings = useSettings.getState().agents;
     const startedAt = Date.now();
-    if (!next.handoff) {
+    if (!next.handoff && !remoteProject) {
       useWorkspace.getState().captureBaseline(project, key);
       get().clearChanged({ agent: agentName, session: sessionName });
     }
-    patchSession(key, (current) => ({
+    patchOwnedSession(project, key, (current) => ({
       queue: rest,
       error: null,
       running: { turnId: next.turnId, startedAt, prompt: next.text, context: next.context, cancelling: false, workMode: next.workMode, buildPlan: next.buildPlan },
@@ -1732,6 +1733,35 @@ const agentStore = () => create<AgentStore>((set, get) => {
 
     },
     projectSessions: sessionsFor,
+    remotePrompt: (project, agent, name, recordId, text, items, plan, build) => {
+      const key = sessionKey(agent, name);
+      const owner = projectKey(project);
+      const previous = sessionsFor(project)?.[key];
+      if (previous?.running || previous?.queue.length || previous?.synced ||
+          (previous?.recordId && previous.recordId !== recordId) || name.startsWith("synced-")) return false;
+      const options = savedChatOptions(project, agent, name);
+      const chat = previous ?? emptySession(project, agent, name, savedWorkMode(project, agent, name),
+        options.model, options.thinking, options.fast, options.changed);
+      const action = planBuildAction(chat.workMode);
+      if (build && (!plan || action.disabled || !plan.markdown.trim())) return false;
+      const turn: Queued = {
+        ...queueOptions(chat), turnId: newId("turn"), context: [], media: [], policyOverride: null,
+        text: build && plan ? "Build plan: " + planDetails(plan.markdown).name : text,
+        buildPlan: build, workMode: build ? action.workMode ?? chat.workMode : chat.workMode,
+        swarm: preferences(JSON.stringify([project, agent, name])),
+      };
+      const ready = { ...chat, recordId, historyLoaded: true, queue: [turn], plan: plan ?? chat.plan,
+        items: previous?.historyLoaded ? previous.items : items };
+      if (get().project && sameProject(get().project!, project)) {
+        set(state => ({ states: { ...state.states, [key]: ready } }));
+      } else {
+        const sessions = backgroundRunning.get(owner) ?? {};
+        sessions[key] = ready;
+        backgroundRunning.set(owner, sessions);
+      }
+      runNext(key, project);
+      return sessionsFor(project)?.[key]?.running?.turnId === turn.turnId;
+    },
     prepareSession: loadHistory,
     createSession: (agent, name, detached) => {
       const project = get().project;
