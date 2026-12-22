@@ -1,5 +1,5 @@
 import type {Catalog,Request} from "./catalog";
-export type Transcript = {surface:string; title:string; messages:{role:string;text:string}[];catalog?:Catalog};
+export type Transcript = {surface:string; title:string; messages:{role:string;text:string}[];catalog?:Catalog;remote?:boolean};
 type Address = {device:string;thread:string};
 type Wire = Address & {body:string;revision:string};
 type Command = Address & {id:string;status:string};
@@ -43,8 +43,8 @@ export async function connect(origin:string, token:string, secret:string) {
       const threads=await Promise.all(data.threads.map(async row=>{
         const old=previous.get(row.device+"/"+row.thread);
         if(old && old.revision===row.revision && !row.body) return old;
-        const {surface,title,messages,catalog}=await open(row,row.body);
-        return {...row,surface,title,messages,catalog};
+        const {surface,title,messages,catalog,remote}=await open(row,row.body);
+        return {...row,surface,title,messages,catalog,remote};
       }));
       cache=new Map(threads.map(t=>[t.device+"/"+t.thread,t]));
       return {...data,threads};

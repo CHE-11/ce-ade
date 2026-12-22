@@ -67,6 +67,17 @@
   color: var(--on);
   border: 0;
 }
+/* The shell owns the viewport. Leave the sign-in page free to scroll. */
+html:has(#companion-shell),
+body:has(#companion-shell) {
+  overflow: hidden;
+  overscroll-behavior: none;
+  scroll-padding-bottom: 0;
+}
+body:has(#companion-shell) {
+  position: fixed;
+  inset: 0;
+}
 .companion .shell {
   position: fixed;
   inset: var(--top, 0px) 0 auto;
@@ -238,10 +249,44 @@
   position: relative;
   border-bottom: 1px solid var(--line);
 }
-.shell .project > button {
+.shell .projectFilters,
+.shell .projectViews,
+.shell .projectActions {
+  display: flex;
+}
+.shell .projectFilters {
+  gap: 8px;
+  margin-block: 8px;
+}
+.shell .projectFilters select {
+  flex: 1;
+  min-width: 0;
+  padding: 8px;
+}
+.shell .projectViews {
+  border-bottom: 1px solid var(--line);
+}
+.shell .projectViews button {
+  flex: 1;
+  border-radius: 0;
+  color: var(--muted);
+  border-bottom: 2px solid transparent;
+}
+.shell .projectViews [aria-pressed="true"] {
+  color: var(--accent);
+  border-bottom-color: currentColor;
+}
+.shell .projectActions {
   position: absolute;
   right: 0;
   top: 4px;
+}
+.shell .projectActions button {
+  padding: 0;
+  width: 44px;
+}
+.shell .projectActions [aria-pressed="true"] {
+  color: var(--accent);
 }
 .shell .project details {
   background: transparent;
@@ -254,7 +299,7 @@
   list-style: none;
 }
 .shell .project summary {
-  padding-right: 48px;
+  padding-right: 92px;
 }
 .shell summary small {
   margin-left: auto;
@@ -296,6 +341,9 @@
   color: light-dark(#ae2730, #ff9898);
 }
 .shell .timeline {
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: none;
   overflow-anchor: none;
   padding: 8px 2px;
 }
@@ -312,6 +360,9 @@
   align-items: end;
 }
 .shell .composer textarea {
+  font-size: max(1rem, 16px);
+  scroll-margin-block: 0;
+  touch-action: manipulation;
   overflow-y: auto;
   max-height: max(44px, calc(var(--view, 100dvh) * 0.23));
   resize: none;
@@ -328,7 +379,9 @@
 .shell .jump {
   position: sticky;
   display: flex;
-  margin: 0 auto;
+  /* Appearing while scrolling must not extend the message list. */
+  height: 44px;
+  margin: -44px auto 0;
   bottom: 4px;
   right: auto;
   z-index: 4;

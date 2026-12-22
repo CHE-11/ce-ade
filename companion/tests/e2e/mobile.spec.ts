@@ -25,6 +25,8 @@ test("connects explicitly and forgets credentials on disconnect",async({page})=>
   page.once("dialog",dialog=>dialog.accept());
   await page.getByRole("button",{name:"Disconnect"}).click();
   await expect(page.getByLabel("Device token")).toHaveValue("");
+  await expect(page.locator("body")).not.toHaveCSS("position","fixed");
+  await expect(page.locator("html")).not.toHaveCSS("overflow","hidden");
   await expect(page.getByLabel("Shared encryption key")).toHaveValue("");
   await page.reload();
   await expect(page.locator("html")).toHaveAttribute("data-theme","dark");

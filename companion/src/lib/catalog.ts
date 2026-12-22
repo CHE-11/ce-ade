@@ -1,4 +1,6 @@
-export type Access = { create: boolean; send: boolean; decide: boolean };
+export type Access = { create: boolean; send: boolean; decide: boolean; stop?: boolean };
+// Desktop-only allowlist. Never include local project IDs in a published catalog.
+export type SharingScope = { projects: "all" | string[]; ai: boolean };
 export type Question = {
   id: string;
   question: string;
@@ -21,6 +23,7 @@ export type Chat = {
   title: string;
   updated: number;
   status: string;
+  stopTurn?: string;
   actions: Action[];
   messages?: Message[];
   more?: boolean;
@@ -37,6 +40,7 @@ export type Catalog = {
   results: Record<string, string>;
 };
 export type Request =
+  | { kind: "stop"; id: string; turn: string }
   | { kind: "read"; id: string; limit: number }
   | { kind: "send"; id: string; text: string }
   | { kind: "create"; project: string; agent: string; text: string }
@@ -53,6 +57,7 @@ export type Bridge = (
   active: () => boolean,
   command?: Request,
   receipt?: string,
+  scope?: SharingScope,
 ) => Promise<Catalog | boolean>;
 export function attentionStatus(kind?: string) {
   return !!kind && !["done", "cancelled", "idle"].includes(kind);
@@ -63,6 +68,6 @@ export function needsAttention(chat: Chat) {
 export function permitted(access: Access, command: Request) {
   return (
     command.kind === "read" ||
-    ((["create", "send", "decide"] as string[]).includes(command.kind) && access[command.kind] === true)
+    ((["create", "send", "decide", "stop"] as string[]).includes(command.kind) && access[command.kind] === true)
   );
 }

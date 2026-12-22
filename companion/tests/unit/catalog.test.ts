@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { needsAttention, permitted, type Chat } from "../../src/lib/catalog";
-import { desktops } from "../../src/components/CompanionShell";
+import { desktops, projectList } from "../../src/components/CompanionShell";
 import type { Feed } from "../../src/lib/hosted";
 
 it("keeps unfinished chats and counts a conversation with two actions once", () => {
@@ -28,6 +28,28 @@ it("keeps creation, sending and approval permissions independent", () => {
   expect(permitted(access, { kind: "create", agent: "a", project: "p", text: "hello" })).toBe(false);
   expect(permitted(access, { kind: "send", id: "x", text: "hello" })).toBe(true);
   expect(permitted(access, { kind: "decide", id: "x", action: "y", choice: "once" })).toBe(false);
+  expect(permitted(access, {kind:"stop", id:"x", turn:"one"})).toBe(false);
+});
+it("isolates favorites, project filters, and recent chat matches by desktop", () => {
+  const threads = ["office","home"].map((device, index) => ({
+    device, thread:"shared", catalog:{
+      version:2, seen:1, projects:[{id:"p",name:"Same",agents:["agent"]}],
+      chats:[
+        {id:"first", project:"p", title:"Task", updated:2+index},
+        {id:"second", project:"p", title:"Other", updated:1},
+        {id:"ai", project:"",title:"Task", updated:10},
+      ],
+    },
+  }));
+  const devices = desktops({threads} as unknown as Feed);
+  const key = JSON.stringify(["home","shared","p"]);
+  const pinned = projectList(devices,"","","Pinned",[key],"");
+  expect([...pinned.visibleProjects]).toEqual([key]);
+  expect(pinned.matching.map(e => e.desktop.device)).toEqual(["home","home"]);
+  const recent = projectList(devices,"","","Recent",[],"task");
+  expect(recent.matching.map(e => e.desktop.device)).toEqual(["home","office"]);
+  expect(projectList(devices,"",key,"All",[],"other").matching.map(e=>e.desktop.device)).toEqual(["home"]);
+  expect(projectList(devices,"office","","All",[],"same").matching.map(e=>e.desktop.device)).toEqual(["office","office"]);
 });
 it("displays the latest catalog per desktop alongside legacy threads", () => {
   const threads = [

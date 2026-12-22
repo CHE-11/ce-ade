@@ -26,7 +26,7 @@ function fixture(device: string) {
         agent: "Agent",
         status: "attention",
         updated: 1,
-        messages: [{ role: "Agent", text: "Ready to review" }],
+        messages: [{ role: "Agent", text: "Earlier context\n\n".repeat(40) + "Ready to review" }],
         actions: [
           { kind: "approval", id: "approve", title: "Run tests", body: "test command" },
           {
@@ -135,6 +135,22 @@ test("routes encrypted requests to the selected desktop and preserves drafts", a
   await composer.blur();
   const shell = page.locator("#companion-shell");
   await expect(shell).toHaveCSS("height", "780px");
+  const timeline = shell.locator(".thread.timeline:visible");
+  await expect(timeline).toHaveCSS("overscroll-behavior-y", "none");
+  await expect(page.locator("body")).toHaveCSS("position", "fixed");
+  const bottom = () => timeline.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop);
+  await expect.poll(bottom).toBeLessThanOrEqual(1);
+  await timeline.hover();
+  await page.mouse.wheel(0, -48);
+  await expect.poll(bottom).toBeGreaterThan(1);
+  await timeline.getByRole("button", { name: "Latest" }).tap();
+  await expect.poll(bottom).toBeLessThanOrEqual(1);
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
+  await composer.tap();
+  await expect(composer).toBeFocused();
+  expect(await composer.evaluate((el) => parseFloat(getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(16);
+  await expect(composer).toHaveCSS("scroll-margin-bottom", "0px");
+  await expect(page.locator("html")).toHaveCSS("scroll-padding-bottom", "0px");
   await composer.fill("Long draft\n".repeat(25));
   await page.evaluate(() => {
     const viewport = window.visualViewport!;
@@ -146,6 +162,7 @@ test("routes encrypted requests to the selected desktop and preserves drafts", a
   });
   await expect(shell).toHaveAttribute("data-keyboard", "true");
   await expect(shell).toHaveCSS("top", "42px");
+  expect(await page.evaluate(() => [window.scrollY, window.visualViewport?.scale])).toEqual([0, 1]);
   await expect.poll(() => composer.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
   expect(await composer.evaluate((el) => el.getBoundingClientRect().bottom)).toBeLessThanOrEqual(407);
   await page.evaluate(() => {
@@ -155,6 +172,8 @@ test("routes encrypted requests to the selected desktop and preserves drafts", a
     viewport.dispatchEvent(new Event("resize"));
   });
   await expect(shell).toHaveAttribute("data-keyboard", "false");
+  await composer.blur();
+  await expect(page.locator("html")).toHaveCSS("overflow", "hidden");
   await composer.fill("unfinished");
   await nav.getByText("Needs Attention").tap();
   await expect(nav.locator("b")).toHaveText("2");

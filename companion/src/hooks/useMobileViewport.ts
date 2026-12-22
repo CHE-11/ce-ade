@@ -2,10 +2,12 @@ import { useLayoutEffect, useRef } from "react";
 import { useInstalledMobileApp } from "./useInstalledMobileApp";
 
 export function viewportBounds(resting: number, height: number, offset: number, focused: boolean) {
+  const keyboard = focused && resting - height > 120;
   return {
     height: Math.round(height),
-    top: Math.max(0, Math.round(offset)),
-    keyboard: focused && resting - height > 120,
+    // Ignore elastic page motion. Only keyboard panning can move the fixed shell.
+    top: keyboard ? Math.max(0, Math.min(Math.round(offset), Math.round(resting) - Math.round(height))) : 0,
+    keyboard,
   };
 }
 

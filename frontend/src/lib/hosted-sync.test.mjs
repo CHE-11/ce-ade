@@ -51,6 +51,55 @@ const {outputText} = ts.transpileModule(source,{compilerOptions:{
   module:ts.ModuleKind.CommonJS, jsx:ts.JsxEmit.ReactJSX, target:ts.ScriptTarget.ES2022
 }});
 
+test("desktop picker separates a fixed selection from future projects and edits the live grant", async () => {
+  const projects = ["a","b"].map(id => ({id,name:"Same",path:"folder/"+id,localPath:true}));
+  const slots = [], controls = new Map();
+  let index, saved;
+  function jsx(type, props) {
+    if (props.id) controls.set(props.id, props);
+    return props;
+  }
+  const imports = {
+    react:{useState(value) {
+      const i = index++;
+      if (!(i in slots)) slots[i] = value;
+      return [slots[i], next => { slots[i] = next; }];
+    }},
+    "react/jsx-runtime":{jsx,jsxs:jsx},
+    "@/lib/stores/projects":{useProjects:select => select({projects})},
+  };
+  const exports = {};
+  new Function("require","exports",outputText)(name => imports[name],exports);
+  function render() {
+    controls.clear();
+    index = 0;
+    exports.SharingControls({sources:{},grant:saved,save:next => { saved = next; }});
+  }
+  function change(id, target) {
+    controls.get(id).onChange({target});
+    render();
+  }
+  render();
+  change("sharing-scope",{value:"selected"});
+  assert.equal(controls.get("sharing-apply").disabled,true);
+  change("sharing-search",{value:"folder/b"});
+  controls.get("sharing-select-all").onClick();
+  render();
+  change("sharing-create",{checked:true});
+  assert.equal(controls.get("sharing-send").checked,true);
+  controls.get("sharing-apply").onClick();
+  assert.deepEqual(saved.scope,{projects:["b"],ai:false});
+  const thread = saved.thread;
+  render();
+  change("sharing-scope",{value:"all"});
+  change("sharing-ai",{checked:true});
+  change("sharing-send",{checked:false});
+  controls.get("sharing-apply").onClick();
+  assert.equal(saved.thread,thread);
+  assert.equal(saved.access.create,false);
+  assert.deepEqual(saved.scope,{projects:"all",ai:true});
+});
+
 function fixture() {
   const sent=[];
   const chat={recordId:"record",queue:[],items:[{kind:"user",text:"hello"},{kind:"tool",text:"private"}]};

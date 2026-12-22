@@ -16,9 +16,9 @@ const access = { send: true, create: true, decide: true };
 async function setup() {
   const calls = [];
   const projects = [
-    { name: "Similar", path: "one" },
-    { name: "Similar", path: "two" },
-    { name: "Empty", path: "three" },
+    { id: "a", name: "Similar", path: "one" },
+    { id: "b", name: "Similar", path: "two" },
+    { id: "c", name: "Empty", path: "three" },
   ];
   const target = { project: "two", agent: "Agent", session: "chat", requestId: "r" };
   const state = {
@@ -80,11 +80,47 @@ async function setup() {
   };
   const { desktopBridge } = await load("./desktop.ts", mocks);
   const bridge = desktopBridge(() => []);
-  const run = (cmd, permissions = access, active = () => true) => bridge(permissions, active, cmd, "receipt");
+  const run = (cmd, permissions = access, active = () => true, scope) => bridge(permissions, active, cmd, "receipt", scope);
   const catalog = await run();
   const chat = catalog.chats.find((c) => c.project === catalog.projects[1].id);
   return { state, calls, run, catalog, chat, plan, projects };
 }
+test("selected sharing excludes other records, commands and Chat Mode even with identical names", async () => {
+  const { run, catalog, chat, calls, projects } = await setup();
+  const selected = cmd => run(cmd, access, undefined, {projects:["a"], ai:false});
+  const data = await selected();
+  assert.deepEqual(data.projects, [catalog.projects[0]]);
+  assert.equal(data.chats.length, 1);
+  assert.equal(data.ai, false);
+  assert.equal(await selected({kind:"read", id:chat.id, limit:60}), false);
+  assert.equal(await selected({kind:"send", id:chat.id, text:"test"}), false);
+  assert.equal(await selected({kind:"decide", id:chat.id, action:chat.actions[0].id, choice:"once"}), false);
+  for (const project of ["", chat.project]) {
+    assert.equal(await selected({kind:"create", project, agent:"Agent", text:"test"}), false);
+  }
+  assert.equal(await selected({kind:"send", id:"existing", text:"test"}), false);
+  assert.deepEqual(calls, []);
+  projects.push({id:"d", path:"four", name:"Later"});
+  assert.equal((await selected()).projects.length, 1);
+  assert.equal((await run(undefined, access, undefined, {projects:"all", ai:false})).projects.length, 4);
+  const ai = await run(undefined, access, undefined, {projects:[], ai:true});
+  assert.deepEqual(ai.chats.map(c => c.id), ["existing"]);
+});
+test("stop requires permission and the exact live turn in the selected project", async () => {
+  const { state, run, chat, calls } = await setup();
+  const live = {recordId:"rectwo", running:{turnId:"current"}};
+  state.projectSessions = path => path === "two" ? {"": live} : undefined;
+  state.stopChat = (...args) => calls.push(args);
+  const allowed = {...access, stop:true};
+  const stop = {kind:"stop", id:chat.id, turn:"current"};
+  assert.equal(await run(stop), false);
+  assert.equal(await run(stop, allowed, undefined, {projects:["a"], ai:false}), false);
+  assert.equal((await run(undefined, allowed)).chats.find(c => c.id === chat.id).stopTurn, "current");
+  assert.equal(await run(stop, allowed), true);
+  live.running.turnId = "next";
+  assert.equal(await run(stop, allowed), false);
+  assert.deepEqual(calls, [["two","Agent","chat"]]);
+});
 test("targets an inactive record and an empty project without switching the desktop", async () => {
   const { state, calls, run, catalog, chat } = await setup();
   assert.equal(await run({ kind: "send", id: chat.id, text: "continue" }), true);

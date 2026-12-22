@@ -80,7 +80,8 @@ export function Timeline({
       ref={area}
       onScroll={(e) => {
         const n = e.currentTarget;
-        set(n.scrollHeight - n.scrollTop - n.clientHeight < 80);
+        // Only follow at the bottom. scrollTop can be fractional on touch screens.
+        set(n.scrollHeight - n.scrollTop - n.clientHeight <= 1);
       }}
     >
       {chat.more && (

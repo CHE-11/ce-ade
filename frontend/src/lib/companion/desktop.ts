@@ -220,10 +220,10 @@ export function desktopBridge(openSessions: () => Session[]): Bridge {
     void get().sendText(text);
     return true;
   }
-  return async (access: Access, active, cmd, receipt = "") => {
+  return async (access: Access, active, cmd, receipt = "", scope = { projects: "all", ai: true }) => {
     if (!active() || (cmd && !permitted(access, cmd))) return false;
     if (!state().runtime && !state().runtimeLoading) await state().refreshRuntime();
-    const folder = useSettings.getState().settings?.settingsFolder;
+    const folder = scope.ai === true ? useSettings.getState().settings?.settingsFolder : undefined;
     const catalog: Catalog = {
       version: 2,
       projects: [],
@@ -231,7 +231,7 @@ export function desktopBridge(openSessions: () => Session[]): Bridge {
       ai: !!folder,
       access,
       seen: Math.max(started, Math.floor(Date.now() / 20000) * 20000),
-      results: Object.fromEntries(results),
+      results: {},
     };
     const enabled = agents();
     const targets = new Map<string, Target>();
@@ -239,6 +239,8 @@ export function desktopBridge(openSessions: () => Session[]): Bridge {
     const aiProjects = new Map<string, string>();
     for (const project of useProjects.getState().projects) {
       if (!active()) return false;
+      if (project.localPath === false || !project.path) continue;
+      if (scope.projects !== "all" && !(Array.isArray(scope.projects) && scope.projects.includes(project.id))) continue;
       const path = project.path;
       const pid = await identity("project", projectKey(path));
       paths.set(pid, path);
@@ -270,6 +272,8 @@ export function desktopBridge(openSessions: () => Session[]): Bridge {
               title: chatLabel(r) || r.name,
               updated: Date.parse(r.lastUsedAt || r.createdAt || "") || 0,
               status,
+              stopTurn: access.stop && live?.recordId === r.recordId && !live?.running?.cancelling
+                ? live?.running?.turnId : undefined,
               actions: Array.isArray(pending) ? pending : [],
               error: live?.error ?? undefined,
             });
@@ -294,13 +298,16 @@ export function desktopBridge(openSessions: () => Session[]): Bridge {
         for (const project of [UNFILED, ...projects.map((p) => p.id)]) {
           for (const row of await aiChatList(project, folder)) {
             aiProjects.set(row.id, project);
+            const live = session(row.id)?.useAiChat.getState();
             catalog.chats.push({
               id: row.id,
               project: "",
               agent: "AI Chat",
               title: row.title,
               updated: row.updatedAt,
-              status: session(row.id) ? "running" : "idle",
+              status: live ? "running" : "idle",
+              stopTurn: access.stop && live?.turnConversationId === row.id && live.phase !== "stopping"
+                ? live.turnId ?? undefined : undefined,
               actions: [],
             });
           }
@@ -333,6 +340,19 @@ export function desktopBridge(openSessions: () => Session[]): Bridge {
       }
       const target = targets.get(cmd.id);
       const project = aiProjects.get(cmd.id);
+      if (cmd.kind === "stop") {
+        if (!cmd.turn || !catalog.chats.some((chat) => chat.id === cmd.id && chat.stopTurn === cmd.turn)) return false;
+        if (target && available(target)) {
+          const live = state().projectSessions(target.path)?.[sessionKey(target.agent, target.name)];
+          if (live?.recordId !== target.record || live.running?.turnId !== cmd.turn || live.running.cancelling) return false;
+          await state().stopChat(target.path, target.agent, target.name);
+          return true;
+        }
+        const live = project && session(cmd.id)?.useAiChat.getState();
+        if (!live || live.turnConversationId !== cmd.id || live.turnId !== cmd.turn || live.phase === "stopping") return false;
+        await live.stop();
+        return true;
+      }
       if (cmd.kind === "read" && (target || project) && Number.isInteger(cmd.limit)) {
         watch(cmd.id, Math.min(500, Math.max(20, cmd.limit, watching.get(cmd.id)?.limit ?? 0)));
         return true;
@@ -352,6 +372,8 @@ export function desktopBridge(openSessions: () => Session[]): Bridge {
       }
       return false;
     }
+    catalog.results = Object.fromEntries([...results].filter(([, id]) =>
+      targets.has(id) || aiProjects.has(id) || (catalog.ai && id.startsWith("error:"))));
     catalog.chats.sort((a, b) => b.updated - a.updated || a.id.localeCompare(b.id));
     for (const chat of catalog.chats) {
       const watchInfo = watching.get(chat.id);
