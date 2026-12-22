@@ -14,7 +14,7 @@ test("Plugins drag reaches a rail child outside the nav and a panel on the oppos
   const events = new Map();
   let drag;
   let hit;
-  const element = (left, right) => ({getBoundingClientRect:()=>({left,right,top:0,bottom:100})});
+  const element = (left, right) => ({getBoundingClientRect:()=>({left,right,top:0,bottom:100,height:100})});
   const nodes = {
     "activity-rail": element(0,33.25),
     "activity-rail-right": element(968,1000),
@@ -38,9 +38,9 @@ test("Plugins drag reaches a rail child outside the nav and a panel on the oppos
       elementFromPoint:()=>({closest:()=>hit})},
     window:{addEventListener:(k,f)=>events.set(k,f),removeEventListener:k=>events.delete(k),setTimeout:f=>f()},
   });
-  function find(node) {
-    if(Array.isArray(node)) return node.map(find).find(Boolean);
-    if(node?.props) return node.props.id==="rail-plugins"?node.props:find(node.props.children);
+  function find(node, id = "rail-plugins") {
+    if(Array.isArray(node)) return node.map(child => find(child, id)).find(Boolean);
+    if(node?.props) return node.props.id===id?node.props:find(node.props.children, id);
   }
   layout.left = { order: [], topCount: 0 };
   const utilities = ["rail-bottom-panel", "rail-labels", "rail-shortcuts", "rail-help", "rail-settings"];
@@ -50,8 +50,20 @@ test("Plugins drag reaches a rail child outside the nav and a panel on the oppos
   }
   assert.deepEqual(utilityIds("left"), utilities.slice(1));
   layout.bottomInRail = true;
-  assert.deepEqual(utilityIds("left"), utilities);
+  layout.bottomDock = {side:"right", band:"bottom", index:0};
+  assert.deepEqual(utilityIds("left"), utilities.slice(1));
   assert.deepEqual(utilityIds("right"), []);
+  const panel = find(exports.ActivityRail({side:"right",changedFiles:0}), "rail-bottom-panel");
+  nodes["activity-rail-spacer"] = element(0,33);
+  hit = {id:"activity-rail"};
+  for (const [y, band] of [[20,"top"],[80,"bottom"]]) {
+    panel.onPointerDown({button:0,clientX:980,clientY:80});
+    events.get("pointermove")({clientX:16,clientY:y});
+    events.get("pointerup")();
+    assert.deepEqual(moves.pop(), ["bottom-panel","left",0,band]);
+    assert.equal(events.size,0);
+  }
+  delete nodes["activity-rail-spacer"];
   const button=find(exports.ActivityRail({side:"right",changedFiles:0}));
   for(const [x,y,target] of [[16,120,{id:"activity-rail"}],[800,40,null]]){
     hit=target;

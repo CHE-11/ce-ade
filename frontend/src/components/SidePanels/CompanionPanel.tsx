@@ -74,6 +74,41 @@ export function CompanionRuntime() {
     render={view => target ? createPortal(view, target) : null} />;
 }
 
+function SyncHelp({id}: {id: string}) {
+  const command = "block select-text whitespace-pre-wrap rounded bg-current/5 px-2 py-1 font-mono";
+  return (
+    <div id={id} className="space-y-2 px-3 pt-3 text-xs leading-5 [overflow-wrap:anywhere]">
+      <p id={id+"-intro"}>Sync needs a trusted Companion server, a separate token for each device and one encryption key shared by both.</p>
+      <details id={id+"-steps"}>
+        <summary id={id+"-title"} className="cursor-pointer rounded font-medium hover:underline focus-visible:outline-2">
+          Set up your first sync
+        </summary>
+        <ol id={id+"-list"} className="mt-2 list-decimal space-y-2 pl-4">
+          <li id={id+"-server"}>
+            Ask your server administrator for the Companion address and device tokens. If you host it yourself, expand the instructions below.
+            <details id={id+"-hosting"} className="mt-1">
+              <summary id={id+"-hosting-title"} className="cursor-pointer rounded font-medium hover:underline focus-visible:outline-2">Host and enroll devices</summary>
+              <p id={id+"-install"}>In the companion folder, run pnpm install --frozen-lockfile and set DATABASE_URL to a private PostgreSQL database. Enroll both devices under the same account (here, personal). Use unique device names.</p>
+              <code id={id+"-enroll"} className={command}>{"pnpm enroll personal office desktop\npnpm enroll personal phone mobile"}</code>
+              <p id={id+"-deploy"}>Save each token privately when it appears. Each is shown once. Run pnpm build then pnpm start and serve the app over HTTPS.</p>
+            </details>
+          </li>
+          <li id={id+"-key"}>
+            For a new account, run this once on a trusted device with Node.js. Back up the key and transfer it securely to your phone. For an existing account, reuse its key.
+            <code id={id+"-generate"} className={command}>{`node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"`}</code>
+          </li>
+          <li id={id+"-connect"}>
+            Enter the HTTPS address without a path or trailing slash, the desktop token and the shared key below. The token and key must be different, each with 64 lowercase hexadecimal characters. Connect, then open a saved chat and choose its Share button.
+          </li>
+          <li id={id+"-phone"}>
+            On your phone, open the same address, connect with the mobile token and the same key, then select the desktop and chat title. Keep ce-ade running with that chat active. Only allow queued prompts if you want the phone to run prompts in that chat.
+          </li>
+        </ol>
+      </details>
+    </div>
+  );
+}
+
 export function CompanionPanel({mode}: {mode?: typeof defaultChat}) {
   const panel = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -83,7 +118,8 @@ export function CompanionPanel({mode}: {mode?: typeof defaultChat}) {
     notify();
     return () => { observer.disconnect(); queueMicrotask(notify); };
   }, []);
-  return <div ref={panel} data-companion-panel id={mode ? "hosted-companion-mode" : "hosted-companion"} className="min-h-0 flex-1 overflow-auto text-sm">
-    {getCurrentWindow().label !== "main" && "Open Companion in the main desktop window."}
+  const id = mode ? "hosted-companion-mode" : "hosted-companion";
+  return <div id={id} ref={panel} data-companion-panel className="min-h-0 flex-1 overflow-auto text-sm">
+    {getCurrentWindow().label === "main" ? <SyncHelp id={id+"-help"} /> : "Open Companion in the main desktop window."}
   </div>;
 }

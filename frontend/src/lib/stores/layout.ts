@@ -5,6 +5,8 @@ export type ToolId = "projects" | "explorer" | "search" | "scm" | "tasks" | "ski
 export type SideId = "left" | "right";
 /** Where an activity-rail icon sits on its side. */
 export type RailBand = "top" | "bottom";
+export type RailItem = ToolId | "bottom-panel";
+type BottomDock = { side: SideId; band: RailBand; index: number };
 export type BottomTab = "terminal" | "errors" | "agent" | "completion" | "focus";
 
 export type SideState = {
@@ -25,6 +27,7 @@ export type LayoutState = {
   projectsExplorerSync: boolean;
   bottomOpen: boolean;
   bottomInRail: boolean;
+  bottomDock: BottomDock;
   /** Header stays visible; the body is hidden and the panel shrinks to the tab bar. */
   bottomCollapsed: boolean;
   bottomHeight: number;
@@ -77,6 +80,7 @@ const DEFAULTS: LayoutState = {
   projectsExplorerSync: false,
   bottomOpen: false,
   bottomInRail: false,
+  bottomDock: { side: "right", band: "bottom", index: 0 },
   bottomCollapsed: false,
   bottomHeight: LAYOUT_LIMITS.bottom.initial,
   bottomTab: "terminal",
@@ -191,6 +195,7 @@ type RawLayout = {
   agentWidth?: unknown;
   bottomOpen?: unknown;
   bottomInRail?: unknown;
+  bottomDock?: Partial<BottomDock>;
   bottomCollapsed?: unknown;
   bottomHeight?: unknown;
   bottomTab?: unknown;
@@ -230,6 +235,11 @@ export function savedLayout(): LayoutState {
     projectsExplorerSync: typeof raw.projectsExplorerSync === "boolean" ? raw.projectsExplorerSync : DEFAULTS.projectsExplorerSync,
     bottomOpen: typeof raw.bottomOpen === "boolean" ? raw.bottomOpen : DEFAULTS.bottomOpen,
     bottomInRail: raw.bottomInRail === true,
+    bottomDock: {
+      side: raw.bottomDock?.side === "left" ? "left" : "right",
+      band: raw.bottomDock?.band === "top" ? "top" : "bottom",
+      index: Math.max(0, Math.trunc(Number(raw.bottomDock?.index) || 0)),
+    },
     bottomCollapsed: typeof raw.bottomCollapsed === "boolean" ? raw.bottomCollapsed : DEFAULTS.bottomCollapsed,
     bottomHeight: clamp(raw.bottomHeight, LAYOUT_LIMITS.bottom),
     bottomTab: BOTTOM_TABS.includes(raw.bottomTab as BottomTab) ? (raw.bottomTab as BottomTab) : DEFAULTS.bottomTab,
@@ -265,7 +275,7 @@ type LayoutStore = LayoutState & {
   showTool: (tool: ToolId) => void;
   toggleSide: (side: SideId) => void;
   /** Moves a tool to `side`, inserting it at `index` in that side's top or bottom band. Moving onto a side opens it. */
-  moveTool: (tool: ToolId, side: SideId, index?: number, band?: RailBand) => void;
+  moveTool: (tool: RailItem, side: SideId, index?: number, band?: RailBand) => void;
   toggleBottom: (tab?: BottomTab) => void;
   toggleBottomCollapsed: () => void;
   toggleZen: () => void;
@@ -281,6 +291,7 @@ function save(state: LayoutState) {
     projectsExplorerSync: state.projectsExplorerSync,
     bottomOpen: state.bottomOpen,
     bottomInRail: state.bottomInRail,
+    bottomDock: state.bottomDock,
     bottomCollapsed: state.bottomCollapsed,
     bottomHeight: state.bottomHeight,
     bottomTab: state.bottomTab,
@@ -303,11 +314,12 @@ function place(order: ToolId[], tool: ToolId, index: number) {
 
 export const useLayout = create<LayoutStore>((set, get) => {
   const update = (patch: Partial<LayoutState>) => {
-    // The docked panel and right-hand tools share one slot, including shortcut opens.
+    // The docked panel and tools on its side share one slot, including shortcut opens.
     const current = get();
     if ((patch.bottomInRail ?? current.bottomInRail) && (patch.bottomOpen ?? current.bottomOpen)) {
-      if (patch.right?.open) patch = { ...patch, bottomOpen: false };
-      else if (current.right.open && !patch.right) patch = { ...patch, right: { ...current.right, open: false } };
+      const side = (patch.bottomDock ?? current.bottomDock).side;
+      if (patch[side]?.open) patch = { ...patch, bottomOpen: false };
+      else if (current[side].open && !patch[side]) patch = { ...patch, [side]: { ...current[side], open: false } };
     }
     set(patch);
     save(get());
@@ -388,18 +400,36 @@ export const useLayout = create<LayoutStore>((set, get) => {
     },
     moveTool: (tool, side, index, band) => {
       const state = get();
+      // Drop indices include the panel icon. Tool orders exclude it because it has its own tabs.
+      const dock = state.bottomDock;
+      const dockItems = railBands(state[dock.side].order, state[dock.side].topCount)[dock.band];
+      const dockIndex = Math.min(dock.index, dockItems.length);
+      const sameBand = state.bottomInRail && side === dock.side && band === dock.band;
+      const insertedBefore = sameBand && index !== undefined && index <= dockIndex;
+      if (sameBand && index !== undefined && index > dockIndex) index--;
+      if (tool === "bottom-panel") {
+        update({
+          bottomDock: { side, band: band ?? "bottom", index: index ?? 0 },
+          bottomInRail: true, bottomOpen: true, bottomCollapsed: false, zen: false,
+        });
+        void flushWorkspaceState();
+        return;
+      }
       const from = sideOf(state, tool);
       if (!from) return;
       const source = railBands(state[from].order, state[from].topCount);
       const targetBand: RailBand = band ?? (source.bottom.includes(tool) ? "bottom" : "top");
+      const oldIndex = dockItems.indexOf(tool);
+      const removedBefore = oldIndex >= 0 && oldIndex < dockIndex;
+      const bottomDock = { ...dock, index: dockIndex + Number(insertedBefore) - Number(removedBefore) };
       const sourceTop = source.top.filter((item) => item !== tool);
       const sourceBottom = source.bottom.filter((item) => item !== tool);
       if (from === side) {
         const top = targetBand === "top" ? place(source.top, tool, index ?? source.top.length) : sourceTop;
         const bottom = targetBand === "bottom" ? place(source.bottom, tool, index ?? source.bottom.length) : sourceBottom;
         const order = [...top, ...bottom];
-        if (sameTools(order, state[side].order) && top.length === source.top.length && sameTools(top, source.top) && sameTools(bottom, source.bottom)) return;
-        update({ [side]: { ...state[side], order, topCount: top.length } });
+        if (bottomDock.index === dock.index && sameTools(order, state[side].order) && top.length === source.top.length && sameTools(top, source.top) && sameTools(bottom, source.bottom)) return;
+        update({ bottomDock, [side]: { ...state[side], order, topCount: top.length } });
         void flushWorkspaceState();
         return;
       }
@@ -410,6 +440,7 @@ export const useLayout = create<LayoutStore>((set, get) => {
       const limits = side === "left" ? LAYOUT_LIMITS.side : LAYOUT_LIMITS.right;
       update({
         zen: false,
+        bottomDock,
         [from]: {
           ...state[from],
           order: sourceOrder,

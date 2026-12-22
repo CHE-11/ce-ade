@@ -1,5 +1,6 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ask } from "@tauri-apps/plugin-dialog";
+import { UpdateDialog } from "../Dialogs/UpdateDialog";
 import { SettingsActions, type SettingsContext, type SettingsAction } from "@/lib/settings-window";
 import { usePlugins } from "@/lib/stores/plugins";
 import { open as openFolder } from "@tauri-apps/plugin-dialog";
@@ -211,6 +212,8 @@ export function SettingsWindow() {
     select("shortcuts");
     document.getElementById("settings-tab-shortcuts")?.focus();
   }, [select]);
+  // A reopened Settings window must not inherit a previous window's check result.
+  const [owner] = useState(() => crypto.randomUUID());
   const [channel] = useState(() => new BroadcastChannel(getCurrentWindow().label));
   const [context, setContext] = useState<SettingsContext | null>(null);
   const [ready, setReady] = useState(false);
@@ -251,7 +254,9 @@ export function SettingsWindow() {
       }
     });
     const close = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !event.defaultPrevented) void host.close();
+      if (event.key === "Escape" && !event.defaultPrevented && !document.querySelector('[role="dialog"][aria-modal="true"]')) {
+        void host.close();
+      }
     };
     window.addEventListener("keydown", close);
     return () => {
@@ -363,7 +368,7 @@ export function SettingsWindow() {
                     send({ kind: "saved" });
                   }}
                   onAiSaved={() => send({ kind: "ai" })}
-                  onCheckForUpdates={() => send({ kind: "check" })}
+                  onCheckForUpdates={() => send({ kind: "check", owner })}
                 />
               ) : id === "shortcuts" ? (
                 <ShortcutsPanel ref={shortcutsSave} active={active === id} onSaved={shortcutsSaved} />
@@ -374,6 +379,14 @@ export function SettingsWindow() {
           ))}
         </SettingsActions.Provider>
       ) : <div id="settings-loading" role="status" className="p-4 text-sm">Loading settings…</div>}
+      {context?.settingsDialog?.owner === owner && (
+        <UpdateDialog
+          {...context.settingsDialog}
+          open
+          onClose={() => send({ kind: "dismissUpdate", owner })}
+          onInstall={() => send({ kind: "installUpdate", owner })}
+        />
+      )}
     </main>
   );
 }

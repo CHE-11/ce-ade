@@ -6,7 +6,7 @@ import { openAppLink } from "./open-link";
 import { useLayout } from "./stores/layout";
 import { useEditor, type SettingsRequest } from "./stores/editor";
 import { messageOf } from "./tree";
-import type { UpdateCheck } from "./use-app-update";
+import type { UpdateCheck, useAppUpdate } from "./use-app-update";
 
 export type SettingsContext = {
   request: SettingsRequest;
@@ -15,17 +15,21 @@ export type SettingsContext = {
   selectedPrompt: number;
   lastCheck: UpdateCheck | null;
   checkingUpdates: boolean;
+  settingsDialog: ReturnType<typeof useAppUpdate>["settingsDialog"];
 };
 
 type Host = Omit<SettingsContext, "request" | "navigation"> & {
   onSaved: (settings: AppSettings) => void;
   onAiSaved: () => void;
-  onCheck: () => void;
+  onCheck: (owner: string) => void;
+  onDismissUpdate: () => void;
+  onInstallUpdate: () => void;
   report: (message: string) => void;
 };
 
 export type SettingsAction =
-  | { kind: "ready" | "saved" | "ai" | "check" | "plugins" | "companion" | "transcript" }
+  | { kind: "ready" | "saved" | "ai" | "plugins" | "companion" | "transcript" }
+  | { kind: "check" | "dismissUpdate" | "installUpdate"; owner: string }
   | { kind: "file"; path: string }
   | { kind: "link"; url: string };
 
@@ -38,9 +42,9 @@ export function useSettingsWindow(host: Host) {
   const channel = useRef<BroadcastChannel | null>(null);
   const navigation = useRef(0);
   const send = () => {
-    const { project, selectedPrompt, lastCheck, checkingUpdates } = current.current;
+    const { project, selectedPrompt, lastCheck, checkingUpdates, settingsDialog } = current.current;
     const request = useEditor.getState().settingsRequest ?? { kind: "settings", section: "app" };
-    channel.current?.postMessage({ navigation: navigation.current, request, project, selectedPrompt, lastCheck, checkingUpdates } satisfies SettingsContext);
+    channel.current?.postMessage({ navigation: navigation.current, request, project, selectedPrompt, lastCheck, checkingUpdates, settingsDialog } satisfies SettingsContext);
   };
 
   useEffect(() => {
@@ -51,7 +55,11 @@ export function useSettingsWindow(host: Host) {
     bus.onmessage = ({ data }: MessageEvent<SettingsAction>) => {
       switch (data.kind) {
         case "ready": return send();
-        case "check": return current.current.onCheck();
+        case "check": return current.current.onCheck(data.owner);
+        case "dismissUpdate":
+        case "installUpdate":
+          if (current.current.settingsDialog?.owner !== data.owner) return;
+          return data.kind === "installUpdate" ? current.current.onInstallUpdate() : current.current.onDismissUpdate();
         case "ai": return current.current.onAiSaved();
         case "saved": {
           const next = ++revision;
@@ -87,5 +95,5 @@ export function useSettingsWindow(host: Host) {
     void openSettingsWindow().then(send).catch(error => current.current.report(messageOf(error)));
   }, [request]);
 
-  useEffect(send, [host.project, host.selectedPrompt, host.checkingUpdates, host.lastCheck]);
+  useEffect(send, [host.project, host.selectedPrompt, host.checkingUpdates, host.lastCheck, host.settingsDialog]);
 }

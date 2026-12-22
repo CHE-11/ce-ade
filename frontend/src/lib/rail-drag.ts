@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { MAX_GROUPS, useEditor } from "./stores/editor";
-import type { RailBand, SideId, ToolId } from "./stores/layout";
+import type { RailBand, RailItem, SideId, ToolId } from "./stores/layout";
 import type { TabDropZone } from "./tab-drag";
 
 export type RailHover = { side: SideId; band: RailBand; index: number };
@@ -14,7 +14,7 @@ export type RailEditorDrop = {
 };
 
 export type RailDrag = {
-  tool: ToolId;
+  tool: RailItem;
   x: number;
   y: number;
   hover: RailHover | null;

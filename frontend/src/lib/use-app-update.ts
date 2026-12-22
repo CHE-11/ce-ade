@@ -1,7 +1,7 @@
 import { relaunch } from "@tauri-apps/plugin-process";
 import { LazyStore } from "@tauri-apps/plugin-store";
 import { check, type Update } from "@tauri-apps/plugin-updater";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { appRelease, appVersion } from "./git-client";
 import { messageOf } from "./tree";
 import { isOnline, subscribeOnline } from "./use-online";
@@ -28,7 +28,7 @@ export type UpdateCheck = { at: Date; available?: string; error?: string };
 
 export function useAppUpdate() {
   const [lastCheck, setLastCheck] = useState<UpdateCheck | null>(null);
-  const [open, setOpen] = useState(false);
+  const [dialogOwner, setDialogOwner] = useState<string | null>(null);
   const [mode, setMode] = useState<UpdateDialogMode>("update");
   const [version, setVersion] = useState("");
   const [notes, setNotes] = useState("");
@@ -50,7 +50,7 @@ export function useAppUpdate() {
     }
   }, []);
 
-  const showRelease = useCallback((next: Update) => {
+  const showRelease = useCallback((next: Update, owner: string) => {
     closeUpdate();
     updateRef.current = next;
     notesVersionRef.current = null;
@@ -60,7 +60,7 @@ export function useAppUpdate() {
     setError(null);
     setProgress(null);
     setMode("update");
-    setOpen(true);
+    setDialogOwner(owner);
   }, [closeUpdate]);
 
   const showWhatsNew = useCallback(async (current: string) => {
@@ -83,17 +83,17 @@ export function useAppUpdate() {
     setError(null);
     setProgress(null);
     setMode("notes");
-    setOpen(true);
+    setDialogOwner("main");
   }, [closeUpdate]);
 
-  const checkForUpdate = useCallback(async (manual: boolean) => {
+  const checkForUpdate = useCallback(async (manual: boolean, owner = "main") => {
     if (import.meta.env.DEV) {
       if (manual) {
         closeUpdate();
         notesVersionRef.current = null;
         setError("Updates run from an installed build.");
         setMode("error");
-        setOpen(true);
+        setDialogOwner(owner);
       }
       return;
     }
@@ -103,7 +103,7 @@ export function useAppUpdate() {
         notesVersionRef.current = null;
         setError("You're offline. Connect to the internet to check for updates.");
         setMode("error");
-        setOpen(true);
+        setDialogOwner(owner);
       }
       return;
     }
@@ -123,7 +123,7 @@ export function useAppUpdate() {
         if ((await readSeenRelease()) === null) {
           await writeSeenRelease(releaseVersion(next.currentVersion));
         }
-        showRelease(next);
+        showRelease(next, owner);
         return;
       }
       setAvailableVersion(null);
@@ -134,7 +134,7 @@ export function useAppUpdate() {
         setVersion(current);
         setError(null);
         setMode("current");
-        setOpen(true);
+        setDialogOwner(owner);
         return;
       }
       await showWhatsNew(current);
@@ -144,7 +144,7 @@ export function useAppUpdate() {
         notesVersionRef.current = null;
         setError(messageOf(caught));
         setMode("error");
-        setOpen(true);
+        setDialogOwner(owner);
       }
     } finally {
       checkingRef.current = false;
@@ -204,23 +204,29 @@ export function useAppUpdate() {
       notesVersionRef.current = null;
       void writeSeenRelease(seen);
     }
-    setOpen(false);
+    setDialogOwner(null);
   }, [mode]);
 
   const showPending = useCallback(() => {
+    const owner = "main";
     if (installingRef.current) {
-      setOpen(true);
+      setDialogOwner(owner);
       return;
     }
     if (availableVersion && updateRef.current) {
       setMode("update");
       setError(null);
-      setOpen(true);
+      setDialogOwner(owner);
     }
   }, [availableVersion]);
 
+  const settingsDialog = useMemo(() => dialogOwner && dialogOwner !== "main"
+    ? { owner: dialogOwner, mode, version, notes, progress, error }
+    : null, [dialogOwner, mode, version, notes, progress, error]);
+
   return {
-    open,
+    open: dialogOwner === "main",
+    settingsDialog,
     mode,
     version,
     notes,
@@ -230,7 +236,7 @@ export function useAppUpdate() {
     checking,
     lastCheck,
     installing: mode === "downloading",
-    checkForUpdate: () => checkForUpdate(true),
+    checkForUpdate: (owner?: string) => checkForUpdate(true, owner),
     install,
     dismiss,
     showPending,

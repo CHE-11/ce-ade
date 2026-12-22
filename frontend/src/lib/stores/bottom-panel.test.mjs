@@ -36,6 +36,30 @@ test("bottom panel shares the right rail slot and remembers its dock across clos
     layout.showTool("skills");
     assert.equal(savedLayout().bottomOpen, true);
     assert.equal(savedLayout().right.open, true);
+
+    for (const side of ["left", "right"]) {
+      for (const band of ["top", "bottom"]) {
+        layout.update({ bottomOpen: false, bottomCollapsed: true });
+        layout.showTool("projects");
+        layout.showTool("skills");
+        layout.moveTool("bottom-panel", side, 0, band);
+        const saved = savedLayout();
+        assert.deepEqual(saved.bottomDock, { side, band, index: 0 });
+        assert.equal(saved.bottomOpen, true);
+        assert.equal(saved.bottomCollapsed, false);
+        assert.equal(saved[side].open, false);
+        assert.equal(saved[side === "left" ? "right" : "left"].open, true);
+        layout.showTool(side === "left" ? "projects" : "skills");
+        assert.equal(savedLayout().bottomOpen, false);
+        layout.toggleBottom();
+        assert.equal(savedLayout()[side].open, false);
+      }
+    }
+    layout.moveTool("bottom-panel", "left", 1, "top");
+    layout.moveTool("projects", "left", 2, "top");
+    assert.equal(savedLayout().bottomDock.index, 0);
+    layout.moveTool("projects", "left", 0, "top");
+    assert.equal(savedLayout().bottomDock.index, 1);
   } finally {
     hooks.deregister();
   }
