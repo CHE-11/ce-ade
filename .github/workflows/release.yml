@@ -105,7 +105,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         with:
           tauriScript: pnpm tauri
-          args: --features companion --bundles nsis
+          args: --bundles nsis
           tagName: ${{ steps.version.outputs.tag }}
           releaseName: ce-ade ${{ steps.version.outputs.tag }}
           releaseBody: ${{ steps.notes.outputs.body }}

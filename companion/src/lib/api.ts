@@ -116,19 +116,6 @@ export function reconcile(prev: Snapshot | undefined, next: Snapshot) {
     });
   return { ...next, chats };
 }
-export function origin(input: string) {
-  const u = new URL(input);
-  if (
-    u.protocol !== "https:" ||
-    !u.hostname.endsWith(".ts.net") ||
-    u.username ||
-    u.password ||
-    u.port ||
-    u.href !== u.origin + "/"
-  )
-    throw Error("Enter a private https://…ts.net address.");
-  return u.origin;
-}
 export class Locked extends Error {}
 export class Rejected extends Error {
   constructor(

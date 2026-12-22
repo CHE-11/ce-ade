@@ -6,7 +6,11 @@ import { closeTabsGuarded, diffDocumentPath, requestNewFile } from "../../lib/ed
 import { openNewAgentChat, reuseEditorTab } from "../../lib/reuse-editor-tab";
 import { PROJECT_DROP_EVENT, projectTabDrop, type ProjectDrop } from "../../lib/agent-context";
 import { cn } from "../../lib/cn";
-import { filePath, sameProject } from "../../lib/paths";
+import { fileName, filePath, sameProject } from "../../lib/paths";
+import { save } from "@tauri-apps/plugin-dialog";
+import { useActiveProject } from "../../lib/stores/projects";
+import { openFiles } from "../../lib/standalone";
+import { createFile } from "../../lib/workbench-client";
 import { activityKey, chatStatus } from "../../lib/agent-activity";
 import { agentSessions } from "../../lib/agent-client";
 import { chatLabel } from "../../lib/agent-summary";
@@ -331,7 +335,42 @@ const EditorTabItem = memo(function EditorTabItem({
   );
 });
 
+async function createTabFile(project: string, group: string, root: string | undefined, extension: "txt" | "md") {
+  const current = () => {
+    const editor = useEditor.getState();
+    return (editor.project ?? "") === project && editor.groups.some(item => item.id === group);
+  };
+  try {
+    const defaultPath = `Untitled.${extension}`;
+    if (!root) {
+      const path = await save({
+        title: "Save As", defaultPath,
+        filters: [{ name: extension === "md" ? "Markdown" : "Text", extensions: [extension] }],
+      });
+      if (!path || !current()) return;
+      const name = fileName(path);
+      await createFile(path.slice(0, -name.length), name);
+      if (current()) await openFiles([path], "agent");
+      return;
+    }
+    for (let number = 1; current(); number++) {
+      const name = number === 1 ? defaultPath : `Untitled ${number}.${extension}`;
+      try {
+        await createFile(root, name);
+      } catch (error) {
+        if (messageOf(error).endsWith(" already exists.")) continue;
+        throw error;
+      }
+      if (current()) useEditor.getState().openFile(name, { group });
+      return;
+    }
+  } catch (error) {
+    showToast({ tone: "error", title: "Could not create file", message: messageOf(error) });
+  }
+}
+
 export const EditorTabs = memo(function EditorTabs({ group, focused, project, onReveal }: Props) {
+  const root = useActiveProject()?.path;
   const iconOnlyTabs = useSettings(state => state.iconOnlyTabs);
   const tabStyle = useSettings(state => state.tabStyle);
   const questions = useQuestionChats();
@@ -517,6 +556,7 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
             chevronClassName={cn(tabTool, "p-0.5")}
             onOpen={() => addChat(group)}
             menuActions={[
+              ...project ? [
               { id: `editor-tab-chat-${group.id}`, icon: <MessageSquarePlus />, label: "New chat", run: () => addChat(group) },
               { id: `editor-tab-browser-${group.id}`, icon: <Globe />, label: "Browser", run: () => {
                 if (!reuseEditorTab(group.id, { kind: "browser" })) useEditor.getState().openBrowser("", { group: group.id });
@@ -524,6 +564,11 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
               { id: `editor-tab-terminal-${group.id}`, icon: <SquareTerminal />, label: "Terminal", run: () => {
                 if (!reuseEditorTab(group.id, { kind: "terminal" })) useEditor.getState().openTerminal(project, { group: group.id });
               } },
+              ] : [],
+              { id: `editor-tab-text-${group.id}`, icon: <FileIcon id={`editor-tab-text-icon-${group.id}`} path="Untitled.txt" />,
+                label: "New Text File", run: () => void createTabFile(project, group.id, root, "txt") },
+              { id: `editor-tab-markdown-${group.id}`, icon: <FileIcon id={`editor-tab-markdown-icon-${group.id}`} path="Untitled.md" />,
+                label: "New Markdown File", run: () => void createTabFile(project, group.id, root, "md") },
             ]}
             onChoose={shell => {
               if (!reuseEditorTab(group.id, { kind: "terminal", shell: shell.id })) {

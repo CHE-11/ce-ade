@@ -1,3 +1,4 @@
+import { CompanionPanel, useCompanionSession } from "../SidePanels/CompanionPanel";
 import { startupState } from "@/lib/window-state";
 import { secondaryWindow } from "@/lib/workspace-state";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -111,7 +112,9 @@ function ManagedChatWorkspace({ visible, folder, workspace }: Props & { workspac
   const project = active?.project;
   const [shown, setShown] = useState<string[]>([]);
   const outputReaders = useRef(new Map<string, () => string>());
+  const [syncOpen, setSyncOpen] = useState(false);
   const current = sessions.current.get(state.active);
+  useCompanionSession(current);
   const visibleProjects = JSON.stringify([...new Set(state.tabs.filter(t => shown.includes(t.key)).map(t => t.project))]);
   const fail = (e: unknown) => setError(String(e));
 
@@ -454,7 +457,13 @@ function ManagedChatWorkspace({ visible, folder, workspace }: Props & { workspac
           className={cn("rounded-md p-2 text-zinc-400 hover:bg-zinc-800 hover:text-white", sidebar === panel && "bg-zinc-800 text-sky-300")}>
           <Icon id={panel === "chats" ? "chat-toggle-icon" : "chat-files-icon"} size={18} />
         </button>)}
+      <button id="chat-toggle-companion" title="Companion" aria-expanded={syncOpen}
+        className="rounded-md p-1 text-xs text-zinc-400 hover:bg-zinc-800 hover:text-white"
+        onClick={() => setSyncOpen(!syncOpen)}>Sync</button>
     </nav>
+    {syncOpen && <aside className="flex w-72 max-w-[65%] flex-col border-r border-zinc-800 bg-chrome">
+      {current ? <CompanionPanel mode={current} /> : <p className="p-3">Open a chat first.</p>}
+    </aside>}
     {sidebar && <>
       {sidebar === "files" ? <ChatModeFiles files={documents} workspace={workspace} width={state.sidebar} visible={visible}
         error={setError} terminal={cwd => tools.openTerminal({ cwd, title: "Terminal" })}

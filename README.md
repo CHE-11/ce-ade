@@ -132,17 +132,4 @@ VS Code reads [`.vscode/mcp.json`](.vscode/mcp.json), which registers the same `
 
 ## Mobile Chat
 
-Use the **Run Dev with Companion** task from the desktop project. Check for an existing dev run first. The launcher will reveal a running window without changing its compiled features. If that window lacks companion support, end that run before starting the companion task. The ordinary desktop build remains available without the feature.
-
-The Windows companion build uses `companion/` in the desktop repository and its own pnpm lockfile by default. Set `CE_ADE_COMPANION_DIR` to the absolute mobile checkout path for a different layout. Install Node.js and the project's pinned pnpm before compiling. Cargo invokes the frozen mobile installation and static build on input changes. It embeds the verified export and inventory in the executable. The desktop checks and installs assets when opening Companion settings or enabling the service. Disable chat before using **Advanced → Repair website**. Rebuild the desktop to pick up a new export. The installed app serves files directly without Node.js.
-
-1. Sign in to the same private Tailscale network on Windows and iPhone. Restrict HTTPS access to your approved devices, enable MagicDNS and HTTPS, and inspect `tailscale serve status` before assigning a route. Keep Funnel off.
-2. In **Settings → Application → Companion**, verify the detected private hostname, select only projects you intend to share, then enable mobile chat. Changing the checklist disconnects the current session. Enable again to apply the selection. Keep this desktop window open while using the phone. The service starts disabled after restart.
-3. For a dedicated HTTPS origin, use `tailscale serve --bg http://127.0.0.1:41731` and verify the displayed origin matches the desktop exactly. Do not overwrite another application's route.
-4. Show the QR code and open the private URL on the iPhone. In Safari choose **Share → Add to Home Screen**, then open that installation. Use **Register security key** on the desktop and enter its single-use code on the phone within two minutes. Repeat with a separate backup YubiKey. The QR contains only the URL.
-5. Use the drawer to choose a project or search conversations. The plus button creates a chat. Persistent permission decisions require a fresh security key assertion. Check the live chat before repeating an uncertain operation.
-6. For optional push, set `CE_ADE_PUSH_CONTACT` to a valid `mailto:` address before launching CE-ADE. In the installed web app open **Conversations → Desktops and notifications**, choose events and grant permission. Test delivery from the desktop. Notifications use the desktop sender and Apple Web Push.
-
-**Recovery.** Use **Revoke access** to disconnect a lost phone and retire its subscription. Remove a missing key and register a replacement locally. If both keys are lost, use **Local recovery** and confirm the exact origin. Enroll both keys again after changing the desktop hostname. Revoke before disabling the service and remove only its dedicated mapping in Tailscale Serve.
-
-**Troubleshooting.** If the service cannot start, check that port 41731 is free and Tailscale is signed in. If trust metadata is unavailable, check the clock and network and use **Advanced → Refresh metadata** after any rate limit clears. Only signed, current metadata with supported attestation can authorize enrollment. When iPhone enrollment fails, verify the key model and Safari attestation support. Keep mobile access off until both keys and recovery have been tested.
+The [hosted companion](companion/README.md) runs independently. Open Companion to connect explicitly and share a saved chat. Local chats and App Config remain available offline.

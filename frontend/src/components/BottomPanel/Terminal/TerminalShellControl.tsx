@@ -73,6 +73,7 @@ export function TerminalShellControl({ id, disabled = false, label, menuLabel = 
     }
     const rect = event.currentTarget.getBoundingClientRect();
     setAnchor({ x: rect.right, y: rect.bottom + 4, right: rect.right });
+    if (disabled) return;
     void listTerminalShells()
       .then((next) => {
         setOptions(next);
@@ -96,7 +97,7 @@ export function TerminalShellControl({ id, disabled = false, label, menuLabel = 
         aria-label={menuLabel}
         aria-haspopup="menu"
         aria-expanded={anchor !== null}
-        disabled={disabled}
+        disabled={disabled && !menuActions?.length}
         onClick={toggle}
         className={chevronClassName}
       >
@@ -108,8 +109,8 @@ export function TerminalShellControl({ id, disabled = false, label, menuLabel = 
           anchor={anchor}
           menuLabel={menuLabel}
           menuActions={menuActions}
-          options={options}
-          error={error}
+          options={disabled ? undefined : options}
+          error={disabled ? "" : error}
           onClose={() => setAnchor(null)}
           onChoose={(option) => {
             setAnchor(null);
@@ -135,12 +136,12 @@ function TerminalShellMenu({
   anchor: Anchor;
   menuLabel: string;
   menuActions?: Props["menuActions"];
-  options: ShellOption[] | null;
+  options: ShellOption[] | null | undefined;
   error: string;
   onClose: () => void;
   onChoose: (option: ShellOption) => void;
 }) {
-  const ready = options === null ? null : options.length > 0 ? options : fallbackShells();
+  const ready = options == null ? options : options.length > 0 ? options : fallbackShells();
   const groups = ready ? shellGroups(ready) : [];
   const keys = "1234567890ABCDEFGHIJKLMNOPQRSTUVWXYZ";
   const shortcut = (index: number) => menuActions && keys[index] ? (
@@ -151,7 +152,7 @@ function TerminalShellMenu({
   let shellIndex = menuActions?.length ?? 0;
   return (
     <ContextMenu
-      key={ready === null ? "loading" : String(ready.length)}
+      key={ready === null ? "loading" : String(ready?.length)}
       id={id}
       label={menuLabel}
       x={anchor.x}
@@ -175,11 +176,8 @@ function TerminalShellMenu({
         {menuActions.map(({ run, ...action }, index) => (
           <ContextMenuItem key={action.id} {...action} trailing={shortcut(index)} onClick={() => { onClose(); run(); }} />
         ))}
-        <ContextMenuSeparator id={`${id}-actions-separator`} />
+        {ready !== undefined && <ContextMenuSeparator id={`${id}-actions-separator`} />}
       </>}
-      <div id={`${id}-title`} className="px-2 pt-1 pb-0.5 text-[10px] font-semibold tracking-wide text-zinc-500 uppercase">
-        Open terminal
-      </div>
       {error ? (
         <p id={`${id}-error`} title={error} className="px-2 py-1 text-[10px] text-zinc-500">
           Showing the shells that are always available.

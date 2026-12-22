@@ -1,3 +1,4 @@
+import { CompanionRuntime } from "../components/SidePanels/CompanionPanel";
 import { initialMode } from "../lib/window-state";
 import { LocalFileEditor } from "../components/ChatMode/LocalFileEditor";
 import { ChatMode } from "../components/ChatMode/ChatMode";
@@ -1096,6 +1097,7 @@ export function WorkbenchPage() {
 
   return (
     <div id="app-shell" className="flex h-full flex-col bg-zinc-950 text-zinc-100">
+      <CompanionRuntime />
       {agentMode && <TextFind />}
       <CheckoutConflict />
       <TopBar

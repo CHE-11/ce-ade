@@ -1534,16 +1534,4 @@ export type PageSelection = {
   styles: Record<string, string> | null;
 };
 
-export type CompanionAction = "install" | "network" | "start" | "stop" | "sync" | "history" | "pending" | "details" | "pair" | "removeKey" | "recover" | "refresh" | "revoke" | "testPush";
-export interface CompanionDetails {
-  origin: string;
-  keys: string[];
-  audit: string[];
-  qr: string;
-  trust: boolean;
-  connected: boolean;
-  expiry?: string;
-  idle?: number;
-  version: string;
-  notifications?: { events?: string[] };
-}
+export type HostedEnrollmentAction = "read" | "save" | "forget";

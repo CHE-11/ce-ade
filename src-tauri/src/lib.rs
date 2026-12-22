@@ -1,10 +1,3 @@
-#[cfg(feature = "companion")]
-mod companion;
-
-#[tauri::command]
-fn companion_available() -> bool {
-    cfg!(feature = "companion")
-}
 mod agent_cli;
 mod agent_permissions;
 mod agent_plans;
@@ -17,6 +10,37 @@ mod agent_models;
 mod agent_rules;
 mod agents;
 mod ai;
+
+#[tauri::command]
+async fn hosted_enrollment(window: tauri::Webview, action: String, value: Option<String>) -> Result<Option<String>, String> {
+    if window.label() != "main" {
+        return Err("Use the main desktop window for hosted sync.".into());
+    }
+    blocking(move || {
+        if !cfg!(windows) {
+            return Err("Secure hosted enrollment requires Windows Credential Manager.".into());
+        }
+        let service = if cfg!(debug_assertions) { "ce-ade-dev" } else { "ce-ade" };
+        let error = |_| "Credential Manager unavailable. Check access and retry.".to_string();
+        let entry = keyring::Entry::new(service, "hosted-sync-v1").map_err(error)?;
+        match action.as_str() {
+            "read" => match entry.get_password() {
+                Ok(saved) => Ok(Some(saved)),
+                Err(keyring::Error::NoEntry) => Ok(None),
+                Err(e) => Err(error(e)),
+            },
+            "save" => {
+                entry.set_password(&value.ok_or("Missing enrollment")?).map_err(error)?;
+                Ok(None)
+            }
+            "forget" => match entry.delete_credential() {
+                Ok(()) | Err(keyring::Error::NoEntry) => Ok(None),
+                Err(e) => Err(error(e)),
+            },
+            _ => Err("Unknown enrollment action".into()),
+        }
+    }).await
+}
 mod ai_chat;
 mod chat_mode;
 mod all_projects;
@@ -2539,8 +2563,6 @@ pub fn run() {
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 let label = window.label().to_owned();
-                #[cfg(feature = "companion")]
-                companion::closed(&label);
                 if let Some(settings) = window.app_handle().get_webview_window(&format!("settings-{label}")) {
                     let _ = settings.close();
                 }
@@ -2558,9 +2580,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            #[cfg(feature = "companion")]
-            companion::companion,
-            companion_available,
+            hosted_enrollment,
             usage::usage_snapshot,
             drag_folder,
             git_available,

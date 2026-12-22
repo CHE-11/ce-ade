@@ -1,26 +1,21 @@
 import { test, expect } from "@playwright/test";
 test.use({ viewport: { width: 375, height: 812 } });
-test("demo approval and chat creation", async ({ page }) => {
+test("connects explicitly and forgets credentials on disconnect",async({page})=>{
+  let requests = 0;
+  await page.route("**/api/v1/sync", async route => {
+    requests++;
+    expect(route.request().postDataJSON()).toEqual({op:"list"});
+    expect(route.request().headers().authorization).toBe("Bearer "+"1".repeat(64));
+    await route.fulfill({json:{me:"phone",kind:"mobile",threads:[],commands:[]}});
+  });
   await page.goto("http://127.0.0.1:3000");
-  await page.getByText("Explore demo").click();
-  await page.getByText("Allow once").click();
-  await expect(page.getByText("Response sent")).toBeVisible();
-  await page.getByRole("button", { name: "New chat" }).click();
-  await page.getByText("Create chat").click();
-  await page.getByLabel("Message").fill("Check the changes");
-  await page.getByLabel("Send", { exact: true }).click();
-  await expect(page.getByText("Check the changes")).toBeVisible();
-});
-
-test("keeps drafts separate when switching projects",async({page})=>{
-  await page.goto("http://127.0.0.1:3000");
-  await page.getByText("Explore demo").click();
-  await page.getByLabel("Message",{exact:true}).fill("private draft");
-  await page.getByLabel("Conversations").click();
-  await page.getByRole("combobox",{name:"Project"}).selectOption("mobile");
-  await expect(page.getByRole("heading",{name:"Sync session history"})).toBeVisible();
-  await expect(page.getByLabel("Message",{exact:true})).toHaveValue("");
-  await page.getByLabel("Conversations").click();
-  await page.getByRole("combobox",{name:"Project"}).selectOption("ade");
-  await expect(page.getByLabel("Message",{exact:true})).toHaveValue("private draft");
+  await expect(page.getByLabel("Device token")).toBeVisible();
+  expect(requests).toBe(0);
+  await page.getByLabel("Device token").fill("1".repeat(64));
+  await page.getByLabel("Shared encryption key").fill("2".repeat(64));
+  await page.getByRole("button",{name:"Connect for this session"}).click();
+  await expect(page.getByText("Hosted sync · phone")).toBeVisible();
+  await page.getByRole("button",{name:"Disconnect"}).click();
+  await expect(page.getByLabel("Device token")).toHaveValue("");
+  await expect(page.getByLabel("Shared encryption key")).toHaveValue("");
 });

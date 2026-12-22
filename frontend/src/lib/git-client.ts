@@ -763,9 +763,6 @@ export function pickDevComponent(project: string) {
   return invoke<ComponentSelection | null>("pick_dev_component", { project });
 }
 
-export function companionAvailable() {
-  return invoke<boolean>("companion_available");
-}
-export function companionControl<T = unknown>(action: import("../../../types/git").CompanionAction, data: object = {}) {
-  return invoke<T>("companion", {action, data});
+export function hostedEnrollment(action: import("../../../types/git").HostedEnrollmentAction, value?: string) {
+  return invoke<string | null>("hosted_enrollment", { action, value });
 }

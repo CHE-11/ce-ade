@@ -95,7 +95,7 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
     keywords: "app ce-ade updates folder shortcuts",
     preambleIds: ["app-settings-intro"],
     sections: [
-      { id: "app-settings-companion", label: "Companion", keywords: "mobile chat iPhone Tailscale YubiKey security key notifications" },
+      { id: "app-settings-companion", label: "Companion", keywords: "mobile chat iPhone hosted sync device" },
       { id: "app-settings-application", label: "Application", keywords: "executable version updates check path install" },
       { id: "app-settings-location", label: "App Config", keywords: "settings themes skills plugins conversations ai chat history folder ce-ade.json directory path share home drive open reveal agent transcripts autosave sync summary saved context" },
       { id: "app-settings-time-zone", label: "Time Zone", keywords: "timezone chat sidebar dates times settings backups UTC" },

@@ -25,7 +25,7 @@ if (!env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD) {
   delete env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD;
 }
 
-const child = spawn("pnpm tauri build --features companion --bundles nsis", {
+const child = spawn("pnpm tauri build --bundles nsis", {
   cwd: root,
   stdio: "inherit",
   shell: true,

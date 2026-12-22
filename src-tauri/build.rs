@@ -14,14 +14,5 @@ fn main() {
 </assembly>"#).unwrap();
         println!("cargo:rustc-link-arg=/MANIFESTINPUT:{}",file.display());
     }
-    if std::env::var_os("CARGO_FEATURE_COMPANION").is_some() {
-        println!("cargo:rerun-if-env-changed=CE_ADE_COMPANION_DIR");
-        println!("cargo:rerun-if-changed=../scripts/companion-assets.mjs");
-        let status = std::process::Command::new("node")
-            .arg("../scripts/companion-assets.mjs")
-            .arg(std::env::var_os("OUT_DIR").unwrap())
-            .status().expect("Node is required to prepare companion assets");
-        assert!(status.success(), "Failed to prepare the companion export");
-    }
     tauri_build::build()
 }

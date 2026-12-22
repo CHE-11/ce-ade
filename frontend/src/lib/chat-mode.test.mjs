@@ -54,6 +54,7 @@ test("Repeated New Chat actions reuse one editor tab before and after provisioni
   editor.useEditor.setState({ project: "p" });
   agents.useAgents.setState({ project: "p" });
   const { openNewAgentChat } = await loadHelper("reuse-editor-tab", {
+    "./chat-projects": { chatProjects: () => [], scopeKey: (...parts) => parts.join("/") },
     "./stores/editor": editor, "./stores/agents": agents, "./agent-context": context,
     "./paths": paths, "./workspace-state": workspace,
   }, globals);
@@ -97,6 +98,7 @@ test("Editor tab actions move only matching, untouched tabs in the requested pan
   let draft = " ";
   const input = { value: "query" };
   const { reuseEditorTab } = await loadHelper("reuse-editor-tab", {
+    "./chat-projects": { chatProjects: () => [], scopeKey: (...parts) => parts.join("/") },
     "./paths": { sameProject: (a, b) => a === b },
     "./stores/editor": { useEditor: { getState: () => editor } },
     "./stores/agents": { useAgents: { getState: () => agents }, sessionKey: (_, name) => name, composerDraftKey: () => "draft" },

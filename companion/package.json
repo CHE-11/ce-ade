@@ -10,9 +10,9 @@
   "packageManager": "pnpm@11.27.1",
   "scripts": {
     "dev": "next dev -H 127.0.0.1 -p 3000",
-    "build": "next build && pnpm assets:verify",
-    "assets:verify": "node scripts/verify-export.mjs",
-    "assets:stage": "node scripts/stage-export.mjs",
+    "build": "next build",
+    "start": "next start",
+    "enroll": "node scripts/enroll.mjs",
     "lint": "eslint .",
     "type-check": "tsc --noEmit",
     "test": "vitest run tests/unit tests/integration",
@@ -20,25 +20,26 @@
     "verify": "pnpm type-check && pnpm lint && pnpm test && pnpm build"
   },
   "dependencies": {
+    "@simplewebauthn/browser": "^13",
+    "lucide-react": "^0.577.0",
     "next": "^16",
+    "postgres": "^4.3.0",
     "react": "^19",
     "react-dom": "^19",
-    "lucide-react": "^0.577.0",
-    "@simplewebauthn/browser": "^13",
     "react-markdown": "^10",
     "zustand": "^5"
   },
   "devDependencies": {
+    "@playwright/test": "^1.55",
+    "@tailwindcss/postcss": "^4",
+    "@types/node": "^22",
     "@types/react": "^19",
     "@types/react-dom": "^19",
-    "@types/node": "^22",
-    "@playwright/test": "^1.55",
-    "tailwindcss": "^4",
-    "@tailwindcss/postcss": "^4",
-    "typescript": "^5.9",
-    "vitest": "^4",
     "eslint": "^9",
     "eslint-config-next": "^16",
-    "prettier": "^3"
+    "prettier": "^3",
+    "tailwindcss": "^4",
+    "typescript": "^5.9",
+    "vitest": "^4"
   }
 }

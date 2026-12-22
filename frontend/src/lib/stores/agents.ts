@@ -643,7 +643,7 @@ function migrateProjectWorkMode(project: string, agent: string, name: string) {
   writeState(oldKey, null);
 }
 
-const agentStore = (background=false) => create<AgentStore>((set, get) => {
+const agentStore = () => create<AgentStore>((set, get) => {
   const projectSnapshots = new Map<string, { at: number; states: Record<string, SessionState>; sessions: AgentSession[]; agent: string }>();
   const backgroundRunning = new Map<string, Record<string, SessionState>>();
   // Keep recent results for a quick switch back. Only persisted, idle chats
@@ -1615,7 +1615,7 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
       }
       projectGeneration += 1;
       restoredHistory.clear();
-      if (!background) useChatStats.getState().hydrate(project);
+      useChatStats.getState().hydrate(project);
       if (!project) {
         releaseAttachments(get().attachments);
         set({ project: null, sessions: [], states: {}, attachments: {}, notice: null, changed: {}, logs: {}, composerDraft: null, plansHydratedFor: null });
@@ -2392,14 +2392,12 @@ const agentStore = (background=false) => create<AgentStore>((set, get) => {
 });
 
 export const useAgents = agentStore();
-const workers = new Map<string, typeof useAgents>();
 
 export async function denyCommand(command: Command) {
   const { running } = useCommands.getState();
   if (running[command.key] === command && command.awaitingApproval) {
-    for (const store of [useAgents, ...workers.values()]) {
-      const state = store.getState();
-      if (state.commandOwnership(command) !== "approval") continue;
+    const state = useAgents.getState();
+    if (state.commandOwnership(command) === "approval") {
       const request = uniqueApproval(command, Object.values(running), Object.values(state.pendingPermissions));
       if (request) return state.respondPermission(request.turnId, request.requestId, false);
     }
@@ -2408,39 +2406,11 @@ export async function denyCommand(command: Command) {
 }
 
 export function reconcileCommands() {
-  useCommands.getState().reconcile(command => {
-    const owner = useAgents.getState().commandOwnership(command);
-    if (owner) return owner;
-    for (const worker of workers.values()) {
-      const match = worker.getState().commandOwnership(command);
-      if (match) return match;
-    }
-    return null;
-  });
+  useCommands.getState().reconcile(command => useAgents.getState().commandOwnership(command));
 }
 
 export function stopProjectAgents(project: string) {
-  const stores = [useAgents, ...workers.values()];
-  return Promise.all(stores.map(store => store.getState().stopProject(project)));
-}
-
-export function companionStore(project: string) {
-  let worker = workers.get(project);
-  if (useAgents.getState().project === project && !Object.values(worker?.getState().states ?? {}).some(s => s.running || s.queue.length)) return useAgents;
-  if (!worker) {
-    worker = agentStore(true);
-    workers.set(project, worker);
-    worker.getState().setProject(project);
-  }
-  return worker;
-}
-
-export function releaseCompanionStores(paths: string[]) {
-  for (const [path, worker] of workers) {
-    if (!paths.includes(path) && !Object.values(worker.getState().states).some(s => s.running || s.queue.length)) {
-      workers.delete(path);
-    }
-  }
+  return Promise.all([useAgents.getState().stopProject(project)]);
 }
 
 export function useActiveSession() {
@@ -2498,7 +2468,6 @@ export function startAgentEventPump() {
   const streams = streamScheduler((nextEvents, nextLogs) => {
     const start = profiling ? performance.now() : 0;
     useAgents.getState().applyEvents(nextEvents);
-    for (const worker of workers.values()) worker.getState().applyEvents(nextEvents);
     if (nextEvents.some(event => {
       const kind = event.message.params?.update?.sessionUpdate;
       return kind === "tool_call" || kind === "tool_call_update";
@@ -2519,20 +2488,16 @@ export function startAgentEventPump() {
   const unlistenPermission = listen<AgentPermissionRequest>("agent-permission-request", (event) => {
     if (event.payload.turnId) streams.flush(event.payload.turnId);
     useAgents.getState().applyPermissionRequest(event.payload);
-    for (const worker of workers.values()) worker.getState().applyPermissionRequest(event.payload);
   });
   const unlistenPermissionCleared = listen<{ requestId: string }>("agent-permission-cleared", (event) => {
     useAgents.getState().clearPermissionRequest(event.payload.requestId);
-    for (const worker of workers.values()) worker.getState().clearPermissionRequest(event.payload.requestId);
   });
   const unlistenQuestion = listen<AgentQuestionRequest>("agent-question-request", (event) => {
     if (event.payload.turnId) streams.flush(event.payload.turnId);
     useAgents.getState().applyQuestionRequest(event.payload);
-    for (const worker of workers.values()) worker.getState().applyQuestionRequest(event.payload);
   });
   const unlistenQuestionCleared = listen<{ requestId: string }>("agent-question-cleared", (event) => {
     useAgents.getState().clearQuestionRequest(event.payload.requestId);
-    for (const worker of workers.values()) worker.getState().clearQuestionRequest(event.payload.requestId);
   });
   return () => {
     clearInterval(retry);
