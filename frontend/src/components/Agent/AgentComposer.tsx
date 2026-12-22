@@ -49,7 +49,7 @@ type Props = {
   project: string | null;
   sessionId: string | null;
   disabled: boolean;
-  simpleCli?: React.ReactNode;
+  providerPicker?: React.ReactNode;
   onSummarize?: () => void;
   focusNonce: number;
   visible?: boolean;
@@ -79,7 +79,7 @@ function dropRemovedMentionContext(previous: string, next: string, target?: { ag
   }
 }
 
-export const AgentComposer = memo(function AgentComposer({ onDirty, actions, project, sessionId, disabled, simpleCli, onSummarize, focusNonce, scope = "", visible = true }: Props) {
+export const AgentComposer = memo(function AgentComposer({ onDirty, actions, project, sessionId, disabled, providerPicker, onSummarize, focusNonce, scope = "", visible = true }: Props) {
   const sid = (id: string) => (scope ? `${scope}-${id}` : id);
   const session = useSessionSlice(
     sessionId,
@@ -699,7 +699,7 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
           workMode={workMode}
           visible={visible}
           running={running}
-          simpleCli={simpleCli}
+          providerPicker={providerPicker}
           onSummarize={disabled || running || queue.length ? undefined : onSummarize}
           sendDisabled={disabled || (!text.trim() && media.length === 0)}
           submitHint={submitHint}

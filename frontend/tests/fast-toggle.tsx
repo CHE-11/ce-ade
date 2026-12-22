@@ -1,6 +1,6 @@
 import type { Root } from "react-dom/client";
 import { FastToggle } from "../src/components/FastToggle";
-import { AiChatFastToggle } from "../src/components/SidePanels/AiChat/AiChatFastToggle";
+import { ChatModeFastToggle } from "../src/components/ChatMode/Conversation/ChatModeFastToggle";
 import { agentFast, supportsFast } from "../src/lib/fast-mode";
 import styles from "../src/index.css?inline";
 
@@ -43,7 +43,7 @@ export async function checkFastToggle(root: Root, until: (test: () => boolean, m
     { id: "test/normal", name: "Standard" },
   ];
   const chat = (model: string, active = false) => {
-    root.render(<AiChatFastToggle id="test-fast" models={models} model={model} active={active}
+    root.render(<ChatModeFastToggle id="test-fast" models={models} model={model} active={active}
       onChange={(value, base) => chat(base ?? model, value)} />);
   };
   chat("anthropic/claude-opus-5");

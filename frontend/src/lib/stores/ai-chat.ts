@@ -24,7 +24,6 @@ import { attachmentsForChatSend } from "../ai-chat-mentions";
 import { parseChatFileEdits } from "../chat-file-edits";
 import { chosenAiChatModel, hiddenAiChatModels } from "../ai-chat-models";
 import { readState, writeState } from "../workspace-state";
-import { useLayout, toolIsShowing } from "./layout";
 import { useSettings } from "./settings";
 import { isOnline, subscribeOnline } from "../use-online";
 
@@ -307,7 +306,7 @@ function applyEvent(event: AiChatEvent) {
   flushStreamNow();
   clearStreamQueue();
   const title = state.conversation?.title ?? "AI Chat";
-  const watching = state.visible && (scoped || aiChatIsShowing());
+  const watching = state.visible;
   const viewing = state.conversation?.id === event.conversationId;
   useAiChat.setState({ streaming: "", reasoning: "", turnId: null, turnConversationId: null, phase: "idle", startedAt: null });
   if (viewing) {
@@ -321,18 +320,6 @@ function applyEvent(event: AiChatEvent) {
   if (event.kind === "done") void alertTurn("done", title, event.text, watching);
   else if (event.kind === "cancelled") void alertTurn("cancelled", title, event.message ?? "", watching);
   else void alertTurn("failure", title, event.message ?? "The reply failed.", watching);
-}
-
-function aiChatIsShowing() {
-  if (useAiChat.getState().project.startsWith("standalone:")) return true;
-  const layout = useLayout.getState();
-  return toolIsShowing(layout.left, "aichat") || toolIsShowing(layout.right, "aichat");
-}
-
-function aiChatBadge() {
-  const state = useAiChat.getState();
-  const unread = state.history.filter((item) => item.unread).length;
-  return { running: state.turnId ? 1 : 0, unread };
 }
 
 const useAiChat = create<AiChatStore>((set, get) => ({
@@ -754,8 +741,8 @@ const useAiChat = create<AiChatStore>((set, get) => ({
   },
 }));
 
-return { scroll: { top: 0, pinned: true }, useAiChat, startAiChatPump, aiChatBadge, aiChatIsShowing, setStreamRevealMounted, reportStreamReveal, chatFolder };
+return { scroll: { top: 0, pinned: true }, useAiChat, startAiChatPump, setStreamRevealMounted, reportStreamReveal, chatFolder };
 }
 
 export const defaultChat = createChatSession();
-export const { useAiChat, startAiChatPump, aiChatBadge, aiChatIsShowing, setStreamRevealMounted, reportStreamReveal } = defaultChat;
+export const { useAiChat, startAiChatPump, setStreamRevealMounted, reportStreamReveal } = defaultChat;

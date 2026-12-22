@@ -20,6 +20,7 @@ import {
   ListFilter,
   ListTree,
   Loader2,
+  MessageSquarePlus,
   Pencil,
   RefreshCw,
   Search,
@@ -51,7 +52,7 @@ import {
 import { statusMark } from "../../../lib/file-status";
 import { clipboardFilePaths, copyFilePaths, listDirectory } from "../../../lib/git-client";
 import { NEW_FILE_EVENT } from "../../../lib/editor-actions";
-import { explorerDragPaths, explorerTargets } from "../../../lib/explorer-selection";
+import { type ExplorerChat, explorerChatItems, explorerDragPaths, explorerTargets } from "../../../lib/explorer-selection";
 import { moveExplorerPath } from "../../../lib/explorer-move";
 import { disposeDocument } from "../../../lib/monaco/documents";
 import { dirName, fileName, isAbsolutePath, joinPath, projectKey, relativeTo, sameProject } from "../../../lib/paths";
@@ -1655,6 +1656,19 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
             </>
           )}
           <ContextMenuItem id={sid("explorer-menu-paste")} icon={<ClipboardPaste />} label="Paste" onClick={run(() => void paste(menu.folder ? menu.path : dirName(menu.path)))} />
+          {menu.path && menuRoot && !chatFiles && (
+            <ContextMenuItem id={sid("explorer-menu-open-chat")} icon={<MessageSquarePlus />} label="Open in Chat"
+              onClick={run(() => {
+                const attachments = explorerChatItems(rows, selectedPaths, menu.path).map(({ path, folder }) => {
+                  const { rootProject, relativePath } = resolveLocation(path);
+                  const absolute = !relativePath || !sameProject(rootProject, menuRoot);
+                  return { path: absolute ? joinPath(rootProject, relativePath) : relativePath, absolute, folder, selection: null };
+                });
+                window.dispatchEvent(new CustomEvent<ExplorerChat>("ce-ade-open-explorer-chat", {
+                  detail: { root: menuRoot, attachments },
+                }));
+              })} />
+          )}
           {menu.path && !isRootEntry ? (
             <>
               <ContextMenuSeparator id={sid("explorer-menu-separator-1")} />

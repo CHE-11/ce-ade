@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 test("migrated Plugins moves to either rail and survives reload", async () => {
   const mock = `
     let saved = { left: { order: ["tasks", "projects"], active: "tasks", open: false },
-                  right: { order: ["skills", "history"], active: "skills", open: false } };
+                  right: { order: ["aichat", "skills", "history"], topCount: 2, active: "aichat", open: false } };
     export const readState = (_, fallback) => fallback === null ? saved : fallback;
     export const writeState = (_, value) => { saved = structuredClone(value) };
     export const flushWorkspaceState = async () => {};
@@ -20,6 +20,9 @@ test("migrated Plugins moves to either rail and survives reload", async () => {
     useLayout.getState().hydrate();
     const before = useLayout.getState();
     assert.equal(sideOf(before, "plugins"), "right");
+    assert.ok(![...before.left.order, ...before.right.order].includes("aichat"));
+    assert.equal(before.right.active, "skills");
+    assert.deepEqual(before.right.order.slice(before.right.topCount), ["history"]);
     assert.equal(before.left.open, false);
     assert.equal(before.right.open, false);
     assert.equal(before.left.active, "tasks");

@@ -16,7 +16,7 @@ function bounds(box: Box) {
   return { left: box.x + "%", top: box.y + "%", width: box.width + "%", height: box.height + "%" };
 }
 
-export function ChatPanes({ blank, attach, content, onShown, ...tabs }: Props) {
+export function ChatModePanes({ blank, attach, content, onShown, ...tabs }: Props) {
   const { state, tools, files } = tabs;
   const active = tools.active ?? state.active;
   const ids = [...state.tabs.map(t => t.key), ...files.map(t => t.id), ...tools.tabs.map(t => t.id)];

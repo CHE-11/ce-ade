@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { failedChatStart } from "./project-chat-drafts.ts";
 import { restoreTabs, selectChat, closeChat, UNFILED, chatRows, chatAttachment, openBlankChat } from "./stores/chat-mode.ts";
 
 test("New chat moves an empty tab to the end without disturbing stored or live work", () => {
@@ -43,13 +44,19 @@ test("Repeated New Chat actions reuse one editor tab before and after provisioni
   };
   const editor = await loadHelper("stores/editor", imports, globals);
   let provisions = 0;
+  const errors = [];
   const agents = await loadHelper("stores/agents", {
     ...imports, "./editor": editor,
     "../agent-summary": await loadHelper("agent-summary"),
     "./settings": { useSettings: { getState: () => ({ agents: { models: {} } }) } },
     "../agent-work-modes": { workModeOf: () => ({ id: "agent" }) },
     "../agent-activity": { activityKey: (...parts) => parts.join("/") },
-    "../agent-client": { newAgentSession: async () => ({ recordId: String(++provisions) }) },
+    "../tree": { messageOf: error => error.message },
+    "./toasts": { toastError: (...args) => errors.push(args) },
+    "../agent-client": { newAgentSession: async (_project, agent) => {
+      if (agent === "claude") throw new Error("Sign in first");
+      return { recordId: String(++provisions) };
+    } },
   }, globals);
   editor.useEditor.setState({ project: "p" });
   agents.useAgents.setState({ project: "p" });
@@ -78,6 +85,16 @@ test("Repeated New Chat actions reuse one editor tab before and after provisioni
   assert.equal(openNewAgentChat("codex"), first);
   assert.equal(group().active, first);
   assert.equal(provisions, 2);
+  const other = openNewAgentChat("claude", group().id);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(group().active, other);
+  assert.ok(group().tabs.includes(first));
+  const tab = editor.useEditor.getState().tabs[other];
+  assert.notEqual(tab.session, "main");
+  const state = agents.useAgents.getState().states[agents.sessionKey("claude", tab.session)];
+  assert.equal(failedChatStart(state), true);
+  assert.equal(failedChatStart({ ...state, recordId: "saved" }), false);
+  assert.deepEqual(errors, [["Sign in first", "Could not start claude chat"]]);
 });
 
 test("Editor tab actions move only matching, untouched tabs in the requested pane", async () => {
@@ -132,7 +149,7 @@ test("Editor tab actions move only matching, untouched tabs in the requested pan
 
 test("New terminal reuses only untouched matching shells and keeps the same process key", async () => {
   let state;
-  const { useChatToolTabs } = await loadHelper("../components/ChatMode/ChatToolTabs", {
+  const { useChatToolTabs } = await loadHelper("../components/ChatMode/ChatModeToolTabs", {
     react: { useCallback: fn => fn, useState: initial => [state ??= initial, update => { state = update(state); }] },
     "@/lib/browser-address": { newBrowserKey: () => "web", BROWSER_TAB_LIMIT: 8 },
   }, { crypto }, ".tsx");
@@ -415,7 +432,7 @@ test("Chat Mode shows its status bar in managed and local layouts outside Zen mo
   const { ChatMode } = await loadHelper("../components/ChatMode/ChatMode", {
     react: { useState: initial => [initial, () => {}], useEffect: () => {} },
     "../StatusBar/WorkbenchStatusBar": { ChatModeStatusBar: statusBar },
-    "./LocalChatWorkspace": {},
+    "./ChatModeLocalWorkspace": {},
     "react/jsx-runtime": { jsx: element, jsxs: element },
   }, {}, ".tsx");
   const updates = {};
@@ -643,7 +660,7 @@ test("transcript menus distinguish blank space, messages and selected text", asy
       return selector === "[data-ai-chat-row]" && this.row ? { dataset: { aiChatRow: this.row } } : null;
     }
   }
-  const { AiChatTranscript } = await loadHelper("../components/SidePanels/AiChat/AiChatTranscript", {
+  const { ChatModeTranscript } = await loadHelper("../components/ChatMode/Conversation/ChatModeTranscript", {
     "@/lib/agent/selected-markdown": {
       transcriptSelection: panel => transcriptSelection(panel, selection ?? null),
     },
@@ -658,7 +675,7 @@ test("transcript menus distinguish blank space, messages and selected text", asy
       },
     },
     "react/jsx-runtime": { jsx: render, jsxs: render },
-    "./ChatSession": { useChatSession: () => ({ chatFolder, scroll: {}, useAiChat: read => read(state) }) },
+    "./ChatModeSession": { useChatSession: () => ({ chatFolder, scroll: {}, useAiChat: read => read(state) }) },
     "@/lib/agent-transcript-rows": { TRANSCRIPT_VIRTUAL_THRESHOLD: 10 },
     "../../ContextMenu": {}, "lucide-react": {},
   }, {
@@ -668,7 +685,7 @@ test("transcript menus distinguish blank space, messages and selected text", asy
   function draw() {
     nodes.clear();
     index = 0;
-    AiChatTranscript({ sid: id => id, visible: true, onCopyConversation: () => { copied = "all"; } });
+    ChatModeTranscript({ sid: id => id, visible: true, onCopyConversation: () => { copied = "all"; } });
   }
   function open(row) {
     draw();
@@ -937,14 +954,13 @@ test("Chat Mode settings and rail share overrides and preserve them while synced
   assert.equal(control("settings", "padding").value, 17);
 });
 
-test("the open right sidebar uses its saved width and grows with ArrowLeft", async () => {
+test("chat panels resize from the inner edge without a right activity rail", async () => {
   const render = (type, props) => ({ type, ...props });
   const runtime = { jsx: render, jsxs: render };
   const { Splitter } = await loadHelper("../components/Splitter", {
     "react/jsx-runtime": runtime, "../lib/cn": { cn: () => "" },
   }, {}, ".tsx");
   const { ChatModeRail } = await loadHelper("../components/ChatMode/ChatModeRail", {
-    "../Settings/ChatAppearance": { ChatAppearance: "ChatAppearance" },
     react: { useRef: () => ({}), useState: initial => [initial], useLayoutEffect: () => {} },
     "react/jsx-runtime": runtime, "lucide-react": {}, "@/lib/cn": { cn: () => "" },
     "@/lib/stores/chat-mode": { CHAT_TOOLS_WIDTH: { min: 280, default: 390, max: 720 } },
@@ -952,19 +968,19 @@ test("the open right sidebar uses its saved width and grows with ArrowLeft", asy
   }, {}, ".tsx");
   let width = 510;
   const props = { width, resize: next => { width = next; }, skills: [] };
-  assert.equal(ChatModeRail({ ...props, tool: null }).children[0], null);
-  for (const local of [false, true]) {
-    const [, stylePanel] = ChatModeRail({ ...props, local, tool: "style" }).children[0].children;
-    const body = stylePanel.children.find(child => child.id === "chat-tools-body");
-    assert.ok(body.children.some(child => child?.prefix === "chat-rail-appearance"));
+  assert.equal(ChatModeRail({ ...props, tool: null }), null);
+  for (const [tool, key] of [["skills", "ArrowRight"], ["models", "ArrowLeft"]]) {
+    width = 510;
+    const pane = ChatModeRail({ ...props, tool });
+    assert.equal(pane.id, "chat-tools-pane");
+    const [handle, panel] = pane.children;
+    assert.equal(panel.style.width, 510);
+    const separator = handle.type(handle);
+    separator.onKeyDown({ key, preventDefault() {} });
+    assert.equal(width, 526);
+    separator.onDoubleClick();
+    assert.equal(width, 390);
   }
-  const [handle, panel] = ChatModeRail({ ...props, tool: "skills" }).children[0].children;
-  assert.equal(panel.style.width, 510);
-  const separator = handle.type(handle);
-  separator.onKeyDown({ key: "ArrowLeft", preventDefault() {} });
-  assert.equal(width, 526);
-  separator.onDoubleClick();
-  assert.equal(width, 390);
 });
 
 test("the skill rail expands nested folders and restores browsing after search", async () => {

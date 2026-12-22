@@ -4,7 +4,7 @@ import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "../ContextMe
 import { cn } from "@/lib/cn";
 import type { ChatModeState } from "../../../../types/git";
 import { TabStripActions, type TabStripActionsProps } from "../Editor/TabStripActions";
-import type { ChatToolTab } from "./ChatToolTabs";
+import type { ChatToolTab } from "./ChatModeToolTabs";
 import { Columns2, MessageSquare, Rows2 } from "lucide-react";
 import { useSettings } from "../../lib/stores/settings";
 

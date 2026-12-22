@@ -1,7 +1,7 @@
 import { Loader2, MessageSquarePlus, PanelLeftClose, Search, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { cn } from "@/lib/cn";
-import { useAiChat } from "@/lib/stores/ai-chat";
+import { useChatSession } from "./ChatModeSession";
 import type { ResizableWidth } from "@/lib/use-resizable-width";
 import { PaneResizer } from "../../PaneResizer";
 import { PanelRows } from "../../PanelRows";
@@ -15,7 +15,8 @@ type Props = {
   onCollapse: () => void;
 };
 
-export function AiChatHistory({ sid, width, resizable, onCollapse }: Props) {
+export function ChatModeHistory({ sid, width, resizable, onCollapse }: Props) {
+  const { useAiChat } = useChatSession();
   const history = useAiChat((state) => state.history);
   const refresh = useAiChat(state => state.refresh);
   const historyLoading = useAiChat((state) => state.historyLoading);

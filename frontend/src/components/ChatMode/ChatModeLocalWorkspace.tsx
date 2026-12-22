@@ -10,24 +10,26 @@ import { fileRunCommand } from "@/lib/run-file";
 import { messageOf } from "@/lib/tree";
 import { createChatSession } from "@/lib/stores/ai-chat";
 import { CHAT_TOOLS_WIDTH, closeChat, openBlankChat, reorderChatTabs, restoreTabs } from "@/lib/stores/chat-mode";
-import { AiChatPanel } from "../SidePanels/AiChat/AiChatPanel";
-import { ChatSession } from "../SidePanels/AiChat/ChatSession";
-import { ChatModeRail, type ChatTool } from "./ChatModeRail";
+import { ChatModePanel } from "./Conversation/ChatModePanel";
+import { ChatModeSession } from "./Conversation/ChatModeSession";
+import { ChatModeRail, ChatModeSettingsButton, type ChatTool } from "./ChatModeRail";
 import { ChatModeTabs } from "./ChatModeTabs";
 import { useNewChat } from "./useNewChat";
-import { ChatToolTabs, useChatToolTabs } from "./ChatToolTabs";
+import { ChatModeToolTabs, useChatToolTabs } from "./ChatModeToolTabs";
 import { LocalFileEditor } from "./LocalFileEditor";
 
-type Props = { visible: boolean; root?: string; fileScope?: string; path?: string };
+type Props = { explorerChat?: import("@/lib/explorer-selection").ExplorerChat; visible: boolean; root?: string; fileScope?: string; path?: string };
 
-export function LocalChatWorkspace({ visible, root, fileScope, path }: Props) {
-  const project = root ?? "standalone:" + fileScope;
+export function ChatModeLocalWorkspace({ explorerChat, visible, root: initialRoot, fileScope, path }: Props) {
+  const initialProject = initialRoot ?? (fileScope ? "standalone:" + fileScope : explorerChat!.root);
   const treeStyle = useChatTreeStyle();
   const tools = useChatToolTabs();
   const [state, setState] = useState(() => ({
-    ...restoreTabs([project]),
-    editor: Math.min(1100, Math.max(300, Math.round((window.innerWidth - (root ? 252 : 44)) * 0.52))),
+    ...restoreTabs([initialProject]),
+    editor: Math.min(1100, Math.max(300, Math.round((window.innerWidth - (initialRoot || explorerChat ? 252 : 44)) * 0.52))),
   }));
+  const project = state.tabs.find(tab => tab.key === state.active)!.project;
+  const root = project.startsWith("standalone:") ? undefined : project;
   const currentState = useRef(state);
   currentState.current = state;
   const [sessions] = useState(() => new Map([[state.active, createChatSession(undefined, true)]]));
@@ -83,13 +85,23 @@ export function LocalChatWorkspace({ visible, root, fileScope, path }: Props) {
     };
   }, [sessions, state.tabs]);
 
+  const handled = useRef<typeof explorerChat>(undefined);
   const { newChat: create, focusOnReady } = useNewChat(visible, state.active, () => {
-    const next = openBlankChat(state, project, sessions);
+    const request = handled.current !== explorerChat ? explorerChat : undefined;
+    const next = openBlankChat(state, request?.root ?? project, sessions);
     if (!sessions.has(next.active)) sessions.set(next.active, createChatSession(undefined, true));
+    if (request) {
+      handled.current = request;
+      const chat = sessions.get(next.active)!.useAiChat.getState();
+      chat.setProject(request.root);
+      request.attachments.forEach(chat.addAttachment);
+    }
     tools.showNewChat(next);
     setState(next);
     return next.active;
   });
+
+  useEffect(() => setDirectory(""), [root]);
 
   async function close(key: string) {
     const session = sessions.get(key);
@@ -109,23 +121,41 @@ export function LocalChatWorkspace({ visible, root, fileScope, path }: Props) {
     setState(next);
   }
 
-  const selected = path && (!root || relativeTo(root, path) !== null) ? path : undefined;
+  // Keep local conversations mounted when opening a file changes the window's file scope.
+  const previousScope = useRef(initialRoot ?? fileScope);
+  useEffect(() => {
+    const scope = initialRoot ?? fileScope;
+    if (previousScope.current === scope) return;
+    previousScope.current = scope;
+    if (!scope || (!initialRoot && root && relativeTo(root, scope) !== null)) return;
+    const target = initialRoot ?? "standalone:" + scope;
+    if (target === project) return;
+    const next = openBlankChat(currentState.current, target, sessions);
+    if (!sessions.has(next.active)) sessions.set(next.active, createChatSession(undefined, true));
+    setState(next);
+  }, [initialRoot, fileScope, root, project, sessions]);
+
+  const standaloneScope = root ? undefined : project.slice("standalone:".length);
+  const selected = path && (root ? relativeTo(root, path) !== null : path === standaloneScope) ? path : undefined;
   const docs = useFiles(s => s.docs);
   const nonce = useFiles(s => s.openNonce);
-  const paths = [...docs.keys()].filter(p => root ? relativeTo(root, p) !== null : p === fileScope);
+  const paths = [...docs.keys()].filter(p => root ? relativeTo(root, p) !== null : p === standaloneScope);
   const fileId = (p: string) => "file-" + encodeURIComponent(p);
   const activeFile = paths.find(p => fileId(p) === tools.active);
   useEffect(() => {
     if (selected) tools.select(fileId(selected));
     else if (tools.active?.startsWith("file-")) tools.select(null);
   }, [selected, nonce]);
+  useEffect(() => {
+    if (visible && explorerChat && handled.current !== explorerChat) create();
+  }, [visible, explorerChat, create]);
   async function closeTab(id: string) {
     const path = paths.find(p => fileId(p) === id);
     if (path && !await closeLocalFile(path)) return false;
     tools.close(id);
   }
   const attachmentPath = root && selected ? relativeTo(root, selected) : null;
-  const cwd = root ?? (fileScope ? fileScope.slice(0, -fileName(fileScope).length) : "");
+  const cwd = root ?? (standaloneScope ? standaloneScope.slice(0, -fileName(standaloneScope).length) : "");
   const openDoc = useFiles(s => selected ? s.docs.get(selected) : undefined);
   const canRun = !!activeFile && activeFile === selected && !!openDoc && !openDoc.saving && !openDoc.file.binary && !openDoc.file.tooLarge;
   const runnerFile = useRef<string | undefined>(undefined);
@@ -141,6 +171,9 @@ export function LocalChatWorkspace({ visible, root, fileScope, path }: Props) {
     } catch (caught) { setError(messageOf(caught)); }
   }
   return <main id="chat-local-workspace" className={visible ? "relative flex min-h-0 flex-1" : "hidden"} inert={!visible}>
+    {visible && <nav id="chat-local-rail" aria-label="Chat navigation" className="flex w-11 shrink-0 flex-col items-center justify-end border-r border-zinc-800 bg-chrome py-1">
+      <ChatModeSettingsButton />
+    </nav>}
     {root && <aside id="chat-local-files" className="flex w-52 max-w-[30vw] shrink-0 flex-col border-r border-zinc-800 text-xs">
       <div id="chat-local-folder" title={root} className="truncate border-b border-zinc-800 p-3 font-medium">{fileName(root) || root}</div>
       <button id="chat-local-parent" disabled={!directory} className="flex items-center gap-2 truncate p-2 text-left hover:bg-zinc-800 disabled:opacity-50"
@@ -175,18 +208,18 @@ export function LocalChatWorkspace({ visible, root, fileScope, path }: Props) {
         close={key => close(key).catch(e => { setError(String(e)); return false; })} />
       {!tools.active && attachmentPath && <button id="chat-local-attach-file" className="self-start px-3 py-2 text-xs text-sky-300 hover:underline"
         onClick={() => active.useAiChat.getState().addAttachment({ path: attachmentPath, selection: null, folder: false })}>Attach {fileName(attachmentPath)} to chat</button>}
-      {state.tabs.map(({ key }) => <div id={`chat-local-tab-${key}`} key={key}
+      {state.tabs.map(({ key, project }) => <div id={`chat-local-tab-${key}`} key={key}
         className={!tools.active && key === state.active ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
-        <ChatSession.Provider value={sessions.get(key)!}>
-          <AiChatPanel project={project} instance={`local-${key}`} visible={visible && !tools.active && key === state.active}
+        <ChatModeSession.Provider value={sessions.get(key)!}>
+          <ChatModePanel project={project} instance={`local-${key}`} visible={visible && !tools.active && key === state.active}
             focusOnReady={key === state.active ? focusOnReady : undefined} onOpenSettings={() => setTool("models")} />
-        </ChatSession.Provider>
+        </ChatModeSession.Provider>
       </div>)}
-      <ChatToolTabs tools={tools} visible={visible} error={setError} />
-      {activeFile && <ChatSession.Provider value={active}>
+      <ChatModeToolTabs tools={tools} visible={visible} error={setError} />
+      {activeFile && <ChatModeSession.Provider value={active}>
         <LocalFileEditor key={activeFile} path={activeFile} run={canRun ? runFile : undefined}
           close={() => void closeTab(fileId(activeFile)).catch(e => setError(String(e)))} />
-      </ChatSession.Provider>}
+      </ChatModeSession.Provider>}
     </div>
     {visible && <ChatModeRail local tool={tool} show={setTool} width={toolWidth} resize={setToolWidth} />}
     {error && <p id="chat-local-error" role="alert" className="absolute inset-x-4 bottom-3 rounded bg-zinc-900 p-3 text-xs text-red-300">{error}</p>}

@@ -95,6 +95,7 @@ pub use history::{
     go_to_commit, last_commit, match_remote, uncommit_last,
 };
 pub use pull_request::{
+    GithubIssueList, list_github_issues,
     CreatePullRequestRequest, CreatedPullRequest, MergePullRequestRequest, PullRequestCounts,
     PullRequestDetail, PullRequestList, UpdatePullRequestRequest, checkout_pull_request,
     collect_pull_request_context, comment_pull_request, create_pull_request, list_pull_requests,

@@ -66,7 +66,7 @@ export function ContextMenu({
     }
     const rect = menu.getBoundingClientRect();
     setPoint(placeContextMenu(alignRight ? x - rect.width : x, y, rect.width, rect.height, above, anchorRight));
-    menu.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus({ preventScroll: true });
+    menu.querySelector<HTMLButtonElement>(':is([role="menuitem"], [role="menuitemcheckbox"]):not(:disabled)')?.focus({ preventScroll: true });
   }, [above, alignRight, anchorRight, x, y]);
 
   useEffect(() => {
@@ -214,7 +214,7 @@ function moveMenuFocus(event: ReactKeyboardEvent<HTMLElement>) {
   if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "Home" && event.key !== "End") {
     return;
   }
-  const items = event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)');
+  const items = event.currentTarget.querySelectorAll<HTMLButtonElement>(':is([role="menuitem"], [role="menuitemcheckbox"]):not(:disabled)');
   if (items.length === 0) {
     return;
   }

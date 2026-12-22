@@ -423,6 +423,11 @@ export interface PullRequestSummary {
   labels: PullRequestLabel[];
 }
 
+export interface GithubIssueList {
+  totalCount: number;
+  nodes: { number: number; title: string; url: string }[];
+}
+
 export interface PullRequestList {
   owner: string;
   repo: string;

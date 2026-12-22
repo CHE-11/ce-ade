@@ -1,9 +1,9 @@
 import { useRef, useState } from "react";
 import type { ChatFileEdit } from "../../../../types/git";
-import { useChatSession } from "../SidePanels/AiChat/ChatSession";
+import { useChatSession } from "./Conversation/ChatModeSession";
 import { FileDiff } from "./LocalFileEditor";
 
-export function ChatEditReview({ apply, error }: { apply: (edit: ChatFileEdit) => Promise<void>; error: (message: string) => void }) {
+export function ChatModeEditReview({ apply, error }: { apply: (edit: ChatFileEdit) => Promise<void>; error: (message: string) => void }) {
   const { useAiChat } = useChatSession();
   const edits = useAiChat(state => state.fileEdits);
   const enabled = useAiChat(state => state.editFiles);

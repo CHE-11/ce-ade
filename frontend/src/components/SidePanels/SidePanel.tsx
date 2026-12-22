@@ -1,3 +1,4 @@
+import { SidekickPanel } from "../Agent/AgentChat";
 import { EndpointerPanel } from "./EndpointerPanel/EndpointerPanel";
 import { CommandsPanel } from "../Agent/CommandsPanel";
 import { memo, useMemo, useState } from "react";
@@ -5,7 +6,6 @@ import { cn } from "../../lib/cn";
 import { useLayout, type SideId } from "../../lib/stores/layout";
 import { useProjects } from "../../lib/stores/projects";
 import type { GitUi, Workspace } from "../../lib/use-git-ui";
-import { AiChatPanel } from "./AiChat/AiChatPanel";
 import { ACPXTestPanel } from "../Agent/ACPXTestPanel";
 import { AgentHistoryPanel } from "../Agent/AgentHistoryPanel";
 import { CompanionPanel } from "./CompanionPanel";
@@ -15,6 +15,7 @@ import { MultiRootExplorerPanel } from "./Explorer/MultiRootExplorerPanel";
 import { ProjectsTree } from "./ProjectsPanel/ProjectsTree";
 import { SearchPanel } from "./SearchPanel/SearchPanel";
 import { SourceControlPanel } from "../Git/SourceControl/SourceControlPanel";
+import { GithubPanel } from "../Git/GithubPanel";
 import { PluginsPanel } from "./PluginsPanel/PluginsPanel";
 import { SkillsPanel } from "./SkillsPanel/SkillsPanel";
 import { TasksPanel } from "./TasksPanel/TasksPanel";
@@ -89,9 +90,13 @@ export const SidePanel = memo(function SidePanel({ side, project, projectName, a
           <SearchPanel project={allProjects ? null : project} projects={visibleProjects} seed={searchSeed} active={sideVisible && view === "search"} />
         </div>
       ) : null}
+      {project && sideVisible && (view === "pullRequests" || view === "issues") && (
+        allProjects ? <ProjectRequired feature={view === "issues" ? "Issues" : "Pull Request"} /> :
+          <GithubPanel tool={view} workspace={workspace} ui={ui} instance={side} />
+      )}
       {project && order.includes("scm") ? (
         <div id="side-view-scm" className={cn("min-h-0 flex-1 flex-col", view === "scm" ? "flex" : "hidden")}>
-          {allProjects ? <ProjectRequired feature="Source Control" /> : <SourceControlPanel workspace={workspace} ui={ui} />}
+          {allProjects ? <ProjectRequired feature="Source Control" /> : <SourceControlPanel workspace={workspace} visible={sideVisible && view === "scm"} />}
         </div>
       ) : null}
       {project && order.includes("tasks") ? (
@@ -109,16 +114,12 @@ export const SidePanel = memo(function SidePanel({ side, project, projectName, a
           <SkillsPanel onReveal={onReveal} project={allProjects ? null : project} />
         </div>
       ) : null}
-      {order.includes("aichat") ? (
-        <div id={side === "left" ? "side-view-aichat" : "side-view-aichat-right"} className={cn("min-h-0 flex-1 flex-col", view === "aichat" ? "flex" : "hidden")}>
-          <AiChatPanel project={allProjects ? null : project} visible={sideVisible && view === "aichat"} instance={side} onOpenSettings={() => ui.openSettings("aichat")} />
-        </div>
-      ) : null}
       {order.includes("history") ? (
         <div id={side === "left" ? "side-view-history" : "side-view-history-right"} className={cn("min-h-0 flex-1 flex-col", view === "history" ? "flex" : "hidden")}>
           <AgentHistoryPanel project={project} active={sideVisible && view === "history"} />
         </div>
       ) : null}
+      {sideVisible && view === "sidekick" && <SidekickPanel project={project} scope={side + "-sidekick"} />}
       {order.includes("chatstats") ? (
         <div id={side === "left" ? "side-view-chatstats" : "side-view-chatstats-right"} className={cn("min-h-0 flex-1 flex-col", view === "chatstats" ? "flex" : "hidden")}>
           <ChatStatsPanel project={project} visible={view === "chatstats"} instance={side === "left" ? undefined : "right"} />

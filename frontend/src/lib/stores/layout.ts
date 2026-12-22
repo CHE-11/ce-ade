@@ -1,11 +1,26 @@
 import { create } from "zustand";
 import { flushWorkspaceState, readState, writeState } from "../workspace-state";
 
-export type ToolId = "projects" | "explorer" | "search" | "scm" | "tasks" | "skills" | "plugins" | "history" | "chatstats" | "commands" | "acpx" | "aichat" | "usage" | "endpointer" | "companion";
+export type ToolId = "projects" | "explorer" | "search" | "scm" | "pullRequests" | "issues" | "tasks" | "skills" | "plugins" | "history" | "sidekick" | "chatstats" | "commands" | "acpx" | "usage" | "endpointer" | "companion";
 export type SideId = "left" | "right";
 /** Where an activity-rail icon sits on its side. */
 export type RailBand = "top" | "bottom";
 export type RailItem = ToolId | "bottom-panel";
+export const RAIL_ACTIONS = ["labels", "shortcuts", "help", "settings"] as const;
+export type RailAction = typeof RAIL_ACTIONS[number];
+export type RailEntry = RailItem | RailAction;
+type RailPreferences = { hidden: RailEntry[]; actions: RailAction[] };
+
+function readRailPreferences(): RailPreferences {
+  const raw = readState<Partial<RailPreferences>>("railPreferences", {});
+  const actions = Array.isArray(raw?.actions) ? raw.actions.filter(id => RAIL_ACTIONS.includes(id)) : [];
+  const hidden = Array.isArray(raw?.hidden) ? raw.hidden : [];
+  return {
+    actions: [...new Set([...actions, ...RAIL_ACTIONS])],
+    hidden: hidden.filter(id => isTool(id) || id === "bottom-panel" || RAIL_ACTIONS.some(action => action === id)),
+  };
+}
+
 type BottomDock = { side: SideId; band: RailBand; index: number };
 export type BottomTab = "terminal" | "errors" | "agent" | "completion" | "focus";
 
@@ -40,10 +55,10 @@ export type LayoutState = {
 const KEY = "layout";
 /** Activity-rail captions. Stored beside the shared layout. */
 const RAIL_LABELS_KEY = "railLabels";
-const LEFT_TOP: ToolId[] = ["projects", "explorer", "search", "scm", "tasks", "endpointer"];
+const LEFT_TOP: ToolId[] = ["projects", "explorer", "search", "scm", "pullRequests", "issues", "tasks", "endpointer"];
 const LEFT_BOTTOM: ToolId[] = ["companion"];
 const LEFT_DEFAULT = [...LEFT_TOP, ...LEFT_BOTTOM];
-const RIGHT_DEFAULT: ToolId[] = ["aichat", "skills", "plugins", "history", "chatstats", "commands", "acpx", "usage"];
+const RIGHT_DEFAULT: ToolId[] = ["skills", "plugins", "history", "sidekick", "chatstats", "commands", "acpx", "usage"];
 const TOOLS = [...LEFT_DEFAULT, ...RIGHT_DEFAULT];
 const BOTTOM_TABS: BottomTab[] = ["terminal", "errors", "agent", "completion", "focus"];
 
@@ -52,12 +67,14 @@ export const TOOL_LABELS: Record<ToolId, string> = {
   explorer: "Explorer",
   search: "Search",
   scm: "Source Control",
+  pullRequests: "Pull Request",
+  issues: "Issues",
   tasks: "Tasks",
   skills: "Skills",
   plugins: "Plugins",
-  aichat: "AI Chat",
   history: "Agent History",
   companion: "Companion",
+  sidekick: "Sidekick",
   chatstats: "Chat Stats",
   commands: "Commands",
   acpx: "ACPX Test",
@@ -104,13 +121,17 @@ export function isToolId(value: unknown): value is ToolId {
   return isTool(value);
 }
 
-function readOrder(value: unknown) {
-  if (!Array.isArray(value)) return null;
+function readOrder(raw: RawSide | undefined, fallback: ToolId[]) {
+  const value = Array.isArray(raw?.order) ? raw.order : fallback;
+  const boundary = clampTopCount(raw?.topCount, value.length);
+  let topCount = 0;
   const order: ToolId[] = [];
-  for (const item of value) {
-    if (isTool(item) && !order.includes(item)) order.push(item);
+  for (const [index, item] of value.entries()) {
+    if (!isTool(item) || order.includes(item)) continue;
+    order.push(item);
+    if (index < boundary) topCount++;
   }
-  return order;
+  return { order, topCount };
 }
 
 /** Keeps `topCount` inside the order. A missing or bad value means every icon is at the top. */
@@ -208,10 +229,10 @@ type RawLayout = {
 export function savedLayout(): LayoutState {
   const raw = readState<RawLayout | null>(KEY, null) ?? {};
   const modern = raw.left !== undefined || raw.right !== undefined;
-  const leftOrder = readOrder(raw.left?.order) ?? [...LEFT_TOP];
-  const rightOrder = readOrder(raw.right?.order) ?? [...RIGHT_DEFAULT];
+  const leftOrder = readOrder(raw.left, LEFT_TOP);
+  const rightOrder = readOrder(raw.right, RIGHT_DEFAULT);
   const orders = modern
-    ? assignTools(leftOrder, rightOrder, clampTopCount(raw.left?.topCount, leftOrder.length), clampTopCount(raw.right?.topCount, rightOrder.length))
+    ? assignTools(leftOrder.order, rightOrder.order, leftOrder.topCount, rightOrder.topCount)
     : assignTools([...LEFT_DEFAULT], [...RIGHT_DEFAULT], LEFT_TOP.length, RIGHT_DEFAULT.length);
   const leftActive = modern ? raw.left?.active : isTool(raw.sideView) ? raw.sideView : DEFAULTS.left.active;
   const rightActive = modern ? raw.right?.active : null;
@@ -261,6 +282,9 @@ export function otherSide(side: SideId): SideId {
 type LayoutStore = LayoutState & {
   /** Small captions under activity-rail icons. */
   railLabels: boolean;
+  railPreferences: RailPreferences;
+  toggleRailEntry: (id: RailEntry) => void;
+  moveRailAction: (id: RailAction, index: number) => void;
   /** Loads the shared layout once. Switching projects does not change it. */
   hydrate: () => void;
   update: (patch: Partial<LayoutState>) => void;
@@ -304,7 +328,7 @@ function railBands(order: ToolId[], topCount: number) {
   return { top: order.slice(0, count), bottom: order.slice(count) };
 }
 
-function place(order: ToolId[], tool: ToolId, index: number) {
+function place<T extends string>(order: T[], tool: T, index: number) {
   const from = order.indexOf(tool);
   const next = order.filter((item) => item !== tool);
   const at = from >= 0 && from < index ? index - 1 : index;
@@ -324,15 +348,28 @@ export const useLayout = create<LayoutStore>((set, get) => {
     set(patch);
     save(get());
   };
+  const saveRailPreferences = (railPreferences: RailPreferences) => {
+    set({ railPreferences });
+    writeState("railPreferences", railPreferences);
+  };
   return {
     ...DEFAULTS,
     left: { ...DEFAULTS.left, order: [...DEFAULTS.left.order] },
     right: { ...DEFAULTS.right, order: [...DEFAULTS.right.order] },
     railLabels: false,
+    railPreferences: { hidden: [], actions: [...RAIL_ACTIONS] },
+    toggleRailEntry: (id) => {
+      const { hidden, actions } = get().railPreferences;
+      saveRailPreferences({ actions, hidden: hidden.includes(id) ? hidden.filter(item => item !== id) : [...hidden, id] });
+    },
+    moveRailAction: (id, index) => {
+      const { hidden, actions } = get().railPreferences;
+      saveRailPreferences({ hidden, actions: place(actions, id, index) });
+    },
     hydrate: () => {
       if (layoutHydrated) return;
       layoutHydrated = true;
-      set({ ...savedLayout(), zen: get().zen, railLabels: readRailLabels() });
+      set({ ...savedLayout(), zen: get().zen, railLabels: readRailLabels(), railPreferences: readRailPreferences() });
     },
     update,
     setSideWidth: (side, width) => {

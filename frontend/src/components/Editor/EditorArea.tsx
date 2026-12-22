@@ -409,7 +409,6 @@ const EditorGroup = memo(function EditorGroup({
               sessionName={agentTab.session}
               focusNonce={focused ? agentFocus : 0}
               groupId={group.id}
-              tabId={agentTab.id}
               onOpenDiff={onOpenDiff}
               onOpenSettings={onOpenAgentSettings}
             />

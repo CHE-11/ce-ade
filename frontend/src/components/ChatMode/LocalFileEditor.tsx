@@ -5,7 +5,7 @@ import { fileName, isPdfPath, isImagePath } from "@/lib/paths";
 import { readBinaryFile } from "@/lib/workbench-client";
 import { openChange } from "@/lib/git-client";
 import { readState, writeState } from "@/lib/workspace-state";
-import { useChatSession } from "../SidePanels/AiChat/ChatSession";
+import { useChatSession } from "./Conversation/ChatModeSession";
 import { useSettings } from "@/lib/stores/settings";
 import { dirtyFile, refreshFile, saveFile, updateFile, useFiles } from "@/lib/standalone";
 import { monaco, setupMonaco } from "@/lib/monaco/setup";

@@ -3,17 +3,18 @@ import { refreshedTop, searchIndex, searchWindow, type SearchSection } from "../
 import { searchResults, type FileHits } from "../../../lib/search-results";
 import { listen } from "@tauri-apps/api/event";
 import { CaseSensitive, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Ellipsis, FileText, List, ListTree, Loader2, Regex, Replace, ReplaceAll, TextSearch, WholeWord, X } from "lucide-react";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from "react";
 import type { Project } from "../../../../../types/git";
 import type { FsChanged, SearchBatch, SearchHit, SearchOptions, SearchSummary } from "../../../../../types/workbench";
 import { cn } from "../../../lib/cn";
 import { documentsChangedOnDisk } from "../../../lib/monaco/documents";
 import { openSavedProjectFile } from "../../../lib/open-project";
 import { FileIcon } from "../../Editor/FileIcon";
+import { TOOL_ICONS } from "../../tool-icons";
 import { dirName, fileName, joinPath, projectKey, sameProject } from "../../../lib/paths";
 import { buildSearchTree, filesInNode, folderKeys, type SearchTreeNode } from "../../../lib/search-tree";
 import { useEditor } from "../../../lib/stores/editor";
-import { workspaceProjects } from "../../../lib/stores/projects";
+import { useProjects, workspaceProjects } from "../../../lib/stores/projects";
 import { domId, messageOf } from "../../../lib/tree";
 import { cancelSearch, replaceInFiles, searchProjects, searchText } from "../../../lib/workbench-client";
 import { cancelPathDrag, startPathDrag } from "../../../lib/path-drag";
@@ -135,10 +136,28 @@ function dragSearchPath(event: PointerEvent<HTMLElement>, project: string, path:
   startPathDrag(event, { panelId, project, path, relativePath: path, folder, label: fileName(path) });
 }
 
-export function SearchPanel({ project, projects, seed, active, instance }: Props) {
+export function SearchPanel({ project: current, projects: defaults, seed, active, instance }: Props) {
   const panelId = fieldId(instance, "search-panel");
-  useEffect(() => () => cancelPathDrag(panelId), [panelId, project, active]);
-  const scope = project ?? projects.map((item) => item.path).join("\0");
+  const pickerId = useId();
+  const picker = useRef<HTMLDivElement>(null);
+  const projects = useProjects(state => state.projects);
+  const available = useMemo(() => projects.filter(item => item.localPath), [projects]);
+  const [selection, setSelection] = useState<Set<string> | null>(null);
+  const defaultScope = current ?? defaults.map(item => item.id).join("\0");
+  const [previousScope, setPreviousScope] = useState(defaultScope);
+  if (previousScope !== defaultScope) {
+    setPreviousScope(defaultScope);
+    setSelection(null);
+  }
+  const selected = useMemo(() => {
+    if (selection) return available.filter(item => selection.has(item.id));
+    if (current) return available.filter(item => sameProject(item.path, current));
+    return defaults.filter(item => item.localPath);
+  }, [selection, available, current, defaults]);
+  // Only the current project can open relative hits directly in this editor.
+  const project = current && (!selection || (selected.length === 1 && sameProject(selected[0].path, current))) ? current : null;
+  const scope = project ?? selected.map(item => item.path).join("\0");
+  useEffect(() => () => cancelPathDrag(panelId), [panelId, scope, active]);
   const saved = readState<Saved | null>("search", null);
   const [query, setQuery] = useState(saved?.query ?? "");
   const [replacement, setReplacement] = useState(saved?.replace ?? "");
@@ -218,7 +237,7 @@ export function SearchPanel({ project, projects, seed, active, instance }: Props
         return;
       }
     }
-    const roots = project ? null : projects.map((item) => item.path);
+    const roots = project ? null : selected.map((item) => item.path);
     if (!project && (roots?.length ?? 0) === 0) {
       tokenRef.current = 0;
       setRunning(false);
@@ -300,6 +319,7 @@ export function SearchPanel({ project, projects, seed, active, instance }: Props
   const allCollapsed = useMemo(() => files.every(file => collapsed[file.key]) && treeFolders.every(key => collapsed[key]),
     [files, collapsed, treeFolders]);
   const summaryText = () => {
+    if (!project && !selected.length && projects.length) return "Select a project to search.";
     if (running && files.length === 0) return "Searching…";
     if (files.length === 0) return project || projects.length > 0 ? "No results." : "Add a project to search.";
     return `${matchCount.toLocaleString()} result${matchCount === 1 ? "" : "s"} in ${files.length.toLocaleString()} file${files.length === 1 ? "" : "s"}${summary?.truncated ? ". Showing the first results only." : ""}`;
@@ -420,19 +440,64 @@ export function SearchPanel({ project, projects, seed, active, instance }: Props
     <div id="search-panel" data-search-panel={panelId} data-find-owner="" className="flex min-h-0 flex-1 flex-col">
       <div id="search-header" className="flex h-8 shrink-0 items-center gap-1 px-3">
         <span id="search-title" className="flex-1 text-[10px] font-semibold tracking-wide text-zinc-400 uppercase">
-          {project ? "Search" : "All projects"}
+          {current || selection ? "Search" : "All projects"}
         </span>
-        <button
-          id="search-toggle-context"
-          type="button"
-          title={showContext ? "Show less detail" : "Show more detail"}
-          aria-label={showContext ? "Show less detail" : "Show more detail"}
-          aria-pressed={showContext}
-          onClick={() => setShowContext((current) => !current)}
-          className={cn("flex size-6 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200", showContext && "bg-sky-500/20 text-sky-300 hover:bg-sky-500/30 hover:text-sky-200")}
-        >
-          <TextSearch id="search-toggle-context-icon" size={13} />
+        <button id={pickerId + "-trigger"} type="button" popoverTarget={pickerId}
+          aria-label={`Select projects to search, ${selected.length} selected`}
+          title={selected.length ? `Search projects · ${selected.map(item => item.name).join(", ")}` : "Select projects"}
+          className="flex h-6 items-center gap-1 rounded px-1 text-xs text-zinc-300 hover:bg-zinc-800 focus-visible:outline-sky-500"
+          onClick={event => {
+            const rect = event.currentTarget.getBoundingClientRect();
+            const style = picker.current!.style;
+            style.right = Math.max(4, Math.min(innerWidth - rect.right, innerWidth - 284)) + "px";
+            const above = rect.top > innerHeight - rect.bottom;
+            style.top = above ? "auto" : rect.bottom + 4 + "px";
+            style.bottom = above ? innerHeight - rect.top + 4 + "px" : "auto";
+            style.maxHeight = Math.min(360, Math.max(rect.top, innerHeight - rect.bottom) - 8) + "px";
+          }}>
+          <TOOL_ICONS.projects id={pickerId + "-projects"} size={14} aria-hidden />
+          {!project && `(${selected.length})`}
+          <ChevronDown id={pickerId + "-icon"} size={12} />
         </button>
+        <div id={pickerId} ref={picker} popover="auto" role="group" aria-label="Projects to search"
+          onToggle={event => {
+            if (event.newState === "open") picker.current?.querySelector<HTMLInputElement>("input:enabled")?.focus();
+          }}
+          className="fixed inset-auto m-0 w-[280px] max-w-[96vw] overflow-auto rounded-lg border border-zinc-700 bg-zinc-900 p-1 text-xs text-zinc-200 shadow-xl select-none">
+          <div id={pickerId + "-actions"} className="sticky -top-1 z-10 mb-1 flex gap-1 border-b border-zinc-800 bg-zinc-900 py-1">
+            <button id={pickerId + "-select-all"} type="button" disabled={selected.length === available.length}
+              onClick={() => setSelection(new Set(available.map(item => item.id)))}
+              className="h-6 rounded px-2 hover:enabled:bg-zinc-800 focus-visible:outline-sky-500 disabled:text-zinc-500">
+              Select all
+            </button>
+            <button id={pickerId + "-deselect-all"} type="button" disabled={!selected.length}
+              onClick={() => setSelection(new Set())}
+              className="h-6 rounded px-2 hover:enabled:bg-zinc-800 focus-visible:outline-sky-500 disabled:text-zinc-500">
+              Deselect all
+            </button>
+          </div>
+          {!projects.length && <p id={pickerId + "-empty"} className="p-2">Add a project to search.</p>}
+          {projects.map(item => (
+            <label id={domId(pickerId + "-row", item.id)} key={item.id} title={item.path}
+              className={cn("flex items-center gap-2 rounded px-2 py-1.5 focus-within:bg-zinc-800",
+                item.localPath ? "cursor-pointer hover:bg-zinc-800" : "opacity-60")}>
+              <input id={domId(pickerId + "-check", item.id)} type="checkbox" disabled={!item.localPath}
+                checked={selected.includes(item)} className="shrink-0 accent-sky-500"
+                onChange={event => {
+                  const next = new Set(selected.map(entry => entry.id));
+                  if (event.target.checked) next.add(item.id);
+                  else next.delete(item.id);
+                  setSelection(next);
+                }} />
+              <span id={domId(pickerId + "-name", item.id)} className="min-w-0 truncate">
+                {item.name}
+                <span id={domId(pickerId + "-path", item.id)} className="block truncate text-[11px] text-zinc-400">
+                  {item.localPath ? item.path : "Unavailable on this device"}
+                </span>
+              </span>
+            </label>
+          ))}
+        </div>
         {running ? <Loader2 id="search-running" size={13} className="animate-spin text-zinc-500" /> : null}
       </div>
       <div id="search-form" className="flex shrink-0 gap-1 px-2 pb-2">
@@ -556,6 +621,19 @@ export function SearchPanel({ project, projects, seed, active, instance }: Props
           <p id="search-summary" style={{ fontSize: "var(--search-text-size)" }} className="min-w-0 flex-1 truncate text-zinc-500">
             {summaryText()}
           </p>
+          {files.length > 0 ? (
+            <button
+              id="search-toggle-context"
+              type="button"
+              title={showContext ? "Show less detail" : "Show more detail"}
+              aria-label={showContext ? "Show less detail" : "Show more detail"}
+              aria-pressed={showContext}
+              onClick={() => setShowContext((current) => !current)}
+              className={cn("flex size-4 shrink-0 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200", showContext && "bg-sky-500/20 text-sky-300 hover:bg-sky-500/30 hover:text-sky-200")}
+            >
+              <TextSearch id="search-toggle-context-icon" size={12} />
+            </button>
+          ) : null}
           {files.length > 0 ? (
             <button
               id="search-view-mode"

@@ -149,6 +149,7 @@ import { generateChatTitle } from "../git-client";
 import { editedPaths, mergeToolEdits, reviewPath, toolLocations } from "../agent-edits";
 import { useChatStats } from "./chat-stats";
 import { messageOf } from "../tree";
+import { toastError } from "./toasts";
 import { preferences, snapshot, dispatchSwarm, observeSwarm, reconnectSwarm, settleSwarm } from "./swarm";
 import { activeSwarm, waitForSwarm } from "../git-client";
 import type { SwarmOptions, SwarmSnapshot } from "../../../../types/git";
@@ -909,7 +910,12 @@ const agentStore = () => create<AgentStore>((set, get) => {
         const record = named ? await ensureAgentSession(project, agent, sessionName) : await newAgentSession(project, agent, sessionName);
         patchOwnedSession(project, key, () => ({ recordId: record.recordId, historyLoaded: true, error: null }));
       } catch (caught) {
-        patchOwnedSession(project, key, () => ({ error: messageOf(caught) }));
+        const error = messageOf(caught);
+        patchOwnedSession(project, key, () => ({ error }));
+        const current = get();
+        if (current.project === project && current.active.agent === agent && current.active.name === sessionName) {
+          toastError(error, `Could not start ${agent} chat`);
+        }
       }
     })();
     pendingSession.set(pendingKey, job);

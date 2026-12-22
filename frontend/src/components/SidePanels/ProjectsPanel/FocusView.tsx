@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { BellOff, ChevronDown, ChevronRight, CircleAlert, CircleCheck, Cpu, ListFilter, MessageCircleQuestion, RefreshCw, X } from "lucide-react";
+import { BellOff, ChevronDown, ChevronRight, CircleAlert, CircleCheck, Cpu, ListFilter, MessageCircleQuestion, Power, RefreshCw, X } from "lucide-react";
 import { CompletionModelSelector } from "../../Settings/CompletionModelSelector";
 import { AgentPlanIcon } from "../../Agent/AgentPlanIcon";
 import { generateFocus } from "../../../lib/ai-chat-gateway";
@@ -30,11 +30,12 @@ export function FocusView({ visible, items: candidates, planCount, view, onView 
   const lastStart = useRef(0);
   const [result, setResult] = useState({ key: "", raw: "" });
   const [pending, setPending] = useState("");
-  const collapsed = !visible || view.focusCollapsed;
+  const enabled = view.focusEnabled;
+  const collapsed = !visible || !enabled || view.focusCollapsed;
   const [expiryTick, setExpiryTick] = useState(0);
   const ignored = view.focusIgnoredUntil;
   const now = Date.now();
-  const items = focusCandidates(candidates, view.focusAttentionOnly, ignored, now);
+  const items = enabled ? focusCandidates(candidates, view.focusAttentionOnly, ignored, now) : [];
   const next = Math.min(...Object.values(ignored).filter(until => until > now));
   useEffect(() => {
     if (collapsed || view.focusAttentionOnly || !Number.isFinite(next)) return;
@@ -87,9 +88,12 @@ export function FocusView({ visible, items: candidates, planCount, view, onView 
       <section id="projects-focus" aria-label="Focus" className={cn("flex min-h-0 flex-col overflow-hidden text-xs", collapsed && "shrink-0 border-t border-zinc-800")}
         ref={panel} style={collapsed ? undefined : { height, maxHeight: "50%" }}>
         <div id="projects-focus-header" className="flex h-7 shrink-0 items-center gap-1 px-1">
+          {!enabled ? (
+            <span id="projects-focus-disabled" className="flex-1 truncate px-1 font-medium text-zinc-400">Focus · Off</span>
+          ) : <>
           <button id="projects-focus-toggle" type="button" aria-expanded={!collapsed}
             title="Focus uses AI Gateway to rank project names, chat titles, task names and statuses while expanded"
-            className={cn(button, "flex min-w-0 flex-1 items-center gap-1 font-medium text-zinc-300")}
+            className={cn(button, "flex min-w-16 flex-1 items-center gap-1 font-medium text-zinc-300")}
             onClick={() => onView({ focusCollapsed: !collapsed })}>
             <Chevron id="projects-focus-chevron" size={13} /> Focus
             {planCount > 0 && (
@@ -139,10 +143,16 @@ export function FocusView({ visible, items: candidates, planCount, view, onView 
             onClick={() => { manual.current = true; setRefresh(value => value + 1); }}>
             <RefreshCw id="projects-focus-refresh-icon" size={12} className={cn(busy && "animate-spin")} />
           </button>}
-          <button id="projects-focus-hide" type="button" title="Hide Focus · Restore in Projects settings" aria-label="Hide Focus"
+          </>}
+          <button id="projects-focus-power" type="button" aria-label={enabled ? "Disable Focus" : "Enable Focus"}
+            title={enabled ? "Disable Focus" : "Enable Focus"} className={button}
+            onClick={() => onView({ focusEnabled: !enabled })}>
+            <Power id="projects-focus-power-icon" size={13} className={enabled ? "text-green-400" : "text-red-400"} />
+          </button>
+          {enabled && <button id="projects-focus-hide" type="button" title="Hide Focus · Restore in Projects settings" aria-label="Hide Focus"
             className={button} onClick={() => onView({ showFocus: false })}>
             <X id="projects-focus-hide-icon" size={13} />
-          </button>
+          </button>}
         </div>
         {!collapsed && <div id="projects-focus-list" data-panel-scroll="" aria-busy={busy} className="min-h-0 flex-1 overflow-y-auto px-1 pb-1">
           {!rows.length && <p id="projects-focus-empty" className="px-2 py-3 text-zinc-500">You're all caught up</p>}

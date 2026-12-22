@@ -180,7 +180,7 @@ export function ChatModeEditor({ folder, doc, changed, visible, close, error, su
 }
 
 // Keep the PTY mounted when another file takes over the Monaco editor.
-export function ChatRunner({ doc, visible, changed, error }: Pick<Props, "doc" | "visible" | "changed" | "error">) {
+export function ChatModeRunner({ doc, visible, changed, error }: Pick<Props, "doc" | "visible" | "changed" | "error">) {
   const [height, setHeight] = useState(33);
   const run = doc.runner;
   if (!run) return null;

@@ -10,7 +10,7 @@ import { copyDraft, type ComposerTransfer } from "@/lib/composer-transfer";
 import { fileName } from "@/lib/paths";
 import { observeResize } from "@/lib/observe-resize";
 import { registerTranscriptFind } from "@/lib/transcript-find";
-import { useChatSession } from "./ChatSession";
+import { useChatSession } from "./ChatModeSession";
 import type { AiChatPhase } from "@/lib/stores/ai-chat";
 import type { AiChatMessage } from "../../../../../types/git";
 import { MentionText } from "../../Agent/MentionChip";
@@ -245,7 +245,7 @@ function estimateMessageHeight(message: AiChatMessage) {
   return 28 + lines * 18 + (shown > 0 ? 22 : 0);
 }
 
-export function AiChatTranscript({ sid, project, visible, onCopyConversation }: Props) {
+export function ChatModeTranscript({ sid, project, visible, onCopyConversation }: Props) {
   const { useAiChat, chatFolder, scroll } = useChatSession();
   const conversation = useAiChat((state) => state.conversation);
   const streaming = useAiChat(state => visible && (state.conversation?.id ?? "") === (state.turnConversationId ?? "") ? state.streaming : "");

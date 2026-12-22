@@ -90,7 +90,7 @@ export function useChatToolTabs() {
   };
 }
 
-export function ChatToolTabs({ tools, visible, error, outputReaders }: {
+export function ChatModeToolTabs({ tools, visible, error, outputReaders }: {
   outputReaders?: Map<string, () => string>;
   tools: ReturnType<typeof useChatToolTabs>;
   visible: boolean;

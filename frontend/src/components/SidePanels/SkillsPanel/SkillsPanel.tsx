@@ -359,7 +359,7 @@ export function SkillsPanel({ project, instance, onReveal }: { project: string |
       return (
         <ContextMenu id={sid("skills-menu")} {...common}>
           <ContextMenuItem id={sid("skills-menu-new-skill")} icon={<Plus />} label="New skill…" disabled={!canCreate(scope)} onClick={pick(() => startCreate(scope))} />
-          <ContextMenuItem id={sid("skills-menu-market")} icon={<Store />} label="Add from the marketplace…" onClick={pick(() => setMarket(true))} />
+          <ContextMenuItem id={sid("skills-menu-market")} icon={<Store />} label="Browse the marketplace…" onClick={pick(() => setMarket(true))} />
           <ContextMenuItem id={sid("skills-menu-reload")} icon={<RefreshCw />} label="Reload skills" onClick={pick(() => void refresh())} />
           <ContextMenuSeparator id={sid("skills-menu-separator-1")} />
           <ContextMenuItem
@@ -532,7 +532,7 @@ export function SkillsPanel({ project, instance, onReveal }: { project: string |
           ) : null}
           {matchingSkills.size === 0 && !creating ? (
             <p id={sid(`skills-${scope}-empty`)} className="px-3 py-1 text-xs text-zinc-600">
-              {searchTerm || userCreatedOnly ? "No matching skills." : scope === "library" ? "Add a skill with + or the store, then drag a skill or folder to a project section." : scope === "project" ? "No skills in .ce-ade/skills yet. Use the store button to add one." : "Drop a Library skill here to use it in every project."}
+              {searchTerm || userCreatedOnly ? "No matching skills." : scope === "library" ? "Create a skill with + or import a local skill from the store menu, then drag a skill or folder to a project section." : scope === "project" ? "No skills in .ce-ade/skills yet. Drag a Library skill here or import a local skill." : "Drop a Library skill here to use it in every project."}
             </p>
           ) : null}
           {skillTree(list).map(function renderNode(node: SkillNode): ReactNode {
@@ -681,8 +681,8 @@ export function SkillsPanel({ project, instance, onReveal }: { project: string |
         <button
           id={sid("skills-market")}
           type="button"
-          title="Add a skill from skills.sh, GitHub, Claude, Codex, or Cursor"
-          aria-label="Add a skill from the marketplace"
+          title="Browse the marketplace or import local skills"
+          aria-label="Browse the marketplace or import local skills"
           onClick={() => setMarket(true)}
           className={cn(actionClass, "size-6")}
         >

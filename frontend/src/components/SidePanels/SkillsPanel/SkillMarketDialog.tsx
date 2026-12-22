@@ -6,7 +6,7 @@ import { cn } from "../../../lib/cn";
 import { openAppLink } from "../../../lib/open-link";
 import { useSkills } from "../../../lib/stores/skills";
 import { useOnline } from "../../../lib/use-online";
-import { installLocalSkills, installMarketSkills, listLocalSkills, previewMarketSkill, searchMarketSkills } from "../../../lib/workbench-client";
+import { installLocalSkills, listLocalSkills, previewMarketSkill, searchMarketSkills } from "../../../lib/workbench-client";
 import { Button } from "../../Button";
 import { Dialog } from "../../Dialogs/Dialog";
 
@@ -264,11 +264,6 @@ export function SkillMarketDialog({
   const exists = (folder: string) => taken.has(folder.toLowerCase()) && rows[`folder:${folder.toLowerCase()}`]?.state !== "added";
   const rowOf = (key: string, folder: string) => rows[key] ?? rows[`folder:${folder.toLowerCase()}`];
 
-  const addRemote = (key: string, source: string, folders: string[], folder: string) => {
-    const replace = exists(folder) || rows[key]?.state === "replace";
-    add(key, () => installMarketSkills(project, scope, source, folders, replace));
-  };
-
   const addLocal = (key: string, paths: string[], folder: string) => {
     const replace = exists(folder) || rows[key]?.state === "replace";
     add(key, () => installLocalSkills(project, scope, paths, replace));
@@ -279,18 +274,15 @@ export function SkillMarketDialog({
   const selectable = (activePreview?.skills ?? []).filter((skill) => !skill.blocked);
   const selected = selectable.filter((skill) => picked.has(skill.id));
 
+  const localPreview = activePreview?.kind === "local";
+  const showImport = tab === "computer" || localPreview;
   const addSelected = () => {
-    if (!activePreview || selected.length === 0) return;
-    const source = query.trim();
-    if (activePreview.kind === "local") {
-      add("preview-selected", () => installLocalSkills(project, scope, selected.map((skill) => skill.id), false));
-      return;
-    }
-    add("preview-selected", () => installMarketSkills(project, scope, source, selected.map((skill) => skill.id), false));
+    if (!localPreview || selected.length === 0) return;
+    add("preview-selected", () => installLocalSkills(project, scope, selected.map((skill) => skill.id), false));
   };
 
   return (
-    <Dialog id={sid("skills-market-dialog")} title="Add skills" open onClose={onClose} panelClassName="max-w-3xl"
+    <Dialog id={sid("skills-market-dialog")} title="Find skills" open onClose={onClose} panelClassName="max-w-3xl"
       headerActions={libraryOnly && <button id={sid("skills-market-close")} type="button" aria-label="Close marketplace" onClick={onClose} className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white">
         <X id={sid("skills-market-x")} size={16} />
       </button>}>
@@ -316,7 +308,7 @@ export function SkillMarketDialog({
               On this computer
             </button>
           </div>
-          {!libraryOnly && <div id={sid("skills-market-scope")} className="flex min-w-48 flex-1 rounded-md border border-zinc-700 p-0.5">
+          {showImport && !libraryOnly && <div id={sid("skills-market-scope")} className="flex min-w-48 flex-1 rounded-md border border-zinc-700 p-0.5">
             {(["library", "project", "always"] as const).map((item) => (
               <button
                 id={sid(`skills-market-scope-${item}`)}
@@ -338,7 +330,7 @@ export function SkillMarketDialog({
           </div>}
         </div>
         <p id={sid("skills-market-note")} className="text-xs leading-5 text-zinc-500">
-          {libraryOnly ? "Install skills into the shared Skill Library for use with / or @skill:." : scope === "library" ? "Save to Library only. Drag a skill into a project section later to use it." : `Save to Library and ${SCOPE_LABEL[scope]}. Replace updates both copies.`}
+          {!showImport ? "Download and review the skill yourself, then paste its local folder path here to add it." : libraryOnly ? "Install skills into the shared Skill Library for use with / or @skill:." : scope === "library" ? "Save to Library only. Drag a skill into a project section later to use it." : `Save to Library and ${SCOPE_LABEL[scope]}. Replace updates both copies.`}
         </p>
         {banner ? (
           <p id={sid("skills-market-banner")} className={cn("text-xs leading-5", banner.tone === "ok" ? "text-emerald-300" : "text-amber-300")}>
@@ -440,7 +432,7 @@ export function SkillMarketDialog({
                   <p id={sid("skills-market-preview-label")} className="min-w-0 flex-1 truncate text-xs text-zinc-400" title={activePreview.label}>
                     {activePreview.label}
                   </p>
-                  {activePreview.skills.length > 1 ? (
+                  {localPreview && activePreview.skills.length > 1 ? (
                     <button
                       id={sid("skills-market-select-all")}
                       type="button"
@@ -463,7 +455,7 @@ export function SkillMarketDialog({
                         key={skill.id || skill.folder}
                         sid={sid}
                         skill={skill}
-                        many={activePreview.skills.length > 1}
+                        many={localPreview && activePreview.skills.length > 1}
                         picked={picked.has(skill.id)}
                         onPick={(on) =>
                           setPicked((current) => {
@@ -475,12 +467,12 @@ export function SkillMarketDialog({
                         }
                         status={rowOf(previewKey(skill), skill.folder)}
                         exists={exists(skill.folder)}
-                        onAdd={() => (activePreview.kind === "local" ? addLocal(previewKey(skill), [skill.id], skill.folder) : addRemote(previewKey(skill), query.trim(), [skill.id], skill.folder))}
+                        onAdd={localPreview ? () => addLocal(previewKey(skill), [skill.id], skill.folder) : undefined}
                       />
                     ))}
                   </div>
                 )}
-                {activePreview.skills.length > 1 ? (
+                {localPreview && activePreview.skills.length > 1 ? (
                   <div id={sid("skills-market-preview-actions")} className="flex justify-end">
                     <Button id={sid("skills-market-add-selected")} variant="primary" disabled={selected.length === 0 || rows["preview-selected"]?.state === "adding"} onClick={addSelected}>
                       {rows["preview-selected"]?.state === "adding" ? "Adding…" : selected.length > 0 ? `Add ${selected.length}` : "Add selected"}
@@ -492,7 +484,6 @@ export function SkillMarketDialog({
             {hits.length > 0 ? (
               <div id={sid("skills-market-hits")} className="flex flex-col divide-y divide-zinc-800 rounded-md border border-zinc-800">
                 {hits.map((hit) => {
-                  const key = `hit:${hit.id}`;
                   const url = `https://skills.sh/${hit.id.split("/").map(encodeURIComponent).join("/")}`;
                   const linkLabel = `Open ${hit.name} on skills.sh in the default browser`;
                   return (
@@ -505,11 +496,6 @@ export function SkillMarketDialog({
                           {hit.source}
                           {hit.installs > 0 ? ` · ${installCount(hit.installs)} installs` : ""}
                         </span>
-                        {rowOf(key, hit.skillId)?.message ? (
-                          <span id={sid(`skills-market-hit-message-${domKey(hit.id)}`)} className="block truncate text-[11px] text-amber-300">
-                            {rowOf(key, hit.skillId)?.message}
-                          </span>
-                        ) : null}
                       </span>
                       <a
                         id={sid(`skills-market-hit-link-${domKey(hit.id)}`)}
@@ -524,12 +510,6 @@ export function SkillMarketDialog({
                       >
                         <ExternalLink id={sid(`skills-market-hit-link-icon-${domKey(hit.id)}`)} size={14} aria-hidden="true" />
                       </a>
-                      <AddButton
-                        id={sid(`skills-market-hit-add-${domKey(hit.id)}`)}
-                        status={rowOf(key, hit.skillId)}
-                        exists={exists(hit.skillId)}
-                        onAdd={() => addRemote(key, hit.source, [hit.skillId], hit.skillId)}
-                      />
                     </div>
                   );
                 })}
@@ -638,7 +618,7 @@ function PreviewRow({
   onPick: (on: boolean) => void;
   status: RowState | undefined;
   exists: boolean;
-  onAdd: () => void;
+  onAdd?: () => void;
 }) {
   const key = domKey(skill.id || skill.folder);
   return (
@@ -675,7 +655,7 @@ function PreviewRow({
           </span>
         ) : null}
       </span>
-      <AddButton id={sid(`skills-market-preview-add-${key}`)} status={status} exists={exists} disabled={skill.blocked} onAdd={onAdd} />
+      {onAdd && <AddButton id={sid(`skills-market-preview-add-${key}`)} status={status} exists={exists} disabled={skill.blocked} onAdd={onAdd} />}
     </div>
   );
 }

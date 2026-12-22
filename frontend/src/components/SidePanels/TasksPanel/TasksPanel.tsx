@@ -167,7 +167,7 @@ function TaskRow({ project, task, slug, byName, slugByName, onAction }: TaskRowP
         <TaskControls name={task.name} slug={slug} run={run} onAction={onAction} />
       </div>
       {compound ? (
-        <ul id={`task-deps-${slug}`} className="ml-5 border-l border-zinc-800">
+        <ul id={`task-deps-${slug}`} className="ml-8 border-l border-zinc-800">
           {task.dependsOn.map((name, index) => {
             const dependency = byName.get(name);
             const depSlug = `${slug}-${slugByName.get(name) ?? "task"}`;
@@ -445,7 +445,7 @@ export function TasksPanel({ project, visible = true }: Props) {
           </button>
         </div>
       ) : (
-          <div id="tasks-list" ref={scrollRef} data-panel-scroll="" className="min-h-0 flex-1 overflow-y-auto py-1">
+          <div id="tasks-list" ref={scrollRef} data-panel-scroll="" className="min-h-0 flex-1 space-y-3 overflow-y-auto py-1">
             {tasks.length === 0 && ade?.tasksFile ? (
               <p id="tasks-none" className="px-3 py-2 text-xs text-zinc-500">
                 No tasks in .ce-ade/tasks.yml.
@@ -473,19 +473,21 @@ export function TasksPanel({ project, visible = true }: Props) {
                       </span>
                     </button>
                   ) : null}
-                  {open
-                    ? <PanelRows items={section.tasks} height="1.5rem" units={taskUnits}>{task => (
-                        <TaskRow
-                          key={task.name}
-                          project={project}
-                          task={task}
-                          slug={slugByName.get(task.name) ?? "task"}
-                          byName={byName}
-                          slugByName={slugByName}
-                          onAction={onAction}
-                        />
-                      )}</PanelRows>
-                    : null}
+                  {open ? (
+                    <div id={`tasks-section-rows-${sectionId}`} className={cn(showHeaders && "pl-3")}>
+                      <PanelRows items={section.tasks} height="1.5rem" units={taskUnits}>{task => (
+                          <TaskRow
+                            key={task.name}
+                            project={project}
+                            task={task}
+                            slug={slugByName.get(task.name) ?? "task"}
+                            byName={byName}
+                            slugByName={slugByName}
+                            onAction={onAction}
+                          />
+                        )}</PanelRows>
+                    </div>
+                  ) : null}
                 </section>
               );
             })}

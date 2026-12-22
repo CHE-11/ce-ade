@@ -507,6 +507,41 @@ fn summaries(nodes: Option<&Value>) -> Vec<PullRequestSummary> {
         .unwrap_or_default()
 }
 
+#[derive(Deserialize, Serialize)]
+pub struct GithubIssue {
+    number: u64,
+    title: String,
+    url: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubIssueList {
+    total_count: u64,
+    nodes: Vec<GithubIssue>,
+}
+
+pub async fn list_github_issues(path: String) -> Result<GithubIssueList, String> {
+    let context = repo_context(&path).await?;
+    let remote = &context.remote;
+    let query = r#"query($owner: String!, $name: String!, $first: Int!) {
+        repository(owner: $owner, name: $name) {
+            issues(states: [OPEN], first: $first, orderBy: {field: UPDATED_AT, direction: DESC}) {
+                totalCount nodes { number title url }
+            }
+        }
+    }"#;
+    let mut data = context.session.graphql(
+        query,
+        json!({ "owner": remote.owner, "name": remote.name, "first": LIST_LIMIT }),
+        "Could not list issues",
+        false,
+    ).await?;
+    let issues = data.pointer_mut("/repository/issues")
+        .ok_or("GitHub could not find the repository or you lack access to its issues.")?;
+    serde_json::from_value(issues.take()).map_err(|_| "Invalid GitHub issue list.".to_string())
+}
+
 pub async fn list_pull_requests(
     path: String,
     state: String,

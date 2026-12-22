@@ -1,6 +1,7 @@
 import { CompanionRuntime } from "../components/SidePanels/CompanionPanel";
 import { initialMode } from "../lib/window-state";
 import { LocalFileEditor } from "../components/ChatMode/LocalFileEditor";
+import type { ExplorerChat } from "@/lib/explorer-selection";
 import { ChatMode } from "../components/ChatMode/ChatMode";
 import { CommandViewer } from "../components/Agent/CommandViewer";
 import { taskConfigChanged } from "../lib/runtime/task-config";
@@ -20,7 +21,6 @@ import { InternetDownBar } from "../components/InternetDownBar";
 import { ToastHost } from "../components/Toast";
 import { QuickOpen, type QuickOpenPicker } from "../components/QuickOpen/QuickOpen";
 import { GitDialogs } from "../components/Git/SourceControl/GitDialogs";
-import { showActivityLog } from "../components/SidePanels/ActivityPanel/ActivityLog";
 import { ActivityRail, RailDragGhost } from "../components/ActivityRail";
 import { BottomPanel } from "../components/BottomPanel/BottomPanel";
 import { SidePanel } from "../components/SidePanels/SidePanel";
@@ -239,6 +239,17 @@ export function WorkbenchPage() {
   const settingsFolder = useSettings(state => state.settings?.settingsFolder);
   useTranscriptSync(active?.localPath && active.path === agentProject ? active.path : null, settingsFolder);
   const [chatStarted, setChatStarted] = useState(chatMode);
+  const [explorerChat, setExplorerChat] = useState<ExplorerChat>();
+  useEffect(() => {
+    const open = (event: Event) => {
+      setExplorerChat((event as CustomEvent<ExplorerChat>).detail);
+      modeRef.current = "chat";
+      setChatStarted(true);
+      setMode("chat");
+    };
+    window.addEventListener("ce-ade-open-explorer-chat", open);
+    return () => window.removeEventListener("ce-ade-open-explorer-chat", open);
+  }, []);
   const [gitToken, setGitToken] = useState("0");
   const [quick, setQuick] = useState<QuickOpenState>({ open: false, initial: "", nonce: 0, picker: null });
   const [pendingDelete, setPendingDelete] = useState<DeleteFileTarget | null>(null);
@@ -877,14 +888,13 @@ export function WorkbenchPage() {
     { id: "show-tasks", label: "Show Tasks", group: "View", disabled: !hasProject, run: () => useLayout.getState().toggleTool("tasks") },
     { id: "show-plugins", label: "Show Plugins", group: "View", keywords: "extensions skills mcp install github", run: () => useLayout.getState().toggleTool("plugins") },
     { id: "show-skills", label: "Show Skills", group: "View", keywords: "agent instructions knowledge context", run: () => useLayout.getState().toggleTool("skills") },
-    { id: "show-ai-chat", label: "Show AI Chat", group: "View", keywords: "chat gateway read only conversation", run: () => useLayout.getState().toggleTool("aichat") },
     { id: "show-history", label: "Show Agent History", group: "View", keywords: "chats sessions conversations", run: () => useLayout.getState().toggleTool("history") },
     { id: "show-commands", label: "Show Commands", group: "View", keywords: "running agent shell terminal output", run: () => useLayout.getState().toggleTool("commands") },
+    { id: "show-sidekick", label: "Show Sidekick", group: "View", keywords: "agent sessions workspace rename", run: () => useLayout.getState().toggleTool("sidekick") },
     { id: "show-chat-stats", label: "Show Chat Stats", group: "View", keywords: "tokens usage cost context sources agent chat statistics", run: () => useLayout.getState().toggleTool("chatstats") },
     { id: "show-acpx-test", label: "Show ACPX Test", group: "View", keywords: "acpx terminal command error debug agent cli", run: () => useLayout.getState().toggleTool("acpx") },
     { id: "show-usage", label: "Show Usage", group: "View", keywords: "cpu gpu memory performance lag diagnostics resources", run: () => useLayout.getState().toggleTool("usage") },
     { id: "settings-shortcuts", label: "Keyboard shortcuts", group: "View", keywords: "keybindings hotkeys settings shortcuts", run: () => useEditor.getState().openShortcuts() },
-    { id: "show-activity", label: "Show activity log", group: "View", run: showActivityLog },
     { id: "reveal-active", label: "Reveal active file in Explorer", group: "View", disabled: !hasTabs, run: () => {
       const tab = activeTabOf(useEditor.getState());
       if (tab?.kind === "file") revealInExplorer(tab.path);
@@ -910,10 +920,8 @@ export function WorkbenchPage() {
     { id: "push-active", label: "Push", group: "Git", disabled: busy || !hasActive || !online, run: () => workspace.requestPushActive() },
     { id: "pull-all", label: "Pull all repositories", group: "Git", disabled: busy || !hasRepos || !online, run: () => workspace.requestPullAll() },
     { id: "push-all", label: "Push all repositories", group: "Git", disabled: busy || !hasRepos || ui.pushCount === 0 || !online, run: () => workspace.requestPushAll() },
-    { id: "commit", label: "Commit", group: "Git", keywords: "source control", disabled: busy || !hasActive, run: () => {
-      useLayout.getState().showTool("scm");
-      window.setTimeout(() => document.getElementById("commit-message")?.focus(), 0);
-    } },
+    { id: "show-pull-requests", label: "Show Pull Request", group: "View", run: () => useLayout.getState().toggleTool("pullRequests") },
+    { id: "show-issues", label: "Show Issues", group: "View", run: () => useLayout.getState().toggleTool("issues") },
     { id: "switch-branch", label: "Switch or create branch", group: "Git", keywords: "checkout", disabled: busy || !hasActive, run: () => {
       if (workspace.activePath) ui.openBranches(workspace.activePath);
     } },
@@ -1057,7 +1065,7 @@ export function WorkbenchPage() {
     },
   });
 
-  const showsWithoutProject = (tool: typeof leftPane.active) => tool === "projects" || tool === "search" || tool === "skills" || tool === "plugins" || tool === "aichat" || tool === "history" || tool === "chatstats" || tool === "acpx" || tool === "usage" || tool === "companion";
+  const showsWithoutProject = (tool: typeof leftPane.active) => tool === "projects" || tool === "search" || tool === "skills" || tool === "plugins" || tool === "history" || tool === "sidekick" || tool === "chatstats" || tool === "acpx" || tool === "usage" || tool === "companion";
   const showLeft = leftPane.open && !zen && leftPane.count > 0 && (hasProject || showsWithoutProject(leftPane.active));
   const showRight = rightPane.open && rightPane.count > 0 && !zen && (hasProject || showsWithoutProject(rightPane.active));
   const hasProjectsExplorerTarget = useMemo(
@@ -1119,7 +1127,7 @@ export function WorkbenchPage() {
         onCommands={() => openQuick(">")}
       />
       {chatStarted && <ChatMode key={settingsFolder} folder={settingsFolder} visible={chatMode} workspace={workspace}
-        localRoot={localRoot} localFileScope={localFileScope} localPath={standalone || undefined}
+        explorerChat={explorerChat} localRoot={localRoot} localFileScope={localFileScope} localPath={standalone || undefined}
         showStatusBar={!zen} updates={updates} onOpenEditorSettings={() => ui.openSettings("editor")} />}
       <div id="agent-workspace" inert={!agentMode} className={agentMode ? "contents" : "hidden"}>
       {!workspace.gitReady ? (

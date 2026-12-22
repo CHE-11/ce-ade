@@ -1,3 +1,16 @@
+import type { AiChatAttachment } from "../../../types/git";
+
+export type ExplorerChat = { root: string; attachments: AiChatAttachment[] };
+
+export function explorerChatItems(
+  rows: Parameters<typeof explorerTargets>[0], selection: string[], source: string,
+) {
+  const wanted = new Set(selection.includes(source) ? selection : [source]);
+  return rows.flatMap(({ entry }) => wanted.has(entry.relativePath)
+    ? [{ path: entry.relativePath, folder: entry.kind === "folder" }]
+    : []);
+}
+
 export function explorerDragPaths(
   rows: Parameters<typeof explorerTargets>[0],
   selection: string[],

@@ -1,10 +1,10 @@
+import { SidekickPanel } from "../Agent/AgentChat";
 import { EndpointerPanel } from "../SidePanels/EndpointerPanel/EndpointerPanel";
 import { CommandsPanel } from "../Agent/CommandsPanel";
 import { useMemo } from "react";
 import { TOOL_LABELS, useLayout, type ToolId } from "../../lib/stores/layout";
 import { useAllProjectsActive, useProjects } from "../../lib/stores/projects";
 import type { GitUi, Workspace } from "../../lib/use-git-ui";
-import { AiChatPanel } from "../SidePanels/AiChat/AiChatPanel";
 import { ACPXTestPanel } from "../Agent/ACPXTestPanel";
 import { AgentHistoryPanel } from "../Agent/AgentHistoryPanel";
 import { CompanionPanel } from "../SidePanels/CompanionPanel";
@@ -17,6 +17,7 @@ import { SearchPanel } from "../SidePanels/SearchPanel/SearchPanel";
 import { SkillsPanel } from "../SidePanels/SkillsPanel/SkillsPanel";
 import { PluginsPanel } from "../SidePanels/PluginsPanel/PluginsPanel";
 import { SourceControlPanel } from "../Git/SourceControl/SourceControlPanel";
+import { GithubPanel } from "../Git/GithubPanel";
 import { TasksPanel } from "../SidePanels/TasksPanel/TasksPanel";
 import { UsagePanel } from "../SidePanels/UsagePanel/UsagePanel"
 
@@ -103,8 +104,12 @@ export function ViewTab({ id, tool, project, projectName, workspace, ui, onRevea
     case "search":
       body = <SearchPanel project={allProjects ? null : root} projects={visibleProjects} seed={searchSeed} active={active} instance={id} />;
       break;
+    case "pullRequests":
+    case "issues":
+      body = allProjects ? <NeedsProject id={`${id}-empty`} label={TOOL_LABELS[tool]} /> : active && <GithubPanel tool={tool} workspace={workspace} ui={ui} instance={id} />;
+      break;
     case "scm":
-      body = allProjects ? <NeedsProject id={`${id}-empty`} label={TOOL_LABELS.scm} /> : <SourceControlPanel workspace={workspace} ui={ui} instance={id} />;
+      body = allProjects ? <NeedsProject id={`${id}-empty`} label={TOOL_LABELS.scm} /> : <SourceControlPanel workspace={workspace} visible={active} instance={id} />;
       break;
     case "tasks":
       body = root && !allProjects ? <TasksPanel project={root} /> : <NeedsProject id={`${id}-empty`} label={TOOL_LABELS.tasks} />;
@@ -115,14 +120,14 @@ export function ViewTab({ id, tool, project, projectName, workspace, ui, onRevea
     case "skills":
       body = <SkillsPanel onReveal={onReveal} project={allProjects ? null : root} instance={id} />;
       break;
-    case "aichat":
-      body = <AiChatPanel project={allProjects ? null : root} visible={active} instance={id} onOpenSettings={() => ui.openSettings("aichat")} />;
-      break;
     case "history":
       body = <AgentHistoryPanel project={root} active={active} />;
       break;
     case "commands":
       body = <CommandsPanel visible={active} instance={id} />;
+      break;
+    case "sidekick":
+      body = active && <SidekickPanel project={root} scope={id} />;
       break;
     case "chatstats":
       body = <ChatStatsPanel project={root} visible={active} instance={id} />;

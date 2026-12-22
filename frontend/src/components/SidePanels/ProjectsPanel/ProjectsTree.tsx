@@ -34,7 +34,7 @@ import {
   FolderPlus,
   Plus,
   Group,
-  Ellipsis,
+  SlidersHorizontal,
   Globe,
   Loader2,
   MessageSquare,
@@ -67,7 +67,7 @@ import { openInTerminal, repoStatuses, revealInExplorer } from "../../../lib/git
 import { addProjectFolders, openSavedProject, openSavedProjectChat, openSavedProjectTab } from "../../../lib/open-project";
 import { fileName, filePath, joinPath, projectKey, projectOwner, sameProject } from "../../../lib/paths";
 import { composerDraftKey, sessionKey, useAgents } from "../../../lib/stores/agents";
-import { hasNewChatDraft, withDraftChats, type ProjectChat } from "../../../lib/project-chat-drafts";
+import { failedChatStart, hasNewChatDraft, withDraftChats, type ProjectChat } from "../../../lib/project-chat-drafts";
 import { activeTabOf, closeAgentEditorTabs, listedAgentTabs, listedTabs, tabTitle, useEditor, type Tab } from "../../../lib/stores/editor";
 import { useLayout } from "../../../lib/stores/layout";
 import { useTasks } from "../../../lib/stores/tasks";
@@ -337,7 +337,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
   });
   const focusVisible = view.showFocus && (visible || Boolean(explorerHost));
   const treeVisible = visible && !focusOnly;
-  const activityVisible = treeVisible || focusVisible;
+  const activityVisible = treeVisible || (focusVisible && view.focusEnabled);
   const visibleRef = useRef(activityVisible);
   visibleRef.current = activityVisible;
   const projects = useProjects((state) => state.projects);
@@ -365,7 +365,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
   const [collapsedAgents, setCollapsedAgents] = useState<Record<string, boolean>>({});
   const [focusedGroupId, setFocusedGroupId] = useState<string | null>(null);
   const [focusedProjectId, setFocusedProjectId] = useState<string | null>(null);
-  const [settingsMenu, setSettingsMenu] = useState<{ x: number; y: number; right: number } | null>(null);
+  const [settingsMenu, setSettingsMenu] = useState<{ y: number; right: number } | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [projectQuery, setProjectQuery] = useState("");
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -404,7 +404,7 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
       .map((doc) => doc.path)
       .join("\0"),
   );
-  const focusActive = focusVisible && !view.focusCollapsed;
+  const focusActive = focusVisible && view.focusEnabled && !view.focusCollapsed;
   const panelTerminals = useTerminals((state) => focusActive || (treeVisible && !view.hideTerminals) ? state.terminals : null);
   const tabStamp = useEditor((state) => state.groups.map((group) => group.tabs.map((id) => {
     const tab = state.tabs[id];
@@ -739,9 +739,11 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
         const removed = new Set(Object.keys(presence).filter((session) =>
           (presence[session] === "missing" || presence[session] === "closed") && !busy(session),
         ));
-        // An unsent draft can exist before its first local record. Explicit closes still win.
+        // Keep unsent drafts and startup errors visible even before a local record exists.
+        const states = useAgents.getState().projectSessions(project.path);
         const obsolete = [...removed].filter(session =>
-          presence[session] === "closed" || !isDraft(project.path, name, session));
+          presence[session] === "closed" ||
+          (!failedChatStart(states?.[sessionKey(name, session)]) && !isDraft(project.path, name, session)));
         if (obsolete.length) closeAgentEditorTabs(project.path, name, obsolete);
         return {
           name, error,
@@ -2261,14 +2263,14 @@ export const ProjectsTree = memo(function ProjectsTree({ visible = true, explore
           aria-expanded={settingsMenu !== null}
           onClick={(event) => {
             const rect = event.currentTarget.getBoundingClientRect();
-            setSettingsMenu((current) => (current ? null : { x: rect.left, y: rect.bottom + 4, right: rect.right }));
+            setSettingsMenu((current) => (current ? null : { y: rect.bottom + 4, right: rect.right }));
           }}
           className={cn(
             "flex size-6 items-center justify-center rounded",
-            settingsMenu ? "bg-sky-500/20 text-sky-300" : "text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200",
+            settingsMenu ? "bg-zinc-800 text-zinc-200" : "text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200",
           )}
         >
-          <Ellipsis id="projects-tree-settings-icon" size={14} />
+          <SlidersHorizontal id="projects-tree-settings-icon" size={15} strokeWidth={1.6} />
         </button>
       </div>
       <RecentFiles />

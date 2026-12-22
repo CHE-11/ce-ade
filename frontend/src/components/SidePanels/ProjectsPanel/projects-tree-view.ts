@@ -15,6 +15,7 @@ export type ProjectsTreeView = {
   agentsOnly: boolean;
   hideTerminals: boolean;
   showFocus: boolean;
+  focusEnabled: boolean;
   focusCollapsed: boolean;
   focusHeight: number;
   focusModel: string;
@@ -34,6 +35,7 @@ const DEFAULT_PROJECTS_TREE_VIEW: ProjectsTreeView = {
   agentsOnly: false,
   hideTerminals: false,
   showFocus: true,
+  focusEnabled: true,
   focusCollapsed: true,
   focusHeight: 150,
   focusModel: "",
@@ -59,6 +61,7 @@ export function readProjectsTreeView(saved = projectsTreeSnapshot()): ProjectsTr
     agentsOnly: saved.agentsOnly === true,
     hideTerminals: saved.hideTerminals ?? saved.agentsOnly === true,
     showFocus: saved.showFocus !== false,
+    focusEnabled: saved.focusEnabled !== false,
     focusCollapsed: saved.focusCollapsed !== false,
     focusAttentionOnly: saved.focusAttentionOnly === true,
     focusIgnoredUntil: Object.fromEntries(Object.entries(saved.focusIgnoredUntil ?? {})

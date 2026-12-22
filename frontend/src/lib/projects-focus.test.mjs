@@ -191,9 +191,10 @@ test("older view preferences retain their values and Focus settings round trip",
   assert.equal("pinnedFirst" in initial, false);
   assert.equal(initial.agentsOnly, true);
   assert.equal(initial.focusCollapsed, true);
+  assert.equal(initial.focusEnabled, true);
   assert.equal(initial.focusHeight, 150);
   assert.equal(initial.focusModel, "");
-  view.writeProjectsTreeView({ ...initial, focusModel: "provider/model", focusHeight: 184, focusCollapsed: false, showFocus: false });
+  view.writeProjectsTreeView({ ...initial, focusEnabled: false, focusModel: "provider/model", focusHeight: 184, focusCollapsed: false, showFocus: false });
   assert.deepEqual({ ...view.readProjectsTreeView() }, { ...saved });
 });
 
@@ -261,8 +262,8 @@ test("Focus renders linked chat and build controls in local mode and hides them 
     { key: "B", project: "Repo 2", title: "Build New Feature", kind: "chat", status: "question" },
     { key: "C", project: "Repo 3", title: "chat-id", displayTitle: "New feature", kind: "chat", status: "plan" },
   ]);
-  const render = (visible, focusCollapsed, focusModel = "", focusAttentionOnly = false) => renderToStaticMarkup(React.createElement(FocusView, {
-    items, visible, planCount: 1, view: { focusCollapsed, focusHeight: 150, focusModel, focusAttentionOnly, focusIgnoredUntil: {} },
+  const render = (visible, focusCollapsed, focusModel = "", focusAttentionOnly = false, focusEnabled = true) => renderToStaticMarkup(React.createElement(FocusView, {
+    items, visible, planCount: 1, view: { focusEnabled, focusCollapsed, focusHeight: 150, focusModel, focusAttentionOnly, focusIgnoredUntil: {} },
   }));
   const expanded = render(true, false);
   assert.equal(expanded.match(/title="Ignore for 1 hour"/g)?.length, 1);
@@ -270,6 +271,10 @@ test("Focus renders linked chat and build controls in local mode and hides them 
   assert.match(filtered, /aria-pressed="true".*Build New Feature/);
   assert.doesNotMatch(filtered, /Build complete|Ignore for 1 hour/);
   assert.match(expanded, /Local/);
+  assert.match(expanded, /Disable Focus/);
+  const disabled = render(true, false, "provider/model", false, false);
+  assert.match(disabled, /Focus · Off.*Enable Focus/);
+  assert.doesNotMatch(disabled, /projects-focus-(list|splitter|refresh|model-button|toggle|hide)/);
   assert.match(expanded, /Chat · Repo 2.*Terminal · Repo 1/);
   assert.match(expanded, /Choose Focus model/);
   assert.match(expanded, /Repo 3 · New feature — Review plan.*text-yellow-400/);

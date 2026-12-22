@@ -1,5 +1,5 @@
-import { AiChatFastToggle } from "./AiChatFastToggle";
-import { AiChatAttachmentDialog } from "./AiChatAttachmentDialog";
+import { ChatModeFastToggle } from "./ChatModeFastToggle";
+import { ChatModeAttachmentDialog } from "./ChatModeAttachmentDialog";
 import { Check, Clipboard, Copy, Scissors } from "lucide-react";
 import { aiChatChip, aiChatDraft, aiChatPaste } from "@/lib/ai-chat-transfer";
 import { captureEdit, editHasSelection, restoreEdit, type SavedEdit } from "@/lib/composer-edit";
@@ -9,7 +9,7 @@ import { pluginCommands } from "@/lib/plugins/configuration";
 import { MENTION_LIMIT, useMentionSearch, type OpenMention } from "../../../lib/use-mention-search";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
-import { ArrowUp, AtSign, Bot, Brain, CheckSquare, Library, List, ListOrdered, Loader2, MessageCircle, Paperclip, Square, X } from "lucide-react";
+import { ArrowUp, AtSign, Bot, CheckSquare, Library, List, ListOrdered, Loader2, MessageCircle, Paperclip, Square, X } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
 import type { AgentModelQuote, AiChatAttachment } from "../../../../../types/git";
 import type { MentionHit } from "../../../../../types/workbench";
@@ -31,7 +31,7 @@ import { backspaceEmptyListMarker, continueListOnEnter, indentListOnTab, toggleL
 import { fileName, isAbsolutePath, joinPath, relativeTo, sameProject } from "@/lib/paths";
 import { usePathDragComposer } from "@/lib/path-drag";
 import { importChatFiles } from "@/lib/chat-mode-paste";
-import { useChatResources, useChatSession } from "./ChatSession";
+import { useChatResources, useChatSession } from "./ChatModeSession";
 import { useEditor } from "@/lib/stores/editor";
 import { useLayout } from "@/lib/stores/layout";
 import { indexingLabel } from "@/lib/stores/project-index";
@@ -43,6 +43,7 @@ import { dragHas, isPathDrag, readPathDrag } from "@/lib/workbench-drag";
 import { ComposerInput, type ComposerInputHandle } from "../../Agent/ComposerInput";
 import { useSuggestionScroll } from "../../Agent/AgentComposerSuggestions";
 import { ContextMenu, ContextMenuItem } from "../../ContextMenu";
+import { ThinkingLevelIcon } from "../../ThinkingLevelIcon";
 import { FileIcon } from "../../Editor/FileIcon";
 import { focusedCodeEditor } from "../../Editor/CodeEditor";
 import { ModelCombobox } from "../../Settings/ModelCombobox";
@@ -228,7 +229,7 @@ const AiChatComposerField = memo(function AiChatComposerField({
   );
 });
 
-export function AiChatComposer({ sid, project, disabled, visible }: Props) {
+export function ChatModeComposer({ sid, project, disabled, visible }: Props) {
   const { useAiChat, chatFolder } = useChatSession();
   const resources = useChatResources();
   const importing = useAiChat(state => state.importing);
@@ -962,7 +963,7 @@ export function AiChatComposer({ sid, project, disabled, visible }: Props) {
           </div>
         ) : null}
         {visible && preview && attachments.includes(preview) && (
-          <AiChatAttachmentDialog id={sid("ai-chat-attachment-viewer")} item={preview}
+          <ChatModeAttachmentDialog id={sid("ai-chat-attachment-viewer")} item={preview}
             project={chatFolder ? owner : project} chatFolder={chatFolder} onClose={() => setPreview(null)} />
         )}
         <AiChatComposerField
@@ -1019,25 +1020,6 @@ export function AiChatComposer({ sid, project, disabled, visible }: Props) {
           </div>
         ) : null}
         <div id={sid("ai-chat-composer-actions")} className="flex flex-wrap items-center gap-0.5 px-1.5 pb-1.5">
-          {chatFolder && (
-            <button
-              id={sid("ai-chat-mode")}
-              type="button"
-              title={mode.hint}
-              aria-label={`Chat mode, ${mode.label}`}
-              aria-haspopup="menu"
-              aria-expanded={menu?.kind === "mode"}
-              disabled={running}
-              onClick={event => {
-                const rect = event.currentTarget.getBoundingClientRect();
-                setMenu({ kind: "mode", x: rect.left, y: rect.top, right: rect.right });
-              }}
-              className={cn("flex h-6 items-center gap-1 rounded px-1.5 text-[11px] hover:bg-zinc-800 focus-visible:ring-1 focus-visible:ring-sky-400 disabled:opacity-50", mode.color)}
-            >
-              <ModeIcon id={sid("ai-chat-mode-icon")} size={12} />
-              {mode.label}
-            </button>
-          )}
           <ModelCombobox
             id={sid("ai-chat-model")}
             value={model}
@@ -1054,20 +1036,43 @@ export function AiChatComposer({ sid, project, disabled, visible }: Props) {
               <Loader2 id={sid("ai-chat-models-loading-icon")} size={12} className="animate-spin" />
             </span>
           )}
-          <button
-            id={sid("ai-chat-thinking")}
-            type="button"
-            title={thinking ? `${thinking.label} thinking` : "Thinking is left to the provider"}
-            onClick={(event) => {
-              const rect = event.currentTarget.getBoundingClientRect();
-              setMenu({ kind: "thinking", x: rect.left, y: rect.top, right: rect.right });
-            }}
-            className="flex h-6 max-w-28 items-center gap-1 rounded px-1.5 text-[11px] text-zinc-400 hover:bg-zinc-800"
-          >
-            <Brain id={sid("ai-chat-thinking-icon")} size={12} />
-            <span id={sid("ai-chat-thinking-label")} className="truncate">{thinking?.label ?? "Default"}</span>
-          </button>
-          <AiChatFastToggle id={sid("ai-chat-fast")} model={model} models={shownModels}
+          <div id={sid("ai-chat-composer-mode-thinking")} className="inline-flex shrink-0 items-center gap-0.5">
+            {chatFolder && (
+              <button
+                id={sid("ai-chat-mode")}
+                type="button"
+                title={`${mode.label} mode. ${mode.hint}`}
+                aria-label={`Chat mode, ${mode.label}`}
+                aria-haspopup="menu"
+                aria-expanded={menu?.kind === "mode"}
+                disabled={running}
+                onClick={event => {
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  setMenu({ kind: "mode", x: rect.left, y: rect.top, right: rect.right });
+                }}
+                className={cn("inline-flex h-6 shrink-0 items-center gap-1 rounded px-1.5 text-[11px] hover:bg-zinc-800 focus-visible:ring-2 focus-visible:ring-sky-400 disabled:opacity-50", mode.color)}
+              >
+                <ModeIcon id={sid("ai-chat-mode-icon")} size={14} />
+                <span id={sid("ai-chat-mode-label")}>{mode.label}</span>
+              </button>
+            )}
+            <button
+              id={sid("ai-chat-thinking")}
+              type="button"
+              aria-label={`Thinking level: ${thinking?.label ?? "Default"}`}
+              aria-haspopup="menu"
+              aria-expanded={menu?.kind === "thinking"}
+              title={thinking ? `${thinking.label} thinking` : "Default thinking is left to the provider"}
+              onClick={(event) => {
+                const rect = event.currentTarget.getBoundingClientRect();
+                setMenu({ kind: "thinking", x: rect.left, y: rect.top, right: rect.right });
+              }}
+              className="inline-flex size-6 shrink-0 items-center justify-center rounded hover:bg-zinc-800 focus-visible:ring-2 focus-visible:ring-sky-400"
+            >
+              <ThinkingLevelIcon id={sid("ai-chat-thinking-icon")} level={thinking?.id} size={14} />
+            </button>
+          </div>
+          <ChatModeFastToggle id={sid("ai-chat-fast")} model={model} models={shownModels}
             active={settings.fast} onChange={chooseFast} />
           <div id={sid("ai-chat-composer-spacer")} className="flex-1" />
           {!chatFolder && <button
@@ -1179,7 +1184,8 @@ export function AiChatComposer({ sid, project, disabled, visible }: Props) {
         <ContextMenu id={sid("ai-chat-thinking-menu")} label="Thinking" x={menu.x} y={menu.y} anchorRight={menu.right} above onClose={() => setMenu(null)}>
           <ContextMenuItem
             id={sid("ai-chat-thinking-default")}
-            icon={<Brain className={settings.thinking ? undefined : "text-sky-400"} />}
+            icon={<ThinkingLevelIcon id={sid("ai-chat-thinking-default-glyph")} />}
+            trailing={!settings.thinking ? <Check id={sid("ai-chat-thinking-default-check")} className="text-zinc-300" /> : null}
             label="Default"
             title="Leave the thinking level to the provider."
             onClick={() => {
@@ -1191,7 +1197,8 @@ export function AiChatComposer({ sid, project, disabled, visible }: Props) {
             <ContextMenuItem
               id={sid(`ai-chat-thinking-${level.id}`)}
               key={level.id}
-              icon={<Brain id={sid(`ai-chat-thinking-${level.id}-glyph`)} className={level.id === settings.thinking ? "text-sky-400" : undefined} />}
+              icon={<ThinkingLevelIcon id={sid(`ai-chat-thinking-${level.id}-glyph`)} level={level.id} />}
+              trailing={level.id === settings.thinking ? <Check id={sid(`ai-chat-thinking-${level.id}-check`)} className="text-zinc-300" /> : null}
               label={level.label}
               onClick={() => {
                 chooseThinking(level.id);

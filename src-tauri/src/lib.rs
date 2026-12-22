@@ -769,6 +769,11 @@ async fn list_github_gists(account: String) -> Result<git::GithubGists, String> 
 }
 
 #[tauri::command]
+async fn list_github_issues(path: String) -> Result<git::GithubIssueList, String> {
+    git::list_github_issues(path).await
+}
+
+#[tauri::command]
 async fn list_pull_requests(
     path: String,
     state: String,
@@ -2670,6 +2675,7 @@ pub fn run() {
             clone_repo,
             list_github_repos,
             list_github_gists,
+            list_github_issues,
             list_pull_requests,
             pull_request_detail,
             pull_request_counts,

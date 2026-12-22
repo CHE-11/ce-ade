@@ -35,7 +35,7 @@ async function loadPreview({ item, project, chatFolder }: Source): Promise<Previ
   return { text: file.text };
 }
 
-export function AiChatAttachmentDialog({ id, item, project, chatFolder, onClose }: Source & {
+export function ChatModeAttachmentDialog({ id, item, project, chatFolder, onClose }: Source & {
   id: string;
   onClose: () => void;
 }) {

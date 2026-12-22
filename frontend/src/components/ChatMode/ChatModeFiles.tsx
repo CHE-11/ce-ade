@@ -8,7 +8,7 @@ import { UNFILED } from "@/lib/stores/chat-mode";
 import type { Workspace } from "@/lib/use-git-ui";
 import { ExplorerPanel } from "../SidePanels/Explorer/ExplorerPanel";
 import type { ChatDocument } from "./ChatModeEditor";
-import type { useChatToolTabs } from "./ChatToolTabs";
+import type { useChatToolTabs } from "./ChatModeToolTabs";
 
 type Tools = ReturnType<typeof useChatToolTabs>;
 const fileId = (name: string) => "file-" + encodeURIComponent(name);

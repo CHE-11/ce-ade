@@ -3,12 +3,12 @@ import { onSecond } from "../../../lib/runtime/shared-clock";
 import { Check, Copy, History, Loader2, MessageSquarePlus, Square } from "lucide-react";
 import { useEffect, useState } from "react";
 import { cn } from "@/lib/cn";
-import { useChatSession } from "./ChatSession";
+import { useChatSession } from "./ChatModeSession";
 import { useOnline } from "@/lib/use-online";
 import { useResizableWidth } from "@/lib/use-resizable-width";
-import { AiChatComposer } from "./AiChatComposer";
-import { AiChatHistory } from "./AiChatHistory";
-import { AiChatTranscript } from "./AiChatTranscript";
+import { ChatModeComposer } from "./ChatModeComposer";
+import { ChatModeHistory } from "./ChatModeHistory";
+import { ChatModeTranscript } from "./ChatModeTranscript";
 
 function phaseText(phase: string, streaming: string, reasoning: string) {
   if (phase === "stopping") return "Stopping";
@@ -27,7 +27,7 @@ type Props = {
   onOpenSettings: () => void;
 };
 
-export function AiChatPanel({ project, visible, instance, onOpenSettings, focusOnReady }: Props) {
+export function ChatModePanel({ project, visible, instance, onOpenSettings, focusOnReady }: Props) {
   const { useAiChat, chatFolder } = useChatSession();
   const sid = (id: string) => (instance ? `${instance}-${id}` : id);
   const status = useAiChat((state) => state.status);
@@ -126,7 +126,7 @@ export function AiChatPanel({ project, visible, instance, onOpenSettings, focusO
       ) : (
         <div id={sid("ai-chat-body")} className="@container relative flex min-h-0 flex-1">
           {historyOpen ? (
-            <AiChatHistory sid={sid} width={historyPane.width} resizable={historyPane} onCollapse={() => setHistoryOpen(false)} />
+            <ChatModeHistory sid={sid} width={historyPane.width} resizable={historyPane} onCollapse={() => setHistoryOpen(false)} />
           ) : null}
           <div id={sid("ai-chat-main")} className="relative isolate flex min-h-0 min-w-0 flex-1 flex-col">
             <div id={sid("ai-chat-header")} className="flex shrink-0 items-center gap-1 py-2.5 px-3">
@@ -186,7 +186,7 @@ export function AiChatPanel({ project, visible, instance, onOpenSettings, focusO
                 <MessageSquarePlus id={sid("ai-chat-new-icon")} size={14} />
               </button>}
             </div>
-            <AiChatTranscript sid={sid} project={chatFolder || project?.startsWith("standalone:") ? null : project}
+            <ChatModeTranscript sid={sid} project={chatFolder || project?.startsWith("standalone:") ? null : project}
               visible={visible} onCopyConversation={copyConversation} />
             {offlineBlocked ? (
               <p id={sid("ai-chat-offline")} role="status" className="mx-2 mb-1.5 rounded border border-amber-900/80 bg-amber-950/50 px-2.5 py-1.5 text-xs text-amber-200">
@@ -194,7 +194,7 @@ export function AiChatPanel({ project, visible, instance, onOpenSettings, focusO
               </p>
             ) : null}
             <WriterNotice id={sid("chat-writer")} access={access} />
-            <AiChatComposer sid={sid} project={chatFolder || project?.startsWith("standalone:") ? null : project} disabled={!access.writable || !configured || offlineBlocked} visible={visible} />
+            <ChatModeComposer sid={sid} project={chatFolder || project?.startsWith("standalone:") ? null : project} disabled={!access.writable || !configured || offlineBlocked} visible={visible} />
             {historyOpen ? (
               <button
                 id={sid("ai-chat-history-backdrop")}

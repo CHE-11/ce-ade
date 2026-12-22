@@ -1,21 +1,11 @@
-import { Brain, ChevronDown } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { THINKING_LEVELS } from "../../lib/agent-models";
 import { cn } from "../../lib/cn";
+import { ThinkingLevelIcon } from "../ThinkingLevelIcon";
 
 const MENU_HEIGHT = 320;
-
-const THINKING_COLOR: Record<string, string> = {
-  "": "text-zinc-500",
-  none: "text-zinc-400",
-  minimal: "text-sky-300",
-  low: "text-emerald-300",
-  medium: "text-amber-300",
-  high: "text-orange-300",
-  xhigh: "text-rose-300",
-  max: "text-fuchsia-300",
-};
 
 type Anchor = { left: number; width: number; top: number | null; bottom: number | null };
 
@@ -28,10 +18,6 @@ type ThinkingComboboxProps = {
   onChange: (level: string) => void;
 };
 
-function thinkingColor(level: string) {
-  return THINKING_COLOR[level] ?? "text-zinc-400";
-}
-
 export function ThinkingCombobox({ id, label, value, disabled, defaultLabel, onChange }: ThinkingComboboxProps) {
   const listId = useId();
   const [open, setOpen] = useState(false);
@@ -39,7 +25,7 @@ export function ThinkingCombobox({ id, label, value, disabled, defaultLabel, onC
   const [box, setBox] = useState<Anchor>({ left: 8, width: 240, top: 0, bottom: null });
   const buttonRef = useRef<HTMLButtonElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-  const options = useMemo(() => [{ id: "", label: defaultLabel }, ...THINKING_LEVELS], [defaultLabel]);
+  const options = useMemo(() => [{ id: "" as const, label: defaultLabel }, ...THINKING_LEVELS], [defaultLabel]);
   const needle = query.trim().toLowerCase();
   const matches = useMemo(() => {
     if (!needle) return options;
@@ -114,7 +100,7 @@ export function ThinkingCombobox({ id, label, value, disabled, defaultLabel, onC
         }}
         className="flex h-7 w-full items-center gap-2 rounded-md border border-zinc-700 bg-zinc-950 px-2 text-left text-xs outline-none focus:border-sky-500 disabled:opacity-50"
       >
-        <Brain id={`${id}-icon`} size={13} className={cn("shrink-0", thinkingColor(value))} />
+        <ThinkingLevelIcon id={`${id}-icon`} level={selected.id || null} size={14} />
         <span id={`${id}-value`} className="min-w-0 flex-1 truncate text-zinc-100">
           {selected?.label ?? defaultLabel}
         </span>
@@ -158,7 +144,7 @@ export function ThinkingCombobox({ id, label, value, disabled, defaultLabel, onC
                         onClick={() => choose(option.id)}
                         className={cn("flex w-full items-center gap-2 px-2.5 py-1.5 text-left", active ? "bg-zinc-800 text-zinc-50" : "text-zinc-200 hover:bg-zinc-800")}
                       >
-                        <Brain id={`${id}-option-${index}-icon`} size={14} className={cn("shrink-0", thinkingColor(option.id))} />
+                        <ThinkingLevelIcon id={`${id}-option-${index}-icon`} level={option.id || null} />
                         <span id={`${id}-option-${index}-name`} className="min-w-0 flex-1 truncate text-sm">
                           {option.label}
                         </span>

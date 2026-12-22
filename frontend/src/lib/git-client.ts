@@ -140,6 +140,7 @@ import type {
   PullRequestCounts,
   PullRequestDetail,
   PullRequestFilter,
+  GithubIssueList,
   PullRequestList,
   PullRequestListState,
   PullRequestReviewEvent,
@@ -516,6 +517,10 @@ export function listGithubRepos(account: string) {
 
 export function listGithubGists(account: string) {
   return invoke<GithubGists>("list_github_gists", { account });
+}
+
+export function listGithubIssues(path: string) {
+  return invoke<GithubIssueList>("list_github_issues", { path });
 }
 
 export function listPullRequests(path: string, state: PullRequestListState, filter: PullRequestFilter) {

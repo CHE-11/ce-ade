@@ -1,13 +1,15 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "../../../lib/cn";
-import { SettingsSwitch } from "../../Settings/SettingsSwitch";
+import { Check, ChevronRight } from "lucide-react";
 import { clampMenuToViewport } from "../../ContextMenu";
 import type { ProjectsTreeView } from "./projects-tree-view";
 
-const panelWidth = 200;
+const panelWidth = 290;
+const rowClass =
+  "flex min-h-8 w-full items-center justify-between gap-2 rounded-md px-2.5 py-1 text-left hover:bg-zinc-800 focus-visible:bg-zinc-800 focus-visible:outline-none disabled:opacity-40 disabled:hover:bg-transparent";
 
-type Anchor = { x: number; y: number; right: number };
+type Anchor = { y: number; right: number };
 
 type Props = {
   anchor: Anchor;
@@ -20,22 +22,32 @@ type Props = {
 
 export function ProjectsTreeSettings({ anchor, view, singleOpen, onClose, onView, onSingleOpen }: Props) {
   const panelRef = useRef<HTMLDivElement>(null);
+  const [expanded, setExpanded] = useState<string | null>(null);
   const [point, setPoint] = useState(() => clampMenuToViewport(anchor.right - panelWidth, anchor.y, panelWidth, 420));
 
   useLayoutEffect(() => {
     const panel = panelRef.current;
     if (!panel) return;
-    const rect = panel.getBoundingClientRect();
-    let left = anchor.x;
-    if (left + rect.width > window.innerWidth - 8) left = anchor.right - rect.width;
-    setPoint(clampMenuToViewport(left, anchor.y, rect.width, rect.height));
+    const position = () => {
+      const { width, height } = panel.getBoundingClientRect();
+      setPoint(clampMenuToViewport(anchor.right - width, anchor.y, width, height));
+    };
+    position();
     panel.focus();
+    const observer = new ResizeObserver(position);
+    observer.observe(panel);
+    return () => observer.disconnect();
   }, [anchor]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.preventDefault();
+      if (expanded) {
+        setExpanded(null);
+        document.getElementById(expanded)?.focus();
+        return;
+      }
       onClose();
       document.getElementById("projects-tree-settings")?.focus();
     };
@@ -54,7 +66,7 @@ export function ProjectsTreeSettings({ anchor, view, singleOpen, onClose, onView
       window.removeEventListener("pointerdown", onPointer, true);
       window.removeEventListener("resize", onClose);
     };
-  }, [onClose]);
+  }, [expanded, onClose]);
 
   return createPortal(
     <div
@@ -64,12 +76,14 @@ export function ProjectsTreeSettings({ anchor, view, singleOpen, onClose, onView
       aria-label="Project tree settings"
       tabIndex={-1}
       data-covers-browser=""
-      className="fixed z-50 max-h-[calc(100vh-16px)] max-w-[calc(100vw-16px)] overflow-y-auto rounded-md border border-zinc-700 bg-zinc-900 p-2 shadow-2xl outline-none"
+      className="fixed z-50 max-h-[calc(100vh-16px)] max-w-[calc(100vw-16px)] overflow-y-auto rounded-[10px] border border-zinc-700/60 bg-zinc-900 p-1 text-[13px] text-zinc-100 shadow-lg outline-none"
       style={{ width: panelWidth, left: point.left, top: point.top }}
       onContextMenu={(event) => event.preventDefault()}
     >
-      <div id="projects-tree-settings-layouts" className="flex flex-col gap-2">
+      <div id="projects-tree-settings-layouts">
         <Choice
+          expanded={expanded}
+          onExpand={setExpanded}
           id="projects-tree-settings-sort"
           label="Sort projects"
           value={view.recentFirst ? "recent" : "alphabetical"}
@@ -80,6 +94,8 @@ export function ProjectsTreeSettings({ anchor, view, singleOpen, onClose, onView
           onChange={(sort) => onView({ recentFirst: sort === "recent" })}
         />
         <Choice
+          expanded={expanded}
+          onExpand={setExpanded}
           id="projects-tree-settings-tabs"
           label="Tabs and agents"
           value={view.tabs}
@@ -91,8 +107,10 @@ export function ProjectsTreeSettings({ anchor, view, singleOpen, onClose, onView
           onChange={(tabs) => onView({ tabs })}
         />
         <Choice
+          expanded={expanded}
+          onExpand={setExpanded}
           id="projects-tree-settings-agents"
-          label="Agent Grouping"
+          label="Agent grouping"
           value={view.agents}
           options={[
             { id: "provider", label: "By provider" },
@@ -101,11 +119,13 @@ export function ProjectsTreeSettings({ anchor, view, singleOpen, onClose, onView
           onChange={(agents) => onView({ agents })}
         />
         <Choice
+          expanded={expanded}
+          onExpand={setExpanded}
           id="projects-tree-settings-chat-sort"
-          label="Inside project sorting"
+          label="Sort chats"
           value={view.chatSort}
           options={[
-            { id: "recent", label: "Last Modified", title: "Show the most recently modified chats first" },
+            { id: "recent", label: "Last modified", title: "Show the most recently modified chats first" },
             { id: "creation", label: "Creation", title: "Show the newest chats first by creation date" },
             { id: "name", label: "Name (A-Z)", title: "Sort chats by name from A to Z" },
             { id: "nameDesc", label: "Name (Z-A)", title: "Sort chats by name from Z to A" },
@@ -113,13 +133,16 @@ export function ProjectsTreeSettings({ anchor, view, singleOpen, onClose, onView
           onChange={(chatSort) => onView({ chatSort })}
         />
       </div>
-      <div id="projects-tree-settings-separator" className="my-2 h-px bg-zinc-800" />
-      <div id="projects-tree-settings-toggles" className="flex flex-col gap-2">
+      <div id="projects-tree-settings-separator" className="-mx-1 my-1 h-px bg-zinc-700/50" />
+      <div id="projects-tree-settings-toggles">
         <Toggle
           id="projects-tree-settings-agents-only"
           label="Hide file tabs"
           checked={view.agentsOnly}
-          onChange={() => onView({ agentsOnly: !view.agentsOnly })}
+          onChange={() => {
+            setExpanded(null);
+            onView({ agentsOnly: !view.agentsOnly });
+          }}
         />
         <Toggle
           id="projects-tree-settings-hide-terminals"
@@ -135,13 +158,13 @@ export function ProjectsTreeSettings({ anchor, view, singleOpen, onClose, onView
         />
         <Toggle
           id="projects-tree-settings-single"
-          label="One Project Open at a time"
+          label="One project open at a time"
           checked={singleOpen}
           onChange={onSingleOpen}
         />
         <Toggle
           id="projects-tree-settings-details"
-          label="More Chat Details"
+          label="More chat details"
           checked={view.chatDetails}
           onChange={() => onView({ chatDetails: !view.chatDetails })}
         />
@@ -156,63 +179,72 @@ function Choice<T extends string>({
   label,
   value,
   options,
+  expanded,
+  onExpand,
   disabled,
   onChange,
 }: {
   id: string;
   label: string;
   value: T;
+  expanded: string | null;
+  onExpand: (id: string | null) => void;
   options: { id: T; label: string; title?: string }[];
   disabled?: boolean;
   onChange: (value: T) => void;
 }) {
+  const open = !disabled && expanded === id;
+  const trigger = useRef<HTMLButtonElement>(null);
   return (
-    <div id={id} className={cn(disabled && "opacity-40")}>
-      <div id={`${id}-label`} className="text-[11px] font-medium text-zinc-200">
-        {label}
-      </div>
-      <div
-        id={`${id}-options`}
-        role="group"
-        aria-labelledby={`${id}-label`}
-        className={cn(
-          "mt-1.5 grid grid-cols-2 rounded-md border border-zinc-700 p-0.5",
-          options.length === 4 && [
-            "relative gap-1 before:absolute before:inset-y-1 before:left-1/2 before:w-px before:bg-zinc-700/60",
-            "after:absolute after:inset-x-1 after:top-1/2 after:h-px after:bg-zinc-700/60",
-          ],
-        )}
+    <>
+      <button
+        id={id}
+        ref={trigger}
+        type="button"
+        disabled={disabled}
+        aria-expanded={open}
+        aria-controls={open ? `${id}-options` : undefined}
+        className={cn(rowClass, open && "bg-zinc-800")}
+        onClick={() => onExpand(open ? null : id)}
       >
-        {options.map((option) => (
-          <button
-            id={`${id}-${option.id}`}
-            key={option.id}
-            type="button"
-            aria-pressed={value === option.id}
-            title={option.title}
-            disabled={disabled}
-            onClick={() => onChange(option.id)}
-            className={cn(
-              "min-h-6 rounded px-1 focus-visible:outline-1 focus-visible:outline-sky-400 disabled:pointer-events-none",
-              options.length === 4 ? "text-[10px]!" : "text-[11px]",
-              value === option.id ? "bg-zinc-700 text-zinc-100" : "text-zinc-400 hover:text-zinc-200",
-            )}
-          >
-            {option.label}
-          </button>
-        ))}
-      </div>
-    </div>
+        <span id={`${id}-label`}>{label}</span>
+        <span className="flex items-center gap-1.5 text-zinc-400">
+          {options.find((option) => option.id === value)?.label}
+          <ChevronRight size={14} strokeWidth={1.5} className={cn(open && "rotate-90")} />
+        </span>
+      </button>
+      {open && (
+        <div id={`${id}-options`} role="group" aria-labelledby={`${id}-label`}
+          className="my-1 ml-3 border-l border-zinc-700/60 pl-1 text-zinc-300">
+          {options.map((option) => (
+            <button
+              id={`${id}-${option.id}`}
+              key={option.id}
+              type="button"
+              aria-pressed={value === option.id}
+              title={option.title}
+              className={rowClass}
+              onClick={() => {
+                onChange(option.id);
+                onExpand(null);
+                trigger.current?.focus();
+              }}
+            >
+              {option.label}
+              {value === option.id && <Check size={16} className="text-zinc-400" />}
+            </button>
+          ))}
+        </div>
+      )}
+    </>
   );
 }
 
 function Toggle({ id, label, checked, onChange }: { id: string; label: string; checked: boolean; onChange: () => void }) {
   return (
-    <label id={id} className="flex cursor-pointer items-center gap-2">
-      <SettingsSwitch id={`${id}-input`} checked={checked} onChange={onChange} />
-      <span id={`${id}-label`} className="text-[11px] text-zinc-200">
-        {label}
-      </span>
-    </label>
+    <button id={id} type="button" aria-pressed={checked} className={rowClass} onClick={onChange}>
+      <span id={`${id}-label`}>{label}</span>
+      {checked && <Check size={16} className="text-zinc-400" />}
+    </button>
   );
 }

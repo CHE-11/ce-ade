@@ -10,6 +10,10 @@ export function hasNewChatDraft(text: unknown, state?: Pick<SessionState, "items
     !state?.items.length && !state?.running && !state?.queue.length && !state?.rewind;
 }
 
+export function failedChatStart(state?: Pick<SessionState, "recordId" | "error">) {
+  return Boolean(state?.error && !state.recordId);
+}
+
 /** Overlay open drafts on the sidebar only. Never put provisional rows into the session cache. */
 export function withDraftChats(groups: Group[], drafts: DraftTab[], project: string): Group[] {
   if (!drafts.length) return groups;

@@ -2,13 +2,13 @@ import type { Skill } from "@/lib/stores/skills";
 import { createContext, useContext } from "react";
 import { defaultChat } from "@/lib/stores/ai-chat";
 
-export const ChatSession = createContext(defaultChat);
-export const useChatSession = () => useContext(ChatSession);
+export const ChatModeSession = createContext(defaultChat);
+export const useChatSession = () => useContext(ChatModeSession);
 
-export const ChatResources = createContext<{
+export const ChatModeResources = createContext<{
   filesRoot?: string;
   files: string[];
   skills: Skill[];
   imported: () => void;
 }>({ files: [], skills: [], imported: () => {} });
-export const useChatResources = () => useContext(ChatResources);
+export const useChatResources = () => useContext(ChatModeResources);
