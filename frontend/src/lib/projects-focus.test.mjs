@@ -29,9 +29,9 @@ test("Explorer tabs show Focus only when active and outside the Projects split",
     react: React, "react/jsx-runtime": runtime,
     "../../lib/stores/layout": { useLayout: select => select(layout) },
     "../../lib/stores/projects": { useProjects: select => select(projects), useAllProjectsActive: () => false },
-    "../SidePanels/Explorer/ExplorerPanel": { ExplorerPanel: () => "Files" },
-    "../SidePanels/ProjectsPanel/ProjectsFilesPanel": { resolveProjectsExplorerTarget: () => ({}), ProjectsFilesPanel: () => "Files" },
-    "../SidePanels/ProjectsPanel/ProjectsTree": { ProjectsTree: ({ focusOnly }) => focusOnly ? "Focus" : "TreeFocus" },
+    "../Panels/ExplorerPanel/ExplorerPanel": { ExplorerPanel: () => "Files" },
+    "../Panels/ProjectsFilesPanel/ProjectsFilesPanel": { resolveProjectsExplorerTarget: () => ({}), ProjectsFilesPanel: () => "Files" },
+    "../Panels/ProjectsPanel/ProjectsPanel": { ProjectsPanel: ({ focusOnly }) => focusOnly ? "Focus" : "TreeFocus" },
   });
   const render = (tool, active = true) => renderToStaticMarkup(React.createElement(ViewTab, { id: "test", tool, active, project: "repo" }));
   assert.match(render("explorer"), /FilesFocus/);
@@ -184,7 +184,7 @@ test("hidden or collapsed cleanup cancels timers and suppresses late gateway res
 
 test("older view preferences retain their values and Focus settings round trip", async () => {
   let saved = { pinnedFirst: true, agentsOnly: true };
-  const view = await load("../components/SidePanels/ProjectsPanel/projects-tree-view.ts", {
+  const view = await load("../components/Panels/ProjectsPanel/projects-tree-view.ts", {
     "../../../lib/workspace-state": { readState: () => saved, writeState: (_, value) => { saved = value; } },
   });
   const initial = view.readProjectsTreeView();
@@ -200,20 +200,20 @@ test("older view preferences retain their values and Focus settings round trip",
 
 test("Focus log follows model changes, unrelated preference edits and Automatic", async () => {
   let saved = {};
-  const view = await load("../components/SidePanels/ProjectsPanel/projects-tree-view.ts", {
+  const view = await load("../components/Panels/ProjectsPanel/projects-tree-view.ts", {
     "../../../lib/workspace-state": { readState: () => saved, writeState: (_, value) => { saved = value; } },
   });
-  const hook = await load("../components/SidePanels/ProjectsPanel/useProjectsTreeView.ts", {
+  const hook = await load("../components/Panels/ProjectsPanel/useProjectsTreeView.ts", {
     react: React, "./projects-tree-view": view,
   });
-  const { FocusLogView } = await load("../components/BottomPanel/FocusLogView.tsx", {
+  const { FocusLogPanel } = await load("../components/Panels/FocusLogPanel/FocusLogPanel.tsx", {
     "react/jsx-runtime": runtime,
-    "../../lib/completion-log": { focusLog: { useEntries: () => [] } },
-    "../../lib/stores/settings": { useSettings: select => select({ aiChat: { models: { vercel: "default" } } }) },
-    "../SidePanels/ProjectsPanel/useProjectsTreeView": hook,
-    "./ExchangeLog": { ExchangeLog: ({ status }) => status },
+    "../../../lib/completion-log": { focusLog: { useEntries: () => [] } },
+    "../../../lib/stores/settings": { useSettings: select => select({ aiChat: { models: { vercel: "default" } } }) },
+    "../ProjectsPanel/useProjectsTreeView": hook,
+    "../ExchangeLog": { ExchangeLog: ({ status }) => status },
   });
-  const render = () => renderToStaticMarkup(React.createElement(FocusLogView));
+  const render = () => renderToStaticMarkup(React.createElement(FocusLogPanel));
   const updates = [];
   const stop = view.subscribeProjectsTreeView(() => updates.push(render()));
   view.writeProjectsTreeView({ focusModel: "ranker" });
@@ -246,7 +246,7 @@ test("Focus renders linked chat and build controls in local mode and hides them 
     "lucide-react": await import("lucide-react"),
     "../../lib/cn": { cn: (...classes) => classes.filter(Boolean).join(" ") },
   });
-  const { FocusView } = await load("../components/SidePanels/ProjectsPanel/FocusView.tsx", {
+  const { FocusPanelView } = await load("../components/Panels/ProjectsPanel/FocusPanelView.tsx", {
     "../../Agent/AgentPlanIcon": planIcon,
     react: React,
     "react/jsx-runtime": runtime,
@@ -262,7 +262,7 @@ test("Focus renders linked chat and build controls in local mode and hides them 
     { key: "B", project: "Repo 2", title: "Build New Feature", kind: "chat", status: "question" },
     { key: "C", project: "Repo 3", title: "chat-id", displayTitle: "New feature", kind: "chat", status: "plan" },
   ]);
-  const render = (visible, focusCollapsed, focusModel = "", focusAttentionOnly = false, focusEnabled = true) => renderToStaticMarkup(React.createElement(FocusView, {
+  const render = (visible, focusCollapsed, focusModel = "", focusAttentionOnly = false, focusEnabled = true) => renderToStaticMarkup(React.createElement(FocusPanelView, {
     items, visible, planCount: 1, view: { focusEnabled, focusCollapsed, focusHeight: 150, focusModel, focusAttentionOnly, focusIgnoredUntil: {} },
   }));
   const expanded = render(true, false);

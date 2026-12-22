@@ -2,7 +2,7 @@ import { useCallback, useState } from "react";
 import { BROWSER_TAB_LIMIT, newBrowserKey } from "@/lib/browser-address";
 import type { BrowserEditorTab } from "@/lib/stores/editor";
 import type { ChatModeState } from "../../../../types/git";
-import { TerminalView } from "../BottomPanel/Terminal/TerminalView";
+import { TerminalPanelView } from "../Panels/TerminalPanel/TerminalPanelView";
 import { BrowserTab } from "../Editor/BrowserTab";
 
 type TerminalTab = {
@@ -102,7 +102,7 @@ export function ChatModeToolTabs({ tools, visible, error, outputReaders }: {
       className={active ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
       {tab.kind === "browser"
         ? <BrowserTab tab={tab} active={active} updateTab={tools.updateBrowser} />
-        : <TerminalView terminalKey={tab.id} outputReaders={outputReaders} cwd={tab.cwd} shell={tab.shell} command={tab.command}
+        : <TerminalPanelView terminalKey={tab.id} outputReaders={outputReaders} cwd={tab.cwd} shell={tab.shell} command={tab.command}
             visible={active} focusNonce={active ? tab.focusNonce ?? 1 : 0} clearNonce={0}
             onOpened={() => {}} onFirstInput={tools.markUsed} onExit={tools.markUsed} onError={error} />}
     </div>;

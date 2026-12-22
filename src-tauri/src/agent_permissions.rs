@@ -220,7 +220,7 @@ fn forget_project_deny(project: &str, key: &str) -> Result<(), String> {
     crate::fs_edit::atomic_write(&path, &bytes)
 }
 
-fn is_builtin_question_tool(tool_call: Option<&Value>, prompt: &str) -> bool {
+pub(crate) fn is_builtin_question_tool(tool_call: Option<&Value>, prompt: &str) -> bool {
     let matches_name = |raw: &str| {
         let lower = raw.trim().to_ascii_lowercase();
         if lower.is_empty() {

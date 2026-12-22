@@ -5,7 +5,7 @@ import { openAppLink } from "../../lib/open-link";
 import { useEditor } from "../../lib/stores/editor";
 import type { Workspace } from "../../lib/use-git-ui";
 import { cn } from "../../lib/cn";
-import { PullRequestMarkdown } from "../Git/PullRequests/PullRequestMarkdown";
+import { PullRequestMarkdown } from "../Panels/PullRequestsPanel/PullRequestMarkdown";
 import { markdownTarget, findHeading } from "../../lib/markdown-links";
 import { moveFolds } from "../../lib/markdown-sections";
 import { extendSelection, selectionWindow, textOffset, type TextSpan } from "../../lib/markdown-selection";

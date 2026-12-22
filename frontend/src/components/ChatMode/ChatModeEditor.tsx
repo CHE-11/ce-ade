@@ -12,7 +12,7 @@ import { chatModeRequest } from "@/lib/git-client";
 import { joinPath, projectKey } from "@/lib/paths";
 import { fileRunCommand } from "@/lib/run-file";
 import { messageOf } from "@/lib/tree";
-import { TerminalView } from "../BottomPanel/Terminal/TerminalView";
+import { TerminalPanelView } from "../Panels/TerminalPanel/TerminalPanelView";
 
 export type ChatDocument = {
   runner?: ReturnType<typeof fileRunCommand> & { id: string };
@@ -209,7 +209,7 @@ export function ChatModeRunner({ doc, visible, changed, error }: Pick<Props, "do
         <X id={`chat-runner-x-${run.id}`} size={15} />
       </button>
     </div>
-    <TerminalView key={run.id} terminalKey={run.id} cwd={run.cwd} command={run.command}
+    <TerminalPanelView key={run.id} terminalKey={run.id} cwd={run.cwd} command={run.command}
       visible={visible} focusNonce={0} clearNonce={0} onOpened={() => {}} onExit={() => {}} onError={error} />
   </section>;
 }

@@ -24,7 +24,7 @@ import { planBuildAction } from "../../lib/agent-work-modes";
 import { savedPlans, TURN_LABELS, useAgents, type SessionState, type TranscriptItem } from "../../lib/stores/agents";
 import { useWorkspace } from "../../lib/stores/workspace";
 import { projectKey } from "../../lib/paths";
-import { useCommandClock } from "./CommandsPanel";
+import { useCommandClock } from "../Panels/CommandsPanel/CommandsPanel";
 import { useEditor } from "../../lib/stores/editor";
 import { Button } from "../Button";
 import { AgentMarkdown } from "./AgentMarkdown";

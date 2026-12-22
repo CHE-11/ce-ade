@@ -2060,15 +2060,21 @@ async fn agent_session_truncate(
 }
 
 #[tauri::command]
-async fn agent_path_blocked(project: String, path: String) -> Result<Option<String>, String> {
+async fn agent_path_blocked(project: String, path: String, restricted: Option<bool>) -> Result<Option<String>, String> {
     blocking(move || {
+        let check = |root: &Path, relative: &str| {
+            if restricted == Some(true) && !agents::protection::readable_tree(root, &root.join(relative)) {
+                return Some("Blocked an attachment with protected or unverifiable paths. Select individual project files.".into());
+            }
+            agent_ignore::block_reason(root, relative)
+        };
         if all_projects::is_workspace_root(&project) {
             return Ok(match all_projects::project_for_workspace(&project, &path) {
-                Some((root, relative)) => agent_ignore::block_reason(&root, &relative),
+                Some((root, relative)) => check(&root, &relative),
                 None => Some("The path is outside the open projects.".into()),
             });
         }
-        Ok(agent_ignore::block_reason(Path::new(&project), &path))
+        Ok(check(Path::new(&project), &path))
     })
     .await
 }

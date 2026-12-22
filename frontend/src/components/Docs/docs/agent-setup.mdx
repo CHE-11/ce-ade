@@ -245,10 +245,14 @@ The thinking level is sent before each turn, but only when the agent advertises 
 
 **Settings → Agents → Permissions** decides what happens when the agent asks to use a tool.
 
-- **Ask for edits**: reads and searches run. Edits and commands are denied, and the transcript offers **Allow and retry**.
-- **Allow all**: the agent edits files and runs commands without asking. Use it with a clean git tree.
-- **Read only**: every tool request is denied.
-- **Custom policy**: the JSON policy decides each request.
+- **Read Only** allows reading the primary and included projects. Saved Edit toggles are inactive.
+- **Read and Edit** allows editing the primary project and included projects marked Edit. New additions start in Read.
+- **Full Access to Read and Write on This Computer** overrides project limits. Always Ask rules still apply.
+- **Custom Policy** uses JSON rules subject to included project Read toggles.
+
+Outside Full Access, installs, environment access and credential operations are prohibited. Enforcement depends on which calls the provider submits to ce-ade. Independent tools and inherited provider credentials are not isolated. Use only trusted providers and projects. Paseo sessions remain unavailable.
+
+Older read modes and unknown values become Read Only. Both project edit modes become Read and Edit. Full Access and Custom Policy retain their settings. Changes apply on the next turn.
 
 ```json
 {
@@ -260,7 +264,7 @@ The thinking level is sent before each turn, but only when the agent advertises 
 
 `autoApprove`, `autoDeny`, and `escalate` list tool kinds or titles. `autoDeny` wins over `autoApprove`. `defaultAction` (`approve`, `deny`, or `escalate`) covers everything else. An escalated request is denied, and the transcript offers **Allow and retry**.
 
-The chips under the chat composer also set the permission mode.
+Use the shield in the composer to change protection.
 
 ## Custom agents
 

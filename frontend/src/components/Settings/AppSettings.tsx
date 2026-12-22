@@ -9,8 +9,8 @@ import { ExternalLink, FileJson, FolderOpen, FolderSearch, Keyboard, Loader2, Re
 import { memo, useEffect, useState, type ReactNode } from "react";
 import { Button } from "../Button";
 import { indexIgnore, saveIndexIgnore } from "../../lib/workbench-client";
-import { writeProjectsTreeView as updateTreeView } from "../SidePanels/ProjectsPanel/projects-tree-view";
-import { useProjectsTreeView } from "../SidePanels/ProjectsPanel/useProjectsTreeView";
+import { writeProjectsTreeView as updateTreeView } from "../Panels/ProjectsPanel/projects-tree-view";
+import { useProjectsTreeView } from "../Panels/ProjectsPanel/useProjectsTreeView";
 import { ChangedMark, useChangedClass } from "./setting-changed";
 import { TimeZoneCombobox } from "./TimeZoneCombobox";
 

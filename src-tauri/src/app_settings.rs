@@ -23,9 +23,7 @@ const MAX_GROUP_NAME: usize = 120;
 const DEFAULT_AGENT: &str = "codex";
 const PERMISSION_MODES: &[&str] = &[
     "read-project-strict",
-    "read-project-ask",
     "edit-project-ask",
-    "read-anywhere-edit-project",
     "full-access",
     "policy",
 ];
@@ -646,7 +644,7 @@ impl Default for AgentSettings {
     fn default() -> Self {
         Self {
             default_agent: DEFAULT_AGENT.to_string(),
-            permission_mode: "read-project-ask".to_string(),
+            permission_mode: "read-project-strict".to_string(),
             policy_json: String::new(),
             always_ask: default_always_ask(),
             timeout_secs: 0,
@@ -2754,14 +2752,15 @@ fn is_security_token(value: &str) -> bool {
         })
 }
 
-fn normalize_permission_mode(value: &str) -> String {
+pub(crate) fn normalize_permission_mode(value: &str) -> String {
     let trimmed = value.trim();
     match trimmed {
         "deny-all" => "read-project-strict".to_string(),
-        "approve-reads" => "read-project-ask".to_string(),
+        "read-anywhere-edit-project" => "edit-project-ask".to_string(),
+        "approve-reads" => "read-project-strict".to_string(),
         "approve-all" => "full-access".to_string(),
         _ if PERMISSION_MODES.contains(&trimmed) => trimmed.to_string(),
-        _ => "read-project-ask".to_string(),
+        _ => "read-project-strict".to_string(),
     }
 }
 
@@ -3942,7 +3941,7 @@ mod tests {
         assert_eq!(loaded.theme, "nord");
         assert_eq!(loaded.editor, super::EditorSettings::default());
         assert_eq!(loaded.agents.default_agent, "codex");
-        assert_eq!(loaded.agents.permission_mode, "read-project-ask");
+        assert_eq!(loaded.agents.permission_mode, "read-project-strict");
         assert_eq!(loaded.agents.always_ask, super::default_always_ask());
         assert_eq!(loaded.agents.timeout_secs, 24 * 60 * 60);
         assert_eq!(loaded.agents.custom_agents.len(), 1);
@@ -4311,6 +4310,10 @@ mod tests {
 
     #[test]
     fn permission_modes_and_chat_settings_round_trip_and_migrate() {
+        for legacy in ["read-project-ask", "approve-reads", "deny-all", "unknown", ""] {
+            assert_eq!(super::normalize_permission_mode(legacy), "read-project-strict");
+        }
+        assert_eq!(super::normalize_permission_mode("read-anywhere-edit-project"), "edit-project-ask");
         let directory = temp_folder("chat-and-perms");
         let path = directory.join("ce-ade.json");
         std::fs::write(
@@ -4337,7 +4340,7 @@ mod tests {
         )
         .unwrap();
         let migrated = super::read_portable_file(&path).unwrap().normalize();
-        assert_eq!(migrated.agents.permission_mode, "read-project-ask");
+        assert_eq!(migrated.agents.permission_mode, "read-project-strict");
         assert!(migrated.agents.computer_use);
         assert_eq!(migrated.chat.send_key, "enter");
         assert!(migrated.chat.auto_lists);

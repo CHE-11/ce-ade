@@ -344,7 +344,7 @@ test("panel scroll, resize and DOM find restore rows and release observers", asy
 test("compact React search results mount only the initial window of matching lines", async () => {
   const react = await import("react");
   const { renderToStaticMarkup } = await import("react-dom/server");
-  const source = await readFile(new URL("../../components/SidePanels/SearchPanel/SearchPanel.tsx", import.meta.url), "utf8");
+  const source = await readFile(new URL("../../components/Panels/SearchPanel/SearchPanel.tsx", import.meta.url), "utf8");
   const { outputText } = ts.transpileModule(source + "\nexport { SearchResults };", {
     fileName: "SearchPanel.tsx",
     compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
@@ -685,7 +685,7 @@ test("profile reset rejects old callbacks and reports truncated traces", async (
 });
 
 test("task panel offers distinct restart, cancel and stop actions for parents and dependencies", async () => {
-  const source = await readFile(new URL("../../components/SidePanels/TasksPanel/TasksPanel.tsx", import.meta.url), "utf8");
+  const source = await readFile(new URL("../../components/Panels/TasksPanel/TasksPanel.tsx", import.meta.url), "utf8");
   const { outputText } = ts.transpileModule(source + "\nexport { TaskControls, runFailure };", {
     fileName: "TasksPanel.tsx",
     compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },

@@ -5,7 +5,7 @@ import vm from "node:vm";
 import ts from "../../../node_modules/typescript/lib/typescript.js";
 
 test("new tab keys follow displayed actions and grouped shells", async () => {
-  const source = await readFile(new URL("../../components/BottomPanel/Terminal/TerminalShellControl.tsx", import.meta.url), "utf8");
+  const source = await readFile(new URL("../../components/Panels/TerminalPanel/TerminalShellControl.tsx", import.meta.url), "utf8");
   const { outputText } = ts.transpileModule(source + "\nexport { TerminalShellMenu };", {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
   });
@@ -53,6 +53,7 @@ test("icon-only tabs keep provider and status together and leave file labels vis
   const imports = {
     memo: fn => fn, useMemo: fn => fn(), useCallback: fn => fn, useShallow: fn => fn,
     useState: initial => [initial, () => {}], useRef: current => ({ current }), useEffect() {}, useLayoutEffect() {},
+    useActiveProject: () => ({ path: "repo" }),
     useSettings: select => select(settings), useEditor: select => select({ tabs, groups: [group] }),
     useAgents: select => select({ project: "repo", active: { agent: "codex" }, sessions: [], activity: {}, states: {}, changed: {} }),
     usePlanChats: () => ["chat"], useQuestionChats: () => [], useTaskApprovalChats: () => [], useTabDraggingId() {}, useTabStripDropIndex() {},
@@ -140,7 +141,7 @@ test("each pane emits only its selected chat, utility or ready code host", async
 });
 
 test("editor and standalone PTYs open independently, stale panel tasks cannot start", async () => {
-  const source = await readFile(new URL("../../components/BottomPanel/Terminal/TerminalView.tsx", import.meta.url), "utf8");
+  const source = await readFile(new URL("../../components/Panels/TerminalPanel/TerminalPanelView.tsx", import.meta.url), "utf8");
   const {outputText} = ts.transpileModule(source, {
     compilerOptions: {module:ts.ModuleKind.CommonJS, target:ts.ScriptTarget.ES2022, jsx:ts.JsxEmit.ReactJSX},
   });
@@ -190,7 +191,7 @@ test("editor and standalone PTYs open independently, stale panel tasks cannot st
   }
   async function mount(props) {
     effects.length = 0;
-    const host = exports.TerminalView({...props,visible:false,onOpened:key=>opened.push(key),onError:assert.fail});
+    const host = exports.TerminalPanelView({...props,visible:false,onOpened:key=>opened.push(key),onError:assert.fail});
     assert.equal(host, null);
     const dispose = runEffect(props.terminalKey, props.panelSessionKey, props.editorTabId);
     await new Promise(resolve => setImmediate(resolve));
@@ -216,7 +217,7 @@ test("editor and standalone PTYs open independently, stale panel tasks cannot st
   assert.equal(closed.length,3);
   effects.length = 0;
   const used = [];
-  exports.TerminalView({terminalKey:"tab",editorTabId:"editor",visible:true,onOpened:noop,onError:assert.fail,
+  exports.TerminalPanelView({terminalKey:"tab",editorTabId:"editor",visible:true,onOpened:noop,onError:assert.fail,
     onFirstInput:key=>used.push(key)});
   const dispose = runEffect("tab", undefined, "editor");
   for (let i=0; i<30; i++) {

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import ts from "typescript";
 
-const source = readFileSync(new URL("../components/SidePanels/Explorer/BatchRename.ts", import.meta.url), "utf8");
+const source = readFileSync(new URL("../components/Panels/ExplorerPanel/BatchRename.ts", import.meta.url), "utf8");
 const { outputText } = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 });

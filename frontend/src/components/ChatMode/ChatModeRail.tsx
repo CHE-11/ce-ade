@@ -11,7 +11,7 @@ import { CHAT_TOOLS_WIDTH } from "@/lib/stores/chat-mode";
 import type { Skill } from "@/lib/stores/skills";
 import { observeResize } from "@/lib/observe-resize";
 import { AiChatSettings } from "../Settings/AiChatSettings";
-import { SkillMarketDialog } from "../SidePanels/SkillsPanel/SkillMarketDialog";
+import { SkillMarketDialog } from "../Panels/SkillsPanel/SkillMarketDialog";
 import { Splitter } from "../Splitter";
 
 export type ChatTool = "skills" | "models";

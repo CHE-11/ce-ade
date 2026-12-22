@@ -454,6 +454,9 @@ function applyUpdate(items: TranscriptItem[], turnId: string, event: AgentEvent,
   const update = event.message.params?.update;
   if (!update || typeof update !== "object") return items;
   const kind = update.sessionUpdate;
+  if (kind === "ce_ade_blocked" && typeof update.mode === "string" && typeof update.reason === "string") {
+    return [...items, { kind: "message", id: newId("blocked"), turnId, text: "**Blocked by " + update.mode + "**\n\n" + update.reason + "\n\n" }];
+  }
   if (kind === "ce_ade_rules" && Array.isArray(update.rules)) {
     const rules = update.rules.filter((v): v is string => typeof v === "string");
     return items.map(item => item.kind === "user" && item.turnId === turnId
@@ -1011,6 +1014,11 @@ const agentStore = () => create<AgentStore>((set, get) => {
       stopLocal();
     });
     void (async () => {
+      const modeForTurn = workModeOf(next.workMode);
+      const additionalProjects = chatProjects(scopeKey(project, agentName, sessionName));
+      const permissions = await currentAgentPermissions();
+      if (!active()) return;
+      const permissionMode = modeForTurn.permission ?? permissions.permissionMode;
       const kept: AgentContext[] = [];
       if (simple && (next.media.length || next.context.some(item => item.chat || item.folder || item.page))) {
         throw new Error("Simple accepts project files and selections only. Remove other attachments or switch to Agent.");
@@ -1019,6 +1027,11 @@ const agentStore = () => create<AgentStore>((set, get) => {
       let dropped: string | null = null;
       for (const item of next.context) {
         if (!active()) return;
+        if (permissionMode !== "full-access" && !item.chat && !item.page &&
+          /(?:^|[\\/])(?:\.env(?:\..*)?|\.ssh|\.aws|\.npmrc|\.netrc|credentials(?:\.json)?|id_rsa|id_ed25519|[^\\/]+\.(?:pem|key|pfx|p12))(?:[\\/]|$)/i.test(item.path)) {
+          dropped = "Blocked a protected attachment. Environment files and credentials require Full Access.";
+          continue;
+        }
         if (item.chat && item.text == null) {
           const { agent, session, project: source, recordId } = item.chat;
           let items: TranscriptItem[];
@@ -1045,7 +1058,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
           kept.push(item);
           continue;
         }
-        const reason = await agentPathBlocked(project, item.path).catch(() => null);
+        const reason = await agentPathBlocked(project, item.path, permissionMode !== "full-access").catch(() => "Could not verify the attachment.");
         if (reason) dropped = reason;
         else kept.push(item);
       }
@@ -1054,7 +1067,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
         if (!active()) return;
         const relative = relativeTo(project, item.path);
         const workspace = workspaceProjects(project);
-        const reason = relative || workspace ? await agentPathBlocked(project, workspace ? item.path : relative!).catch(() => null) : null;
+        const reason = relative || workspace ? await agentPathBlocked(project, workspace ? item.path : relative!, permissionMode !== "full-access").catch(() => "Could not verify the attachment.") : null;
         if (reason) dropped = reason;
         else keptMedia.push(item);
       }
@@ -1069,7 +1082,6 @@ const agentStore = () => create<AgentStore>((set, get) => {
           };
         });
       }
-      const modeForTurn = workModeOf(next.workMode);
       const context = kept.map(formatAgentContext).join("\n\n");
       // Simple's native runner adds whole files in its own history block.
       const selections = simple ? kept.filter(item => item.text != null) : [];
@@ -1108,7 +1120,6 @@ const agentStore = () => create<AgentStore>((set, get) => {
       const creating = pendingSession.get(activityKey(project, agentName, sessionName));
       if (creating) await creating;
       if (!active()) return;
-      const permissions = await currentAgentPermissions();
       const owner = sessionsFor(project)?.[key];
       if (owner?.running?.turnId !== next.turnId || owner.running.cancelling) return;
       localStops.delete(next.turnId);
@@ -1133,7 +1144,6 @@ const agentStore = () => create<AgentStore>((set, get) => {
             resumable: !next.context.length && !next.media.length && !next.buildPlan && !next.handoff && !next.policyOverride,
           })
         : sendAgentPrompt;
-      const additionalProjects = chatProjects(scopeKey(project, agentName, sessionName));
       if (additionalProjects.length && modeForTurn.id === "swarm") {
         throw new Error("Switch from Swarm to Agent to work across projects.");
       }
@@ -1146,10 +1156,10 @@ const agentStore = () => create<AgentStore>((set, get) => {
         recordId: owner.recordId,
         prompt,
         rulePaths: simple ? kept.filter(item => item.text == null).map(item => item.path) : rulePaths(next.text, kept, keptMedia),
-        permissionMode: next.policyOverride ? permissions.permissionMode : (modeForTurn.permission ?? permissions.permissionMode),
+        permissionMode,
         policyJson: permissions.policyJson,
         alwaysAsk: permissions.alwaysAsk,
-        policyOverride: next.policyOverride,
+        policyOverride: modeForTurn.permission ? null : next.policyOverride,
         model: turnModel,
         thinking: turnThinking,
         fast: turnFast,

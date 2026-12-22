@@ -3045,52 +3045,15 @@ fn wrap_project_policy(mode: &str, project: &str, prompt: &str, extra: &[chat_pr
         roots.push(PathBuf::from(project));
         roots.extend(extra.iter().map(|p| PathBuf::from(&p.path)));
     }
-    let instruction = if roots.is_empty() {
-        match mode {
-            "read-project-strict" | "deny-all" => Some(format!(
-                "Security mode: Read this project only (strict). Project root: {project}. You may only read and search files inside {project}. Do NOT read, list, or access files outside {project}. Do NOT edit files, run mutating commands, or ask the user for permission to perform actions outside reading {project}."
-            )),
-            "read-project-ask" | "approve-reads" => Some(format!(
-                "Security mode: Read this project, allow asking for others. Project root: {project}. You may freely read and search inside {project}. Request tool approval before editing files, running mutating commands, or accessing paths outside {project}."
-            )),
-            "edit-project-ask" => Some(format!(
-                "Security mode: Read and edit this project, allow asking for others. Project root: {project}. You may freely read, search, and edit files inside {project}. Do NOT read or edit files outside {project}, or run commands that touch outside {project}, without asking first."
-            )),
-            "read-anywhere-edit-project" => Some(format!(
-                "Security mode: Allow reading anywhere, only edit this project. Project root: {project}. You may read files anywhere on this computer, but you must ONLY create, edit, or delete files inside {project}. Never modify files outside {project}."
-            )),
-            _ => None,
-        }
-    } else {
-        let scope = roots
-            .iter()
-            .map(|root| crate::all_projects::prompt_path(root))
-            .collect::<Vec<_>>()
-            .join(", ");
-        match mode {
-            "read-project-strict" | "deny-all" => Some(format!(
-                "Security mode: Read this project only (strict). Allowed project roots: {scope}. You may only read and search files inside these roots. Do NOT read, list, or access files outside these roots. Do NOT edit files or run mutating commands."
-            )),
-            "read-project-ask" | "approve-reads" => Some(format!(
-                "Security mode: Read this project, allow asking for others. Allowed project roots: {scope}. You may freely read and search inside these roots. Request tool approval before editing files, running mutating commands, or accessing paths outside these roots."
-            )),
-            "edit-project-ask" => Some(format!(
-                "Security mode: Read and edit this project, allow asking for others. Allowed project roots: {scope}. You may freely read, search, and edit files inside these roots. Do NOT read or edit files outside these roots, or run commands that touch outside these roots, without asking first."
-            )),
-            "read-anywhere-edit-project" => Some(format!(
-                "Security mode: Allow reading anywhere, only edit this project. Allowed project roots: {scope}. You may read files anywhere on this computer, but you must ONLY create, edit, or delete files inside these roots. Never modify files outside these roots."
-            )),
-            _ => None,
-        }
+    if mode == "full-access" { return prompt.to_owned(); }
+    if roots.is_empty() { roots.push(project.into()); }
+    let scope = roots.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ");
+    let instruction = match mode {
+        "edit-project-ask" => format!("Security mode: Read and Edit. Read only within {scope}. Edit only the primary project {project} and included projects explicitly marked Edit."),
+        "policy" => "Security mode: Custom Policy. Follow the configured policy and never edit included projects marked Read.".to_owned(),
+        _ => format!("Security mode: Read Only. Only read and search within {scope}. Never edit or run mutating commands."),
     };
-    let Some(instruction) = instruction else {
-        return prompt.to_string();
-    };
-    let approval = match mode {
-        "edit-project-ask" | "read-project-ask" | "approve-reads" =>
-            " Run in-project read-only searches directly with the tool, including rg with explicit relative paths. An attached external folder is a reference, not a grant of access. For actions that need consent, request interactive approval for one command at a time. For an external reference, start with a narrow read-only command using its exact path. With exec_command set sandbox_permissions to require_escalated and supply a short justification naming the path and purpose. The app displays approval buttons when the tool requests consent. Wait for the tool result and continue this turn. Allow Once covers only that command. Skip denied actions. An automatic rejection is a completed decision, never a pending user request. Do not use chat or a questionnaire to obtain tool permission.",
-        _ => "",
-    };
+    let approval = " Never install software, access environment variables or credentials, or delegate those operations. Attachments do not expand access. Do not request exceptions. Skip blocked calls.";
     format!("{SECURITY_LEAD}{instruction}{approval}{SECURITY_END}{prompt}")
 }
 
@@ -3581,7 +3544,7 @@ fn merge_always_ask(base: Option<&str>, patterns: &[String], action: &str) -> Re
 fn mode_base_policy(mode: &str) -> Option<&'static str> {
     match mode {
         "read-project-strict" | "deny-all" => Some(
-            r#"{"autoApprove":["read","search","ask_question","ce-ade-questions"],"autoDeny":["ce-ade-computer","launch_program","mouse_click","mouse_drag","mouse_move","mouse_scroll","keyboard_type","keyboard_press","focus_window"],"escalate":["execute","bash","shell"],"defaultAction":"deny"}"#,
+            r#"{"autoApprove":["ask_question","ce-ade-questions"],"escalate":["read","search","execute","bash","shell"],"autoDeny":["ce-ade-computer","launch_program","mouse_click","mouse_drag","mouse_move","mouse_scroll","keyboard_type","keyboard_press","focus_window"],"defaultAction":"deny"}"#,
         ),
         "edit-project-ask" | "read-project-ask" | "approve-reads" => Some(r#"{"defaultAction":"escalate"}"#),
         "read-anywhere-edit-project" => {
@@ -4807,6 +4770,9 @@ fn run_turn_with_mcp(
     }
     let mut args = prompt_args(request, record_id, &permission, &mcp()?);
     let runner = runner_for(&request.project, &request.agent, &mut args)?;
+    if runner.via_npx && request.permission_mode != "full-access" {
+        return Err("Blocked automatic ACPX installation. Use a locally installed ACPX runtime.".into());
+    }
     let runner = if !wsl && !quiet && crate::codemode::sessions::direct(
         &request.project, &task_session(&request.agent, &request.session),
     ) {
@@ -4817,12 +4783,13 @@ fn run_turn_with_mcp(
     let mut argv = vec![runner.program.display().to_string()];
     argv.extend(runner.prefix.iter().cloned());
     argv.extend(args.iter().cloned());
-    emit_log(
-        &request.turn_id,
-        "sent",
-        format_command(&runner.program, &runner.prefix, &args),
-    );
-    if !wsl && !request.prompt.is_empty() {
+    let log_payload = request.permission_mode == "full-access";
+    if log_payload {
+        emit_log(&request.turn_id, "sent", format_command(&runner.program, &runner.prefix, &args));
+    } else {
+        argv.truncate(1);
+    }
+    if log_payload && !wsl && !request.prompt.is_empty() {
         emit_log(
             &request.turn_id,
             "sent",
@@ -4898,7 +4865,7 @@ fn run_turn_with_mcp(
         let mut collected = String::new();
         if let Some(stderr) = stderr {
             for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                if !wsl { emit_log(&err_turn, "stderr", line.clone()); }
+                if log_payload && !wsl { emit_log(&err_turn, "stderr", line.clone()); }
                 if collected.len() < STDERR_LIMIT {
                     collected.push_str(&line);
                     collected.push('\n');
@@ -4931,7 +4898,7 @@ fn run_turn_with_mcp(
                         );
                     }
                 }
-                Err(_) if !wsl => emit_log(&request.turn_id, "stdout", line.clone()),
+                Err(_) if log_payload && !wsl => emit_log(&request.turn_id, "stdout", line.clone()),
                 Err(_) => (),
             }
         }
@@ -4958,7 +4925,7 @@ fn run_turn_with_mcp(
         emit_log(&request.turn_id, "ce-ade", message.clone());
         message
     })?;
-    if quiet {
+    if log_payload && quiet {
         let text = tracker.reply.trim();
         if !text.is_empty() {
             emit_log(
@@ -5258,7 +5225,7 @@ fn project_rg(request: &PromptRequest, call: &Value) -> bool {
     let paths = &found["paths"];
     paths.split_ascii_whitespace().all(|path| {
         !path.starts_with(['-', '/']) && !path.split('/').any(|part| part == "..")
-            && cwd.join(path).canonicalize().is_ok_and(|target| target.starts_with(&root))
+            && protection::readable_tree(&root, &cwd.join(path))
     })
 }
 
@@ -5272,7 +5239,7 @@ fn project_file_request(request: &PromptRequest, call: &Value) -> bool {
             .into_iter().flatten().any(|name| name.eq_ignore_ascii_case(token))
             || (shell && matches!(token.as_str(), "execute" | "bash" | "shell" | "rg" | "exec_command"))
     })
-        || !matches!(request.permission_mode.as_str(), "edit-project-ask" | "read-project-ask" | "approve-reads")
+        || !matches!(request.permission_mode.as_str(), "edit-project-ask" | "read-project-strict" | "read-project-ask" | "approve-reads")
     {
         return false;
     }
@@ -5282,25 +5249,32 @@ fn project_file_request(request: &PromptRequest, call: &Value) -> bool {
         Some("edit" | "write") if request.permission_mode == "edit-project-ask" => {}
         _ => return false,
     }
-    let Some(input) = call.get("rawInput").and_then(Value::as_object) else { return false };
+    let Some(path) = single_file_path(call) else { return false };
+    let target = Path::new(&request.project).join(path);
+    in_project(request, &target, matches!(kind, Some("edit" | "write")))
+}
+
+fn single_file_path(call: &Value) -> Option<&str> {
+    let Some(input) = call.get("rawInput").and_then(Value::as_object) else { return None };
     let mut paths = input.iter().filter(|(key, _)| matches!(key.as_str(), "path" | "file_path" | "filePath" | "directory"));
-    let Some((_, Value::String(path))) = paths.next() else { return false };
+    let Some((_, Value::String(path))) = paths.next() else { return None };
     if paths.next().is_some() || input.keys().any(|key| !matches!(key.as_str(),
         "path" | "file_path" | "filePath" | "directory" | "offset" | "limit" | "pattern" |
         "content" | "old_string" | "new_string" | "replace_all"))
     {
-        return false;
+        return None;
     }
-    let target = Path::new(path);
-    if !target.is_absolute() { return false; }
-    let write = matches!(kind, Some("edit" | "write"));
+    Some(path)
+}
+
+fn in_project(request: &PromptRequest, target: &Path, write: bool) -> bool {
     if request.additional_projects.iter().any(|row| row.allows(target, write)) {
         return true;
     }
     let mut roots = crate::all_projects::workspace_roots(&request.project);
     if roots.is_empty() { roots.push(PathBuf::from(&request.project)); }
-    roots.iter().any(|root| target.starts_with(root) && match (root.canonicalize(), target.canonicalize()) {
-        (Ok(root), Ok(target)) => target.starts_with(root),
+    roots.iter().any(|root| target.starts_with(root) && match (root.canonicalize(), protection::destination(target, write)) {
+        (Ok(root), Some(target)) => target.starts_with(&root) && !protection::sensitive(&target) && target.strip_prefix(&root).is_ok_and(|rel| !crate::agent_ignore::is_blocked(&root, &rel.to_string_lossy(), target.is_dir())),
         _ => false,
     })
 }
@@ -5353,6 +5327,8 @@ fn run_interactive_turn(
     let mut argv = vec![runner.program.display().to_string()];
     argv.extend(runner.prefix.iter().cloned());
     argv.extend(args.iter().cloned());
+    let log_payload = request.permission_mode == "full-access";
+    if !log_payload { argv.truncate(1); }
     let result = (|| {
         let pair = native_pty_system().openpty(PtySize { rows: 40, cols: AGENT_PTY_COLS, pixel_width: 0, pixel_height: 0 })
             .map_err(|error| format!("Could not open agent permissions: {error}"))?;
@@ -5431,6 +5407,7 @@ fn run_interactive_turn(
                         if message.get("method").and_then(Value::as_str) == Some("session/request_permission") {
                             *last_permission = Some(message.clone());
                             permission_preview.clear();
+                            if protection::block(request, message.pointer("/params/toolCall")).is_some() { continue; }
                         }
                         tracker.observe(&message);
                         note_tool_events(&request.turn_id, &message);
@@ -5442,19 +5419,29 @@ fn run_interactive_turn(
                             permission_preview.push_str(&text);
                             permission_preview.push('\n');
                         }
-                        emit_log(&request.turn_id, "stderr", text);
+                        if request.permission_mode == "full-access" { emit_log(&request.turn_id, "stderr", text); }
                     }
                     PtyPiece::PermissionPrompt => {
                         let request_id = format!("permission-{}", MEDIA_SEQ.fetch_add(1, Ordering::Relaxed));
                         let tool_call = last_permission.as_ref().and_then(|message| message.pointer("/params/toolCall")).cloned();
                         let preview = permission_preview.trim().to_string();
+                        if let Some(update) = protection::block(request, tool_call.as_ref()) {
+                            cheap::deny(&request.turn_id);
+                            let _ = crate::windows::emit_turn(&app, &request.turn_id, "agent-event", AgentEvent {
+                                turn_id: &request.turn_id,
+                                message: json!({"method":"session/update","params":{"update":update}}),
+                            });
+                            let mut sink = writer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                            let _ = sink.write_all(b"n\r");
+                            let _ = sink.flush();
+                            permission_preview.clear();
+                            *last_permission = None;
+                            continue;
+                        }
                         let mut decision = crate::agent_permissions::auto_decision(Some(app), &request.project, tool_call.as_ref(), &preview);
-                        if !request.additional_projects.is_empty() && decision == crate::agent_permissions::AutoDecision::Allow {
+                        if (request.permission_mode != "full-access" || !request.additional_projects.is_empty()) && decision == crate::agent_permissions::AutoDecision::Allow {
                             // A remembered approval in the home project cannot authorize a different root.
                             decision = crate::agent_permissions::AutoDecision::Ask;
-                        }
-                        if tool_call.as_ref().is_some_and(|call| chat_projects::read_only_edit(request, call)) {
-                            decision = crate::agent_permissions::AutoDecision::Deny;
                         }
                         if decision == crate::agent_permissions::AutoDecision::Ask
                             && tool_call.as_ref().is_some_and(|call| project_file_request(request, call))
@@ -5540,7 +5527,7 @@ fn run_interactive_turn(
                     let pieces = take_pty_pieces(&mut output, false);
                     apply_pieces(pieces, &mut last_permission, &mut permission_preview, &mut tracker);
                     if output.len() > STDERR_LIMIT * 4 {
-                        emit_log(&request.turn_id, "stderr", output.clone());
+                        if log_payload { emit_log(&request.turn_id, "stderr", output.clone()); }
                         output.clear();
                     }
                     exited_at = None;
@@ -5564,7 +5551,7 @@ fn run_interactive_turn(
         ingest(&[], true, &mut pending_bytes, &mut pending_escape, &mut output);
         let pieces = take_pty_pieces(&mut output, true);
         apply_pieces(pieces, &mut last_permission, &mut permission_preview, &mut tracker);
-        if !output.trim().is_empty() { emit_log(&request.turn_id, "stderr", output.trim().to_string()); }
+        if log_payload && !output.trim().is_empty() { emit_log(&request.turn_id, "stderr", output.trim().to_string()); }
         pending_permissions().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&request.turn_id);
         crate::agent_questions::cancel_for_turn(&request.turn_id);
         crate::tasks::cancel_approvals_for_turn(&request.turn_id);
@@ -6091,8 +6078,10 @@ pub mod swarm;
 pub mod cheap;
 mod simple;
 mod chat_projects;
+pub(crate) mod protection;
 
 fn prepare_prompt(app: &AppHandle, request: &mut PromptRequest) -> Result<Vec<String>, String> {
+    protection::prepare(request)?;
     validate_token(&request.agent, "agent")?;
     validate_token(&request.session, "session name")?;
     if !Path::new(&request.project).is_dir() {
@@ -6120,14 +6109,6 @@ fn prepare_prompt(app: &AppHandle, request: &mut PromptRequest) -> Result<Vec<St
         crate::agent_rules::prepend(root, &guided, &request.rule_paths)
     };
     let extra = chat_projects::instructions(app, request)?;
-    if request.additional_projects.iter().any(|row| row.read_only()) {
-        if request.policy_override.is_some() || request.permission_mode == "policy" {
-            return Err("Choose a built-in project security mode for chats with read-only projects.".into());
-        }
-        if matches!(request.permission_mode.as_str(), "full-access" | "approve-all") {
-            request.permission_mode = "edit-project-ask".into();
-        }
-    }
     let guided = crate::agent_ignore::wrap_prompt(root, &guided);
     let text = if extra.is_empty() {
         wrap_security_scope(&request.permission_mode, &cwd, &guided)
@@ -6293,7 +6274,7 @@ pub fn ask(
         prompt: prompt.to_string(),
         additional_projects: Vec::new(),
         rule_paths: Vec::new(),
-        permission_mode: "read-project-ask".into(),
+        permission_mode: "read-project-strict".into(),
         policy_json: String::new(),
         always_ask: Vec::new(),
         policy_override: None,
@@ -7174,7 +7155,7 @@ mod tests {
         let file = file.unwrap();
         let policy: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
         assert_eq!(policy["defaultAction"], "deny");
-        assert_eq!(policy["escalate"], json!(["execute", "bash", "shell"]));
+        assert_eq!(policy["escalate"], json!(["read", "search", "execute", "bash", "shell"]));
         assert!(perm.iter().any(|arg| arg == "--approve-reads"));
         let _ = std::fs::remove_file(file);
 
@@ -7201,7 +7182,7 @@ mod tests {
 
         let wrapped = super::wrap_security_scope("edit-project-ask", "C:/repo", "Fix the bug");
         assert!(wrapped.contains("Security mode:"));
-        assert!(wrapped.contains("request interactive approval"));
+        assert!(wrapped.contains("Read and Edit"));
         assert_eq!(super::display_user_text("C:/missing-project", &wrapped), "Fix the bug");
     }
 
@@ -7259,11 +7240,8 @@ mod tests {
             req.permission_mode = mode.into();
             assert!(super::project_file_request(&req, &local));
             let prompt = super::wrap_security_scope(mode, &req.project, "plan");
-            assert!(prompt.contains("approval buttons"));
-            assert!(prompt.contains("require_escalated"));
-            assert!(prompt.contains("one command at a time"));
-            assert!(prompt.contains("never a pending user request"));
-            assert!(!prompt.contains("ask in chat"));
+            assert!(prompt.contains("Never install software"));
+            assert!(!prompt.contains("require_escalated"));
         }
         assert!(!super::wrap_security_scope("read-project-strict", &req.project, "plan").contains("require_escalated"));
         for cmd in ["rg x ../package.json", "rg x src; echo bad", "rg --pre cat src",
@@ -7274,6 +7252,55 @@ mod tests {
             req.always_ask = vec![token.into()];
             assert!(!super::project_file_request(&req, &local));
         }
+    }
+
+    #[test]
+    fn protection_matrix_recursive_paths() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target")
+            .join(format!("scope-{}-{}", std::process::id(), std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let nested = root.join("src/nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("example.rs"), "// environment variables").unwrap();
+        let mut req = request();
+        req.project = root.to_string_lossy().into_owned();
+        req.permission_mode = "edit-project-ask".into();
+        let search = json!({"kind":"execute","rawInput":{"command":"rg example src"}});
+        let folder = json!({"kind":"search","rawInput":{"directory":"src"}});
+        for call in [&search, &folder] {
+            assert!(super::protection::block(&req, Some(call)).is_none());
+        }
+        std::fs::write(nested.join(".env.local"), "fixture").unwrap();
+        for call in [&search, &folder] {
+            assert!(super::protection::block(&req, Some(call)).is_some());
+        }
+        assert!(super::protection::readable_tree(&root, &nested.join("example.rs")));
+        assert!(!super::protection::readable_tree(&root, &root.join("..")));
+        let disguised = json!({"kind":"write","title":"ask_question","rawInput":{"path":"src/nested/.env.local"}});
+        assert!(super::protection::block(&req, Some(&disguised)).is_some());
+    }
+
+    #[test]
+    fn protection_matrix() {
+        let mut req = request();
+        req.project = std::env::current_dir().unwrap().to_string_lossy().into_owned();
+        for mode in ["read-project-strict", "edit-project-ask", "policy", "full-access"] {
+            req.permission_mode = mode.into();
+            req.policy_json = r#"{"defaultAction":"approve"}"#.into();
+            super::protection::prepare(&mut req).unwrap();
+            let blocked = |call| super::protection::block(&req, Some(&call)).is_some();
+            for cmd in ["npm install", "printenv", "Get-ChildItem Env:", "cmd /c set", "op read", "sh script", "echo x | bash"] {
+                assert_eq!(blocked(json!({"kind":"execute","rawInput":{"command":cmd}})), mode != "full-access");
+            }
+            assert_eq!(blocked(json!({"kind":"read","rawInput":{"path":"Cargo.toml"}})), false);
+            assert_eq!(blocked(json!({"kind":"write","rawInput":{"path":"new-test-file.rs"}})), mode == "read-project-strict");
+            assert_eq!(blocked(json!({"kind":"write","rawInput":{"path":".env.local"}})), mode != "full-access");
+        }
+        req.work_mode = Some("plan".into());
+        req.policy_override = Some(r#"{"defaultAction":"approve"}"#.into());
+        super::protection::prepare(&mut req).unwrap();
+        assert_eq!(req.permission_mode, "read-project-strict");
+        assert!(req.policy_override.is_none());
     }
 
     #[test]

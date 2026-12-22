@@ -7,6 +7,13 @@ metadata:
 
 # Change the ce-ade editor safely
 
+## Organize panels
+
+- Give each panel a matching folder, entry file and exported component under `frontend/src/components/Panels/<Name>Panel/<Name>Panel.tsx`. For example, export `SidekickPanel` from `Panels/SidekickPanel/SidekickPanel.tsx`.
+- Keep nested views in their parent panel folder. Name both the file and component `<Name>PanelView`, as in `ProjectsPanel/FocusPanelView.tsx`.
+- Keep panel-specific hooks, settings, dialogs and helpers beside the entry file. Use names that describe their role, such as `useProjectsTreeView.ts` and `ProjectsTreeSettings.tsx`.
+- Reuse the same panel entry in the sidebar, editor tabs and chat mode wherever the panel appears. When moving files, update imports, test fixtures, mock module names and source paths in tests. Preserve persisted tool IDs and DOM IDs.
+
 ## Locate the state owner
 
 1. Confirm the ce-ade checkout and reproduce the smallest interaction. Record active project, tab, selection, focus, dirty state and the expected lifetime of each affected value.

@@ -46,7 +46,7 @@ test("remembered enrollment waits for its chat and delivers with the panel close
   assert.deepEqual(sent,["test"]);
 });
 
-const source = await readFile(new URL("../components/SidePanels/CompanionPanel.tsx", import.meta.url),"utf8");
+const source = await readFile(new URL("../components/Panels/CompanionPanel/CompanionPanel.tsx", import.meta.url),"utf8");
 const {outputText} = ts.transpileModule(source,{compilerOptions:{
   module:ts.ModuleKind.CommonJS, jsx:ts.JsxEmit.ReactJSX, target:ts.ScriptTarget.ES2022
 }});
@@ -117,7 +117,7 @@ function fixture() {
     "react/jsx-runtime":{jsx:(type,props)=>props},
     "@/lib/stores/agents":{useAgents:{getState:()=>agents},sessionKey:(_,name)=>name},
     "@/lib/stores/ai-chat":{defaultChat:sidebar},
-    "../../../../companion/src/components/Hosted":{},
+    "../../../../../companion/src/components/Hosted":{},
     "@/lib/companion/desktop":{desktopBridge:()=>()=>{}},
   };
   const exports={};

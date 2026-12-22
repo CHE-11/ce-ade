@@ -38,6 +38,23 @@ test("migrated Plugins moves to either rail and survives reload", async () => {
         assert.deepEqual(state[rail].order.filter(id=>id!=="plugins"), before[rail].order.filter(id=>id!=="plugins"));
       }
     }
+    for (const tool of ["plugins", "projects"]) {
+      useLayout.getState().moveToBottom(tool);
+      const moved = savedLayout();
+      assert.equal(sideOf(moved, tool), null);
+      assert.equal(moved.bottomTab, tool);
+      assert.equal(moved.bottomOpen, true);
+      assert.equal(moved.bottomInRail, false);
+      useLayout.getState().toggleTool(tool);
+      assert.equal(savedLayout().bottomOpen, false);
+      useLayout.getState().showTool(tool);
+      assert.equal(savedLayout().bottomOpen, true);
+    }
+    assert.deepEqual(savedLayout().bottomTools, ["plugins", "projects"]);
+    useLayout.getState().moveTool("projects", "right");
+    assert.deepEqual(savedLayout().bottomTools, ["plugins"]);
+    assert.equal(savedLayout().bottomTab, "terminal");
+    assert.equal(sideOf(savedLayout(), "projects"), "right");
   } finally {
     hooks.deregister();
   }

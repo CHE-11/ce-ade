@@ -1,25 +1,26 @@
-import { SidekickPanel } from "../Agent/AgentChat";
-import { EndpointerPanel } from "../SidePanels/EndpointerPanel/EndpointerPanel";
-import { CommandsPanel } from "../Agent/CommandsPanel";
+import { SidekickPanel } from "../Panels/SidekickPanel/SidekickPanel";
+import { EndpointerPanel } from "../Panels/EndpointerPanel/EndpointerPanel";
+import { CommandsPanel } from "../Panels/CommandsPanel/CommandsPanel";
 import { useMemo } from "react";
 import { TOOL_LABELS, useLayout, type ToolId } from "../../lib/stores/layout";
 import { useAllProjectsActive, useProjects } from "../../lib/stores/projects";
 import type { GitUi, Workspace } from "../../lib/use-git-ui";
-import { ACPXTestPanel } from "../Agent/ACPXTestPanel";
-import { AgentHistoryPanel } from "../Agent/AgentHistoryPanel";
-import { CompanionPanel } from "../SidePanels/CompanionPanel";
-import { ChatStatsPanel } from "../Agent/ChatStatsPanel";
-import { ExplorerPanel } from "../SidePanels/Explorer/ExplorerPanel";
-import { MultiRootExplorerPanel } from "../SidePanels/Explorer/MultiRootExplorerPanel";
-import { ProjectsFilesPanel, resolveProjectsExplorerTarget } from "../SidePanels/ProjectsPanel/ProjectsFilesPanel";
-import { ProjectsTree } from "../SidePanels/ProjectsPanel/ProjectsTree";
-import { SearchPanel } from "../SidePanels/SearchPanel/SearchPanel";
-import { SkillsPanel } from "../SidePanels/SkillsPanel/SkillsPanel";
-import { PluginsPanel } from "../SidePanels/PluginsPanel/PluginsPanel";
-import { SourceControlPanel } from "../Git/SourceControl/SourceControlPanel";
-import { GithubPanel } from "../Git/GithubPanel";
-import { TasksPanel } from "../SidePanels/TasksPanel/TasksPanel";
-import { UsagePanel } from "../SidePanels/UsagePanel/UsagePanel"
+import { ACPXTestPanel } from "../Panels/ACPXTestPanel/ACPXTestPanel";
+import { AgentHistoryPanel } from "../Panels/AgentHistoryPanel/AgentHistoryPanel";
+import { CompanionPanel } from "../Panels/CompanionPanel/CompanionPanel";
+import { ChatStatsPanel } from "../Panels/ChatStatsPanel/ChatStatsPanel";
+import { ExplorerPanel } from "../Panels/ExplorerPanel/ExplorerPanel";
+import { MultiRootExplorerPanel } from "../Panels/MultiRootExplorerPanel/MultiRootExplorerPanel";
+import { ProjectsFilesPanel, resolveProjectsExplorerTarget } from "../Panels/ProjectsFilesPanel/ProjectsFilesPanel";
+import { ProjectsPanel } from "../Panels/ProjectsPanel/ProjectsPanel";
+import { SearchPanel } from "../Panels/SearchPanel/SearchPanel";
+import { SkillsPanel } from "../Panels/SkillsPanel/SkillsPanel";
+import { PluginsPanel } from "../Panels/PluginsPanel/PluginsPanel";
+import { SourceControlPanel } from "../Panels/SourceControlPanel/SourceControlPanel";
+import { IssuesPanel } from "../Panels/IssuesPanel/IssuesPanel";
+import { PullRequestsPanel } from "../Panels/PullRequestsPanel/PullRequestsPanel";
+import { TasksPanel } from "../Panels/TasksPanel/TasksPanel";
+import { UsagePanel } from "../Panels/UsagePanel/UsagePanel"
 
 type Props = {
   id: string;
@@ -55,7 +56,8 @@ export function ViewTab({ id, tool, project, projectName, workspace, ui, onRevea
   const allProjects = useAllProjectsActive() || group !== null;
   const visibleProjects = useMemo(() => group ? projects.filter((item) => group.projectIds.includes(item.id)) : projects, [group, projects]);
   const projectsExplorerProjectId = useLayout((state) => state.projectsExplorerProjectId);
-  const sidebarProjectsShowing = useLayout((state) => !state.zen && ((state.left.open && state.left.active === "projects") || (state.right.open && state.right.active === "projects")));
+  const sidebarProjectsShowing = useLayout((state) => !state.zen && ((state.left.open && state.left.active === "projects") || (state.right.open && state.right.active === "projects") ||
+    (state.bottomOpen && !state.bottomCollapsed && state.bottomTab === "projects")));
   const showProjectsExplorer = !sidebarProjectsShowing && resolveProjectsExplorerTarget(projectsExplorerProjectId, projects, groups) !== null;
   const root = project || null;
 
@@ -73,7 +75,7 @@ export function ViewTab({ id, tool, project, projectName, workspace, ui, onRevea
       body = showProjectsExplorer && projectsExplorerProjectId ? (
         <div id={`${id}-projects-split`} className="flex min-h-0 min-w-0 flex-1">
           <div id={`${id}-projects-pane`} className="flex min-h-0 min-w-0 flex-1 flex-col">
-            <ProjectsTree visible={active} onAddProject={onAddProject} />
+            <ProjectsPanel visible={active} onAddProject={onAddProject} />
           </div>
           <div id={`${id}-projects-files-pane`} className="flex min-h-0 min-w-0 flex-1 flex-col border-l border-zinc-800">
             <ProjectsFilesPanel
@@ -89,7 +91,7 @@ export function ViewTab({ id, tool, project, projectName, workspace, ui, onRevea
           </div>
         </div>
       ) : (
-        <ProjectsTree visible={active} onAddProject={onAddProject} />
+        <ProjectsPanel visible={active} onAddProject={onAddProject} />
       );
       break;
     case "explorer":
@@ -106,7 +108,7 @@ export function ViewTab({ id, tool, project, projectName, workspace, ui, onRevea
       break;
     case "pullRequests":
     case "issues":
-      body = allProjects ? <NeedsProject id={`${id}-empty`} label={TOOL_LABELS[tool]} /> : active && <GithubPanel tool={tool} workspace={workspace} ui={ui} instance={id} />;
+      body = allProjects ? <NeedsProject id={`${id}-empty`} label={TOOL_LABELS[tool]} /> : active && (tool === "issues" ? <IssuesPanel workspace={workspace} ui={ui} instance={id} /> : <PullRequestsPanel workspace={workspace} ui={ui} instance={id} />);
       break;
     case "scm":
       body = allProjects ? <NeedsProject id={`${id}-empty`} label={TOOL_LABELS.scm} /> : <SourceControlPanel workspace={workspace} visible={active} instance={id} />;
@@ -145,7 +147,7 @@ export function ViewTab({ id, tool, project, projectName, workspace, ui, onRevea
     <div id={id} className="flex min-h-0 min-w-0 flex-1 flex-col bg-zinc-950">
       {body}
       {tool === "explorer" && active && (root || allProjects) && !sidebarProjectsShowing && (
-        <ProjectsTree focusOnly onAddProject={onAddProject} />
+        <ProjectsPanel focusOnly onAddProject={onAddProject} />
       )}
     </div>
   );

@@ -1,4 +1,4 @@
-import { CompanionRuntime } from "../components/SidePanels/CompanionPanel";
+import { CompanionRuntime } from "../components/Panels/CompanionPanel/CompanionPanel";
 import { initialMode } from "../lib/window-state";
 import { LocalFileEditor } from "../components/ChatMode/LocalFileEditor";
 import type { ExplorerChat } from "@/lib/explorer-selection";
@@ -20,11 +20,11 @@ import { TextFind } from "../components/Find/TextFind";
 import { InternetDownBar } from "../components/InternetDownBar";
 import { ToastHost } from "../components/Toast";
 import { QuickOpen, type QuickOpenPicker } from "../components/QuickOpen/QuickOpen";
-import { GitDialogs } from "../components/Git/SourceControl/GitDialogs";
+import { GitDialogs } from "../components/Panels/SourceControlPanel/GitDialogs";
 import { ActivityRail, RailDragGhost } from "../components/ActivityRail";
-import { BottomPanel } from "../components/BottomPanel/BottomPanel";
-import { SidePanel } from "../components/SidePanels/SidePanel";
-import { ProjectsFilesPanel, resolveProjectsExplorerTarget } from "../components/SidePanels/ProjectsPanel/ProjectsFilesPanel";
+import { BottomPanel } from "../components/Panels/BottomPanel/BottomPanel";
+import { SidePanel } from "../components/Panels/SidePanel/SidePanel";
+import { ProjectsFilesPanel, resolveProjectsExplorerTarget } from "../components/Panels/ProjectsFilesPanel/ProjectsFilesPanel";
 import { Splitter } from "../components/Splitter";
 import { TopBar, type WorkspaceMode } from "../components/TopBar";
 import { WelcomeView } from "../components/WelcomeView";
@@ -1292,7 +1292,21 @@ export function WorkbenchPage() {
               : "flex min-h-0 shrink-0 flex-col border-t border-zinc-800"}
             style={fillCenter ? undefined : bottomInRail ? { width: dockWidth } : { height: bottomCollapsed ? undefined : bottomHeight }}
           >
-            <BottomPanel project={projectPath} visible={showBottom} maximized={fillCenter} onMaximize={setMaximized} onError={workspace.reportError} />
+            <BottomPanel project={projectPath} visible={showBottom} maximized={fillCenter} onMaximize={setMaximized} onError={workspace.reportError}>
+              <SidePanel
+                side="bottom"
+                project={projectPath}
+                projectName={projectName}
+                allProjects={multiProject}
+                workspace={workspace}
+                ui={ui}
+                onReveal={revealInExplorer}
+                explorerReveal={explorerReveal}
+                searchSeed={searchSeed}
+                onOpenTerminal={openTerminal}
+                onAddProject={handleAddProject}
+              />
+            </BottomPanel>
           </div>
         </main>
 

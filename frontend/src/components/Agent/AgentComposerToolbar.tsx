@@ -73,7 +73,7 @@ export function AgentComposerToolbar({
     inputRef.current?.focusAtLastCaret();
   }, [target, inputRef]);
   const agentSettings = useSettings((state) => state.agents);
-  const permission = AGENT_PERMISSIONS.find((item) => item.mode === agentSettings.permissionMode) ?? AGENT_PERMISSIONS[1];
+  const permission = AGENT_PERMISSIONS.find((item) => item.mode === agentSettings.permissionMode) ?? AGENT_PERMISSIONS.find(item => item.mode === "read-project-strict")!;
   const { accessible, catalog, modelsLoading, modelsError, resolve } = useAgentComposerModels(agent);
   const requested = session?.model ?? agentSettings.models[agent] ?? "";
   const model = resolve(requested);
@@ -198,7 +198,7 @@ export function AgentComposerToolbar({
         <button
           id={sid("agent-permission")}
           type="button"
-          title={`${permission.label}. ${permission.hint} Changes apply on the next turn.`}
+          title={`${workMode === "ask" || workMode === "plan" ? "This work mode uses Read Only. Saved protection: " : ""}${permission.label}. ${permission.hint} Changes apply on the next turn.`}
           aria-label={permission.label}
           onClick={(event) => {
             const rect = event.currentTarget.getBoundingClientRect();

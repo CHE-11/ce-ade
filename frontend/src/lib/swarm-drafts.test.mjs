@@ -5,10 +5,10 @@ import { allowsSwarmDrafts, DEFAULT_ALWAYS_ASK } from "./agent-security.ts";
 
 test("reviewed drafts require project editing rights even with default command approvals", () => {
   const allowed = permissionMode => allowsSwarmDrafts({permissionMode, alwaysAsk: [...DEFAULT_ALWAYS_ASK]});
-  for (const mode of ["edit-project-ask", "read-anywhere-edit-project", "full-access"]) {
+  for (const mode of ["edit-project-ask", "full-access"]) {
     assert.equal(allowed(mode), true);
   }
-  for (const mode of ["read-only", "policy", "", "unknown"]) {
+  for (const mode of ["read-project-strict", "read-only", "policy", "", "unknown"]) {
     assert.equal(allowed(mode), false);
   }
 });

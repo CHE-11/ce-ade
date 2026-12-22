@@ -63,8 +63,8 @@ export function truncateAgentSession(
 }
 
 /** Why `path` cannot be attached or mentioned, or null when the agent may use it. */
-export function agentPathBlocked(project: string, path: string) {
-  return invoke<string | null>("agent_path_blocked", { project, path });
+export function agentPathBlocked(project: string, path: string, restricted = false) {
+  return invoke<string | null>("agent_path_blocked", { project, path, restricted });
 }
 
 /** Copies pasted image or video bytes into a temp file and returns that file. */

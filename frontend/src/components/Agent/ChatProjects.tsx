@@ -5,12 +5,13 @@ import { sameProject } from "../../lib/paths";
 import { useProjects } from "../../lib/stores/projects";
 import { useSettings } from "../../lib/stores/settings";
 
-export function ChatProjects({ id, project, agent, session, running }: {
-  id: string; project: string; agent: string; session: string; running: boolean;
+export function ChatProjects({ id, project, agent, session, running, readOnly }: {
+  id: string; project: string; agent: string; session: string; running: boolean; readOnly: boolean;
 }) {
   useProjectScopeRevision();
   const projects = useProjects(s => s.projects);
-  const mode = useSettings(s => s.agents.permissionMode);
+  const mode = useSettings(s => readOnly ? "read-project-strict" : s.agents.permissionMode);
+  const locked = mode === "read-project-strict" || mode === "full-access";
   const primary = projects.find(p => p.localPath && sameProject(p.path, project));
   const key = scopeKey(project, agent, session);
   const rows = chatProjects(key);
@@ -30,19 +31,19 @@ export function ChatProjects({ id, project, agent, session, running }: {
         <div id={id + "-primary"} className={chip} title={project} aria-label={"Primary project " + project} tabIndex={0}>
           <FolderOpen id={id + "-primary-icon"} size={13} className="mx-1.5 shrink-0" />
           <span id={id + "-name"} className="max-w-36 truncate">{primary?.name || project}</span>
-          <span id={id + "-primary-label"} className="mx-1.5 text-[11px] text-zinc-400">Primary</span>
+          <span id={id + "-primary-label"} className="mx-1.5 text-[11px] text-zinc-400">Primary / {mode === "full-access" ? "Full access" : mode === "policy" ? "Policy" : locked ? "Read" : "Edit"}</span>
         </div>
       )}
       {rows.map((row, i) => {
         const p = projects.find(p => p.localPath && p.id === row.id && sameProject(p.path, row.path));
         const label = p?.name || "Unavailable";
         const prefix = id + "-" + i;
-        const edit = row.access === "edit";
-        const hint = label + (edit ? " · Edit — switch to Read" : " · Read — switch to Edit") +
+        const edit = locked ? mode === "full-access" : row.access === "edit";
+        const hint = label + (locked ? edit ? " - Full Access overrides toggles" : " - Read Only" : edit ? " · Edit — switch to Read" : " · Read — switch to Edit") +
           (running ? " next turn" : "") + "\n" + row.path;
         return (
-          <div id={prefix} key={row.id} className={chip} title={row.path}>
-            <button id={prefix + "-access"} type="button" disabled={!p} title={hint} aria-label={hint}
+          <div id={prefix} key={row.id} className={chip} title={hint}>
+            <button id={prefix + "-access"} type="button" disabled={!p || locked} title={hint} aria-label={hint}
               className={action} onClick={() => saveChatProjects(key, rows.map(item =>
                 item === row ? { ...item, access: edit ? "read" : "edit" } : item))}>
               {edit ? <Bot id={prefix + "-agent"} size={14} className="text-purple-400" />
@@ -114,8 +115,8 @@ export function ChatProjects({ id, project, agent, session, running }: {
           {!available.length && <p id={id + "-empty"} className="p-2 text-zinc-400">No other matching local projects</p>}
         </div>
         <p id={id + "-hint"} className="border-t border-zinc-800 px-3 py-2 text-[11px] text-zinc-400">
-          New projects start in Read. Select the book to allow edits. {running && "Changes apply next turn. "}
-          Access follows security mode ({mode}). Providers may require approval.
+          {locked ? mode === "full-access" ? "Full Access overrides all project toggles." : "Read Only overrides all project toggles." : "New projects start in Read. Select the book to allow edits."} {running && "Changes apply next turn. "}
+          Saved toggles are preserved when protection changes.
         </p>
       </div>
     </div>

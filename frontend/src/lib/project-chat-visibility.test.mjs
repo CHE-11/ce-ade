@@ -41,7 +41,7 @@ test("single and bulk tab closes leave chats available in the project tree", asy
 
 test("old chat age preferences retire on save without losing other tree settings", async () => {
   let saved = { chatAge: "30", agents: "flat", recentFirst: true };
-  const view = await load("../components/SidePanels/ProjectsPanel/projects-tree-view.ts", {
+  const view = await load("../components/Panels/ProjectsPanel/projects-tree-view.ts", {
     "../../../lib/workspace-state": { readState: () => saved, writeState: (_, value) => { saved = value; } },
   });
   assert.equal("chatAge" in view.readProjectsTreeView(), false);
@@ -59,7 +59,7 @@ test("old chat age preferences retire on save without losing other tree settings
 });
 
 test("inside project sorting respects layout, visible labels, drafts and running chats", async () => {
-  const { orderProjectChats } = await load("../components/SidePanels/ProjectsPanel/project-chat-order.ts", {
+  const { orderProjectChats } = await load("../components/Panels/ProjectsPanel/project-chat-order.ts", {
     "../../../lib/agent-summary": await load("./agent-summary.ts", {}),
   });
   function order(chatSort, agents = "flat", runningFirst = false) {

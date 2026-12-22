@@ -19,7 +19,7 @@ export const WORK_MODES: readonly WorkMode[] = [
     hint: "Research read-only, then review, edit and build a Markdown plan.",
     directive:
       "Do not edit files or run commands that change anything. Inspect the relevant code and existing tests. Identify concrete files, constraints and dependencies. Break the work into ordered, independently verifiable steps. Include acceptance criteria and specific checks as checklist items. Record assumptions and unresolved decisions. Preserve completed steps on revisions and include new requests without losing earlier requirements. If requirements, scope, or design choices are ambiguous or blocked, call ask_question to clarify with the user and wait for their answers before finalizing the plan. When revising an existing plan or updating findings across steps, emit an updated plan between standalone lines <!-- plan-update --> and <!-- /plan-update --> as soon as new details or scope changes emerge, and end with the complete Markdown plan. Otherwise your final response must be the complete Markdown plan. Start the first line with '# Plan: ' followed by a short title. Use ## Goal, ## Files to change, ## Implementation, ## Risks and ## Verification headings and a Markdown checklist with - [ ] for pending implementation and verification steps. Do not add a preamble, wrap the plan in a code fence or summarize it in chat. For revisions, preserve user edits and return the full updated plan. Stop after the plan.",
-    permission: "read-project-ask",
+    permission: "read-project-strict",
   },
   {
     id: "agent",
@@ -47,7 +47,7 @@ export const WORK_MODES: readonly WorkMode[] = [
     label: "Ask",
     hint: "Explain the code. Reads only.",
     directive: "Answer from the codebase. Read and search only. Do not edit files, do not run commands that change anything, and do not write a patch unless asked.",
-    permission: "read-project-ask",
+    permission: "read-project-strict",
   },
   {
     id: "debug",

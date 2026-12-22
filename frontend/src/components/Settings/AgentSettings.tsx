@@ -460,7 +460,7 @@ export const AgentSettings = memo(function AgentSettings({ headerActions, busy, 
           </label>
           <JsonEditor id="agent-settings-policy" value={value.policyJson} disabled={busy} placeholder={POLICY_EXAMPLE} onChange={(policyJson) => onChange({ policyJson })} />
           <p id="agent-settings-policy-hint" className="mt-1 text-[11px] text-zinc-500">
-            Used by Custom policy. autoApprove, autoDeny, and escalate list tool kinds or titles; autoDeny wins over autoApprove. defaultAction (approve, deny, or escalate) covers the rest. An escalation is denied, and the transcript offers Allow and retry. Always ask rules are added to autoDeny on each prompt.
+            Custom Policy respects Read toggles. Installs, credentials and environment access are restricted. Provider isolation is incomplete. autoApprove, autoDeny, and escalate list tool kinds or titles; autoDeny wins over autoApprove. defaultAction (approve, deny, or escalate) covers the rest. An escalation is denied, and the transcript offers Allow and retry. Always ask rules are added to autoDeny on each prompt.
           </p>
         </div>
       </section>

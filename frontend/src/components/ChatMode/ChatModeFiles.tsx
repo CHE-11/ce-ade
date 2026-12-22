@@ -6,7 +6,7 @@ import { acquireProjectWatch } from "@/lib/project-watch";
 import { indexProject, renameProjectPath } from "@/lib/workbench-client";
 import { UNFILED } from "@/lib/stores/chat-mode";
 import type { Workspace } from "@/lib/use-git-ui";
-import { ExplorerPanel } from "../SidePanels/Explorer/ExplorerPanel";
+import { ExplorerPanel } from "../Panels/ExplorerPanel/ExplorerPanel";
 import type { ChatDocument } from "./ChatModeEditor";
 import type { useChatToolTabs } from "./ChatModeToolTabs";
 

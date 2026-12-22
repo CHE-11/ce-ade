@@ -15,18 +15,6 @@ pub struct ChatProject {
     access: Access,
 }
 
-pub(super) fn read_only_edit(request: &PromptRequest, call: &serde_json::Value) -> bool {
-    if !matches!(call["kind"].as_str(), Some("write" | "edit")) {
-        return false;
-    }
-    ["path", "filePath", "file_path", "directory"].iter().any(|key| {
-        call["rawInput"][*key].as_str().is_some_and(|path| {
-            let target = Path::new(&request.project).join(path);
-            request.additional_projects.iter().any(|row| row.read_only() && target.starts_with(&row.path))
-        })
-    })
-}
-
 impl ChatProject {
     pub(super) fn read_only(&self) -> bool {
         matches!(self.access, Access::Read)
@@ -37,7 +25,7 @@ impl ChatProject {
         if (write && !matches!(self.access, Access::Edit)) || !target.starts_with(root) {
             return false;
         }
-        let (Ok(base), Ok(file)) = (root.canonicalize(), target.canonicalize()) else {
+        let (Ok(base), Some(file)) = (root.canonicalize(), super::protection::destination(target, write)) else {
             return false;
         };
         file.strip_prefix(base).is_ok_and(|path| {
@@ -55,7 +43,7 @@ pub(super) fn instructions(app: &AppHandle, request: &PromptRequest) -> Result<S
     }
     let projects = crate::app_settings::app_settings(app)?.projects;
     let mut roots = vec![Path::new(&request.project).canonicalize().map_err(|e| e.to_string())?];
-    let mut body = String::from("\nThis chat also includes the following local projects. Extend the primary project's security mode to these exact roots, capped by each access below. Read means no edits. Edit never overrides a read-only mode. Use absolute file paths and set the working directory per command. Request tool approval if the provider requires it. Tasks MCP belongs to the primary project only. Apply each project's rules only within its own directory.\n");
+    let mut body = String::from("\nThis chat also includes the following local projects. Extend the primary project's security mode to these exact roots, capped by each access below. Read means no edits. Edit never overrides a read-only mode. Use absolute file paths and set the working directory per command. Respect the active protection mode. Tasks MCP belongs to the primary project only. Apply each project's rules only within its own directory.\n");
     for row in &request.additional_projects {
         let root = Path::new(&row.path);
         if !projects.iter().any(|p| p.local_path && p.id == row.id && p.path == row.path)
@@ -69,6 +57,7 @@ pub(super) fn instructions(app: &AppHandle, request: &PromptRequest) -> Result<S
         }
         roots.push(resolved);
         let access = match row.access {
+            _ if request.permission_mode == "full-access" => "Edit",
             Access::Edit if !matches!(request.permission_mode.as_str(), "read-project-strict" | "deny-all" | "read-project-ask" | "approve-reads") => "Edit",
             _ => "Read",
         };
@@ -99,6 +88,8 @@ mod tests {
         assert!(!project.allows(&file, true));
         project.access = Access::Edit;
         assert!(project.allows(&file, true));
+        assert!(project.allows(&dir.join("new-file.txt"), true));
+        assert!(!project.allows(&dir.join("missing-folder/new-file.txt"), true));
         assert!(!project.allows(&dir.join("../agents.rs"), true));
         assert!(serde_json::from_str::<ChatProject>(r#"{"id":"x","path":"x","access":"all"}"#).is_err());
     }

@@ -19,7 +19,7 @@ if (process.argv[2] === "--fixture") {
 } else {
   test("interactive prompts retain the record and use each turn's permission", () => {
     const launcher = readFileSync(new URL("../src-tauri/src/agents/interactive-acpx.cjs", import.meta.url), "utf8");
-    for (const mode of ["read-project-strict", "edit-project-ask", "read-project-ask"]) {
+    for (const mode of ["full-access", "read-project-strict", "edit-project-ask", "policy"]) {
       const result = spawnSync(process.execPath, [
         "-e", launcher, "--", fileURLToPath(import.meta.url), "--fixture", mode,
       ], { encoding: "utf8" });

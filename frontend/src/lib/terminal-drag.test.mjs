@@ -92,7 +92,7 @@ test("project and group terminal icons prioritize failures and active work and c
 test("project tree terminal visibility can override legacy agents only mode", async () => {
   let saved = {};
   const { readProjectsTreeView, writeProjectsTreeView } = await loadTs(
-    "../components/SidePanels/ProjectsPanel/projects-tree-view.ts",
+    "../components/Panels/ProjectsPanel/projects-tree-view.ts",
     { "../../../lib/workspace-state": { readState: () => saved, writeState: (_, value) => { saved = value; } } },
   );
   assert.equal(readProjectsTreeView().hideTerminals, false);

@@ -124,7 +124,7 @@ export function normalizeAiChatSettings(value: Partial<AiChatSettings> | null | 
 
 export const DEFAULT_AGENT_SETTINGS: AgentSettings = {
   defaultAgent: "codex",
-  permissionMode: "read-project-ask",
+  permissionMode: "read-project-strict",
   policyJson: "",
   alwaysAsk: [...DEFAULT_ALWAYS_ASK],
   timeoutSecs: 0,

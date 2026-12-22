@@ -4,7 +4,7 @@ import { commandDirectory, commandResult, commandDetails, commandStatus, command
 import { formatDuration } from "../../lib/chat-stats";
 import { useCommands } from "../../lib/stores/commands";
 import { Dialog } from "../Dialogs/Dialog";
-import { useCommandClock } from "./CommandsPanel";
+import { useCommandClock } from "../Panels/CommandsPanel/CommandsPanel";
 
 function closeViewer() {
   useCommands.getState().inspect(null);

@@ -811,9 +811,7 @@ export interface SwarmAction {
 
 export type AgentPermissionMode =
   | "read-project-strict"
-  | "read-project-ask"
   | "edit-project-ask"
-  | "read-anywhere-edit-project"
   | "full-access"
   | "policy";
 

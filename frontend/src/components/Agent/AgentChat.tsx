@@ -3,13 +3,12 @@ import { captureEdit, editHasSelection, restoreEdit, type SavedEdit } from "@/li
 import { projectKey } from "../../lib/paths";
 import { openTaskConfiguration } from "../../lib/open-task-configuration";
 import { watchTaskConfig } from "../../lib/runtime/task-config";
-import { sessionSummary } from "../../lib/agent/session-summary";
 import { useViewMetrics } from "../../lib/performance/resource-tracker";
 import { Check, ChevronDown, ChevronRight, ClipboardPaste, Copy, Eraser, Eye, FileCode2, FilePen, Loader2, MessageSquarePlus, Pencil, RefreshCw, Scissors, ScrollText, ShieldAlert, ShieldCheck, Sparkles, Square, SquareTerminal, Trash2, Undo2, X } from "lucide-react";
 import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { useChatRename } from "./useChatRename";
 import { useShallow } from "zustand/react/shallow";
 import { BUILTIN_AGENTS, builtinAgentLabel, selectableAgents } from "../../lib/agent-models";
-import { chatLabel } from "../../lib/agent-summary";
 import { AgentBrandIcon, hasAgentBrand } from "./AgentBrandIcon";
 import { cn } from "../../lib/cn";
 import { sessionKey, useSessionSlice, useAgents, type AgentPermissionRequest, type TranscriptItem } from "../../lib/stores/agents";
@@ -39,7 +38,6 @@ import { SwarmRecoveryBanner } from "./SwarmRecoveryBanner";
 import { SwarmRunCard } from "./SwarmRunCard";
 import { AgentTranscript } from "./AgentTranscript";
 import { AgentValidationBanner } from "./AgentValidationBanner";
-import { AgentWorkspaceStrip, type WorkspaceDrawerTab } from "./AgentWorkspaceStrip";
 import { transcriptSelection } from "../../lib/agent/selected-markdown";
 import { permissionForSession } from "../../lib/agent-permissions";
 import { questionForSession } from "../../lib/agent-questions";
@@ -185,193 +183,6 @@ function useChatProviders() {
   const labelOf = (name: string) => customAgents.find((item) => item.name === name)?.label || builtinAgentLabel(name);
   return { agents, labelOf };
 }
-function useChatRename(project: string | null, agent: string, sessionName: string, scope: string) {
-  const sessions = useAgents((state) => state.sessions);
-  const activeAgent = useAgents((state) => state.active.agent);
-  const savedId = useSessionSlice(sessionKey(agent, sessionName), session => session?.recordId);
-  const listed = activeAgent === agent ? sessions.find((item) => item.name === sessionName) ?? null : null;
-  const recordId = listed?.recordId ?? savedId;
-  const [rename, setRename] = useState<string | null>(null);
-  const renameRef = useRef<HTMLInputElement>(null);
-  const skipRename = useRef(false);
-  useEffect(() => setRename(null), [project, agent, sessionName]);
-  useEffect(() => {
-    if (rename == null) return;
-    renameRef.current?.focus();
-    renameRef.current?.select();
-  }, [rename != null]);
-  const startRename = () => {
-    skipRename.current = false;
-    setRename(listed?.title?.trim() || listed?.requestSummary?.trim() || sessionName);
-  };
-
-  const commitRename = () => {
-    if (skipRename.current) {
-      skipRename.current = false;
-      return;
-    }
-    skipRename.current = true;
-    const value = rename;
-    setRename(null);
-    if (value == null || !project || !recordId) return;
-    const next = value.trim();
-    if (next === (listed?.title?.trim() ?? "")) return;
-    void useAgents.getState().renameChat(project, agent, sessionName, recordId, next).catch((caught: unknown) => {
-      useAgents.getState().showNotice(messageOf(caught));
-    });
-  };
-  const input = rename == null ? null : (
-    <input
-      id={scope + "-session-rename"}
-      ref={renameRef}
-      value={rename}
-      aria-label="Chat name"
-      spellCheck={false}
-      onChange={(event) => setRename(event.target.value)}
-      onKeyDown={(event) => {
-        if (event.key === "Enter") {
-          event.preventDefault();
-          commitRename();
-        } else if (event.key === "Escape") {
-          event.preventDefault();
-          skipRename.current = true;
-          setRename(null);
-        }
-      }}
-      onBlur={commitRename}
-      className="h-6 min-w-0 max-w-48 rounded bg-zinc-800 px-1.5 text-xs text-zinc-100 outline-none focus:ring-1 focus:ring-sky-500"
-    />
-  );
-  return { input, startRename, recordId, listed };
-}
-
-export function SidekickPanel({ project, scope }: { project: string | null; scope: string }) {
-  const { agent, name } = useAgents(state => state.active);
-  const current = useAgents(state => state.project);
-  if (!project || !current || !sameProject(project, current)) {
-    return <p id={scope + "-empty"} className="p-3 text-xs text-zinc-400">Open a project to manage chats and workspace checks.</p>;
-  }
-  return <SidekickSession key={JSON.stringify([project, agent, name])} project={project} scope={scope} agent={agent} sessionName={name} />;
-}
-
-function SidekickSession({ project, scope, agent, sessionName }: { project: string; scope: string; agent: string; sessionName: string }) {
-  const sid = (id: string) => scope + "-" + id;
-  const { input, startRename, recordId, listed } = useChatRename(project, agent, sessionName, scope);
-  const sessions = useAgents(state => state.sessions);
-  const header = useSessionSlice(sessionKey(agent, sessionName), useShallow(session => ({
-    running: Boolean(session?.running), syncedTitle: session?.synced?.title,
-  })));
-  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
-  const sessionMenuOpen = !!menu;
-  const sessionMenuStamp = useAgents(state =>
-    sessionMenuOpen ? sessionSummary(state.states).menu.get(agent) ?? "" : null,
-  );
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [drawerTab, setDrawerTab] = useState<WorkspaceDrawerTab>("checks");
-  const sessionNames = useMemo(() => !sessionMenuOpen ? [] : [
-    ...new Set([
-      "main",
-      ...sessions.map(item => item.name),
-      ...Object.values(useAgents.getState().states).filter((item) => item.agent === agent).map((item) => item.name),
-    ]),
-  ], [agent, sessions, sessionMenuOpen, sessionMenuStamp]);
-  const runningNames = useMemo(
-    () => !sessionMenuOpen ? new Set<string>() : new Set(Object.values(useAgents.getState().states).filter((item) => item.agent === agent && item.running).map((item) => item.name)),
-    [agent, sessionMenuOpen, sessionMenuStamp],
-  );
-  const titleOf = (name: string) => {
-    const session = sessions.find((item) => item.name === name);
-    return session ? chatLabel(session) : undefined;
-  };
-  const title = header.syncedTitle || listed?.title || (sessionName.startsWith("synced-") ? listed?.requestSummary || "Synced chat" : sessionName);
-  const pick = (name: string) => {
-    setMenu(null);
-    useEditor.getState().openAgent(agent, name);
-    useAgents.getState().select(agent, name);
-  };
-  return (
-    <section id={scope} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
-      <h2 id={sid("title")} className="px-3 py-2 text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">Sidekick</h2>
-      <div id={sid("session")} className="flex items-center gap-1 px-2 pb-2">
-        {input ?? (
-          <button
-            id={sid("session-picker")}
-            type="button"
-            aria-haspopup="menu"
-            aria-expanded={!!menu}
-            title={title}
-            onClick={event => {
-              const rect = event.currentTarget.getBoundingClientRect();
-              setMenu({ x: rect.left, y: rect.bottom + 4 });
-            }}
-            className="flex h-6 min-w-0 flex-1 items-center gap-1 rounded px-1.5 text-xs text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
-          >
-            <span id={sid("session-picker-label")} className="flex-1 truncate text-left">
-              {title}
-            </span>
-            <ChevronDown id={sid("session-picker-chevron")} size={12} className="shrink-0 text-zinc-500" />
-          </button>
-        )}
-        <button id={sid("rename")} type="button" title={recordId ? "Rename chat" : "This chat is not saved yet"} aria-label="Rename chat"
-          disabled={!recordId || !!input} onClick={startRename} className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-40">
-          <Pencil id={sid("rename-icon")} size={14} />
-        </button>
-      </div>
-      <AgentWorkspaceStrip
-        scope={scope}
-        project={project}
-        agent={agent}
-        sessionName={sessionName}
-        open={drawerOpen}
-        tab={drawerTab}
-        onToggleOpen={(nextTab) => {
-          if (nextTab) {
-            setDrawerTab(nextTab);
-            setDrawerOpen(true);
-          } else {
-            setDrawerOpen((v) => !v);
-          }
-        }}
-        onTabChange={setDrawerTab}
-      />
-      {menu ? (
-        <ContextMenu id={sid("session-picker-menu")} label="Sessions" x={menu.x} y={menu.y} onClose={() => setMenu(null)} className="w-64">
-          {sessionNames.map((name) => {
-            const title = titleOf(name);
-            return (
-              <ContextMenuItem
-                id={domId(sid("session-picker-item"), name)}
-                key={name}
-                icon={name === sessionName ? <Check /> : runningNames.has(name) ? <Loader2 className="animate-spin" /> : <MessageSquarePlus className="opacity-40" />}
-                label={title && title !== name ? title : name}
-                onClick={() => pick(name)}
-              />
-            );
-          })}
-          <ContextMenuSeparator id={sid("session-picker-separator")} />
-          <ContextMenuItem id={sid("session-picker-new")} icon={<MessageSquarePlus />} label="New chat" onClick={() => { setMenu(null); openNewAgentChat(agent); }} />
-          <ContextMenuItem
-            id={sid("session-picker-close")}
-            icon={<Trash2 />}
-            label={`Close "${sessionName}"`}
-            danger
-            disabled={!sessions.some((item) => item.name === sessionName) || header.running}
-            onClick={() => {
-              setMenu(null);
-              void useAgents.getState().closeSession(agent, sessionName).then(() => {
-                const ids = Object.values(useEditor.getState().tabs)
-                  .filter((tab) => tab.kind === "agent" && tab.agent === agent && tab.session === sessionName)
-                  .map((tab) => tab.id);
-                if (ids.length > 0) useEditor.getState().closeTabs(ids);
-              });
-            }}
-          />
-        </ContextMenu>
-      ) : null}
-    </section>
-  );
-}
-
 
 export const AgentChat = memo(function AgentChat({ project, repos, agent, sessionName, focusNonce, scope = "", groupId, visible = true, onOpenDiff, onOpenSettings }: Props) {
   useViewMetrics("agent", visible);

@@ -7,7 +7,7 @@ import { open as openFolder } from "@tauri-apps/plugin-dialog";
 import { AppLogo } from "../AppLogo";
 import { WindowControls } from "../WindowControls";
 import { DocsPanel } from "../Docs/DocsPanel";
-import { ShortcutsPanel } from "../SidePanels/Shortcuts/ShortcutsPanel";
+import { ShortcutsPanel } from "../Panels/ShortcutsPanel/ShortcutsPanel";
 import { AlertCircle, ArrowLeft, BookOpen, Keyboard, Settings, Check, Filter, FolderOpen, Loader2, PanelLeft, Search, X } from "lucide-react";
 import { useCallback, useContext, useDeferredValue, useEffect, useImperativeHandle, useMemo, useRef, useState, type MouseEvent, type Ref } from "react";
 

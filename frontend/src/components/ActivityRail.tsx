@@ -13,6 +13,7 @@ import { useSettings } from "../lib/stores/settings";
 import { useSentSkillCount } from "../lib/stores/skills";
 import { useRunningTaskCount, useTaskCount } from "../lib/stores/tasks";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "./ContextMenu";
+import sidekickRobot from "./Panels/SidekickPanel/sidekick-robot.svg";
 import { TOOL_ICONS } from "./tool-icons";
 
 type Props = {
@@ -308,7 +309,12 @@ export function ActivityRail({ side, changedFiles, onOpenSettings, onOpenDocs }:
         {showBefore ? <DropLine id={`rail-drop-${side}-${band}-${tool}`} edge="top" /> : null}
         {showAfter ? <DropLine id={`rail-drop-${side}-bottom-end`} edge="bottom" /> : null}
         <span id={`rail-${tool}-glyph`} className="relative flex size-5 shrink-0 items-center justify-center">
-          <Icon id={`rail-${tool}-icon`} size={20} strokeWidth={1.5} />
+          {tool === "sidekick" ? (
+            <span id="rail-sidekick-icon" aria-hidden="true" className="size-5 bg-current"
+              style={{ mask: `url("${sidekickRobot}") center / contain no-repeat` }} />
+          ) : (
+            <Icon id={`rail-${tool}-icon`} size={20} strokeWidth={1.5} />
+          )}
           {tool === "scm" && changedFiles > 0 ? <RailCount id="rail-scm-badge" count={changedFiles} tone="bg-sky-600" labeled={labels} /> : null}
           {tool === "skills" && sentSkills > 0 ? <RailCount id="rail-skills-badge" count={sentSkills} tone="bg-violet-600" labeled={labels} /> : null}
           {tool === "history" && runningChats > 0 ? <RailCount id="rail-history-badge" count={runningChats} tone="bg-violet-600" labeled={labels} /> : null}
@@ -436,6 +442,16 @@ export function ActivityRail({ side, changedFiles, onOpenSettings, onOpenDocs }:
                 const band = menu.band;
                 setMenu(null);
                 useLayout.getState().moveTool(tool, otherSide(side), undefined, band);
+              }}
+            />
+            <ContextMenuItem
+              id={`rail-menu-bottom-${selected}`}
+              icon={<PanelBottom />}
+              label="Move to bottom panel"
+              onClick={() => {
+                setMenu(null);
+                useLayout.getState().moveToBottom(selected);
+                requestAnimationFrame(() => document.getElementById("bottom-tab-" + selected)?.focus());
               }}
             />
           </>}

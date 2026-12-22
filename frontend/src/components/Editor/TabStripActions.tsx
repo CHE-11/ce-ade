@@ -1,7 +1,7 @@
 import { Globe, SquareTerminal } from "lucide-react";
 import { cn } from "@/lib/cn";
 import type { ShellOption } from "../../../../types/workbench";
-import { TerminalShellControl } from "../BottomPanel/Terminal/TerminalShellControl";
+import { TerminalShellControl } from "../Panels/TerminalPanel/TerminalShellControl";
 
 export type TabStripActionsProps = {
   canOpenTerminal: boolean;

@@ -20,7 +20,7 @@ function component(path, { react, document } = {}) {
 }
 
 const { MarkdownFolds, MarkdownSection } = component("../components/Editor/MarkdownSection.tsx");
-const { PullRequestMarkdown } = component("../components/Git/PullRequests/PullRequestMarkdown.tsx");
+const { PullRequestMarkdown } = component("../components/Panels/PullRequestsPanel/PullRequestMarkdown.tsx");
 const { MarkdownToolbar, MarkdownToc } = component("../components/Editor/MarkdownToolbar.tsx");
 
 test("Markdown toolbar selects one mode and links the TOC toggle to the group", () => {

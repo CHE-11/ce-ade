@@ -35,7 +35,7 @@ test("pointer drops preserve Explorer selections and single search attachments",
     getElementById: id => id === composer.id ? composer : null,
   };
   const drag = await load("./path-drag.ts", {}, { window, document, Element, HTMLElement: Element, CustomEvent });
-  const { SearchFile } = await load("../components/SidePanels/SearchPanel/SearchPanel.tsx", {
+  const { SearchFile } = await load("../components/Panels/SearchPanel/SearchPanel.tsx", {
     react: await import("react"),
     "react/jsx-runtime": await import("react/jsx-runtime"),
     "lucide-react": await import("lucide-react"),

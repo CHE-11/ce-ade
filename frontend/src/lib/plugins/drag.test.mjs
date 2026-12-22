@@ -44,6 +44,12 @@ test("Plugins drag reaches a rail child outside the nav and a panel on the oppos
     if(node?.props) return node.props.id===id?node.props:find(node.props.children, id);
   }
   layout.left = { order: [], topCount: 0 };
+  layout.moveToBottom = tool => moves.push(tool);
+  find(exports.ActivityRail({side:"right", changedFiles:0})).onContextMenu({preventDefault() {}});
+  const moveBottom = find(exports.ActivityRail({side:"right", changedFiles:0}), "rail-menu-bottom-plugins");
+  assert.equal(moveBottom.label, "Move to bottom panel");
+  moveBottom.onClick();
+  assert.equal(moves.pop(), "plugins");
   const utilities = ["rail-bottom-panel", "rail-labels", "rail-shortcuts", "rail-help", "rail-settings"];
   function utilityIds(side) {
     const rail = exports.ActivityRail({side, changedFiles: 0, onOpenDocs() {}, onOpenSettings() {}});

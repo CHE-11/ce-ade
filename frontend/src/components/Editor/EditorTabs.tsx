@@ -31,7 +31,7 @@ import { useSettings } from "../../lib/stores/settings";
 import { showToast } from "../../lib/stores/toasts";
 import { AgentBrandIcon, hasAgentBrand } from "../Agent/AgentBrandIcon";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "../ContextMenu";
-import { TerminalShellControl } from "../BottomPanel/Terminal/TerminalShellControl";
+import { TerminalShellControl } from "../Panels/TerminalPanel/TerminalShellControl";
 import { FileIcon } from "./FileIcon";
 import { Dialog } from "../Dialogs/Dialog";
 import { Button } from "../Button";

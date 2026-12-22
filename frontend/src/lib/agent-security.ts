@@ -10,38 +10,26 @@ export type AgentPermissionOption = {
 export const AGENT_PERMISSIONS: readonly AgentPermissionOption[] = [
   {
     mode: "read-project-strict",
-    label: "Read this Project, Don't Ask for Other",
-    hint: "Reads and searches inside this project run automatically. Everything else is denied without asking.",
+    label: "Read Only",
+    hint: "Read the primary and included projects. No edits, installs, environment access or credentials. Provider isolation is incomplete.",
     color: "text-emerald-400",
   },
   {
-    mode: "read-project-ask",
-    label: "Read this Project, Allow Asking for Others",
-    hint: "Reads and searches inside this project run automatically. Edits, commands, or access outside this project ask first.",
-    color: "text-sky-400",
-  },
-  {
     mode: "edit-project-ask",
-    label: "Read and Edit this Project, Allow Asking for Others",
-    hint: "Reads, searches, and edits inside this project run automatically. Commands or access outside this project ask first.",
+    label: "Read and Edit",
+    hint: "Edit the primary project and included projects marked Edit. No installs, environment access or credentials. Provider isolation is incomplete.",
     color: "text-amber-400",
   },
   {
-    mode: "read-anywhere-edit-project",
-    label: "Allow Reading Anywhere, Only Edit This Project",
-    hint: "Can read files anywhere on this computer, but may only edit files inside this project.",
-    color: "text-orange-400",
-  },
-  {
     mode: "full-access",
-    label: "Full Access to Read and Write on This Computer",
-    hint: "Full read, write, command, and computer access across this computer. Always ask rules in Agent settings still apply.",
+    label: "Full Access",
+    hint: "Full read, write, command, and computer access across this computer, overriding project toggles. Always ask rules in Agent settings still apply.",
     color: "text-red-400",
   },
   {
     mode: "policy",
-    label: "Custom policy",
-    hint: "Uses the JSON policy from Agent settings. Always ask rules still apply.",
+    label: "Custom Policy",
+    hint: "JSON rules respect project Read toggles. Installs, environment access and credentials remain restricted. Provider isolation is incomplete.",
     color: "text-violet-300",
   },
 ];
@@ -53,11 +41,13 @@ export function normalizePermissionMode(mode: string | null | undefined): AgentP
     case "deny-all":
       return "read-project-strict";
     case "approve-reads":
-      return "read-project-ask";
+      return "read-project-strict";
+    case "read-anywhere-edit-project":
+      return "edit-project-ask";
     case "approve-all":
       return "full-access";
     default:
-      return mode && PERMISSION_MODE_SET.has(mode) ? (mode as AgentPermissionMode) : "read-project-ask";
+      return mode && PERMISSION_MODE_SET.has(mode) ? (mode as AgentPermissionMode) : "read-project-strict";
   }
 }
 
@@ -113,7 +103,7 @@ export const DEFAULT_ALWAYS_ASK: readonly string[] = SECURITY_RULES.filter((rule
 
 // Built-in command approvals still apply to all agents. Draft integration only writes reviewed files.
 export function allowsSwarmDrafts(settings: { permissionMode: string; alwaysAsk: string[] }) {
-  return ["edit-project-ask", "read-anywhere-edit-project", "full-access"].includes(settings.permissionMode)
+  return ["edit-project-ask", "full-access"].includes(settings.permissionMode)
     && settings.alwaysAsk.every(token => DEFAULT_ALWAYS_ASK.includes(token));
 }
 

@@ -1,4 +1,4 @@
-import { CompanionPanel, useCompanionSession } from "../SidePanels/CompanionPanel";
+import { CompanionPanel, useCompanionSession } from "../Panels/CompanionPanel/CompanionPanel";
 import { startupState } from "@/lib/window-state";
 import { secondaryWindow } from "@/lib/workspace-state";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";

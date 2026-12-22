@@ -5,7 +5,7 @@ import { useShallow } from "zustand/react/shallow";
 import { AgentChat } from "../Agent/AgentChat";
 import { PlanEditor } from "./PlanEditor";
 import { SkillFileEditor } from "./SkillFileEditor";
-import { TerminalView } from "../BottomPanel/Terminal/TerminalView";
+import { TerminalPanelView } from "../Panels/TerminalPanel/TerminalPanelView";
 import { cn } from "../../lib/cn";
 import { finishInteraction } from "../../lib/interaction-metrics";
 import { diffDocumentPath } from "../../lib/editor-actions";
@@ -287,7 +287,7 @@ const EditorGroup = memo(function EditorGroup({
         ))}
         {terminalTabs.map((item) => (
           <div id={`terminal-tab-host-${item.key}`} key={item.key} className={tab?.id === item.id ? "flex min-h-0 min-w-0 flex-1 flex-col bg-chrome" : "hidden"}>
-            <TerminalView
+            <TerminalPanelView
               terminalKey={item.key}
               editorTabId={item.id}
               cwd={item.cwd}
