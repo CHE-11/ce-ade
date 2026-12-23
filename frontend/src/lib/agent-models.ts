@@ -1,4 +1,4 @@
-import type { AdvertisedModel, AgentModelQuote, AgentSettings, SessionModelCatalog, ThinkingMode } from "../../../types/git";
+import type { AdvertisedModel, AgentModelQuote, AiChatModel, AgentSettings, SessionModelCatalog, ThinkingMode } from "../../../types/git";
 
 export const THINKING_LEVELS: { id: ThinkingMode; label: string }[] = [
   { id: "none", label: "None" },
@@ -88,7 +88,8 @@ export function selectableAgents(known: readonly string[], enabledAgents: readon
 export function advertisedModelsFor(rows: readonly SessionModelCatalog[], agent: string): AdvertisedModel[] | null {
   const mine = rows.filter((row) => row.agent.toLowerCase() === agent.trim().toLowerCase());
   if (agent.trim().toLowerCase() === "codex") {
-    const probe = mine.find((row) => row.session === "ce-ade-models" && !row.cwd);
+    const probe = mine.find(row => row.session === "paseo" && row.cwd)
+      ?? mine.find((row) => row.session === "ce-ade-models" && !row.cwd);
     return probe?.models ?? null;
   }
   if (mine.length === 0) return null;
@@ -105,20 +106,235 @@ export function advertisedModelsFor(rows: readonly SessionModelCatalog[], agent:
   return models;
 }
 
-/** Keeps catalog prices for advertised ids and appends advertised models the catalog does not know. */
-export function quotesForAdvertised(catalog: readonly AgentModelQuote[], advertised: readonly AdvertisedModel[] | null): AgentModelQuote[] {
-  if (!advertised) return [...catalog];
-  const byId = new Map(catalog.map((model) => [model.id, model]));
-  return advertised.map(
-    (model) => byId.get(model.id) ?? { id: model.id, name: model.name || model.id, inputPerMillion: Number.NaN, outputPerMillion: Number.NaN },
-  );
+type Catalog = Record<string, readonly AgentModelQuote[]>;
+
+function claudeName(name: string) {
+  return name.trim().toLowerCase().replace(/^.*\//, "").replace(/^claude[ -]+/, "").replace(/\s*\(latest\)$/, "").replace(/[ ._-]+/g, "-");
 }
 
-export function providerModels(agent: string, defaultModelId: string, catalog: readonly AgentModelQuote[], advertised: readonly SessionModelCatalog[] | null) {
+export function claudeMetadata(model: AdvertisedModel, catalog: Catalog, agent = "") {
+  const [provider, id] = model.id.includes("/") ? model.id.toLowerCase().split("/", 2) : [agent, model.id.toLowerCase()];
+  const copilot = provider === "github-copilot" || provider === "copilot";
+  const claude = provider === "claude-agent" || provider === "claude" || provider === "anthropic";
+  if (!claude && !id.startsWith("claude-")) return;
+  const alias = claudeName(id);
+  const family = alias.split("-")[0];
+  const named = claudeName(model.name);
+  const key = /\d/.test(alias) ? alias : named.startsWith(family + "-") && /\d/.test(named) ? named : alias;
+  const upstream = catalog.claude ?? [];
+  const pools = copilot ? [catalog.copilot ?? [], upstream] : [upstream];
+  const find = (rows: readonly AgentModelQuote[]) =>
+    rows.find(row => row.id === id) ??
+    rows.find(row => row.id === "claude-" + key) ??
+    rows.find(row => claudeName(row.name) === key || claudeName(row.id) === key);
+  const quote = pools.map(find).find(Boolean);
+  if (quote) {
+    const fallback = copilot ? find(upstream) : undefined;
+    return {
+      ...quote,
+      releaseDate: quote.releaseDate ?? fallback?.releaseDate,
+      lastUpdated: quote.lastUpdated ?? fallback?.lastUpdated,
+    };
+  }
+  // A bare family alias follows the newest standard release. Never substitute a different explicit version.
+  if (!claude || !["opus", "sonnet", "haiku", "fable"].includes(key)) return;
+  const latest = upstream.filter(row => {
+    const name = claudeName(row.name);
+    return name.startsWith(key + "-") && /^\d+(-\d+)?$/.test(name.slice(key.length + 1));
+  }).sort((a, b) => (b.releaseDate ?? "").localeCompare(a.releaseDate ?? "") ||
+    b.name.localeCompare(a.name, undefined, { numeric: true }))[0];
+  if (latest) return { ...latest, estimatedFrom: latest.name };
+}
+
+function modelKey(value: string) {
+  return value.toLowerCase().replace(/^.*\//, "").replace(/^(google|openai) +/, "")
+    .replace(/[^a-z0-9]+/g, "-").replace(/-$/, "");
+}
+
+const referenceProviders = new Map([
+  ["muse", "muse"], ["flint", "flint"], ["hy4", "tencent"], ["big", "opencode"],
+  ["grok", "xai"], ["composer", "cursor"], ["kimi", "moonshotai"], ["glm", "zai"],
+  ["deepseek", "deepseek"], ["mimo", "xiaomi"], ["nemotron", "nvidia"],
+]);
+
+function referenceKey(value: string) {
+  return modelKey(value)
+    .replace(/^cursor-composer-/, "composer-")
+    .replace(/^(composer|muse-ember|muse-wonder|flint)-v(?=\d)/, "$1-")
+    .replace(/^(muse-wonder|muse-ember)-(\d+)-0$/, "$1-$2")
+    .replace(/^nvidia-nemotron-/, "nemotron-")
+    .replace(/^glm-(\d+)p(\d+)/, "glm-$1-$2")
+    .replace(/^deepseek-v(\d)(\d)(?=-|$)/, "deepseek-v$1-$2");
+}
+
+function referenceMetadata(model: AdvertisedModel, catalog: Catalog, agent: string): AgentModelQuote | undefined {
+  const key = referenceKey(model.id);
+  const upstream = referenceProviders.get(key.split("-")[0]);
+  if (!upstream) return;
+  const provider = model.id.includes("/") ? model.id.split("/")[0].toLowerCase() : agent;
+  const free = provider === "opencode" && key.endsWith("-free");
+  const base = free ? key.slice(0, -5) : key.replace(/^(deepseek-v.+)-(?:\d{4}|\d{8})$/, "$1");
+  const pools = new Set([catalog[provider], catalog["@" + provider], catalog["@" + upstream],
+    catalog["@opencode"], catalog.opencode, catalog["@vercel"], catalog["@openrouter"]]);
+  if (["cursor", "muse", "flint", "tencent", "opencode"].includes(upstream)) {
+    for (const [source, rows] of Object.entries(catalog)) {
+      if (source.startsWith("@")) pools.add(rows);
+    }
+  }
+  const find = (target: string) => {
+    let best: AgentModelQuote | undefined;
+    for (const rows of pools) {
+      if (!rows) continue;
+      const row = rows.find(item => referenceKey(item.id) === target) ??
+        rows.find(item => referenceKey(item.name) === target && !referenceKey(item.id).endsWith("-free"));
+      if (!row) continue;
+      best = best ? {
+        ...best,
+        inputPerMillion: Number.isFinite(best.inputPerMillion) ? best.inputPerMillion : row.inputPerMillion,
+        outputPerMillion: Number.isFinite(best.outputPerMillion) ? best.outputPerMillion : row.outputPerMillion,
+        releaseDate: best.releaseDate ?? row.releaseDate,
+        lastUpdated: best.lastUpdated ?? row.lastUpdated,
+      } : row;
+      if (best.releaseDate && best.lastUpdated && Number.isFinite(best.inputPerMillion) && Number.isFinite(best.outputPerMillion)) break;
+    }
+    return best;
+  };
+  const exact = find(key);
+  if (key === base) return exact;
+  const fallback = find(base);
+  if (!free && !exact) return fallback && { ...fallback, estimatedFrom: fallback.name };
+  return {
+    id: model.id, name: model.name,
+    inputPerMillion: exact?.inputPerMillion ?? 0,
+    outputPerMillion: exact?.outputPerMillion ?? 0,
+    releaseDate: exact?.releaseDate ?? fallback?.releaseDate,
+    lastUpdated: exact?.lastUpdated ?? fallback?.lastUpdated,
+    estimatedFrom: fallback && (!exact?.releaseDate || !exact.lastUpdated) ? fallback.name : undefined,
+  };
+}
+
+function catalogMetadata(model: AdvertisedModel, catalog: Catalog, agent = ""): AgentModelQuote | undefined {
+  const id = modelKey(model.id);
+  const gemini = id.startsWith("gemini-");
+  if (!gemini && !id.startsWith("gpt-")) {
+    return referenceMetadata(model, catalog, agent) ?? claudeMetadata(model, catalog, agent);
+  }
+
+  const provider = model.id.includes("/") ? model.id.split("/")[0].toLowerCase() : agent;
+  const upstream = (gemini ? catalog.gemini : catalog.codex) ?? [];
+  const find = (rows: readonly AgentModelQuote[], key: string) =>
+    rows.find(row => row.id === key) ??
+    rows.find(row => modelKey(row.id) === key || modelKey(row.name) === key);
+  const direct = find(upstream, id) ?? (gemini ? find(catalog["@google"] ?? [], id) : undefined);
+  const copilot = provider === "github-copilot" || provider === "copilot"
+    ? find(catalog.copilot ?? [], id) : undefined;
+  if (copilot) return {
+    ...copilot,
+    releaseDate: copilot.releaseDate ?? direct?.releaseDate,
+    lastUpdated: copilot.lastUpdated ?? direct?.lastUpdated,
+  };
+  if (direct) return direct;
+
+  // Preserve runtime IDs. A routing tier or orchestrator can have its own rates.
+  const estimate = (row?: AgentModelQuote) => row && { ...row, estimatedFrom: row.name };
+  if (/^gemini-\d+-\d+-pro$/.test(id)) {
+    const preview = [...upstream, ...(catalog["@google"] ?? [])].filter(row => {
+      const slug = modelKey(row.id);
+      return slug === id + "-preview" || slug === id + "-latest" ||
+        (slug.startsWith(id + "-preview-") && /^[\d-]+$/.test(slug.slice(id.length + 9)));
+    }).sort((a, b) => (b.releaseDate ?? "").localeCompare(a.releaseDate ?? ""));
+    return estimate(preview[0]);
+  }
+  const base = id.replace(/-(fast|highspeed)$/, "");
+  if (base !== id) {
+    const quote = find(upstream, base + "-priority") ?? find(upstream, base);
+    if (quote) return estimate(quote);
+  }
+  const orchestrator = /^gemini-pro-orchestrator(?:-([a-z0-9]+))?$/.exec(id);
+  const named = modelKey(model.name);
+  if (orchestrator && /^gemini-\d/.test(named)) {
+    const quote = find(upstream, named);
+    if (quote) return estimate(quote);
+  }
+  // Match a named generation across minor releases, without crossing a major version.
+  const generation = /^(gemini|gpt)-(\d+)-([a-z]+)$/.exec(base);
+  if (!orchestrator && !generation) return;
+  const family = orchestrator?.[1] ?? generation?.[3] ?? "pro";
+  const major = generation?.[2];
+  const matches = (value: string) => {
+    const key = modelKey(value);
+    if (!key.startsWith(gemini ? "gemini-" : "gpt-")) return false;
+    const tokens = key.split("-").slice(1);
+    if (major && tokens[0] !== major) return false;
+    if (!tokens.includes(family)) return false;
+    // A named orchestrator may include "pro", but never borrow a different tier.
+    return tokens.every(token => token === family || /^\d+$/.test(token) ||
+      ["preview", "latest", "stable", "experimental", "exp", "high", "low"].includes(token) ||
+      (gemini && token === "pro"));
+  };
+  const candidates = upstream.filter(row => matches(row.id) || matches(row.name));
+  candidates.sort((a, b) => (b.releaseDate ?? "").localeCompare(a.releaseDate ?? "") ||
+    a.id.length - b.id.length || a.id.localeCompare(b.id));
+  return estimate(candidates[0]);
+}
+
+export function gatewayMetadata(model: AiChatModel, catalog: Catalog, dates?: Pick<AiChatModel, "releaseDate" | "lastUpdated">): AiChatModel {
+  if (model.inputPerMillion != null && model.outputPerMillion != null && dates?.releaseDate && dates.lastUpdated) return { ...dates, ...model };
+  const match = catalogMetadata(model, catalog);
+  return {
+    ...model,
+    inputPerMillion: model.inputPerMillion ?? match?.inputPerMillion,
+    outputPerMillion: model.outputPerMillion ?? match?.outputPerMillion,
+    releaseDate: model.releaseDate ?? dates?.releaseDate ?? match?.releaseDate,
+    lastUpdated: model.lastUpdated ?? dates?.lastUpdated ?? match?.lastUpdated,
+    estimatedFrom: match?.estimatedFrom,
+  };
+}
+
+export function quotesForAdvertised(catalog: readonly AgentModelQuote[], advertised: readonly AdvertisedModel[] | null, agent = "", catalogs: Catalog = {}): AgentModelQuote[] {
+  advertised ??= catalog;
+  const byId = new Map(catalog.map((model) => [model.id, model]));
+  const sources = { ...catalogs, [agent]: catalog };
+  return advertised.map((model) => {
+    const exact = byId.get(model.id);
+    if (exact?.releaseDate && exact.lastUpdated && Number.isFinite(exact.inputPerMillion) && Number.isFinite(exact.outputPerMillion)) return exact;
+    const match = catalogMetadata(model, sources, agent);
+    if (exact) return {
+      ...exact,
+      estimatedFrom: exact.estimatedFrom ?? match?.estimatedFrom,
+      inputPerMillion: Number.isFinite(exact.inputPerMillion) ? exact.inputPerMillion : match?.inputPerMillion ?? Number.NaN,
+      outputPerMillion: Number.isFinite(exact.outputPerMillion) ? exact.outputPerMillion : match?.outputPerMillion ?? Number.NaN,
+      releaseDate: exact.releaseDate ?? match?.releaseDate,
+      lastUpdated: exact.lastUpdated ?? match?.lastUpdated,
+    };
+    if (match) return { ...match, id: model.id, name: model.name };
+    return { id: model.id, name: model.name || model.id, inputPerMillion: Number.NaN, outputPerMillion: Number.NaN };
+  });
+}
+
+export type ModelSort = "default" | "price-asc" | "price-desc" | "updated-desc" | "updated-asc" | "release-desc" | "release-asc";
+
+export function sortModels<T extends AiChatModel>(rows: T[], sort: ModelSort) {
+  if (sort === "default") return rows;
+  const direction = sort.endsWith("-asc") ? 1 : -1;
+  const value = (row: T) => {
+    if (sort.startsWith("price")) return row.outputPerMillion ?? Number.NaN;
+    return Date.parse((sort.startsWith("updated") ? row.lastUpdated : row.releaseDate) ?? "");
+  };
+  return rows.sort((a, b) => {
+    const left = value(a);
+    const right = value(b);
+    if (!Number.isFinite(left)) return Number.isFinite(right) ? 1 : 0;
+    if (!Number.isFinite(right)) return -1;
+    return direction * (left - right) || a.name.localeCompare(b.name);
+  });
+}
+
+export function providerModels(agent: string, defaultModelId: string, catalog: readonly AgentModelQuote[], advertised: readonly SessionModelCatalog[] | null, catalogs: Catalog = {}) {
   const accessible = advertised && advertisedModelsFor(advertised, agent);
-  const quotes = agent === "codex" && accessible == null ? [] : quotesForAdvertised(catalog, accessible);
+  const quotes = agent === "codex" && accessible == null ? [] : quotesForAdvertised(catalog, accessible, agent, catalogs);
   const rows = agent !== "codex" && defaultModelId && !quotes.some(model => model.id === defaultModelId)
-    ? [...quotes, { id: defaultModelId, name: defaultModelId, inputPerMillion: Number.NaN, outputPerMillion: Number.NaN }]
+    ? [...quotes, ...quotesForAdvertised(catalog, [{ id: defaultModelId, name: defaultModelId }], agent, catalogs)]
     : quotes;
   return { rows, quotes, accessible, defaultModelId };
 }
@@ -144,6 +360,6 @@ export function priceTone(outputPerMillion: number) {
 export function tokenPrice(value: number) {
   if (!Number.isFinite(value)) return "";
   const digits = value >= 100 ? 0 : value >= 10 ? 1 : value >= 1 ? 2 : 3;
-  const text = value.toFixed(digits).replace(/\.?0+$/, "");
+  const text = digits ? value.toFixed(digits).replace(/\.?0+$/, "") : value.toFixed(0);
   return `$${text}`;
 }

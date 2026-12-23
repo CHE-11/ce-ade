@@ -283,9 +283,7 @@ test("a late completion updates only the original Chat Mode tab and uses its sto
     "../ai-chat-models": { hiddenAiChatModels: () => [], chosenAiChatModel: () => "model" },
     "./settings": { useSettings: { getState: () => ({ aiChat: { models: {} } }) } },
     "../chat-client": {
-      aiChatWatch: async () => {},
       listenAiChatEvents: async fn => { emit = fn; return () => {}; },
-      listenAiChatChanged: async () => () => {},
       aiChatSend: async request => {
         calls.push(request.chatFolder);
         return { turnId: "turn", conversation };
@@ -358,7 +356,7 @@ test("Chat Mode Files keeps nested documents separate and protects unsaved tabs"
     },
     "@/lib/git-client": { chatModeRequest: async (folder, op) => {
       assert.equal(folder, "config");
-      if (op.kind === "sharedDirectory") return "config/ai/chat-mode-ai-chats/files";
+      if (op.kind === "sharedDirectory") return "config/ai/chats/files";
       assert.equal(op.kind, "readFile");
       reads.push(op.name);
       return "original";
@@ -384,7 +382,7 @@ test("Chat Mode Files keeps nested documents separate and protects unsaved tabs"
   assert.throws(() => render().checkClosed("one"), /Close one/);
   await assert.rejects(render().move("one", "two", true), /Close two/);
   await render().move("one", "nested/one", false);
-  assert.deepEqual(structuredClone(moves), [["config/ai/chat-mode-ai-chats/files", "one", "nested/one", [], false]]);
+  assert.deepEqual(structuredClone(moves), [["config/ai/chats/files", "one", "nested/one", [], false]]);
   assert.equal(render().active.name, "nested/one/a.txt");
   assert.equal(render().openDraft("nested/one/a.txt"), "changed");
   assert.equal(render().tabs[1].dirty, false);

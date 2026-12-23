@@ -6,7 +6,7 @@ import { Hosted, type Source, type SharingProps } from "../../../../../companion
 import type { Access } from "../../../../../companion/src/lib/catalog";
 import { useProjects } from "@/lib/stores/projects";
 import { sessionKey, useAgents } from "@/lib/stores/agents";
-import { defaultChat } from "@/lib/stores/ai-chat";
+import type { defaultChat } from "@/lib/stores/ai-chat";
 
 function agent(): Source | undefined {
   const state = useAgents.getState();
@@ -48,6 +48,10 @@ type Session = typeof defaultChat;
 import { desktopBridge } from "@/lib/companion/desktop";
 let currentMode: Session | undefined;
 let openModes: Map<string,Session> | undefined;
+function observe(refresh:()=>void) {
+  const stops=[useAgents.subscribe(refresh),useProjects.subscribe(refresh)];
+  return ()=>stops.forEach(stop=>stop());
+}
 const bridge = () => desktopBridge(() => Array.from(openModes?.values() ?? []));
 export function useCompanionSession(session?: Session, modes?: Map<string,Session>) {
   useLayoutEffect(() => {
@@ -60,7 +64,6 @@ export function useCompanionSession(session?: Session, modes?: Map<string,Sessio
 export function companionSources() {
   return {
     "Agent Chat": agent,
-    "AI Chat": () => ai(defaultChat, "AI Chat"),
     "Chat Mode": () => currentMode && ai(currentMode, "Chat Mode"),
   };
 }
@@ -76,7 +79,7 @@ export function CompanionRuntime() {
     return () => window.removeEventListener("companion-panel", locate);
   }, []);
   if (getCurrentWindow().label !== "main") return null;
-  return <Hosted sources={companionSources()} vault={hostedEnrollment} bridge={bridge} sharing={SharingControls}
+  return <Hosted observe={observe} sources={companionSources()} vault={hostedEnrollment} bridge={bridge} sharing={SharingControls}
     setupHelp={target && <SyncHelp id={target.id+"-help"} />}
     render={view => target ? createPortal(view, target) : null} />;
 }
@@ -212,26 +215,16 @@ function SyncHelp({id}: {id: string}) {
             <details id={id+"-hosting"} className="mt-1">
               <summary id={id+"-hosting-title"} className="cursor-pointer rounded font-medium hover:underline focus-visible:outline-2">Host and enroll devices</summary>
               <div id={id+"-guide"} className="mt-2 space-y-2">
-                <p id={id+"-database"} className="font-medium">Connect to DigitalOcean PostgreSQL</p>
-                <p id={id+"-install"}>In Databases, open your cluster and find Connection Details. Copy the connection string and download the CA certificate. Add the Companion app or Droplet as a trusted source.</p>
-                <p id={id+"-certificate"}>Save the CA as ca-certificate.crt in the deployed companion folder. Use your database credentials, host, port and database name below. Replace any existing sslmode with verify-full.</p>
-                <code id={id+"-url"} className={command}>postgresql://USER:PASSWORD@HOST:25060/DB?sslmode=verify-full&amp;sslrootcert=./ca-certificate.crt</code>
-                <p id={id+"-tokens"}>Choose one hosting option. The first enrollment creates the tables. Use one account (personal here) and unique device names. Save each token privately as it appears. Each is shown only once.</p>
-                <details id={id+"-droplet"} className="space-y-1">
-                  <summary id={id+"-droplet-title"} className="cursor-pointer rounded font-medium hover:underline focus-visible:outline-2">Droplet or self-managed server</summary>
-                  <p id={id+"-env"}>SSH into the server and open the companion folder. Create .env.local with the line below, replacing YOUR_URL with the full connection string. Keep this file out of Git.</p>
-                  <code id={id+"-env-example"} className={command}>{'DATABASE_URL="YOUR_URL"'}</code>
-                  <p id={id+"-deploy"}>Install dependencies, enroll both devices and start the production server behind an HTTPS reverse proxy.</p>
-                  <code id={id+"-droplet-commands"} className={command}>{"pnpm install --frozen-lockfile\nnode --env-file=.env.local scripts/enroll.mjs personal office desktop\nnode --env-file=.env.local scripts/enroll.mjs personal phone mobile\npnpm build\npnpm start"}</code>
+                <p>Run one Companion web service using Node 24 and HTTPS. Both devices connect to the same address. No storage volume is needed.</p>
+                <p>On a trusted machine, run this in companion. Save each private token separately. Copy only the generated JSON array into the server setting COMPANION_DEVICES.</p>
+                <code className={command}>pnpm enroll personal office desktop phone mobile</code>
+                <details><summary>Droplet or self-managed server</summary>
+                  <p>Set COMPANION_DEVICES in the service configuration. Run pnpm build then pnpm start. Forward WebSocket upgrades for /api/v2/relay and allow at least 60 seconds of idle time.</p>
                 </details>
-                <details id={id+"-platform"} className="space-y-1">
-                  <summary id={id+"-platform-title"} className="cursor-pointer rounded font-medium hover:underline focus-visible:outline-2">DigitalOcean App Platform</summary>
-                  <p id={id+"-service"}>Deploy companion as a web service. Include the CA file in the deployment. Use pnpm build to build and pnpm start to run.</p>
-                  <p id={id+"-runtime"}>In the app’s Settings, select the service and edit Environment Variables. Add DATABASE_URL with the full connection string as its value. Select runtime scope and Encrypt, then save.</p>
-                  <p id={id+"-console"}>After deployment, open the service’s Console and run both commands.</p>
-                  <code id={id+"-enroll"} className={command}>{"pnpm enroll personal office desktop\npnpm enroll personal phone mobile"}</code>
+                <details><summary>DigitalOcean App Platform</summary>
+                  <p>Use one web service instance. Set COMPANION_DEVICES as an encrypted runtime value. Build with pnpm build and run pnpm start. Enable WebSocket forwarding.</p>
                 </details>
-                <p id={id+"-address"}>Use the web app’s HTTPS address (for example, https://companion.example.com) on both devices. Keep DATABASE_URL on the server.</p>
+                <p id={id+"-address"}>Use the web app’s HTTPS address (for example, https://companion.example.com) on both devices.</p>
               </div>
             </details>
           </li>

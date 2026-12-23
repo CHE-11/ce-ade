@@ -142,8 +142,8 @@ function CompletionSettings({ value, busy, onChange }: Pick<EditorSettingsProps,
         <CompletionModelSelector id="completion-model" value={value.completionModel} disabled={busy}
           onChange={completionModel => onChange({ completionModel })} />
       </div>
-      <NumberField id="completion-delay" label="Maximum typing delay (ms)" min={100} max={3000} step={50} disabled={busy} value={value.completionDelay} onChange={completionDelay => onChange({ completionDelay })} />
-      <NumberField id="completion-tokens" label="Maximum output tokens" min={16} max={1024} disabled={busy} value={value.completionTokens} onChange={completionTokens => onChange({ completionTokens })} />
+      <NumberField id="completion-delay" label="Max. typing delay (ms)" min={100} max={3000} step={50} disabled={busy} value={value.completionDelay} onChange={completionDelay => onChange({ completionDelay })} />
+      <NumberField id="completion-tokens" label="Max. output tokens" min={16} max={1024} disabled={busy} value={value.completionTokens} onChange={completionTokens => onChange({ completionTokens })} />
       <Toggle id="completion-multiline" label="Multiline suggestions" disabled={busy} checked={value.completionMultiline} onChange={completionMultiline => onChange({ completionMultiline })} />
       <div id="completion-always-ignore-field" className={cn("sm:col-span-2", useChangedClass("completion-always-ignore-field"))}>
         <label id="completion-always-ignore-label" htmlFor="completion-always-ignore" className={labelClass}>

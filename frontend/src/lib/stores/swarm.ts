@@ -14,6 +14,7 @@ import { readState, writeState } from "../workspace-state";
 
 type Usage = ReturnType<typeof emptyUsage>;
 export type Run = SwarmSnapshot & {
+  workerTimes?: Record<string, { started: number; ended?: number }>;
   project?: string;
   workerStops?: Record<string,boolean>;
   attempts?: string[];
@@ -93,7 +94,13 @@ export function snapshot(update:SwarmSnapshot) {
   for (const worker of update.workers) {
     if (worker.state==="running") attempts.add(worker.id);
   }
-  save({...run,...update,attempts:[...attempts],timeline:[...run.timeline,...changes].slice(-200)});
+  const workerTimes = { ...run.workerTimes };
+  for (const worker of update.workers) {
+    const time = workerTimes[worker.id];
+    if (!time && worker.state === "running") workerTimes[worker.id] = { started: Date.now() };
+    else if (time && !time.ended && worker.state !== "running") workerTimes[worker.id] = { ...time, ended: Date.now() };
+  }
+  save({...run,...update,workerTimes,attempts:[...attempts],timeline:[...run.timeline,...changes].slice(-200)});
 }
 export { countTokens };
 

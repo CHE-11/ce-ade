@@ -97,14 +97,15 @@ In **Settings → App**, choose **Browse** and select a private folder. An empty
 | `ce-ade.css` | Theme overrides |
 | `skills/` | Shared skills |
 | `plugins/` | Installed packages and portable plugin preferences |
-| `ai/` | Conversations, deletion records and saved agent transcripts |
-| `ai/chat-mode-ai-chats/` | Chat Mode projects, files and conversations |
+| `ai/agents/` | Saved agent transcripts |
+| `ai/receipts/` | Device acknowledgments for synced agent transcript revisions |
+| `ai/chats/` | Chat Mode projects, files, conversations and local workspace chats |
 
 On Windows the default is `%LOCALAPPDATA%\ce-ade\config`. Workspace state, temporary plans and local profiles use sibling folders `state`, `temp` and `local`. Debug builds use a separate `%LOCALAPPDATA%\ce-ade-dev` folder with their own `config` and `state-dev` folders. Credentials and plugin execution approvals stay on each machine.
 
 To share settings with MEGA, select an empty synced folder on the first computer. Wait for it to finish syncing before selecting that same folder on the second computer. Keep access private. Conversations can include source code and sensitive messages. Review plugins before enabling them on another computer. Use **Locate folder** to link local project paths.
 
-ce-ade copies older history and plugin files when safe and leaves originals in place. For conflicts, review the paths under **Settings → App** and choose which version to keep. You can keep both versions of a chat. If storage is unavailable, reconnect it and choose **Retry migration**. Open chat history again to recover queued replies. Keep the `ai/deleted` folder to prevent deleted conversations from reappearing.
+ce-ade copies older history and plugin files when safe and leaves originals in place. For conflicts, review the paths under **Settings → App** and choose which version to keep. You can keep both versions of a chat. If storage is unavailable, reconnect it and choose **Retry migration**. Open chat history again to recover queued replies. Keep the `ai/chats/deleted` folder to prevent deleted conversations from reappearing.
 
 In **Settings ➜ App ➜ App Config**, enable **Sync chats through App Config**. Choose whether to include existing chats. Open a synced conversation from Projects or Agent History. The first reply includes the visible conversation as quoted context for a local session. Provider permissions and live processes stay on their original computer. Right-click a synced row for sharing details.
 

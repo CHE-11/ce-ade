@@ -10,7 +10,7 @@ enum Access {
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct ChatProject {
-    id: String,
+    pub(super) id: String,
     pub(super) path: String,
     access: Access,
 }

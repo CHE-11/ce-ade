@@ -27,7 +27,8 @@ import {
   BUILTIN_AGENTS,
   builtinAgentLabel,
   isThinkingLevel,
-  priceTone,
+  sortModels,
+  type ModelSort,
   selectableAgents,
   orderAgents,
   THINKING_LEVELS,
@@ -53,6 +54,8 @@ import {
   type CustomAgentDraft,
 } from "./agent-settings-shared";
 import { AgentCombobox } from "./AgentCombobox";
+import { ModelDateLabel } from "./ModelDateLabel";
+import { ModelSortSelect } from "./ModelSortSelect";
 import { ModelGroupToggle } from "./ModelGroupToggle";
 import { ModelCombobox, ModelPrice } from "./ModelCombobox";
 import { ThinkingCombobox } from "./ThinkingCombobox";
@@ -68,8 +71,7 @@ type AgentSettingsPanelProps = {
 };
 
 type ProviderFilter = "all" | "enabled" | "installed" | "updates" | "custom";
-type ModelFilter = "all" | "visible" | "hidden" | "budget" | "standard" | "premium";
-type ModelSort = "default" | "name" | "price-asc" | "price-desc" | "visible-first";
+type ModelFilter = "all" | "visible" | "hidden";
 
 const inputClass =
   "h-8 w-full rounded-md border border-zinc-700 bg-zinc-950 px-2.5 text-sm text-zinc-100 outline-none placeholder:text-zinc-600 focus:border-sky-500 disabled:opacity-50";
@@ -195,7 +197,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
 
   useEffect(() => () => stopProviderDrag.current?.(), []);
 
-  const builtins = runtime?.builtinAgents.length ? runtime.builtinAgents : BUILTIN_AGENTS;
+  const builtins = value.runtime === "paseo" ? ["codex"] : runtime?.builtinAgents.length ? runtime.builtinAgents : BUILTIN_AGENTS;
   const customNames = useMemo(
     () => value.customAgents.map((agent) => agent.name.trim().toLowerCase()).filter(Boolean),
     [value.customAgents],
@@ -212,7 +214,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
   useEffect(() => {
     ensureLoaded(listed, online);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [online]);
+  }, [online, value.runtime]);
 
   useEffect(() => {
     if (value.defaultAgent && !auth[value.defaultAgent] && !authErrors[value.defaultAgent] && !authChecking.includes(value.defaultAgent)) {
@@ -252,7 +254,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
   }, [ordered, providerQuery, providerFilter, clis, customSet, value.enabledAgents, value.customAgents]);
 
   const modelsForProvider = (agent: string) =>
-    providerModels(agent, value.models[agent] ?? "", catalog[agent] ?? [], advertised);
+    providerModels(agent, value.models[agent] ?? "", catalog[agent] ?? [], advertised, catalog);
 
   const activeData = useMemo(() => modelsForProvider(provider), [provider, advertised, catalog, value.models]);
   const defaultAgentData = useMemo(() => modelsForProvider(value.defaultAgent), [value.defaultAgent, advertised, catalog, value.models]);
@@ -270,42 +272,11 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
       const shown = !providerHidden.has(model.id);
       if (modelFilter === "visible" && !shown) return false;
       if (modelFilter === "hidden" && shown) return false;
-      if (modelFilter === "budget") {
-        if (!Number.isFinite(model.outputPerMillion) || priceTone(model.outputPerMillion) !== "emerald") return false;
-      } else if (modelFilter === "standard") {
-        if (!Number.isFinite(model.outputPerMillion) || priceTone(model.outputPerMillion) !== "sky") return false;
-      } else if (modelFilter === "premium") {
-        const tone = Number.isFinite(model.outputPerMillion) ? priceTone(model.outputPerMillion) : null;
-        if (tone !== "amber" && tone !== "rose") return false;
-      }
       if (!needle) return true;
       return model.name.toLowerCase().includes(needle) || model.id.toLowerCase().includes(needle);
     });
 
-    if (modelSort === "default") return filtered;
-    const copy = [...filtered];
-    if (modelSort === "name") {
-      copy.sort((a, b) => a.name.localeCompare(b.name));
-    } else if (modelSort === "price-asc") {
-      copy.sort((a, b) => {
-        const pa = Number.isFinite(a.outputPerMillion) ? a.outputPerMillion : Number.POSITIVE_INFINITY;
-        const pb = Number.isFinite(b.outputPerMillion) ? b.outputPerMillion : Number.POSITIVE_INFINITY;
-        return pa - pb || a.name.localeCompare(b.name);
-      });
-    } else if (modelSort === "price-desc") {
-      copy.sort((a, b) => {
-        const pa = Number.isFinite(a.outputPerMillion) ? a.outputPerMillion : -1;
-        const pb = Number.isFinite(b.outputPerMillion) ? b.outputPerMillion : -1;
-        return pb - pa || a.name.localeCompare(b.name);
-      });
-    } else if (modelSort === "visible-first") {
-      copy.sort((a, b) => {
-        const va = providerHidden.has(a.id) ? 1 : 0;
-        const vb = providerHidden.has(b.id) ? 1 : 0;
-        return va - vb || a.name.localeCompare(b.name);
-      });
-    }
-    return copy;
+    return sortModels(filtered, modelSort);
   }, [activeData.rows, modelQuery, modelFilter, modelSort, providerHidden]);
 
   const setAgentEnabled = (agent: string, on: boolean) => {
@@ -646,12 +617,12 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
               <section id="agent-providers-runtime" aria-labelledby="agent-providers-runtime-label" className="flex w-full items-center justify-between gap-3 px-3 py-3">
                 <div id="agent-providers-runtime-text" className="min-w-0 flex-1">
                   <h4 id="agent-providers-runtime-label" className="flex items-center gap-2 text-sm font-medium text-zinc-100">
-                    <input id="acpx-radio" type="radio" name="agent-runtime" value="acpx" aria-label="ACPX" checked readOnly className="size-3.5 shrink-0 accent-sky-500" />
+                    <input id="acpx-radio" type="radio" name="agent-runtime" value="acpx" aria-label="ACPX" checked={value.runtime !== "paseo"} onChange={() => onChange({ runtime: "acpx" })} className="size-3.5 shrink-0 accent-sky-500" />
                     <img id="acpx-icon" src="/acpx.svg" alt="" className="size-5 shrink-0" />
                     ACPX
                   </h4>
                   <div id="agent-providers-runtime-status" className="mt-1 ml-5.5 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-                    {runtime?.ready ? (
+                    {value.runtime === "paseo" ? <span className="text-xs text-zinc-400">Inactive</span> : runtime?.ready ? (
                       <p id="agent-providers-runtime-ready" className="flex shrink-0 items-center gap-1.5 text-xs font-medium text-emerald-400">
                         <CircleCheck id="agent-providers-runtime-ready-icon" size={13} className="shrink-0" />
                         <span id="agent-providers-runtime-version">{runtime.acpxVersion ? `v${runtime.acpxVersion}` : "Ready"}</span>
@@ -662,13 +633,13 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                         <span id="agent-providers-runtime-missing-label">{runtime ? "Not ready" : "Checking..."}</span>
                       </p>
                     )}
-                    <span
+                    {value.runtime !== "paseo" && <span
                       id="agent-providers-runtime-path"
                       className="min-w-0 truncate font-mono text-[11px] text-zinc-500"
                       title={runtime?.acpxPath ?? runtime?.message ?? undefined}
                     >
                       {runtime?.acpxPath?.trim() || runtime?.message || "Path not found"}
-                    </span>
+                    </span>}
                   </div>
                 </div>
                 <Button
@@ -676,7 +647,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                   size="xs"
                   variant="ghost"
                   type="button"
-                  disabled={runtimeLoading}
+                  disabled={runtimeLoading || value.runtime === "paseo"}
                   title="Re-check acpx installation"
                   onClick={() => void useAgents.getState().refreshRuntime()}
                 >
@@ -684,7 +655,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                   Check
                 </Button>
               </section>
-              <PaseoSettings copyCommand={copyCommand} copiedCmd={copiedCmd} />
+              <PaseoSettings selected={value.runtime === "paseo"} select={() => onChange({ runtime: "paseo" })} copyCommand={copyCommand} copiedCmd={copiedCmd} />
             </section>
 
             <div id="agent-providers-default-row" className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
@@ -1254,20 +1225,6 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                         </div>
 
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <select
-                            id="agent-providers-model-sort"
-                            aria-label="Sort models"
-                            value={modelSort}
-                            onChange={(event) => setModelSort(event.target.value as ModelSort)}
-                            className={cn(inputClass, "h-7 w-auto px-2 text-xs")}
-                          >
-                            <option value="default">Default order</option>
-                            <option value="name">Name (A–Z)</option>
-                            <option value="price-asc">Price (Low → High)</option>
-                            <option value="price-desc">Price (High → Low)</option>
-                            <option value="visible-first">Visible first</option>
-                          </select>
-
                           <Button
                             id="agent-providers-models-enable-all"
                             size="xs"
@@ -1314,9 +1271,6 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                             { id: "all", label: "All" },
                             { id: "visible", label: "Visible" },
                             { id: "hidden", label: "Hidden" },
-                            { id: "budget", label: "Budget ($)" },
-                            { id: "standard", label: "Standard ($$)" },
-                            { id: "premium", label: "Premium ($$$)" },
                           ] as const
                         ).map((pill) => (
                           <button
@@ -1334,6 +1288,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                             {pill.label}
                           </button>
                         ))}
+                        <ModelSortSelect id="agent-providers-model-sort" value={modelSort} onChange={setModelSort} />
                         {groupByProvider ? (
                           <>
                             <button
@@ -1341,7 +1296,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                               type="button"
                               title="Expand all provider groups"
                               onClick={() => setCollapsedGroups(new Set())}
-                              className="ml-auto rounded px-2 py-0.5 text-[11px] text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-200"
+                              className="rounded px-2 py-0.5 text-[11px] text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-200"
                             >
                               Expand all
                             </button>
@@ -1359,17 +1314,16 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                         <button
                           id="agent-providers-model-group"
                           type="button"
+                          aria-label="Group by provider"
                           aria-pressed={groupByProvider}
                           title={groupByProvider ? "Show a flat model list" : "Group models by provider"}
                           onClick={() => setGroupByProvider((current) => !current)}
                           className={cn(
-                            "inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] transition-colors",
-                            groupByProvider ? "" : "ml-auto",
+                            "inline-flex size-6 items-center justify-center rounded transition-colors focus-visible:ring-1 focus-visible:ring-sky-500",
                             groupByProvider ? "bg-sky-500/15 font-medium text-sky-300" : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200",
                           )}
                         >
-                          <ListTree id="agent-providers-model-group-icon" size={12} />
-                          Group by provider
+                          <ListTree id="agent-providers-model-group-icon" size={14} />
                         </button>
                       </div>
 
@@ -1515,6 +1469,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                                     ) : null}
                                   </div>
                                   <p className="truncate font-mono text-[11px] text-zinc-500">{model.id}</p>
+                                  <ModelDateLabel id={rowId} model={model} />
                                 </div>
                               </div>
 

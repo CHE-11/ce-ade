@@ -132,13 +132,13 @@ function InlineCompletionItem({ onOpenEditorSettings }: { onOpenEditorSettings: 
           onChange={completionModel => saveCompletion({ completionModel })} />}
         {openRoot === root && <div id="status-completion-limits" className="mt-2 grid grid-cols-2 gap-2">
           <div id="status-completion-delay-field">
-            <label id="status-completion-delay-label" htmlFor="status-completion-delay" className="mb-1 block text-zinc-400">Maximum typing delay (ms)</label>
+            <label id="status-completion-delay-label" htmlFor="status-completion-delay" className="mb-1 block text-zinc-400">Max. typing delay (ms)</label>
             <NumberInput id="status-completion-delay" className={completionNumberClass} min={100} max={3000} step={50}
               commitOnBlur value={editor.completionDelay} disabled={saving || !loaded}
               onChange={completionDelay => saveCompletion({ completionDelay: Math.round(completionDelay) })} />
           </div>
           <div id="status-completion-tokens-field">
-            <label id="status-completion-tokens-label" htmlFor="status-completion-tokens" className="mb-1 block text-zinc-400">Maximum output tokens</label>
+            <label id="status-completion-tokens-label" htmlFor="status-completion-tokens" className="mb-1 block text-zinc-400">Max. output tokens</label>
             <NumberInput id="status-completion-tokens" className={completionNumberClass} min={16} max={1024} step={1}
               commitOnBlur value={editor.completionTokens} disabled={saving || !loaded}
               onChange={completionTokens => saveCompletion({ completionTokens: Math.round(completionTokens) })} />

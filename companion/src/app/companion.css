@@ -471,3 +471,12 @@ body:has(#companion-shell) {
     padding-inline: 32px;
   }
 }
+
+
+.shell > aside[role="status"] {
+  padding: 6px 18px;
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+  max-height: 15vh;
+  overflow: auto;
+}

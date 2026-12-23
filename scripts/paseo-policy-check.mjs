@@ -54,7 +54,7 @@ try {
   for await (const line of lines) {
     const msg = JSON.parse(line);
     if (probe && evidence.thread === "isolated") {
-      if (probe.receive(msg,send)) break;
+      if (await probe.receive(msg,send)) break;
       continue;
     }
     if (msg.method != null && msg.id != null) throw Error("Unexpected server request");

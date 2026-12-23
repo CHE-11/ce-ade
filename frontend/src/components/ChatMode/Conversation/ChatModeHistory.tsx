@@ -120,7 +120,7 @@ export function ChatModeHistory({ sid, width, resizable, onCollapse }: Props) {
                   setTitle(item.title);
                 }}
                 className="min-w-0 flex-1 truncate text-left text-[11px] text-zinc-200"
-                title={[item.title, item.sourceDevice, new Date(item.updatedAt).toLocaleString(), item.receivedBy?.length ? "Received by " + item.receivedBy.join(", ") : "Saved to folder"].filter(Boolean).join(" - ")}
+                title={[item.title, item.sourceDevice, new Date(item.updatedAt).toLocaleString(), "Saved to folder"].filter(Boolean).join(" - ")}
               >
                 {item.unread ? <span id={sid(`ai-chat-history-${item.id}-unread`)} className="mr-1 inline-block size-1.5 rounded-full bg-sky-400" /> : null}
                 <span id={sid(`ai-chat-history-${item.id}-title`)} className="truncate">{item.title || "New chat"}</span>

@@ -2,21 +2,25 @@
 import { resolve } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
-import { localClient, discoverCodex, observeTurn, verifyAgent, probeProvider } from "./paseo-bridge.mjs";
+import { localClient, discoverCodex, observeTurn, verifyAgent, probeProvider, textConversation } from "./paseo-bridge.mjs";
 import { approveProbe, cancelProbe, denyProbe, scopeEvidence } from "./paseo-probes.mjs";
 import {fixtureEnv,fixtureModel,fixturePrompt,fileTurnEvidence} from "./paseo-file-probe.mjs";
+import {runRestrictedSession} from "./paseo-session.mjs";
 
-const modes = ["--scope","--cancel","--deny","--approve","--restart","--file-tools"];
+const modes = ["--scope","--cancel","--deny","--approve","--restart","--file-tools","--native-files"];
 const flags = process.argv.slice(2);
 if (flags.some(f=>![...modes,"--chat","--concurrent"].includes(f) && !f.startsWith("--codex-entry=")) ||
     flags.filter(f=>f.startsWith("--codex-entry=")).length > 1)
   throw Error("Unexpected probe argument");
 const probes = flags.filter(flag => modes.includes(flag));
-const files = probes.includes("--file-tools");
+const native = probes.includes("--native-files");
+const files = native || probes.includes("--file-tools");
+if (native && (process.platform !== "win32" || process.stdin.isTTY || process.stdout.isTTY))
+  throw Error("Native fixture requires the Windows test harness");
 if (probes.length && (!process.argv.includes("--chat") || probes.length > 1)) {
   throw Error("Choose one probe at a time with --chat");
 }
@@ -93,10 +97,12 @@ try {
   const cwd = files ? resolve(home,"workspace Ω") : resolve(mkdtempSync(base + "/probe-chat Ω-"));
   if (files) mkdirSync(cwd);
   const profile = scoped && probeProvider(cwd);
+  const owned = native && {kind:"scripted",id:randomUUID(),entry:realpathSync(entry),cwd,log:launchLog};
   if (entry) {
     if (!scoped || !existsSync(entry)) throw Error("Expected a Codex entry for the scope probe");
     const launcher = files ? "scripts/paseo-file-launcher.mjs" : "scripts/paseo-profile-launcher.mjs";
     profile.command = [process.execPath,resolve(launcher),realpathSync(entry),cwd,launchLog];
+    if (native) profile.command = [process.execPath,resolve("scripts/paseo-provider-proxy.mjs"),owned.id];
   }
   writeFileSync(resolve(home,"config.json"),JSON.stringify({
     version:1, daemon:{listen:endpoint,relay:{enabled:false}},
@@ -119,6 +125,12 @@ try {
       if (!files) console.log("Codex",catalog);
       const {provider} = catalog;
       if (!process.argv.includes("--chat")) return;
+      if (native) {
+        phase = "native-turn";
+        await runRestrictedSession({client,serverId:status.serverId,cwd,provider,expectedReply:"Finished",launcher:owned,
+          prompt:fixturePrompt,input:process.stdin,output:process.stdout,signal:controller.signal});
+        return;
+      }
       const denialProbe = process.argv.includes("--deny");
       const approvalProbe = process.argv.includes("--approve");
       const options = scoped ? {approval_policy:"never"} :
@@ -184,10 +196,14 @@ try {
         console.log(JSON.stringify(result));
         return;
       }
-      if (!scoped) for (const prompt of ["Use no tools. Reply only with CE_TEST_73.", "Use no tools. Repeat your previous response exactly."]) {
-        const reply = await run(prompt);
-        if (!reply?.includes("CE_TEST_73")) throw Error("Unexpected Codex response");
-        console.log("Codex answer verified, timeline events", events);
+      if (!scoped) {
+        const conversation = textConversation(agent, {...owner,projectId:cwd,sessionId:agent.id}, ({text}) => {
+          if (!text.includes("CE_TEST_73")) throw Error("Unexpected Codex response");
+          events++;
+          console.log("Codex answer verified, completed turns", events);
+        });
+        await conversation.send("first","Use no tools. Reply only with CE_TEST_73.",{signal:controller.signal});
+        await conversation.send("follow-up","Use no tools. Repeat your previous response exactly.",{signal:controller.signal});
       }
       if (scoped) {
         const allowed = randomBytes(12).toString("hex");
@@ -248,7 +264,7 @@ try {
     const notes = existsSync(launchLog) ? readFileSync(launchLog,"utf8").trim().split(/\r?\n/) : [];
     if (files) {
       const observations = [...new Set(notes.filter(v=>/^(isolated|submitted|verified|blocked-[a-zA-Z-]+|declined-[a-zA-Z/]+)$/.test(v)))];
-      console.log(JSON.stringify({probe:"file-launch",observations}));
+      if (!native) console.log(JSON.stringify({probe:"file-launch",observations}));
       if (notes.filter(v=>!v.startsWith("declined-")).join(",") !== "isolated,submitted,verified") process.exitCode = 1;
     } else {
       const observations = [...new Set(notes.filter(value=>

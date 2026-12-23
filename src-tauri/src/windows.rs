@@ -27,11 +27,14 @@ pub fn configure(window: &WebviewWindow) -> tauri::Result<()> {
 pub async fn open_settings_window(app: AppHandle, window: tauri::Window) -> Result<String, String> {
     let label = format!("settings-{}", window.label());
     if let Some(existing) = app.get_webview_window(&label) {
-        existing.unminimize().map_err(|e| e.to_string())?;
-        existing.set_focus().map_err(|e| e.to_string())?;
+        if existing.is_visible().map_err(|e| e.to_string())? {
+            existing.unminimize().map_err(|e| e.to_string())?;
+            existing.set_focus().map_err(|e| e.to_string())?;
+        }
     } else {
         let settings = WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::default())
             .title("Settings — ce-ade")
+            .visible(false)
             .decorations(false)
             .inner_size(1040., 760.)
             .min_inner_size(640., 480.)
@@ -205,6 +208,11 @@ fn writer_transfer_is_exclusive() {
 
 static TURNS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
 pub struct Turn(String);
+
+pub(crate) fn turn_window(turn: &str) -> Result<String,String> {
+    TURNS.lock().map_err(|_| "Turn unavailable.")?.get(turn).cloned()
+        .ok_or_else(|| "Turn is no longer active.".to_owned())
+}
 impl Turn {
     pub fn new(label: &str, turn: &str) -> Self {
         TURNS.lock().unwrap_or_else(|e| e.into_inner()).insert(turn.into(), label.into());

@@ -39,7 +39,6 @@ const SYSTEM_PROMPT: &str = "You are a read-only chat assistant inside ce-ade. A
 static CREDENTIAL_LOCK: Mutex<()> = Mutex::new(());
 static ID_SEQ: AtomicU64 = AtomicU64::new(1);
 static TURNS: OnceLock<Mutex<HashMap<String, Turn>>> = OnceLock::new();
-static WATCHER: OnceLock<Mutex<Option<(PathBuf, ChatWatcher)>>> = OnceLock::new();
 type Fetches = Mutex<HashMap<String, oneshot::Sender<()>>>;
 static FETCHES: OnceLock<Fetches> = OnceLock::new();
 const MAX_GATEWAY_BODY: usize = 48 * 1024 * 1024;
@@ -119,8 +118,6 @@ pub struct AiChatSummary {
     pub source_device: Option<String>,
     #[serde(default)]
     pub revision: Option<String>,
-    #[serde(default)]
-    pub received_by: Vec<String>,
     #[serde(default)]
     pub unread: bool,
 }
@@ -752,26 +749,6 @@ pub fn list(app: &AppHandle, scope: Option<&str>, project: &str) -> Result<Vec<A
     if scope.is_some() { watch_mode(app, &folder)?; }
     let syncing = crate::app_storage::chat_sync_since(app)?.is_some();
     let mut items = history_index(&folder, syncing)?;
-    if scope.is_none() && let Some(key) = crate::project_identity::registered_id(project) {
-        // A legacy conversation can predate the project UUID on another computer.
-        let mut projects = None;
-        for item in &mut items {
-            if item.project.starts_with("project:") || item.project.is_empty() || item.project.starts_with("standalone:") { continue; }
-            if !same_path(&item.project, project) {
-                if projects.is_none() {
-                    projects = Some(crate::app_settings::portable_projects(&crate::app_storage::config(app)?));
-                }
-                if !legacy_owner(projects.as_deref().unwrap_or_default(), &item.project, &key) { continue; }
-            }
-            let source = read_folder(&folder, &item.id)?;
-            let mut chat = load_conversation(&source, &item.id)?;
-            if chat.project == item.project {
-                chat.project = format!("project:{key}");
-                if syncing || source != folder { save_conversation(&source, &chat)?; }
-                item.project = chat.project;
-            }
-        }
-    }
     let project = project.trim();
     items.retain(|item| {
         if scope.is_some() { return item.project == project; }
@@ -781,13 +758,6 @@ pub fn list(app: &AppHandle, scope: Option<&str>, project: &str) -> Result<Vec<A
             same_path(&item.project, project)
         }
     });
-    if syncing && scope.is_none() && let Some(key) = crate::project_identity::registered_id(project) {
-        let local = local_history(&folder)?;
-        let revisions = items.iter().filter(|item| !conversation_path(&local, &item.id).exists())
-            .filter_map(|item| Some((item.id.clone(), item.revision.clone()?))).collect();
-        let mut seen = crate::agent_transcripts::receipts(&folder, &format!("sidebar:{key}"), revisions).unwrap_or_default();
-        for item in &mut items { item.received_by = seen.remove(&item.id).unwrap_or_default(); }
-    }
     items.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
     Ok(items)
 }
@@ -857,34 +827,12 @@ pub fn mark_read(app: &AppHandle, scope: Option<&str>, id: &str) -> Result<(), S
     write_json(&read_marker(&folder, id)?, &conversation.updated_at)
 }
 
-pub fn watch(app: AppHandle) -> Result<(), String> {
-    let folder = chat_folder(&app)?;
-    fs::create_dir_all(folder.join("conversations")).map_err(|error| format!("Could not open AI Chat history: {error}"))?;
-    let mut slot = watcher_slot().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if slot.as_ref().is_some_and(|(root, _)| root == &folder) {
-        return Ok(());
-    }
-    let emit = app.clone();
-    let mut watcher = new_debouncer(Duration::from_millis(250), None, move |result: DebounceEventResult| {
-        if result.is_ok() {
-            let _ = emit.emit("ai-chat-changed", ());
-        }
-    })
-    .map_err(|error| format!("Could not watch AI Chat history: {error}"))?;
-    watcher
-        .watch(&folder, RecursiveMode::Recursive)
-        .map_err(|error| format!("Could not watch AI Chat history: {error}"))?;
-    *slot = Some((folder, watcher));
-    Ok(())
-}
-
 pub(crate) fn has_active_turns()->bool {
     !turns().lock().unwrap_or_else(|e|e.into_inner()).is_empty()
 }
 
 pub fn unwatch() {
-    let mut slot = watcher_slot().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    *slot = None;
+    *watcher_slot().lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 enum StreamOutcome {
@@ -1349,13 +1297,12 @@ fn chat_settings(app: &AppHandle) -> Result<AiChatSettings, String> {
 fn scoped_folder(app: &AppHandle, scope: Option<&str>) -> Result<PathBuf, String> {
     match scope {
         Some(expected) => crate::chat_mode::root(app, expected),
-        None => chat_folder(app),
+        None => crate::chat_mode::workspace_history(&crate::app_storage::config(app)?),
     }
 }
 
 fn watch_mode(app: &AppHandle, folder: &Path) -> Result<(), String> {
-    static SLOT: std::sync::OnceLock<Mutex<Option<(PathBuf, ChatWatcher)>>> = std::sync::OnceLock::new();
-    let mut slot = SLOT.get_or_init(|| Mutex::new(None)).lock().unwrap_or_else(|e| e.into_inner());
+    let mut slot = watcher_slot().lock().unwrap_or_else(|e| e.into_inner());
     if slot.as_ref().is_some_and(|(path, _)| path == folder) { return Ok(()); }
     let app = app.clone();
     let mut watcher = new_debouncer(Duration::from_millis(250), None, move |result: DebounceEventResult| {
@@ -1368,14 +1315,6 @@ fn watch_mode(app: &AppHandle, folder: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn chat_folder(app: &AppHandle) -> Result<PathBuf, String> {
-    let root = crate::app_storage::config(app)?;
-    if !root.is_dir() { return Err("Conversation folder unavailable".into()); }
-    let folder = root.join(FOLDER_NAME);
-    if folder.is_symlink() || folder.join("conversations").is_symlink() || folder.join("deleted").is_symlink(){return Err("Conversation folders cannot be links".into())}
-    fs::create_dir_all(folder.join("conversations")).map_err(|error| format!("Could not open AI Chat history: {error}"))?;
-    Ok(folder)
-}
 
 fn new_conversation(project: &str, provider: &str, model: &str) -> AiChatConversation {
     let now = now_ms();
@@ -1419,10 +1358,8 @@ fn save_conversation(folder: &Path, conversation: &AiChatConversation) -> Result
     recovery::commit(folder,&conversation.id,stored)
 }
 
-pub(crate) fn queue_dir(folder:&Path)->PathBuf {
-    if folder.ends_with(crate::chat_mode::ROOT) { return folder.join("pending"); }
-    use sha2::{Digest,Sha256};
-    crate::app_storage::local().join("pending").join(format!("{:x}",Sha256::digest(folder.to_string_lossy().as_bytes())))
+fn queue_dir(folder: &Path) -> PathBuf {
+    folder.join("pending")
 }
 
 fn save_reply(folder:&Path,c:&AiChatConversation)->Result<(),String>{
@@ -1472,7 +1409,7 @@ fn recover_pending(folder:&Path)->Result<(),String>{
 
 fn read_marker(folder: &Path, id: &str) -> Result<PathBuf, String> {
     check_id(id)?;
-    let dir = if folder.ends_with(crate::chat_mode::ROOT) { folder.join("read") } else { crate::app_storage::local().join("read") };
+    let dir = folder.join("read");
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir.join(format!("{id}.json")))
 }
@@ -1546,7 +1483,6 @@ fn summary_of(conversation: &AiChatConversation) -> AiChatSummary {
         updated_at: conversation.updated_at,
         source_device: conversation.source_device.clone(),
         revision: conversation.revision.clone(),
-        received_by: Vec::new(),
         unread: conversation.unread,
     }
 }
@@ -1597,12 +1533,6 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis() as u64)
         .unwrap_or(0)
-}
-
-fn legacy_owner(projects: &[crate::app_settings::Project], path: &str, id: &str) -> bool {
-    let mut owners = projects.iter().filter(|p| p.paths.iter().any(|entry|
-        entry.path.replace('\\', "/").eq_ignore_ascii_case(&path.replace('\\', "/"))));
-    owners.next().is_some_and(|p| p.id == id) && owners.next().is_none()
 }
 
 fn same_path(left: &str, right: &str) -> bool {
@@ -1701,23 +1631,12 @@ fn turns() -> &'static Mutex<HashMap<String, Turn>> {
 }
 
 fn watcher_slot() -> &'static Mutex<Option<(PathBuf, ChatWatcher)>> {
+    static WATCHER: OnceLock<Mutex<Option<(PathBuf, ChatWatcher)>>> = OnceLock::new();
     WATCHER.get_or_init(|| Mutex::new(None))
 }
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn legacy_checkout_must_have_one_owner() {
-        use crate::app_settings::{Project, ProjectPath};
-        let project = Project { id: "one".into(), paths: vec![ProjectPath {
-            path: r"C:\old\app".into(), machine_guid: "other".into()
-        }], ..Default::default() };
-        let mut projects = vec![project.clone()];
-        assert!(super::legacy_owner(&projects, "c:/old/app", "one"));
-        assert!(!super::legacy_owner(&projects, "c:/old/app", "two"));
-        projects.push(Project {id: "two".into(), ..project});
-        assert!(!super::legacy_owner(&projects, "c:/old/app", "one"));
-    }
 
     use super::*;
 

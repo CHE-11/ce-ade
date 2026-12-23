@@ -5,6 +5,7 @@ import { SettingsActions, type SettingsContext, type SettingsAction } from "@/li
 import { usePlugins } from "@/lib/stores/plugins";
 import { open as openFolder } from "@tauri-apps/plugin-dialog";
 import { AppLogo } from "../AppLogo";
+import { DevModeChip } from "../DevModeChip";
 import { WindowControls } from "../WindowControls";
 import { DocsPanel } from "../Docs/DocsPanel";
 import { ShortcutsPanel } from "../Panels/ShortcutsPanel/ShortcutsPanel";
@@ -220,6 +221,32 @@ export function SettingsWindow() {
   const [failure, setFailure] = useState<string | null>(null);
   const send = useCallback((action: SettingsAction) => channel.postMessage(action), [channel]);
 
+  const canReveal = failure !== null || (ready && context !== null);
+  const revealed = useRef(false);
+  useEffect(() => {
+    if (revealed.current) return;
+    const reveal = async () => {
+      if (revealed.current) return;
+      revealed.current = true;
+      const host = getCurrentWindow();
+      await host.show();
+      await host.setFocus();
+    };
+    // Allow a themed frame to paint. Hidden webviews can suspend animation frames,
+    // so also reveal the loading or error view if startup takes longer.
+    const fallback = window.setTimeout(reveal, canReveal ? 150 : 1000);
+    let frame = 0;
+    if (canReveal) {
+      frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(reveal);
+      });
+    }
+    return () => {
+      window.clearTimeout(fallback);
+      cancelAnimationFrame(frame);
+    };
+  }, [canReveal]);
+
   useEffect(() => {
     const find = (event: KeyboardEvent) => {
       if (event.defaultPrevented || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "f") return;
@@ -298,6 +325,7 @@ export function SettingsWindow() {
       >
         <div id="settings-title-leading" data-tauri-drag-region className="flex h-full items-center pl-2">
           <AppLogo id="settings-title-logo" className="pointer-events-none size-5 shrink-0" />
+          <DevModeChip id="settings-title-dev-mode" />
         </div>
         <div
           id="settings-window-tabs"

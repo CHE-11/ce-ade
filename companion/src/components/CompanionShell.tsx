@@ -20,7 +20,7 @@ import { BottomNavigation, tabs } from "./BottomNavigation";
 import { SettingsView } from "./SettingsView";
 import { ChatComposer, Timeline } from "./ConversationView";
 import { needsAttention, type Catalog, type Chat, type Request } from "../lib/catalog";
-import type { Feed, Client } from "../lib/hosted";
+import type { Feed } from "../lib/hosted";
 
 type Row = Feed["threads"][number];
 type Desktop = Row & { data: Catalog };
@@ -29,7 +29,6 @@ type Target = { desktop: Desktop; project: string; agent: string };
 type Pending = {
   id: string;
   request: Request;
-  retry?: Awaited<ReturnType<Client["prepare"]>>;
   error?: string;
   draft?: string;
   action?: string;
@@ -187,7 +186,7 @@ export function CompanionShell({ client, feed, error, disconnect }: MobileProps)
       ? devices.filter((d) => d.data.ai && canCreate(d)).map((desktop) => ({ desktop, project: "", agent: "AI Chat" }))
       : projects.filter(({desktop, project}) => canCreate(desktop) && project.agents.length)
           .map(({ desktop, project }) => ({ desktop, project: project.id, agent: project.agents[0] }));
-  // Bind an empty AI draft to its original desktop even if the next poll reorders devices.
+  // Bind an empty AI draft to its original desktop even if the next update reorders devices.
   if (tab === 2 && targets.length && !targets.some(t => keyOf(t.desktop, "") === picker))
     pick(keyOf(targets[0].desktop, ""));
   const target = targets.find((t) => keyOf(t.desktop, t.project) === picker);
@@ -209,10 +208,9 @@ export function CompanionShell({ client, feed, error, disconnect }: MobileProps)
     }));
     go(tab, "new");
   }
-  async function submit(key: string, d: Desktop, request: Request, prior?: Pending) {
+  async function submit(key: string, d: Desktop, request: Request) {
     if (locks.current.has(key)) return;
     locks.current.add(key);
-    let retry = prior?.retry;
     const next: Pending = {
       id: "",
       request,
@@ -222,12 +220,12 @@ export function CompanionShell({ client, feed, error, disconnect }: MobileProps)
     };
     track((old) => ({ ...old, [key]: next }));
     try {
-      retry ??= await client.prepare(d, d.catalog ? request : request.kind === "send" ? request.text : "");
-      await retry();
-      const id = retry.id;
+      const send = await client.prepare(d, d.catalog ? request : request.kind === "send" ? request.text : "");
+      await send();
+      const id = send.id;
       track((old) => ({ ...old, [key]: { ...next, id } }));
     } catch (e) {
-      track((old) => ({ ...old, [key]: { ...next, retry, error: String(e) } }));
+      track((old) => ({ ...old, [key]: { ...next, error: String(e) } }));
     } finally {
       locks.current.delete(key);
     }
@@ -293,12 +291,11 @@ export function CompanionShell({ client, feed, error, disconnect }: MobileProps)
     const chat = entry?.chat ?? created?.chat;
     const status = feed.commands.find((c) => c.id === p?.id)?.status;
     const waiting =
-      p && !p.error && !result && !["submitted", "rejected", "uncertain", "reviewed"].includes(status ?? "");
+      p && !p.error && !result && !["submitted", "rejected", "uncertain"].includes(status ?? "");
     const blocked =
       waiting ||
       !!(p?.creating && status === "submitted" && !result) ||
       status === "uncertain" ||
-      !!p?.retry ||
       !!(p?.action && chat?.actions.some((a) => a.id === p.action) && status === "submitted");
     const draft = drafts[key] ?? "";
     const submitted =
@@ -306,7 +303,7 @@ export function CompanionShell({ client, feed, error, disconnect }: MobileProps)
       !!p.draft &&
       !result?.startsWith("error:") &&
       (status === "submitted" || !!created);
-    const offline = d?.catalog && Date.now() - d.data.seen > 60000;
+    const offline = !feed.online || !d;
     const disabled = blocked
       ? "Waiting for delivery"
       : !d?.data.access.send
@@ -386,7 +383,7 @@ export function CompanionShell({ client, feed, error, disconnect }: MobileProps)
         ) : (
           <>
             {historyError && modern && <p role="alert">{historyError}</p>}
-            {offline && <p>Desktop offline or sync delayed. Messages will queue.</p>}
+            {offline && <p>Desktop offline. Reconnect to send.</p>}
             {fresh && !created && (n !== 2 || targets.length > 1) && (
               <>
                 <label>
@@ -475,15 +472,14 @@ export function CompanionShell({ client, feed, error, disconnect }: MobileProps)
                   (result?.startsWith("error:")
                     ? result.slice(6)
                     : status === "uncertain"
-                      ? "Check desktop history and resume the queue there."
+                      ? "Delivery uncertain. Check desktop history before sending again."
                       : status === "rejected"
                         ? "Rejected. Check permissions and refresh the conversation."
-                        : status === "reviewed"
-                          ? "Queue resumed without replay. Check history before sending again."
-                          : status || "Queued")}
-                {p.retry && (
-                  <button onClick={() => void submit(key, d, p.request, p)}>Retry delivery</button>
-                )}
+                        : status || "Sending…")}
+                {status==="uncertain" && <button onClick={()=>track(old=>{
+                  const next={...old};delete next[key];return next;
+                })}>I checked history</button>}
+
               </small>
             )}
             {!created && (
@@ -505,7 +501,10 @@ export function CompanionShell({ client, feed, error, disconnect }: MobileProps)
   }
   return (
     <div id="companion-shell" className="shell" ref={shell} data-installed={installed} data-mobile={active}>
-      {error && <aside role="alert">Reconnecting… {error}</aside>}
+      {error && <aside role="alert">{error}</aside>}
+      {tab!==3 && <aside role="status">{!feed.online?"Relay disconnected. Reconnecting…":
+        !feed.peers.length?"Desktop offline. Open ce-ade and enable Companion.":
+        "Connected · "+feed.peers.map(p=>p.device).join(", ")}</aside>}
       {tabs.map((label, n) => (
         <section key={label} hidden={tab !== n}>
           <div id={`companion-list-${n}`} className="list" hidden={!!views[n]}>

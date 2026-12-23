@@ -3,11 +3,13 @@ import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:
 import type { Request } from "../../src/lib/catalog";
 
 const key = Buffer.from("2".repeat(64), "hex");
+const phone=randomUUID();
 function fixture(device: string) {
+  const from=randomUUID(),id=randomUUID();
   const thread = randomUUID();
   const iv = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", key, iv);
-  cipher.setAAD(Buffer.from(JSON.stringify([device, thread, "snapshot"])));
+  cipher.setAAD(Buffer.from(JSON.stringify([2,"snapshot",from,phone,thread,id])));
   const catalog = {
     version: 2,
     access: { send: true, create: true, decide: true },
@@ -65,7 +67,7 @@ function fixture(device: string) {
   return {
     device,
     thread,
-    revision: "1",
+    type:"snapshot",from,to:phone,id,
     body: Buffer.concat([iv, encrypted, cipher.final(), cipher.getAuthTag()]).toString("base64"),
   };
 }
@@ -74,23 +76,33 @@ test("routes encrypted requests to the selected desktop and preserves drafts", a
   const threads = [fixture("office"), fixture("home")];
   const attempts: string[] = [];
   const sent: { device: string; request: Request }[] = [];
-  await page.route("**/api/v1/sync", async (route) => {
-    const { op, body, device, thread, id } = route.request().postDataJSON();
-    if (op === "list") return route.fulfill({ json: { me: "phone", kind: "mobile", threads, commands: [] } });
+  await page.routeWebSocket("**/api/v2/relay", socket=>socket.onMessage(raw=>{
+    const {type,body,to,thread,id}=JSON.parse(String(raw));
+    if(type==="authenticate"){
+      socket.send(JSON.stringify({type:"authenticated",version:2,role:"mobile",device:"phone",session:phone}));
+      socket.send(JSON.stringify({type:"presence",peers:threads.map(t=>({device:t.device,session:t.from}))}));
+      for(const t of threads)socket.send(JSON.stringify(t));
+      return;
+    }
+    const device=threads.find(t=>t.from===to)!.device;
     const bytes = Buffer.from(body, "base64");
     const decipher = createDecipheriv("aes-256-gcm", key, bytes.subarray(0, 12));
-    decipher.setAAD(Buffer.from(JSON.stringify([device, thread, id])));
+    decipher.setAAD(Buffer.from(JSON.stringify([2,"command",phone,to,thread,id])));
     decipher.setAuthTag(bytes.subarray(-16));
     const request = JSON.parse(
       Buffer.concat([decipher.update(bytes.subarray(12, -16)), decipher.final()]).toString(),
     );
     if (request.kind === "send") {
       attempts.push(id);
-      if (attempts.length === 1) return route.abort();
+
     }
     sent.push({ device, request });
-    await route.fulfill({ json: { status: "queued" } });
-  });
+    const iv=randomBytes(12);
+    const ack=createCipheriv("aes-256-gcm",key,iv);
+    ack.setAAD(Buffer.from(JSON.stringify([2,"ack",to,phone,thread,id])));
+    const response=Buffer.concat([iv,ack.update(JSON.stringify("submitted")),ack.final(),ack.getAuthTag()]);
+    socket.send(JSON.stringify({type:"ack",from:to,to:phone,thread,id,body:response.toString("base64")}));
+  }));
   await page.goto("http://127.0.0.1:3000");
   await page.getByLabel("Device token").fill("1".repeat(64));
   await page.getByLabel("Shared encryption key").fill("2".repeat(64));
@@ -193,9 +205,7 @@ test("routes encrypted requests to the selected desktop and preserves drafts", a
   await nav.getByText("Projects").tap();
   await expect(page.getByRole("textbox", { name: "Message", exact: true })).toHaveValue("unfinished");
   await page.getByRole("button", { name: "Send message" }).tap();
-  await page.getByRole("button", { name: "Retry delivery" }).tap();
-  await expect.poll(() => attempts.length).toBe(2);
-  expect(attempts[0]).toBe(attempts[1]);
+  await expect.poll(() => attempts.length).toBe(1);
   await expect
     .poll(() => sent.some((s) => s.device === "home" && s.request.kind === "send" && s.request.id === "a"))
     .toBe(true);

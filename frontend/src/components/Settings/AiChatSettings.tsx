@@ -1,13 +1,16 @@
 import { SettingsSwitch } from "./SettingsSwitch";
 import { ChevronRight, ListTree, Loader2, RefreshCw, Search, Star, X } from "lucide-react";
 import { Fragment, memo, useEffect, useMemo, useState } from "react";
-import type { AiChatModel, AiChatProvider, AiChatSettings as AiChatSettingsData, AiChatStatus } from "../../../../types/git";
+import { gatewayMetadata, sortModels, type ModelSort } from "@/lib/agent-models";
+import { gatewayModelDates, listAgentModels } from "@/lib/git-client";
+import { ModelDateLabel } from "./ModelDateLabel";
+import { ModelSortSelect } from "./ModelSortSelect";
+import type { AgentModelQuote, ModelDates, AiChatModel, AiChatProvider, AiChatSettings as AiChatSettingsData, AiChatStatus } from "../../../../types/git";
 import { aiChatModelDomId, hiddenAiChatModels } from "@/lib/ai-chat-models";
 import { groupModelsByProvider } from "@/lib/model-groups";
 import { listGatewayModels, testGatewayKey, gatewayErrorText } from "@/lib/ai-chat-gateway";
 import { aiChatStatus, clearAiChatKey, saveAiChatKey } from "@/lib/chat-client";
 import { cn } from "@/lib/cn";
-import { useAiChat } from "@/lib/stores/ai-chat";
 import { Button } from "../Button";
 import { ModelGroupToggle } from "./ModelGroupToggle";
 import { ModelPrice } from "./ModelCombobox";
@@ -44,6 +47,10 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
   const [modelsError, setModelsError] = useState<string | null>(null);
   const [modelQuery, setModelQuery] = useState("");
   const [modelFilter, setModelFilter] = useState<ModelFilter>("all");
+  const [modelSort, setModelSort] = useState<ModelSort>("default");
+  const [catalog, setCatalog] = useState<Record<string, AgentModelQuote[]>>({});
+  const [dates, setDates] = useState<Record<string, ModelDates> | null>(null);
+  const [datesError, setDatesError] = useState(false);
   const [groupByProvider, setGroupByProvider] = useState(true);
   const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<string>>(() => new Set());
   const [modelsNonce, setModelsNonce] = useState(0);
@@ -128,23 +135,49 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
     return rows;
   }, [models, selectedModel, hidden]);
 
+  const needsDates = providerConfigured && listedModels.length > 0;
+  const dateIds = useMemo(() => listedModels.map((model) => model.id), [listedModels]);
+  useEffect(() => {
+    if (!needsDates) return;
+    let cancelled = false;
+    setDatesError(false);
+    void gatewayModelDates(dateIds)
+      .then(async (result) => {
+        if (cancelled) return;
+        setDates(result);
+        const groups = await listAgentModels();
+        if (!cancelled) setCatalog(Object.fromEntries(groups.map(group => [group.agent, group.models])));
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setDates(null);
+        setDatesError(true);
+      });
+    return () => { cancelled = true; };
+  }, [needsDates, dateIds, modelsNonce]);
+
+  const enrichedModels = useMemo(
+    () => listedModels.map(model => gatewayMetadata(model, catalog, dates?.[model.id])),
+    [listedModels, catalog, dates],
+  );
+
   const visibleRows = useMemo(() => {
     const needle = modelQuery.trim().toLowerCase();
-    return listedModels.filter((model) => {
+    const filtered = enrichedModels.filter((model) => {
       const shown = !hidden.has(model.id);
       if (modelFilter === "visible" && !shown) return false;
       if (modelFilter === "hidden" && shown) return false;
       if (!needle) return true;
       return model.name.toLowerCase().includes(needle) || model.id.toLowerCase().includes(needle);
     });
-  }, [listedModels, modelQuery, modelFilter, hidden]);
+    return sortModels(filtered, modelSort);
+  }, [enrichedModels, modelQuery, modelFilter, hidden, modelSort]);
 
   const shownCount = listedModels.filter((model) => !hidden.has(model.id)).length;
   const shownModels = listedModels.filter((model) => !hidden.has(model.id));
 
   const applyChange = (next: AiChatSettingsData) => {
     onChange(next);
-    void useAiChat.getState().refresh();
   };
 
   const setHiddenForProvider = (ids: string[]) => {
@@ -190,7 +223,6 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
         setProviderFeedback(provider, { kind: "ok", message: "Key saved." });
         refresh();
         setModelsNonce((current) => current + 1);
-        void useAiChat.getState().refresh();
       })
       .catch((caught) => {
         setProviderFeedback(provider, {
@@ -230,7 +262,6 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
       .then(() => {
         refresh();
         setModelsNonce((current) => current + 1);
-        void useAiChat.getState().refresh();
       })
       .catch((caught) => {
         setProviderFeedback(provider, {
@@ -550,6 +581,7 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
                   {pill.label}
                 </button>
               ))}
+              <ModelSortSelect id="ai-chat-settings-models-sort" value={modelSort} onChange={setModelSort} />
               {groupByProvider ? (
                 <>
                   <button
@@ -557,7 +589,7 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
                     type="button"
                     title="Expand all provider groups"
                     onClick={() => setExpandedGroups(new Set(groupModelsByProvider(listedModels).map((bucket) => bucket.group.id)))}
-                    className="ml-auto rounded px-2 py-0.5 text-[11px] text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-200"
+                    className="rounded px-2 py-0.5 text-[11px] text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-200"
                   >
                     Expand all
                   </button>
@@ -575,17 +607,16 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
               <button
                 id="ai-chat-settings-models-group"
                 type="button"
+                aria-label="Group by provider"
                 aria-pressed={groupByProvider}
                 title={groupByProvider ? "Show a flat model list" : "Group models by provider"}
                 onClick={() => setGroupByProvider((current) => !current)}
                 className={cn(
-                  "inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] transition-colors",
-                  groupByProvider ? "" : "ml-auto",
+                  "inline-flex size-6 items-center justify-center rounded transition-colors focus-visible:ring-1 focus-visible:ring-sky-500",
                   groupByProvider ? "bg-sky-500/15 font-medium text-sky-300" : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200",
                 )}
               >
-                <ListTree id="ai-chat-settings-models-group-icon" size={12} />
-                Group by provider
+                <ListTree id="ai-chat-settings-models-group-icon" size={14} />
               </button>
             </div>
 
@@ -607,6 +638,11 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
               </select>
             </label>
 
+            {needsDates && !dates ? (
+              <p id="ai-chat-settings-model-dates-status" role="status" className="mt-2 text-xs text-zinc-400">
+                {datesError ? "Could not load models.dev dates. Refresh to retry." : "Loading models.dev dates..."}
+              </p>
+            ) : null}
             {modelsError ? (
               <p id="ai-chat-settings-models-error" className="mt-3 text-xs text-red-400" role="alert">{modelsError}</p>
             ) : null}
@@ -699,6 +735,7 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
                         ) : null}
                       </div>
                       <p id={`${rowId}-id`} className="truncate font-mono text-[11px] text-zinc-500">{model.id}</p>
+                      <ModelDateLabel id={rowId} model={model} />
                     </div>
                     {typeof model.inputPerMillion === "number" && typeof model.outputPerMillion === "number" ? (
                       <ModelPrice

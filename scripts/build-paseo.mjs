@@ -31,8 +31,8 @@ function notices(output) {
     }
   }
   const entries = [...packages.values()].sort();
-  if (!entries.some(text=>text.startsWith("@getpaseo/client@")))
-    throw Error("Missing Paseo client attribution");
+  if (!entries.some(text=>text.startsWith("@getpaseo/client@0.22.3\n")))
+    throw Error("Missing or incompatible Paseo client attribution");
   return ["ce-ade Paseo diagnostics\nBundled and minified third-party components", ...entries].join("\n\n--------\n\n")+"\n";
 }
 

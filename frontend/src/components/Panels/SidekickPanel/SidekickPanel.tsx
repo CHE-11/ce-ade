@@ -11,6 +11,7 @@ import { openNewAgentChat } from "../../../lib/reuse-editor-tab";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "../../ContextMenu";
 import { AgentWorkspaceStrip, type WorkspaceDrawerTab } from "../../Agent/AgentWorkspaceStrip";
 import { useChatRename } from "../../Agent/useChatRename";
+import { DashboardPanelView } from "./DashboardPanelView";
 
 export function SidekickPanel({ project, scope }: { project: string | null; scope: string }) {
   const { agent, name } = useAgents(state => state.active);
@@ -33,7 +34,7 @@ function SidekickSession({ project, scope, agent, sessionName }: { project: stri
   const sessionMenuStamp = useAgents(state =>
     sessionMenuOpen ? sessionSummary(state.states).menu.get(agent) ?? "" : null,
   );
-  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(true);
   const [drawerTab, setDrawerTab] = useState<WorkspaceDrawerTab>("checks");
   const sessionNames = useMemo(() => !sessionMenuOpen ? [] : [
     ...new Set([
@@ -50,7 +51,7 @@ function SidekickSession({ project, scope, agent, sessionName }: { project: stri
     const session = sessions.find((item) => item.name === name);
     return session ? chatLabel(session) : undefined;
   };
-  const title = header.syncedTitle || listed?.title || (sessionName.startsWith("synced-") ? listed?.requestSummary || "Synced chat" : sessionName);
+  const title = header.syncedTitle || (listed ? chatLabel(listed) : sessionName.startsWith("synced-") ? "Synced chat" : chatLabel({name:sessionName}));
   const pick = (name: string) => {
     setMenu(null);
     useEditor.getState().openAgent(agent, name);
@@ -84,7 +85,7 @@ function SidekickSession({ project, scope, agent, sessionName }: { project: stri
           <Pencil id={sid("rename-icon")} size={14} />
         </button>
       </div>
-      <AgentWorkspaceStrip
+      <DashboardPanelView id={sid("dashboard")} project={project} agent={agent} name={sessionName} workspace={<AgentWorkspaceStrip
         scope={scope}
         project={project}
         agent={agent}
@@ -100,7 +101,7 @@ function SidekickSession({ project, scope, agent, sessionName }: { project: stri
           }
         }}
         onTabChange={setDrawerTab}
-      />
+      />}/>
       {menu ? (
         <ContextMenu id={sid("session-picker-menu")} label="Sessions" x={menu.x} y={menu.y} onClose={() => setMenu(null)} className="w-64">
           {sessionNames.map((name) => {

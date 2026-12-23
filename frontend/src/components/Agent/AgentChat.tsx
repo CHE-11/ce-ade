@@ -63,24 +63,25 @@ function RuntimeNotice({ scope, onOpenSettings }: { scope: string; onOpenSetting
   const sid = (id: string) => (scope ? `${scope}-${id}` : id);
   const runtime = useAgents((state) => state.runtime);
   const loading = useAgents((state) => state.runtimeLoading);
+  const paseo = useSettings(state => state.agents.runtime === "paseo");
   if (runtime?.ready) return null;
   return (
     <div id={sid("agent-runtime-notice")} className="m-3 flex flex-col gap-2 rounded-md border border-amber-500/30 bg-amber-500/5 p-3 text-xs text-zinc-300">
       <p id={sid("agent-runtime-title")} className="font-medium text-amber-200">
-        {runtime ? "acpx is not ready" : "Checking for acpx…"}
+        {paseo ? "Paseo is not ready" : runtime ? "acpx is not ready" : "Checking for acpx…"}
       </p>
       {runtime ? (
         <>
           <p id={sid("agent-runtime-message")} className="whitespace-pre-wrap text-zinc-400">
             {runtime.message ?? "ce-ade runs agents through the acpx CLI."}
           </p>
-          <p id={sid("agent-runtime-install")} className="text-zinc-400">
+          {!paseo && <p id={sid("agent-runtime-install")} className="text-zinc-400">
             Install Node.js 22.13 or later, then run{" "}
             <code id={sid("agent-runtime-command")} className="rounded bg-zinc-800 px-1 font-mono text-zinc-200">
               npm install -g acpx
             </code>
             . Agents such as Codex or Claude Code also need their own sign-in.
-          </p>
+          </p>}
         </>
       ) : null}
       <div id={sid("agent-runtime-actions")} className="flex gap-1.5">
@@ -159,7 +160,7 @@ function permissionPreview(request: AgentPermissionRequest) {
     : kind === "edit" ? "File Edit"
     : kind === "read" ? "Read Access"
     : "Tool Permission";
-  const value = command ?? path ?? raw;
+  const value = request.runtime === "paseo" ? raw : command ?? path ?? raw;
   const detail = typeof value === "string" ? value : value == null ? "" : JSON.stringify(value, null, 2);
   const taskName = isTask && typeof input.taskName === "string" && input.taskName.trim() ? `Task: ${input.taskName.trim()}` : undefined;
   return {
@@ -178,7 +179,8 @@ function useChatProviders() {
   const customAgents = useSettings((state) => state.agents.customAgents);
   const enabledAgents = useSettings((state) => state.agents.enabledAgents);
   const agentOrder = useSettings((state) => state.agents.agentOrder);
-  const knownAgents = [...new Set([...(runtime?.builtinAgents.length ? runtime.builtinAgents : BUILTIN_AGENTS), ...customAgents.map((item) => item.name)])];
+  const paseo = useSettings(state => state.agents.runtime === "paseo");
+  const knownAgents = paseo ? ["codex"] : [...new Set([...(runtime?.builtinAgents.length ? runtime.builtinAgents : BUILTIN_AGENTS), ...customAgents.map((item) => item.name)])];
   const agents = selectableAgents(knownAgents, enabledAgents, agentOrder);
   const labelOf = (name: string) => customAgents.find((item) => item.name === name)?.label || builtinAgentLabel(name);
   return { agents, labelOf };
@@ -671,6 +673,11 @@ const ChatBody = memo(function ChatBody({
 }) {
   const sid = (id: string) => (scope ? `${scope}-${id}` : id);
   const session = useSessionSlice(visible ? sessionKey(agent, sessionName) : null, current => current);
+  const selectedRuntime = useSettings(state => state.agents.runtime ?? "acpx");
+  const recordRuntime = useAgents(state => state.sessions.find(row => row.recordId === session?.recordId)?.runtime);
+  const ownerRuntime = recordRuntime ?? (session?.recordId?.startsWith("paseo-") ? "paseo" : undefined);
+  const switchTo = ownerRuntime && ownerRuntime !== selectedRuntime ? ownerRuntime : null;
+  const unsupported = selectedRuntime === "paseo" && agent !== "codex";
   const [draftDirty, setDraftDirty] = useState(false);
   const access = useWriter(visible && session ? { kind: "agent", project, agent, session: sessionName } : null,
     draftDirty || !!session?.running || !!session?.queue.length, session?.items, items => {
@@ -909,12 +916,12 @@ const ChatBody = memo(function ChatBody({
               <Button id={sid("agent-permission-approve")} size="xs" variant="primary" disabled={answeringPermission} onClick={() => answerPermission(true, "once")}>Allow Once</Button>
               <Button id={sid("agent-permission-deny")} size="xs" disabled={answeringPermission} onClick={() => answerPermission(false, "deny")}>Deny</Button>
             </div>
-            <div className="flex flex-wrap items-center gap-1.5 border-t border-zinc-800/80 pt-1.5 text-[11px]">
+            {permission.runtime !== "paseo" && <div id={sid("agent-permission-remember")} className="flex flex-wrap items-center gap-1.5 border-t border-zinc-800/80 pt-1.5 text-[11px]">
               <span className="text-[10px] text-zinc-500">Remember:</span>
               <Button id={sid("agent-permission-always-project")} size="xs" variant="ghost" disabled={answeringPermission} onClick={() => answerPermission(true, "alwaysProject")}>Always (Project)</Button>
               <Button id={sid("agent-permission-always-any")} size="xs" variant="ghost" disabled={answeringPermission} onClick={() => answerPermission(true, "alwaysAny")}>Always (All)</Button>
               <Button id={sid("agent-permission-never")} size="xs" variant="ghost" disabled={answeringPermission} onClick={() => answerPermission(false, "never")}>Never Allow</Button>
-            </div>
+            </div>}
           </div>
         </div>
       ) : null}
@@ -953,6 +960,12 @@ const ChatBody = memo(function ChatBody({
         </p>
       )}
       <WriterNotice id={sid("agent-writer")} access={access} />
+      {switchTo ? (
+        <Button id={sid("agent-switch-runtime")} variant="outline" size="xs" disabled={!!session?.running}
+          onClick={() => void useSettings.getState().saveAgents({ ...useSettings.getState().agents, runtime: switchTo })}>
+          Switch to {switchTo === "acpx" ? "ACPX" : "Paseo"} to continue
+        </Button>
+      ) : unsupported ? <p className="mx-3 mb-2 text-xs text-amber-300">This provider is unavailable under Paseo project permissions. Choose Codex.</p> : null}
       <AgentComposer
         providerPicker={providerPicker}
         onDirty={setDraftDirty}
@@ -961,7 +974,7 @@ const ChatBody = memo(function ChatBody({
         project={project}
         sessionId={session?.key ?? null}
         visible={visible}
-        disabled={!runtimeReady || !access.writable}
+        disabled={!!switchTo || unsupported || !runtimeReady || !access.writable}
         focusNonce={focusNonce}
         onSummarize={session?.items.some(item => item.kind === "user" || item.kind === "message")
           ? () => useAgents.getState().send(

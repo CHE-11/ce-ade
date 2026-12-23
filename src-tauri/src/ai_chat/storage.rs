@@ -4,9 +4,14 @@ use sha2::{Digest, Sha256};
 
 // A local continuation shadows its synced original only for this App Config.
 pub(crate) fn local_history(shared: &Path) -> Result<PathBuf, String> {
-    let key = format!("{:x}", Sha256::digest(shared.to_string_lossy().as_bytes()));
-    let name = if shared.ends_with(chat_mode::ROOT) { chat_mode::ROOT } else { FOLDER_NAME };
-    let dir = app_storage::local().join("chat-history").join(key).join(name);
+    // Keep the original hash key so offline drafts and continuations follow the rename.
+    let managed = shared.ends_with(chat_mode::ROOT);
+    let identity = if managed { shared.with_file_name(chat_mode::OLD_ROOT) } else { shared.to_owned() };
+    let key = format!("{:x}", Sha256::digest(identity.to_string_lossy().as_bytes()));
+    let parent = app_storage::local().join("chat-history").join(key);
+    if parent.is_symlink() { return Err("Unexpected linked chat history".into()); }
+    if managed { chat_mode::migrate(&parent)?; }
+    let dir = parent.join(if managed { chat_mode::ROOT } else { chat_mode::WORKSPACES });
     for child in ["", "conversations", "deleted", "pending", "pending/last-written", "read"] {
         let path = dir.join(child);
         if path.is_symlink() { return Err("Unexpected linked chat directory".into()); }
@@ -65,7 +70,7 @@ pub(super) fn history_index(shared: &Path, syncing: bool) -> Result<Vec<AiChatSu
 }
 
 pub(crate) fn move_history(config: &Path) -> Result<(), String> {
-    for shared in [config.join(FOLDER_NAME), config.join(FOLDER_NAME).join(chat_mode::ROOT)] {
+    for shared in [chat_mode::initialize(config)?, chat_mode::workspace_history(config)?] {
         if !config.is_dir() || shared.is_symlink() || shared.join("conversations").is_symlink()
             || shared.join("deleted").is_symlink() || shared.join("pending").is_symlink()
             || shared.join("pending/last-written").is_symlink() {

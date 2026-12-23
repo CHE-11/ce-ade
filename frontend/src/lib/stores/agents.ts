@@ -1,5 +1,5 @@
 import { agentFast, supportsFast } from "../fast-mode";
-import { useAgentCatalog } from "./agent-catalog";
+import { selectCatalog, useAgentCatalog } from "./agent-catalog";
 import { activeCheap, cheapPrompt } from "../git-client";
 import { validationFixMode } from "../agent/validation-policy";
 import { updateCheap, useCheap } from "./cheap";
@@ -158,6 +158,7 @@ import { currentAgentPermissions, useSettings } from "./settings";
 import { workspaceProjects } from "./projects";
 
 export type ToolItem = {
+  metadata?: Record<string, unknown>;
   kind: "tool";
   id: string;
   turnId: string;
@@ -173,6 +174,7 @@ export type ToolItem = {
 };
 
 export type AgentPermissionRequest = {
+  runtime?: import("../../../../types/agents").RuntimeId;
   turnId: string | null;
   requestId: string;
   project?: string | null;
@@ -201,7 +203,7 @@ type QueueOptions = { model: string; thinking: ThinkingMode | null; fast: boolea
 function queueOptions(chat: Pick<SessionState, "agent" | "model" | "thinking" | "fast" | "workMode">, cheap?: CheapLimits): QueueOptions {
   const settings = useSettings.getState().agents;
   const { catalog, advertised } = useAgentCatalog.getState();
-  const provider = providerModels(chat.agent, settings.models[chat.agent] ?? "", catalog[chat.agent] ?? [], advertised);
+  const provider = providerModels(chat.agent, settings.models[chat.agent] ?? "", catalog[chat.agent] ?? [], advertised, catalog);
   const { resolve } = composerModels(provider, settings.hiddenModels?.[chat.agent]);
   const model = resolve(cheap ? cheap.model ?? "" : chat.model.trim());
   return {
@@ -345,6 +347,16 @@ const ITEM_LIMIT = 2000;
 
 export function composerDraftKey(project: string, agent: string, name: string) {
   return `agent-draft:${project}\0${agent}\0${name}`;
+}
+
+export function latestTurnItem(chat: SessionState | undefined, kind: "tool" | "plan") {
+  if (!chat?.running) return;
+  for (let i = chat.items.length - 1; i >= 0; i--) {
+    const item = chat.items[i];
+    if (item.turnId !== chat.running.turnId) continue;
+    if (item.kind === kind) return item;
+    if (item.kind === "user") break;
+  }
 }
 
 export function sessionKey(agent: string, name: string) {
@@ -500,6 +512,7 @@ function applyUpdate(items: TranscriptItem[], turnId: string, event: AgentEvent,
         : previous?.content ?? [],
       rawInput: tool.rawInput ?? previous?.rawInput,
       rawOutput: tool.rawOutput ?? previous?.rawOutput,
+      metadata: tool._meta ? { ...previous?.metadata, ...tool._meta } : previous?.metadata,
     };
     mergeToolEdits(previous ?? null, next);
     if (owner && key && (tracked || isCommand(next))) {
@@ -1148,6 +1161,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
         throw new Error("Switch from Swarm to Agent to work across projects.");
       }
       let result = await dispatch({
+        runtime: settings.runtime ?? "acpx",
         additionalProjects,
         turnId: next.turnId,
         project,
@@ -1682,9 +1696,13 @@ const agentStore = () => create<AgentStore>((set, get) => {
       void loadHistory(active.agent, active.name);
     },
     refreshRuntime: async () => {
+      const saved = useSettings.getState();
+      if (!saved.settings) return;
+      const selected = saved.agents.runtime ?? "acpx";
       set({ runtimeLoading: true });
       try {
-        set({ runtime: await agentRuntimeStatus() });
+        const runtime = await agentRuntimeStatus(selected);
+        if (selected === (useSettings.getState().agents.runtime ?? "acpx")) set({ runtime });
       } catch (caught) {
         set({
           runtime: { ready: false, acpxPath: null, acpxVersion: null, viaNpx: false, nodePath: null, nodeVersion: null, builtinAgents: [], message: messageOf(caught) },
@@ -2177,7 +2195,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
       const key = ensureState(agent, name);
       patchSession(key, () => ({ model, thinking: null, fast: null }));
       if (project) saveChatOptions(project, get().states[key]);
-      if (!project || !model.trim()) return;
+      if (!project || !model.trim() || useSettings.getState().agents.runtime === "paseo") return;
       try {
         await setAgentModel(project, agent, name, model.trim());
       } catch {
@@ -2223,6 +2241,8 @@ const agentStore = () => create<AgentStore>((set, get) => {
     },
     applyPermissionRequest: (request) => {
       const owner = request.turnId ? turnOwners.get(request.turnId) : null;
+      if (request.runtime === "paseo" && (!owner || request.agent !== owner.agent ||
+        request.session !== owner.session || !request.project || !sameProject(request.project, owner.project))) return;
       if (request.source !== "task" && !owner) return;
       if (get().pendingPermissions[request.requestId]) return;
       const agent = request.agent ?? owner?.agent ?? get().active.agent;
@@ -2266,7 +2286,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
     respondPermission: async (turnId, requestId, allow, decision) => {
       const request = get().pendingPermissions[requestId];
       const choice = decision ?? (allow ? "once" : "deny");
-      await respondAgentPermission(turnId, requestId, allow, choice);
+      await respondAgentPermission(turnId, requestId, allow, choice, request?.runtime);
       if (request && (choice === "deny" || choice === "never")) {
         const commands = useCommands.getState();
         const matches = Object.values(commands.running).filter(row => matchesCommandApproval(row.tool, request));
@@ -2438,6 +2458,25 @@ const agentStore = () => create<AgentStore>((set, get) => {
 });
 
 export const useAgents = agentStore();
+
+function syncAgentRuntime() {
+  const saved = useSettings.getState();
+  if (!saved.settings) return;
+  const store = useAgents.getState();
+  selectCatalog(saved.agents.runtime ?? "acpx", store.project);
+  if (saved.agents.runtime === "paseo" && store.project) {
+    void useAgentCatalog.getState().ensureModels(false);
+  }
+  void store.refreshRuntime().then(() => useAgents.getState().refreshSessions());
+}
+
+useSettings.subscribe((next, prev) => {
+  if (next.settings && (!prev.settings || next.agents.runtime !== prev.agents.runtime)) syncAgentRuntime();
+});
+useAgents.subscribe((next, prev) => {
+  if (next.project !== prev.project) syncAgentRuntime();
+});
+
 
 export async function denyCommand(command: Command) {
   const { running } = useCommands.getState();

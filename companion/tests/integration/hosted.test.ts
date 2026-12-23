@@ -1,93 +1,67 @@
-import postgres from "postgres";
-import {it,expect,vi} from "vitest";
-import {execFileSync} from "node:child_process";
-import {randomBytes,randomUUID} from "node:crypto";
-import {connect} from "../../src/lib/hosted";
-import {POST} from "../../src/app/api/v1/sync/route";
+import {createServer} from "node:http";
+import {randomUUID} from "node:crypto";
+import {expect,it,vi} from "vitest";
+import {relay} from "../../server/relay.mjs";
+import {digest} from "../../server/auth.mjs";
+import {connect,type Feed,type Client} from "../../src/lib/hosted";
 
-it.skipIf(!process.env.SYNC_TEST_DATABASE_URL)("persists encrypted snapshots and targets only the selected desktop",async()=>{
-  const account=randomUUID();
-  const key=randomBytes(32).toString("hex");
-  const env={...process.env,DATABASE_URL:process.env.SYNC_TEST_DATABASE_URL!};
-  vi.stubEnv("DATABASE_URL",env.DATABASE_URL);
-  function provision(device:string,kind:string,owner=account){
-    return execFileSync(process.execPath,["scripts/enroll.mjs",owner,device,kind],{env,encoding:"utf8"}).trim();
+it("routes encrypted live state, rejects cross-account traffic and never queues offline",async()=>{
+  const server=createServer();
+  const tokens=["1","2","3","4"].map(x=>x.repeat(64));
+  const config=["office","phone","other","home"].map((device,i)=>({
+    account:i===2?"other":"personal",device,role:i===1||i===2?"mobile":"desktop",tokenHash:digest(tokens[i])
+  }));
+  const hub=relay(config);
+  const frames:string[]=[];
+  hub.on("connection",(socket:WebSocket)=>socket.addEventListener("message",e=>{
+    if(!String(e.data).includes("authenticate"))frames.push(String(e.data));
+  }));
+  server.on("upgrade",(req,socket,head)=>hub.handleUpgrade(req,socket,head,(ws:WebSocket)=>hub.emit("connection",ws)));
+  await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
+  const origin="http://127.0.0.1:"+(server.address() as {port:number}).port;
+  const feeds:Feed[]=[],clients:Client[]=[],stops:(()=>void)[]=[];
+  const fatal=vi.fn(),command=vi.fn(async()=>true);
+  const thread=randomUUID(),address={device:"office",thread};
+  async function join(i:number,token=tokens[i]){
+    const client=clients[i]=await connect(origin,token,"a".repeat(64),i===0||i===3?"desktop":"mobile");
+    stops[i]=client.start({state:f=>{feeds[i]=f;},command,fatal});
   }
-  vi.stubGlobal("fetch",(url:string,init:RequestInit)=>POST(new Request(url,init)));
-  try {
-    const origin="https://example.test";
-    const token=provision("office","desktop");
-    const office=await connect(origin,token,key);
-    const home=await connect(origin,provision("home","desktop"),key);
-    const mobile=await connect(origin,provision("phone","mobile"),key);
-    const stranger=await connect(origin,provision("phone","mobile",randomUUID()),key);
-    const projects={device:"office",thread:randomUUID()};
-    const catalog={version:2 as const,access:{create:true,send:true,decide:false},projects:[{id:"p",name:"Confidential",agents:["agent"]}],chats:[],ai:true,seen:1,results:{}};
-    await office.publish(projects,{title:"Shared projects",surface:"Projects",messages:[],catalog},"0");
-    const first=(await mobile.list()).threads[0];
-    expect(first.body).not.toContain("Confidential");
-    expect((await mobile.list()).threads[0].catalog).toEqual(catalog);
-    const create=await mobile.prepare(projects,{kind:"create",project:"p",agent:"agent",text:"Start"});
-    await create();await create();
-    const deliver=vi.fn(async()=>true);
-    await office.receive(projects,()=>false,deliver);
-    await office.receive(projects,()=>false,deliver);
-    expect(deliver).toHaveBeenCalledTimes(1);
-    expect(deliver).toHaveBeenCalledWith({kind:"create",project:"p",agent:"agent",text:"Start"},create.id);
-    for(const surface of ["Agent Chat","AI Chat","Chat Mode"]){
-      const address={device:"office",thread:randomUUID()};
-      const chat={surface,title:"Private",messages:[{role:"user",text:"Sensitive content"}]};
-      await office.publish(address,chat,"0");
-      const row=(await mobile.list()).threads.find(t=>t.thread===address.thread)!;
-      expect(row.messages).toEqual(chat.messages);
-      expect(row.body).not.toContain("Sensitive");
-      const send=await mobile.prepare(address,"Continue");
-      await send(); await send();
-      await expect(home.receive(address,()=>true)).rejects.toThrow("403");
-      expect((await mobile.list()).commands.filter(c=>c.thread===address.thread).map(c=>c.status)).toEqual(["queued"]);
-      const resumed=await connect(origin,token,key);
-      const deliver=vi.fn(()=>true);
-      await Promise.all([office.receive(address,deliver),resumed.receive(address,deliver)]);
-      expect(deliver).toHaveBeenCalledExactlyOnceWith("Continue");
-      expect((await mobile.list()).commands[0].status).toBe("submitted");
+  try{
+    for(let i=0;i<4;i++)await join(i);
+    await vi.waitFor(()=>expect(feeds[1]?.peers).toHaveLength(2));
+    expect(feeds[2].peers).toEqual([]);
+    const peer=feeds[0].peers[0];
+    for(const title of ["private title","private update"]){
+      await clients[0].publish(peer,thread,{surface:"Projects",title,messages:[]},title==="private title");
+      await vi.waitFor(()=>expect(feeds[1].threads[0]?.title).toBe(title));
     }
-    expect((await stranger.list()).threads).toEqual([]);
-    const db=postgres(env.DATABASE_URL);
-    try {
-      const {device,thread}=(await office.list()).threads[0];
-      const address={device,thread};
-      const claim=async (op:string,params:object={})=>POST(new Request(origin,{
-        method:"POST",headers:{Authorization:"Bearer "+token},
-        body:JSON.stringify({op,...address,...params})
-      }));
-      const expire=()=>db`update sync_commands set deadline=now()-interval '1 minute'
-        where account=${account} and thread=${thread}`;
-      await (await mobile.prepare(address,"Recover"))();
-      const stale=await (await claim("claim")).json();
-      await expire();
-      const deliver=vi.fn(()=>true);
-      await office.receive(address,deliver);
-      expect(deliver).toHaveBeenCalledExactlyOnceWith("Recover");
-      expect((await claim("dispatch",stale)).status).toBe(409);
-      await (await mobile.prepare(address,"Maybe submitted"))();
-      const interrupted=await (await claim("claim")).json();
-      expect((await claim("dispatch",interrupted)).ok).toBe(true);
-      await expire();
-      await (await mobile.prepare(address,"After review"))();
-      await office.receive(address,deliver);
-      expect(deliver).toHaveBeenCalledTimes(1);
-      const uncertain=(await office.list()).commands.find(c=>c.id===interrupted.id)!;
-      expect(uncertain.status).toBe("uncertain");
-      await expect(home.resolve(uncertain)).rejects.toThrow("403");
-      await office.resolve(uncertain);
-      await office.receive(address,deliver);
-      expect(deliver).toHaveBeenLastCalledWith("After review");
-    } finally {await db.end();}
-    const rotated=await connect(origin,provision("office","rotate"),key);
-    await expect(office.list()).rejects.toThrow("authorization failed");
-    expect((await rotated.list()).threads).toHaveLength(4);
-    provision("office","revoke");
-    await expect(rotated.list()).rejects.toThrow("authorization failed");
-    await expect(office.list()).rejects.toThrow("authorization failed");
-  }finally{vi.unstubAllGlobals();vi.unstubAllEnvs();}
-},30000);
+    expect(frames.join("")).not.toContain("private");
+    const send=await clients[1].prepare(address,"private prompt");
+    await send();await send();
+    await vi.waitFor(()=>expect(feeds[1].commands[0]?.status).toBe("submitted"));
+    expect(command).toHaveBeenCalledTimes(1);
+    expect(command).toHaveBeenCalledWith(thread,"private prompt",send.id,expect.any(Function));
+    expect(feeds[2].threads).toEqual([]);
+    const interrupted=await clients[1].prepare(address,"interrupt");
+    command.mockImplementationOnce(async()=>{stops[0]();return true;});
+    await interrupted();
+    await vi.waitFor(()=>expect(feeds[1].commands[0]?.status).toBe("uncertain"));
+    expect(feeds[1].threads).toEqual([]);
+    await expect((await clients[1].prepare(address,"offline"))()).rejects.toThrow("offline");
+    await join(0);
+    await vi.waitFor(()=>expect(feeds[1].peers).toHaveLength(2));
+    expect(command).toHaveBeenCalledTimes(2);
+    expect(feeds[1].threads).toEqual([]);
+    for(const socket of hub.clients)socket.terminate();
+    await vi.waitFor(()=>expect(feeds[1].online).toBe(false));
+    await vi.waitFor(()=>expect(feeds[1].peers).toHaveLength(2),{timeout:3000});
+    expect(command).toHaveBeenCalledTimes(2);
+    await join(4,tokens[0]);
+    await join(5,"b".repeat(64));
+    await vi.waitFor(()=>expect(fatal).toHaveBeenCalledTimes(2));
+  }finally{
+    stops.forEach(stop=>stop());
+    hub.close();
+    server.close();
+  }
+});

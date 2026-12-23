@@ -52,6 +52,20 @@ export function activeCheap(project: string, agent: string, session: string) {
   return invoke<import("../../../types/git").ActiveCheap | null>("cheap_active", { project, agent, session });
 }
 
+type Checkout = import("../../../types/git").WorktreeCheckout;
+export function listWorktrees(project:string, repo:string) {
+  return invoke<Checkout[]>("list_worktrees",{project,repo});
+}
+export function worktreeStatus(project:string, repo:string, row:Checkout) {
+  return invoke<import("../../../types/git").CheckoutChange[]>("worktree_status",{project,repo,row});
+}
+export function createWorktree(project:string, repo:string, destination:string, branch:string, base:string|null) {
+  return invoke<void>("create_worktree",{project,repo,destination,branch,base});
+}
+export function changeWorktree(project:string, repo:string, row:Checkout, action:"lock"|"unlock"|"remove", reason="") {
+  return invoke<void>(action+"_worktree",{project,repo,row,reason});
+}
+
 export function swarmWorktreeTasks(project: string, repo: string) {
   return invoke<import("../../../types/git").SwarmWorktreeTasks>("swarm_worktree_tasks", { project, repo });
 }
@@ -98,6 +112,8 @@ import type {
   AgentCliAuth,
   AgentCliStatus,
   AgentModelGroup,
+  CatalogGroupPayload,
+  ModelDates,
   SessionModelCatalog,
   AgentSettings,
   AiSettings,
@@ -336,11 +352,27 @@ export function saveAiSettings(settings: { agent: string; prompts: AiPrompts }) 
   return invoke<void>("save_ai_settings", settings);
 }
 
-export function listAgentModels(refresh = false) {
-  return invoke<AgentModelGroup[]>("list_agent_models", { refresh });
+export function gatewayModelDates(ids: string[]) {
+  return invoke<Record<string, ModelDates>>("gateway_model_dates", { ids });
 }
 
-let pendingAdvertisedModels: Promise<SessionModelCatalog[]> | null = null;
+export async function listAgentModels(refresh = false): Promise<AgentModelGroup[]> {
+  const groups = await invoke<CatalogGroupPayload[]>("list_agent_models", { refresh });
+  return groups.map(group => ({
+    agent: group.agent,
+    models: group.models.map(row => ({
+      ...row,
+      inputPerMillion: row.inputPerMillion ?? Number.NaN,
+      outputPerMillion: row.outputPerMillion ?? Number.NaN,
+    })),
+  }));
+}
+
+
+
+export function paseoDaemon(action: import("../../../types/git").PaseoDaemonAction, project?: string | null) {
+  return invoke<import("../../../types/git").PaseoDaemonStatus>("paseo_daemon", { action, project });
+}
 
 export function paseoDiagnostics() {
   return invoke<import("../../../types/git").PaseoReport>("paseo_diagnostics");
@@ -350,14 +382,13 @@ export function paseoInstallation() {
   return invoke<import("../../../types/git").PaseoInstallation>("paseo_installation");
 }
 
-export function agentAdvertisedModels() {
-  return pendingAdvertisedModels ??= invoke<SessionModelCatalog[]>("agent_advertised_models")
-    .finally(() => { pendingAdvertisedModels = null; });
+export function agentAdvertisedModels(project?: string | null) {
+  return invoke<SessionModelCatalog[]>("agent_advertised_models", { project });
 }
 
 /** Starts the agent in a temp folder and returns the models it advertises. Takes seconds; npx adapters can take longer. */
-export function probeAgentModels(agent: string) {
-  return invoke<SessionModelCatalog>("probe_agent_models", { agent });
+export function probeAgentModels(agent: string, project?: string | null) {
+  return invoke<SessionModelCatalog>("probe_agent_models", { agent, project });
 }
 
 export function agentCliVersions(refresh = false, offline = false) {
@@ -726,10 +757,6 @@ export function agentTranscripts(project: string, exportAgents: string[] = [], r
   return invoke<import("../../../types/git").PortableTranscript[]>("agent_transcripts", { project, exportAgents, record, model, destination, remove, running, parentId });
 }
 
-
-export function chatMaintenance(days: number, review?: string, legacy?: string, projectId?: string) {
-  return invoke<import("../../../types/git").ChatMaintenance>("chat_maintenance", { days, review, legacy, projectId });
-}
 
 export function savedChats(project: string, localRecords: [string, string][], exportAgents: string[] = [], projectTree = false) {
   return invoke<import("../../../types/git").PortableTranscript[]>("agent_transcripts", { project, exportAgents, localRecords, projectTree });

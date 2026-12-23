@@ -12,12 +12,36 @@ function turnMessages(items: readonly PlanItem[], turnId: string) {
     .filter((text): text is string => Boolean(text));
 }
 
+export function checklist(markdown: string) {
+  const steps: { offset: number; done: boolean; label: string; section: string; group: number }[] = [];
+  let section = "", group = 0, fence = "";
+  for (const line of markdown.matchAll(/^[^\r\n]+/gm)) {
+    const value = line[0];
+    const marker = value.match(/^\s*(`{3,}|~{3,})(.*)$/);
+    if (fence) {
+      if (marker && marker[1].startsWith(fence) && !marker[2].trim()) fence = "";
+      continue;
+    }
+    if (marker) { fence = marker[1]; continue; }
+    const heading = value.match(/^\s*#{1,6}\s+(.+)/);
+    if (heading) { section = heading[1]; group++; continue; }
+    const item = value.match(/^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])\]\s+(.+)$/);
+    if (item) steps.push({ offset: line.index! + item[1].length, done: item[2] !== " ", label: item[3], section, group });
+  }
+  return steps;
+}
+
+export function toggleStep(markdown: string, offset: number) {
+  const step = checklist(markdown).find(item => item.offset === offset);
+  return step ? markdown.slice(0, offset) + (step.done ? " " : "x") + markdown.slice(offset + 1) : markdown;
+}
+
 export function planDetails(markdown: string) {
   const heading = markdown.match(/^#{1,6}\s+(.+)$/m)?.[1] ?? markdown.trim().split("\n")[0];
   const name = heading?.replace(/[*#]/g, "").replace(/^plan:\s*/i, "").trim().slice(0, 120) || "Implementation plan";
-  const steps = [...markdown.matchAll(/^[ \t]*(?:[-*+]|\d+[.)])\s+\[([ xX])\]\s+(.+)$/gm)];
-  const pending = steps.filter(step => step[1] === " ");
-  return { name, total: steps.length, done: steps.length - pending.length, next: pending[0]?.[2] };
+  const steps = checklist(markdown);
+  const pending = steps.filter(step => !step.done);
+  return { name, total: steps.length, done: steps.length - pending.length, next: pending[0]?.label };
 }
 
 const COMPLETE_PLAN_UPDATE_RE = /(?:^|\r?\n)<!-- plan-update -->[ \t]*\r?\n([\s\S]*?)\r?\n<!-- (\/plan-update|plan-complete) -->[ \t]*(?=\r?\n|$)/g;
@@ -125,24 +149,14 @@ export function syncPlanFromAcpEntries(markdown: string, entries: readonly PlanE
     .filter((entry) => entry.status === "completed" && entry.norm.length > 0);
   if (completedEntries.length === 0) return null;
 
-  const lines = markdown.split(/\r?\n/);
-  const stepIndices: number[] = [];
-  for (let i = 0; i < lines.length; i += 1) {
-    if (/^[ \t]*(?:[-*+]|\d+[.)])\s+\[[ xX]\]\s+.+$/.test(lines[i])) {
-      stepIndices.push(i);
-    }
-  }
-  if (stepIndices.length === 0) return null;
-
-  const sameCount = stepIndices.length === entries.length;
+  const steps = checklist(markdown);
+  const sameCount = steps.length === entries.length;
+  let result = markdown;
   let changed = false;
 
-  for (let stepPosition = 0; stepPosition < stepIndices.length; stepPosition += 1) {
-    const lineIndex = stepIndices[stepPosition];
-    const line = lines[lineIndex];
-    const match = line.match(/^([ \t]*(?:[-*+]|\d+[.)])\s+\[) (\]\s+(.+))$/);
-    if (!match) continue;
-    const stepNorm = normalizeStepText(match[3]);
+  for (const [stepPosition, step] of steps.entries()) {
+    if (step.done) continue;
+    const stepNorm = normalizeStepText(step.label);
     if (!stepNorm) continue;
     const stepWords = stepTokens(stepNorm);
 
@@ -183,12 +197,12 @@ export function syncPlanFromAcpEntries(markdown: string, entries: readonly PlanE
     }
 
     if (matched) {
-      lines[lineIndex] = `${match[1]}x${match[2]}`;
+      result = result.slice(0, step.offset) + "x" + result.slice(step.offset + 1);
       changed = true;
     }
   }
 
-  return changed ? lines.join("\n") : null;
+  return changed ? result : null;
 }
 
 function extractPlanBody(messages: readonly string[], allowOpenStream: boolean) {

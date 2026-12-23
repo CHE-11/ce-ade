@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { composerModels, providerModels } from "./agent-models.ts";
+import { tokenPrice, composerModels, providerModels, sortModels, gatewayMetadata } from "./agent-models.ts";
 
 const model = id => ({ id, name: id });
 
@@ -26,4 +26,158 @@ test("a configured custom default and visible choices match Settings across chat
   assert.equal(choices.resolve("b"), "b");
   assert.equal(choices.resolve(""), "");
   assert.equal(composerModels(provider, ["saved"]).resolve("saved"), "");
+});
+
+test("Claude aliases keep their runtime IDs and use the matching version's quote", () => {
+  const models = ["Opus 5.5", "Sonnet 5.5", "Fable 5.2", "Haiku 5.5"].map(name => ({
+    name, id: name.split(" ")[0].toLowerCase(),
+  }));
+  const catalog = models.map(({ name }, i) => ({
+    name: "Claude " + name, id: "catalog-" + i, outputPerMillion: i, lastUpdated: "2026-10-01",
+  }));
+  catalog.unshift({ name: "Claude Opus 5.6", id: "claude-opus-5-6", outputPerMillion: 99 });
+  const advertised = [{ agent: "claude", models: [...models, model("default"), {id: "claude-opus-5-6", name: "Opus 5.5"}] }];
+  const { rows } = providerModels("claude", "", catalog, advertised);
+  models.forEach(({ id }, i) => {
+    assert.equal(rows[i].id, id);
+    assert.equal(rows[i].outputPerMillion, i);
+    assert.equal(rows[i].lastUpdated, "2026-10-01");
+  });
+  assert.ok(Number.isNaN(rows[4].outputPerMillion));
+  assert.equal(rows[5].outputPerMillion, 99);
+});
+
+test("each model sort keeps unknown values last in both directions", () => {
+  const a = { ...model("a"), outputPerMillion: 0, releaseDate: "2025-01-01", lastUpdated: "2026-12-01" };
+  const b = { ...model("b"), outputPerMillion: 10, releaseDate: "2026-01-01", lastUpdated: "2026-11-01" };
+  const unknown = { ...model("unknown"), outputPerMillion: NaN };
+  for (const key of ["price", "release", "updated"]) {
+    const ascending = key === "updated" ? [b, a] : [a, b];
+    assert.deepEqual(sortModels([unknown, a, b], key + "-asc"), [...ascending, unknown]);
+    assert.deepEqual(sortModels([unknown, b, a], key + "-desc"), [...ascending.reverse(), unknown]);
+  }
+});
+
+test("gateway rows without a price can still sort by date and keep fast routing", () => {
+  const fast = { ...model("provider/fast"), fast: true, releaseDate: "2026-05-01" };
+  const priced = { ...model("provider/base"), outputPerMillion: 2, releaseDate: null };
+  assert.deepEqual(sortModels([fast, priced], "price-desc"), [priced, fast]);
+  assert.deepEqual(sortModels([priced, fast], "release-asc"), [fast, priced]);
+  assert.equal(fast.fast, true);
+});
+
+test("prefixed Claude aliases resolve in another agent and in gateway settings", () => {
+  const quote = (family, version, price, releaseDate) => ({
+    id: "claude-" + family + "-" + version.replace(".", "-"),
+    name: "Claude " + family + " " + version,
+    inputPerMillion: 1, outputPerMillion: price, releaseDate, lastUpdated: "2026-12-10",
+  });
+  const catalog = {
+    claude: [quote("fable", "5.1", 8, "2026-09-01"), quote("fable", "5.2", 9, "2026-10-01"),
+      quote("sonnet", "5.6", 11, "2026-11-01"), quote("sonnet", "5.5", 10, "2026-10-01")],
+    copilot: [{ ...quote("fable", "5.2", 12, null), lastUpdated: null }],
+  };
+  const models = ["claude-agent/fable", "claude-agent/sonnet", "github-copilot/claude-fable-5.2"].map(model);
+  const provider = providerModels("opencode", "", [], [{agent: "opencode", models}], catalog);
+  for (const rows of [provider.rows, models.map(row => gatewayMetadata(row, catalog))]) {
+    assert.deepEqual(rows.map(row => row.id), models.map(row => row.id));
+    assert.deepEqual(rows.map(row => row.outputPerMillion), [9, 11, 12]);
+    assert.deepEqual(rows.map(row => row.releaseDate), ["2026-10-01", "2026-11-01", "2026-10-01"]);
+    assert.ok(rows.every(row => row.lastUpdated === "2026-12-10"));
+    assert.equal(rows[0].estimatedFrom, "Claude fable 5.2");
+  }
+  assert.equal(gatewayMetadata({...models[1], name: "Sonnet 5.5"}, catalog).outputPerMillion, 10);
+  assert.equal(gatewayMetadata({...models[2], outputPerMillion: 0}, catalog).outputPerMillion, 0);
+  assert.equal(gatewayMetadata(model("github-copilot/claude-fable-5.9"), catalog).outputPerMillion, undefined);
+  assert.equal(gatewayMetadata(model("unknown/fable"), catalog).outputPerMillion, undefined);
+});
+
+test("Gemini orchestrators, Carbon, Copilot Astra and Fast Luna use provider metadata", () => {
+  const quote = (id, price, date = "2026-09-01") => ({
+    id, name: id.replaceAll("-", " "), inputPerMillion: 1, outputPerMillion: price,
+    releaseDate: date, lastUpdated: "2026-12-01",
+  });
+  const catalog = {
+    gemini: [quote("gemini-4-neon-high", 1), quote("gemini-4.0-pro-argon-preview", 2),
+      quote("gemini-4-pro", 3), quote("gemini-4-carbon-preview", 4), quote("gemini-4-flash", 5, "2026-12-01")],
+    codex: [quote("gpt-6-astra", 6), quote("gpt-6-luna", 7)],
+    copilot: [{ ...quote("gpt-6-astra", 8), releaseDate: null, lastUpdated: null }],
+  };
+  const models = ["gemini-pro-orchestrator-argon", "gemini-4-carbon", "github-copilot/gpt-6-astra",
+    "openai/gpt-6-luna-fast", "gemini-pro-orchestrator", "gemini-pro-orchestrator-neon"].map(model);
+  const rows = providerModels("opencode", "", [], [{agent: "opencode", models}], catalog).rows;
+  for (const result of [rows, models.map(row => gatewayMetadata(row, catalog))]) {
+    assert.deepEqual(result.map(row => row.id), models.map(row => row.id));
+    assert.deepEqual(result.map(row => row.outputPerMillion), [2, 4, 8, 7, 3, 1]);
+    assert.ok(result.every(row => row.releaseDate === "2026-09-01" && row.lastUpdated === "2026-12-01"));
+    assert.equal(result[3].estimatedFrom, "gpt 6 luna");
+  }
+  assert.equal(gatewayMetadata(models[2], {codex: catalog.codex}).outputPerMillion, 6);
+  assert.equal(gatewayMetadata({...models[3], outputPerMillion: 0}, catalog).outputPerMillion, 0);
+  assert.equal(gatewayMetadata(model("gemini-5-carbon"), catalog).outputPerMillion, undefined);
+  assert.equal(gatewayMetadata(model("gemini-pro-orchestrator-unknown"), catalog).outputPerMillion, undefined);
+  assert.equal(gatewayMetadata(models[2], {codex: [quote("gpt-6.3-astra", 11)]}).outputPerMillion, 11);
+  assert.equal(gatewayMetadata(models[1], {gemini: [quote("gemini-4-carbon-image", 12)]}).outputPerMillion, undefined);
+  assert.equal(gatewayMetadata({...models[4], name: "Gemini 4 Neon High"}, catalog).outputPerMillion, 1);
+  catalog.codex.push(quote("gpt-6-luna-fast", 9));
+  assert.equal(gatewayMetadata(models[3], catalog).outputPerMillion, 9);
+});
+
+test("reference providers enrich all nine aliases without exposing extra choices or paid free routes", () => {
+  const quote = (id, outputPerMillion) => ({ id, name: id, inputPerMillion: 1, outputPerMillion,
+    releaseDate: "2026-09-01", lastUpdated: "2026-10-01" });
+  const catalog = {
+    "@opencode": [{ ...quote("nemotron-3.5-super-vl-free", 0), inputPerMillion: 0 }],
+    "@xiaomi": [quote("mimo-v2.6-flash", 3)],
+    "@deepseek": [quote("deepseek-v4.1-flash", 4)],
+    "@xai": [quote("grok-4.7", 7), quote("grok-4.6", 6)],
+    "@cursor": [quote("composer-2.5", 8)],
+    "@vercel": [quote("moonshotai/kimi-k2.7-code", 9)],
+    "@zai": [quote("glm-5.3", 10)],
+  };
+  const models = ["opencode/nemotron-3.5-super-vl-free", "opencode/mimo-v2.6-flash-free",
+    "opencode/deepseek-v4.1-flash-free", "grok-4.6", "grok-4.7", "composer-2.5",
+    "kimi-k2.7-code", "glm-5p3", "deepseek-v41-flash-1017"].map(model);
+  const agent = providerModels("cursor", "", [], [{agent: "cursor", models}], catalog);
+  for (const rows of [agent.rows, models.map(row => gatewayMetadata(row, catalog))]) {
+    assert.deepEqual(rows.map(row => row.id), models.map(row => row.id));
+    assert.deepEqual(rows.map(row => row.outputPerMillion), [0, 0, 0, 6, 7, 8, 9, 10, 4]);
+    assert.deepEqual(rows.slice(0, 3).map(row => row.inputPerMillion), [0, 0, 0]);
+    assert.ok(rows.every(row => row.releaseDate === "2026-09-01" && row.lastUpdated === "2026-10-01"));
+  }
+  assert.equal(gatewayMetadata(model("grok-4.8"), catalog).outputPerMillion, undefined);
+  assert.equal(gatewayMetadata(model("glm-5p4"), catalog).outputPerMillion, undefined);
+  assert.equal(gatewayMetadata(model("deepseek-v41-pro-1017"), catalog).outputPerMillion, undefined);
+  assert.equal(gatewayMetadata(model("mimo-v2.6-flash"), catalog).outputPerMillion, 3);
+  assert.equal(gatewayMetadata({ ...models[0], inputPerMillion: 1 }, catalog).inputPerMillion, 1);
+  assert.equal(tokenPrice(0), "$0");
+  assert.equal(tokenPrice(100), "$100");
+});
+
+test("OpenCode free and named models, Cursor version aliases, Muse and Gemini Preview", () => {
+  const quote = (id, price = 2) => ({ id, name: id, inputPerMillion: price, outputPerMillion: price,
+    releaseDate: "2026-09-01", lastUpdated: "2026-10-01" });
+  const catalog = {
+    "@opencode": [quote("big-pickle", 0), quote("flint-v1.1-free", 0)],
+    "@cursor": [{ ...quote("composer-v2.5", NaN), lastUpdated: null }],
+    "@partner": [{ ...quote("private-id"), name: "Cursor Composer 2.5" },
+      quote("muse/muse-ember-1.1"), quote("muse-wonder-1"), quote("hy4-flash")],
+    "@google": [quote("gemini-3.1-pro-preview-customtools", 9), quote("gemini-3.1-pro-preview")],
+  };
+  const models = ["opencode/muse-ember-1.1-free", "opencode/flint-v1.1-free", "opencode/hy4-flash-free",
+    "opencode/big-pickle", "composer-2.5", "muse-wonder-1.0", "gemini-3.1-pro", "muse-ember-1.1"].map(model);
+  const agent = providerModels("cursor", "", [], [{agent: "cursor", models}], catalog);
+  for (const rows of [agent.rows, models.map(row => gatewayMetadata(row, catalog))]) {
+    assert.deepEqual(rows.map(row => row.id), models.map(row => row.id));
+    assert.deepEqual(rows.map(row => row.outputPerMillion), [0, 0, 0, 0, 2, 2, 2, 2]);
+    assert.ok(rows.every(row => row.releaseDate === "2026-09-01" && row.lastUpdated === "2026-10-01"));
+    assert.equal(rows[6].estimatedFrom, "gemini-3.1-pro-preview");
+  }
+  assert.equal(gatewayMetadata(model("composer-2.6"), catalog).outputPerMillion, undefined);
+  assert.equal(gatewayMetadata(model("gemini-3.2-pro"), catalog).outputPerMillion, undefined);
+  assert.equal(gatewayMetadata(model("muse-ember-1.2"), catalog).outputPerMillion, undefined);
+});
+test("Paseo project catalog supplies Codex models without an ACPX probe", () => {
+  const rows = [{agent:"codex", session:"paseo", cwd:"project", models:[model("native")]}];
+  assert.deepEqual(providerModels("codex", "", [], rows).rows.map(row => row.id), ["native"]);
 });

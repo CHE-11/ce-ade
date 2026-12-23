@@ -4,7 +4,30 @@ use serde_json::{Value, json};
 use std::{fs, path::{Path, PathBuf}};
 use uuid::Uuid;
 
-pub const ROOT: &str = "chat-mode-ai-chats";
+pub const ROOT: &str = "chats";
+pub(crate) const OLD_ROOT: &str = "chat-mode-ai-chats";
+pub(crate) const WORKSPACES: &str = "workspaces";
+
+pub(crate) fn migrate(parent: &Path) -> Result<(), String> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let old = checked(parent.join(OLD_ROOT))?;
+    if !old.try_exists().map_err(|e| e.to_string())? { return Ok(()); }
+    let new = checked(parent.join(ROOT))?;
+    if !old.is_dir() || new.try_exists().map_err(|e| e.to_string())? {
+        return Err(format!("Cannot rename {} to {}. Resolve the conflicting paths and retry.", old.display(), new.display()));
+    }
+    fs::rename(old, new).map_err(|e| format!("Could not rename Chat Mode history: {e}"))
+}
+
+pub(crate) fn workspace_history(config: &Path) -> Result<PathBuf, String> {
+    let root = directory(&initialize(config)?, WORKSPACES)?;
+    for name in ["conversations", "deleted", "pending", "read"] {
+        directory(&root, name)?;
+    }
+    directory(&root.join("pending"), "last-written")?;
+    Ok(root)
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -61,9 +84,11 @@ fn directory(parent: &Path, name: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn initialize(config: &Path) -> Result<PathBuf, String> {
+pub(crate) fn initialize(config: &Path) -> Result<PathBuf, String> {
     if !config.is_dir() { return Err("Settings folder unavailable.".into()); }
-    let root = directory(&directory(config, crate::ai_chat::FOLDER_NAME)?, ROOT)?;
+    let ai = directory(config, crate::ai_chat::FOLDER_NAME)?;
+    migrate(&ai)?;
+    let root = directory(&ai, ROOT)?;
     for name in ["projects", "conversations", "deleted", "pending", "read", "files"] {
         directory(&root, name)?;
     }
@@ -383,6 +408,25 @@ mod tests {
     }
 
     #[test]
+    fn migrate_history_once_and_leave_sidebar_alone() {
+        let config = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let old = config.join("ai").join(OLD_ROOT);
+        let sidebar = config.join("ai/conversations");
+        fs::create_dir_all(&sidebar).unwrap();
+        fs::write(sidebar.join("saved.json"), "old").unwrap();
+        fs::create_dir_all(old.join("files")).unwrap();
+        fs::write(old.join("files/note"), "saved").unwrap();
+        let root = initialize(&config).unwrap();
+        assert_eq!(initialize(&config).unwrap(), root);
+        assert_eq!(workspace_history(&config).unwrap(), root.join("workspaces"));
+        assert_eq!(fs::read_to_string(root.join("files/note")).unwrap(), "saved");
+        assert_eq!(fs::read_to_string(sidebar.join("saved.json")).unwrap(), "old");
+        assert!(!old.exists());
+        fs::create_dir(&old).unwrap();
+        assert!(initialize(&config).is_err());
+        fs::remove_dir_all(config).unwrap();
+    }
+    #[test]
     fn chat_mode_projects_own_their_files() {
         let config = std::env::temp_dir().join(Uuid::new_v4().to_string());
         fs::create_dir(&config).unwrap();
@@ -408,8 +452,8 @@ mod tests {
         for invalid in ["..", "../outside", "x\\y", "c:foo", "nul.txt", "trailing."] {
             assert!(file(&root, invalid).is_err());
         }
-        assert_eq!(root, config.join("ai/chat-mode-ai-chats"));
-        assert!(!config.join("chat-mode-ai-chats").exists());
+        assert_eq!(root, config.join("ai/chats"));
+        assert!(!config.join("ai").join(OLD_ROOT).exists());
         assert!(!config.join("ai/conversations").exists());
         fs::remove_dir_all(config).unwrap();
     }

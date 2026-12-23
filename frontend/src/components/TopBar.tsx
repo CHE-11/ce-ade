@@ -6,6 +6,7 @@ import { shortcutLabel } from "../lib/shortcuts";
 import { useSettings } from "../lib/stores/settings";
 import { useLayout } from "../lib/stores/layout";
 import { AppLogo } from "./AppLogo";
+import { DevModeChip } from "./DevModeChip";
 // import { AppMenuBar } from "./AppMenuBar";
 
 const modes = [
@@ -66,16 +67,7 @@ export function TopBar({ onNewWindow, mode, onModeChange, active, onQuickOpen, o
 
         {/* {mode === "agent" && <AppMenuBar commands={commands} />} */}
 
-        {import.meta.env.DEV ? (
-          <div id="tab-strip-dev-mode" className="flex shrink-0 items-center px-1">
-            <span
-              id="tab-strip-dev-mode-chip"
-              className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] font-semibold tracking-wide text-amber-300"
-            >
-              DEV MODE
-            </span>
-          </div>
-        ) : null}
+        <DevModeChip id="tab-strip-dev-mode" />
       </div>
       <div id="top-bar-drag-left" data-tauri-drag-region className="h-full min-w-2 flex-1" />
       {mode === "agent" && <><div id="top-bar-center" className="flex shrink-0 items-center gap-1">

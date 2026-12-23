@@ -6,7 +6,7 @@ import { useOnline } from "../../lib/use-online";
 
 export function useAgentComposerModels(agent: string) {
   const online = useOnline();
-  const quotes = useAgentCatalog(state => state.catalog[agent]);
+  const catalog = useAgentCatalog(state => state.catalog);
   const advertised = useAgentCatalog(state => state.advertised);
   const modelsLoading = useAgentCatalog(state => state.modelsLoading);
   const modelsError = useAgentCatalog(state => state.modelsError);
@@ -18,9 +18,9 @@ export function useAgentComposerModels(agent: string) {
   }, [online, agent]);
 
   const choices = useMemo(() => {
-    const provider = providerModels(agent, defaultId, quotes ?? [], advertised);
+    const provider = providerModels(agent, defaultId, catalog[agent] ?? [], advertised, catalog);
     return { ...composerModels(provider, hidden), accessible: provider.accessible };
-  }, [agent, defaultId, quotes, advertised, hidden]);
+  }, [agent, defaultId, catalog, advertised, hidden]);
 
   return { ...choices, modelsLoading, modelsError };
 }

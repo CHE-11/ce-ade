@@ -184,6 +184,23 @@ struct AiExcerpt {
     body: String,
 }
 
+#[derive(Serialize)]
+pub struct CheckoutChange {
+    #[serde(flatten)]
+    file: FileChange,
+    additions: Option<u32>,
+    deletions: Option<u32>,
+}
+
+pub fn checkout_changes(path: &Path) -> Result<Vec<CheckoutChange>, String> {
+    let raw = git(path, &["status", "--porcelain=v1", "-uall"])?;
+    let counts = parse_numstat(&working_numstat(path));
+    Ok(parse_porcelain(&raw).into_iter().map(|file| {
+        let (additions, deletions) = counts_for(&file, &counts).unwrap_or_default();
+        CheckoutChange { file, additions, deletions }
+    }).collect())
+}
+
 fn working_numstat(path: &Path) -> String {
     match git(path, &["diff", "--numstat", "HEAD"]) {
         Ok(stat) => stat,

@@ -39,6 +39,21 @@ function mergeAdvertised(current: SessionModelCatalog[] | null, found: SessionMo
 }
 
 let catalogVersion = 0;
+let scopeVersion = 0;
+let runtime: "acpx" | "paseo" | undefined;
+let project: string | null = null;
+
+export function selectCatalog(next: "acpx" | "paseo", root: string | null) {
+  if (runtime === next && project === root) return;
+  runtime = next;
+  project = root;
+  scopeVersion++;
+  catalogVersion++;
+  cliOnline = null;
+  pendingSessions = null;
+  probedThisRun.clear();
+  useAgentCatalog.setState(useAgentCatalog.getInitialState());
+}
 let pendingSessions: Promise<SessionModelCatalog[] | null> | null = null;
 let cliOnline: boolean | null = null;
 
@@ -63,6 +78,9 @@ export const useAgentCatalog = create<AgentCatalogState>((set, get) => ({
   },
 
   probeMany: (names, showErrors) => {
+    if (!runtime) return;
+    const scope = scopeVersion;
+    if (runtime === "paseo") names = names.filter(name => name === "codex" && project);
     for (const agent of names) {
       if (!agent) continue;
       probedThisRun.add(agent);
@@ -74,13 +92,15 @@ export const useAgentCatalog = create<AgentCatalogState>((set, get) => ({
           probeErrors: nextErrors,
         };
       });
-      void probeAgentModels(agent)
+      void probeAgentModels(agent, project)
         .then((found) => {
+          if (scope !== scopeVersion) return;
           set((state) => ({
             advertised: mergeAdvertised(state.advertised, found),
           }));
         })
         .catch((caught) => {
+          if (scope !== scopeVersion) return;
           probedThisRun.delete(agent);
           if (showErrors) {
             const message = caught instanceof Error ? caught.message : String(caught);
@@ -90,6 +110,7 @@ export const useAgentCatalog = create<AgentCatalogState>((set, get) => ({
           }
         })
         .finally(() => {
+          if (scope !== scopeVersion) return;
           set((state) => ({
             probing: state.probing.filter((name) => name !== agent),
           }));
@@ -98,6 +119,7 @@ export const useAgentCatalog = create<AgentCatalogState>((set, get) => ({
   },
 
   checkAuth: (agent) => {
+    if (runtime !== "acpx") return;
     if (!agent) return;
     set((state) => {
       const nextErrors = { ...state.authErrors };
@@ -151,6 +173,7 @@ export const useAgentCatalog = create<AgentCatalogState>((set, get) => ({
   },
 
   ensureModels: (isOnline, refresh = false) => {
+    if (!runtime) return Promise.resolve(null);
     const state = get();
     if (!refresh && state.loadedOnce && (state.lastOnline || !isOnline)) return pendingSessions ?? Promise.resolve(state.advertised);
     const version = ++catalogVersion;
@@ -171,7 +194,10 @@ export const useAgentCatalog = create<AgentCatalogState>((set, get) => ({
       set({ modelsLoading: false });
     }
 
-    const sessions = agentAdvertisedModels().catch(() => null);
+    const sessions = agentAdvertisedModels(project).catch(error => {
+      if (version === catalogVersion && runtime === "paseo") set({ modelsError: String(error) });
+      return null;
+    });
     pendingSessions = sessions;
     void sessions.then((rows) => {
       if (pendingSessions !== sessions) return;
@@ -187,14 +213,17 @@ export const useAgentCatalog = create<AgentCatalogState>((set, get) => ({
 
   ensureLoaded: (listed, isOnline) => {
     const sessions = get().ensureModels(isOnline);
-    if (cliOnline === isOnline) return;
+    if (runtime !== "acpx" || cliOnline === isOnline) return;
+    const scope = scopeVersion;
     cliOnline = isOnline;
     const statuses = agentCliVersions(false, !isOnline).catch(() => [] as AgentCliStatus[]);
     void statuses.then((found) => {
+      if (scope !== scopeVersion) return;
       set({ clis: Object.fromEntries(found.map((status) => [status.agent, status])) });
     });
     if (!isOnline) return;
     void Promise.all([sessions, statuses]).then(([rows, found]) => {
+      if (scope !== scopeVersion) return;
       const installed = new Set(found.map((status) => status.agent));
       const missing = listed.filter(
         (agent) => !probedThisRun.has(agent) && (agent === "codex" || (rows != null && installed.has(agent) && (agent === "cursor" || !rows.some((row) => row.agent === agent)))),
@@ -205,10 +234,13 @@ export const useAgentCatalog = create<AgentCatalogState>((set, get) => ({
   },
 
   refreshAll: (listed, isOnline) => {
+    if (runtime !== "acpx") { get().probeMany(listed, true); return; }
+    const scope = scopeVersion;
     cliOnline = isOnline;
     const sessions = get().ensureModels(isOnline, true);
     const statuses = agentCliVersions(true, !isOnline).catch(() => [] as AgentCliStatus[]);
     void statuses.then((found) => {
+      if (scope !== scopeVersion) return;
       set({ clis: Object.fromEntries(found.map((status) => [status.agent, status])) });
     });
     const version = catalogVersion;

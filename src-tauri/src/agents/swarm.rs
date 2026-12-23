@@ -212,6 +212,10 @@ impl ActiveRun {
 
 static RUNS: LazyLock<Mutex<HashMap<String, ActiveRun>>> = LazyLock::new(Default::default);
 
+pub(super) fn project_busy(project: &str) -> bool {
+    RUNS.lock().unwrap().values().any(|run| same_dir(&run.project, project))
+}
+
 pub fn active(project: &str, agent: &str, session: &str) -> Option<Value> {
     RUNS.lock()
         .unwrap()
@@ -243,6 +247,10 @@ pub fn wait(
 pub fn control(id: &str, action: Action) -> Result<(), String> {
     let runs = RUNS.lock().unwrap();
     let run = runs.get(id).ok_or("Swarm already finished")?;
+    if action.revision != 0 && matches!(action.kind.as_str(), "pause" | "resume" | "finish" | "cancel" | "retry" | "redirect")
+        && run.latest["revision"] != action.revision {
+        return Err("Swarm changed. Review the current attempt and retry.".into());
+    }
     if matches!(
         action.kind.as_str(),
         "stop" | "budget" | "finish" | "discard"

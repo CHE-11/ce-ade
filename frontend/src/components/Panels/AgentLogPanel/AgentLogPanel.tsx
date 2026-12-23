@@ -9,7 +9,7 @@ function turnHeading(turnId: string) {
   return `── turn ${turnId.slice(-8)}`;
 }
 
-/** Commands ce-ade sends to acpx, plus acpx stderr and replies, newest at the bottom. */
+/** Agent runtime activity, newest at the bottom. */
 export function AgentLogPanel() {
   const logs = useAgents((state) => state.logs);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -36,7 +36,7 @@ export function AgentLogPanel() {
       <div id="agent-log-scroll" ref={scrollRef} className="min-h-0 flex-1 overflow-auto px-3 py-2 font-mono text-[11px] leading-5">
         {turns.length === 0 ? (
           <p id="agent-log-empty" className="text-zinc-600">
-            Commands and prompts sent to acpx appear here, with acpx's replies and stderr.
+            Agent runtime activity and errors will appear here.
           </p>
         ) : (
           turns.map(([turnId, lines]) => (

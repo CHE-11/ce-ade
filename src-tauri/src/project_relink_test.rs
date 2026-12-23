@@ -55,7 +55,7 @@ fn run_profile(prefix:&str) {
             app_settings, patch_app_settings, workspace_state, save_workspace_state,
             save_app_settings, preview_app_settings, app_storage::migration_status, index_ignore, agent_session_new,
             app_storage::transcript_settings, agent_transcripts::agent_transcripts,
-            ai_chat_list, ai_chat_save, ai_chat_load, ai_chat_delete, ai_chat::recovery::chat_maintenance,
+            ai_chat_list, ai_chat_save, ai_chat_load, ai_chat_delete,
             folders_present, project_identity::resolve_project_identity,
             project_identity::bind_project_identity, relink_finished
         ])

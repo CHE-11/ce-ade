@@ -1,5 +1,7 @@
 packages:
   - "frontend"
   - "mcp"
-
-  
+minimumReleaseAgeExclude:
+  - '@getpaseo/client@0.22.3'
+  - '@getpaseo/protocol@0.22.3'
+  - '@getpaseo/relay@0.22.3'

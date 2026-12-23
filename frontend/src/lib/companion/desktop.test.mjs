@@ -172,3 +172,15 @@ test("Chat Mode creation and continuation use the desktop Unfiled collection", a
     ["unfiled", "existing", "continue"],
   ]);
 });
+
+
+test("reconnection checks the new grant before acting on a previously shared chat", async () => {
+  const {run,chat,calls}=await setup();
+  const cmd={kind:"send",id:chat.id,text:"hello"};
+  assert.equal(await run(cmd,access,()=>false),false);
+  const restricted={projects:["a"],ai:false};
+  assert.equal(await run(cmd,access,()=>true,restricted),false);
+  assert.equal(calls.length,0);
+  assert.equal(await run(cmd,access,()=>true),true);
+  assert.equal(calls.length,1);
+});

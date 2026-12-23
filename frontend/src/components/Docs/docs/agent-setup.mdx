@@ -288,13 +288,15 @@ Saving writes each one to `~/.acpx/config.json` as `agents.<name>.argv` and keep
 
 ## Paseo installation check
 
-Open **Settings → AI Agent → Providers and Models** and choose **Check installation** beside Paseo CLI. The check runs the CLI version command and shows the detected executable and the SDK version used by the development probe. It does not start a daemon, sign in or submit a prompt.
+Open **Settings → AI Agent → Runtimes** and choose **Check** beside Paseo. The check shows the detected executable and compares its version with the bundled SDK. It does not start a daemon, sign in or submit a prompt. For connection testing use Node.js 22+ and Paseo CLI 0.22.3. Only developers building ce-ade need the client package, which is pinned in frontend/package.json. Leave your project's dependencies unchanged.
 
 If the CLI version matches the SDK, choose **Test connection** to start a temporary loopback daemon, list the Codex models and modes, and stop the daemon. This requires Node.js 22 or newer. No project is opened and no prompt is sent. A successful check confirms discovery only. Each run keeps its diagnostic files under the local profile in `paseo-diagnostics`. Treat those files as private. If shutdown fails, inspect the reported home before retrying.
 
 The Windows probe used `@getpaseo/cli@0.22.1` with `@getpaseo/client@0.22.1`. If the CLI is missing, check that `paseo --version` works in a new terminal and restart ce-ade to refresh PATH. The Paseo external editor entry is independent.
 
 Chats still use ACPX. In a sandbox test, Codex through Paseo could read a generated file outside its assigned folder with read-only access enabled. ce-ade blocks Paseo chat requests while project isolation is unresolved.
+
+Use **Start daemon** to keep discovery connected while you work. **Reconnect** retries the connection to the same daemon. **Stop daemon** ends the managed run. Closing Settings leaves it running. Exiting ce-ade requests shutdown. Each launch uses a fresh private profile under `paseo-managed`.
 
 The model list can vary between checks. The modes shown come from the provider. None of them certifies project isolation.
 

@@ -11,6 +11,7 @@ export interface AgentRuntimeStatus {
 }
 
 export interface AgentSession {
+  runtime?: RuntimeId;
   recordId: string;
   name: string;
   cwd: string;

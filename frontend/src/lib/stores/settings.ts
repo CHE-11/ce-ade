@@ -123,6 +123,7 @@ export function normalizeAiChatSettings(value: Partial<AiChatSettings> | null | 
 }
 
 export const DEFAULT_AGENT_SETTINGS: AgentSettings = {
+  runtime: "acpx",
   defaultAgent: "codex",
   permissionMode: "read-project-strict",
   policyJson: "",

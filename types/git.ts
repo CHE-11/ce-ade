@@ -1,5 +1,12 @@
 export type WindowActivity = { busy: boolean; unsavedDraft: boolean; lastWorkspace: boolean };
 export type StopProjectRuntime = { project: string };
+export type PaseoDaemonAction = "status" | "start" | "stop" | "reconnect";
+export interface PaseoDaemonStatus {
+  state: "starting" | "connected" | "unavailable" | "reconnecting" | "stopping" | "stopped" | "failed";
+  catalog: PaseoReport | null;
+  error: string | null;
+}
+
 export interface PaseoReport {
   version: string;
   models: string[];
@@ -91,6 +98,22 @@ export interface BranchDeletion {
   /** The local branch has unmerged commits, so nothing was deleted. Retry with `force`. */
   unmerged: boolean;
   remoteDeleted: boolean;
+}
+
+export interface CheckoutChange extends FileChange {
+  additions: number | null;
+  deletions: number | null;
+}
+
+export interface WorktreeCheckout {
+  path: string;
+  branch: string;
+  head: string;
+  main: boolean;
+  locked: string | null;
+  prunable: string | null;
+  external: boolean;
+  missing: boolean;
 }
 
 export interface FileChange {
@@ -271,7 +294,14 @@ export interface OpenAiModel {
 }
 
 /** A model from the models.dev catalog. Prices are USD per million tokens. */
-export interface AgentModelQuote {
+export interface ModelDates {
+  /** Display-only source for an unversioned family alias. */
+  estimatedFrom?: string;
+  releaseDate?: string | null;
+  lastUpdated?: string | null;
+}
+
+export interface AgentModelQuote extends ModelDates {
   id: string;
   name: string;
   inputPerMillion: number;
@@ -302,6 +332,14 @@ export type CheapProgress = CheapLimits & {
   revision: number;
   startedAt: number;
 };
+
+export interface CatalogGroupPayload {
+  agent: string;
+  models: (Omit<AgentModelQuote, "inputPerMillion" | "outputPerMillion"> & {
+    inputPerMillion: number | null;
+    outputPerMillion: number | null;
+  })[];
+}
 
 export interface AgentModelGroup {
   agent: string;
@@ -974,6 +1012,7 @@ export interface CodeProgress {
 }
 
 export interface AgentSettings {
+  runtime?: "acpx" | "paseo";
   defaultAgent: string;
   permissionMode: AgentPermissionMode;
   /** JSON policy passed to acpx when `permissionMode` is `policy`. */
@@ -1074,7 +1113,7 @@ export interface AiChatStatus {
   keys: AiChatKeyState[];
 }
 
-export interface AiChatModel {
+export interface AiChatModel extends ModelDates {
   id: string;
   name: string;
   /** Vercel advertises Fast routing on this model in its /v1/models catalog. */
@@ -1106,7 +1145,6 @@ export interface AiChatMessage {
 export interface AiChatSummary {
   revision?: string | null;
   sourceDevice?: string | null;
-  receivedBy?: string[];
   id: string;
   title: string;
   project: string;
@@ -1119,7 +1157,6 @@ export interface AiChatSummary {
 export interface AiChatConversation {
   revision?: string | null;
   sourceDevice?: string | null;
-  receivedBy?: string[];
   id: string;
   title: string;
   project: string;
@@ -1491,12 +1528,6 @@ export interface PortableTranscript {
   messages: { role: string; text: string }[];
 }
 
-
-export interface ChatMaintenance {
-  legacy: string[];
-  expired: number;
-  review: string;
-}
 
 export interface SavedChatSummaryRequest {
   project: string;

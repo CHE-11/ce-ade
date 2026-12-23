@@ -58,7 +58,7 @@ pub async fn transcript_settings(
                 return Err(error.to_string());
             }
             use tauri::Emitter;
-            let _ = app.emit("ai-chat-changed", ());
+            let _ = app.emit("agent-transcripts-changed", ());
             let _ = app.emit("chat-mode-changed", ());
         }
         if let Some(value) = context_chars {
@@ -101,9 +101,8 @@ fn validate(root: &Path) -> Result<(), String> {
     }
     for name in [
         "ai",
-        "ai/conversations",
+        "ai/chats",
         "ai/agents",
-        "ai/deleted",
         "plugins",
         "skills",
         "ce-ade.css",
@@ -118,9 +117,7 @@ fn validate(root: &Path) -> Result<(), String> {
 
 fn layout(root: &Path) -> Result<(), String> {
     for name in [
-        "ai/conversations",
         "ai/agents",
-        "ai/deleted",
         "plugins",
         "skills",
     ] {
@@ -160,7 +157,8 @@ pub fn switch(previous: &str, next: &str, existing: bool) -> Result<(), String> 
         if !src.is_dir() {
             return Err("Reconnect the previous App Config before copying.".into());
         }
-        for name in ["ce-ade.css", "skills", "plugins", "ai"] {
+        if src.join("ai").is_symlink() { return Err("Unexpected linked chat folder".into()); }
+        for name in ["ce-ade.css", "skills", "plugins", "ai/chats", "ai/chat-mode-ai-chats", "ai/agents", "ai/receipts"] {
             let file = src.join(name);
             if file.try_exists().map_err(|e| e.to_string())? {
                 copy_tree(&file, &dst.join(name))?;
@@ -349,19 +347,10 @@ pub fn migrate(app: &AppHandle, decision: &str, review: &str) -> Result<Migratio
         if path.join("ai").is_symlink() {
             return Err("Unexpected linked chat folder".into());
         }
-        for name in ["conversations", "deleted", "agents"] {
-            imports.push((
-                path.join("ai").join(name),
-                root.join("ai").join(name),
-            ));
-        }
+        imports.push((path.join("ai/agents"), root.join("ai/agents")));
         if path != old {
             imports.push((path.join("agents"), root.join("ai/agents")));
         }
-        imports.push((
-            ai_chat::queue_dir(&path.join("ai")),
-            ai_chat::queue_dir(&root.join("ai")),
-        ));
     }
 
     for (state, dir) in [("state", "plans"), ("state-dev", "plans-dev")] {

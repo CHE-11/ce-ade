@@ -10,6 +10,7 @@ import type { DiagnosticItem } from "./diagnostics";
 import type { CheapLimits } from "../../../../types/git";
 
 export type SessionVerification = {
+  project?: string;
   runId: string;
   turnId: string | null;
   status: VerificationStatus;

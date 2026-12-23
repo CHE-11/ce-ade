@@ -14,8 +14,6 @@ import {
   aiChatSave,
   aiChatSend,
   aiChatStatus,
-  aiChatWatch,
-  listenAiChatChanged,
   listenAiChatEvents,
 } from "../chat-client";
 import { ownsTurn, proposedText } from "../standalone-context";
@@ -25,7 +23,7 @@ import { parseChatFileEdits } from "../chat-file-edits";
 import { chosenAiChatModel, hiddenAiChatModels } from "../ai-chat-models";
 import { readState, writeState } from "../workspace-state";
 import { useSettings } from "./settings";
-import { isOnline, subscribeOnline } from "../use-online";
+import { isOnline } from "../use-online";
 
 export type AiChatPhase = "idle" | "preparing" | "waiting" | "thinking" | "streaming" | "stopping";
 
@@ -240,35 +238,13 @@ function startAiChatPump() {
       if (!disposed) console.error("AI Chat listener registration failed", error);
     });
   };
-  const watch = () => void aiChatWatch().catch(error => {
-    if (!disposed) useAiChat.setState({ error: "Chat monitoring unavailable. " + String(error) });
-  });
-  watch();
   subscribe(listenAiChatEvents(event => {
     if (!disposed) (scopedTurns.get(event.turnId) ?? applyEvent)(event);
   }));
-  subscribe(listenAiChatChanged(() => {
-    if (!disposed) void useAiChat.getState().refresh(true);
-  }));
-  void useAiChat.getState().refresh();
-  const refreshHistory = () => { watch(); void useAiChat.getState().refresh(); };
-  const fallback = setInterval(() => {
-    const state = useAiChat.getState();
-    if (state.visible && !state.historyLoading && !state.turnId) void state.refresh(true);
-  }, 30000);
-  window.addEventListener("focus", refreshHistory);
-  const stopOnline = subscribeOnline((online) => {
-    if (online) {
-      void useAiChat.getState().refresh();
-    }
-  });
   return () => {
     if (disposed) return;
     disposed = true;
     started = false;
-    clearInterval(fallback);
-    window.removeEventListener("focus", refreshHistory);
-    stopOnline();
     for (const stop of stops) stop();
   };
 }

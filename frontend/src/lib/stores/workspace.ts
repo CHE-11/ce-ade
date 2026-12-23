@@ -177,6 +177,7 @@ export const useWorkspace = create<WorkspaceStore>((set, get) => ({
     }));
 
     const initial: SessionVerification = {
+      project,
       runId,
       turnId: options.turnId ?? null,
       status: "running",
@@ -213,6 +214,7 @@ export const useWorkspace = create<WorkspaceStore>((set, get) => ({
 
       const status = computeVerificationOutcome(result, newErrors);
       const finalState: SessionVerification = {
+        project,
         runId,
         turnId: options.turnId ?? null,
         status,

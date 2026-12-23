@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { AgentSession } from "../../../../types/agents";
 import type { PortableTranscript } from "../../../../types/git";
-import { listenAiChatChanged } from "@/lib/chat-client";
+import { listen } from "@tauri-apps/api/event";
 import { savedChats } from "@/lib/git-client";
 import { useSettings } from "@/lib/stores/settings";
 import { messageOf } from "@/lib/tree";
@@ -56,7 +56,7 @@ export function useSavedChats(project: string | null, local: Group[], projectTre
       }
     };
     void update();
-    const stop = listenAiChatChanged(update).catch(() => undefined);
+    const stop = listen("agent-transcripts-changed", update).catch(() => undefined);
     const timer = setInterval(update, 30000);
     window.addEventListener("focus", update);
     window.addEventListener("online", update);

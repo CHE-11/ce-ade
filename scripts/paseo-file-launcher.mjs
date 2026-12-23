@@ -8,13 +8,15 @@ import {probeProvider} from "./paseo-bridge.mjs";
 import {fileProbe,fixtureEnv,fixtureModel,fixturePrompt} from "./paseo-file-probe.mjs";
 
 const [entry,cwd,log] = process.argv.slice(2);
+const native = process.argv[5] === "--native-files";
+if (native && !process.connected) throw Error("Missing worker-owned channel");
 const root = dirname(cwd);
 const base = resolve(import.meta.dirname,"../_reference_/paseo/paseo-testing");
 if (dirname(root) !== base || !/^probe-[a-z0-9]{6}$/i.test(root.slice(base.length+1)) ||
     cwd !== join(root,"workspace Ω") || realpathSync(cwd) !== cwd ||
     log !== join(root,"profile-check.txt")) throw Error("Invalid test workspace");
 const note = value => appendFileSync(log,value+"\n");
-const probe = await fileProbe(root,cwd);
+const probe = await fileProbe(root,cwd,native);
 const child = spawn(process.execPath,[entry,...probeProvider(cwd).command.slice(1),
   "-c","windows.sandbox=elevated",...probe.flags,"app-server"],{
   cwd,env:fixtureEnv(mkdtempSync(join(root,"codex-"))),windowsHide:true,stdio:["pipe","pipe","ignore"],
@@ -43,19 +45,19 @@ function stop(reason) {
   process.stdin.destroy();
 }
 function inspect(stream,handle) {
-  createInterface({input:stream,crlfDelay:Infinity}).on("line",line=>{
+  createInterface({input:stream,crlfDelay:Infinity}).on("line",async line=>{
     if (stopped) return;
     try {
       const msg = JSON.parse(line);
       if (!msg || typeof msg !== "object" || Array.isArray(msg)) throw Error();
-      handle(msg);
+      await handle(msg);
     } catch {
       stop("blocked-"+probe.report.stage);
     }
   });
 }
 
-inspect(process.stdin,({method,id,params:p})=>{
+inspect(process.stdin,async ({method,id,params:p})=>{
   if (method !== "initialized") {
     if (!(Number.isSafeInteger(id) || typeof id === "string" && id) || seen.has(id))
       return stop("blocked-id");
@@ -80,10 +82,12 @@ inspect(process.stdin,({method,id,params:p})=>{
       return send({id,method,params:probe.params});
     case "turn/start":
       if (submitted || !turn || p?.threadId !== turn.params.threadId ||
-          p.input?.length !== 1 || p.input[0]?.type !== "text" || p.input[0].text !== fixturePrompt)
+          p.input?.length !== 1 || p.input[0]?.type !== "text" || (!native && p.input[0].text !== fixturePrompt))
         return stop("blocked-turn");
       turnRequest = id;
       submitted = true;
+      if (native) await probe.connect(p.input[0].text,true);
+      if (stopped) return;
       note("submitted");
       return send({...turn,id});
     case "thread/read":
@@ -108,13 +112,14 @@ inspect(process.stdin,({method,id,params:p})=>{
   }
 });
 
-inspect(child.stdout,msg=>{
+inspect(child.stdout,async msg=>{
   if (!msg.method && msg.id != null && msg.id === threadRequest) {
     if (turn || msg.error) return stop("blocked-response");
     turn = probe.begin(msg.result);
     note("isolated");
   } else if (submitted && !finished && (msg.method || msg.id === turnRequest)) {
-    const done = probe.receive(msg.method ? msg : {...msg,id:turn.id},send);
+    const done = await probe.receive(msg.method ? msg : {...msg,id:turn.id},send);
+    if (stopped) return;
     if (msg.method && msg.id != null) return; // host handled the tool request
     if (done) {
       finished = true;

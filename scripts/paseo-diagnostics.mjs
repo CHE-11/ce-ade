@@ -1,5 +1,5 @@
-// One short-lived, authenticated diagnostic. No workspace, prompt or user
-// supplied command. The launcher assigns a fresh, profile-local working folder.
+import { chatRouter } from "./paseo-chat.mjs";
+import { probeProvider } from "./paseo-bridge.mjs";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:net";
 import { spawn } from "node:child_process";
@@ -7,6 +7,12 @@ import { realpathSync, writeFileSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { once } from "node:events";
 import { localClient, discoverCodex } from "./paseo-bridge.mjs";
+import { daemonSession } from "./paseo-daemon.mjs";
+import { serveDaemon } from "./paseo-control.mjs";
+
+const managed = process.argv[2] === "--managed";
+const project = managed && process.argv[3];
+const publish = value => process.stdout.write(JSON.stringify(value)+"\n");
 
 const cli = process.env.CE_ADE_PASEO_CLI;
 const password = randomBytes(32).toString("hex");
@@ -18,6 +24,7 @@ env.PASEO_PASSWORD = password;
 const controller = new AbortController();
 const timeout = setTimeout(() => controller.abort(), 150000);
 process.stdin.on("end", () => controller.abort()).resume();
+process.stdout.on("error",()=>controller.abort());
 
 function command(args, stopping = false) {
   const shim = process.platform === "win32" && /\.(cmd|bat)$/i.test(cli);
@@ -37,7 +44,8 @@ function command(args, stopping = false) {
 
 let phase = "configuration";
 let started = false;
-let client;
+let owner;
+let session;
 let output;
 try {
   if (!cli || !isAbsolute(cli) || typeof WebSocket === "undefined") throw Error("Missing prerequisites");
@@ -49,38 +57,58 @@ try {
   await once(server,"close");
   writeFileSync("config.json", JSON.stringify({
     version:1, daemon:{listen:endpoint, relay:{enabled:false}},
+    ...(project && {agents:{providers:{codex:probeProvider(project)}}}),
     features:{dictation:{enabled:false}},
-  }), {flag:"wx"});
+  }), {flag:project ? "w" : "wx"});
   phase = "startup";
   controller.signal.throwIfAborted();
-  started = true;
   await command(["start"]);
-  controller.signal.throwIfAborted();
+  started = true;
   phase = "identity";
   const status = JSON.parse(await command(["status"]));
   if (realpathSync(status.home) !== realpathSync(resolve(".")) || status.desktopManaged ||
       !status.pid || status.configuredListen !== endpoint) throw Error("Unexpected daemon");
-  client = localClient(status, endpoint, password);
+  owner = status;
+  controller.signal.throwIfAborted();
+  session = daemonSession({expectedServerId:status.serverId,connect:async()=>{
+    const current = managed ? await ownedStatus() : status;
+    return {client:localClient(current,endpoint,password),serverId:current.serverId};
+  }});
   phase = "connection";
   const abort = new Promise((_,reject) => {
     controller.signal.addEventListener("abort",()=>reject(Error("Cancelled")),{once:true});
   });
   controller.signal.throwIfAborted();
-  await Promise.race([client.connect(), abort]);
-  if (client.agents.ref("ce-ade-health").address.serverId !== status.serverId) throw Error("Wrong server");
+  const client = await Promise.race([session.acquire(), abort]);
   phase = "discovery";
   const catalog = await Promise.race([discoverCodex(client,process.cwd()),abort]);
   output = {version:status.daemonVersion, models:catalog.models, modes:catalog.modes};
+  if (managed) {
+    clearTimeout(timeout);
+    publish(output);
+    await serveDaemon(session,process.stdin,publish,controller.signal,2000,
+      project ? chatRouter(session,project,status.serverId,catalog,publish) : undefined);
+    output = {state:"stopped"};
+  }
 } catch {
   output = {failure:phase};
 } finally {
   clearTimeout(timeout);
-  if (client) await Promise.race([client.close().catch(()=>{}),new Promise(r=>setTimeout(r,2000).unref())]);
+  if (session) await session.stop();
   if (started) {
     try {
+      await ownedStatus();
       const stopped = JSON.parse(await command(["stop"],true));
       if (stopped.action !== "stopped") throw Error("Shutdown not confirmed");
     } catch { output = {failure:"shutdown"}; }
   }
   process.stdout.write(JSON.stringify(output),()=>process.exit(0));
+}
+
+async function ownedStatus() {
+  const current = JSON.parse(await command(["status"],true));
+  if (!owner?.serverId || current.serverId !== owner.serverId || current.pid !== owner.pid ||
+      current.listen !== owner.listen || current.desktopManaged ||
+      realpathSync(current.home) !== realpathSync(resolve("."))) throw Error("Daemon ownership changed");
+  return current;
 }

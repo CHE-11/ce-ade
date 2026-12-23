@@ -1,0 +1,6 @@
+{
+  "identifier": "settings-window",
+  "description": "Reveal Settings after its first render",
+  "webviews": ["settings-*"],
+  "permissions": ["core:window:allow-show"]
+}

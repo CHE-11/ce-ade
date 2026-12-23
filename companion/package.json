@@ -1,6 +1,8 @@
 {
   "name": "ce-ade-companion-app",
   "private": true,
+  "type": "module",
+  "engines": {"node": ">=24"},
   "imports": {
     "#companion-demo": {
       "development": "./src/lib/demo.ts",
@@ -9,9 +11,9 @@
   },
   "packageManager": "pnpm@11.27.1",
   "scripts": {
-    "dev": "next dev -H 127.0.0.1 -p 3000",
+    "dev": "node server.mjs --dev",
     "build": "next build",
-    "start": "next start",
+    "start": "node server.mjs",
     "enroll": "node scripts/enroll.mjs",
     "lint": "eslint .",
     "type-check": "tsc --noEmit",
@@ -23,7 +25,6 @@
     "@simplewebauthn/browser": "^13",
     "lucide-react": "^0.577.0",
     "next": "^16",
-    "postgres": "^4.3.0",
     "react": "^19",
     "react-dom": "^19",
     "react-markdown": "^10",

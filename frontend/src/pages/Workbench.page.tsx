@@ -57,7 +57,7 @@ import { fileName, filePath, joinPath, projectKey, relativeTo, repoForPath, same
 import { useSettingsWindow } from "../lib/settings-window";
 import { sessionKey, startAgentEventPump, stopProjectAgents, useAgents } from "../lib/stores/agents";
 import { installWindowClose, newWindowCommand } from "../lib/window-lifecycle";
-import { startAiChatPump, useAiChat } from "../lib/stores/ai-chat";
+import { startAiChatPump } from "../lib/stores/ai-chat";
 import { useProjectIndex } from "../lib/stores/project-index";
 import { startTaskPump, useTasks } from "../lib/stores/tasks";
 import { activeTabOf, closeProjectTerminals, dirtyPaths, useEditor } from "../lib/stores/editor";
@@ -432,10 +432,8 @@ export function WorkbenchPage() {
   }, [boot.ready]);
 
   useEffect(() => onProjectClose(project => {
-    const chat = useAiChat.getState();
     const shutdown = Promise.all([
       stopProjectAgents(project),
-      sameProject(chat.project, project) && chat.stop(),
       stopProjectRuntime(project),
     ]);
     void shutdown.catch(error => workspaceRef.current.reportError(messageOf(error)));
@@ -447,8 +445,7 @@ export function WorkbenchPage() {
   }), []);
 
   useEffect(() => installWindowClose(
-    () => useAiChat.getState().phase !== "idle" ||
-      Object.values(useAgents.getState().states).some(s => s.running || s.queue.length),
+    () => Object.values(useAgents.getState().states).some(s => s.running || s.queue.length),
     async () => {
       if (![...useFiles.getState().docs.values()].some(doc => dirtyFile(doc) || doc.saving) &&
           !dirtyPaths(useEditor.getState().docs).length) return true;

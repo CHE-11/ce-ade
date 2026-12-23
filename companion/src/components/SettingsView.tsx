@@ -40,7 +40,7 @@ export function SettingsView({
           onClick={() => {
             if (
               confirm(
-                "Disconnect this device? Local messages, credentials and drafts will be cleared. Desktop history and queued requests will remain.",
+                "Disconnect this device? Local messages, credentials and drafts will be cleared. Desktop history will remain.",
               )
             )
               disconnect();

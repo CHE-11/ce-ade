@@ -1,5 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { checklist, toggleStep } from "./agent-plan.ts";
+
+test("toggle only the chosen marker, retaining numbered lists, fences and CRLF", () => {
+  const source = "## A\r\n  1) [ ] **One**  \r\n~~~md\r\n- [ ] ignored\r\n~~~\r\n* [X] Two";
+  const steps = checklist(source);
+  assert.equal(steps.length, 2);
+  assert.equal(planDetails(source).done, 1);
+  assert.equal(toggleStep(source, steps[0].offset), source.replace("[ ]", "[x]"));
+  assert.equal(toggleStep(source, steps[1].offset), source.replace("[X]", "[ ]"));
+  assert.equal(toggleStep(source, 0), source);
+  assert.equal(syncPlanFromAcpEntries(source,[{content:"ignored",status:"completed"}]),null);
+});
 import { livePlanUpdate, planDetails, planDirective, planMarkdown, planProgress, planReply, syncPlanFromAcpEntries } from "./agent-plan.ts";
 
 const message = (text) => ({ kind: "message", turnId: "current", text });

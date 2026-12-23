@@ -231,8 +231,8 @@ async fn save_app_settings(
     )?;
     if saved.settings_folder != previous_folder {
         ai_chat::unwatch();
-        ai_chat::watch(app.clone())?;
-        let _ = app.emit("ai-chat-changed", ());
+        agent_transcripts::unwatch();
+        let _ = app.emit("chat-mode-changed", ());
         index::invalidate_all();
         let _ = app.emit("index-ignore-changed", ());
     }
@@ -339,9 +339,12 @@ async fn list_agent_models(refresh: bool) -> Result<Vec<agent_models::AgentModel
 
 #[tauri::command]
 async fn agent_advertised_models(
+    project: Option<String>,
     app: tauri::AppHandle,
 ) -> Result<Vec<agents::SessionModelCatalog>, String> {
-    blocking(move || load_advertised_models(&app)).await
+    blocking(move || if agents::runtime::paseo() {
+        agents::paseo::managed::models(&app,project.as_deref(),false)
+    } else {load_advertised_models(&app)}).await
 }
 
 fn load_advertised_models(app: &tauri::AppHandle) -> Result<Vec<agents::SessionModelCatalog>, String> {
@@ -361,8 +364,11 @@ fn load_advertised_models(app: &tauri::AppHandle) -> Result<Vec<agents::SessionM
 }
 
 #[tauri::command]
-async fn probe_agent_models(agent: String) -> Result<agents::SessionModelCatalog, String> {
-    tauri::async_runtime::spawn_blocking(move || agents::probe_agent_models(&agent))
+async fn probe_agent_models(app: tauri::AppHandle, project: Option<String>, agent: String) -> Result<agents::SessionModelCatalog, String> {
+    tauri::async_runtime::spawn_blocking(move || if agents::runtime::paseo() {
+        if agent!="codex"{return Err("Provider unavailable with Paseo project permissions.".into())}
+        agents::paseo::managed::models(&app,project.as_deref(),true)?.pop().ok_or("Open a project to refresh Paseo models.".into())
+    }else{agents::probe_agent_models(&agent)})
         .await
         .map_err(|error| error.to_string())?
 }
@@ -528,16 +534,6 @@ async fn ai_chat_mark_read(app: tauri::AppHandle,chat_folder: Option<String>, id
     tauri::async_runtime::spawn_blocking(move || ai_chat::mark_read(&app, chat_folder.as_deref(), &id))
         .await
         .map_err(|error| error.to_string())?
-}
-
-#[tauri::command]
-fn ai_chat_watch(app: tauri::AppHandle) -> Result<(), String> {
-    ai_chat::watch(app)
-}
-
-#[tauri::command]
-fn ai_chat_unwatch(app: tauri::AppHandle) {
-    if app.windows().len() <= 1 { ai_chat::unwatch(); }
 }
 
 #[tauri::command]
@@ -1586,6 +1582,7 @@ async fn lsp_stop(id: u64) -> Result<(), String> {
 async fn stop_project_runtime(project: String) -> Result<(), String> {
     blocking(move || {
         agents::stop_matching(Some(&project));
+        agents::paseo::managed::release_project(&project);
         tasks::stop_matching(Some(&project));
         validation::cancel_matching(Some(&project));
         lsp::stop_project(&project);
@@ -1864,6 +1861,13 @@ async fn freehand_setup(target: Option<agents::freehand::Target>, disconnect: Op
 }
 
 #[tauri::command]
+async fn paseo_daemon(app: tauri::AppHandle, project: Option<String>, action: agents::paseo::managed::Action) -> Result<agents::paseo::managed::Status, String> {
+    blocking(move || if agents::runtime::paseo(){
+        agents::paseo::managed::project_control(&app,project.as_deref(),action)
+    }else{agents::paseo::managed::control(&app, action)}).await
+}
+
+#[tauri::command]
 async fn paseo_diagnostics(app: tauri::AppHandle) -> Result<agents::paseo::Report, String> {
     blocking(move || agents::paseo::diagnose(&app)).await
 }
@@ -1873,10 +1877,19 @@ async fn paseo_installation() -> Result<agents::runtime::Installation, String> {
     blocking(|| Ok(agents::runtime::installation())).await
 }
 
+async fn agent_operation<T: Send + 'static>(
+    runtime: Option<agents::runtime::RuntimeId>,
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    blocking(move || {
+        agents::runtime::validate(runtime)?;
+        work()
+    }).await
+}
+
 #[tauri::command]
 async fn agent_runtime_status(runtime: Option<crate::agents::runtime::RuntimeId>) -> Result<agents::AgentRuntimeStatus, String> {
-    crate::agents::runtime::authorize_session(runtime)?;
-    blocking(|| Ok(agents::runtime_status())).await
+    agent_operation(runtime, || Ok(agents::runtime_status())).await
 }
 
 #[tauri::command]
@@ -1887,8 +1900,7 @@ async fn agent_session_presence(
     agent: String,
     names: Vec<String>,
 ) -> Result<std::collections::HashMap<String, agents::SessionPresence>, String> {
-    crate::agents::runtime::authorize_session(runtime)?;
-    blocking(move || {
+    agent_operation(runtime, move || {
         let enabled = app_settings::app_settings(&app)
             .is_ok_and(|settings| app_settings::agent_enabled(&settings.agents, &agent));
         Ok(agents::session_presence(&project, &agent, names, enabled))
@@ -1904,8 +1916,7 @@ async fn agent_sessions(
     agent: String,
     include_closed: Option<bool>,
 ) -> Result<Vec<agents::AgentSession>, String> {
-    crate::agents::runtime::authorize_session(runtime)?;
-    blocking(move || {
+    agent_operation(runtime, move || {
         // A settings read failure still lists, so a broken file does not hide chats.
         if let Ok(settings) = app_settings::app_settings(&app) {
             if !app_settings::agent_enabled(&settings.agents, &agent) {
@@ -1929,14 +1940,12 @@ async fn agent_session_ensure(
     agent: String,
     name: String,
 ) -> Result<agents::AgentSession, String> {
-    crate::agents::runtime::authorize_session(runtime)?;
-    blocking(move || agents::ensure_session(&app, &project, &agent, &name)).await
+    agent_operation(runtime, move || agents::ensure_session(&app, &project, &agent, &name)).await
 }
 
 #[tauri::command]
 async fn agent_session_reopen(runtime: Option<crate::agents::runtime::RuntimeId>, project: String, agent: String, name: String, record_id: String) -> Result<(), String> {
-    crate::agents::runtime::authorize_session(runtime)?;
-    blocking(move || agents::reopen_session(&project, &agent, &name, &record_id)).await
+    agent_operation(runtime, move || agents::reopen_session(&project, &agent, &name, &record_id)).await
 }
 
 #[tauri::command]
@@ -1948,30 +1957,26 @@ async fn agent_session_new(
     agent: String,
     name: String,
 ) -> Result<agents::AgentSession, String> {
-    crate::agents::runtime::authorize_session(runtime)?;
     let _write = windows::agent(&window, &project, &agent, &name)?;
-    blocking(move || agents::new_session(&app, &project, &agent, &name)).await
+    agent_operation(runtime, move || agents::new_session(&app, &project, &agent, &name)).await
 }
 
 #[tauri::command]
 async fn agent_session_close(runtime: Option<crate::agents::runtime::RuntimeId>, window: tauri::Webview, project: String, agent: String, name: String) -> Result<(), String> {
-    crate::agents::runtime::authorize_session(runtime)?;
     let _write = windows::agent(&window, &project, &agent, &name)?;
-    blocking(move || agents::close_session(&project, &agent, &name)).await
+    agent_operation(runtime, move || agents::close_session(&project, &agent, &name)).await
 }
 
 #[tauri::command]
 async fn agent_session_delete(runtime: Option<crate::agents::runtime::RuntimeId>, app: tauri::AppHandle, window: tauri::Webview, project: String, agent: String, name: String, record_id: String) -> Result<(), String> {
-    crate::agents::runtime::authorize_session(runtime)?;
     let _write = windows::agent(&window, &project, &agent, &name)?;
-    blocking(move || agents::delete_session(&app, &project, &agent, &name, &record_id)).await
+    agent_operation(runtime, move || agents::delete_session(&app, &project, &agent, &name, &record_id)).await
 }
 
 #[tauri::command]
 async fn agent_session_discard_empty(runtime: Option<crate::agents::runtime::RuntimeId>, window: tauri::Webview, project: String, agent: String, name: String) -> Result<bool, String> {
-    crate::agents::runtime::authorize_session(runtime)?;
     let _write = windows::agent(&window, &project, &agent, &name)?;
-    blocking(move || agents::discard_empty_session(&project, &agent, &name)).await
+    agent_operation(runtime, move || agents::discard_empty_session(&project, &agent, &name)).await
 }
 
 #[tauri::command]
@@ -1984,9 +1989,8 @@ async fn agent_session_rename(
     record_id: String,
     title: String,
 ) -> Result<(), String> {
-    crate::agents::runtime::authorize_session(runtime)?;
     let _write = windows::agent(&window, &project, &agent, &name)?;
-    blocking(move || agents::rename_session(&project, &agent, &name, &record_id, &title)).await
+    agent_operation(runtime, move || agents::rename_session(&project, &agent, &name, &record_id, &title)).await
 }
 
 #[tauri::command]
@@ -1998,8 +2002,7 @@ async fn generate_chat_title(
     request: String,
     outcome: Option<String>,
 ) -> Result<String, String> {
-    crate::agents::runtime::authorize_session(runtime)?;
-    blocking(move || agents::generate_chat_title(&project, &agent, model, &request, outcome.as_deref())).await
+    agent_operation(runtime, move || agents::generate_chat_title(&project, &agent, model, &request, outcome.as_deref())).await
 }
 
 #[tauri::command]
@@ -2011,8 +2014,7 @@ async fn agent_session_summary(
     record_id: String,
     summary: String,
 ) -> Result<(), String> {
-    crate::agents::runtime::authorize_session(runtime)?;
-    blocking(move || agents::set_request_summary(&project, &agent, &name, &record_id, &summary))
+    agent_operation(runtime, move || agents::set_request_summary(&project, &agent, &name, &record_id, &summary))
         .await
 }
 
@@ -2025,8 +2027,7 @@ async fn agent_session_history(
     limit: u32,
     record_id: Option<String>,
 ) -> Result<serde_json::Value, String> {
-    crate::agents::runtime::authorize_session(runtime)?;
-    blocking(move || agents::session_history(&project, &agent, &name, limit, record_id.as_deref())).await
+    agent_operation(runtime, move || agents::session_history(&project, &agent, &name, limit, record_id.as_deref())).await
 }
 
 #[tauri::command]
@@ -2042,9 +2043,8 @@ async fn agent_session_truncate(
     text: String,
     drop_last_reply: bool,
 ) -> Result<(), String> {
-    crate::agents::runtime::authorize_session(runtime)?;
     let _write = windows::agent(&window, &project, &agent, &name)?;
-    blocking(move || {
+    agent_operation(runtime, move || {
         agents::truncate_session(
             &project,
             &agent,
@@ -2135,6 +2135,36 @@ async fn swarm_prompt(app: tauri::AppHandle, request: agents::PromptRequest, opt
 }
 
 #[tauri::command]
+async fn list_worktrees(project:String, repo:String) -> Result<Vec<git::worktrees::Checkout>,String> {
+    blocking(move || git::worktrees::list(&project,&repo)).await
+}
+
+#[tauri::command]
+async fn worktree_status(project:String, repo:String, row:git::worktrees::Checkout) -> Result<Vec<git::worktrees::CheckoutChange>,String> {
+    blocking(move || git::worktrees::status(&project,&repo,row)).await
+}
+
+#[tauri::command]
+async fn create_worktree(project:String, repo:String, destination:String, branch:String, base:Option<String>) -> Result<(),String> {
+    blocking(move || git::worktrees::create(&project,&repo,&destination,&branch,base)).await
+}
+
+#[tauri::command]
+async fn lock_worktree(project:String, repo:String, row:git::worktrees::Checkout, reason:String) -> Result<(),String> {
+    blocking(move || git::worktrees::change(&project,&repo,row,"lock",&reason)).await
+}
+
+#[tauri::command]
+async fn unlock_worktree(project:String, repo:String, row:git::worktrees::Checkout, reason:String) -> Result<(),String> {
+    blocking(move || git::worktrees::change(&project,&repo,row,"unlock",&reason)).await
+}
+
+#[tauri::command]
+async fn remove_worktree(project:String, repo:String, row:git::worktrees::Checkout, reason:String) -> Result<(),String> {
+    blocking(move || git::worktrees::change(&project,&repo,row,"remove",&reason)).await
+}
+
+#[tauri::command]
 async fn swarm_worktree_tasks(project:String, repo:String) -> Result<serde_json::Value, String> {
     blocking(move || agents::swarm::worktree_tasks(&project,&repo)).await
 }
@@ -2186,7 +2216,6 @@ async fn agent_prompt(
     app: tauri::AppHandle,
     request: agents::PromptRequest,
 ) -> Result<agents::TurnResult, String> {
-    let _ = agents::runtime::dispatch(&request)?;
     let _write = windows::agent(&window, &request.project, &request.agent, &request.session)?;
     let stop = agents::prompt_stop::Guard::register(&request)?;
     let _turn = windows::Turn::new(window.label(), &request.turn_id);
@@ -2205,7 +2234,7 @@ async fn agent_cancel(
     cooperative_only: Option<bool>,
     preparation_only: Option<bool>,
 ) -> Result<(), String> {
-    crate::agents::runtime::authorize_session(runtime)?;
+    let _ = runtime;
     let _write = windows::agent(&window, &project, &agent, &session)?;
     if preparation_only.unwrap_or_default() {
         if let Some(id) = turn_id {
@@ -2220,14 +2249,27 @@ async fn agent_cancel(
 
 #[tauri::command]
 fn agent_question_respond(runtime: Option<crate::agents::runtime::RuntimeId>, window: tauri::Webview, request_id: String, answers: Vec<agent_questions::QuestionAnswer>, cancelled: bool, note: Option<String>) -> Result<(), String> {
-    crate::agents::runtime::authorize_session(runtime)?;
+    let _ = runtime;
     agent_questions::verify_owner(window.label(), &request_id)?;
     agent_questions::agent_question_respond(request_id, answers, cancelled, note)
 }
 
 #[tauri::command]
 fn agent_permission_respond(runtime: Option<crate::agents::runtime::RuntimeId>, window: tauri::Webview, turn_id: Option<String>, request_id: String, allow: bool, decision: Option<String>) -> Result<(), String> {
-    crate::agents::runtime::authorize_session(runtime)?;
+    if request_id.starts_with("paseo-chat-") {
+        let turn = turn_id.as_deref().ok_or("Missing Paseo turn.")?;
+        windows::verify_turn(window.label(), turn)?;
+        return agents::paseo_chat::answer(turn, &request_id, allow, decision.as_deref());
+    }
+    #[cfg(windows)]
+    if runtime == Some(agents::runtime::RuntimeId::Paseo) {
+        let turn = turn_id.as_deref().ok_or("Missing Paseo turn.")?;
+        if windows::turn_window(turn)? != window.label() {
+            return Err("Respond in the window running this turn.".into());
+        }
+        return agents::paseo_turn::respond(turn, &request_id, allow, decision.as_deref());
+    }
+    let _ = runtime;
     if let Some(id) = &turn_id { windows::verify_turn(window.label(), id)?; }
     agents::respond_permission(turn_id.as_deref(), &request_id, allow, decision)
 }
@@ -2242,9 +2284,8 @@ async fn agent_set_model(
     session: String,
     model: String,
 ) -> Result<serde_json::Value, String> {
-    crate::agents::runtime::authorize_session(runtime)?;
     let _write = windows::agent(&window, &project, &agent, &session)?;
-    blocking(move || agents::set_model(&app, &project, &agent, &session, &model)).await
+    agent_operation(runtime, move || agents::set_model(&app, &project, &agent, &session, &model)).await
 }
 
 #[tauri::command]
@@ -2257,9 +2298,8 @@ async fn agent_set_mode(
     session: String,
     mode: String,
 ) -> Result<serde_json::Value, String> {
-    crate::agents::runtime::authorize_session(runtime)?;
     let _write = windows::agent(&window, &project, &agent, &session)?;
-    blocking(move || agents::set_mode(&app, &project, &agent, &session, &mode)).await
+    agent_operation(runtime, move || agents::set_mode(&app, &project, &agent, &session, &mode)).await
 }
 
 #[tauri::command]
@@ -2270,8 +2310,7 @@ async fn agent_status(
     agent: String,
     session: String,
 ) -> Result<agents::AgentProcessStatus, String> {
-    crate::agents::runtime::authorize_session(runtime)?;
-    blocking(move || agents::status(&app, &project, &agent, &session)).await
+    agent_operation(runtime, move || agents::status(&app, &project, &agent, &session)).await
 }
 
 #[tauri::command]
@@ -2634,7 +2673,6 @@ pub fn run() {
             ai_chat_send,
             ai_chat_complete,
             ai_chat_cancel,
-            ai_chat::recovery::chat_maintenance,
             chat_mode::chat_mode,
             ai_chat_list,
             ai_chat_load,
@@ -2646,9 +2684,8 @@ pub fn run() {
             agent_transcripts::summarize_saved_chat,
 
             app_storage::transcript_settings,
-            ai_chat_watch,
-            ai_chat_unwatch,
             list_agent_models,
+            agent_models::gateway_model_dates,
             agent_advertised_models,
             probe_agent_models,
             agent_cli_versions,
@@ -2808,6 +2845,7 @@ pub fn run() {
             freehand_setup,
             agent_runtime_status,
             paseo_installation,
+            paseo_daemon,
             paseo_diagnostics,
             open_acpx_config,
             agent_sessions,
@@ -2829,6 +2867,7 @@ pub fn run() {
             save_agent_media,
             swarm_prompt,
             swarm_cleanup,
+            list_worktrees, worktree_status, create_worktree, lock_worktree, unlock_worktree, remove_worktree,
             swarm_worktree_tasks,
             swarm_control,
             swarm_recovery,
@@ -2876,6 +2915,7 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|_app, event| {
             if let tauri::RunEvent::Exit = event {
+                agents::paseo::managed::shutdown();
                 browser::shutdown();
                 agent_questions::shutdown();
                 agents::stop_all();

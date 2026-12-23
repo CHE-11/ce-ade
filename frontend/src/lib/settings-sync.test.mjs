@@ -14,6 +14,7 @@ test("only the shared fields refresh, preserving draft edits and explicit clears
   const remote = { defaultAgent: "b", models: { b: "two" }, thinking: { b: "high" },
     modelThinking: { b: { two: "high" } }, modelFast: { b: { two: true } }, hiddenModels: { b: ["old"] },
     enabledAgents: ["b"], agentOrder: ["b", "a"], permissionMode: "other" };
+  assert.equal(withPreferences(base, { ...remote, runtime: "paseo" }).runtime, "paseo");
   const synced = withPreferences(base, remote);
   assert.deepEqual(synced, { ...remote, permissionMode: "ask" });
   assert.equal(withPreferences(synced, remote), synced);

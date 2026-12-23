@@ -105,6 +105,34 @@ fn visible(history: &serde_json::Value) -> Vec<Message> {
         .collect()
 }
 
+type TranscriptWatcher = notify_debouncer_full::Debouncer<
+    notify_debouncer_full::notify::RecommendedWatcher, notify_debouncer_full::RecommendedCache,
+>;
+static WATCHER: std::sync::Mutex<Option<(std::path::PathBuf, TranscriptWatcher)>> = std::sync::Mutex::new(None);
+
+pub(crate) fn unwatch() {
+    *WATCHER.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+fn watch(app: &AppHandle, ai: std::path::PathBuf) -> Result<(), String> {
+    use notify_debouncer_full::{new_debouncer, DebounceEventResult, notify::RecursiveMode};
+    use tauri::Emitter;
+    let mut slot = WATCHER.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.as_ref().is_some_and(|(path, _)| path == &ai) { return Ok(()); }
+    let app = app.clone();
+    let mut watcher = new_debouncer(std::time::Duration::from_millis(250), None, move |result: DebounceEventResult| {
+        if result.is_ok() { let _ = app.emit("agent-transcripts-changed", ()); }
+    }).map_err(|e| e.to_string())?;
+    for name in ["agents", "receipts"] {
+        let path = ai.join(name);
+        if path.is_symlink() { return Err("Unexpected transcript link".into()); }
+        fs::create_dir_all(&path).map_err(|e| e.to_string())?;
+        watcher.watch(&path, RecursiveMode::Recursive).map_err(|e| e.to_string())?;
+    }
+    *slot = Some((ai, watcher));
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn agent_transcripts(
     app: AppHandle,
@@ -132,6 +160,10 @@ pub async fn agent_transcripts(
         if !root.is_dir() { return Err("Conversation folder unavailable".into()); }
         let dir = root.join("ai/agents").join(&id);
         if root.join("ai/agents").is_symlink() || dir.is_symlink() { return Err("Unexpected transcript link".into()); }
+        if local_records.is_some() {
+            // A failed watcher must not prevent reading saved transcripts.
+            let _ = watch(&app, root.join("ai"));
+        }
         // A heartbeat describes a native turn, never grants authority to control it.
         if let Some(active) = running {
             let agent = export_agents.first().ok_or("Missing agent")?;

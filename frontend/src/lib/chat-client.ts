@@ -97,20 +97,8 @@ export function aiChatMarkRead(id: string, chatFolder?: string) {
   return invoke<void>("ai_chat_mark_read", { chatFolder, id });
 }
 
-export function aiChatWatch() {
-  return invoke<void>("ai_chat_watch");
-}
-
-export function aiChatUnwatch() {
-  return invoke<void>("ai_chat_unwatch");
-}
-
 export function listenAiChatEvents(handler: (event: AiChatEvent) => void): Promise<UnlistenFn> {
   return listen<AiChatEvent>("ai-chat-event", (event) => handler(event.payload));
-}
-
-export function listenAiChatChanged(handler: () => void): Promise<UnlistenFn> {
-  return listen("ai-chat-changed", () => handler());
 }
 
 export function listenChatModeChanged(handler: () => void) {

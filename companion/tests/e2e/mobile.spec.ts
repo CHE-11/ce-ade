@@ -2,12 +2,12 @@ import { test, expect } from "@playwright/test";
 test.use({ viewport: { width: 375, height: 812 } });
 test("connects explicitly and forgets credentials on disconnect",async({page})=>{
   let requests = 0;
-  await page.route("**/api/v1/sync", async route => {
+  await page.routeWebSocket("**/api/v2/relay", socket => socket.onMessage(raw=>{
     requests++;
-    expect(route.request().postDataJSON()).toEqual({op:"list"});
-    expect(route.request().headers().authorization).toBe("Bearer "+"1".repeat(64));
-    await route.fulfill({json:{me:"phone",kind:"mobile",threads:[],commands:[]}});
-  });
+    expect(JSON.parse(String(raw))).toMatchObject({type:"authenticate",role:"mobile",token:"1".repeat(64)});
+    socket.send(JSON.stringify({type:"authenticated",role:"mobile",version:2,device:"phone",session:crypto.randomUUID()}));
+    socket.send(JSON.stringify({type:"presence",peers:[]}));
+  }));
   await page.goto("http://127.0.0.1:3000");
   await expect(page.getByLabel("Device token")).toBeVisible();
   expect(requests).toBe(0);

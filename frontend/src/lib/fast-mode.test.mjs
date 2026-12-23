@@ -147,6 +147,13 @@ test("discarding a Fast draft leaves the saved default intact and saving preserv
   });
   const old = { defaultAgent: "codex", models: {}, customAgents: [], policyJson: "", timeoutSecs: 300 };
   assert.deepEqual(api.agentDraftFrom(old).modelFast, {});
+  let restored = api.agentDraftFrom(old);
+  for (const runtime of ["acpx", "paseo", "acpx"]) {
+    const { settings } = api.agentSettingsFromDraft(restored, ["codex"], []);
+    restored = api.agentDraftFrom(settings);
+    assert.equal(restored.runtime, runtime);
+    restored.runtime = runtime === "acpx" ? "paseo" : "acpx";
+  }
   const saved = { ...old, modelFast: { codex: { a: true, b: true } } };
   const draft = api.agentDraftFrom(saved);
   draft.modelFast.codex.a = false;
@@ -161,7 +168,7 @@ test("AI Chat releases late subscriptions and ignores a previous project's catal
   const catalog = Promise.withResolvers();
   const api = await isolatedModule("./stores/ai-chat.ts", {
     zustand: await import("zustand"),
-    "../chat-client": { aiChatWatch: async () => {}, listenAiChatEvents: listen, listenAiChatChanged: listen,
+    "../chat-client": { listenAiChatEvents: listen,
       aiChatLoad: async id => ({ id }) },
     "../ai-chat-gateway": { listGatewayModels: () => catalog.promise },
     "../use-online": { subscribeOnline: () => () => {}, isOnline: () => true },
@@ -169,13 +176,15 @@ test("AI Chat releases late subscriptions and ignores a previous project's catal
     "./settings": { useSettings: { getState: () => ({}) } },
   });
   const store = api.useAiChat;
-  store.setState({ refresh: async () => {}, project: "first" });
+  let refreshes = 0;
+  store.setState({ refresh: async () => { refreshes++; }, project: "first" });
   const dispose = api.startAiChatPump();
   dispose();
   let released = 0;
   for (const resolve of pending) resolve(() => released++);
   await Promise.resolve();
-  assert.equal(released, 2);
+  assert.equal(released, 1);
+  assert.equal(refreshes, 0, "the event pump must not open sidebar history");
   const reload = store.getState().reloadModels();
   store.getState().setProject("second");
   catalog.resolve([{ id: "openai/gpt-5.4" }]);
@@ -211,4 +220,32 @@ test("Agent chat overrides survive store recreation without crossing projects or
   assert.equal(savedChatOptions("second", "codex", "shared").fast, true);
   assert.equal(savedChatOptions("first", "codex", "other").fast, true);
   assert.equal(savedChatOptions("first", "codex", "new").fast, null);
+});
+test("Paseo startup, refresh and switching skip ACPX CLI discovery and discard stale results", async () => {
+  const calls = [];
+  const stale = Promise.withResolvers();
+  const client = {
+    agentAdvertisedModels: async project => project === "old" ? stale.promise : [],
+    probeAgentModels: async (agent, project) => {
+      calls.push([agent, project]);
+      return {agent, cwd:project, session:"paseo", models:[]};
+    },
+  };
+  const {selectCatalog, useAgentCatalog} = await isolatedModule("./stores/agent-catalog.ts", {
+    zustand:await import("zustand"), "../git-client":client,
+  });
+  const store = useAgentCatalog.getState();
+  store.ensureLoaded(["gemini"], false);
+  selectCatalog("acpx", "old");
+  const pending = store.ensureModels(false);
+  selectCatalog("paseo", "new");
+  store.ensureLoaded(["gemini","codex"], false);
+  store.checkAuth("gemini");
+  await store.ensureModels(false);
+  store.refreshAll(["codex","gemini","copilot"], false);
+  stale.resolve([{agent:"gemini",models:[]}]);
+  await pending;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, [["codex","new"]]);
+  assert.equal(useAgentCatalog.getState().advertised[0].cwd, "new");
 });

@@ -95,7 +95,10 @@ export const AgentWorkspaceStrip = memo(function AgentWorkspaceStrip({
     () => storedPrefs ?? loadValidationPrefs(project, profile),
     [storedPrefs, project, profile],
   );
-  const verification = useWorkspace((state) => state.verifications[sKey]);
+  const verification = useWorkspace((state) => {
+    const result = state.verifications[sKey];
+    return result?.project && projectKey(result.project) !== pKey ? undefined : result;
+  });
 
   const diagnostics = useProjectDiagnostics(project);
   const errorCount = useMemo(() => diagnostics.filter((d) => d.severity === "error").length, [diagnostics]);

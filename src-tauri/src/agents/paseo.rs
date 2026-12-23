@@ -1,4 +1,5 @@
 //! Discovery runs in a new, private profile directory. No project is passed.
+pub mod managed;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -25,7 +26,7 @@ impl Drop for Checking {
     }
 }
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Report {
     version: String,
@@ -56,7 +57,7 @@ fn parse(bytes: &[u8]) -> Result<Report, String> {
     }
     let report: Report =
         serde_json::from_value(value).map_err(|_| "Invalid Paseo discovery fields")?;
-    if report.version != "0.22.1"
+    if report.version != super::runtime::PASEO_VERSION
         || report.models.is_empty()
         || report.models.iter().chain(&report.modes).any(|s| {
             s.is_empty()
@@ -91,18 +92,30 @@ pub fn diagnose(app: &tauri::AppHandle) -> Result<Report, String> {
 
 fn run_diagnostics(script: PathBuf, root: PathBuf) -> Result<Report, String> {
     let _guard = Checking::acquire()?;
+    let (mut child,home) = launch(script,root,false)?;
+    collect(&mut child, home)
+}
+
+fn launch(script: PathBuf, root: PathBuf, managed: bool) -> Result<(std::process::Child, PathBuf), String> {
+    launch_worker(script, root, managed, None)
+}
+
+fn launch_worker(script: PathBuf, root: PathBuf, managed: bool, project: Option<&str>) -> Result<(std::process::Child, PathBuf), String> {
     let (cli, version) = crate::agent_cli::paseo_installation()
         .ok_or("Install the Paseo CLI and restart ce-ade.")?;
-    if version != "0.22.1" {
-        return Err("This diagnostic requires Paseo CLI 0.22.1.".into());
+    if version != super::runtime::PASEO_VERSION {
+        return Err(format!("This diagnostic requires Paseo CLI {}.", super::runtime::PASEO_VERSION));
     }
     let node = crate::editor::resolve_program("node")?;
     if !script.is_file() {
         return Err("The Paseo diagnostic resource is missing.".into());
     }
     fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-    let home = root.join(uuid::Uuid::new_v4().to_string());
-    fs::create_dir(&home).map_err(|e| e.to_string())?;
+    let home = if project.is_some() { root } else {
+        let path = root.join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&path).map_err(|e| e.to_string())?;
+        path
+    };
     let mut cmd = Command::new(node);
     cmd.arg(script)
         .env_remove("NODE_OPTIONS")
@@ -112,10 +125,16 @@ fn run_diagnostics(script: PathBuf, root: PathBuf) -> Result<Report, String> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    if managed { cmd.arg("--managed"); }
+    if let Some(project) = project { cmd.arg(project); }
     crate::agent_cli::hide_window(&mut cmd);
-    let mut child = cmd
+    let child = cmd
         .spawn()
         .map_err(|e| format!("Cannot launch Node.js: {e}"))?;
+    Ok((child,home))
+}
+
+fn collect(child: &mut std::process::Child, home: PathBuf) -> Result<Report, String> {
     let start = Instant::now();
     let stdout = child.stdout.take().unwrap();
     let reader = std::thread::spawn(move || {
@@ -136,7 +155,7 @@ fn run_diagnostics(script: PathBuf, root: PathBuf) -> Result<Report, String> {
             drop(child.stdin.take());
         }
         if start.elapsed() > Duration::from_secs(185) {
-            crate::agent_cli::stop_tree(&mut child);
+            crate::agent_cli::stop_tree(child);
             return Err(format!(
                 "Paseo diagnostics timed out. Check {}",
                 home.display()
@@ -175,11 +194,12 @@ mod tests {
     }
     #[test]
     fn rejects_invalid_catalogs_and_never_echoes_daemon_errors() {
-        assert!(parse(br#"{"version":"0.22.1","models":["gpt-6"],"modes":["auto"]}"#).is_ok());
+        assert!(parse(br#"{"version":"0.22.3","models":["gpt-6"],"modes":["auto"]}"#).is_ok());
         for bad in [
             r#"{"failure":"secret"}"#,
             r#"{"version":"other","models":["a"],"modes":[]}"#,
-            r#"{"version":"0.22.1","models":[],"modes":[]}"#,
+            r#"{"version":"0.22.1","models":["gpt-6"],"modes":[]}"#,
+            r#"{"version":"0.22.3","models":[],"modes":[]}"#,
         ] {
             assert!(!parse(bad.as_bytes()).unwrap_err().contains("secret"));
         }
