@@ -1,10 +1,11 @@
 {
   "name": "ce-ade",
   "private": true,
-  "version": "1.0.93",
+  "version": "1.0.94",
   "scripts": {
     "dev": "pnpm --dir frontend dev",
     "check:encoding": "node --test frontend/src/lib/ui-encoding.test.mjs",
+    "bench:code-graph": "node scripts/code-graph-benchmark.mjs",
     "build": "pnpm run check:encoding && pnpm --dir frontend build",
     "ts:check": "pnpm run check:encoding && pnpm --dir frontend exec tsc --noEmit",
     "version:bump": "node scripts/bump-version.mjs",

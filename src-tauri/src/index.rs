@@ -15,7 +15,7 @@ use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 const MAX_INDEXED_FILES: usize = 250_000;
 /// How many discovered files to collect before emitting `index-progress`.
@@ -497,6 +497,7 @@ pub fn index_project(app: &AppHandle, project: &Path) -> Result<IndexStatus, Str
         entry.last_indexed_at_ms = Some(timestamp_ms());
         entry_status(key.clone(), entry)
     };
+    app.state::<crate::code_graph::Service>().schedule(project,None);
     let _ = app.emit("index-ready", status.clone());
     Ok(status)
 }

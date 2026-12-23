@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use notify::event::ModifyKind;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 const DEBOUNCE: Duration = Duration::from_millis(180);
 const MAX_DEBOUNCE_WINDOW: Duration = Duration::from_millis(500);
@@ -73,6 +73,7 @@ struct Root {
 type Roots = Arc<Mutex<HashMap<String, Root>>>;
 
 struct ProjectWatcher {
+    graph:crate::code_graph::Service,
     watcher: RecommendedWatcher,
     roots: Roots,
 }
@@ -147,11 +148,12 @@ fn handle(
     }) {
         let _ = app.emit("explorer-ignore-changed", project);
     }
+    let policy_changed=pending.keys().any(|p|p.eq_ignore_ascii_case(crate::agent_ignore::RULES));
     let changes: Vec<(String, bool)> = pending
         .into_iter()
         .filter(|(path, _)| is_index_rule_file(path) || !crate::index::is_ignored(root, path))
         .collect();
-    if changes.is_empty() && !git && !overflow {
+    if changes.is_empty() && !git && !overflow && !policy_changed {
         return;
     }
     crate::index::apply_watcher_changes(root, &changes);
@@ -164,6 +166,7 @@ fn handle(
     if overflow {
         crate::index::invalidate_project(root);
     }
+    app.state::<crate::code_graph::Service>().schedule(root,if overflow || policy_changed || git {None} else {Some(&paths)});
     let _ = app.emit(
         "fs-changed",
         FsChanged {
@@ -245,6 +248,7 @@ fn collect_path(roots: &mut HashMap<String, Root>, path: &Path, structural: bool
 }
 
 fn start(app: AppHandle) -> Result<ProjectWatcher, String> {
+    let graph=app.state::<crate::code_graph::Service>().inner().clone();
     let roots = Roots::default();
     let incoming = Arc::clone(&roots);
     let (tx, rx) = mpsc::sync_channel(1);
@@ -260,7 +264,7 @@ fn start(app: AppHandle) -> Result<ProjectWatcher, String> {
         .name("ce-ade-watcher".into())
         .spawn(move || drain_batches(app, worker, rx))
         .map_err(|error| format!("Could not start project watcher: {error}"))?;
-    Ok(ProjectWatcher { watcher, roots })
+    Ok(ProjectWatcher { watcher, roots, graph })
 }
 
 pub fn watch_project(app: AppHandle, owner: &str, project: &str) -> Result<(), String> {
@@ -298,6 +302,7 @@ pub fn watch_project(app: AppHandle, owner: &str, project: &str) -> Result<(), S
         }
         return Err(format!("Could not watch {project}: {error}"));
     }
+    shared.graph.attach(&path);
     drop(service);
     crate::index::invalidate_project(&path);
     Ok(())
@@ -324,6 +329,7 @@ pub fn unwatch_project(owner: &str, project: &str) {
         (roots.remove(&key), roots.is_empty())
     };
     if let Some(root) = removed {
+        shared.graph.detach(&root.path);
         let _ = shared.watcher.unwatch(&root.path);
     }
     if empty {

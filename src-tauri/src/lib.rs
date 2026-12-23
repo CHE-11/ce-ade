@@ -2,6 +2,7 @@ mod agent_cli;
 mod agent_permissions;
 mod agent_plans;
 mod agent_questions;
+mod code_graph;
 mod codemode;
 pub use codemode::headless as code_mode_headless;
 mod agent_questions_mcp;
@@ -2526,6 +2527,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .setup(move |app| {
             app.manage(windows::MainMode(main_mode));
+            code_graph::Service::start(app.handle())?;
             if let Some(config) = deferred_main {
                 tauri::WebviewWindowBuilder::from_config(app, &config)?
                     .visible(false)
@@ -2874,6 +2876,7 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|_app, event| {
             if let tauri::RunEvent::Exit = event {
+                _app.state::<code_graph::Service>().stop();
                 browser::shutdown();
                 agent_questions::shutdown();
                 agents::stop_all();
